@@ -62,7 +62,7 @@ Create a v1 occurrence through the scheduled lesson workflow. There is no standa
 - A planned substitution reports `hours_given` as zero.
 - Completing the substitute block credits only the substitute curricular assignment.
 - Reversing a completed substitute block requires explicit confirmation.
-- Submitted or approved weekly timesheets block decisions, revisions, and reversals for the affected teachers.
+- A reported absence without a decision blocks schedule generation (`409 pending_reviews`).
 - The normal summary route cannot change the state of a lesson with an active occurrence decision. Text edits keep the decision.
 - `GIVEN → GAP` and `GIVEN → SUBSTITUTED` compensate the original execution in the same transaction.
 - A gap compensated by `GIVEN` creates a new debt claim on the next `GAP` cycle.
@@ -98,7 +98,6 @@ A completed substitution can only be re-decided through a confirmed reversal.
 
 - A future lesson returns `422 lesson_not_finished`.
 - A stale version returns `409`.
-- A closed weekly timesheet returns `409 week_locked` without changes.
 - A completed substitute block without confirmation returns `409 SUBSTITUTE_LOG_LOCKED`.
 - An invalid or unavailable substitute returns `409` with the first exclusion reason.
 - No eligible substitute returns an empty recommendation list and a diagnostic with reasons.

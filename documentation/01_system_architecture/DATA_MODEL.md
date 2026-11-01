@@ -37,7 +37,7 @@ Separate scheduler v1 records preserve curricular demand, execution evidence, de
 | School calendar | `organization_settings`, `organization_grid_settings`, `school_calendar_event`, `school_calendar_event_class` |
 | Scheduler lifecycle | `scheduler_school_year`, `scheduler_school_year_state`, `scheduler_state_version_events` |
 | Operational records | `lesson_occurrence`, `operational_schedule_block` |
-| Execution | `lesson_log`, `progress_ledger_entry`, `teacher_weekly_timesheet` |
+| Execution | `lesson_log`, `progress_ledger_entry` |
 | Scheduler v1 curriculum | `curricular_assignment`, `curricular_requirement` (`planned`), `curricular_execution`, `curricular_execution_credit`, `curricular_debt`, `curricular_debt_revision`, `curricular_debt_settlement` |
 | Scheduler v1 schedule | `scheduler_version_v1`, `scheduler_lesson_v1`, `scheduler_lesson_slice_v1`, `scheduler_recovery_reservation_v1`, `scheduler_lesson_log_v1`, `scheduler_job_v1`, `scheduler_proposal_v1` |
 | Definitions | `backend/app/models.py` and `backend/app/scheduler/infrastructure/models.py` |
@@ -104,7 +104,7 @@ erDiagram
 - `LessonOccurrenceStatus` uses `GIVEN`, `GAP`, `SUBSTITUTED`, or `REVOKED`; NULL means open.
 - The API maps occurrences to `OPEN_PENDING`, `DECIDED_GIVEN`, `DECIDED_GAP`, `DECIDED_SUBSTITUTED`, or `REVOKED`.
 - `lesson_log` uses `PENDING`, `COMPLETED`, or `OCCURRENCE`.
-- Timesheets use `OPEN`, `SUBMITTED`, or `APPROVED`.
+- Lesson logs add `SUBMITTED` (waiting for the administrator) and `REJECTED` (returned with a reason). Only `COMPLETED` counts as executed.
 - Grid versions use `PENDING`, `ACTIVE`, or `REJECTED`.
 - Scheduler state change scopes are `FUTURE_IMPACTING`, `PAST_ONLY`, `NO_OP`, or `INACTIVE_RESOURCE`.
 - Room types are school-owned `room_type` rows, not an enum (see the `room_type` note above).

@@ -15,7 +15,7 @@ Decompõe o [tech spec](LESSON_APPROVAL_TECH_SPEC.md) em slices verticais. As re
 | S5 | PR 1 | Bloqueio da geração e alerta do painel | `scheduler/domain/eligibility.py`, `jobs.py`, `queries.py`, `dashboard_service.py`, `dashboard_insights.py`, `test_query_budgets.py` | R08, R09, I06 | `fast --scope backend -- -k "eligibility or dashboard"`, `integration -- -k "lesson_approval or dashboard"` | S4 | M |
 | S6 | PR 1 | Professor: estados no modal e na grelha; sai "Submeter semana" | `LessonLogModal.jsx`, `WeekGrid.jsx`, `presentation.js`, `MySchedules.jsx`, `weekSubmission.js` (apagar), testes respetivos | R15 | `fast --scope frontend -- LessonLogModal MySchedules WeekGrid` | S1 | M |
 | S7 | PR 1 | Administrador: página "Aprovação de aulas", alerta, mensagem de geração, tutorial, E2E | `pages/LessonApprovals.jsx` (substitui `Timesheets.jsx`), `components/timesheets/TeacherCard.jsx`, `features/operations/data.js`, `App.jsx`, `appNavigation.js`, `Schedules.jsx`, `AlertBar.jsx`, `WeeklyPulse.jsx`, `features/tutorial/*`, `frontend/e2e/*` | R16 | `fast --scope frontend`, `npm run verify:checks` | S6 | M |
-| S8 | PR 1 | Documentação | `TIMESHEETS_AND_PROGRESS.md`, `LESSON_EXECUTION.md`, `.agents/skills/cronos-operations/SKILL.md`, guias que citam o fecho semanal | — | link check e `git diff --check` | S5, S7 | S |
+| S8 | PR 1 | Documentação | `LESSON_APPROVAL_AND_PROGRESS.md`, `LESSON_EXECUTION.md`, `.agents/skills/cronos-operations/SKILL.md`, guias que citam o fecho semanal | — | link check e `git diff --check` | S5, S7 | S |
 
 ## Lanes
 
@@ -31,7 +31,7 @@ A lane 0 corre primeiro e sozinha. As lanes A e B partem do seu commit e correm 
 
 | PR | Merge sozinho porque | Prova local antes do PR | Cenários E2E |
 | :--- | :--- | :--- | :--- |
-| PR 1 | Um só PR: dividir deixaria a página do administrador ou o botão do professor a chamar rotas removidas. Sem escolas em produção (D11). | `integration` completo (migração e RLS), `fast --scope frontend`, `npm run verify:checks` | jornada professor envia → administrador aprova em `frontend/e2e/operations/weekly-operations.spec.js` |
+| PR 1 | Um só PR: dividir deixaria a página do administrador ou o botão do professor a chamar rotas removidas. Sem escolas em produção (D11). | `integration` completo (migração e RLS), `fast --scope frontend`, `npm run verify:checks` | `weekly-operations.spec.js` sem o passo "Submeter semana". As aulas geradas no E2E são futuras, por isso o envio e a aprovação são provados nos testes de integração (R01–R14) e de componente (R15, R16). |
 
 ## Rastreabilidade
 

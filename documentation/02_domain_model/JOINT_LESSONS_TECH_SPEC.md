@@ -27,7 +27,7 @@ Leia estes documentos antes da implementação:
 - [Professional Education](PROFESSIONAL_EDUCATION.md).
 - O tech spec de Módulos por Turma (ver **Depende de**).
 - [Scheduler Engine](../03_scheduler_engine/README.md) e [Scheduler V1 Tech Spec](../03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md).
-- [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md) e [Timesheets and Progress](../04_operational_features/TIMESHEETS_AND_PROGRESS.md).
+- [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md) e [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
 - [Security and Tenant Isolation](../08_security_quality/SECURITY_AND_TENANT_ISOLATION.md).
 - [Command Reference](../00_getting_started/COMMAND_REFERENCE.md).
 
@@ -883,7 +883,7 @@ Os seis passos são comprovados de forma automatizada no percurso de navegador `
 | [API Reference](../05_backend_api/API_REFERENCE.md) | Rotas novas e campos novos nas rotas existentes. |
 | [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md) | Sumário com presenças. |
 | [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md) | Decisões por turma, `SUBSTITUTED` conjunto e regras de substitutos. |
-| [Timesheets and Progress](../04_operational_features/TIMESHEETS_AND_PROGRESS.md) | Aula conjunta conta uma vez. |
+| [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md) | Aula conjunta conta uma vez. |
 | [Resource Removal](../05_backend_api/RESOURCE_REMOVAL.md) | Bloqueios de ligação, turma e módulo em junção. |
 | [Feedback Message Matrix](../06_frontend_ux/FEEDBACK_MESSAGE_MATRIX.md) | Mensagens novas. |
 | [Glossary](../00_getting_started/GLOSSARY.md) | "Aula conjunta" e "Junção". |

@@ -74,7 +74,7 @@ MeuProjeto/
 │   ├── 01_system_architecture/   # System architecture and data models
 │   ├── 02_domain_model/          # Professional education domain rules
 │   ├── 03_scheduler_engine/      # Scheduler engine documentation
-│   ├── 04_operational_features/  # Operational workflows and timesheets
+│   ├── 04_operational_features/  # Operational workflows and lesson approval
 │   ├── 05_backend_api/           # REST API reference and standards
 │   ├── 06_frontend_ux/           # UI architecture, routes, design tokens
 │   ├── 07_data_and_seed/         # Seed scenarios and test data
@@ -195,17 +195,17 @@ Invariants: one solver at a time; lock school state before job or proposal; appr
 
 Invariants: only `GAP` or `SUBSTITUTED` creates debt; execution only after the lesson ends; a submitted week is frozen.
 
-### Hour debt, progress, and timesheets
+### Hour debt, progress, and lesson approval
 
 | Layer | Location |
 | :--- | :--- |
-| Pages | `pages/Timesheets.jsx` (`/timesheets`), `MyProgress.jsx` (`/my-progress`); debt tab in `Occurrences.jsx` |
-| Hooks | `useMyTimesheet`, `useSubmitMyTimesheet`, `useTimesheets`, `useUpdateTimesheetStatus`, `useTeacherProgress` in `features/operations/data.js` |
-| Endpoints | `api/v1/endpoints/timesheets.py`; `teachers.py` (`/me/progress`); `classes.py` (`/{id}/progress`); `occurrences.py` (`/debts`) |
-| Services | `services/timesheet_service.py`, `teacher_service.py`, `class_service.py`; `scheduler/domain/debt.py`; `scheduler/infrastructure/progress.py` |
-| Persistence | `teacher_weekly_timesheet`; v1 `curricular_execution`, `curricular_debt`, `curricular_debt_revision`, `curricular_debt_settlement`; legacy `progress_ledger_entry` |
-| Tests | `integration/committed/test_timesheets_v1.py`, `test_scheduler_v1_progress.py`; `unit/test_scheduler_debt_domain.py`, `test_scheduler_progress_domain.py`; `frontend/src/test/weekSubmission.test.js` |
-| Guide | [Timesheets and Progress](../04_operational_features/TIMESHEETS_AND_PROGRESS.md) |
+| Pages | `pages/LessonApprovals.jsx` (`/lesson-approvals`), `MyProgress.jsx` (`/my-progress`); debt tab in `Occurrences.jsx` |
+| Hooks | `useLessonApprovals`, `useDecideLessonApprovals`, `useTeacherProgress` in `features/operations/data.js` |
+| Endpoints | `api/v1/endpoints/lesson_approvals.py`; `teachers.py` (`/me/progress`); `classes.py` (`/{id}/progress`); `occurrences.py` (`/debts`) |
+| Services | `services/lesson_approval_service.py`, `teacher_service.py`, `class_service.py`; `scheduler/domain/debt.py`; `scheduler/infrastructure/progress.py` |
+| Persistence | `scheduler_lesson_log_v1` and `lesson_log` approval states; v1 `curricular_execution`, `curricular_debt`, `curricular_debt_revision`, `curricular_debt_settlement`; legacy `progress_ledger_entry` |
+| Tests | `integration/committed/test_lesson_approval.py`, `test_scheduler_v1_progress.py`; `unit/test_scheduler_debt_domain.py`, `test_scheduler_progress_domain.py`; `frontend/src/test/LessonApprovals.test.jsx` |
+| Guide | [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md) |
 
 Invariants: `OPEN` -> `SUBMITTED` -> `APPROVED`, admins reopen; history is append-only; settlement is oldest-origin-first.
 

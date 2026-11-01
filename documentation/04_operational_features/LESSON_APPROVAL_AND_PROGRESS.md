@@ -1,8 +1,8 @@
-# Timesheets and Progress
+# Lesson Approval and Progress
 
 ## Purpose
 
-This document describes weekly teacher timesheets, progress ledger accounting, debt, and recovery delivery.
+This document describes per-lesson approval, progress ledger accounting, debt, and recovery delivery.
 
 ## Intended Reader
 
@@ -14,8 +14,10 @@ Read [Lesson Execution](LESSON_EXECUTION.md) and [Occurrences and Substitutions]
 
 ## What the System Does
 
-Cronos creates a weekly timesheet for a linked teacher.
-It validates lesson coverage before submission and exposes approval actions to administrators.
+A teacher records each lesson when it ends. "Aula dada" sends the lesson to the administrator; it does not count yet.
+The administrator approves or rejects each lesson, or every pending lesson of one teacher at once.
+An approved lesson counts for progress, debt, and the scheduler history. A rejected lesson returns to the teacher with the reason.
+There is no weekly submission or weekly closure.
 
 Progress views aggregate append-only completed and debt minute deltas.
 The teacher progress view uses the same v1 execution and open-debt projection as the class dashboard when curricular assignments exist.
@@ -24,87 +26,88 @@ Progress displays hours rounded to one decimal; debt endpoints retain exact minu
 
 ## Why the Behavior Exists
 
-Weekly closure prevents later changes to reviewed execution.
-Ledger entries preserve idempotent evidence for progress and recovery.
+The school closes each lesson as soon as it ends, without waiting for the end of the week.
+The scheduler treats every completed lesson as the past. A lesson that nobody reviewed must not count as the past, so generation waits until every lesson and reported absence has a decision.
+The [tech spec](LESSON_APPROVAL_TECH_SPEC.md) records the product decisions.
 
 ## Components and Ownership
 
 | Responsibility | Implementation |
 | :--- | :--- |
-| Timesheet API | `backend/app/api/v1/endpoints/timesheets.py` |
-| Timesheet service | `backend/app/services/timesheet_service.py` |
+| Teacher submission | `record_lesson_log` and `record_operational_lesson_log` with `requires_approval` in `backend/app/scheduler/infrastructure/operations.py` |
+| Approval API | `backend/app/api/v1/endpoints/lesson_approvals.py` |
+| Approval service | `backend/app/services/lesson_approval_service.py` |
+| Generation gate | `backend/app/scheduler/domain/eligibility.py` (`PENDING_REVIEWS`), `backend/app/scheduler/infrastructure/jobs.py` |
 | Progress services | `backend/app/services/teacher_service.py`, `class_service.py`, `backend/app/scheduler/infrastructure/progress.py` |
 | Ledger models | v1 (authoritative when curricular assignments exist): `backend/app/scheduler/infrastructure/models.py` (`CurricularExecution`, `CurricularDebt` and revisions). Legacy fallback: `backend/app/models.py` (`ProgressLedgerEntry`) |
-| UI | `frontend/src/pages/Timesheets.jsx`, `MyProgress.jsx` |
+| UI | `frontend/src/pages/LessonApprovals.jsx` (`/lesson-approvals`), `MySchedules.jsx`, `MyProgress.jsx`, `frontend/src/components/LessonLogModal.jsx` |
 
-Routes under `/api/v1/timesheets`: `GET /` (admin list), `GET /me/{week_start_date}`, `POST /me/{week_start_date}/submit` and `PATCH /{timesheet_id}/status` (approve or reopen). The submit route validates lesson coverage itself; there is no separate pending-occurrences route.
+Routes under `/api/v1/lesson-approvals` (administrator only): `GET /` lists pending lessons and `POST /decisions` approves or rejects one or more lessons.
 
 ## Data or Request Flow
 
-1. A teacher opens `/my-schedules` or `/timesheets`.
-2. The API loads the week and creates a record when needed.
-3. The teacher records all eligible blocks.
-4. The teacher submits the week.
-5. An administrator approves or reopens the week.
-6. Progress and debt views read ledger and occurrence data.
+1. The teacher opens `/my-schedules` and clicks "Aula dada" on a finished lesson.
+2. The lesson log becomes `SUBMITTED`. No execution is written.
+3. The administrator opens `/lesson-approvals` and selects a teacher.
+4. The administrator approves or rejects one lesson, or all lessons of that teacher.
+5. Approval writes the lesson as `COMPLETED` with the teacher as author and credits the curriculum.
+6. Rejection stores the reason. The teacher sees it, corrects the lesson, and sends it again.
+7. Progress and debt views read the ledger and occurrence data.
 
-The administrator can search the weekly teacher list by name. If the selected teacher's week fails to load, the page shows an error and a retry action instead of an empty grid.
-The dashboard shortcut `/timesheets?status=submitted` opens pending approvals across all weeks.
-Each row shows its week. Selecting a row loads that teacher's week, including past weeks.
-The administrator can disable “Todas as semanas pendentes” or use the week navigator to review one week.
-Submitting, approving, and reopening a week invalidate the active organization's dashboard and timesheet lists.
+When the administrator records "Aula dada" directly, the lesson is approved in the same step.
+The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 
 ## Contracts and Invariants
 
-- Timesheet status is `OPEN`, `SUBMITTED`, or `APPROVED`.
-- Submission requires a linked teacher and a valid week.
-- Missing or `PENDING` lesson logs block submission.
-- Active v1 substitute blocks count in the teacher week.
-- A planned substitution blocks submission until its lesson is completed.
-- Future blocks do not satisfy week closure.
-- Approval sets approver identity and freezes later edits.
-- Reopening returns the week to `OPEN`.
-- [The timesheet service](../../backend/app/services/timesheet_service.py) rejects invalid transitions with a Portuguese message showing the source and target states.
+- Only `COMPLETED` counts as a given lesson in progress, debt, and scheduler history. `SUBMITTED` and `REJECTED` never carry execution or debt.
+- Only an administrator moves a log to `COMPLETED` or `REJECTED`.
+- A teacher cannot change an approved lesson: `409 lesson_approved`.
+- A rejection needs a non-blank reason of at most 500 characters: `422 rejection_reason_required`.
+- One decision request applies every item or none. An item that is not pending returns `409 lesson_not_pending`.
+- A joint lesson is approved or rejected as one logical lesson. Absent member classes stay as occurrences from the moment the teacher sends the lesson.
+- A joint substitution sends only the present blocks. Approval cancels the absent blocks, as a direct completion does.
+- Generation and grid changes return `409 pending_reviews` while a lesson is `SUBMITTED` or a reported absence has no decision. `GET /api/v1/scheduler/status` shows the blocker `PENDING_REVIEWS`.
+- Missing lesson logs on the dashboard count lessons without a log, revoked logs, and rejected logs.
 - Ledger entries require non-zero deltas and unique idempotency keys.
-- Deselecting a module annuls its open debt as a negative debt revision. The claim and its settlements stay, and the open debt total drops by the annulled minutes.
-- A joint lesson counts once per teacher week. The service groups its sibling rows by `(version_id, stable_key)`, so the week has one slot and one teacher-hour.
-- A joint lesson is registered only when every sibling has a lesson log. A missing sibling blocks submission.
-- A joint substitution counts once. Its blocks are grouped by the source lesson identity, so the week does not count one block per member class.
 
 ## States and Transitions
 
-`OPEN` -> `SUBMITTED` -> `APPROVED`.
-An administrator can reopen `SUBMITTED` or `APPROVED` records to `OPEN`.
+| From | To | Actor |
+| :--- | :--- | :--- |
+| no log, `REJECTED`, `OCCURRENCE` without decision | `SUBMITTED` | teacher ("Aula dada") |
+| `SUBMITTED` | `SUBMITTED` | teacher (correction) |
+| `SUBMITTED`, `REJECTED`, no log | `COMPLETED` | administrator (approval or "Aula dada") |
+| `SUBMITTED` | `REJECTED` | administrator (rejection) |
+| no log, `SUBMITTED`, `REJECTED` | `OCCURRENCE` | teacher or administrator (absence) |
 
 ## Failure Modes
 
-- An unlinked teacher cannot submit a timesheet.
-- Missing logs return a validation error.
-- A non-admin cannot approve or reopen a timesheet.
+- A teacher cannot read or decide approvals: `403`.
+- An item of another organization returns `404` and writes nothing.
+- An existing lesson-log rule that fails during approval, for example `occurrence_active`, rolls back the whole request.
 - A duplicate ledger source does not apply its delta twice.
-- The operational dashboard and debt page use the same v1 occurrence ledger when a v1 schedule is active.
 - Reversed settlements retain their history. Debt cancellation validates the remaining balance after all settlement reversals.
 
 ## Verification Procedure
 
-The selected weekly admin view uses the active teacher roster. It includes teachers with no persisted timesheet as `OPEN` rows. Loading this view is read-only and does not create `teacher_weekly_timesheet` records.
-
-1. Open `/timesheets` as an administrator.
-2. Open a teacher week.
-3. Submit a complete week as the teacher.
-4. Approve and reopen the week as the administrator.
-5. Inspect progress and debt totals.
+1. As a teacher, record "Aula dada" on a finished lesson. The grid shows "A aguardar aprovação".
+2. As an administrator, open `/lesson-approvals`, reject the lesson with a reason, and check that the teacher sees it.
+3. Send it again as the teacher, then approve it as the administrator.
+4. Inspect progress and debt totals, and check that generation is available again.
 
 ## Source Map
 
-- `backend/app/api/v1/endpoints/timesheets.py`
-- `backend/app/services/timesheet_service.py`
-- `backend/app/models.py`
-- `frontend/src/pages/Timesheets.jsx`
+- `backend/app/api/v1/endpoints/lesson_approvals.py`
+- `backend/app/services/lesson_approval_service.py`
+- `backend/app/scheduler/infrastructure/operations.py`
+- `backend/app/scheduler/domain/eligibility.py`
+- `frontend/src/pages/LessonApprovals.jsx`
+- `frontend/src/features/operations/lessonApprovals.js`
 - `frontend/src/pages/MyProgress.jsx`
-- Tests: `backend/tests/integration/committed/test_module_progress.py`, `backend/tests/integration/committed/test_timesheets.py`, `backend/tests/integration/committed/test_timesheets_v1.py`, `backend/tests/integration/committed/test_joint_lesson_timesheets.py`, `frontend/src/test/weekSubmission.test.js`
+- Tests: `backend/tests/integration/committed/test_lesson_approval.py`, `backend/tests/integration/committed/test_module_progress.py`, `frontend/src/test/LessonApprovals.test.jsx`, `frontend/src/test/lessonApprovals.test.js`, `frontend/src/test/LessonLogModal.test.jsx`
 
 ## Related Documents
 
+- [Lesson Approval tech spec](LESSON_APPROVAL_TECH_SPEC.md)
 - [Lesson Execution](LESSON_EXECUTION.md)
 - [Professional Education](../02_domain_model/PROFESSIONAL_EDUCATION.md)

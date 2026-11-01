@@ -229,7 +229,7 @@ downgrade the additive database migration during rollback.
    If queued jobs are old, treat that as an operational signal and verify the
    broker/dispatcher and worker on the same SHA; queued age alone does not
    justify failing a job.
-6. Test contact delivery, authentication, invitations, schedule approval, occurrence decisions, and timesheets.
+6. Test contact delivery, authentication, invitations, schedule approval, occurrence decisions, and lesson approvals.
 7. Test `/`, `/login`, `/register`, `/dashboard`, `/schedules`, `/my-schedules`, `/absences`, and `/cookies` after refresh.
 8. Verify content negotiation on the Pages host with `curl`.
    - `curl -sI -H 'Accept: text/html;q=1,text/markdown;q=0.1' https://cronos.pt/` returns `text/html`.

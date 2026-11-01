@@ -15,7 +15,7 @@ No previous repository knowledge is required.
 ## What the System Does
 
 Cronos supports Portuguese Professional Education (*Ensino Profissional*).
-It manages curriculum, teacher availability, schedules, lesson logs (*Sumários*), absences (*Faltas*), substitutions (*Substituições*), progress, and timesheets.
+It manages curriculum, teacher availability, schedules, lesson logs (*Sumários*), absences (*Faltas*), substitutions (*Substituições*), lesson approval, and progress.
 
 The application uses one React SPA, one FastAPI API, PostgreSQL, Redis, and Celery processes.
 
@@ -48,7 +48,7 @@ Schedules must account for resource conflicts, availability, calendar events, ex
 8. An administrator reviews the draft and approves or rejects it.
 9. The first real approval changes the dashboard from `PREPARATION` to `OPERATIONAL`.
 10. Teachers record `COMPLETED` or `OCCURRENCE` lesson logs.
-11. Administrators decide occurrences and review debt, recovery, progress, and timesheets.
+11. Administrators decide occurrences and approve lessons, and review debt, recovery, and progress.
 
 ## Contracts and Invariants
 
@@ -64,7 +64,7 @@ Schedules must account for resource conflicts, availability, calendar events, ex
 - Job: `QUEUED` -> `RUNNING` -> `VALIDATING` -> `SUCCEEDED`; it can also end `CANCELLED`, `STALE`, `FAILED`, `INFEASIBLE`, or `INCONCLUSIVE`.
 - Proposal: `PENDING` -> `APPROVED`, `REJECTED`, `STALE`, or `SUPERSEDED`.
 - Schedule version: `CANDIDATE` -> `ACTIVE` -> `SUPERSEDED`.
-- Timesheet: `OPEN` -> `SUBMITTED` -> `APPROVED`; approval can return to `OPEN`.
+- Lesson log: the teacher sends `SUBMITTED`; the administrator approves (`COMPLETED`) or rejects (`REJECTED`).
 
 The `CHECK` constraints in `backend/alembic/versions/0001_scheduler_v1_baseline.py` own these state lists.
 The [Scheduler V1 Tech Spec](../03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md#states-and-transitions) explains them.

@@ -63,8 +63,8 @@ With `--scope all`, `fast` forwards the same arguments to pytest and Vitest. Use
 Examples:
 
 ```bash
-node scripts/test.mjs fast --scope backend -- -k timesheet
-node scripts/test.mjs fast --scope frontend -- src/test/weekSubmission.test.js
+node scripts/test.mjs fast --scope backend -- -k lesson_approval
+node scripts/test.mjs fast --scope frontend -- src/test/lessonApprovals.test.js
 node scripts/test.mjs integration -- -k occurrences
 node scripts/test.mjs e2e -- -g "availability matrix"
 ```
