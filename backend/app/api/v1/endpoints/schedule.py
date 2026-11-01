@@ -304,6 +304,7 @@ async def upsert_operational_lesson_log(
             operational_block_id=operational_block_id,
             payload=payload,
             now_utc=datetime.now(UTC),
+            requires_approval=not is_admin,
         )
     except operations.OperationsError as exc:
         _raise_operations_error(exc)
@@ -342,6 +343,7 @@ async def upsert_scheduler_v1_lesson_log(
             now_utc=datetime.now(UTC),
             planning_relevant=payload.status == "OCCURRENCE",
             absent_class_ids=payload.absent_class_ids,
+            requires_approval=not is_admin,
         )
     except operations.OperationsError as exc:
         _raise_operations_error(exc)

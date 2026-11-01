@@ -53,6 +53,8 @@ SUBSTITUTION_LIKE = "substitution:{occurrence_id}:%"
 JOINT_ABSENT_NOTE = "Turma ausente"
 # Block reason of every slot in a pending proposal preview (read-only).
 PROPOSAL_PREVIEW_BLOCK = "proposal_preview"
+# Lesson logs the administrator has not approved: sent by the teacher or rejected.
+UNAPPROVED_LOG_STATUSES = ("SUBMITTED", "REJECTED")
 
 
 class OperationsError(ValueError):
@@ -130,6 +132,8 @@ def _week_log_states(log: SchedulerLessonLogV1 | None) -> tuple[str | None, str 
         return None, None
     if log.status == "REVOKED":
         return "REVOKED", "PENDING"
+    if log.status in UNAPPROVED_LOG_STATUSES:
+        return None, log.status
     return log.decision or "PENDING", log.status
 
 
@@ -551,13 +555,15 @@ async def week_schedule(
                 else None
             ),
             "occurrence_decided_at": log.decided_at if log is not None else None,
-            "can_create_occurrence": log is None or log.status == "REVOKED",
+            "can_create_occurrence": log is None
+            or log.status in ("REVOKED", *UNAPPROVED_LOG_STATUSES),
             "can_decide_occurrence": False,
             "lesson_log_id": log.id if log else None,
             "lesson_log_status": lesson_log_status,
             "lesson_log_summary": log.summary if log else None,
             "lesson_log_notes": log.notes if log else None,
             "lesson_log_logged_at": log.logged_at if log else None,
+            "rejection_reason": log.rejection_reason if log else None,
             "is_substituted_block": False,
             "credit_minutes": lesson.credit_minutes,
             "slices": [
@@ -669,6 +675,7 @@ async def week_schedule(
                 "lesson_log_summary": block_log.summary if block_log else None,
                 "lesson_log_notes": block_log.notes if block_log else None,
                 "lesson_log_logged_at": block_log.logged_at if block_log else None,
+                "rejection_reason": block_log.rejection_reason if block_log else None,
                 "is_substituted_block": True,
                 "credit_minutes": source_lesson.credit_minutes,
                 "slices": [],
@@ -1036,6 +1043,13 @@ async def _completion_credits(
     return credits
 
 
+def _clear_review(log: SchedulerLessonLogV1 | models.LessonLog) -> None:
+    """A submitted lesson starts a new review: the previous decision no longer applies."""
+    log.reviewed_at = None
+    log.reviewed_by_membership_id = None
+    log.rejection_reason = None
+
+
 async def _apply_lesson_log(
     db: AsyncSession,
     organization_id: int,
@@ -1143,6 +1157,8 @@ async def _apply_lesson_log(
         log.logged_by_membership_id = membership_id
         log.logged_at = now_utc
         log.updated_at = now_utc
+        if status == "SUBMITTED":
+            _clear_review(log)
     return credited, revision
 
 
@@ -1160,6 +1176,7 @@ async def record_lesson_log(
     allow_decision_override: bool = False,
     absent_class_ids: Sequence[int] = (),
     include_siblings: bool = True,
+    requires_approval: bool = False,
 ) -> dict:
     """Register a lesson and move the v1 ledger of every sibling class.
 
@@ -1169,7 +1186,9 @@ async def record_lesson_log(
     the same summary and notes. The full sibling set is locked by ``id`` and
     every write happens in one transaction (J12). ``include_siblings=False``
     applies the log to the given lesson only, which the occurrence decision
-    uses to complete a single member class.
+    uses to complete a single member class. ``requires_approval`` is the
+    teacher path: a completed lesson waits as ``SUBMITTED`` and earns no credit
+    until the administrator approves it.
     """
     if status not in ("COMPLETED", "OCCURRENCE"):
         raise OperationsError("invalid_lesson_log_status", "Estado de aula inválido.")
@@ -1213,6 +1232,12 @@ async def record_lesson_log(
         raise OperationsError(
             "lesson_withdrawn", "A aula foi retirada por fluxo de estágio.", status_code=409
         )
+    if requires_approval and any(row.status == "COMPLETED" for row in logs):
+        raise OperationsError(
+            "lesson_approved",
+            "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
+            status_code=409,
+        )
     if status == "COMPLETED":
         for row in siblings:
             if class_by_lesson[row.id] in absent:
@@ -1222,11 +1247,16 @@ async def record_lesson_log(
                     "lesson_not_finished",
                     "Só pode concluir esta aula depois do seu término.",
                 )
+    # The status the present classes receive: a teacher's completion waits for review.
+    present_status = "SUBMITTED" if requires_approval and status == "COMPLETED" else status
+    target_by_lesson = {
+        row.id: "OCCURRENCE" if class_by_lesson[row.id] in absent else present_status
+        for row in siblings
+    }
     for row in siblings:
-        target_status = "OCCURRENCE" if class_by_lesson[row.id] in absent else status
         _ensure_log_writable(
             logs_by_lesson.get(row.id),
-            target_status,
+            target_by_lesson[row.id],
             allow_decision_override=allow_decision_override,
         )
     sibling_contexts: dict[int, LessonContext] = {}
@@ -1237,7 +1267,7 @@ async def record_lesson_log(
             else await lesson_context(db, organization_id, row.id)
         )
     credits_by_lesson: dict[int, tuple[ModuleCredit, ...]] = {}
-    if status == "COMPLETED":
+    if present_status == "COMPLETED":
         present_classes = {class_id for class_id in class_ids if class_id not in absent}
         needs_credit = any(
             class_by_lesson[row.id] in present_classes
@@ -1258,10 +1288,11 @@ async def record_lesson_log(
     primary_credited = 0
     for row in siblings:
         class_id = class_by_lesson[row.id]
+        target_status = target_by_lesson[row.id]
         if class_id in absent:
-            target_status, target_summary, target_notes = "OCCURRENCE", None, JOINT_ABSENT_NOTE
+            target_summary, target_notes = None, JOINT_ABSENT_NOTE
         else:
-            target_status, target_summary, target_notes = status, summary, notes
+            target_summary, target_notes = summary, notes
         credited, revision = await _apply_lesson_log(
             db,
             organization_id,
@@ -1290,7 +1321,7 @@ async def record_lesson_log(
     # keeps the per-class ledger detail of a joint lesson.
     return {
         "lesson_id": lesson_id,
-        "status": status,
+        "status": present_status,
         "credited_minutes": primary_credited,
         "debt_minutes": 0,
         "revision": revision,
@@ -1511,7 +1542,81 @@ async def _upsert_block_log(
         log.notes = payload.notes
         log.logged_by_membership_id = membership_id
         log.logged_at = now_utc
+        if current == models.LessonLogStatus.SUBMITTED:
+            _clear_review(log)
     return log
+
+
+async def _ensure_blocks_not_approved(
+    db: AsyncSession, organization_id: int, block_ids: Sequence[int]
+) -> None:
+    """A teacher cannot change a lesson the administrator already approved (I04)."""
+    approved = await db.scalar(
+        select(models.LessonLog.id)
+        .where(
+            models.LessonLog.organization_id == organization_id,
+            models.LessonLog.operational_block_id.in_(block_ids),
+            models.LessonLog.status == models.LessonLogStatus.COMPLETED,
+        )
+        .limit(1)
+    )
+    if approved is not None:
+        raise OperationsError(
+            "lesson_approved",
+            "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
+            status_code=409,
+        )
+
+
+def _joint_absent_classes(
+    payload: schemas.LessonLogCreate,
+    block: models.OperationalScheduleBlock,
+    lesson_blocks: list[models.OperationalScheduleBlock],
+) -> frozenset[int]:
+    """Absent member classes of a lesson's substitute blocks; the registering block is present."""
+    absent = _resolve_absent_classes(
+        payload.absent_class_ids,
+        [row.class_id for row in lesson_blocks],
+        joint=len(lesson_blocks) > 1,
+    )
+    if block.class_id in absent:
+        raise OperationsError(
+            "absent_class_cannot_complete",
+            "A turma do bloco indicado está ausente. Conclua a partir de uma turma presente.",
+        )
+    return absent
+
+
+async def _submit_block_lesson(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    block: models.OperationalScheduleBlock,
+    lesson_blocks: list[models.OperationalScheduleBlock],
+    payload: schemas.LessonLogCreate,
+    membership_id: int,
+    now_utc: datetime,
+) -> models.LessonLog:
+    """Teacher submission of a substitute lesson: present blocks wait for review.
+
+    Writes no execution and cancels nothing. The absent member blocks of a joint
+    substitution stay active until the administrator decides on the whole lesson
+    (D10).
+    """
+    absent = _joint_absent_classes(payload, block, lesson_blocks)
+    submitted = payload.model_copy(update={"status": models.LessonLogStatus.SUBMITTED})
+    result_log: models.LessonLog | None = None
+    for row in lesson_blocks:
+        if row.class_id in absent:
+            continue
+        log = await _upsert_block_log(
+            db, organization_id, row.id, submitted, membership_id, now_utc
+        )
+        if row.id == block.id:
+            result_log = log
+    await db.flush()
+    await db.refresh(result_log)
+    return result_log
 
 
 async def _complete_joint_substitution(
@@ -1531,13 +1636,7 @@ async def _complete_joint_substitution(
     member class keeps its block cancelled and receives no credit. Every present
     class receives the same credit over the joint progress, never duplicated.
     """
-    class_ids = [row.class_id for row in joint_blocks]
-    absent = _resolve_absent_classes(payload.absent_class_ids, class_ids, joint=True)
-    if block.class_id in absent:
-        raise OperationsError(
-            "absent_class_cannot_complete",
-            "A turma do bloco indicado está ausente. Conclua a partir de uma turma presente.",
-        )
+    absent = _joint_absent_classes(payload, block, joint_blocks)
     present = [row for row in joint_blocks if row.class_id not in absent]
     absent_blocks = [row for row in joint_blocks if row.class_id in absent]
     assignment_ids = [row.substitute_curricular_assignment_id for row in present]
@@ -1627,8 +1726,13 @@ async def record_operational_lesson_log(
     operational_block_id: int,
     payload: schemas.LessonLogCreate,
     now_utc: datetime,
+    requires_approval: bool = False,
 ) -> models.LessonLog:
-    """Register execution of a v1-origin substitute block in the v1 ledger."""
+    """Register execution of a v1-origin substitute block in the v1 ledger.
+
+    ``requires_approval`` is the teacher path: a completed block is stored as
+    ``SUBMITTED`` and writes no execution until the administrator approves it.
+    """
     # Resolve the school year without locking, then take the state lock before
     # the mutable block and log rows (repository lock order: state -> logs).
     block = await db.scalar(
@@ -1656,6 +1760,9 @@ async def record_operational_lesson_log(
             "operational_occurrence_unsupported",
             "Blocos operacionais não podem originar novas ocorrências.",
         )
+    if requires_approval and status != "COMPLETED":
+        # A teacher only sends the lesson for approval (I03).
+        raise OperationsError("invalid_lesson_log_status", "Estado de aula inválido.")
     source_log = await db.scalar(
         select(SchedulerLessonLogV1).where(
             SchedulerLessonLogV1.id == block.source_v1_lesson_log_id,
@@ -1691,6 +1798,18 @@ async def record_operational_lesson_log(
             "Só pode concluir esta aula depois do seu término.",
         )
     joint_blocks = await _joint_substitute_blocks(db, organization_id, lesson)
+    if requires_approval:
+        await _ensure_blocks_not_approved(db, organization_id, [row.id for row in joint_blocks])
+        if status == "COMPLETED":
+            return await _submit_block_lesson(
+                db,
+                organization_id,
+                block=block,
+                lesson_blocks=joint_blocks,
+                payload=payload,
+                membership_id=membership_id,
+                now_utc=now_utc,
+            )
     if len(joint_blocks) > 1:
         return await _complete_joint_substitution(
             db,
@@ -1785,16 +1904,17 @@ async def record_operational_lesson_log(
             )
             block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
         else:
-            await _reverse_origin_executions(
-                db,
-                organization_id,
-                year_id,
-                assignment_id,
-                origin=origin,
-                membership_id=membership_id,
-                reason="Aula substituta revertida",
-                now_utc=now_utc,
-            )
+            if previous == models.LessonLogStatus.COMPLETED:
+                await _reverse_origin_executions(
+                    db,
+                    organization_id,
+                    year_id,
+                    assignment_id,
+                    origin=origin,
+                    membership_id=membership_id,
+                    reason="Aula substituta revertida",
+                    now_utc=now_utc,
+                )
             block.execution_status = models.OperationalBlockExecutionStatus.PENDING_LOG
     await db.flush()
     await db.refresh(log)

@@ -1989,6 +1989,7 @@ class WeekSlotRead(BaseModel):
     lesson_log_summary: str | None = None
     lesson_log_notes: str | None = None
     lesson_log_logged_at: datetime | None = None
+    rejection_reason: str | None = None
     # WBS V3 Fase 4: indicador de bloco de substituição
     is_substituted_block: bool = False
     # Scheduler v1: aula com identidade estável e várias parcelas modulares
