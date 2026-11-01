@@ -112,16 +112,17 @@ describe('Dashboard', () => {
     })
   })
 
-  it('summarises the school and the approved schedule without schedule conflicts', () => {
+  it('shows only the school counts, without ratios or schedule details', () => {
+    Object.assign(useDashboard().data.schedule_health, { classes_empty_week: 1 })
     renderWithRouter(<Dashboard />, { initialEntries: ['/dashboard'] })
 
     const overview = within(screen.getByTestId('schedule-health'))
-    expect(overview.getByText(/12 blocos, 4 por turma e 6 por professor no ano/)).toBeInTheDocument()
-    expect(overview.getByText(/14\/09\/2026/)).toBeInTheDocument()
-    expect(overview.getByText(/Inclui 1 turma arquivada/)).toBeInTheDocument()
-    expect(overview.getByText('professores por turma').closest('li')).toHaveTextContent('0,5 professores por turma')
+    expect(overview.getByRole('heading', { name: 'A escola em números' })).toBeInTheDocument()
     expect(screen.getByTestId('resource-classes')).toHaveTextContent('4')
-    expect(overview.getByText('Salas por tipo: Normal: 3 · Oficina: 2')).toBeInTheDocument()
+    expect(overview.getByText('1 turma sem aulas esta semana.')).toBeInTheDocument()
+    expect(overview.queryByText(/por turma/)).not.toBeInTheDocument()
+    expect(overview.queryByText(/Horário aprovado/)).not.toBeInTheDocument()
+    expect(overview.queryByText(/Salas por tipo/)).not.toBeInTheDocument()
     expect(screen.queryByText(/conflito/i)).not.toBeInTheDocument()
     expect(screen.getByText('Escola Exemplo')).toBeInTheDocument()
   })
@@ -268,8 +269,7 @@ describe('Dashboard', () => {
 
     expect(screen.getByText('O ano letivo começa a 02/11/2026. As tendências semanais aparecem a partir dessa semana.')).toBeInTheDocument()
     const overview = within(screen.getByTestId('schedule-health'))
-    expect(overview.queryByText(/turmas sem aulas/)).not.toBeInTheDocument()
-    expect(overview.queryByText(/esta semana/)).not.toBeInTheDocument()
+    expect(overview.queryByText(/sem aulas/)).not.toBeInTheDocument()
   })
 
   it('keeps the daily tasks visible when the trends fail to load', async () => {

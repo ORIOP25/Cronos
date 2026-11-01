@@ -91,19 +91,15 @@
 .dashboard-ranking__list a:hover span, .dashboard-ranking__list a:focus-visible span { text-decoration: underline; }
 .dashboard-ranking__list small { display: block; margin-left: 1.25rem; color: var(--cronos-ink-muted); font-size: .8125rem; }
 
-.school-overview__counts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0 0 16px; text-align: center; }
+.school-overview__counts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; text-align: center; }
 .school-overview__counts div { display: flex; flex-direction: column; }
 .school-overview__counts dt { order: 2; color: var(--cronos-ink-muted); font-size: .75rem; font-weight: 400; text-transform: uppercase; letter-spacing: .04em; }
 .school-overview__counts dd { order: 1; margin: 0; color: var(--cronos-ink); font: 700 1.6rem/1.2 var(--cronos-font-body); }
-.school-overview__ratios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0 0 12px; padding: 12px 0; border-top: 1px solid var(--cronos-border); border-bottom: 1px solid var(--cronos-border); list-style: none; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
-.school-overview__ratios strong { color: var(--cronos-ink); font-size: 1.1rem; }
-.school-overview__ratios li:nth-child(even) { text-align: right; }
-.school-overview__schedule, .school-overview__rooms { margin: 0 0 8px; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
-.school-overview__warning { color: var(--cronos-danger); }
+.school-overview__schedule { margin: 12px 0 0; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
+.school-overview__warning { margin: 12px 0 0; color: var(--cronos-danger); font-size: var(--cronos-text-small); font-weight: 600; }
 
 @media (max-width: 1100px) { .weekly-pulse__cards, .dashboard-rankings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
-  .weekly-pulse__cards, .dashboard-rankings, .school-overview__ratios { grid-template-columns: 1fr; }
-  .school-overview__ratios li:nth-child(even) { text-align: left; }
+  .weekly-pulse__cards, .dashboard-rankings { grid-template-columns: 1fr; }
   .school-overview__counts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
