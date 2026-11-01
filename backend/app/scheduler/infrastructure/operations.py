@@ -70,7 +70,7 @@ class ProposalPreviewNotFound(LookupError):
     """The proposal cannot be previewed: unknown, not pending, or outside the active year."""
 
 
-async def _active_year_and_version(db: AsyncSession, organization_id: int):
+async def active_year_and_version(db: AsyncSession, organization_id: int):
     year = await db.scalar(
         select(models.SchedulerSchoolYear).where(
             models.SchedulerSchoolYear.organization_id == organization_id,
@@ -226,7 +226,7 @@ async def week_schedule(
     Returns ``None`` when no v1 version is active so the caller can keep the
     legacy operational view during the transition.
     """
-    year, active_version = await _active_year_and_version(db, organization_id)
+    year, active_version = await active_year_and_version(db, organization_id)
     is_preview = proposal_id is not None
     if is_preview:
         version_id = await _proposal_preview_version_id(db, organization_id, year, proposal_id)
@@ -760,7 +760,7 @@ class LessonContext:
 
 
 async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int) -> LessonContext:
-    year, version = await _active_year_and_version(db, organization_id)
+    year, version = await active_year_and_version(db, organization_id)
     if year is None or version is None:
         raise OperationsError(
             "scheduler_not_published",
@@ -1475,7 +1475,7 @@ async def _reverse_origin_executions(
         next_revision += 1
 
 
-async def _joint_substitute_blocks(
+async def joint_substitute_blocks(
     db: AsyncSession, organization_id: int, lesson: SchedulerLessonV1
 ) -> list[models.OperationalScheduleBlock]:
     """Active substitute blocks of every sibling of one logical lesson (J14)."""
@@ -1797,7 +1797,7 @@ async def record_operational_lesson_log(
             "lesson_not_finished",
             "Só pode concluir esta aula depois do seu término.",
         )
-    joint_blocks = await _joint_substitute_blocks(db, organization_id, lesson)
+    joint_blocks = await joint_substitute_blocks(db, organization_id, lesson)
     if requires_approval:
         await _ensure_blocks_not_approved(db, organization_id, [row.id for row in joint_blocks])
         if status == "COMPLETED":

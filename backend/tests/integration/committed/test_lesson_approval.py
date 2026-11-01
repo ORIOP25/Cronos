@@ -87,7 +87,9 @@ def _headers(clerk_user_id: str) -> dict[str, str]:
 async def _log_of(db_session, lesson_id: int) -> SchedulerLessonLogV1 | None:
     await db_session.commit()
     return await db_session.scalar(
-        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson_id)
+        select(SchedulerLessonLogV1)
+        .where(SchedulerLessonLogV1.lesson_id == lesson_id)
+        .execution_options(populate_existing=True)
     )
 
 
@@ -304,3 +306,256 @@ async def test_joint_substitution_submission_keeps_absent_blocks_and_writes_no_e
         [assignments[seed.class_.id].id, assignments[class_b.id].id],
     )
     assert sum(sum(row.values()) for row in executed.values()) == 0
+
+
+async def _submit(async_client, lesson_id: int, clerk_user_id: str, **payload):
+    body = {"status": "COMPLETED", "summary": "Aula dada.", "notes": None, **payload}
+    response = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson_id}/log",
+        json=body,
+        headers=_headers(clerk_user_id),
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
+async def _decide_over_http(async_client, clerk_user_id: str, *, decision: str, items, reason=None):
+    return await async_client.post(
+        "/api/v1/lesson-approvals/decisions",
+        json={
+            "decision": decision,
+            "reason": reason,
+            "items": [{"kind": kind, "id": item_id} for kind, item_id in items],
+        },
+        headers=_headers(clerk_user_id),
+    )
+
+
+async def _teacher_membership_id(db_session, seed) -> int:
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    return teacher.organization_membership_id
+
+
+async def test_approval_credits_the_submitted_lesson_to_the_teacher(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="aprova")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1001")
+    await _submit(async_client, lesson.id, "aprova_teacher")
+
+    response = await _decide_over_http(
+        async_client, "aprova_admin", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"decided": 1}
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "COMPLETED"
+    assert log.logged_by_membership_id == await _teacher_membership_id(db_session, seed)
+    assert log.reviewed_by_membership_id == seed.membership.id
+    assert log.reviewed_at is not None
+    executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
+
+
+async def test_rejection_returns_the_lesson_until_the_teacher_resubmits(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="rejeita")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1101")
+    await _submit(async_client, lesson.id, "rejeita_teacher")
+
+    response = await _decide_over_http(
+        async_client,
+        "rejeita_admin",
+        decision="REJECT",
+        items=[("lesson", lesson.id)],
+        reason="Falta o sumário.",
+    )
+
+    assert response.status_code == 200, response.text
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "REJECTED"
+    assert log.rejection_reason == "Falta o sumário."
+    assert log.reviewed_by_membership_id == seed.membership.id
+    assert await _execution_count(db_session) == 0
+
+    await _submit(async_client, lesson.id, "rejeita_teacher", summary="Sumário completo.")
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "SUBMITTED"
+    assert log.rejection_reason is None
+    assert log.reviewed_at is None
+    assert log.reviewed_by_membership_id is None
+
+
+async def test_batch_with_a_decided_item_changes_nothing(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="lote")
+    first = await _add_past_lesson(db_session, seed, version, key="1201")
+    second = await _add_past_lesson(
+        db_session, seed, version, key="1202", start=PAST_START + timedelta(hours=1)
+    )
+    await _submit(async_client, first.id, "lote_teacher")
+    await _submit(async_client, second.id, "lote_teacher")
+    first_done = await _decide_over_http(
+        async_client, "lote_admin", decision="APPROVE", items=[("lesson", first.id)]
+    )
+    assert first_done.status_code == 200, first_done.text
+
+    response = await _decide_over_http(
+        async_client,
+        "lote_admin",
+        decision="APPROVE",
+        items=[("lesson", second.id), ("lesson", first.id)],
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "lesson_not_pending"
+    log = await _log_of(db_session, second.id)
+    assert log.status == "SUBMITTED"
+    assert await _execution_count(db_session) == 1
+
+
+async def test_joint_lesson_approval_credits_the_present_class_only(db_session, async_client):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="jointa_admin", clerk_org_id="jointa_org"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson_a, lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="1301", start=PAST_START
+    )
+    await create_teacher_user(
+        db_session,
+        clerk_user_id="jointa_teacher",
+        org_id=seed.organization.id,
+        teacher_id=seed.assignment.teacher_id,
+    )
+    await db_session.commit()
+    await _submit(async_client, lesson_a.id, "jointa_teacher", absent_class_ids=[class_b.id])
+
+    response = await _decide_over_http(
+        async_client, "jointa_admin", decision="APPROVE", items=[("lesson", lesson_a.id)]
+    )
+
+    assert response.status_code == 200, response.text
+    assert (await _log_of(db_session, lesson_a.id)).status == "COMPLETED"
+    assert (await _log_of(db_session, lesson_b.id)).status == "OCCURRENCE"
+    executed_a = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed_a[seed.assignment.id].values()) == lesson_a.credit_minutes
+    executed_b = await load_executed_minutes(db_session, seed.organization.id, [assignment_b.id])
+    assert sum(executed_b.get(assignment_b.id, {}).values()) == 0
+
+
+async def test_joint_substitution_approval_completes_present_and_cancels_absent(
+    db_session, async_client
+):
+    seed, class_b, lesson_a, teacher, assignments, blocks = await _joint_substitution(
+        db_session, prefix="jsub"
+    )
+    block_a, block_b = blocks[seed.class_.id], blocks[class_b.id]
+    await record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=teacher.organization_membership_id,
+        operational_block_id=block_a.id,
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED,
+            summary="Inglês dado.",
+            notes=None,
+            absent_class_ids=[class_b.id],
+        ),
+        now_utc=lesson_a.ends_at,
+        requires_approval=True,
+    )
+    await db_session.commit()
+    listed = await async_client.get("/api/v1/lesson-approvals/", headers=_headers("jsub_admin"))
+    assert listed.status_code == 200, listed.text
+    [pending] = listed.json()
+    assert pending["kind"] == "operational_block"
+    assert pending["id"] == block_a.id
+    assert pending["class_names"] == [seed.class_.name]
+
+    response = await _decide_over_http(
+        async_client, "jsub_admin", decision="APPROVE", items=[("operational_block", block_a.id)]
+    )
+
+    assert response.status_code == 200, response.text
+    await db_session.refresh(block_a)
+    await db_session.refresh(block_b)
+    assert block_a.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
+    assert block_b.status == models.OperationalBlockStatus.CANCELLED
+    log = await db_session.scalar(
+        select(models.LessonLog).where(models.LessonLog.operational_block_id == block_a.id)
+    )
+    assert log.status == models.LessonLogStatus.COMPLETED
+    assert log.reviewed_by_membership_id == seed.membership.id
+    executed = await load_executed_minutes(
+        db_session,
+        seed.organization.id,
+        [assignments[seed.class_.id].id, assignments[class_b.id].id],
+    )
+    assert sum(executed[assignments[seed.class_.id].id].values()) == lesson_a.credit_minutes
+    assert sum(executed.get(assignments[class_b.id].id, {}).values()) == 0
+
+
+async def test_decision_on_another_organization_is_not_found_and_writes_nothing(
+    db_session, async_client
+):
+    await _seed_school(db_session, prefix="tenant_a")
+    seed_b, version_b = await _seed_school(db_session, prefix="tenant_b")
+    foreign = await _add_past_lesson(db_session, seed_b, version_b, key="1401")
+    await _submit(async_client, foreign.id, "tenant_b_teacher")
+
+    response = await _decide_over_http(
+        async_client, "tenant_a_admin", decision="APPROVE", items=[("lesson", foreign.id)]
+    )
+
+    assert response.status_code == 404, response.text
+    assert (await _log_of(db_session, foreign.id)).status == "SUBMITTED"
+    assert await _execution_count(db_session) == 0
+
+
+async def test_teacher_cannot_list_or_decide_lesson_approvals(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="perm")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1501")
+    await _submit(async_client, lesson.id, "perm_teacher")
+
+    listed = await async_client.get("/api/v1/lesson-approvals/", headers=_headers("perm_teacher"))
+    decided = await _decide_over_http(
+        async_client, "perm_teacher", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+
+    assert listed.status_code == 403, listed.text
+    assert decided.status_code == 403, decided.text
+    assert (await _log_of(db_session, lesson.id)).status == "SUBMITTED"
+
+
+async def test_rejection_without_a_reason_is_refused(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="motivo")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1601")
+    await _submit(async_client, lesson.id, "motivo_teacher")
+
+    for reason in (None, "   "):
+        response = await _decide_over_http(
+            async_client,
+            "motivo_admin",
+            decision="REJECT",
+            items=[("lesson", lesson.id)],
+            reason=reason,
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "rejection_reason_required"
+    assert (await _log_of(db_session, lesson.id)).status == "SUBMITTED"
+
+
+async def test_pending_list_shows_the_submitted_lesson_in_school_time(db_session, async_client):
+    seed, version = await _seed_school(db_session, prefix="lista")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1701")
+    await _submit(async_client, lesson.id, "lista_teacher")
+
+    response = await async_client.get("/api/v1/lesson-approvals/", headers=_headers("lista_admin"))
+
+    assert response.status_code == 200, response.text
+    [item] = response.json()
+    local_start = PAST_START.astimezone(ZoneInfo(seed.year.timezone))
+    assert item["kind"] == "lesson"
+    assert item["id"] == lesson.id
+    assert item["start_time"] == local_start.strftime("%H:%M")
+    assert item["class_names"] == [seed.class_.name]
+    assert item["subject_name"] == seed.subject.name
+    assert item["teacher_id"] == seed.assignment.teacher_id

@@ -12,6 +12,7 @@ from app.api.v1.endpoints import (
     imports,
     joint_lesson_groups,
     legal,
+    lesson_approvals,
     members,
     occurrences,
     org_settings,
@@ -56,6 +57,11 @@ api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytic
 api_router.include_router(courses.router, prefix="/courses", tags=["courses"])
 api_router.include_router(org_settings.router, prefix="/school", tags=["Configurações da Escola"])
 api_router.include_router(occurrences.router, prefix="/occurrences", tags=["Ocorrências de Aulas"])
+api_router.include_router(
+    lesson_approvals.router,
+    prefix="/lesson-approvals",
+    tags=["Aprovação de aulas"],
+)
 api_router.include_router(dashboard.router, tags=["Dashboard"])
 api_router.include_router(readiness.router, prefix="/readiness", tags=["Prontidão"])
 api_router.include_router(webhooks.router, prefix="/webhooks", tags=["Webhooks"])
