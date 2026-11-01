@@ -33,8 +33,12 @@ export function shouldThrottle({ projected, isPrivate }) {
   return isPrivate && projected > THROTTLE_AT
 }
 
-// Workflow names come from the API: keep them to plain text in logs and summaries.
-export const printable = (text) => String(text).replace(/[^\p{L}\p{N} ._()/-]/gu, ' ')
+// Workflow names come from the API. The report only prints these fixed labels.
+const WORKFLOWS = ['CI', 'Deploy check', 'Nightly']
+export function workflowLabel({ name, path }) {
+  if (path?.startsWith('dynamic/')) return 'Dependabot'
+  return WORKFLOWS.find((known) => known === name) ?? 'Outro'
+}
 
 async function github(fetchImpl, token, path) {
   const response = await fetchImpl(`${API}${path}`, {
@@ -62,13 +66,13 @@ export async function collectMonth({ repo, token, now = new Date(), fetchImpl = 
     const { jobs } = await github(fetchImpl, token, `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)
     const runMinutes = jobs.reduce((sum, item) => sum + billedMinutes(item), 0)
     // Dependabot's own update jobs run as dynamic workflows with long names.
-    const label = run.path?.startsWith('dynamic/') ? 'Dependabot' : printable(run.name)
+    const label = workflowLabel(run)
     byWorkflow[label] = (byWorkflow[label] ?? 0) + runMinutes
     minutes += runMinutes
   }
   const query = encodeURIComponent(`repo:${repo} is:pr is:merged merged:>=${monthStart}`)
   const { total_count: mergedPullRequests } = await github(fetchImpl, token, `/search/issues?q=${query}&per_page=1`)
-  return { isPrivate, minutes, runs: runs.length, byWorkflow, mergedPullRequests }
+  return { isPrivate: Boolean(isPrivate), minutes, runs: runs.length, byWorkflow, mergedPullRequests: Number(mergedPullRequests) }
 }
 
 function localToken() {

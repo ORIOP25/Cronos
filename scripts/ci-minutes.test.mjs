@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { billedMinutes, collectMonth, forecast, printable, shouldThrottle } from './ci-minutes.mjs'
+import { billedMinutes, collectMonth, forecast, shouldThrottle, workflowLabel } from './ci-minutes.mjs'
 
 const job = (seconds, conclusion = 'success') => ({
   conclusion,
@@ -60,7 +60,8 @@ test('the month total sums the billed jobs of every run created this month', asy
   })
 })
 
-test('workflow names from the API reach the log as plain text', () => {
-  assert.equal(printable('CI\n::error::fake`x`'), 'CI   error  fake x ')
-  assert.equal(printable('Deploy check'), 'Deploy check')
+test('the report prints only fixed workflow labels, never text from the API', () => {
+  assert.equal(workflowLabel({ name: 'Deploy check', path: '.github/workflows/deploy-check.yml' }), 'Deploy check')
+  assert.equal(workflowLabel({ name: 'CI\n::error::fake', path: '.github/workflows/x.yml' }), 'Outro')
+  assert.equal(workflowLabel({ name: 'pip in /backend for filelock', path: 'dynamic/dependabot/dependabot-updates' }), 'Dependabot')
 })

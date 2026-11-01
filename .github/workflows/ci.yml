@@ -742,12 +742,14 @@ jobs:
           retention-days: 7
 
   # Weekly run only: the long CP-SAT proofs, including the realistic pilot
-  # school at a full year of lessons.
+  # school at a full year of lessons. The construction equivalence campaign
+  # stays a manual campaign: it needs a frozen local base (see the Command
+  # Reference).
   slow-solver:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.slow_solver == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -762,7 +764,10 @@ jobs:
           --no-binary=standardwebhooks -r requirements-dev.txt
       - name: Test the long solver proofs
         working-directory: backend
-        run: python -m pytest -q -m slow_solver tests/unit --junitxml=slow-solver-results.xml
+        run: >-
+          python -m pytest -q -m slow_solver tests/unit
+          --ignore=tests/unit/test_scheduler_construction_campaign_v1.py
+          --junitxml=slow-solver-results.xml
       - name: Upload solver report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

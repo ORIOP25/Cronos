@@ -98,7 +98,7 @@ This prevents organization activation during a sign-in navigation while the brow
 | `e2e-runtime` | 25 min | The plan asks for it | Native PostgreSQL/Redis. Runs `test_worker_process_recovery.py` and the 48-class CP-SAT cases. A script fails the job if fewer than 10 cases were collected, if any case was skipped or failed, or if one of the required case names is missing. |
 | `full-backend` | 60 min | Scheduled runs | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit (without `slow_solver`), integration and contract corpus with the 70 percent coverage gate. |
 | `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
-| `slow-solver` | 180 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school. |
+| `slow-solver` | 60 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school, except the manual [construction equivalence campaign](../00_getting_started/COMMAND_REFERENCE.md#manual-construction-equivalence-campaign). |
 
 A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A failed `plan` job makes every pull request job run.
 
