@@ -5,7 +5,7 @@
 A CI passa a correr só o que cada alteração precisa e a gastar no máximo 3 000 minutos do GitHub Actions por mês.
 Os testes que saíram da CI voltam a correr, todas as noites ou todas as semanas, sem tornar os PRs mais lentos.
 
-**Estado:** pronto para implementação. **Base:** `main` em `d0c2b5e6`. Sem migração Alembic.
+**Estado:** em implementação. Os PR 1 e PR 2 do WBS entram juntos num só PR (D03), com a rede noturna e a seleção no mesmo merge. **Base:** `main` em `093e91c9`. Sem migração Alembic.
 **Origem:** conversa com o responsável de produto em 1 de novembro de 2026. O repositório volta a privado nesse dia, com o limite de 3 000 minutos do plano GitHub Pro.
 A execução vive no [WBS](CI_TEST_BUDGET_WBS.md).
 
@@ -72,6 +72,10 @@ Dos 84 commits `fix` em `main`, cerca de 17 corrigiram o motor numa escola real 
 | T09 | Travão automático: se a previsão do mês passar de 2 700 minutos, a execução semanal não corre e a noturna corre só o `e2e` completo, até ao fim do mês. |
 | T10 | Um relatório local (`scripts/ci-minutes.mjs`) mostra os minutos do mês, o ritmo diário, a previsão e o número de PRs. Corre no PC, não gasta minutos. |
 | T11 | O Dependabot passa a mensal e agrupa as atualizações de cada ecossistema num só PR. |
+| T13 | Uma folha de estilos partilhada (`frontend/src/styles/`, `index.css`) corre o `frontend` e o teste rápido, que abre todas as rotas de administrador e professor. As folhas de uma área seguem essa área. |
+| T14 | Um teste de script (`scripts/*.test.mjs`) corre só o `frontend`, que tem o `test:scripts`. O script em si muda a forma como a CI corre e corre tudo. |
+| T15 | A tarefa de manutenção de privacidade corre o `backend` e o job de browser, que prova a tarefa na imagem de produção. |
+| T16 | A execução noturna corre `e2e-browser` completo, `full-backend` e `full-frontend`; não repete o `backend`, o `frontend` nem o `e2e-runtime` críticos, que os PRs já correm. |
 | T12 | Escada de confiança para testes novos, por esta ordem: fluxo real no browser; pedido HTTP à API com PostgreSQL real; cenário realista do motor; teste unitário só para regras puras do domínio. Um teste que simula a base de dados ou o cliente HTTP para verificar chamadas internas não é aceite. |
 
 ### Âmbito
@@ -158,7 +162,9 @@ Ficheiros partilhados (correm tudo, T02): `frontend/src/App.jsx`, `main.jsx`, `a
 | Só documentação, skills ou `.md` | não | não | não | não |
 | `frontend/` de uma área | não | sim | não | specs da área + smoke |
 | `backend/` de uma área | sim | não | só `horarios` | specs da área + smoke |
-| `backend/app/scheduler` ou `backend/tests` do motor | sim | não | sim | não |
+| `backend/app/scheduler`, ou teste de backend do motor ou dos workers | sim | não | sim | não |
+| Outro teste de backend, teste unitário de frontend ou teste de script | só o lado do teste | só o lado do teste | não | não |
+| Folha de estilos partilhada (T13) | não | sim | não | smoke |
 | Ficheiro partilhado, CI, scripts, Docker ou desconhecido | sim | sim | sim | `all` |
 | Execução noturna vermelha | sim | sim | sim | `all` |
 

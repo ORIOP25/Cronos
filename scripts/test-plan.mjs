@@ -225,13 +225,17 @@ function parseFlags(argv) {
   return flags
 }
 
-// CI: `--base <sha> --head <sha> --nightly-green true|false`. A missing base
-// or an unreadable diff gives the complete plan.
+// CI: `--base <sha> --head <sha> --nightly-green true|false` compares two
+// commits of a shallow checkout. Locally, `--base origin/main` alone also
+// counts uncommitted and untracked files since the branch point. A missing
+// base or an unreadable diff gives the complete plan.
 function main(argv) {
   const flags = parseFlags(argv)
   let changedPaths = []
   try {
-    if (flags.base && !/^0+$/.test(flags.base)) changedPaths = git(['diff', '--name-only', flags.base, flags.head || 'HEAD'])
+    if (flags.base && !/^0+$/.test(flags.base)) {
+      changedPaths = flags.head ? git(['diff', '--name-only', flags.base, flags.head]) : localChangedPaths(flags.base)
+    }
   } catch (error) {
     console.error(`::warning::diff unavailable: ${error.message}`)
   }

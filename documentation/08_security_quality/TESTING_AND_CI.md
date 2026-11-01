@@ -7,11 +7,13 @@ After every push to `main`, the separate Deploy check workflow confirms that pro
 There is no separate production test campaign.
 
 Cronos runs backend, frontend, and end-to-end suites through one root runner.
-GitHub Actions enforces the same gates on every pull request and on every push to `main`.
-A push to `main` skips the suites when its merged pull request head has the same tree and already passed `backend`, `frontend`, `e2e-runtime` and `e2e-browser`.
-Any other push to `main` runs every gate again.
-A feature branch with an open pull request runs the full pipeline once through the pull request, instead of a second identical push run.
+GitHub Actions runs on every pull request that is ready for review and on every push to `main`.
+A pull request runs only the jobs and browser journeys that its changed files need (see [Test plan](#test-plan)).
+The `Nightly` workflow runs everything a pull request can leave out, every night that `main` changed (see [Nightly and weekly runs](#nightly-and-weekly-runs)).
+A push to `main` skips the suites when its merged pull request head has the same tree and its CI run succeeded. Any other push to `main` runs the plan of its own diff.
+A draft pull request runs no job. Marking it ready for review runs the plan once.
 A branch pushed without a pull request has no automatic CI and requires an explicit manual `workflow_dispatch` checkpoint.
+The [CI Test Budget](CI_TEST_BUDGET_TECH_SPEC.md) plan keeps the monthly use within the 3 000 GitHub Actions minutes of a private repository.
 
 ## Quick start
 
@@ -61,7 +63,7 @@ The optional full run uses `-n 4 --dist=loadscope` and keeps the rate-limited co
 The 48-class correctness test `tests/unit/test_scheduler_typology_v1.py::test_forty_eight_classes_generate_a_complete_valid_schedule` runs the real CP-SAT solver.
 It uses the production 900-second safety budget and stops at the first complete candidate.
 It validates curricular coverage and completion dates. Short optimization deadlines must not make correctness depend on host load.
-It carries the `slow_solver` marker. `fast` skips it, and the `e2e-runtime` CI job runs it by node id.
+It carries the `slow_solver` marker. `fast` skips it, the `e2e-runtime` CI job runs it by node id, and the weekly `slow-solver` job runs every `slow_solver` case.
 The pilot-school case `test_the_availability_fixture_completes_forty_eight_classes_before_the_preferred_end` follows the same rule. It proves that `construct_schedule` completes the 48-class [availability priority](../03_scheduler_engine/AVAILABILITY_PRIORITY_TECH_SPEC.md) fixture before the preferred end date.
 Run it locally only to diagnose a failure of that job: `node scripts/test.mjs fast --scope backend -- -m slow_solver`.
 During a TDD cycle, select the files you changed with `node scripts/test.mjs fast --scope backend -- -k <expression>`.
@@ -85,19 +87,71 @@ This prevents organization activation during a sign-in navigation while the brow
 
 ## CI gates
 
-`.github/workflows/ci.yml` runs on every pull request, every push to `main` and on manual `workflow_dispatch`. Concurrent runs of the same ref cancel the older one. Permissions are `contents: read`. Python is 3.14 and Node is 24.
+`.github/workflows/ci.yml` runs on pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, manual `workflow_dispatch`, and `workflow_call` from `nightly.yml`. Concurrent runs of the same ref cancel the older one. Permissions are `contents: read`. Python is 3.14 and Node is 24.
 
-| Job | Timeout | What it enforces |
-| :--- | ---: | :--- |
-| `already-verified` | default | On a push to `main` only. Looks up the merged pull request of the pushed commit and reports `verified=true` when that head has the same Git tree and the `backend`, `frontend`, `e2e-runtime` and `e2e-browser` checks all succeeded. |
-| `backend` | 45 min | PostgreSQL 18 and Redis 8.2 services, pinned by digest. Provisions roles and xdist databases. Installs locked dependencies; runs dependency audits, Ruff, Alembic upgrade/check/reset, trigger and integrity audits, and the backend critical gate. Fork pull requests also build the runtime image and verify the privacy task. |
-| `frontend` | 20 min | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then `node scripts/loc-report.mjs`. |
-| `e2e-browser` | 30 min | Skipped for Dependabot and fork pull requests (it needs Clerk). Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker scheduler-supervisor frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` and `capacity-smoke`. |
-| `e2e-runtime` | 25 min | Needs no Clerk or provider credential, so it runs on every pull request. Native PostgreSQL/Redis. Runs `npm run lint`, `audit:production`, `test:scripts`, `lint:dead-code`, `lint:dead-code:production` and `build`; then `test_worker_process_recovery.py`, `test_forty_eight_classes_generate_a_complete_valid_schedule` and `test_the_availability_fixture_completes_forty_eight_classes_before_the_preferred_end`. A script fails the job if fewer than 10 cases were collected, if any case was skipped or failed, or if one of the four required case names is missing. |
+| Job | Timeout | Runs when | What it enforces |
+| :--- | ---: | :--- | :--- |
+| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. |
+| `backend` | 45 min | The plan asks for it | PostgreSQL 18 and Redis 8.2 services, pinned by digest. Provisions roles and xdist databases. Installs locked dependencies; runs dependency audits, Ruff, Alembic upgrade/check/reset, trigger and integrity audits, and the backend critical gate. Fork pull requests also build the runtime image and verify the privacy task. |
+| `frontend` | 20 min | The plan asks for it | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. |
+| `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker beat frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). Scheduled runs add `capacity-smoke`. |
+| `e2e-runtime` | 25 min | The plan asks for it | Native PostgreSQL/Redis. Runs `test_worker_process_recovery.py` and the 48-class CP-SAT cases. A script fails the job if fewer than 10 cases were collected, if any case was skipped or failed, or if one of the required case names is missing. |
+| `full-backend` | 60 min | Scheduled runs | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit, integration and contract corpus with the 70 percent coverage gate. |
+| `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
+| `slow-solver` | 180 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school. |
 
-There is no aggregate job; the four suite checks are `backend`, `frontend`, `e2e-runtime` and `e2e-browser`.
+A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A failed `plan` job makes every pull request job run.
 
-`frontend` is the fast gate: `verify:critical:fast` runs the legal-version contract, the marketing-build tests, the edge worker test, the marketing asset audit and the critical Vitest coverage. Lint, the production dependency audit, the repository script tests, Knip and the production build are deliberately in `e2e-runtime`.
+There is no aggregate job; the four required suite checks are `backend`, `frontend`, `e2e-runtime` and `e2e-browser`.
+
+`frontend` starts with the fast gate: `verify:critical:fast` runs the legal-version contract, the marketing-build tests, the edge worker test, the marketing asset audit and the critical Vitest coverage.
+
+### Test plan
+
+`scripts/test-plan.mjs` owns the area map and the rules; `scripts/test-plan.test.mjs` proves them.
+`planFor({ changedPaths, nightlyGreen })` returns which of `backend`, `frontend`, `runtime` and `browser` run, the browser spec files, and a reason in Portuguese.
+
+| Changed | Plan |
+| :--- | :--- |
+| Only `documentation/`, `.agents/`, `.claude/` or `*.md` | No job. |
+| A file of one area (for example `frontend/src/pages/Timesheets.jsx`) | The `frontend` or `backend` job of that side, the browser specs of the area and `e2e/smoke/real-stack.spec.js`. Backend files of the `horarios` area also run `e2e-runtime`. |
+| `backend/app/scheduler/`, or a backend test about the scheduler or workers | `backend` and `e2e-runtime`. |
+| Another backend test, a frontend unit test or a script test | `backend` or `frontend` only. |
+| A browser spec file | That spec and the smoke journey. |
+| A shared stylesheet in `frontend/src/styles/` or `index.css` | `frontend` and the smoke journey, which opens every admin and teacher route. |
+| The privacy maintenance task | `backend` and the browser job, which proves the task in the production image. |
+| Any other file (shared code, CI, scripts, Docker, dependencies, migrations) | Everything. |
+| Any change while the last `Nightly` run on `main` is red or missing | Everything. |
+
+Every browser spec belongs to one area, to the smoke journey, or to the nightly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
+A new application file needs its area prefix in `scripts/test-plan.mjs` in the same pull request. Without it, the file runs everything.
+
+### Nightly and weekly runs
+
+`.github/workflows/nightly.yml` runs at 02:00 UTC and calls `ci.yml` with `suite: nightly`, or `suite: weekly` on Sundays.
+`workflow_dispatch` accepts `weekly` and `force`.
+The `plan` job ends the run without suites when `main` has not changed since the last green `Nightly` run, unless `force` is set.
+A nightly run executes `e2e-browser` with every project and the capacity smoke, `full-backend` and `full-frontend`. A weekly run adds `slow-solver`.
+
+`plan` calls `node scripts/ci-minutes.mjs --decide`. For a private repository, when the month forecast exceeds 2 700 minutes, the run keeps only the full browser suite until the end of the month and says so in the run summary. Public repositories never throttle, because their standard runners are free.
+
+A red `Nightly` run makes every pull request run its complete plan until a `Nightly` run passes. Fix a red nightly run before other work.
+
+### Minutes report
+
+`node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
+
+### Rules for new tests
+
+Choose the first kind of test that can prove the behavior:
+
+1. A browser journey through the real stack, in the area folder of `frontend/e2e/`.
+2. An HTTP request to the API against real PostgreSQL (`backend/tests/integration/`).
+3. A realistic scheduler scenario at the real annual load (about 1 050 hours per class), marked `slow_solver` when it is long.
+4. A unit test, only for a pure domain rule without I/O.
+
+A test that mocks the database or the HTTP client to assert internal calls is not accepted.
+Add a new browser spec to its area in `scripts/test-plan.mjs`. Put a slow cross-area spec in the nightly-only list instead.
 
 ### Secrets and variables
 
@@ -119,9 +173,9 @@ Automatic analysis does not import coverage reports. CI coverage gates remain au
 | Selection | Backend | Frontend | Coverage |
 | :--- | :--- | :--- | :--- |
 | Critical (required in CI) | the `unit` and `db` groups of `critical_manifest.json` | the files in `criticalSelection.js` (`vitest run --mode critical`) | declared backend sources at 80 percent, `constraint_policy.py` at 100 and `candidate_validation.py` at 90; frontend critical sources at 45/40/35/45 |
-| Full (manual) | whole unit, integration and contract corpus | `vitest run` | whole application: 70 percent backend, 45/40/35/45 frontend |
+| Full (nightly `full-backend` and `full-frontend`) | whole unit, integration and contract corpus | `vitest run` | whole application: 70 percent backend, 45/40/35/45 frontend |
 
-The full corpus is deselected from the required gates, never deleted. Use `node scripts/test.mjs all --scope all` or `npm run verify` for it.
+The full corpus is deselected from the pull request gates, never deleted. The nightly run executes it; locally, use `node scripts/test.mjs all --scope all` or `npm run verify`.
 Neither command equals the CI gates. The [Command Reference](../00_getting_started/COMMAND_REFERENCE.md#what-each-profile-proves) lists the differences. Skipped tests, retries, missing artifacts and migration drift are release failures.
 
 ## Production deployment check

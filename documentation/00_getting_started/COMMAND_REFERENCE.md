@@ -54,6 +54,8 @@ One reference prevents agents from following stale procedures.
 | Capacity smoke | `node scripts/test.mjs capacity-smoke` | Same as `e2e` | Same as `e2e` | A 30-second bounded capacity profile. |
 | Full corpus | `node scripts/test.mjs all --scope all` | Docker | Starts and removes a test stack | See [What each profile proves](#what-each-profile-proves). |
 | Timing baseline | `node scripts/test.mjs benchmark --profile fast` | `setup` | Repeats a profile | Median durations only. |
+| Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
+| CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
 A filtered `integration` run (any argument after `--`) skips `backend/tests/contracts/`. The unfiltered run and CI run them.
@@ -134,8 +136,8 @@ For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose
 
 ### Verification by change type
 
-Run the narrowest proof during the TDD cycle. Open a pull request for the full CI proof.
-`fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs them. Pass `-m slow_solver` only to diagnose a failure of that job.
+Run the narrowest proof during the TDD cycle. Open the pull request when the change is complete: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
+`fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs the 48-class cases, and the weekly `slow-solver` job runs all of them. Pass `-m slow_solver` only to diagnose a failure of one of those jobs.
 
 | Change | Local proof before the pull request |
 | :--- | :--- |
@@ -219,7 +221,8 @@ The [Cloud Operations](../09_ops_observability/CLOUD_OPERATIONS.md) guide covers
 | `all --scope backend` | Ruff, full unit, integration, and contract corpus with coverage; 70% overall; 100% for `constraint_policy.py`. | Alembic drift and downgrade, trigger and integrity audits, `pip-audit`, and the 90% gate for `candidate_validation.py`. |
 | `all --scope frontend` | ESLint, both Knip runs, marketing build tests, asset audit, full coverage, build, and production audit. | Legal contract, repository script tests, and the edge worker test. |
 | `npm run verify` | Every frontend check except the production audit. | Backend and E2E. |
-| CI on a pull request | `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` jobs. | The full backend corpus. |
+| CI on a pull request | The `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` jobs that the test plan selects. | The full corpora, the browser journeys of other areas, and the capacity smoke: the nightly run has them. |
+| `Nightly` workflow | Every browser journey, the capacity smoke, and the full backend and frontend corpora; on Sundays also every `slow_solver` case. | The critical gates, which pull requests run. |
 
 No local command equals CI. State the exact command when you report a verification result.
 Never write "all tests passed" without naming the profile.

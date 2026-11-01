@@ -49,6 +49,7 @@ S7 só começa depois de S4, porque os dois mudam `e2eRunArgs`.
 | PR 3 | Os orçamentos usam números medidos; `--changed` é só local. | `npm run test:scripts` | nenhum |
 
 Cada PR abre em rascunho e só fica pronto depois da prova local (T04, D03).
+Na execução, o PR 1 e o PR 2 entram juntos num só PR: a rede noturna e a seleção chegam ao `main` no mesmo merge, por isso D05 continua cumprido e há um ciclo de CI a menos.
 
 ### Rastreabilidade
 

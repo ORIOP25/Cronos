@@ -5,9 +5,6 @@ name: Nightly
 # CP-SAT proofs on Sundays. A red run makes every pull request run its
 # complete plan (see the `plan` job in ci.yml) until a run passes again.
 on:
-  # TEMPORARY: proves the weekly suite on this branch. Remove before merge.
-  push:
-    branches: [feat/ci-nightly]
   schedule:
     - cron: "0 2 * * 1-6"
     - cron: "0 2 * * 0"
@@ -36,6 +33,6 @@ jobs:
   suites:
     uses: ./.github/workflows/ci.yml
     with:
-      suite: ${{ (github.event_name == 'push' || github.event.schedule == '0 2 * * 0' || inputs.weekly) && 'weekly' || 'nightly' }}
+      suite: ${{ (github.event.schedule == '0 2 * * 0' || inputs.weekly) && 'weekly' || 'nightly' }}
       force: ${{ inputs.force == true }}
     secrets: inherit

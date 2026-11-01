@@ -59,9 +59,10 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
 | End of a lane with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
 | Before a pull request | Each broad proof that the WBS names for the pull request, once. Add the unfiltered `integration` run only for a migration or RLS change. |
-| Full corpus and `slow_solver` | CI on the pull request. Do not repeat it locally. |
+| Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
-- Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` CI job.
+- Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
+- Preview the CI plan with `node scripts/test-plan.mjs --base origin/main` before you open the pull request. A plan of "tudo" from a file without an area costs a full run: add the file to its area.
 - Never rerun a passing proof on the same commit. Rerun only after the tested files or the environment change.
 - When a broad run fails, rerun only the failing tests until they pass, then rerun the broad command once.
 - Never run tests while any agent edits the same worktree. The results are not valid.
@@ -88,7 +89,7 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 ## 7. Delivery
 
 Push a pull request only when it is complete: code, tests, the E2E proof that the WBS names, the documentation, and the review fixes.
-One complete push gives one CI cycle. Each later push repeats the full CI.
+One complete push gives one CI cycle. Each later push repeats the planned CI. Keep partial work in a draft pull request, which runs no job, and mark it ready once.
 
 - Follow the delivery loop in `cronos-infra` for each pull request.
 - Put status notes in the pull request description or comments, not in repository files.
