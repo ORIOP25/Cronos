@@ -7,7 +7,7 @@ admin. Lessons are past lessons of the active version, so they are finished.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,6 +16,11 @@ from sqlalchemy import func, select
 
 from app import models, schemas
 from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure.jobs import (
+    GenerationUnavailable,
+    enqueue_generation,
+    enqueue_grid_change,
+)
 from app.scheduler.infrastructure.models import (
     CurricularExecution,
     SchedulerLessonLogV1,
@@ -27,7 +32,9 @@ from app.scheduler.infrastructure.operations import (
     record_operational_lesson_log,
 )
 from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.infrastructure.queries import scheduler_status
 from app.scheduler.infrastructure.snapshot import load_version_lessons, split_version_history
+from app.services import lesson_approval_service
 from tests._support.db_fixtures import create_teacher_user
 from tests._support.scheduler_v1 import add_lesson, add_version, seed_v1_assignment
 
@@ -559,3 +566,126 @@ async def test_pending_list_shows_the_submitted_lesson_in_school_time(db_session
     assert item["class_names"] == [seed.class_.name]
     assert item["subject_name"] == seed.subject.name
     assert item["teacher_id"] == seed.assignment.teacher_id
+
+
+async def test_generation_waits_while_a_lesson_awaits_approval(db_session):
+    seed, version = await _seed_school(db_session, prefix="gate")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1801")
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Por rever.",
+        notes=None,
+        now_utc=lesson.ends_at,
+        requires_approval=True,
+    )
+    await db_session.commit()
+
+    status = await scheduler_status(db_session, seed.organization.id, now_utc=NOW)
+    assert status["eligibility"]["blocker"] == "PENDING_REVIEWS"
+    with pytest.raises(GenerationUnavailable) as blocked:
+        await enqueue_generation(
+            db_session,
+            seed.organization.id,
+            idempotency_key="gate-pending-lesson",
+            requested_by_membership_id=seed.membership.id,
+            now_utc=NOW,
+        )
+    assert blocked.value.code == "pending_reviews"
+
+    await lesson_approval_service.decide(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        request=schemas.LessonApprovalDecisionRequest(
+            decision="APPROVE",
+            items=[schemas.LessonApprovalItemRef(kind="lesson", id=lesson.id)],
+        ),
+        now_utc=NOW,
+    )
+    await db_session.commit()
+
+    cleared = await scheduler_status(db_session, seed.organization.id, now_utc=NOW)
+    assert cleared["eligibility"]["blocker"] is None
+    assert cleared["eligibility"]["can_generate"] is True
+
+
+async def test_generation_waits_while_an_absence_has_no_decision(db_session):
+    seed, version = await _seed_school(db_session, prefix="falta")
+    lesson = await _add_past_lesson(db_session, seed, version, key="1901")
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="OCCURRENCE",
+        summary="Falta comunicada.",
+        notes=None,
+        now_utc=lesson.ends_at,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    with pytest.raises(GenerationUnavailable) as blocked:
+        await enqueue_generation(
+            db_session,
+            seed.organization.id,
+            idempotency_key="gate-pending-absence",
+            requested_by_membership_id=seed.membership.id,
+            now_utc=NOW,
+        )
+    assert blocked.value.code == "pending_reviews"
+
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+    await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        item["id"],
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.GIVEN,
+            version=item["version"],
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+
+    cleared = await scheduler_status(db_session, seed.organization.id, now_utc=NOW)
+    assert cleared["eligibility"]["blocker"] is None
+
+
+async def test_grid_change_waits_while_a_lesson_awaits_approval(db_session):
+    seed, version = await _seed_school(db_session, prefix="grade")
+    lesson = await _add_past_lesson(db_session, seed, version, key="2001")
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Por rever.",
+        notes=None,
+        now_utc=lesson.ends_at,
+        requires_approval=True,
+    )
+    pending_grid = models.GridVersion(
+        organization_id=seed.organization.id,
+        effective_date=date(2026, 11, 2),
+        state=models.GridVersionState.PENDING,
+    )
+    db_session.add(pending_grid)
+    await db_session.commit()
+
+    with pytest.raises(GenerationUnavailable) as blocked:
+        await enqueue_grid_change(
+            db_session,
+            seed.organization.id,
+            grid_version_id=pending_grid.id,
+            idempotency_key="grid-pending-review",
+            requested_by_membership_id=seed.membership.id,
+            now_utc=NOW,
+        )
+    assert blocked.value.code == "pending_reviews"

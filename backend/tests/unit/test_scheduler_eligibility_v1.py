@@ -79,3 +79,29 @@ def test_clock_and_revision_regression_are_rejected():
         generation_eligibility(facts(school_today=date(2026, 8, 31)))
     with pytest.raises(ValueError):
         generation_eligibility(facts(planning_revision=3))
+
+
+def test_pending_reviews_block_generation_until_they_are_decided():
+    blocked = generation_eligibility(facts(planning_revision=5, pending_reviews=1))
+    cleared = generation_eligibility(facts(planning_revision=5, pending_reviews=0))
+
+    assert blocked.reasons == (EligibilityReason.PLANNING_CHANGE,)
+    assert blocked.blocker == EligibilityReason.PENDING_REVIEWS
+    assert not blocked.can_generate
+    assert cleared.blocker is None
+    assert cleared.can_generate
+
+
+def test_active_job_is_reported_before_pending_reviews():
+    decision = generation_eligibility(
+        facts(planning_revision=5, pending_reviews=2, active_job=True)
+    )
+
+    assert decision.blocker == EligibilityReason.ACTIVE_JOB
+
+
+def test_pending_reviews_must_be_a_nonnegative_count():
+    with pytest.raises(ValueError):
+        generation_eligibility(facts(pending_reviews=-1))
+    with pytest.raises(ValueError):
+        generation_eligibility(facts(pending_reviews=True))
