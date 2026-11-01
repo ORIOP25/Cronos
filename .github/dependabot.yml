@@ -1,26 +1,28 @@
 version: 2
+# Monthly and grouped: each Dependabot pull request runs CI, and the
+# 3 000 monthly minutes of a private repository are shared with features.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
   - package-ecosystem: docker
     directory: /backend
     schedule:
-      interval: weekly
+      interval: monthly
   - package-ecosystem: docker
     directory: /frontend
     schedule:
-      interval: weekly
+      interval: monthly
   # Compose files pin Postgres and Redis; CI services pin the same digests by hand.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
   - package-ecosystem: npm
     directory: /frontend
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       frontend-production:
         dependency-type: production
@@ -29,7 +31,7 @@ updates:
   - package-ecosystem: pip
     directory: /backend
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       backend-production:
         dependency-type: production
