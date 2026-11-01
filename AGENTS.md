@@ -38,7 +38,7 @@ The skills live in `.agents/skills/`. `.claude/skills/` holds thin adapters so C
 | Ensino Profissional rules, modules, hours | `cronos-domain` |
 | React pages, hooks, routes | `cronos-frontend` |
 | CSS, tokens, visual design | `cronos-frontend-designer` |
-| Sumários, Faltas, substituições, timesheets, debt | `cronos-operations` |
+| Sumários, Faltas, substituições, aprovação de aulas, debt | `cronos-operations` |
 | CP-SAT solver, generation, proposals | `cronos-scheduler` |
 | Railway, Cloudflare, Clerk dashboard, mail, deploys, production diagnosis | `cronos-infra` |
 | Writing a tech spec and WBS | `cronos-planning` |
@@ -60,7 +60,7 @@ Read the relevant guide before editing a subsystem:
 | Architecture, runtime flows, data model | [documentation/01_system_architecture/](documentation/01_system_architecture/) |
 | Professional education domain, members, school configuration | [documentation/02_domain_model/](documentation/02_domain_model/) |
 | Scheduler engine | [documentation/03_scheduler_engine/README.md](documentation/03_scheduler_engine/README.md) and [SCHEDULER_V1_TECH_SPEC_V2.md](documentation/03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md) |
-| Sumários, faltas, substituições, timesheets, hour debt | [documentation/04_operational_features/](documentation/04_operational_features/) |
+| Sumários, faltas, substituições, aprovação de aulas, hour debt | [documentation/04_operational_features/](documentation/04_operational_features/) |
 | Backend API, errors, transactions, resource removal | [documentation/05_backend_api/](documentation/05_backend_api/) |
 | Frontend architecture, routes, permissions, design system, accessibility | [documentation/06_frontend_ux/](documentation/06_frontend_ux/) |
 | Data, CSV import, bootstrap, seed | [documentation/07_data_and_seed/](documentation/07_data_and_seed/) |

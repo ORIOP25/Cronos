@@ -17,7 +17,7 @@ This directory holds the agent skills for Cronos. [AGENTS.md](../AGENTS.md) defi
 | [`cronos-domain`](skills/cronos-domain/SKILL.md) | Ensino Profissional rules, catalog, members, school configuration | `documentation/02_domain_model/` |
 | [`cronos-frontend`](skills/cronos-frontend/SKILL.md) | React pages, hooks, routes, Clerk UI | `frontend/src/` |
 | [`cronos-frontend-designer`](skills/cronos-frontend-designer/SKILL.md) | CSS, tokens, visual design | `frontend/src/styles/`, `frontend/src/index.css` |
-| [`cronos-operations`](skills/cronos-operations/SKILL.md) | Sumários, Faltas, substitutions, timesheets, debt | `documentation/04_operational_features/` |
+| [`cronos-operations`](skills/cronos-operations/SKILL.md) | Sumários, Faltas, substitutions, lesson approval, debt | `documentation/04_operational_features/` |
 | [`cronos-scheduler`](skills/cronos-scheduler/SKILL.md) | CP-SAT solver, jobs, proposals | `backend/app/scheduler/` |
 | [`cronos-infra`](skills/cronos-infra/SKILL.md) | Docker, CI, delivery, Railway, Cloudflare, Clerk dashboard, mail | `.github/`, `scripts/`, `docker-compose*.yml`, `backend/railway/` |
 | [`cronos-planning`](skills/cronos-planning/SKILL.md) | Tech spec and WBS for a feature | `documentation/<area>/*_TECH_SPEC.md`, `*_WBS.md` |

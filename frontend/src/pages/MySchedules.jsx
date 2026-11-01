@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
 import { CBadge, CButton, CCard, CCardBody, CCardHeader, CSpinner } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
@@ -7,23 +6,15 @@ import { cilArrowLeft, cilArrowRight, cilCalendar } from '@coreui/icons'
 import WeekGrid from '../components/WeekGrid'
 import LessonLogModal from '../components/LessonLogModal'
 import FeedbackBanner from '../components/FeedbackBanner'
-import ConfirmationModal from '../components/ConfirmationModal'
-import { TXT } from '../utils/terminology'
 import {
   useTeacherScheduleHorizon,
   useWeekSchedule,
 } from '../features/scheduling/data'
 import { useTimeslots, useWeekGridVersions } from '../features/catalog/data'
-import {
-  useMyTimesheet,
-  useSubmitMyTimesheet,
-} from '../features/operations/data'
 import { useCurrentMember } from '../features/members/data'
 import { getCurrentWeekMonday, addDays, formatWeekRange, formatDate, toWeekMonday, isAfterDate } from '../utils/formatUtils'
-import { getApiErrorMessage, getApiErrorPresentation, isApiErrorTransient } from '../utils/apiErrors'
-import { useAttemptScope } from '../hooks/useAttemptScope'
+import { getApiErrorPresentation } from '../utils/apiErrors'
 import FailureState from '../components/FailureState'
-import { getWeekSubmissionBlockers } from '../features/operations/weekSubmission'
 
 const HORIZON_NOT_CONFIGURED_MESSAGE =
   'Não existe período semanal configurado para a escola. Contacte a equipa administrativa para validar o ano letivo ativo.'
@@ -55,7 +46,6 @@ function MySchedules() {
   const [selectedWeekStart, setSelectedWeekStart] = useState(null)
   const [limitFeedback, setLimitFeedback] = useState('')
   const [selectedSlot, setSelectedSlot] = useState(null)
-  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false)
   const hasInitializedGenerationRef = useRef(false)
   const generationKeyRef = useRef(HORIZON_NO_ACTIVE_GENERATION_KEY)
 
@@ -129,48 +119,6 @@ function MySchedules() {
 
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
-
-  const { data: timesheet } = useMyTimesheet(weekStart)
-  const submitMutation = useSubmitMyTimesheet()
-  const attemptScope = useAttemptScope()
-
-  const blockingSlots = useMemo(() => getWeekSubmissionBlockers(weekSlots), [weekSlots])
-  const canSubmit = weekSlots.length > 0
-    && (!timesheet || timesheet.status === 'OPEN')
-    && blockingSlots.length === 0
-
-  const submitTooltip = useMemo(() => {
-    if (canSubmit) return ''
-    if (weekSlots.length === 0) return 'Sem aulas para submeter.'
-    if (!timesheet || timesheet.status === 'OPEN') {
-      return `Bloqueios:\n${blockingSlots.join('\n')}`
-    }
-    if (timesheet.status === 'SUBMITTED') return 'Semana já submetida.'
-    if (timesheet.status === 'APPROVED') return 'Semana já aprovada.'
-    return ''
-  }, [canSubmit, blockingSlots, timesheet, weekSlots])
-
-  const [submitError, setSubmitError] = useState('')
-
-  const handleSubmitWeek = async () => {
-    setShowSubmitConfirm(true)
-  }
-
-  const handleConfirmSubmit = async () => {
-    setShowSubmitConfirm(false)
-    setSubmitError('')
-    const attempt = attemptScope.capture()
-    try {
-      await submitMutation.mutateAsync(weekStart)
-      if (!attemptScope.isCurrent(attempt)) return
-      toast.success('Semana submetida.')
-    } catch (err) {
-      if (!attemptScope.isCurrent(attempt)) return
-      const message = getApiErrorMessage(err, 'Não foi possível submeter a semana. Tente novamente.')
-      if (isApiErrorTransient(err)) toast.error(message)
-      else setSubmitError(message)
-    }
-  }
 
   const handlePrevWeek = () => {
     if (prevWeekBlocked && minWeekStart) {
@@ -251,7 +199,7 @@ function MySchedules() {
       weekStart={weekStart}
       dayGrids={weekGridVersions?.days ?? null}
       gridTransitionDate={weekGridVersions?.transition_date ?? ''}
-      isOperationalEnabled={!timesheet || timesheet.status === 'OPEN'}
+      isOperationalEnabled
       onOpenOperationalAction={setSelectedSlot}
     />
   )
@@ -296,25 +244,6 @@ function MySchedules() {
             </CBadge>
           )}
           </div>
-          <div className="d-flex gap-2 align-items-center flex-wrap">
-            {timesheet && timesheet.status === 'SUBMITTED' && (
-              <CBadge color="info" className="me-2 px-3 py-2">Semana Submetida</CBadge>
-            )}
-            {timesheet && timesheet.status === 'APPROVED' && (
-              <CBadge color="success" className="me-2 px-3 py-2">Semana Aprovada</CBadge>
-            )}
-            
-            <CButton
-              color="primary"
-              size="sm"
-              onClick={handleSubmitWeek}
-              disabled={!canSubmit || submitMutation.isPending}
-              title={submitTooltip}
-            >
-              {submitMutation.isPending ? <CSpinner size="sm" className="me-1" /> : <CIcon icon={cilCalendar} className="me-1" />}
-              Submeter semana
-            </CButton>
-          </div>
         </CCardHeader>
         <CCardBody>
           <fieldset className="d-flex gap-2 align-items-center justify-content-end flex-wrap mb-3 border-0 p-0" aria-label="Navegar entre semanas">
@@ -334,10 +263,6 @@ function MySchedules() {
             Limite de navegação: {minWeekStart ? `de ${formatDate(minWeekStart)} ` : ''}até {formatDate(hardEndDate)}.
           </div>
 
-          {submitError && (
-            <div className="mb-3"><FeedbackBanner tone="danger">{submitError}</FeedbackBanner></div>
-          )}
-
           {limitFeedback ? (
             <div className="mb-3"><FeedbackBanner tone="warning">{limitFeedback}</FeedbackBanner></div>
           ) : null}
@@ -353,18 +278,6 @@ function MySchedules() {
           slot={selectedSlot}
         />
       )}
-
-      <ConfirmationModal
-        visible={showSubmitConfirm}
-        onClose={() => setShowSubmitConfirm(false)}
-        onConfirm={handleConfirmSubmit}
-        title="Submeter semana"
-        message={TXT.WEEK_SUBMIT_CONFIRM}
-        confirmText="Submeter semana"
-        pendingText="A submeter…"
-        isLoading={submitMutation.isPending}
-        variant="primary"
-      />
     </div>
   )
 }

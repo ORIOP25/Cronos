@@ -16,7 +16,7 @@ Both responses use the active school year and the active (published) v1 schedule
 
 ## Sections
 
-1. **A requerer atenção**: pending absence decisions, submitted timesheets, and schedule drafts.
+1. **A requerer atenção**: pending absence decisions, lessons waiting for approval, and schedule drafts.
    An absence decision is urgent (red) when its lesson is today or later.
    Each task shows the age of its oldest item and opens the filtered page.
    A list of facts, such as the share of this week's lessons with a log, appears below the tasks.
@@ -75,4 +75,4 @@ The line can differ from the "Hoje" total below it, because the total also inclu
 ## Related Documents
 
 - [Occurrences and Substitutions](OCCURRENCES_AND_SUBSTITUTIONS.md)
-- [Timesheets and Progress](TIMESHEETS_AND_PROGRESS.md)
+- [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md)

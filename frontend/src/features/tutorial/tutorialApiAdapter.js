@@ -174,8 +174,6 @@ function getScheduleSlots(snapshot, scenario, params = {}) {
         can_decide_occurrence: Boolean(occurrence && !occurrence.decidedAt),
         is_past: new Date(`${date}T${timeslot?.end_time ?? '00:00:00'}`) <= new Date(scenario.referenceDate),
         is_draft: Boolean(scenario.draft && block.isRecovery),
-        week_timesheet_status: Number(params.teacher_id) === 1 ? 'SUBMITTED' : 'OPEN',
-        timesheet_id: teacher?.id,
       }
     })
     .filter((slot) => (!params.class_id || slot.class_info?.id === Number(params.class_id)) && (!params.teacher_id || slot.teacher?.id === Number(params.teacher_id)))
@@ -508,26 +506,29 @@ function handleOccurrenceDetailRoute(context) {
   return methodNotAllowed(context)
 }
 
-function handleTimesheetRoute(context) {
-  const { method, path, config, snapshot, scenario, read } = context
-  if (path !== '/timesheets') return null
+function handleLessonApprovalRoute(context) {
+  const { method, path, scenario, snapshot, read } = context
+  if (path !== '/lesson-approvals') return null
   if (method !== 'get') return methodNotAllowed(context)
-  const requestedWeek = config.params?.week_start_date || scenario.weekStart
-  const requestedStatus = config.params?.status
-  const requestedWeekEnd = dateAtWeekStart(requestedWeek, 6)
-  const rows = snapshot.teachers.map((teacher, index) => ({
-    id: index + 1,
-    teacher_id: index + 1,
+  const teacher = snapshot.teachers[0]
+  const pendingLesson = (dayOffset, startTime, endTime, summary) => ({
+    kind: 'lesson',
+    id: dayOffset + 1,
+    teacher_id: teacher.id,
     teacher_name: teacher.name,
-    week_start_date: requestedWeek,
-    week_end_date: requestedWeekEnd,
-    status: index === 0 ? 'SUBMITTED' : 'OPEN',
-    total_slots: index === 0 ? 2 : 1,
-    registered_slots: index === 0 ? 2 : 1,
-    completed_slots: 1,
-    occurrence_slots: index === 0 ? 1 : 0,
-  })).filter((row) => !requestedStatus || row.status === requestedStatus)
-  return read(rows)
+    date: dateAtWeekStart(scenario.weekStart, dayOffset),
+    start_time: startTime,
+    end_time: endTime,
+    subject_name: 'Programação',
+    class_names: ['10.º TIS'],
+    summary,
+    notes: '',
+    submitted_at: `${dateAtWeekStart(scenario.weekStart, dayOffset)}T${endTime}:00`,
+  })
+  return read([
+    pendingLesson(0, '09:00', '10:00', 'Introdução às variáveis.'),
+    pendingLesson(2, '10:00', '11:00', 'Estruturas condicionais.'),
+  ])
 }
 
 const TUTORIAL_ROUTE_HANDLERS = [
@@ -550,7 +551,7 @@ const TUTORIAL_ROUTE_HANDLERS = [
   handleOccurrenceDebtsRoute,
   handleOccurrenceRecommendationRoute,
   handleOccurrenceDetailRoute,
-  handleTimesheetRoute,
+  handleLessonApprovalRoute,
 ]
 
 export function createTutorialApiAdapter({

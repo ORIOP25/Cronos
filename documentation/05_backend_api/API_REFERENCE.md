@@ -205,7 +205,7 @@ There is no separate proposal-lesson listing route.
 The API has no observability summary routes, no `POST /api/v1/occurrences/` create route, and no `GET /api/v1/scheduler/drafts/{id}/lessons` route.
 `POST /api/v1/schedule/constraints/` remains because the E2E adaptive repair test triggers it.
 
-### Occurrences, timesheets, and webhooks
+### Occurrences, lesson approvals, and webhooks
 
 | Method | Route | Access |
 | :--- | :--- | :--- |
@@ -216,10 +216,8 @@ The API has no observability summary routes, no `POST /api/v1/occurrences/` crea
 | `GET` | `/api/v1/occurrences/debts` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/recommendations` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/diagnostics` | Admin |
-| `GET` | `/api/v1/timesheets/` | Admin |
-| `GET` | `/api/v1/timesheets/me/{week_start_date}` | Teacher |
-| `POST` | `/api/v1/timesheets/me/{week_start_date}/submit` | Teacher |
-| `PATCH` | `/api/v1/timesheets/{timesheet_id}/status` | Admin |
+| `GET` | `/api/v1/lesson-approvals/` | Admin |
+| `POST` | `/api/v1/lesson-approvals/decisions` | Admin |
 | `POST` | `/api/v1/webhooks/clerk` | Public; Svix signature required; body limit 256 KiB |
 
 ## Onboarding API Contract
@@ -356,8 +354,7 @@ readiness fingerprint and the input revision follow the rule (D15).
 `MemberRead.teacher_presence` exposes the same object for the Equipa list, or
 `null` for a member without a teacher profile.
 
-The server rejects decisions, revisions, and reversals that would change a
-submitted or approved weekly timesheet. The normal summary route cannot change
+The normal summary route cannot change
 the state of a lesson with an active occurrence decision.
 
 The `schedule_health` widget exposes `annual_class_average`,

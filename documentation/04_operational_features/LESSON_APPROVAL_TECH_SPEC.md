@@ -205,4 +205,4 @@ Ver o inventário acima.
 
 - [Lesson Execution](LESSON_EXECUTION.md)
 - [Occurrences and Substitutions](OCCURRENCES_AND_SUBSTITUTIONS.md)
-- [Timesheets and Progress](TIMESHEETS_AND_PROGRESS.md)
+- [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md)

@@ -14,7 +14,7 @@ function ageLabel(isoDate) {
 function attentionItems(alerts) {
   const occurrences = Number(alerts?.pending_occurrences_total ?? 0)
   const upcoming = Number(alerts?.pending_occurrences_upcoming ?? 0)
-  const timesheets = Number(alerts?.pending_timesheets ?? 0)
+  const lessonApprovals = Number(alerts?.pending_lesson_approvals ?? 0)
   const drafts = Number(alerts?.pending_drafts ?? 0)
   return [
     {
@@ -24,10 +24,10 @@ function attentionItems(alerts) {
       action: 'Decidir', route: '/absences?status=OPEN',
     },
     {
-      key: 'timesheets', count: timesheets, tone: 'warning',
-      label: timesheets === 1 ? 'folha de horas por aprovar' : 'folhas de horas por aprovar',
-      detail: alerts?.oldest_pending_timesheet_week ? `desde a semana de ${formatDate(alerts.oldest_pending_timesheet_week)}` : '',
-      action: 'Rever', route: '/timesheets?status=submitted',
+      key: 'lesson-approvals', count: lessonApprovals, tone: 'warning',
+      label: lessonApprovals === 1 ? 'aula por aprovar' : 'aulas por aprovar',
+      detail: alerts?.oldest_pending_lesson_date ? `desde ${formatDate(alerts.oldest_pending_lesson_date)}` : '',
+      action: 'Rever', route: '/lesson-approvals',
     },
     {
       key: 'drafts', count: drafts, tone: 'neutral',

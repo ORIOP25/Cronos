@@ -372,6 +372,18 @@ describe('Schedules scheduler flow', () => {
     expect(screen.queryByText(/Não existem alterações por aplicar ao horário/)).not.toBeInTheDocument()
   })
 
+  it('explains that lessons or absences awaiting review block a new generation', () => {
+    mocks.status = proposalStatus({
+      eligibility: { can_generate: false, reasons: [], blocker: 'PENDING_REVIEWS' },
+      pending_proposal: null,
+    })
+
+    renderPage()
+
+    expect(screen.getByText('Existem aulas ou faltas por rever. Aprove ou rejeite antes de gerar um horário.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Gerar horário' })).not.toBeInTheDocument()
+  })
+
   it('refreshes the state when a generation finishes without a selected view', async () => {
     writeExpiringValue(localStorage, 'hz-schedule-active-job-org-1', '91')
     mocks.status = proposalStatus({ pending_proposal: null })

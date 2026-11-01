@@ -1,0 +1,300 @@
+import { useMemo, useState } from 'react'
+import { toast } from 'react-hot-toast'
+import {
+  CBadge, CButton, CCard, CCardBody, CCol, CFormInput, CFormTextarea, CModal, CModalBody,
+  CModalFooter, CModalHeader, CModalTitle, CRow, CSpinner,
+} from '@coreui/react'
+import CIcon from '@coreui/icons-react'
+import { cilCheckCircle, cilPeople, cilXCircle } from '@coreui/icons'
+import PageHeader from '../components/PageHeader'
+import FeedbackBanner from '../components/FeedbackBanner'
+import ConfirmationModal from '../components/ConfirmationModal'
+import { useDecideLessonApprovals, useLessonApprovals } from '../features/operations/data'
+import {
+  buildLessonDecisionPayload,
+  groupPendingLessonsByTeacher,
+  hasRejectionReason,
+} from '../features/operations/lessonApprovals'
+import { formatDate } from '../utils/formatUtils'
+import { getApiErrorMessage } from '../utils/apiErrors'
+import { useAttemptScope } from '../hooks/useAttemptScope'
+
+const EMPTY_LIST = []
+const REJECTION_REASON_MAX_LENGTH = 500
+const LIST_FAILURE_MESSAGE = 'Não foi possível carregar as aulas a aguardar aprovação.'
+const DECISION_FAILURE_MESSAGE = 'Não foi possível registar a decisão. Tente novamente.'
+
+function lessonCountLabel(count) {
+  return `${count} ${count === 1 ? 'aula' : 'aulas'}`
+}
+
+function lessonDateTimeLabel(item) {
+  return `${formatDate(item.date)} ${item.start_time}`
+}
+
+/**
+ * Administrator view of the lessons that teachers sent for approval.
+ * Read-only views (tutorial steps) pass readOnly or allowedActions and get no decision actions.
+ */
+const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
+  const { data: pendingLessons = EMPTY_LIST, isLoading, isError, error: listError } = useLessonApprovals()
+  const decideMutation = useDecideLessonApprovals()
+  const attemptScope = useAttemptScope()
+  const [teacherSearch, setTeacherSearch] = useState('')
+  const [selectedTeacherId, setSelectedTeacherId] = useState(null)
+  const [showApproveAll, setShowApproveAll] = useState(false)
+  const [rejection, setRejection] = useState(null)
+  const [rejectionReason, setRejectionReason] = useState('')
+  const [decisionError, setDecisionError] = useState('')
+
+  const canDecide = !readOnly && !Array.isArray(allowedActions)
+  const isDeciding = decideMutation.isPending
+
+  const teachers = useMemo(() => groupPendingLessonsByTeacher(pendingLessons), [pendingLessons])
+  const visibleTeachers = useMemo(() => {
+    const query = teacherSearch.trim().toLocaleLowerCase('pt-PT')
+    return teachers.filter((teacher) => teacher.teacherName.toLocaleLowerCase('pt-PT').includes(query))
+  }, [teachers, teacherSearch])
+  const selectedTeacher = visibleTeachers.find((teacher) => teacher.teacherId === selectedTeacherId)
+    ?? visibleTeachers[0]
+    ?? null
+
+  const runDecision = async ({ decision, items, reason }) => {
+    setDecisionError('')
+    const attempt = attemptScope.capture()
+    try {
+      await decideMutation.mutateAsync(buildLessonDecisionPayload({ decision, items, reason }))
+      if (!attemptScope.isCurrent(attempt)) return false
+      const single = items.length === 1
+      toast.success(decision === 'APPROVE'
+        ? (single ? 'Aula aprovada.' : 'Aulas aprovadas.')
+        : (single ? 'Aula rejeitada.' : 'Aulas rejeitadas.'))
+      return true
+    } catch (err) {
+      if (attemptScope.isCurrent(attempt)) setDecisionError(getApiErrorMessage(err, DECISION_FAILURE_MESSAGE))
+      return false
+    }
+  }
+
+  const closeRejection = () => {
+    setRejection(null)
+    setRejectionReason('')
+  }
+
+  const handleRejectionConfirm = async () => {
+    const succeeded = await runDecision({ decision: 'REJECT', items: rejection.items, reason: rejectionReason })
+    if (succeeded) closeRejection()
+  }
+
+  const handleApproveAllConfirm = async () => {
+    setShowApproveAll(false)
+    await runDecision({ decision: 'APPROVE', items: selectedTeacher.items })
+  }
+
+  const rejectionCount = rejection?.items.length ?? 0
+
+  return (
+    <div className="p-4" data-tutorial-target="lesson-approvals-workspace">
+      <PageHeader title="Aprovação de aulas" />
+
+      {isError && (
+        <div className="mb-4"><FeedbackBanner tone="danger">{getApiErrorMessage(listError, LIST_FAILURE_MESSAGE)}</FeedbackBanner></div>
+      )}
+
+      {decisionError && rejection === null && (
+        <div className="mb-4"><FeedbackBanner tone="danger">{decisionError}</FeedbackBanner></div>
+      )}
+
+      {!isLoading && !isError && teachers.length === 0 ? (
+        <FeedbackBanner tone="info">Não há aulas a aguardar aprovação.</FeedbackBanner>
+      ) : (
+        <CRow className="g-4">
+          <CCol md={4} lg={3}>
+            <CCard className="border-0 shadow-sm h-100">
+              <CCardBody className="p-3">
+                <div className="d-flex align-items-center gap-2 mb-3">
+                  <CIcon icon={cilPeople} className="text-primary" />
+                  <span className="fw-semibold">Professores</span>
+                  <CBadge color="light" className="ms-auto text-dark">{visibleTeachers.length}</CBadge>
+                </div>
+
+                <label htmlFor="lesson-approval-teacher-search" className="form-label">Pesquisar professor</label>
+                <CFormInput
+                  id="lesson-approval-teacher-search"
+                  type="search"
+                  value={teacherSearch}
+                  onChange={(event) => setTeacherSearch(event.target.value)}
+                  className="mb-3"
+                />
+
+                {isLoading && (
+                  <div className="text-center p-3"><CSpinner size="sm" /></div>
+                )}
+                {!isLoading && visibleTeachers.length === 0 && (
+                  <FeedbackBanner tone="info">Nenhum professor encontrado.</FeedbackBanner>
+                )}
+
+                <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+                  {visibleTeachers.map((teacher) => (
+                    <button
+                      key={teacher.teacherId}
+                      type="button"
+                      onClick={() => setSelectedTeacherId(teacher.teacherId)}
+                      className="teacher-list-row"
+                      aria-pressed={teacher.teacherId === selectedTeacher?.teacherId}
+                    >
+                      <div className="d-flex justify-content-between align-items-center">
+                        <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>{teacher.teacherName}</span>
+                        <CBadge color="warning" style={{ fontSize: '0.7rem' }}>{teacher.count}</CBadge>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </CCardBody>
+            </CCard>
+          </CCol>
+
+          <CCol md={8} lg={9}>
+            <CCard className="border-0 shadow-sm h-100">
+              <CCardBody className="p-3">
+                {selectedTeacher ? (
+                  <>
+                    <div className="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-3">
+                      <div>
+                        <h4 className="mb-1 fw-bold">{selectedTeacher.teacherName}</h4>
+                        <div className="text-muted small">{lessonCountLabel(selectedTeacher.count)} a aguardar aprovação</div>
+                      </div>
+
+                      {canDecide && (
+                        <div className="d-flex gap-2">
+                          <CButton
+                            color="secondary" variant="outline" size="sm"
+                            disabled={isDeciding}
+                            onClick={() => setRejection({ items: selectedTeacher.items })}
+                          >
+                            <CIcon icon={cilXCircle} className="me-1" />
+                            Rejeitar todas
+                          </CButton>
+                          <CButton color="primary" size="sm" disabled={isDeciding} onClick={() => setShowApproveAll(true)}>
+                            <CIcon icon={cilCheckCircle} className="me-1" />
+                            Aprovar todas
+                          </CButton>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="table-responsive">
+                      <table className="table table-sm align-middle mb-0" aria-label="Aulas a aguardar aprovação">
+                        <thead>
+                          <tr>
+                            <th scope="col">Data</th>
+                            <th scope="col">Hora</th>
+                            <th scope="col">Turma(s)</th>
+                            <th scope="col">Disciplina</th>
+                            <th scope="col">Sumário</th>
+                            {canDecide && <th scope="col"><span className="visually-hidden">Decisão</span></th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedTeacher.items.map((item) => (
+                            <tr key={`${item.kind}:${item.id}`}>
+                              <td>{formatDate(item.date)}</td>
+                              <td className="text-nowrap">{item.start_time} – {item.end_time}</td>
+                              <td>{(item.class_names ?? []).join(', ')}</td>
+                              <td>{item.subject_name}</td>
+                              <td style={{ whiteSpace: 'pre-wrap' }}>{item.summary || '—'}</td>
+                              {canDecide && (
+                                <td className="text-nowrap text-end">
+                                  <CButton
+                                    color="secondary" variant="outline" size="sm" className="me-2"
+                                    disabled={isDeciding}
+                                    aria-label={`Rejeitar aula de ${lessonDateTimeLabel(item)}`}
+                                    onClick={() => setRejection({ items: [item] })}
+                                  >
+                                    Rejeitar
+                                  </CButton>
+                                  <CButton
+                                    color="primary" size="sm"
+                                    disabled={isDeciding}
+                                    aria-label={`Aprovar aula de ${lessonDateTimeLabel(item)}`}
+                                    onClick={() => runDecision({ decision: 'APPROVE', items: [item] })}
+                                  >
+                                    Aprovar
+                                  </CButton>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-center p-5 text-muted">
+                    <CIcon icon={cilPeople} style={{ fontSize: '2rem', opacity: 0.35 }} />
+                    <div className="mt-2">Selecione um professor da lista para ver as aulas a aguardar aprovação.</div>
+                  </div>
+                )}
+              </CCardBody>
+            </CCard>
+          </CCol>
+        </CRow>
+      )}
+
+      <ConfirmationModal
+        visible={showApproveAll}
+        onClose={() => setShowApproveAll(false)}
+        onConfirm={handleApproveAllConfirm}
+        title="Aprovar todas as aulas"
+        message={`Aprovar as ${lessonCountLabel(selectedTeacher?.count ?? 0)} de ${selectedTeacher?.teacherName ?? ''}? Ficam aprovadas e passam a contar para o progresso e para as horas.`}
+        confirmText="Sim, aprovar todas"
+        pendingText="A aprovar…"
+        isLoading={isDeciding}
+        variant="primary"
+      />
+
+      <CModal
+        visible={rejection !== null}
+        onClose={() => { if (!isDeciding) closeRejection() }}
+        alignment="center"
+      >
+        <CModalHeader>
+          <CModalTitle>{rejectionCount === 1 ? 'Rejeitar aula' : `Rejeitar ${lessonCountLabel(rejectionCount)}`}</CModalTitle>
+        </CModalHeader>
+        <CModalBody>
+          {decisionError && (
+            <div className="mb-3"><FeedbackBanner tone="danger">{decisionError}</FeedbackBanner></div>
+          )}
+          <p className="small text-muted">
+            O professor vê o motivo e pode corrigir a aula e enviá-la de novo.
+          </p>
+          <label htmlFor="lesson-rejection-reason" className="form-label fw-semibold">Motivo da rejeição</label>
+          <CFormTextarea
+            id="lesson-rejection-reason"
+            rows={3}
+            maxLength={REJECTION_REASON_MAX_LENGTH}
+            value={rejectionReason}
+            onChange={(event) => setRejectionReason(event.target.value)}
+            disabled={isDeciding}
+          />
+          <div className="text-muted text-end small mt-1">{rejectionReason.length}/{REJECTION_REASON_MAX_LENGTH}</div>
+        </CModalBody>
+        <CModalFooter>
+          <CButton color="secondary" variant="outline" onClick={closeRejection} disabled={isDeciding}>
+            Cancelar
+          </CButton>
+          <CButton
+            color="danger"
+            onClick={handleRejectionConfirm}
+            disabled={!hasRejectionReason(rejectionReason) || isDeciding}
+          >
+            {isDeciding && <CSpinner size="sm" className="me-1" />}
+            Confirmar rejeição
+          </CButton>
+        </CModalFooter>
+      </CModal>
+    </div>
+  )
+}
+
+export default LessonApprovals

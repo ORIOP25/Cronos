@@ -25,8 +25,6 @@ export const TXT = {
   RECORD_REMOVED: 'Registo removido.',
   CLASS_ARCHIVED: 'Turma arquivada. O histórico (horários, sumários e progresso) foi preservado.',
   CLASS_REMOVED: 'Turma removida.',
-  WEEK_SUBMIT_CONFIRM: 'Tem a certeza de que deseja submeter esta semana? Após a submissão, não poderá fazer alterações.',
-  WEEK_REOPEN_CONFIRM: 'Tem a certeza de que deseja reabrir esta semana? O professor poderá editar as aulas novamente.',
   GENERATION_MOTOR: 'gerador de horários',
   GENERATION_SERVER: 'serviço de geração',
   OCCURRENCE_PENDING_DECISION: 'Pendente de decisão',

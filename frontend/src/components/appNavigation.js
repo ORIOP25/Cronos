@@ -17,7 +17,7 @@ export const ADMIN_NAVIGATION = Object.freeze([
   { path: '/dashboard', label: 'Painel', icon: cilSpeedometer },
   { path: '/schedules', label: 'Horários', icon: cilCalendar },
   { path: '/absences', label: 'Faltas', icon: cilCheckCircle },
-  { path: '/timesheets', label: 'Fecho semanal', icon: cilCalendar },
+  { path: '/lesson-approvals', label: 'Aprovação de aulas', icon: cilCalendar },
   { section: 'Pedagogia' },
   { path: '/courses', label: 'Cursos', icon: cilEducation },
   { path: '/members', label: 'Equipa', icon: cilPeople },

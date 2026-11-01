@@ -6,7 +6,7 @@ import ClassSubjects from '../../pages/ClassSubjects'
 import MyAvailability from '../../pages/MyAvailability'
 import Schedules from '../../pages/Schedules'
 import Occurrences from '../../pages/Occurrences'
-import Timesheets from '../../pages/Timesheets'
+import LessonApprovals from '../../pages/LessonApprovals'
 
 export function TutorialLivePage({ step, readOnly = false, allowedActions = [], navigationDisabled = true, referenceDate }) {
   const pageProps = { readOnly, allowedActions, navigationDisabled, referenceDate }
@@ -27,8 +27,8 @@ export function TutorialLivePage({ step, readOnly = false, allowedActions = [], 
       return <Schedules initialClassId={1} initialWeekStart={step.id === 'recovery' ? '2025-09-22' : '2025-09-15'} persistView={false} {...pageProps} />
     case 'Occurrences':
       return <Occurrences tabOverride={step.tab} {...pageProps} />
-    case 'Timesheets':
-      return <Timesheets initialWeekStart="2025-09-15" {...pageProps} />
+    case 'LessonApprovals':
+      return <LessonApprovals {...pageProps} />
     default:
       return null
   }

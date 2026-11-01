@@ -14,33 +14,31 @@ import {
   CSpinner,
 } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
-import { cilCheckCircle, cilXCircle, cilActionUndo, cilSave } from '@coreui/icons'
+import { cilCheckCircle, cilXCircle, cilSave } from '@coreui/icons'
 import FeedbackBanner from './FeedbackBanner'
-import { useUpsertLessonLog, useUpdateTimesheetStatus } from '../features/operations/data'
+import { useUpsertLessonLog } from '../features/operations/data'
 import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatDateLong } from '../utils/formatUtils'
 import { getLessonLogStatus } from '../utils/presentation'
 
 /**
- * LessonLogModal — V4 simplified registration modal.
- * PENDING  → 3 buttons: Cancelar, Criar ocorrência (c/ confirmação), Aula dada
- * COMPLETED → editable if week OPEN, readonly if locked
- * OCCURRENCE → readonly (always)
+ * LessonLogModal — lesson registration modal.
+ * PENDING, REJECTED → the teacher sends the lesson for approval with "Aula dada".
+ * SUBMITTED → the teacher corrects and resends; the administrator approves with "Aula dada".
+ * COMPLETED → read-only for the teacher; the administrator can correct it.
+ * OCCURRENCE → read-only.
  */
 const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allowedActions, referenceDate }) => {
   const [summary, setSummary] = useState(() => slot.lesson_log_summary || '')
   const [notes, setNotes] = useState(() => slot.lesson_log_notes || '')
   const [errorMessage, setErrorMessage] = useState('')
-  const [showReopenConfirm, setShowReopenConfirm] = useState(false)
   const [showOccurrenceConfirm, setShowOccurrenceConfirm] = useState(false)
   const [defaultReferenceDate] = useState(() => Date.now())
 
   const upsertLogMutation = useUpsertLessonLog()
-  const updateTimesheetStatusMutation = useUpdateTimesheetStatus()
   const attemptScope = useAttemptScope()
   const isTutorial = Array.isArray(allowedActions)
-  const canEditTimesheet = !readOnly && !isTutorial
 
   const jointClasses = useMemo(() => {
     if (Array.isArray(slot?.class_infos) && slot.class_infos.length > 0) {
@@ -92,38 +90,10 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
       })
       if (!attemptScope.isCurrent(attempt)) return
       onClose()
-      toast.success('Registo guardado.')
+      toast.success(status === 'COMPLETED' && !isAdmin ? 'Aula enviada para aprovação.' : 'Registo guardado.')
     } catch (err) {
       if (!attemptScope.isCurrent(attempt)) return
       const message = getApiErrorMessage(err, 'Não foi possível guardar o registo. Tente novamente.')
-      if (isApiErrorTransient(err)) toast.error(message)
-      else setErrorMessage(message)
-    }
-  }
-
-  const handleReopenWeek = async () => {
-    setErrorMessage('')
-    if (!slot.timesheet_id) {
-      setErrorMessage('Não foi possível identificar a timesheet desta semana.')
-      return
-    }
-    setShowReopenConfirm(true)
-  }
-
-  const handleConfirmReopen = async () => {
-    setShowReopenConfirm(false)
-    const attempt = attemptScope.capture()
-    try {
-      await updateTimesheetStatusMutation.mutateAsync({
-        timesheetId: slot.timesheet_id,
-        status: 'OPEN',
-      })
-      if (!attemptScope.isCurrent(attempt)) return
-      onClose()
-      toast.success('Semana reaberta.')
-    } catch (err) {
-      if (!attemptScope.isCurrent(attempt)) return
-      const message = getApiErrorMessage(err, 'Não foi possível reabrir a semana. Tente novamente.')
       if (isApiErrorTransient(err)) toast.error(message)
       else setErrorMessage(message)
     }
@@ -134,6 +104,9 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
   const currentStatus = slot.lesson_log_status || 'PENDING'
   const isCompleted = currentStatus === 'COMPLETED'
   const isPending = currentStatus === 'PENDING'
+  const isSubmitted = currentStatus === 'SUBMITTED'
+  const isRejected = currentStatus === 'REJECTED'
+  const isLessonLogOpen = isPending || isSubmitted || isRejected
 
   const hasActiveOccurrence = Boolean(slot.occurrence_id) && slot.occurrence_status !== 'REVOKED'
   const isOperationalBlock = slot.block_source === 'operational' || Boolean(slot.operational_block_id)
@@ -150,15 +123,13 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
     isFuture = !slot.is_past
   }
 
-  const isWeekLocked = slot.week_timesheet_status === 'SUBMITTED' || slot.week_timesheet_status === 'APPROVED'
-  const canCreateOccurrence = !readOnly
-    && !isWeekLocked
-    && (!isTutorial || allowedActions.includes('CREATE_OCCURRENCE'))
-  const canEdit = isCompleted
-    && !isWeekLocked
-    && !readOnly
-    && (!isTutorial || allowedActions.includes('UPDATE_LESSON_LOG'))
-  const canEditForm = canEdit || (isPending && canCreateOccurrence)
+  const canCreateOccurrence = !readOnly && (!isTutorial || allowedActions.includes('CREATE_OCCURRENCE'))
+  const canEditApprovedLog = !readOnly && (!isTutorial || allowedActions.includes('UPDATE_LESSON_LOG'))
+  // Teachers change a lesson only while it is not approved; administrators can also correct an approved one.
+  const canCorrectApprovedLog = isCompleted && isAdmin && canEditApprovedLog
+  const canEditForm = canCorrectApprovedLog || (isLessonLogOpen && canCreateOccurrence)
+  const canResubmitLesson = isSubmitted && !isAdmin && canCreateOccurrence
+  const canMarkLessonGiven = !isTutorial && isLessonLogOpen && canCreateOccurrence && (isAdmin || !isSubmitted)
 
   const statusInfo = getLessonLogStatus(currentStatus)
 
@@ -221,44 +192,29 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
           </div>
         )}
 
-        {/* Locked week — read-only mode */}
-        {isWeekLocked && (
+        {isSubmitted && !isAdmin && (
           <div className="mb-3">
-            <FeedbackBanner
-              tone="info"
-              action={isAdmin && canEditTimesheet && (
-                <CButton
-                  color="secondary" variant="outline"
-                  size="sm"
-                  onClick={handleReopenWeek}
-                  disabled={!canEditTimesheet || updateTimesheetStatusMutation.isPending}
-                >
-                  {updateTimesheetStatusMutation.isPending && <CSpinner size="sm" className="me-1" />}
-                  <CIcon icon={cilActionUndo} className="me-1" />
-                  Reabrir semana
-                </CButton>
-              )}
-            >
-              <strong>Semana {slot.week_timesheet_status === 'SUBMITTED' ? 'submetida' : 'aprovada'}</strong>
-              {' — Modo de consulta.'}
-              {!isAdmin && ' Os campos estão bloqueados para edição.'}
+            <FeedbackBanner tone="info">A aguardar aprovação do administrador.</FeedbackBanner>
+          </div>
+        )}
+
+        {isRejected && (
+          <div className="mb-3">
+            <FeedbackBanner tone="warning">
+              Rejeitada pelo administrador{slot.rejection_reason ? `: ${slot.rejection_reason}` : '.'}
             </FeedbackBanner>
           </div>
         )}
 
-        {/* COMPLETED editable banner */}
-        {canEdit && (
+        {isCompleted && !isAdmin && (
+          <div className="mb-3">
+            <FeedbackBanner tone="success">Aula aprovada.</FeedbackBanner>
+          </div>
+        )}
+
+        {canCorrectApprovedLog && (
           <div className="mb-3">
             <FeedbackBanner tone="success">Aula registada. Pode editar o sumário e notas.</FeedbackBanner>
-          </div>
-        )}
-
-        {/* COMPLETED read-only banner (locked week) */}
-        {isCompleted && isWeekLocked && (
-          <div className="mb-3">
-            <FeedbackBanner tone="success">
-              Aula registada. Semana {slot.week_timesheet_status === 'SUBMITTED' ? 'submetida' : 'aprovada'} — modo de consulta.
-            </FeedbackBanner>
           </div>
         )}
 
@@ -326,32 +282,6 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
         </div>
       </CModalBody>
 
-      {showReopenConfirm && (
-        <div className="mx-3 mb-0">
-          <FeedbackBanner
-            tone="warning"
-            action={(
-              <div className="d-flex gap-2">
-                <CButton color="secondary" variant="outline" size="sm" onClick={() => setShowReopenConfirm(false)}>
-                  Cancelar
-                </CButton>
-                <CButton
-                  color="secondary" variant="outline" size="sm"
-                  onClick={handleConfirmReopen}
-                  disabled={updateTimesheetStatusMutation.isPending}
-                >
-                  {updateTimesheetStatusMutation.isPending && <CSpinner size="sm" className="me-1" />}
-                  Sim, reabrir
-                </CButton>
-              </div>
-            )}
-          >
-            <strong>Reabrir semana?</strong>{' '}
-            O professor poderá editar as aulas novamente.
-          </FeedbackBanner>
-        </div>
-      )}
-
       {showOccurrenceConfirm && (
         <div className="mx-3 mb-0">
           <FeedbackBanner
@@ -388,33 +318,31 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
         <div className="d-flex gap-2">
           {upsertLogMutation.isPending && <CSpinner size="sm" className="align-self-center" />}
 
-          {/* PENDING — 3 buttons */}
-          {isPending && canCreateOccurrence && (
-            <>
-              <CButton
-                style={{ backgroundColor: 'var(--color-state-gap)', borderColor: 'var(--color-state-gap)', color: '#fff' }}
-                onClick={() => setShowOccurrenceConfirm(true)}
-                disabled={isOperationalBlock || isWeekLocked || upsertLogMutation.isPending}
-                title="Criar ocorrência para este bloco"
-              >
-                <CIcon icon={cilXCircle} className="me-1" />
-                Criar ocorrência
-              </CButton>
-
-              {!isTutorial && <CButton
-                  style={{ backgroundColor: 'var(--color-state-given)', borderColor: 'var(--color-state-given)', color: '#fff' }}
-                  onClick={() => handleSubmit('COMPLETED')}
-                  disabled={isFuture || isWeekLocked || upsertLogMutation.isPending}
-                  title="Marcar aula como dada"
-                >
-                  <CIcon icon={cilCheckCircle} className="me-1" />
-                  Aula dada
-                </CButton>}
-            </>
+          {isLessonLogOpen && canCreateOccurrence && (
+            <CButton
+              style={{ backgroundColor: 'var(--color-state-gap)', borderColor: 'var(--color-state-gap)', color: '#fff' }}
+              onClick={() => setShowOccurrenceConfirm(true)}
+              disabled={isOperationalBlock || upsertLogMutation.isPending}
+              title="Criar ocorrência para este bloco"
+            >
+              <CIcon icon={cilXCircle} className="me-1" />
+              Criar ocorrência
+            </CButton>
           )}
 
-          {/* COMPLETED + OPEN — Guardar alterações */}
-          {canEdit && (
+          {canMarkLessonGiven && (
+            <CButton
+              style={{ backgroundColor: 'var(--color-state-given)', borderColor: 'var(--color-state-given)', color: '#fff' }}
+              onClick={() => handleSubmit('COMPLETED')}
+              disabled={isFuture || upsertLogMutation.isPending}
+              title="Marcar aula como dada"
+            >
+              <CIcon icon={cilCheckCircle} className="me-1" />
+              Aula dada
+            </CButton>
+          )}
+
+          {(canCorrectApprovedLog || canResubmitLesson) && (
             <CButton
               color="primary"
               onClick={() => handleSubmit('COMPLETED')}
