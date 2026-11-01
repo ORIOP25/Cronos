@@ -17,7 +17,7 @@ const TUTORIAL_PAGES = Object.freeze([
   'MyAvailability',
   'Schedules',
   'Occurrences',
-  'Timesheets',
+  'LessonApprovals',
 ])
 
 export const TUTORIAL_ACTIONS = Object.freeze({
@@ -169,14 +169,14 @@ const STEP_DEFINITIONS = [
   {
     id: 'weekly_close',
     chapter: 2,
-    page: 'Timesheets',
-    activeNavItem: '/timesheets',
-    title: 'Fecho semanal',
-    description: 'A semana reúne aulas dadas, ocorrências e registos pendentes. Aqui acompanha os registos e o estado de submissão e aprovação semanal.',
-    instruction: 'Selecione um professor e consulte a semana.',
+    page: 'LessonApprovals',
+    activeNavItem: '/lesson-approvals',
+    title: 'Aprovação de aulas',
+    description: 'Cada aula dada fica a aguardar a aprovação da direção. Só depois de aprovada conta para o progresso e para as horas.',
+    instruction: 'Selecione um professor e consulte as aulas a aguardar aprovação.',
     allowedActions: [],
-    target: 'timesheets-workspace',
-    allowedTargets: ['timesheets-workspace'],
+    target: 'lesson-approvals-workspace',
+    allowedTargets: ['lesson-approvals-workspace'],
   },
   {
     id: 'hour_debts',

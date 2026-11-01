@@ -1,0 +1,194 @@
+import { fireEvent, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import LessonApprovals from '../pages/LessonApprovals'
+import { renderWithRouter } from './testUtils'
+
+const hooks = vi.hoisted(() => ({
+  approvals: vi.fn(),
+  decide: vi.fn(),
+}))
+
+vi.mock('../features/operations/data', () => ({
+  useLessonApprovals: () => hooks.approvals(),
+  useDecideLessonApprovals: () => ({ mutateAsync: hooks.decide, isPending: false }),
+}))
+
+const pendingLessons = [
+  {
+    kind: 'lesson',
+    id: 11,
+    teacher_id: 7,
+    teacher_name: 'Ana',
+    date: '2026-10-19',
+    start_time: '09:00',
+    end_time: '10:00',
+    subject_name: 'Programação',
+    class_names: ['10.º TIS'],
+    summary: 'Introdução às variáveis.',
+    notes: '',
+    submitted_at: '2026-10-19T10:05:00',
+  },
+  {
+    kind: 'lesson',
+    id: 12,
+    teacher_id: 7,
+    teacher_name: 'Ana',
+    date: '2026-10-19',
+    start_time: '10:00',
+    end_time: '11:00',
+    subject_name: 'Programação',
+    class_names: ['10.º TIS', '10.º MKT'],
+    summary: 'Ciclos.',
+    notes: '',
+    submitted_at: '2026-10-19T11:05:00',
+  },
+  {
+    kind: 'operational_block',
+    id: 21,
+    teacher_id: 8,
+    teacher_name: 'Bruno',
+    date: '2026-10-20',
+    start_time: '14:00',
+    end_time: '15:00',
+    subject_name: 'Matemática',
+    class_names: ['10.º MKT'],
+    summary: 'Funções.',
+    notes: '',
+    submitted_at: '2026-10-20T15:05:00',
+  },
+]
+
+describe('LessonApprovals', () => {
+  beforeEach(() => {
+    hooks.approvals.mockReset().mockReturnValue({ data: pendingLessons, isLoading: false, isError: false })
+    hooks.decide.mockReset().mockResolvedValue({ decided: 2 })
+  })
+
+  it('lists each teacher with pending lessons and the number waiting', () => {
+    renderWithRouter(<LessonApprovals />)
+
+    expect(screen.getByRole('button', { name: /Ana/ })).toHaveTextContent('2')
+    expect(screen.getByRole('button', { name: /Bruno/ })).toHaveTextContent('1')
+  })
+
+  it('approves every pending lesson of the selected teacher with one confirmed decision', async () => {
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Aprovar todas', exact: true }))
+    await user.click(screen.getByRole('button', { name: 'Sim, aprovar todas', exact: true }))
+
+    expect(hooks.decide).toHaveBeenCalledTimes(1)
+    expect(hooks.decide).toHaveBeenCalledWith({
+      decision: 'APPROVE',
+      reason: null,
+      items: [{ kind: 'lesson', id: 11 }, { kind: 'lesson', id: 12 }],
+    })
+  })
+
+  it('approves one lesson from its row without a reason', async () => {
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Aprovar aula de 19/10/2026 09:00' }))
+
+    expect(hooks.decide).toHaveBeenCalledWith({
+      decision: 'APPROVE',
+      reason: null,
+      items: [{ kind: 'lesson', id: 11 }],
+    })
+  })
+
+  it('requires a rejection reason before rejecting one lesson', async () => {
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Rejeitar aula de 19/10/2026 09:00' }))
+    const dialog = screen.getByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: 'Confirmar rejeição', exact: true })
+    expect(confirm).toBeDisabled()
+
+    // The modal takes focus while it opens, so the reason is set directly instead of typed.
+    fireEvent.change(within(dialog).getByLabelText('Motivo da rejeição'), { target: { value: '   ' } })
+    expect(confirm).toBeDisabled()
+
+    fireEvent.change(within(dialog).getByLabelText('Motivo da rejeição'), { target: { value: 'Falta o sumário completo.' } })
+    await user.click(confirm)
+
+    expect(hooks.decide).toHaveBeenCalledWith({
+      decision: 'REJECT',
+      reason: 'Falta o sumário completo.',
+      items: [{ kind: 'lesson', id: 11 }],
+    })
+  })
+
+  it('rejects every pending lesson of the selected teacher with the same reason', async () => {
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Rejeitar todas', exact: true }))
+    // The modal takes focus while it opens, so the reason is set directly instead of typed.
+    fireEvent.change(screen.getByLabelText('Motivo da rejeição'), { target: { value: 'Sumários por completar.' } })
+    await user.click(screen.getByRole('button', { name: 'Confirmar rejeição', exact: true }))
+
+    expect(hooks.decide).toHaveBeenCalledWith({
+      decision: 'REJECT',
+      reason: 'Sumários por completar.',
+      items: [{ kind: 'lesson', id: 11 }, { kind: 'lesson', id: 12 }],
+    })
+  })
+
+  it('keeps a failed rejection in the dialog so the administrator can retry', async () => {
+    hooks.decide.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'lesson_not_pending', message: 'A aula já não está a aguardar aprovação.' } } } })
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Rejeitar aula de 19/10/2026 09:00' }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Motivo da rejeição'), { target: { value: 'Sumário incompleto.' } })
+    await user.click(within(dialog).getByRole('button', { name: 'Confirmar rejeição', exact: true }))
+
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getByLabelText('Motivo da rejeição')).toHaveValue('Sumário incompleto.')
+  })
+
+  it('shows an explicit empty state when no lesson waits for approval', () => {
+    hooks.approvals.mockReturnValue({ data: [], isLoading: false, isError: false })
+    renderWithRouter(<LessonApprovals />)
+
+    expect(screen.getByText('Não há aulas a aguardar aprovação.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aprovar todas', exact: true })).not.toBeInTheDocument()
+  })
+
+  it('keeps decisions out of read-only and tutorial views', () => {
+    const { container } = renderWithRouter(<LessonApprovals readOnly />)
+
+    expect(container.querySelector('[data-tutorial-target="lesson-approvals-workspace"]')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aprovar todas', exact: true })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aprovar aula de 19/10/2026 09:00' })).not.toBeInTheDocument()
+  })
+
+  it('does not offer decisions to a tutorial step that allows no actions', () => {
+    renderWithRouter(<LessonApprovals allowedActions={[]} />)
+
+    expect(screen.queryByRole('button', { name: 'Rejeitar todas', exact: true })).not.toBeInTheDocument()
+    expect(hooks.decide).not.toHaveBeenCalled()
+  })
+
+  it('shows the selected teacher lessons with their time, classes, subject and summary', () => {
+    renderWithRouter(<LessonApprovals />)
+    const table = screen.getByRole('table', { name: 'Aulas a aguardar aprovação' })
+
+    expect(within(table).getByRole('columnheader', { name: 'Data' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Hora' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Turma(s)' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Disciplina' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Sumário' })).toBeInTheDocument()
+    expect(within(table).getByText('10.º TIS, 10.º MKT')).toBeInTheDocument()
+    expect(within(table).getByText('Introdução às variáveis.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Bruno/ }))
+    expect(within(table).getByText('Funções.')).toBeInTheDocument()
+  })
+})

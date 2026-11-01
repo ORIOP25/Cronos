@@ -19,16 +19,6 @@ export function homeRoomSentenceSubject(roomName) {
   return hasSalaPrefix(name) ? `A ${name}` : `A sala ${name}`
 }
 
-const TIMESHEET_STATUSES = Object.freeze({
-  OPEN: { label: 'Aberta', color: 'secondary', background: '#f8f9fa' },
-  SUBMITTED: { label: 'Submetida', color: 'info', background: '#fff3cd' },
-  APPROVED: { label: 'Aprovada', color: 'success', background: '#d1e7dd' },
-})
-
-export function getTimesheetStatus(status) {
-  return TIMESHEET_STATUSES[status] ?? { label: status || '—', color: 'secondary', background: '#e7f1ff' }
-}
-
 const LESSON_LOG_STATUSES = Object.freeze({
   PENDING: { label: 'Planeado', stateClass: 'zen-state-planned', badge: 'secondary' },
   COMPLETED: { label: 'Concluída ✓', stateClass: 'zen-state-given', badge: 'success' },

@@ -51,7 +51,7 @@ describe('Dashboard', () => {
         alerts: {
           pending_occurrences_today: 0,
           pending_occurrences_total: 0,
-          pending_timesheets: 0,
+          pending_lesson_approvals: 0,
           pending_drafts: 0,
           active_substitutions_today: 0,
         },
@@ -168,8 +168,8 @@ describe('Dashboard', () => {
       pending_occurrences_total: 7,
       pending_occurrences_upcoming: 2,
       oldest_pending_occurrence_date: '2026-10-26',
-      pending_timesheets: 1,
-      oldest_pending_timesheet_week: '2026-10-19',
+      pending_lesson_approvals: 1,
+      oldest_pending_lesson_date: '2026-10-19',
     })
     renderWithRouter(<><Dashboard /><LocationDisplay /></>)
     vi.useRealTimers()
@@ -181,11 +181,14 @@ describe('Dashboard', () => {
     expect(occurrences).toHaveAttribute('data-tone', 'danger')
     expect(occurrences).toHaveTextContent('faltas por decidir')
     expect(occurrences).toHaveTextContent('2 com aula hoje ou mais tarde · a mais antiga tem 4 dias')
-    expect(screen.getByTestId('alert-timesheets')).toHaveTextContent('folha de horas por aprovar')
-    expect(screen.getByTestId('alert-timesheets')).toHaveTextContent('desde a semana de 19/10/2026')
+    expect(screen.getByTestId('alert-lesson-approvals')).toHaveAttribute('data-tone', 'warning')
+    expect(screen.getByTestId('alert-lesson-approvals')).toHaveTextContent('aula por aprovar')
+    expect(screen.getByTestId('alert-lesson-approvals')).toHaveTextContent('desde 19/10/2026')
     expect(attention.queryByText('Nenhuma falta de hoje por decidir')).not.toBeInTheDocument()
     await userEvent.click(occurrences)
     expect(screen.getByTestId('location-display')).toHaveTextContent('/absences?status=OPEN')
+    await userEvent.click(screen.getByTestId('alert-lesson-approvals'))
+    expect(screen.getByTestId('location-display')).toHaveTextContent('/lesson-approvals')
   })
 
   it('compares this week with the previous week and the school year', () => {

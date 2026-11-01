@@ -39,9 +39,8 @@ import {
   useOccurrences,
   useSaveTeacherPresence,
   useTeacherPresence,
-  useTimesheets,
-  useSubmitMyTimesheet,
-  useUpdateTimesheetStatus,
+  useDecideLessonApprovals,
+  useLessonApprovals,
   useUpdateOccurrence,
 } from '../features/operations/data'
 import {
@@ -91,16 +90,19 @@ function createHarness() {
 }
 
 describe('vertical feature data hooks', () => {
-  it.each(['submit', 'APPROVED', 'OPEN'])('refreshes dashboard and weekly lists after %s', async action => {
+  it.each(['APPROVE', 'REJECT'])('sends a %s decision and refreshes approvals, schedules and dashboard', async decision => {
     const { queryClient, wrapper } = createHarness()
-    const keys = [['dashboard', 'org-a'], ['timesheets', 'org-a'], ['dashboard', 'org-b']]
+    const keys = [['lessonApprovals', 'org-a'], ['dashboard', 'org-a'], ['scheduler-status', 'org-a'], ['lessonApprovals', 'org-b']]
     keys.forEach(key => queryClient.setQueryData(key, []))
-    const useAction = action === 'submit' ? useSubmitMyTimesheet : useUpdateTimesheetStatus
-    const mutation = renderHook(() => useAction(), { wrapper })
-    await act(() => mutation.result.current.mutateAsync(action === 'submit' ? '2026-09-07' : { timesheetId: 1, status: action }))
+    apiClient.post.mockResolvedValueOnce({ decided: 1 })
+    const mutation = renderHook(() => useDecideLessonApprovals(), { wrapper })
+    const payload = { decision, reason: decision === 'REJECT' ? 'Falta o sumário.' : null, items: [{ kind: 'lesson', id: 1 }] }
+    await act(() => mutation.result.current.mutateAsync(payload))
+    expect(apiClient.post).toHaveBeenCalledWith('/lesson-approvals/decisions', payload)
     expect(queryClient.getQueryState(keys[0]).isInvalidated).toBe(true)
     expect(queryClient.getQueryState(keys[1]).isInvalidated).toBe(true)
-    expect(queryClient.getQueryState(keys[2]).isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(keys[2]).isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(keys[3]).isInvalidated).toBe(false)
   })
   it('separates generation prevalidation by strategy and sends it to the API', async () => {
     const { queryClient, wrapper } = createHarness()
@@ -698,7 +700,7 @@ describe('vertical feature data hooks', () => {
     expect(queryClient.getQueryData(['class-subjects', 'org-a', 4])).toEqual(payload)
   })
 
-  it('passes occurrence, debt, and timesheet filters as Axios params', async () => {
+  it('passes occurrence and debt filters as Axios params and reads pending lesson approvals', async () => {
     apiClient.get.mockImplementation((url) => Promise.resolve(url === '/occurrences/' ? [] : []))
     const { wrapper } = createHarness()
     const reads = renderHook(() => ({
@@ -709,10 +711,10 @@ describe('vertical feature data hooks', () => {
         dateTo: '2026-09-30',
         status: 'OPEN',
       }),
-      timesheets: useTimesheets('2026-09-07', 'SUBMITTED'),
+      approvals: useLessonApprovals(),
     }), { wrapper })
 
-    await waitFor(() => expect(reads.result.current.timesheets.isSuccess).toBe(true))
+    await waitFor(() => expect(reads.result.current.approvals.isSuccess).toBe(true))
     expect(apiClient.get).toHaveBeenCalledWith('/occurrences/', { params: {
       class_id: 4,
       date_from: '2026-09-01',
@@ -722,10 +724,7 @@ describe('vertical feature data hooks', () => {
     expect(apiClient.get).toHaveBeenCalledWith('/occurrences/debts', {
       params: { class_id: 4 },
     })
-    expect(apiClient.get).toHaveBeenCalledWith('/timesheets/', { params: {
-      week_start_date: '2026-09-07',
-      status: 'SUBMITTED',
-    } })
+    expect(apiClient.get).toHaveBeenCalledWith('/lesson-approvals/')
   })
 
   it('reads dashboard insights under the dashboard root so operational changes refresh them', async () => {
