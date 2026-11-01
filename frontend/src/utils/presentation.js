@@ -33,6 +33,8 @@ const LESSON_LOG_STATUSES = Object.freeze({
   PENDING: { label: 'Planeado', stateClass: 'zen-state-planned', badge: 'secondary' },
   COMPLETED: { label: 'Concluída ✓', stateClass: 'zen-state-given', badge: 'success' },
   OCCURRENCE: { label: 'Ocorrência', stateClass: 'zen-state-gap', badge: 'warning' },
+  SUBMITTED: { label: 'A aguardar aprovação', stateClass: 'zen-state-open', badge: 'info' },
+  REJECTED: { label: 'Rejeitada', stateClass: 'zen-state-gap', badge: 'warning' },
 })
 
 export function getLessonLogStatus(status) {

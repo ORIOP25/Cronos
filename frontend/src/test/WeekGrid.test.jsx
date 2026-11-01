@@ -23,12 +23,11 @@ const baseSlot = {
 }
 
 describe('buildWeekGridModel', () => {
-  it('builds collisions, baseline times, dates, and locked slots', () => {
-    const collision = { ...baseSlot, scheduler_lesson_id: 502, week_timesheet_status: 'APPROVED' }
+  it('builds collisions, baseline times, and dates', () => {
+    const collision = { ...baseSlot, scheduler_lesson_id: 502 }
     const baseline = { id: 10, day_of_week: 1, start_time: '11:00:00', end_time: '12:00:00' }
     const model = buildWeekGridModel([baseSlot, collision], [baseSlot.timeslot, baseline], '2026-04-20')
     expect(model.slotMap['0:09:00']).toHaveLength(2)
-    expect(model.slotMap['0:09:00'][1].week_timesheet_status).toBe('APPROVED')
     expect(model.uniqueTimes).toEqual(['09:00', '11:00'])
     expect(model.activeDays).toEqual([0, 1])
     expect(model.dayDateMap).toEqual({ 0: '2026-04-20', 1: '2026-04-21' })
@@ -343,6 +342,33 @@ describe('WeekGrid (Ponto 8.1)', () => {
     expect(screen.queryByText('Registar')).not.toBeInTheDocument()
     expect(container.querySelector('.week-grid__status')).not.toBeInTheDocument()
     expect(container.querySelector('.week-grid__action--completed')).toHaveTextContent('Concluído')
+  })
+})
+
+describe('WeekGrid per-lesson approval states', () => {
+  const renderSlot = (slot) => render(
+    <WeekGrid
+      slots={[slot]}
+      isLoading={false}
+      baseTimeslots={[slot.timeslot]}
+      weekStart="2026-04-20"
+      isOperationalEnabled
+      onOpenOperationalAction={vi.fn()}
+    />
+  )
+
+  it('shows a submitted lesson as waiting for approval', () => {
+    renderSlot({ ...baseSlot, lesson_log_status: 'SUBMITTED' })
+
+    expect(screen.getByText('A aguardar aprovação')).toBeInTheDocument()
+    expect(screen.getByRole('gridcell', { name: /A aguardar aprovação/ })).toBeInTheDocument()
+  })
+
+  it('shows a rejected lesson as rejected and keeps it open for the teacher', () => {
+    renderSlot({ ...baseSlot, lesson_log_status: 'REJECTED' })
+
+    expect(screen.getByText('Rejeitada')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /programação/i })).toBeEnabled()
   })
 })
 

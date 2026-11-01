@@ -5,28 +5,31 @@ import { renderWithProviders } from './testUtils'
 
 const mutations = vi.hoisted(() => ({
   upsert: vi.fn(),
-  updateStatus: vi.fn(),
 }))
 
 vi.mock('../features/operations/data', () => ({
   useUpsertLessonLog: () => ({ isPending: false, mutateAsync: mutations.upsert }),
-  useUpdateTimesheetStatus: () => ({ isPending: false, mutateAsync: mutations.updateStatus }),
 }))
 
 const pendingSlot = {
   date: '2025-09-16',
   lesson_log_status: 'PENDING',
-  week_timesheet_status: 'OPEN',
   timeslot: { end_time: '09:00:00' },
-  timesheet_id: 1,
   scheduler_lesson_id: 2,
   is_past: true,
 }
 
+const slotWithStatus = (lessonLogStatus, extra = {}) => ({
+  ...pendingSlot,
+  lesson_log_status: lessonLogStatus,
+  lesson_log_summary: 'Sumário registado',
+  lesson_log_notes: 'Notas da aula',
+  ...extra,
+})
+
 describe('LessonLogModal permissions', () => {
   beforeEach(() => {
     mutations.upsert.mockReset()
-    mutations.updateStatus.mockReset()
   })
 
   it('reports a transient save failure as a single toast and keeps the modal', async () => {
@@ -51,32 +54,64 @@ describe('LessonLogModal permissions', () => {
     expect(document.querySelector('[data-rht-toaster]')).toBeEmptyDOMElement()
   })
 
-  it('renders a submitted tutorial week as consultation-only', () => {    render(
-      <LessonLogModal
-        onClose={vi.fn()}
-        isAdmin
-        allowedActions={[]}
-        referenceDate="2025-09-20T12:00:00Z"
-        slot={{
-          date: '2025-09-16',
-          lesson_log_status: 'COMPLETED',
-          lesson_log_summary: 'Aula concluída',
-          lesson_log_notes: 'Notas da aula',
-          week_timesheet_status: 'SUBMITTED',
-          timeslot: { end_time: '09:00:00' },
-          timesheet_id: 1,
-          scheduler_lesson_id: 2,
-          is_past: true,
-        }}
-      />,
-    )
+  it('shows an approved lesson as read-only for the teacher', () => {
+    render(<LessonLogModal onClose={vi.fn()} slot={slotWithStatus('COMPLETED')} />)
 
-    expect(screen.getByText(/semana submetida — modo de consulta/i)).toBeInTheDocument()
+    expect(screen.getByText('Aula aprovada.')).toBeInTheDocument()
     expect(screen.getByLabelText('Sumário')).toBeDisabled()
     expect(screen.getByLabelText('Notas Opcionais')).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Reabrir semana' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /aula dada/i })).not.toBeInTheDocument()
     expect(mutations.upsert).not.toHaveBeenCalled()
+  })
+
+  it('shows a submitted lesson as waiting for approval and keeps it editable for the teacher', async () => {
+    mutations.upsert.mockResolvedValueOnce({})
+    renderWithProviders(<LessonLogModal onClose={vi.fn()} slot={slotWithStatus('SUBMITTED')} />, { withToaster: true })
+
+    expect(screen.getByText('A aguardar aprovação do administrador.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Sumário')).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+    await waitFor(() => expect(mutations.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      schedulerLessonId: 2,
+      payload: expect.objectContaining({ status: 'COMPLETED' }),
+    })))
+  })
+
+  it('shows the rejection reason and lets the teacher send a rejected lesson again', async () => {
+    mutations.upsert.mockResolvedValueOnce({})
+    renderWithProviders(
+      <LessonLogModal
+        onClose={vi.fn()}
+        slot={slotWithStatus('REJECTED', { rejection_reason: 'Falta o sumário completo.' })}
+      />,
+      { withToaster: true },
+    )
+
+    expect(screen.getByText('Rejeitada pelo administrador: Falta o sumário completo.')).toBeInTheDocument()
+    const sendButton = screen.getByRole('button', { name: /aula dada/i })
+    expect(sendButton).toBeEnabled()
+
+    fireEvent.click(sendButton)
+
+    await waitFor(() => expect(mutations.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ status: 'COMPLETED' }),
+    })))
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText('Aula enviada para aprovação.')).toBeInTheDocument()
+  })
+
+  it('lets the administrator approve a submitted lesson with Aula dada', async () => {
+    mutations.upsert.mockResolvedValueOnce({})
+    renderWithProviders(<LessonLogModal isAdmin onClose={vi.fn()} slot={slotWithStatus('SUBMITTED')} />, { withToaster: true })
+
+    expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /aula dada/i }))
+
+    await waitFor(() => expect(mutations.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ status: 'COMPLETED' }),
+    })))
   })
 
   it('shows the joint present classes and sends absent_class_ids', async () => {
@@ -87,9 +122,7 @@ describe('LessonLogModal permissions', () => {
         slot={{
           date: '2025-09-16',
           lesson_log_status: 'PENDING',
-          week_timesheet_status: 'OPEN',
           timeslot: { end_time: '09:00:00' },
-          timesheet_id: 1,
           scheduler_lesson_id: 2,
           is_past: true,
           class_infos: [
@@ -119,17 +152,16 @@ describe('LessonLogModal permissions', () => {
     })))
   })
 
-  it('preserves the absent sibling when reopening a completed joint lesson', async () => {
+  it('preserves the absent sibling when an administrator reopens a completed joint lesson', async () => {
     mutations.upsert.mockResolvedValueOnce({})
     renderWithProviders(
       <LessonLogModal
+        isAdmin
         onClose={vi.fn()}
         slot={{
           date: '2025-09-16',
           lesson_log_status: 'COMPLETED',
-          week_timesheet_status: 'OPEN',
           timeslot: { end_time: '09:00:00' },
-          timesheet_id: 1,
           scheduler_lesson_id: 2,
           is_past: true,
           class_infos: [

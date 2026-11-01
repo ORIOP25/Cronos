@@ -15,6 +15,7 @@ const OCCURRENCE_CLASSES = {
 
 const OPEN_OCCURRENCE_CLASS = 'zen-state-open'
 const PLANNED_CLASS = 'zen-state-planned'
+const PENDING_APPROVAL_STATUSES = ['SUBMITTED', 'REJECTED']
 
 const OCCURRENCE_LABELS = {
   GIVEN:       'Dada ✓',
@@ -75,7 +76,15 @@ function getCellVisuals(slot) {
   if (!slot) return { className: '', style: {} }
   const color = getSubjectColor(slot.subject?.id ?? 0)
 
-  // 1. Completed lesson log
+  // 1. Lesson log waiting for approval or sent back by the administrator
+  if (PENDING_APPROVAL_STATUSES.includes(slot.lesson_log_status)) {
+    return {
+      className: `zen-state-card ${getLessonLogStatus(slot.lesson_log_status).stateClass}`,
+      style: {},
+    }
+  }
+
+  // 1b. Completed lesson log
   if (slot.lesson_log_status === 'COMPLETED') {
     return {
       className: `zen-state-card ${getLessonLogStatus('COMPLETED').stateClass} is-muted`,
@@ -146,8 +155,6 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
   const canCreateOccurrence = slot.can_create_occurrence !== false
   const canDecideOccurrence = Boolean(slot.can_decide_occurrence)
 
-  const isWeekLocked = slot.week_timesheet_status === 'SUBMITTED' || slot.week_timesheet_status === 'APPROVED'
-
   // V4.1: All slots with valid context are clickable.
   // The LessonLogModal handles read-only/edit mode based on slot state.
   const canOpenOperationalAction = Boolean(
@@ -159,7 +166,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
   )
 
   let operationalBlockReason = ''
-  if (isOperationalEnabled && !canOpenOperationalAction && !isWeekLocked) {
+  if (isOperationalEnabled && !canOpenOperationalAction) {
     if (hasCollision) {
       operationalBlockReason = 'Conflito neste bloco. Use a página Faltas para análise.'
     } else if (!(slot.scheduler_lesson_id || slot.operational_block_id) || !slot.date) {
@@ -176,6 +183,8 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
     statusLabel = 'Concluído'
   } else if (slot.lesson_log_status === 'OCCURRENCE') {
     statusLabel = getLessonLogStatus('OCCURRENCE').label
+  } else if (PENDING_APPROVAL_STATUSES.includes(slot.lesson_log_status)) {
+    statusLabel = getLessonLogStatus(slot.lesson_log_status).label
   } else if (slot.occurrence_status && slot.occurrence_decided_at) {
     statusLabel = OCCURRENCE_LABELS[slot.occurrence_status] ?? slot.occurrence_status
   } else if (slot.occurrence_id && !slot.occurrence_decided_at) {
@@ -199,7 +208,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
 
   const cardContent = (
       <div
-        className={`${cellClassName} week-grid__card${isWeekLocked ? ' is-locked' : ''}${isDraft ? ' is-draft' : ''}`}
+        className={`${cellClassName} week-grid__card${isDraft ? ' is-draft' : ''}`}
         style={cellStyle}
       >
       <div className="week-grid__subject">
@@ -219,7 +228,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
           </span>
         ) : canOpenOperationalAction ? (
           <span className="week-grid__action">
-            {isWeekLocked ? 'Consultar' : 'Registar'}
+            Registar
           </span>
         ) : null}
       </div>

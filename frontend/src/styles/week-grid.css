@@ -8,7 +8,6 @@
 .week-grid__cell { min-width: 132px; padding: 6px; vertical-align: top; background: var(--cronos-bg); }
 .week-grid__empty { color: var(--cronos-ink-muted); font-size: .75rem; text-align: center; }
 .week-grid__card { min-height: 52px; padding: 6px 8px; border-left: 3px solid var(--slot-color, var(--cronos-border-strong)); border-radius: 4px; background: color-mix(in srgb, var(--slot-color, var(--cronos-surface-muted)) 15%, transparent); color: var(--cronos-ink); font-size: .78rem; }
-.week-grid__card.is-locked { opacity: .55; filter: grayscale(.5); }
 .week-grid__card.is-muted { opacity: .55; filter: grayscale(.5); }
 .week-grid__card.is-revoked { opacity: .45; filter: grayscale(.6); }
 .week-grid__card.is-draft { border-style: dashed; border-width: 2px; border-color: var(--cronos-ink-muted); }
