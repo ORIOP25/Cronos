@@ -110,7 +110,8 @@ Resposta `{decided: n}`.
 
 - Saem `week_timesheet_status`, `timesheet_id` e o motivo `week_locked`.
 - `lesson_log_status` pode valer `SUBMITTED` ou `REJECTED`. Entra `rejection_reason`.
-- Para `SUBMITTED` e `REJECTED`, `occurrence_status` é `null` e `can_create_occurrence` é `true`.
+- Numa aula planeada em `SUBMITTED` ou `REJECTED`, `occurrence_status` é `null` e `can_create_occurrence` é `true`. Um bloco de substituição mantém `occurrence_status = "SUBSTITUTED"`, porque descreve a falta de origem.
+- Num bloco de substituição, o professor só envia `COMPLETED`. Outro estado devolve 422 `invalid_lesson_log_status`.
 - `can_complete` é verdadeiro quando a aula terminou e o registo não está `COMPLETED`.
 
 ### Geração
