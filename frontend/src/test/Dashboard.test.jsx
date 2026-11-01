@@ -201,6 +201,7 @@ describe('Dashboard', () => {
     expect(screen.getByTestId('pulse-coverage')).toHaveTextContent('100%')
     expect(screen.getByTestId('pulse-coverage')).toHaveTextContent('Média do ano: 67%')
     expect(screen.getByTestId('pulse-missing-logs')).toHaveTextContent('3 no ano letivo')
+    expect(screen.getByTestId('pulse-missing-logs')).toHaveAttribute('href', '/schedules')
     expect(screen.getByTestId('pulse-absences')).toHaveAttribute('href', '/absences?date_from=2026-10-19&date_to=2026-10-25')
   })
 

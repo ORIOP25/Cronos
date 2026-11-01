@@ -7,7 +7,10 @@ import { renderWithRouter } from './testUtils'
 const hooks = vi.hoisted(() => ({
   approvals: vi.fn(),
   decide: vi.fn(),
+  toastSuccess: vi.fn(),
 }))
+
+vi.mock('react-hot-toast', () => ({ toast: { success: hooks.toastSuccess, error: vi.fn() } }))
 
 vi.mock('../features/operations/data', () => ({
   useLessonApprovals: () => hooks.approvals(),
@@ -63,6 +66,7 @@ describe('LessonApprovals', () => {
   beforeEach(() => {
     hooks.approvals.mockReset().mockReturnValue({ data: pendingLessons, isLoading: false, isError: false })
     hooks.decide.mockReset().mockResolvedValue({ decided: 2 })
+    hooks.toastSuccess.mockReset()
   })
 
   it('lists each teacher with pending lessons and the number waiting', () => {
@@ -85,6 +89,7 @@ describe('LessonApprovals', () => {
       reason: null,
       items: [{ kind: 'lesson', id: 11 }, { kind: 'lesson', id: 12 }],
     })
+    expect(hooks.toastSuccess).toHaveBeenCalledWith('Aulas aprovadas.')
   })
 
   it('approves one lesson from its row without a reason', async () => {
@@ -98,6 +103,7 @@ describe('LessonApprovals', () => {
       reason: null,
       items: [{ kind: 'lesson', id: 11 }],
     })
+    expect(hooks.toastSuccess).toHaveBeenCalledWith('Aula aprovada.')
   })
 
   it('requires a rejection reason before rejecting one lesson', async () => {

@@ -65,7 +65,10 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
     try {
       await decideMutation.mutateAsync(buildLessonDecisionPayload({ decision, items, reason }))
       if (!attemptScope.isCurrent(attempt)) return false
-      toast.success(decision === 'APPROVE' ? 'Aulas aprovadas.' : 'Aulas rejeitadas.')
+      const single = items.length === 1
+      toast.success(decision === 'APPROVE'
+        ? (single ? 'Aula aprovada.' : 'Aulas aprovadas.')
+        : (single ? 'Aula rejeitada.' : 'Aulas rejeitadas.'))
       return true
     } catch (err) {
       if (attemptScope.isCurrent(attempt)) setDecisionError(getApiErrorMessage(err, DECISION_FAILURE_MESSAGE))
