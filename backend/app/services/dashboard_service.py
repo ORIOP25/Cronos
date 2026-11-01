@@ -401,9 +401,14 @@ def _get_overview(
                 SchedulerLessonLogV1.decision.is_(None),
             ),
             _count(
-                models.TeacherWeeklyTimesheet,
-                models.TeacherWeeklyTimesheet.organization_id == organization_id,
-                models.TeacherWeeklyTimesheet.status == models.TimesheetStatus.SUBMITTED,
+                SchedulerLessonLogV1,
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.status == "SUBMITTED",
+            )
+            + _count(
+                models.LessonLog,
+                models.LessonLog.organization_id == organization_id,
+                models.LessonLog.status == models.LessonLogStatus.SUBMITTED,
             ),
             _count(
                 SchedulerProposalV1,
@@ -460,10 +465,15 @@ def _get_overview(
                 SchedulerLessonLogV1.decision.is_(None),
             )
             .scalar_subquery(),
-            select(func.min(models.TeacherWeeklyTimesheet.week_start_date))
+            select(func.min(SchedulerLessonV1.school_date))
+            .join(
+                SchedulerLessonLogV1,
+                (SchedulerLessonLogV1.organization_id == organization_id)
+                & (SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id),
+            )
             .where(
-                models.TeacherWeeklyTimesheet.organization_id == organization_id,
-                models.TeacherWeeklyTimesheet.status == models.TimesheetStatus.SUBMITTED,
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.status == "SUBMITTED",
             )
             .scalar_subquery(),
         ).where(models.Organization.id == organization_id)
@@ -472,12 +482,12 @@ def _get_overview(
         schemas.AlertCounts(
             pending_occurrences_today=row[2],
             pending_occurrences_total=row[3],
-            pending_timesheets=row[4],
+            pending_lesson_approvals=row[4],
             pending_drafts=row[5],
             active_substitutions_today=row[6],
             pending_occurrences_upcoming=row[13],
             oldest_pending_occurrence_date=row[14],
-            oldest_pending_timesheet_week=row[15],
+            oldest_pending_lesson_date=row[15],
         ),
         schemas.ResourceCounts(
             teachers_count=row[7],

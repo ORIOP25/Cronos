@@ -15,7 +15,6 @@ from app.services import (
     member_service,
     room_service,
     room_type_service,
-    timesheet_service,
 )
 from tests._support.db_fixtures import (
     TestingSessionLocal,
@@ -86,36 +85,6 @@ def test_dashboard_uses_at_most_four_statements(sync_db):
         )
 
     assert len(statements) <= 4
-
-
-def test_timesheet_listing_uses_at_most_two_statements(sync_db):
-    organization = models.Organization(name="Timesheet Budget", plan_status="active")
-    sync_db.add(organization)
-    sync_db.flush()
-    teacher = _teacher(sync_db, organization)
-    week_start = date(2026, 4, 20)
-    sync_db.add(
-        models.TeacherWeeklyTimesheet(
-            organization_id=organization.id,
-            teacher_id=teacher.id,
-            week_start_date=week_start,
-            status=models.TimesheetStatus.OPEN,
-        )
-    )
-    organization_id = organization.id
-    sync_db.commit()
-
-    with _statement_counter(sync_db) as statements:
-        rows = timesheet_service.list_timesheets_sync(
-            sync_db,
-            organization_id,
-            week_start_date=week_start,
-        )
-
-    assert len(rows) == 1
-    # Roster, active-v1 lookup and slot counts: the v1 ledger requires one
-    # extra indexed lookup over the legacy-only path.
-    assert len(statements) <= 3
 
 
 async def test_teacher_history_detection_uses_one_statement(db_session):
@@ -206,7 +175,7 @@ async def test_dashboard_overview_counts_pending_v1_occurrences(db_session):
     assert alerts.pending_occurrences_total == 2
     assert alerts.pending_occurrences_upcoming == 1
     assert alerts.oldest_pending_occurrence_date == date(2026, 9, 21)
-    assert alerts.oldest_pending_timesheet_week is None
+    assert alerts.oldest_pending_lesson_date is None
 
 
 async def test_dashboard_class_progress_uses_v1_execution_credits(db_session):

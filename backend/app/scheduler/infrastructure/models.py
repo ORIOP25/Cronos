@@ -591,6 +591,9 @@ class SchedulerLessonLogV1(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     logged_by_membership_id: Mapped[int] = mapped_column(Integer, nullable=False)
     logged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -619,11 +622,16 @@ class SchedulerLessonLogV1(Base):
             ["organization_membership.organization_id", "organization_membership.id"],
             name="fk_scheduler_lesson_log_v1_revoker_org",
         ),
+        ForeignKeyConstraint(
+            ["organization_id", "reviewed_by_membership_id"],
+            ["organization_membership.organization_id", "organization_membership.id"],
+            name="fk_scheduler_lesson_log_v1_reviewer_org",
+        ),
         UniqueConstraint("lesson_id", name="uq_scheduler_lesson_log_v1_lesson"),
         UniqueConstraint("organization_id", "id", name="uq_scheduler_lesson_log_v1_org_id"),
         CheckConstraint("revision > 0", name="ck_scheduler_lesson_log_v1_revision"),
         CheckConstraint(
-            "status IN ('COMPLETED', 'OCCURRENCE', 'REVOKED')",
+            "status IN ('COMPLETED', 'OCCURRENCE', 'REVOKED', 'SUBMITTED', 'REJECTED')",
             name="ck_scheduler_lesson_log_v1_status",
         ),
         CheckConstraint(

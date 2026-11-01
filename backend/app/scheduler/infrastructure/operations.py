@@ -492,17 +492,6 @@ async def week_schedule(
             )
         ).all()
     }
-    timesheet_status = {
-        row.teacher_id: row
-        for row in (
-            await db.scalars(
-                select(models.TeacherWeeklyTimesheet).where(
-                    models.TeacherWeeklyTimesheet.organization_id == organization_id,
-                    models.TeacherWeeklyTimesheet.week_start_date == week_start,
-                )
-            )
-        ).all()
-    }
     slots: list[dict] = []
 
     def _planned_week_slot(row):
@@ -533,21 +522,9 @@ async def week_schedule(
                         "lesson_db_id": member["lesson_id"],
                     }
                 )
-        timesheet = timesheet_status.get(teacher.id)
         lesson_finished = execution_allowed(moment, lesson.ends_at)
-        timesheet_locked = timesheet is not None and timesheet.status in (
-            models.TimesheetStatus.SUBMITTED,
-            models.TimesheetStatus.APPROVED,
-        )
-        can_complete = (
-            lesson_finished and not timesheet_locked and (log is None or log.status != "COMPLETED")
-        )
-        if not lesson_finished:
-            blocked_reason = "lesson_not_finished"
-        elif timesheet_locked:
-            blocked_reason = "week_locked"
-        else:
-            blocked_reason = None
+        can_complete = lesson_finished and (log is None or log.status != "COMPLETED")
+        blocked_reason = None if lesson_finished else "lesson_not_finished"
         return {
             "scheduler_lesson_id": lesson.id,
             "operational_block_id": None,
@@ -581,8 +558,6 @@ async def week_schedule(
             "lesson_log_summary": log.summary if log else None,
             "lesson_log_notes": log.notes if log else None,
             "lesson_log_logged_at": log.logged_at if log else None,
-            "week_timesheet_status": timesheet.status.value if timesheet else "OPEN",
-            "timesheet_id": timesheet.id if timesheet else None,
             "is_substituted_block": False,
             "credit_minutes": lesson.credit_minutes,
             "slices": [
@@ -622,20 +597,13 @@ async def week_schedule(
         def _operational_week_slot(row):
             (block, source_lesson, source_log, subject, teacher, class_model, room, module) = row
             local_start, local_end = local_times(source_lesson, zone)
-            timesheet = timesheet_status.get(block.teacher_id)
-            timesheet_locked = timesheet is not None and timesheet.status in (
-                models.TimesheetStatus.SUBMITTED,
-                models.TimesheetStatus.APPROVED,
-            )
             lesson_finished = execution_allowed(moment, source_lesson.ends_at)
             pending = block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
-            can_complete = pending and lesson_finished and not timesheet_locked
+            can_complete = pending and lesson_finished
             if not pending:
                 blocked_reason = None
             elif not lesson_finished:
                 blocked_reason = "lesson_not_finished"
-            elif timesheet_locked:
-                blocked_reason = "week_locked"
             else:
                 blocked_reason = None
             block_log = block_logs.get(block.id)
@@ -701,8 +669,6 @@ async def week_schedule(
                 "lesson_log_summary": block_log.summary if block_log else None,
                 "lesson_log_notes": block_log.notes if block_log else None,
                 "lesson_log_logged_at": block_log.logged_at if block_log else None,
-                "week_timesheet_status": timesheet.status.value if timesheet else "OPEN",
-                "timesheet_id": timesheet.id if timesheet else None,
                 "is_substituted_block": True,
                 "credit_minutes": source_lesson.credit_minutes,
                 "slices": [],
@@ -839,32 +805,6 @@ async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int)
     return LessonContext(
         lesson=lesson, year=year, assignment=assignment, slices=slices, modules=modules
     )
-
-
-async def assert_week_open(
-    db: AsyncSession,
-    organization_id: int,
-    *,
-    teacher_id: int | None,
-    lesson_date: date,
-) -> None:
-    """Reject operations that would change a submitted or approved week."""
-    if teacher_id is None:
-        return
-    week_start = lesson_date - timedelta(days=lesson_date.weekday())
-    status = await db.scalar(
-        select(models.TeacherWeeklyTimesheet.status).where(
-            models.TeacherWeeklyTimesheet.organization_id == organization_id,
-            models.TeacherWeeklyTimesheet.teacher_id == teacher_id,
-            models.TeacherWeeklyTimesheet.week_start_date == week_start,
-        )
-    )
-    if status in (models.TimesheetStatus.SUBMITTED, models.TimesheetStatus.APPROVED):
-        raise OperationsError(
-            "week_locked",
-            "Esta semana já foi submetida ou aprovada. Não é possível alterar registos.",
-            status_code=409,
-        )
 
 
 async def _planning_slice_credits(
@@ -1282,13 +1222,6 @@ async def record_lesson_log(
                     "lesson_not_finished",
                     "Só pode concluir esta aula depois do seu término.",
                 )
-    for teacher_id in sorted({assignments[row.assignment_id].teacher_id for row in siblings}):
-        await assert_week_open(
-            db,
-            organization_id,
-            teacher_id=teacher_id,
-            lesson_date=primary.lesson.school_date,
-        )
     for row in siblings:
         target_status = "OCCURRENCE" if class_by_lesson[row.id] in absent else status
         _ensure_log_writable(
@@ -1756,22 +1689,6 @@ async def record_operational_lesson_log(
         raise OperationsError(
             "lesson_not_finished",
             "Só pode concluir esta aula depois do seu término.",
-        )
-    week_start = block.date - timedelta(days=block.date.weekday())
-    timesheet = await db.scalar(
-        select(models.TeacherWeeklyTimesheet).where(
-            models.TeacherWeeklyTimesheet.organization_id == organization_id,
-            models.TeacherWeeklyTimesheet.teacher_id == block.teacher_id,
-            models.TeacherWeeklyTimesheet.week_start_date == week_start,
-        )
-    )
-    if timesheet is not None and timesheet.status in (
-        models.TimesheetStatus.SUBMITTED,
-        models.TimesheetStatus.APPROVED,
-    ):
-        raise OperationsError(
-            "week_locked",
-            "Esta semana já foi submetida ou aprovada. Não é possível alterar registos.",
         )
     joint_blocks = await _joint_substitute_blocks(db, organization_id, lesson)
     if len(joint_blocks) > 1:

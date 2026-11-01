@@ -76,7 +76,6 @@ PRIVACY_TABLES = {
     "module": "delete",
     "organization_foundation_draft": "delete",
     "teacher_subject_link": "delete",
-    "teacher_weekly_timesheet": "delete",
     "class_subject_link": "delete",
     "class_subject_module": "delete",
     "joint_lesson_group": "delete",

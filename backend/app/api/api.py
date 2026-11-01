@@ -23,7 +23,6 @@ from app.api.v1.endpoints import (
     session,
     subjects,
     teachers,
-    timesheets,
     timeslots,
     webhooks,
 )
@@ -57,7 +56,6 @@ api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytic
 api_router.include_router(courses.router, prefix="/courses", tags=["courses"])
 api_router.include_router(org_settings.router, prefix="/school", tags=["Configurações da Escola"])
 api_router.include_router(occurrences.router, prefix="/occurrences", tags=["Ocorrências de Aulas"])
-api_router.include_router(timesheets.router, prefix="/timesheets", tags=["Submissões Semanais"])
 api_router.include_router(dashboard.router, tags=["Dashboard"])
 api_router.include_router(readiness.router, prefix="/readiness", tags=["Prontidão"])
 api_router.include_router(webhooks.router, prefix="/webhooks", tags=["Webhooks"])

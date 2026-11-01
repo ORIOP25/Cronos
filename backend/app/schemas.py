@@ -23,7 +23,6 @@ from .models import (
     LessonOccurrenceStatus,
     OrganizationFoundationStatus,
     PreferenceLevel,
-    TimesheetStatus,
 )
 from .scheduler.domain.priorities import validate_school_levels
 from .scheduler.domain.timetable import BreakOverride, build_daily_slots
@@ -1990,9 +1989,6 @@ class WeekSlotRead(BaseModel):
     lesson_log_summary: str | None = None
     lesson_log_notes: str | None = None
     lesson_log_logged_at: datetime | None = None
-    # WBS Fase 6: estado do fecho semanal do professor
-    week_timesheet_status: str | None = None
-    timesheet_id: int | None = None
     # WBS V3 Fase 4: indicador de bloco de substituição
     is_substituted_block: bool = False
     # Scheduler v1: aula com identidade estável e várias parcelas modulares
@@ -2035,6 +2031,8 @@ class LessonLogRead(BaseModel):
     notes: str | None = None
     logged_by_membership_id: int | None = None
     logged_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    rejection_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -2042,44 +2040,44 @@ class LessonLogRead(BaseModel):
 
 
 # ==========================================
-#  WBS FASE 1 — TEACHER WEEKLY TIMESHEET
+#  APROVAÇÃO DE AULAS (ADMINISTRADOR)
 # ==========================================
 
 
-class TimesheetStatusUpdate(BaseModel):
-    """Payload para mudar o estado de uma timesheet semanal."""
-
-    status: TimesheetStatus
-
-
-class TeacherWeeklyTimesheetRead(BaseModel):
-    """Leitura de uma timesheet semanal (usada no painel admin e no horario do professor)."""
-
+class LessonApprovalItemRef(BaseModel):
+    kind: Literal["lesson", "operational_block"]
     id: int
-    organization_id: int
+
+
+class LessonApprovalDecisionRequest(BaseModel):
+    """Aprova ou rejeita uma ou mais aulas num único pedido (tudo ou nada)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["APPROVE", "REJECT"]
+    reason: str | None = Field(None, max_length=500)
+    items: list[LessonApprovalItemRef] = Field(min_length=1, max_length=500)
+
+
+class LessonApprovalDecisionResponse(BaseModel):
+    decided: int
+
+
+class LessonApprovalRead(BaseModel):
+    """Aula enviada pelo professor à espera de decisão do administrador."""
+
+    kind: Literal["lesson", "operational_block"]
+    id: int
     teacher_id: int
-    teacher_name: str | None = None
-    week_start_date: date
-    week_end_date: date
-    status: TimesheetStatus
+    teacher_name: str
+    date: date
+    start_time: str
+    end_time: str
+    subject_name: str
+    class_names: list[str]
+    summary: str | None = None
+    notes: str | None = None
     submitted_at: datetime | None = None
-    approved_at: datetime | None = None
-    approved_by_membership_id: int | None = None
-    created_at: datetime
-    # WBS Fase 7.3: contagens de slots para o painel esquerdo
-    total_slots: int = 0
-    registered_slots: int = 0
-    completed_slots: int = 0
-    occurrence_slots: int = 0
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class TeacherWeeklyTimesheetListRead(TeacherWeeklyTimesheetRead):
-    """Leitura admin de uma timesheet real ou virtual da semana selecionada."""
-
-    id: int | None
-    created_at: datetime | None = None
 
 
 # ==========================================
@@ -2134,14 +2132,14 @@ class AlertCounts(BaseModel):
     pending_occurrences_total: int = Field(
         ge=0, description="Total de ocorrências por decidir (qualquer data)"
     )
-    pending_timesheets: int = Field(ge=0, description="Timesheets SUBMITTED por aprovar")
+    pending_lesson_approvals: int = Field(ge=0, description="Aulas a aguardar aprovação")
     pending_drafts: int = Field(ge=0, description="Rascunhos de horário pendentes")
     active_substitutions_today: int = Field(ge=0, description="Substituições ativas hoje")
     pending_occurrences_upcoming: int = Field(
         0, ge=0, description="Ocorrências por decidir com aula hoje ou mais tarde"
     )
     oldest_pending_occurrence_date: date | None = None
-    oldest_pending_timesheet_week: date | None = None
+    oldest_pending_lesson_date: date | None = None
 
 
 class ResourceCounts(BaseModel):
