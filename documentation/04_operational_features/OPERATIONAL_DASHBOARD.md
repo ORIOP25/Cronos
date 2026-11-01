@@ -27,7 +27,7 @@ Both responses use the active school year and the active (published) v1 schedule
 4. **Progresso curricular**: class progress with a vertical mark where the class should be today.
 5. **Rankings**: classes with the most hours behind the lessons planned up to today, classes with the most debt, teachers with the most absence time, and teachers with the most missing lesson logs.
 6. **Disponibilidade**: the teacher availability heatmap.
-7. **A escola e o horário**: resource counts, ratios per class, and the approved schedule period and averages.
+7. **A escola em números**: resource counts, and a warning when classes have no lessons this week.
 
 The dashboard does not show schedule conflicts. The generator does not produce them.
 
