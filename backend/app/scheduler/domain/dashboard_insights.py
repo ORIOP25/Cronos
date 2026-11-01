@@ -37,8 +37,9 @@ class LessonFact:
         return self.status == "COMPLETED" or (self.is_absence and self.decision == "SUBSTITUTED")
 
     def is_missing_log(self, now: datetime) -> bool:
-        # A revoked occurrence sends the lesson back to "no record yet".
-        return self.ends_at <= now and self.status in (None, "REVOKED")
+        # A revoked occurrence sends the lesson back to "no record yet", and a rejected
+        # lesson waits for the teacher to send it again. A submitted one is under review.
+        return self.ends_at <= now and self.status in (None, "REVOKED", "REJECTED")
 
 
 @dataclass(frozen=True)

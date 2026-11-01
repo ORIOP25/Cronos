@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
@@ -38,8 +38,6 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.operations import (
     LESSON_OCCURRENCE_ORIGIN,
     SUBSTITUTION_LIKE,
-    OperationsError,
-    assert_week_open,
     lesson_context,
     lesson_lineage_ids,
     local_times,
@@ -395,46 +393,6 @@ async def _lock_member_logs(
     return {row.id: row for row in rows}
 
 
-async def _require_open_week(
-    db: AsyncSession,
-    organization_id: int,
-    *,
-    teacher_id: int | None,
-    lesson_date: date,
-) -> None:
-    """Translate the shared week guard into the occurrence API error."""
-    try:
-        await assert_week_open(db, organization_id, teacher_id=teacher_id, lesson_date=lesson_date)
-    except OperationsError as exc:
-        raise AppError(kind="conflict", code=exc.code, detail=str(exc)) from exc
-
-
-async def _locked_weeks(
-    db: AsyncSession,
-    organization_id: int,
-    pairs: set[tuple[int, date]],
-) -> set[tuple[int, date]]:
-    if not pairs:
-        return set()
-    teacher_ids = {teacher_id for teacher_id, _week in pairs}
-    rows = (
-        await db.scalars(
-            select(models.TeacherWeeklyTimesheet).where(
-                models.TeacherWeeklyTimesheet.organization_id == organization_id,
-                models.TeacherWeeklyTimesheet.teacher_id.in_(teacher_ids),
-                models.TeacherWeeklyTimesheet.status.in_(
-                    (models.TimesheetStatus.SUBMITTED, models.TimesheetStatus.APPROVED)
-                ),
-            )
-        )
-    ).all()
-    return {
-        (row.teacher_id, row.week_start_date)
-        for row in rows
-        if (row.teacher_id, row.week_start_date) in pairs
-    }
-
-
 def _log_state(log) -> tuple[str, str]:
     """Public status and operational state of a lesson log, or a pending line."""
     if log is None:
@@ -544,14 +502,6 @@ async def _items(
     block_teachers = await _teacher_names(
         db, organization_id, {block.teacher_id for block in blocks.values()}
     )
-    locked_weeks = await _locked_weeks(
-        db,
-        organization_id,
-        {
-            (block.teacher_id, block.date - timedelta(days=block.date.weekday()))
-            for block in blocks.values()
-        },
-    )
     items: list[dict] = []
     for log, lesson, assignment, subject, teacher, class_model, _room in rows:
         local_start, local_end = local_times(lesson, zone)
@@ -579,23 +529,14 @@ async def _items(
             block is not None
             and block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
         )
-        block_locked = (
-            block is not None
-            and (block.teacher_id, block.date - timedelta(days=block.date.weekday()))
-            in locked_weeks
-        )
         can_complete = (
             block is not None
             and block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
             and lesson_finished
-            and not block_locked
         )
-        if block is not None and not lesson_finished:
-            blocked_reason = "lesson_not_finished"
-        elif block_locked:
-            blocked_reason = "week_locked"
-        else:
-            blocked_reason = None
+        blocked_reason = (
+            "lesson_not_finished" if block is not None and not lesson_finished else None
+        )
         items.append(
             {
                 "id": log.id,
@@ -2026,12 +1967,6 @@ async def _decide_line(
         raise _error(422, "Use o cancelamento para reverter a ocorrência.")
     block = (await _active_blocks_for_logs(db, organization_id, [occurrence_id])).get(occurrence_id)
     context = (year, version, ZoneInfo(year.timezone))
-    await _require_open_week(
-        db,
-        organization_id,
-        teacher_id=item["planned_teacher_id"],
-        lesson_date=item["date"],
-    )
     if target == "GIVEN":
         if log.decision == "SUBSTITUTED" or block is not None:
             raise _error(422, "Uma substituição registada não pode passar a aula dada.")
@@ -2063,13 +1998,6 @@ async def _decide_line(
         # record_lesson_log already advanced the revision.
         log.decision = "GIVEN"
     else:
-        if target == "SUBSTITUTED":
-            await _require_open_week(
-                db,
-                organization_id,
-                teacher_id=payload.substitute_teacher_id,
-                lesson_date=item["date"],
-            )
         if (
             log.decision == "SUBSTITUTED"
             and block is not None
@@ -2167,12 +2095,6 @@ async def cancel_occurrence(
     if log is None:
         raise _error(404, OCCURRENCE_NOT_FOUND)
     if log.status == "REVOKED":
-        await _require_open_week(
-            db,
-            organization_id,
-            teacher_id=item["planned_teacher_id"],
-            lesson_date=item["date"],
-        )
         await _cancel_debt_claim(
             db,
             organization_id,
@@ -2187,19 +2109,6 @@ async def cancel_occurrence(
         raise _error(409, "OCCURRENCE_STALE_VERSION")
     membership_id = cancelled_by_membership_id or log.logged_by_membership_id
     block = (await _active_blocks_for_logs(db, organization_id, [occurrence_id])).get(occurrence_id)
-    await _require_open_week(
-        db,
-        organization_id,
-        teacher_id=item["planned_teacher_id"],
-        lesson_date=item["date"],
-    )
-    if block is not None:
-        await _require_open_week(
-            db,
-            organization_id,
-            teacher_id=block.teacher_id,
-            lesson_date=block.date,
-        )
     completed = (
         block is not None
         and block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED

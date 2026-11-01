@@ -13,7 +13,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, select
 
-from app import models
+from app import models, schemas
+from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularRequirement,
     SchedulerLessonLogV1,
@@ -107,7 +108,7 @@ async def _deselect(db_session, seed, module_id: int) -> None:
     await db_session.commit()
 
 
-async def test_recovery_accepts_a_logged_falta_on_a_retired_module(db_session, monkeypatch):
+async def test_recovery_accepts_a_decided_falta_on_a_retired_module(db_session, monkeypatch):
     seed = await seed_generatable_school(
         db_session,
         clerk_user_id="selection_rec_a",
@@ -133,6 +134,22 @@ async def test_recovery_accepts_a_logged_falta_on_a_retired_module(db_session, m
         planning_relevant=True,
     )
     await db_session.commit()
+    # Generation waits for every absence decision (LESSON_APPROVAL D08). The
+    # gap's debt is recovered right away, outside any stability window.
+    falta = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == history.id)
+    )
+    await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        falta.id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.GAP, version=falta.revision
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=now,
+    )
+    await set_stability_window(db_session, seed, 0)
     await _deselect(db_session, seed, seed.module.id)
 
     # Adaptive recovery generates and approves a proposal without failing on

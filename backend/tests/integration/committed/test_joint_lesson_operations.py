@@ -387,42 +387,6 @@ async def test_a_correction_reverses_only_the_changed_class(db_session):
     assert (await _log(db_session, lesson_b.id)).status == "OCCURRENCE"
 
 
-async def test_a_closed_week_blocks_every_sibling(db_session):
-    seed, class_b, assignment_b, _group = await seed_joint_pair(
-        db_session, clerk_user_id="joint_locked", clerk_org_id="joint_locked_org"
-    )
-    version = await add_version(db_session, seed, status="ACTIVE")
-    lesson_a, lesson_b = await add_joint_lesson(
-        db_session, seed, assignment_b, version, stable_key="j5"
-    )
-    week_start = SCHOOL_DATE - timedelta(days=SCHOOL_DATE.weekday())
-    db_session.add(
-        models.TeacherWeeklyTimesheet(
-            organization_id=seed.organization.id,
-            teacher_id=seed.assignment.teacher_id,
-            week_start_date=week_start,
-            status=models.TimesheetStatus.SUBMITTED,
-        )
-    )
-    await db_session.commit()
-
-    with pytest.raises(OperationsError) as locked:
-        await record_lesson_log(
-            db_session,
-            seed.organization.id,
-            membership_id=seed.membership.id,
-            lesson_id=lesson_a.id,
-            status="COMPLETED",
-            summary="Fora de prazo.",
-            notes=None,
-            now_utc=lesson_a.ends_at,
-            absent_class_ids=[class_b.id],
-        )
-    assert locked.value.code == "week_locked"
-    assert await _log(db_session, lesson_a.id) is None
-    assert await _log(db_session, lesson_b.id) is None
-
-
 async def test_week_view_exposes_joint_classes_for_a_member_class(db_session):
     seed, class_b, assignment_b, _group = await seed_joint_pair(
         db_session, clerk_user_id="joint_view", clerk_org_id="joint_view_org"

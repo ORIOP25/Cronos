@@ -19,7 +19,7 @@ from app.scheduler.domain.eligibility import (
     EligibilityFacts,
     generation_eligibility,
 )
-from app.scheduler.infrastructure.jobs import queue_position
+from app.scheduler.infrastructure.jobs import count_pending_reviews, queue_position
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
     JOB_TERMINAL_STATUSES,
@@ -91,6 +91,7 @@ async def _eligibility(
                 latest_terminal is not None and latest_terminal.status != "SUCCEEDED"
             ),
             active_job=active_job is not None,
+            pending_reviews=await count_pending_reviews(db, organization_id, year.id),
         )
     )
     return {

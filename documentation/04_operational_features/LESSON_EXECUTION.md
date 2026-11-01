@@ -37,7 +37,7 @@ Separating them preserves schedule history and supports occurrence decisions.
 2. The frontend loads `/api/v1/schedule/week`.
 3. The teacher selects an eligible block.
 4. The frontend sends a `PUT` request to the lesson or operational-block log endpoint.
-5. The service validates ownership, week state, and time rules.
+5. The service validates ownership and time rules.
 6. The service stores the log and related ledger changes.
 
 The write endpoints are `/api/v1/schedule/operational-blocks/{id}/log` and `/api/v1/schedule/lessons/{lesson_id}/log`.
@@ -46,20 +46,20 @@ The lesson route accepts `absent_class_ids` (default empty) for a joint lesson a
 
 ## Contracts and Invariants
 
-- A v1 lesson log (`scheduler_lesson_log_v1`) is `COMPLETED`, `OCCURRENCE`, or `REVOKED`. A lesson without a log row reads as `PENDING`.
-- An operational-block log (`lesson_log`) can store `PENDING`, `COMPLETED`, or `OCCURRENCE`.
+- A v1 lesson log (`scheduler_lesson_log_v1`) is `SUBMITTED`, `REJECTED`, `COMPLETED`, `OCCURRENCE`, or `REVOKED`. A lesson without a log row reads as `PENDING`.
+- An operational-block log (`lesson_log`) can store `PENDING`, `SUBMITTED`, `REJECTED`, `COMPLETED`, or `OCCURRENCE`.
+- A teacher's `COMPLETED` request is stored as `SUBMITTED` and credits nothing until an administrator approves it. See [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md).
 - Summary text has a maximum length of 2,000 characters.
 - Notes have a maximum length of 1,000 characters.
 - Teachers can edit only blocks assigned to their linked profile.
 - Administrators can edit tenant blocks.
 - An operational block cannot produce a new occurrence.
-- Submitted or approved weekly timesheets block later edits.
+- A teacher cannot change an approved lesson (`409 lesson_approved`).
 - Execution is registered only when `now_utc >= ends_at_utc`.
 - A lesson before its end instant returns `422 lesson_not_finished` and persists no effect.
 - The weekly read exposes `ends_at`, `can_complete`, and `blocked_reason` per slot.
 - A planned substitution exposes `substitute_execution_status` and `block_source="operational"`.
 - The normal summary route cannot change the state of a lesson with an active occurrence decision.
-- An open week guard blocks creation, completion, and reversal with `409 week_locked`.
 - A joint lesson is a group of `scheduler_lesson_v1` siblings that share `(version_id, stable_key)`, date, teacher, room, interval, credit and slices. `lesson_id` may be any sibling.
 - `absent_class_ids` is only valid on a joint lesson and must be a proper subset of its member classes. An unknown class returns `422 absent_class_unknown`; every class absent returns `422 absent_classes_all`.
 - `COMPLETED` with absent classes credits every present class with the same summary and notes and leaves each absent class as a pending occurrence with the note `Turma ausente`. `OCCURRENCE` leaves every sibling as an occurrence.
@@ -96,9 +96,9 @@ Completing a `V1` operational block credits the substitute curricular assignment
 - `backend/app/scheduler/infrastructure/operations.py`
 - `backend/app/models.py`
 - `frontend/src/components/LessonLogModal.jsx`
-- Tests: `frontend/src/test/MySchedules.test.jsx`, `frontend/src/test/WeekGrid.test.jsx`, `frontend/src/test/weekSubmission.test.js`, `backend/tests/integration/committed/test_joint_lesson_operations.py`
+- Tests: `frontend/src/test/MySchedules.test.jsx`, `frontend/src/test/WeekGrid.test.jsx`, `backend/tests/integration/committed/test_joint_lesson_operations.py`
 
 ## Related Documents
 
 - [Occurrences and Substitutions](OCCURRENCES_AND_SUBSTITUTIONS.md)
-- [Timesheets and Progress](TIMESHEETS_AND_PROGRESS.md)
+- [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md)

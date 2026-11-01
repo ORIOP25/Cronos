@@ -83,7 +83,7 @@ export const useUpdateOccurrence = () => {
       return apiClient.patch(`/occurrences/${id}`, payload)
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-recommendations', 'substitute-diagnostics', 'dashboard', 'teacher-progress', 'my-timesheet', 'timesheets'])
+      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-recommendations', 'substitute-diagnostics', 'dashboard', 'teacher-progress'])
     },
   })
 }
@@ -105,7 +105,7 @@ export const useCancelOccurrence = () => {
       })
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-diagnostics', 'dashboard', 'teacher-progress', 'my-timesheet', 'timesheets'])
+      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-diagnostics', 'dashboard', 'teacher-progress'])
     },
   })
 }
@@ -131,71 +131,41 @@ export const useUpsertLessonLog = () => {
       return apiClient.put(endpoint, payload)
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['weekSchedule', 'classes', 'occurrences', 'debts', 'dashboard', 'teacher-progress', 'my-timesheet', 'timesheets'])
+      void invalidateOrgQueries(queryClient, orgId, ['weekSchedule', 'classes', 'occurrences', 'debts', 'dashboard', 'teacher-progress', 'lessonApprovals'])
     },
   })
 }
 
 // ============================================================
-//  Fase 3 — Timesheets (Fecho Semanal)
+//  Aprovação de aulas (aula a aula)
 // ============================================================
 
-export const useMyTimesheet = (weekStartDate) => {
+/**
+ * Aulas dadas que aguardam a decisão do administrador.
+ */
+export const useLessonApprovals = () => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
-    queryKey: orgQueryKey('my-timesheet', orgId, weekStartDate),
-    queryFn: async () => {
-      return apiClient.get(`/timesheets/me/${weekStartDate}`)
-    },
-    enabled: Boolean(orgId) && Boolean(weekStartDate),
-    ...DYNAMIC_OPTS,
-  })
-}
-
-export const useSubmitMyTimesheet = () => {
-  const apiClient = useApiClient()
-  const queryClient = useQueryClient()
-  const orgId = useOrganization().organization?.id
-
-  return useMutation({
-    mutationFn: async (weekStartDate) => {
-      return apiClient.post(`/timesheets/me/${weekStartDate}/submit`)
-    },
-    onSuccess: (_, weekStartDate) => {
-      void queryClient.invalidateQueries({ queryKey: orgQueryKey('my-timesheet', orgId, weekStartDate) })
-      void invalidateOrgQueries(queryClient, orgId, ['weekSchedule', 'timesheets', 'dashboard'])
-    },
-  })
-}
-
-export const useTimesheets = (weekStartDate, status) => {
-  const apiClient = useApiClient()
-  const orgId = useOrganization().organization?.id
-  const params = {}
-  if (weekStartDate) params.week_start_date = weekStartDate
-  if (status) params.status = status
-
-  return useQuery({
-    queryKey: orgQueryKey('timesheets', orgId, weekStartDate, status),
-    queryFn: () => apiClient.get('/timesheets/', { params }),
+    queryKey: orgQueryKey('lessonApprovals', orgId),
+    queryFn: () => apiClient.get('/lesson-approvals/'),
     enabled: Boolean(orgId),
     ...DYNAMIC_OPTS,
   })
 }
 
-export const useUpdateTimesheetStatus = () => {
+/**
+ * Aprova ou rejeita uma ou mais aulas num único pedido.
+ */
+export const useDecideLessonApprovals = () => {
   const apiClient = useApiClient()
   const queryClient = useQueryClient()
   const orgId = useOrganization().organization?.id
 
   return useMutation({
-    mutationFn: async ({ timesheetId, status }) => {
-      return apiClient.patch(`/timesheets/${timesheetId}/status`, { status })
-    },
+    mutationFn: async (payload) => apiClient.post('/lesson-approvals/decisions', payload),
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['timesheets', 'my-timesheet', 'dashboard'])
-      void queryClient.refetchQueries({ queryKey: orgQueryKey('weekSchedule', orgId), type: 'active' })
+      void invalidateOrgQueries(queryClient, orgId, ['lessonApprovals', 'weekSchedule', 'dashboard', 'classes', 'debts', 'teacher-progress', 'occurrences', 'scheduler-status'])
     },
   })
 }

@@ -164,7 +164,6 @@ def test_tenant_audit_columns_reference_memberships() -> None:
         },
         "operational_schedule_block": {"created_by_membership_id"},
         "lesson_log": {"logged_by_membership_id"},
-        "teacher_weekly_timesheet": {"approved_by_membership_id"},
         "progress_ledger_entry": {"created_by_membership_id"},
     }
 
@@ -192,7 +191,6 @@ def test_migration_scopes_tenant_audit_keys_to_the_same_organization() -> None:
         "fk_lesson_occurrence_decided_by_membership_id_org",
         "fk_operational_schedule_block_created_by_membership_id_org",
         "fk_lesson_log_logged_by_membership_id_org",
-        "fk_teacher_weekly_timesheet_approved_by_membership_id_org",
         "fk_progress_ledger_entry_created_by_membership_id_org",
     }
 

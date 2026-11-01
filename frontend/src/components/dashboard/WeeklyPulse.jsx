@@ -65,7 +65,7 @@ export default function WeeklyPulse({ weeks }) {
           trendLabel="Percentagem de faltas cobertas por semana"
         />
         <PulseCard
-          testId="pulse-missing-logs" label="Sumários em falta" to="/timesheets"
+          testId="pulse-missing-logs" label="Sumários em falta" to="/schedules"
           value={current.missing_logs}
           note={<small className="pulse-card__note">{summary.yearMissingLogs} no ano letivo</small>}
           trend={series((week) => week.missing_logs)} formatValue={String}

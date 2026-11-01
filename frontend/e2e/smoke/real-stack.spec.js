@@ -57,7 +57,7 @@ test.describe('Real stack smoke', () => {
       '/dashboard',
       '/schedules',
       '/absences',
-      '/timesheets',
+      '/lesson-approvals',
       '/courses',
       '/members',
       '/subjects',

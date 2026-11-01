@@ -200,21 +200,21 @@ describe('tutorial v3 local API adapter', () => {
       total_gaps: 2,
       total_hours_owed: 2,
     })
-    expect((await debts.request('/timesheets')).data[0]).toMatchObject({ total_slots: 2, occurrence_slots: 1 })
 
     const readOnly = makeRuntime('recovery', true)
     await expect(readOnly.request('/scheduler/drafts/72/approve', { method: 'post' })).rejects.toMatchObject({
       response: { status: 403, data: { detail: { code: 'DEMO_READ_ONLY' } } },
     })
 
-    const weeklyClose = makeRuntime('weekly_close')
-    expect((await weeklyClose.request('/timesheets', { params: { week_start_date: '2025-09-15' } })).data[0]).toMatchObject({
-      week_start_date: '2025-09-15',
-      week_end_date: '2025-09-21',
-      status: 'SUBMITTED',
-    })
-    expect((await weeklyClose.request('/schedule/week', { params: { week_start: '2025-09-15', teacher_id: 1 } })).data)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ week_timesheet_status: 'SUBMITTED' })]))
+    const lessonApprovals = makeRuntime('weekly_close')
+    const pending = (await lessonApprovals.request('/lesson-approvals/')).data
+    expect(pending).toHaveLength(2)
+    expect(pending).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'lesson', teacher_id: 1, subject_name: 'Programação', class_names: ['10.º TIS'] }),
+    ]))
+    const slots = (await lessonApprovals.request('/schedule/week', { params: { week_start: '2025-09-15', teacher_id: 1 } })).data
+    expect(slots.length).toBeGreaterThan(0)
+    expect(slots.every((slot) => !('week_timesheet_status' in slot) && !('timesheet_id' in slot))).toBe(true)
   })
 
   it('rejects routes and actions outside the current step contract', async () => {

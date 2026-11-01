@@ -50,6 +50,7 @@ const STALE_DRAFT_MESSAGE = (
 
 const ELIGIBILITY_MESSAGES = {
   ACTIVE_JOB: 'Já existe um pedido de geração em curso.',
+  PENDING_REVIEWS: 'Existem aulas ou faltas por rever. Aprove ou rejeite antes de gerar um horário.',
 }
 
 function eligibilityMessage(eligibility, schoolYear) {

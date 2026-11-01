@@ -336,7 +336,6 @@ async def _teacher_ids_with_history(
         return set()
     simple_checks = [
         (models.Availability, models.Availability.teacher_id),
-        (models.TeacherWeeklyTimesheet, models.TeacherWeeklyTimesheet.teacher_id),
         (models.ClassSubjectLink, models.ClassSubjectLink.teacher_id),
         (models.OperationalScheduleBlock, models.OperationalScheduleBlock.teacher_id),
         (CurricularAssignment, CurricularAssignment.teacher_id),
@@ -524,7 +523,6 @@ async def _sync_teacher_profile(
         .options(
             selectinload(models.Teacher.subjects),
             selectinload(models.Teacher.availabilities),
-            selectinload(models.Teacher.timesheets),
         )
     )
     teacher_was_created = False
@@ -549,7 +547,7 @@ async def _sync_teacher_profile(
         scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
             db, member.organization_id, [teacher.id]
         )
-        has_history = bool(teacher.availabilities or teacher.timesheets)
+        has_history = bool(teacher.availabilities)
         if not has_history:
             await db.delete(teacher)
         if record_change and previous_can_teach is not False:

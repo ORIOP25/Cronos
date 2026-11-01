@@ -92,12 +92,8 @@ Other client responses stay in context.
 | Save a lesson log | Success | — | Toast, 4 s | `LessonLogModal` | — |
 | Save a lesson log | Transient failure | Network, 429, 5xx | Toast, 6 s | `LessonLogModal` | Retry |
 | Save a lesson log | Server block | `lesson_not_finished`, 409 | Banner in the modal | `LessonLogModal` | Fix or consult |
-| Reopen a week | Success | — | Toast, 4 s | `LessonLogModal`, `Timesheets` | — |
-| Submit a week | Success | — | Toast, 4 s | `MySchedules` | — |
-| Submit a week | Transient failure | Network, 429, 5xx | Toast, 6 s | `MySchedules` | Retry |
-| Submit a week | Server block | 400 | Banner in context | `MySchedules` | Fix the blockers |
-| Approve or reopen a timesheet | Success | — | Toast, 4 s | `Timesheets` | — |
-| Change a timesheet state | Server block | 400 | Banner in context | `Timesheets` | Consult the week |
+| Approve or reject lessons | Success | — | Toast, 4 s | `LessonApprovals` | — |
+| Approve or reject lessons | Server block | `lesson_not_pending`, `rejection_reason_required` | Banner in context or in the rejection modal | `LessonApprovals` | Refresh or add the reason |
 | Decide or revert an occurrence | Success | — | Toast, 4 s | `Occurrences` | — |
 | Decide or revert an occurrence | Transient failure | Network, 429, 5xx | Toast, 6 s | `Occurrences` | Retry |
 | Decide an occurrence | Server conflict | 409 | Banner in the modal | `Occurrences` | Refresh the data |

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app import models
@@ -32,6 +32,7 @@ from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
     JOB_TERMINAL_STATUSES,
     SchedulerJobV1,
+    SchedulerLessonLogV1,
     SchedulerProposalV1,
 )
 from app.scheduler.infrastructure.progress import load_active_version_id
@@ -95,6 +96,18 @@ def _normalise_key(value: str) -> str:
     if not key or len(key) > 160:
         raise ValueError("The idempotency key must be between 1 and 160 characters.")
     return key
+
+
+def _pending_reviews_unavailable(
+    reasons: tuple[EligibilityReason, ...] = (),
+    blocker: EligibilityReason | None = None,
+) -> GenerationUnavailable:
+    return GenerationUnavailable(
+        "pending_reviews",
+        "Existem aulas ou faltas por rever. Aprove ou rejeite antes de gerar um horário.",
+        reasons=reasons,
+        blocker=blocker,
+    )
 
 
 async def _active_year(
@@ -171,6 +184,8 @@ async def enqueue_generation(
                 blocker=decision.blocker,
                 job_id=active_job.id,
             )
+        if decision.blocker is EligibilityReason.PENDING_REVIEWS:
+            raise _pending_reviews_unavailable(decision.reasons, decision.blocker)
         raise GenerationUnavailable(
             "no_generation_reason",
             "Não existem alterações que justifiquem uma nova geração.",
@@ -314,6 +329,8 @@ async def enqueue_grid_change(
             "Já existe um pedido de geração em curso.",
             job_id=active_job.id,
         )
+    if await count_pending_reviews(db, organization_id, year.id) > 0:
+        raise _pending_reviews_unavailable()
     active_version_id = await load_active_version_id(db, organization_id, year.id)
     if active_version_id is None:
         raise GenerationUnavailable(
@@ -404,6 +421,56 @@ async def reject_grid_version_for_job(
         await db.flush()
 
 
+async def count_pending_reviews(db: AsyncSession, organization_id: int, school_year_id: int) -> int:
+    """Lessons and absences waiting for the administrator (LESSON_APPROVAL D08).
+
+    Counts teacher-submitted lessons, substitute lessons submitted for approval,
+    and absences communicated without a decision.
+    """
+    lessons = await db.scalar(
+        select(func.count())
+        .select_from(SchedulerLessonLogV1)
+        .where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.school_year_id == school_year_id,
+            SchedulerLessonLogV1.withdrawn_at.is_(None),
+            or_(
+                SchedulerLessonLogV1.status == "SUBMITTED",
+                and_(
+                    SchedulerLessonLogV1.status == "OCCURRENCE",
+                    SchedulerLessonLogV1.decision.is_(None),
+                ),
+            ),
+        )
+    )
+    substitute_lessons = await db.scalar(
+        select(func.count())
+        .select_from(models.LessonLog)
+        .join(
+            models.OperationalScheduleBlock,
+            and_(
+                models.OperationalScheduleBlock.organization_id == models.LessonLog.organization_id,
+                models.OperationalScheduleBlock.id == models.LessonLog.operational_block_id,
+            ),
+        )
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id
+                == models.OperationalScheduleBlock.organization_id,
+                SchedulerLessonLogV1.id == models.OperationalScheduleBlock.source_v1_lesson_log_id,
+            ),
+        )
+        .where(
+            models.LessonLog.organization_id == organization_id,
+            models.LessonLog.status == models.LessonLogStatus.SUBMITTED,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+            SchedulerLessonLogV1.school_year_id == school_year_id,
+        )
+    )
+    return (lessons or 0) + (substitute_lessons or 0)
+
+
 async def _eligibility_facts(
     db: AsyncSession,
     organization_id: int,
@@ -441,6 +508,7 @@ async def _eligibility_facts(
             latest_terminal is not None and latest_terminal.status != "SUCCEEDED"
         ),
         active_job=active is not None,
+        pending_reviews=await count_pending_reviews(db, organization_id, year.id),
     )
 
 

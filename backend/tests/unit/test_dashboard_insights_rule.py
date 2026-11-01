@@ -127,3 +127,10 @@ def test_weekly_debt_counts_a_gap_decided_ahead_in_the_current_week():
 def test_empty_ranges_give_no_weeks():
     assert weekly_pulse([], NEXT_MONDAY, MONDAY, NOW) == []
     assert weekly_debt([], NEXT_MONDAY, MONDAY) == []
+
+
+def test_a_rejected_lesson_is_missing_a_record_while_a_submitted_one_is_awaiting_review():
+    assert lesson(1, MONDAY).is_missing_log(NOW)
+    assert lesson(2, MONDAY, status="REJECTED").is_missing_log(NOW)
+    assert not lesson(3, MONDAY, status="SUBMITTED").is_missing_log(NOW)
+    assert not lesson(3, MONDAY, status="SUBMITTED").is_given

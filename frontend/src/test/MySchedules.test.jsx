@@ -13,10 +13,6 @@ vi.mock('../features/catalog/data', () => ({
   useTimeslots: () => ({ data: [] }),
   useWeekGridVersions: () => ({ data: null }),
 }))
-vi.mock('../features/operations/data', () => ({
-  useMyTimesheet: () => ({ data: null }),
-  useSubmitMyTimesheet: () => ({ isPending: false, mutateAsync: vi.fn() }),
-}))
 vi.mock('../features/scheduling/data', () => ({
   useTeacherScheduleHorizon: () => ({
     data: {
@@ -45,14 +41,13 @@ vi.mock('../features/scheduling/data', () => ({
 describe('MySchedules query-key failures', () => {
   beforeEach(() => { state.sameWeekError = false })
 
-  it('groups publication and weekly actions while keeping navigation separate from submission', () => {
+  it('shows the publication status and week navigation without a weekly submission action', () => {
     render(<MySchedules />)
     const week = screen.getByRole('region', { name: 'Horário semanal' })
     expect(within(week).getByText('Horário publicado')).toBeVisible()
     const navigation = within(week).getByRole('group', { name: 'Navegar entre semanas' })
     expect(within(navigation).getAllByRole('button')).toHaveLength(3)
-    expect(within(navigation).queryByRole('button', { name: 'Submeter semana' })).not.toBeInTheDocument()
-    expect(within(week).getByRole('button', { name: 'Submeter semana' })).toBeVisible()
+    expect(within(week).queryByRole('button', { name: 'Submeter semana' })).not.toBeInTheDocument()
   })
 
   it('retains the lower horizon bound after regrouping the week controls', () => {

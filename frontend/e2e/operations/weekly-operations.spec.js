@@ -101,11 +101,8 @@ test('teacher records an occurrence in advance and the admin decides it once', a
       if (new URL(request.url()).pathname.startsWith('/api/v1/') && request.method() !== 'GET') writes.push(request.method())
     })
 
-    await test.step('teacher cannot execute a lesson or submit a week before the lessons end', async () => {
+    await test.step('teacher cannot execute a lesson before the lessons end', async () => {
       await openTeacherWeek(teacherPage, horizon, week.weekStart)
-      const submit = teacherPage.getByRole('button', { name: 'Submeter semana', exact: true })
-      await expect(submit).toBeDisabled()
-      await expect(submit).toHaveAttribute('title', /aula futura.*não registada/)
       const dialog = await openLessonRecord(teacherPage, lesson, 'Planeado')
       await expect(dialog.getByText(
         'Só pode concluir esta aula depois do seu término. Pode preencher o sumário e criar ocorrência antecipadamente.',

@@ -72,6 +72,8 @@ class LessonLogStatus(enum.StrEnum):
     PENDING = "PENDING"  # Aula ainda não registada (padrão)
     COMPLETED = "COMPLETED"  # Professor confirmou que a aula foi dada
     OCCURRENCE = "OCCURRENCE"  # Falta/Ocorrência registada para este bloco
+    SUBMITTED = "SUBMITTED"  # Professor enviou a aula — aguarda aprovação do administrador
+    REJECTED = "REJECTED"  # Administrador rejeitou a aula — o professor pode corrigir e reenviar
 
 
 class OperationalBlockStatus(enum.StrEnum):
@@ -134,14 +136,6 @@ class SchedulerStateChangeScope(enum.StrEnum):
     PAST_ONLY = "PAST_ONLY"
     NO_OP = "NO_OP"
     INACTIVE_RESOURCE = "INACTIVE_RESOURCE"
-
-
-class TimesheetStatus(enum.StrEnum):
-    """Estado do ciclo de vida do fecho semanal de um professor."""
-
-    OPEN = "OPEN"  # Semana aberta — professor pode editar
-    SUBMITTED = "SUBMITTED"  # Professor submeteu — aguarda aprovação do admin
-    APPROVED = "APPROVED"  # Admin aprovou — semana congelada
 
 
 class MembershipLifecycleStatus(enum.StrEnum):
@@ -677,10 +671,6 @@ class Teacher(Base):
     availabilities: Mapped[list["Availability"]] = relationship(
         back_populates="teacher", cascade=CASCADE_ALL_DELETE
     )
-    timesheets: Mapped[list["TeacherWeeklyTimesheet"]] = relationship(
-        back_populates="teacher", cascade=CASCADE_ALL_DELETE
-    )
-
     # Presença na escola (regra opcional definida pela direção).
     lunch_required: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
@@ -1978,6 +1968,13 @@ class LessonLog(Base):
     )
     logged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Revisão do administrador
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by_membership_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+    )
+    rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -2001,76 +1998,6 @@ class LessonLog(Base):
         return (
             f"<LessonLog(id={self.id}, operational_block_id={self.operational_block_id}, "
             f"status='{self.status}')>"
-        )
-
-
-class TeacherWeeklyTimesheet(Base):
-    """Fecho semanal de um professor (workflow tipo Atlassian Tempo).
-
-    Ciclo de vida:
-      OPEN → (professor preenche todos os blocos) → SUBMITTED
-      SUBMITTED → (admin aprova) → APPROVED
-      APPROVED → (admin reabre) → OPEN
-
-    Regra: só pode ser submetida quando todos os LessonLog da semana
-    tiverem status != PENDING E nenhum bloco da semana for futuro.
-    """
-
-    __tablename__ = "teacher_weekly_timesheet"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-
-    # Tenant isolation
-    organization_id: Mapped[int] = mapped_column(
-        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
-    )
-
-    teacher_id: Mapped[int] = mapped_column(
-        ForeignKey(FK_TEACHER_ID, ondelete="CASCADE"), nullable=False, index=True
-    )
-
-    # Identificação da semana (segunda-feira a domingo)
-    week_start_date: Mapped[date_type] = mapped_column(Date, nullable=False)
-
-    status: Mapped[TimesheetStatus] = mapped_column(
-        SAEnum(TimesheetStatus), nullable=False, default=TimesheetStatus.OPEN
-    )
-
-    # Datas de transição de estado (auditoria)
-    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    approved_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
-    )
-
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        nullable=False,
-    )
-
-    # Relacionamentos
-    organization: Mapped["Organization"] = relationship()
-    teacher: Mapped["Teacher"] = relationship(back_populates="timesheets")
-    approved_by_membership: Mapped[Optional["OrganizationMembership"]] = relationship(
-        foreign_keys=[approved_by_membership_id]
-    )
-
-    # Uma única timesheet por professor por semana
-    __table_args__ = (
-        UniqueConstraint(
-            "organization_id",
-            "teacher_id",
-            "week_start_date",
-            name="uq_teacher_weekly_timesheet",
-        ),
-        Index("ix_timesheet_org_week", "organization_id", "week_start_date"),
-    )
-
-    def __repr__(self) -> str:
-        return (
-            f"<TeacherWeeklyTimesheet(id={self.id}, teacher_id={self.teacher_id}, "
-            f"week='{self.week_start_date}', status='{self.status}')>"
         )
 
 

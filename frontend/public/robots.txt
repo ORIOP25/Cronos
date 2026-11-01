@@ -23,7 +23,7 @@ Disallow: /courses
 Disallow: /config
 Disallow: /schedules
 Disallow: /absences
-Disallow: /timesheets
+Disallow: /lesson-approvals
 Disallow: /my-progress
 Disallow: /my-availability
 Disallow: /foundation

@@ -14,10 +14,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from joint_lesson_support import add_joint_lesson, seed_joint_pair
-from sqlalchemy import select
 
-from app import models
-from app.scheduler.infrastructure.models import SchedulerLessonLogV1, SchedulerLessonSliceV1
+from app.scheduler.infrastructure.models import SchedulerLessonSliceV1
 from app.scheduler.infrastructure.progress import load_executed_minutes
 from tests._support.scheduler_v1 import add_lesson, add_version, seed_v1_assignment
 
@@ -115,37 +113,6 @@ async def test_past_completed_log_returns_200_and_credits_once(db_session, async
     await db_session.commit()
     executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
     assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
-
-
-async def test_frozen_week_returns_409_without_effects(db_session, async_client):
-    seed, version = await _seed_http_school(
-        db_session, clerk_user_id="http_frozen_admin", clerk_org_id="http_frozen_org"
-    )
-    lesson = await _add_lesson(db_session, seed, version, key="http-frozen", start=PAST_START)
-    week_start = lesson.school_date - timedelta(days=lesson.school_date.weekday())
-    db_session.add(
-        models.TeacherWeeklyTimesheet(
-            organization_id=seed.organization.id,
-            teacher_id=seed.assignment.teacher_id,
-            week_start_date=week_start,
-            status=models.TimesheetStatus.SUBMITTED,
-        )
-    )
-    await db_session.commit()
-
-    response = await async_client.put(
-        f"/api/v1/schedule/lessons/{lesson.id}/log",
-        json={"status": "COMPLETED", "summary": "Fora de prazo.", "notes": None},
-        headers=_headers("http_frozen_admin"),
-    )
-
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"]["code"] == "week_locked"
-    await db_session.commit()
-    log = await db_session.scalar(
-        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson.id)
-    )
-    assert log is None
 
 
 async def test_joint_absent_completed_is_atomic_over_http(db_session, async_client):
