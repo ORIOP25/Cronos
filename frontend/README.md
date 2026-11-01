@@ -86,7 +86,7 @@ Marketing CSS classes use the `cronos-*` namespace to isolate styles from authen
 | `/guide` | `Guide.jsx` | Foundation admin |
 | `/dashboard`, `/schedules`, `/rooms`, `/subjects`, `/config`, `/imports` | `Dashboard.jsx`, `Schedules.jsx`, `Rooms.jsx`, `Subjects.jsx`, `SchoolConfig.jsx`, `BulkImport.jsx` | Admin |
 | `/members` | `Members.jsx` | Admin (`Equipa`) |
-| `/absences`, `/timesheets` | `Occurrences.jsx`, `Timesheets.jsx` | Admin |
+| `/absences`, `/lesson-approvals` | `Occurrences.jsx`, `LessonApprovals.jsx` | Admin |
 | `/courses`, `/courses/:id` | `Courses.jsx`, `CourseDetails.jsx` | Admin |
 | `/courses/:courseId/classes/:classId` | `ClassDetails.jsx` | Admin |
 | `/courses/:courseId/classes/:classId/subjects` | `ClassSubjects.jsx` | Admin |
