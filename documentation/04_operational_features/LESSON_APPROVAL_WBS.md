@@ -31,7 +31,7 @@ A lane 0 corre primeiro e sozinha. As lanes A e B partem do seu commit e correm 
 
 | PR | Merge sozinho porque | Prova local antes do PR | Cenários E2E |
 | :--- | :--- | :--- | :--- |
-| PR 1 | Um só PR: dividir deixaria a página do administrador ou o botão do professor a chamar rotas removidas. Sem escolas em produção (D11). | `integration` completo (migração e RLS), `fast --scope frontend`, `npm run verify:checks` | `weekly-operations.spec.js` sem o passo "Submeter semana". As aulas geradas no E2E são futuras, por isso o envio e a aprovação são provados nos testes de integração (R01–R14) e de componente (R15, R16). |
+| PR 1 | Um só PR: dividir deixaria a página do administrador ou o botão do professor a chamar rotas removidas. Sem escolas em produção (D11). | `integration` completo (migração e RLS), `fast --scope frontend`, `npm run verify:checks` | `weekly-operations.spec.js` sem o passo "Submeter semana". `joint-lessons.spec.js`: o professor envia uma aula conjunta passada, que fica `SUBMITTED`, e o administrador aprova-a em "Aprovação de aulas" antes de gerar. Os restantes cenários são provados nos testes de integração (R01–R14) e de componente (R15, R16). |
 
 ## Rastreabilidade
 

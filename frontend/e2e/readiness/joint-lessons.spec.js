@@ -233,10 +233,11 @@ test.describe('Joint lessons — shared modules', () => {
         status: 'COMPLETED',
         absent_class_ids: [classB.id],
       })
+      // The present class waits for the administrator; it is not executed yet.
       const savedByClass = new Map((await savedResponse.json()).classes.map((row) => [row.class_id, row.status]))
-      expect(savedByClass.get(classA.id)).toBe('COMPLETED')
+      expect(savedByClass.get(classA.id)).toBe('SUBMITTED')
       expect(savedByClass.get(classB.id)).toBe('OCCURRENCE')
-      await expect(teacherPage.getByText('Registo guardado.', { exact: true })).toBeVisible()
+      await expect(teacherPage.getByText('Aula enviada para aprovação.', { exact: true })).toBeVisible()
 
       // The teacher grid collapses a joint lesson to one line, which can be the
       // present class. Read class B's own line to get its pending occurrence.
@@ -289,6 +290,24 @@ test.describe('Joint lessons — shared modules', () => {
       .toBe(classAStateBefore)
     expect((await apiRequest(page, 'GET', '/occurrences/debts')).total_hours_owed)
       .toBeGreaterThan(debtsBefore.total_hours_owed)
+
+    // The administrator approves the submitted lesson; generation stays blocked
+    // while any lesson waits for approval.
+    await goTo(page, '/lesson-approvals')
+    await expectRouteReady(page, '/lesson-approvals')
+    const pendingRow = page.getByRole('table', { name: 'Aulas a aguardar aprovação', exact: true })
+      .getByRole('row')
+      .filter({ hasText: 'CI: aula conjunta passada; a turma B faltou.' })
+    const approved = page.waitForResponse((response) => (
+      new URL(response.url()).pathname === '/api/v1/lesson-approvals/decisions'
+      && response.request().method() === 'POST'
+    ))
+    await pendingRow.getByRole('button', { name: /^Aprovar aula de / }).click()
+    const approvedResponse = await approved
+    expect(approvedResponse.status()).toBe(200)
+    expect(approvedResponse.request().postDataJSON()).toMatchObject({ decision: 'APPROVE' })
+    await expect(page.getByText('Aula aprovada.', { exact: true })).toBeVisible()
+    await expect(page.getByText('Não há aulas a aguardar aprovação.', { exact: true })).toBeVisible()
 
     // Manual step 6: repair the schedule and confirm the deficit lesson only for
     // class B, before its next separate module.
