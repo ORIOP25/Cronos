@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
   backendFastArgs,
+  changedE2eArgs,
   childSpec,
   cleanupOwnedResources,
   criticalPytestArgs,
@@ -55,6 +56,18 @@ test('rejects invalid arguments with usage code information', () => {
   assert.throws(() => parseArgs(['e2e', '--project', 'unknown']), /Invalid E2E project/)
   assert.throws(() => parseArgs(['benchmark', '--profile', 'integration', '--scope', 'all']), /only valid for benchmark/)
   assert.equal(parseArgs(['benchmark', '--profile', 'fast', '--scope', 'frontend']).scope, 'frontend')
+})
+
+test('e2e --changed selects the browser specs of the local changes', () => {
+  assert.equal(parseArgs(['e2e', '--changed']).changed, true)
+  assert.equal(parseArgs(['e2e']).changed, false)
+  assert.throws(() => parseArgs(['fast', '--scope', 'all', '--changed']), /--changed is only valid for e2e/)
+  assert.throws(() => parseArgs(['e2e', '--changed', '--project', 'app']), /--changed replaces --project/)
+  assert.deepEqual(changedE2eArgs(['frontend/src/pages/Timesheets.jsx']), [
+    'e2e/operations/weekly-operations.spec.js', 'e2e/smoke/real-stack.spec.js',
+  ])
+  assert.deepEqual(changedE2eArgs(['frontend/src/apiClient.js']), [])
+  assert.equal(changedE2eArgs(['documentation/x.md']), null)
 })
 
 test('keeps capacity as an explicit E2E gate', () => {

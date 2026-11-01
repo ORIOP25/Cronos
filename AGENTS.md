@@ -102,7 +102,7 @@ Limits:
 - Never force-push `main`, rewrite published history, skip hooks, or merge a red or pending pull request.
 - Never weaken, skip, or delete a test or gate to make CI pass.
 - GitHub Actions has 3 000 minutes a month. Group related work: one pull request per feature or per group of fixes. Push once, when the local proof passes.
-  Never raise a test-plan rule, a budget, or a timeout to save minutes; move a slow test to the nightly run instead.
+  Never raise a job budget or a timeout, and never weaken a test-plan rule. Move a slow test to the nightly run instead.
 - SonarCloud is not a required check. A Sonar failure blocks the merge only when it reports a bug, vulnerability, or security hotspot in the changed code.
   Complexity or maintainability findings in functions the change did not make worse do not block the merge. Note them in the pull request and merge.
 - A merge deploys to production. Production data operations, provider settings, secrets, and DNS still need explicit owner approval.

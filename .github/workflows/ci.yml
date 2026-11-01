@@ -156,6 +156,9 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -233,6 +236,8 @@ jobs:
         env:
           RATELIMIT_ENABLED: "false"
         run: node ../scripts/test.mjs critical --scope backend
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs backend
       - name: Build hardened backend image
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: docker build --target runtime -t cronos-backend:test backend
@@ -268,6 +273,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -309,6 +317,8 @@ jobs:
         run: npm run build
       - name: Report measured LOC
         run: node scripts/loc-report.mjs
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs frontend
       - name: Upload frontend test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -346,6 +356,9 @@ jobs:
       # Founder onboarding still creates a fresh organization in the real flow.
       E2E_CLERK_CREATE_ORGANIZATION: "true"
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
@@ -480,6 +493,8 @@ jobs:
           CAPACITY_HEALTH_URL: http://localhost:8000/health/ready
           CAPACITY_REPORT_PATH: playwright-report/capacity-report.json
 
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs e2e-browser
       - name: Show capacity report
         if: always() && needs.plan.outputs.capacity == 'true'
         run: cat frontend/playwright-report/capacity-report.json || true
@@ -572,6 +587,9 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -647,6 +665,8 @@ jobs:
               raise SystemExit("runtime proof incomplete: " + "; ".join(failures))
           print("runtime proof complete: %d cases" % len(cases))
           PY
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs e2e-runtime
       - name: Upload runtime proof
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

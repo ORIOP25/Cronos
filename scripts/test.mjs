@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
+import { localChangedPaths, planFor } from './test-plan.mjs'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const BACKEND = join(ROOT, 'backend')
@@ -38,7 +39,7 @@ Commands:
   fast --scope backend|frontend|all [-- runner arguments]
   critical --scope backend
   integration [-- runner arguments]
-  e2e [--project public|auth|app|isolated|readonly|provider|capacity] [-- Playwright arguments]
+  e2e [--project public|auth|app|isolated|readonly|provider|capacity | --changed] [-- Playwright arguments]
   capacity
   capacity-smoke
   all --scope backend|frontend|all
@@ -49,6 +50,11 @@ function parseOptions(options, parsed) {
   const provided = new Set()
   for (let index = 0; index < options.length; index += 2) {
     const option = options[index]
+    if (option === '--changed') {
+      parsed.changed = true
+      index -= 1
+      continue
+    }
     if (!option.startsWith('--')) throw usageError(`Unexpected argument: ${option}`)
     const name = option.slice(2)
     const value = options[index + 1]
@@ -76,6 +82,8 @@ function validateParsedArgs(parsed, provided) {
     throw usageError(`Invalid E2E project: ${project}`)
   }
   if (command !== 'e2e' && project !== undefined) throw usageError('--project is only valid for e2e.')
+  if (parsed.changed && command !== 'e2e') throw usageError('--changed is only valid for e2e.')
+  if (parsed.changed && project !== undefined) throw usageError('--changed replaces --project.')
   if (command === 'benchmark' && profile !== 'fast' && provided.has('scope')) {
     throw usageError('--scope is only valid for benchmark --profile fast.')
   }
@@ -98,6 +106,7 @@ export function parseArgs(argv) {
     scope: 'all',
     profile: { integration: 'integration', e2e: 'e2e', all: 'all' }[command] ?? 'fast',
     project: undefined,
+    changed: false,
     forwarded,
   }
   const provided = parseOptions(options, parsed)
@@ -937,6 +946,14 @@ export function integrationRunsContracts(forwarded = []) {
   return forwarded.length === 0
 }
 
+// The browser specs that the test plan selects for local changes: `null` when
+// the plan needs no browser journey, `[]` for every project.
+export function changedE2eArgs(changedPaths) {
+  const plan = planFor({ changedPaths })
+  if (!plan.browser) return null
+  return plan.browserSpecs === 'all' ? [] : plan.browserSpecs
+}
+
 export function e2eRunArgs(project, forwarded = []) {
   return ['run', 'test:e2e', '--', ...(project ? ['--project', project] : []), ...forwarded]
 }
@@ -1409,7 +1426,16 @@ export async function main(argv = process.argv.slice(2)) {
       case 'fast': await runFast(parsed.scope, parsed.forwarded, context); break
       case 'critical': await runCriticalBackend(context); break
       case 'integration': await runIntegration(parsed.forwarded, context); break
-      case 'e2e': await runE2e(parsed.project, context, {}, parsed.forwarded); break
+      case 'e2e': {
+        const selected = parsed.changed ? changedE2eArgs(localChangedPaths()) : []
+        if (selected === null) {
+          console.log('[test] e2e --changed: the local changes need no browser journey')
+          break
+        }
+        if (parsed.changed) console.log(`[test] e2e --changed: ${selected.length ? selected.join(' ') : 'every project'}`)
+        await runE2e(parsed.project, context, {}, [...selected, ...parsed.forwarded])
+        break
+      }
       case 'capacity': await runE2e('capacity', context); break
       case 'capacity-smoke':
         await runE2e('capacity', context, {

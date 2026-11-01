@@ -33,6 +33,9 @@ export function shouldThrottle({ projected, isPrivate }) {
   return isPrivate && projected > THROTTLE_AT
 }
 
+// Workflow names come from the API: keep them to plain text in logs and summaries.
+export const printable = (text) => String(text).replace(/[^\p{L}\p{N} ._()/-]/gu, ' ')
+
 async function github(fetchImpl, token, path) {
   const response = await fetchImpl(`${API}${path}`, {
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
@@ -54,11 +57,12 @@ export async function collectMonth({ repo, token, now = new Date(), fetchImpl = 
   }
   const byWorkflow = {}
   let minutes = 0
+  // One request at a time keeps a nightly run far below the API rate limit.
   for (const run of runs) {
     const { jobs } = await github(fetchImpl, token, `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)
     const runMinutes = jobs.reduce((sum, item) => sum + billedMinutes(item), 0)
     // Dependabot's own update jobs run as dynamic workflows with long names.
-    const label = run.path?.startsWith('dynamic/') ? 'Dependabot' : run.name
+    const label = run.path?.startsWith('dynamic/') ? 'Dependabot' : printable(run.name)
     byWorkflow[label] = (byWorkflow[label] ?? 0) + runMinutes
     minutes += runMinutes
   }
@@ -69,22 +73,23 @@ export async function collectMonth({ repo, token, now = new Date(), fetchImpl = 
 
 function localToken() {
   return process.env.GITHUB_TOKEN || process.env.GH_TOKEN
-    || execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim()
+    || execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim() // NOSONAR - gh from PATH, as in the runner
 }
 
 function localRepository() {
   if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY
-  const origin = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim()
+  const origin = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim() // NOSONAR - git from PATH, as in the runner
   return origin.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '')
 }
 
 function report(month, outlook, throttle) {
+  const brake = throttle ? 'ativo' : 'inativo'
   const lines = [
     `Minutos do GitHub Actions em ${new Date().toISOString().slice(0, 7)}: ${month.minutes} de ${MONTHLY_LIMIT}`,
     `Dia ${outlook.day} de ${outlook.daysInMonth}: ${outlook.perDay} min/dia, previsão ${outlook.projected} min`,
     `Execuções: ${month.runs}; PRs fundidos: ${month.mergedPullRequests}`,
     ...Object.entries(month.byWorkflow).sort((a, b) => b[1] - a[1]).map(([name, value]) => `  ${name}: ${value} min`),
-    month.isPrivate ? `Travão: ${throttle ? 'ativo' : 'inativo'} (acima de ${THROTTLE_AT} min previstos)` : 'Repositório público: minutos gratuitos, sem travão',
+    month.isPrivate ? `Travão: ${brake} (acima de ${THROTTLE_AT} min previstos)` : 'Repositório público: minutos gratuitos, sem travão',
   ]
   return lines.join('\n')
 }
@@ -104,8 +109,10 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).then((code) => { process.exitCode = code }, (error) => {
+  try {
+    process.exitCode = await main(process.argv.slice(2))
+  } catch (error) {
     console.error(error.message)
     process.exitCode = 1
-  })
+  }
 }

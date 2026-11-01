@@ -137,6 +137,14 @@ A nightly run executes `e2e-browser` with every project and the capacity smoke, 
 
 A red `Nightly` run makes every pull request run its complete plan until a `Nightly` run passes. Fix a red nightly run before other work.
 
+### Job budgets
+
+Each pull request job starts a clock in its first step and ends with `node scripts/ci-budget.mjs <job>`.
+`scripts/ci-budget.mjs` owns the budget of each job, in minutes, sized for a complete plan.
+A job over its budget fails with the real and the allowed minutes, and the run summary shows the time of every job.
+Lower a budget when runs get faster; never raise one. Speed up the slowest step, or move a slow test to the nightly run.
+The first values are provisional: recalibrate them, only downwards, after 10 runs on the private 2-core runners.
+
 ### Minutes report
 
 `node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.

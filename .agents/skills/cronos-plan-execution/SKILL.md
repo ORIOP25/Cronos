@@ -62,6 +62,8 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
+- A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
+- Before the pull request, run the browser journeys of your change once with `node scripts/test.mjs e2e --changed`.
 - Preview the CI plan with `node scripts/test-plan.mjs --base origin/main` before you open the pull request. A plan of "tudo" from a file without an area costs a full run: add the file to its area.
 - Never rerun a passing proof on the same commit. Rerun only after the tested files or the environment change.
 - When a broad run fails, rerun only the failing tests until they pass, then rerun the broad command once.

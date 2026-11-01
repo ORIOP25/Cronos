@@ -127,23 +127,54 @@ export const FULL_PLAN = Object.freeze({
   backend: true, frontend: true, runtime: true, browser: true, browserSpecs: 'all', reason: '',
 })
 
-const isDocumentation = (path) => /^(documentation|\.agents|\.claude)\//.test(path) || path.endsWith('.md')
-// The CP-SAT engine and its tests have the native 48-class proof; the browser
-// journeys only reach the engine through the scheduler services.
-const isEngine = (path) => path.startsWith('backend/app/scheduler/')
-  || /^backend\/tests\/.*(scheduler|worker)/.test(path)
+// Each rule turns one changed path into the jobs and specs it needs. The
+// first matching rule wins; `null` means the path runs everything.
+const BROWSER_SPEC = /^frontend\/e2e\/.+\.spec\.js$/
+const RULES = [
+  { label: null, matches: (path) => /^(documentation|\.agents|\.claude)\//.test(path) || path.endsWith('.md') },
+  // The CP-SAT engine and its tests have the native 48-class proof; the browser
+  // journeys only reach the engine through the scheduler services.
+  {
+    label: 'motor',
+    matches: (path) => path.startsWith('backend/app/scheduler/') || /^backend\/tests\/.*(scheduler|worker)/.test(path),
+    jobs: ['backend', 'runtime'],
+  },
+  { label: 'testes', matches: (path) => path.startsWith('backend/tests/'), jobs: ['backend'] },
+  // Script tests run in the frontend job (`test:scripts`); the scripts themselves change how CI runs.
+  {
+    label: 'testes',
+    matches: (path) => path.startsWith(`${FRONTEND}test/`) || /^(frontend\/)?scripts\/[^/]+\.test\.mjs$/.test(path),
+    jobs: ['frontend'],
+  },
+  { label: 'specs de browser', matches: (path) => BROWSER_SPEC.test(path), specs: (path) => [path.slice('frontend/'.length)] },
+  ...Object.entries(AREAS).map(([name, area]) => ({
+    label: name,
+    matches: (path) => area.code.some((prefix) => path.startsWith(prefix)),
+    jobs: (path) => {
+      if (path.startsWith('frontend/')) return ['frontend']
+      return area.runtime ? ['backend', 'runtime'] : ['backend']
+    },
+    specs: () => area.specs,
+  })),
+  // Shared styles change how pages look, not what they do: the smoke journey
+  // opens every admin and teacher route, and the nightly run covers the rest.
+  {
+    label: 'estilos partilhados',
+    matches: (path) => path.startsWith(`${FRONTEND}styles/`) || path === `${FRONTEND}index.css`,
+    jobs: ['frontend'],
+    specs: () => [SMOKE_SPEC],
+  },
+  // The browser job also proves the privacy maintenance task in the production image.
+  {
+    label: 'privacidade',
+    matches: (path) => /^backend\/(scripts\/privacy|app\/privacy_maintenance_|app\/services\/privacy_maintenance_)/.test(path),
+    jobs: ['backend'],
+    specs: () => [SMOKE_SPEC],
+  },
+]
 
-// Shared styles change how pages look, not what they do: the smoke journey
-// opens every admin and teacher route, and the nightly run covers the rest.
-const isSharedStyle = (path) => path.startsWith(`${FRONTEND}styles/`) || path === `${FRONTEND}index.css`
-// The browser job also proves the privacy maintenance task in the production image.
-const isPrivacyTask = (path) => /^backend\/(scripts\/privacy|app\/privacy_maintenance_|app\/services\/privacy_maintenance_)/.test(path)
-// Script tests run in the frontend job (`test:scripts`); the scripts themselves change how CI runs.
-const isScriptTest = (path) => /^(frontend\/)?scripts\/[^/]+\.test\.mjs$/.test(path)
-
-function areaOf(path) {
-  return Object.entries(AREAS).find(([, area]) => area.code.some((prefix) => path.startsWith(prefix)))
-}
+const valueOf = (field, path) => (typeof field === 'function' ? field(path) : field) ?? []
+const byText = (a, b) => a.localeCompare(b)
 
 function full(reason) {
   return { ...FULL_PLAN, reason: `tudo: ${reason}` }
@@ -152,66 +183,30 @@ function full(reason) {
 export function planFor({ changedPaths, nightlyGreen = true }) {
   if (!nightlyGreen) return full('a última execução noturna em main falhou')
   if (!changedPaths.length) return full('não foi possível ler os ficheiros alterados')
-  const plan = { backend: false, frontend: false, runtime: false, browser: false }
+  const jobs = new Set()
   const specs = new Set()
-  const areas = new Set()
+  const labels = new Set()
   for (const path of changedPaths) {
-    if (isDocumentation(path)) continue
-    if (isEngine(path)) {
-      plan.backend = plan.runtime = true
-      areas.add('motor')
-      continue
-    }
-    if (path.startsWith('backend/tests/')) {
-      plan.backend = true
-      areas.add('testes')
-      continue
-    }
-    if (path.startsWith(`${FRONTEND}test/`) || isScriptTest(path)) {
-      plan.frontend = true
-      areas.add('testes')
-      continue
-    }
-    if (/^frontend\/e2e\/.+\.spec\.js$/.test(path)) {
-      specs.add(path.slice('frontend/'.length))
-      areas.add('specs de browser')
-      continue
-    }
-    const match = areaOf(path)
-    if (!match && isSharedStyle(path)) {
-      plan.frontend = true
-      specs.add(SMOKE_SPEC)
-      areas.add('estilos partilhados')
-      continue
-    }
-    if (!match && isPrivacyTask(path)) {
-      plan.backend = true
-      specs.add(SMOKE_SPEC)
-      areas.add('privacidade')
-      continue
-    }
-    if (!match) return full(`ficheiro partilhado ou sem área: ${path}`)
-    const [name, area] = match
-    areas.add(name)
-    area.specs.forEach((spec) => specs.add(spec))
-    if (path.startsWith('frontend/')) plan.frontend = true
-    if (path.startsWith('backend/')) plan.backend = true
-    if (area.runtime && path.startsWith('backend/')) plan.runtime = true
+    const rule = RULES.find((candidate) => candidate.matches(path))
+    if (!rule) return full(`ficheiro partilhado ou sem área: ${path}`)
+    if (rule.label) labels.add(rule.label)
+    valueOf(rule.jobs, path).forEach((job) => jobs.add(job))
+    valueOf(rule.specs, path).forEach((spec) => specs.add(spec))
   }
   if (specs.size) {
     specs.add(SMOKE_SPEC)
-    plan.browser = true
+    jobs.add('browser')
   }
-  const jobs = Object.entries(plan).filter(([, value]) => value).map(([job]) => job)
-  const scope = [...areas].join(', ') || 'só documentação'
+  const plan = Object.fromEntries(['backend', 'frontend', 'runtime', 'browser'].map((job) => [job, jobs.has(job)]))
+  const selected = Object.keys(plan).filter((job) => plan[job])
   return {
     ...plan,
-    browserSpecs: [...specs].sort(),
-    reason: `${jobs.join(' + ') || 'nenhum job'}: ${scope}`,
+    browserSpecs: [...specs].sort(byText),
+    reason: `${selected.join(' + ') || 'nenhum job'}: ${[...labels].join(', ') || 'só documentação'}`,
   }
 }
 
-const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean)
+const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean) // NOSONAR - git from PATH, as in the runner
 
 // Committed changes since `base`, plus the working tree and untracked files.
 export function localChangedPaths(base = 'origin/main') {

@@ -72,6 +72,7 @@ Dos 84 commits `fix` em `main`, cerca de 17 corrigiram o motor numa escola real 
 | T09 | Travão automático: se a previsão do mês passar de 2 700 minutos, a execução semanal não corre e a noturna corre só o `e2e` completo, até ao fim do mês. |
 | T10 | Um relatório local (`scripts/ci-minutes.mjs`) mostra os minutos do mês, o ritmo diário, a previsão e o número de PRs. Corre no PC, não gasta minutos. |
 | T11 | O Dependabot passa a mensal e agrupa as atualizações de cada ecossistema num só PR. |
+| T17 | Como o repositório ainda está público (runners de 4 processadores), os orçamentos iniciais são cerca do dobro dos tempos medidos com o plano completo. Depois de 10 execuções privadas, só podem descer. O S6 entra no mesmo PR que a seleção. |
 | T13 | Uma folha de estilos partilhada (`frontend/src/styles/`, `index.css`) corre o `frontend` e o teste rápido, que abre todas as rotas de administrador e professor. As folhas de uma área seguem essa área. |
 | T14 | Um teste de script (`scripts/*.test.mjs`) corre só o `frontend`, que tem o `test:scripts`. O script em si muda a forma como a CI corre e corre tudo. |
 | T15 | A tarefa de manutenção de privacidade corre o `backend` e o job de browser, que prova a tarefa na imagem de produção. |
@@ -210,7 +211,7 @@ Os jobs reutilizam os passos de `ci.yml` (serviços, credenciais efémeras, stac
 
 | Situação | Resultado visível |
 | :--- | :--- |
-| Orçamento ultrapassado | O job falha com "Orçamento de `<job>`: `<real>` min de `<limite>` min" e os 5 passos mais lentos. |
+| Orçamento ultrapassado | O job falha com "Orçamento de `<job>`: `<real>` min de `<limite>` min" e manda acelerar o passo mais lento ou mover o teste para a execução noturna. A duração de cada passo está no registo do job. |
 | Execução noturna vermelha | A execução seguinte de cada PR corre tudo e o resumo diz "tudo: execução noturna vermelha em `<sha>`". |
 | API do GitHub indisponível no `plan` | O plano é completo (I01). Nunca reduz a seleção por falta de dados. |
 | Spec sem área | `test-plan.test.mjs` falha e nomeia o spec (I02). |

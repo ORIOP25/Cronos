@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { billedMinutes, collectMonth, forecast, shouldThrottle } from './ci-minutes.mjs'
+import { billedMinutes, collectMonth, forecast, printable, shouldThrottle } from './ci-minutes.mjs'
 
 const job = (seconds, conclusion = 'success') => ({
   conclusion,
@@ -58,4 +58,9 @@ test('the month total sums the billed jobs of every run created this month', asy
     byWorkflow: { CI: 7, 'Deploy check': 2 },
     mergedPullRequests: 4,
   })
+})
+
+test('workflow names from the API reach the log as plain text', () => {
+  assert.equal(printable('CI\n::error::fake`x`'), 'CI   error  fake x ')
+  assert.equal(printable('Deploy check'), 'Deploy check')
 })
