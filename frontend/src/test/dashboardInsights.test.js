@@ -47,16 +47,16 @@ describe('dashboard insights', () => {
 
   it('compares each class progress with the share of lessons already planned', () => {
     const progress = [
-      { class_id: 1, class_name: 'A', overall_percentage: 20, total_hours: 100 },
-      { class_id: 2, class_name: 'B', overall_percentage: 50, total_hours: 100 },
-      { class_id: 3, class_name: 'C', overall_percentage: 0, total_hours: 0 },
+      { class_id: 1, class_name: 'A', overall_percentage: 20, completed_hours: 20, total_hours: 100 },
+      { class_id: 2, class_name: 'B', overall_percentage: 50, completed_hours: 50, total_hours: 100 },
+      { class_id: 3, class_name: 'C', overall_percentage: 0, completed_hours: 0, total_hours: 0 },
     ]
     const planned = { 1: 3000, 2: 2400 }
 
     expect(expectedPercentage(progress[0], planned)).toBe(50)
     expect(expectedPercentage(progress[2], planned)).toBeNull()
     expect(classesBehind(progress, planned)).toEqual([
-      expect.objectContaining({ class_id: 1, expected: 50, behind: 30 }),
+      expect.objectContaining({ class_id: 1, expectedMinutes: 3000, givenMinutes: 1200, behindMinutes: 1800 }),
     ])
   })
 
