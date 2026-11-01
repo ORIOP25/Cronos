@@ -927,16 +927,6 @@ async def test_teacher_archive_restore_and_qualifications_invalidate_scheduler(d
     )
     await db_session.flush()
 
-    # Give teacher history so remove_member archives rather than hard-deletes
-    db_session.add(
-        models.TeacherWeeklyTimesheet(
-            organization_id=organization.id,
-            teacher_id=teacher.id,
-            week_start_date=date(2025, 9, 1),
-        )
-    )
-    await db_session.flush()
-
     initial_version = school_year_state.scheduler_state_version
 
     from app.services.member_access_operation_service import MemberAccessOperationService
