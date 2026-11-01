@@ -90,16 +90,19 @@ The owner grants standing authorization for this workflow. No further confirmati
 
 1. Create a branch from `main` (`feat/`, `fix/`, `docs/`, `chore/`, `test/` prefixes).
 2. Commit with Conventional Commit messages. Push the branch.
-3. Open a pull request. A branch without a pull request gets no automatic CI.
-4. Monitor the CI run until every required check passes: `backend`, `frontend`, `e2e-runtime`, `e2e-browser`.
+3. Open a pull request when the change is complete. A branch without a pull request gets no automatic CI, and a draft pull request runs no job.
+4. Monitor the CI run until every required check passes or is skipped by the test plan: `backend`, `frontend`, `e2e-runtime`, `e2e-browser`.
    If a check fails, diagnose it, fix it, push again, and keep monitoring until it passes.
-5. Squash-merge the pull request only when every required check is green.
+5. Squash-merge the pull request only when every required check is green or skipped by the plan.
+   If the latest `Nightly` run on `main` is red, fix it before other work (see [Testing and CI](documentation/08_security_quality/TESTING_AND_CI.md#nightly-and-weekly-runs)).
 6. Monitor the `Deploy check` workflow on `main` until it passes. If it fails, diagnose and fix it with a new pull request.
 
 Limits:
 
 - Never force-push `main`, rewrite published history, skip hooks, or merge a red or pending pull request.
 - Never weaken, skip, or delete a test or gate to make CI pass.
+- GitHub Actions has 3 000 minutes a month. Group related work: one pull request per feature or per group of fixes. Push once, when the local proof passes.
+  Never raise a job budget or a timeout, and never weaken a test-plan rule. Move a slow test to the nightly run instead.
 - SonarCloud is not a required check. A Sonar failure blocks the merge only when it reports a bug, vulnerability, or security hotspot in the changed code.
   Complexity or maintainability findings in functions the change did not make worse do not block the merge. Note them in the pull request and merge.
 - A merge deploys to production. Production data operations, provider settings, secrets, and DNS still need explicit owner approval.

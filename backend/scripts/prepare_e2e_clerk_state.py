@@ -4,7 +4,7 @@ import asyncio
 import json
 import sys
 from contextlib import redirect_stdout
-from datetime import date, time
+from datetime import UTC, date, datetime, time
 from io import StringIO
 
 from sqlalchemy import select
@@ -19,6 +19,7 @@ from scripts.e2e_clerk_state import (
     SdkClerkDirectory,
     config_from_env,
     prepare_e2e_clerk_state,
+    purge_stale_disposable_users,
 )
 
 
@@ -113,11 +114,24 @@ async def _main() -> int:
         print(f"E2E Clerk preflight failed: {exc}", file=sys.stderr)
         return 1
 
+    directory = SdkClerkDirectory()
+    try:
+        removed = await purge_stale_disposable_users(
+            directory,
+            keep_emails={config.admin_email, config.teacher_email},
+            now_ms=int(datetime.now(UTC).timestamp() * 1000),
+        )
+    except E2EClerkPreflightError as exc:
+        print(f"E2E Clerk preflight failed: {exc}", file=sys.stderr)
+        return 1
+    # stdout carries only the JSON result that the workflow parses.
+    print(f"Removed {removed} stale disposable Clerk test users.", file=sys.stderr)
+
     async with SessionLocal() as db:
         try:
             result = await prepare_e2e_clerk_state(
                 db,
-                directory=SdkClerkDirectory(),
+                directory=directory,
                 config=config,
             )
             # The workflow parses this script's stdout as JSON. The settings

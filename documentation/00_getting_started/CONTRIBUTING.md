@@ -15,7 +15,7 @@ Run `node scripts/test.mjs doctor --profile fast` to check them.
 - `main`: Production release branch. Every merge deploys to Railway and Cloudflare Pages.
 - Work branches: one branch per change, for example `feat/<topic>`, `fix/<topic>`, or `docs/<topic>`.
 - Open a pull request for every branch. A branch without a pull request gets no automatic CI.
-- Squash-merge only when every required check is green: `backend`, `frontend`, `e2e-runtime`, and `e2e-browser`.
+- Squash-merge only when every required check is green or skipped by the test plan: `backend`, `frontend`, `e2e-runtime`, and `e2e-browser`.
 - After the merge, monitor the `Deploy check` workflow on `main` until it passes.
 - Commit messages use Conventional Commits with an imperative description, for example `fix: update RLS policy for occurrences`.
 - Never force-push `main`, skip hooks, or merge a red or pending pull request.

@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
+import { localChangedPaths, planFor } from './test-plan.mjs'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const BACKEND = join(ROOT, 'backend')
@@ -38,7 +39,7 @@ Commands:
   fast --scope backend|frontend|all [-- runner arguments]
   critical --scope backend
   integration [-- runner arguments]
-  e2e [--project public|auth|app|isolated|readonly|provider|capacity] [-- Playwright arguments]
+  e2e [--project public|auth|app|isolated|readonly|provider|capacity | --changed] [-- Playwright arguments]
   capacity
   capacity-smoke
   all --scope backend|frontend|all
@@ -49,6 +50,11 @@ function parseOptions(options, parsed) {
   const provided = new Set()
   for (let index = 0; index < options.length; index += 2) {
     const option = options[index]
+    if (option === '--changed') {
+      parsed.changed = true
+      index -= 1
+      continue
+    }
     if (!option.startsWith('--')) throw usageError(`Unexpected argument: ${option}`)
     const name = option.slice(2)
     const value = options[index + 1]
@@ -81,6 +87,11 @@ function validateParsedArgs(parsed, provided) {
   }
 }
 
+function validateChanged({ changed, command, project }) {
+  if (changed && command !== 'e2e') throw usageError('--changed is only valid for e2e.')
+  if (changed && project !== undefined) throw usageError('--changed replaces --project.')
+}
+
 export function parseArgs(argv) {
   const [command, ...rest] = argv
   if (!command) throw usageError('A command is required.')
@@ -98,16 +109,19 @@ export function parseArgs(argv) {
     scope: 'all',
     profile: { integration: 'integration', e2e: 'e2e', all: 'all' }[command] ?? 'fast',
     project: undefined,
+    changed: false,
     forwarded,
   }
   const provided = parseOptions(options, parsed)
   if (command === 'critical' && !provided.has('scope')) parsed.scope = 'backend'
   validateParsedArgs(parsed, provided)
+  validateChanged(parsed)
   return parsed
 }
 
+// Usage messages echo command-line input: keep each one on a single line.
 function usageError(message) {
-  return Object.assign(new Error(`${message}\n\n${HELP}`), { usage: true })
+  return Object.assign(new Error(`${message.replace(/[\r\n]+/g, ' ')}\n\n${HELP}`), { usage: true })
 }
 
 export function preservePrimaryFailure(primaryCode, cleanupCode) {
@@ -937,6 +951,14 @@ export function integrationRunsContracts(forwarded = []) {
   return forwarded.length === 0
 }
 
+// The browser specs that the test plan selects for local changes: `null` when
+// the plan needs no browser journey, `[]` for every project.
+export function changedE2eArgs(changedPaths) {
+  const plan = planFor({ changedPaths })
+  if (!plan.browser) return null
+  return plan.browserSpecs === 'all' ? [] : plan.browserSpecs
+}
+
 export function e2eRunArgs(project, forwarded = []) {
   return ['run', 'test:e2e', '--', ...(project ? ['--project', project] : []), ...forwarded]
 }
@@ -1056,6 +1078,27 @@ async function runE2e(project, context, extraEnv = {}, forwarded = []) {
   context.e2e = project || 'all'
 }
 
+// The long CP-SAT proofs (`slow_solver`) have their own weekly CI job, so the
+// full corpus leaves them out, like `fast`.
+export function fullUnitPytestArgs(unitReport) {
+  return [
+    '-m', 'pytest', '--cov=app', '--cov-branch', '--cov-report=', '--cov-fail-under=0',
+    '-c', join(BACKEND, 'pyproject.toml'), join(BACKEND, 'tests', 'unit'),
+    ...backendFastArgs(),
+    '--disable-socket', '--allow-hosts=127.0.0.1,localhost', `--junitxml=${unitReport}`,
+  ]
+}
+
+async function runE2eCommand({ changed, project, forwarded }, context) {
+  const selected = changed ? changedE2eArgs(localChangedPaths()) : []
+  if (selected === null) {
+    console.log('[test] e2e --changed: the local changes need no browser journey')
+    return
+  }
+  if (changed) console.log(`[test] e2e --changed: ${selected.length ? selected.join(' ') : 'every project'}`)
+  await runE2e(project, context, {}, [...selected, ...forwarded])
+}
+
 async function runAllBackend(context) {
   await runChecked(backendPythonSpec(['-m', 'ruff', 'format', '--check', BACKEND], baseTestEnvironment(), context), {
     cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff format check',
@@ -1064,11 +1107,7 @@ async function runAllBackend(context) {
     cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff lint',
   })
   const unitReport = join(context.artifactDir, 'backend-unit.xml')
-  await runRecorded(backendPythonSpec([
-    '-m', 'pytest', '--cov=app', '--cov-branch', '--cov-report=', '--cov-fail-under=0',
-    '-c', join(BACKEND, 'pyproject.toml'), join(BACKEND, 'tests', 'unit'),
-    '--disable-socket', '--allow-hosts=127.0.0.1,localhost', `--junitxml=${unitReport}`,
-  ], baseTestEnvironment(), context), {
+  await runRecorded(backendPythonSpec(fullUnitPytestArgs(unitReport), baseTestEnvironment(), context), {
     cwd: BACKEND, env: baseTestEnvironment(), label: 'backend unit tests with coverage',
   }, context, {
     name: 'backend-unit',
@@ -1409,7 +1448,7 @@ export async function main(argv = process.argv.slice(2)) {
       case 'fast': await runFast(parsed.scope, parsed.forwarded, context); break
       case 'critical': await runCriticalBackend(context); break
       case 'integration': await runIntegration(parsed.forwarded, context); break
-      case 'e2e': await runE2e(parsed.project, context, {}, parsed.forwarded); break
+      case 'e2e': await runE2eCommand(parsed, context); break
       case 'capacity': await runE2e('capacity', context); break
       case 'capacity-smoke':
         await runE2e('capacity', context, {

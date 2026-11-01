@@ -4,7 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A draft runs no job; marking it ready for review runs the plan once.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+  # `nightly.yml` calls this workflow with `suite: nightly` or `suite: weekly`.
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      force:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,45 +33,108 @@ env:
   DATABASE_POOLING_ENABLED: "false"
 
 jobs:
-  # A squash merge of a green pull request whose head has the same tree as the
-  # pushed commit was already tested: skip the suites on main and only verify
-  # the deployment. Any difference (main moved, a merge commit) runs everything.
-  already-verified:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  # Chooses the jobs and browser journeys that the change needs, with
+  # `scripts/test-plan.mjs`. A file that no area owns runs everything, and a
+  # red nightly run on `main` makes every pull request run everything until a
+  # nightly run passes again. A failed plan job also runs every job.
+  # On `main`, a squash merge whose tree equals a green pull request head was
+  # already tested: the suites are skipped and only the deployment is checked.
+  plan:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
       checks: read
+      actions: read
     outputs:
-      verified: ${{ steps.check.outputs.verified }}
+      backend: ${{ steps.plan.outputs.backend }}
+      frontend: ${{ steps.plan.outputs.frontend }}
+      runtime: ${{ steps.plan.outputs.runtime }}
+      browser: ${{ steps.plan.outputs.browser }}
+      browser_specs: ${{ steps.plan.outputs.browser_specs }}
+      full_corpus: ${{ steps.plan.outputs.full_corpus }}
+      capacity: ${{ steps.plan.outputs.capacity }}
+      slow_solver: ${{ steps.plan.outputs.slow_solver }}
     steps:
-      - name: Find a green pull request head with the same tree
-        id: check
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Plan the suites
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SUITE: ${{ inputs.suite }}
+          FORCE: ${{ inputs.force }}
           SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          verified=false
-          # A GitHub API error only means the shortcut is unproven: the jobs run as usual.
-          head=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty') || head=""
-          if [ -n "$head" ]; then
-            tree() { gh api "repos/$REPO/git/commits/$1" --jq .tree.sha || true; }
-            pushed_tree=$(tree "$SHA"); head_tree=$(tree "$head")
-            if [ -n "$pushed_tree" ] && [ "$pushed_tree" = "$head_tree" ]; then
-              # e2e-browser must have run: a skipped browser job (Dependabot, forks) is no proof.
-              green=$(gh api "repos/$REPO/commits/$head/check-runs?filter=latest&per_page=100" \
-                --jq '[.check_runs[] | select((.name == "backend" or .name == "frontend" or .name == "e2e-runtime" or .name == "e2e-browser") and .conclusion == "success") | .name] | unique | length') || green=0
-              if [ "$green" = 4 ]; then verified=true; fi
+          set -uo pipefail
+          scheduled_only() { printf '%s\n' full_corpus=false capacity=false slow_solver=false >> "$GITHUB_OUTPUT"; }
+          nothing() {
+            printf '%s\n' backend=false frontend=false runtime=false browser=false browser_specs= >> "$GITHUB_OUTPUT"
+            scheduled_only
+          }
+          # Nightly and weekly runs: everything a pull request may have left out.
+          if [ -n "$SUITE" ]; then
+            last=$(gh api "repos/$REPO/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty') || last=""
+            if [ "$FORCE" != true ] && [ "$last" = "$SHA" ]; then
+              echo "main is unchanged since the last green nightly run ($SHA)." | tee -a "$GITHUB_STEP_SUMMARY"
+              nothing
+              exit 0
             fi
+            decision=$(mktemp)
+            GITHUB_OUTPUT="$decision" node scripts/ci-minutes.mjs --decide || echo "::warning::minutes unavailable; no throttle"
+            suite="$SUITE"
+            if grep -qx 'throttle=true' "$decision"; then
+              suite=throttled
+              echo "Travão de minutos ativo: só o conjunto completo de browser." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            corpus=true; slow=false
+            [ "$suite" = weekly ] && slow=true
+            [ "$suite" = throttled ] && corpus=false
+            printf '%s\n' backend=false frontend=false runtime=false browser=true browser_specs=all \
+              "full_corpus=$corpus" "capacity=$corpus" "slow_solver=$slow" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "Pull request head: ${head:-none}; already verified: $verified"
-          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+          base=""
+          nightly_green=true
+          if [ "$EVENT" = pull_request ]; then
+            base="$PR_BASE"
+            # No nightly run yet, or an API error, counts as red: the plan is complete.
+            conclusion=$(gh api "repos/$REPO/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].conclusion // empty') || conclusion=""
+            [ "$conclusion" = success ] || nightly_green=false
+          elif [ "$EVENT" = push ]; then
+            # A GitHub API error only means the shortcut is unproven: the plan runs as usual.
+            head=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty') || head=""
+            if [ -n "$head" ]; then
+              tree() { gh api "repos/$REPO/git/commits/$1" --jq .tree.sha || true; }
+              pushed_tree=$(tree "$SHA"); head_tree=$(tree "$head")
+              if [ -n "$pushed_tree" ] && [ "$pushed_tree" = "$head_tree" ]; then
+                # The plan of that run may have skipped jobs on purpose; the run as a whole must be green.
+                head_run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&per_page=1" \
+                  --jq '.workflow_runs[0].conclusion // empty') || head_run=""
+                if [ "$head_run" = success ]; then
+                  echo "Pull request head $head already verified this tree." | tee -a "$GITHUB_STEP_SUMMARY"
+                  nothing
+                  exit 0
+                fi
+              fi
+            fi
+            base="$BEFORE"
+          fi
+          if [ -n "$base" ]; then git fetch --no-tags --depth=1 origin "$base" || base=""; fi
+          node scripts/test-plan.mjs --base "$base" --head HEAD --nightly-green "$nightly_green"
+          scheduled_only
 
   backend:
-    needs: already-verified
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -82,6 +156,9 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -159,6 +236,8 @@ jobs:
         env:
           RATELIMIT_ENABLED: "false"
         run: node ../scripts/test.mjs critical --scope backend
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs backend
       - name: Build hardened backend image
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: docker build --target runtime -t cronos-backend:test backend
@@ -189,11 +268,14 @@ jobs:
           retention-days: 3
 
   frontend:
-    needs: already-verified
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.frontend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -213,8 +295,30 @@ jobs:
       - name: Verify frontend critical core
         working-directory: frontend
         run: npm run verify:critical:fast
+      # The whole-source checks also belong to this job: the plan runs it for
+      # every frontend change, and for any change to the repository scripts.
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+      - name: Audit production dependencies
+        working-directory: frontend
+        run: npm run audit:production
+      - name: Test the repository scripts
+        working-directory: frontend
+        run: npm run test:scripts
+      - name: Frontend dead code (default)
+        working-directory: frontend
+        run: npm run lint:dead-code
+      - name: Frontend dead code (production)
+        working-directory: frontend
+        run: npm run lint:dead-code:production
+      - name: Frontend production build
+        working-directory: frontend
+        run: npm run build
       - name: Report measured LOC
         run: node scripts/loc-report.mjs
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs frontend
       - name: Upload frontend test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -229,9 +333,9 @@ jobs:
   # Real browser browser journeys. Needs Clerk test identities, so it is
   # skipped for Dependabot and fork pull requests.
   e2e-browser:
-    needs: already-verified
+    needs: plan
     if: >-
-      !cancelled() && needs.already-verified.outputs.verified != 'true' &&
+      !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.browser == 'true') &&
       github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
@@ -252,6 +356,9 @@ jobs:
       # Founder onboarding still creates a fresh organization in the real flow.
       E2E_CLERK_CREATE_ORGANIZATION: "true"
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
@@ -351,10 +458,18 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://cronos_migrator:${{ env.CRONOS_MIGRATOR_PASSWORD }}@db:5432/cronos_ci_db
 
+      # `all` (or an empty list after a failed plan) runs every project.
       - name: Run E2E Tests
         id: e2e_tests
-        run: node scripts/test.mjs e2e
+        run: |
+          if [ -z "$BROWSER_SPECS" ] || [ "$BROWSER_SPECS" = all ]; then
+            node scripts/test.mjs e2e
+          else
+            # shellcheck disable=SC2086 # one argument per spec path
+            node scripts/test.mjs e2e -- $BROWSER_SPECS
+          fi
         env:
+          BROWSER_SPECS: ${{ needs.plan.outputs.browser_specs }}
           CI: "true"
           E2E_EXTERNAL_STACK: "1"
           BASE_URL: http://localhost:5173
@@ -366,6 +481,7 @@ jobs:
           E2E_CLERK_ORG_ID: ${{ steps.prepare-e2e-clerk-state.outputs.clerk_org_id }}
 
       - name: Run capacity smoke
+        if: needs.plan.outputs.capacity == 'true'
         run: node scripts/test.mjs capacity-smoke
         env:
           CI: "true"
@@ -377,8 +493,10 @@ jobs:
           CAPACITY_HEALTH_URL: http://localhost:8000/health/ready
           CAPACITY_REPORT_PATH: playwright-report/capacity-report.json
 
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs e2e-browser
       - name: Show capacity report
-        if: always()
+        if: always() && needs.plan.outputs.capacity == 'true'
         run: cat frontend/playwright-report/capacity-report.json || true
 
       - name: Sanitize test artifacts
@@ -446,8 +564,8 @@ jobs:
   # This carries the real broker/supervisor worker recovery and the full
   # 48-class validation the fast critical job deliberately does not run.
   e2e-runtime:
-    needs: already-verified
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.runtime == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -469,21 +587,15 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
+      # The job budget (scripts/ci-budget.mjs) counts from this first step.
+      - name: Start the job budget clock
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
-      # The whole-source frontend lint, production build and dead-code checks
-      # are required on every PR, so they live in this long allowed job. The
-      # production dependency audit and the repository script tests
-      # also run here, condition-free, after the frontend install.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: Generate ephemeral runtime credentials
         shell: bash
         run: |
@@ -508,32 +620,6 @@ jobs:
         run: >-
           python -m pip install --require-hashes --only-binary=:all:
           --no-binary=standardwebhooks -r requirements-dev.txt
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci --ignore-scripts
-      # The whole-source frontend lint, the production dependency audit and the
-      # repository script Node tests are mandatory, but they no longer
-      # belong to the fast frontend gate. They run here, unconditionally, in the
-      # long job that every pull request (including Dependabot and forks)
-      # already runs.
-      - name: Lint frontend
-        working-directory: frontend
-        run: npm run lint
-      - name: Audit production dependencies
-        working-directory: frontend
-        run: npm run audit:production
-      - name: Test the repository scripts
-        working-directory: frontend
-        run: npm run test:scripts
-      - name: Frontend dead code (default)
-        working-directory: frontend
-        run: npm run lint:dead-code
-      - name: Frontend dead code (production)
-        working-directory: frontend
-        run: npm run lint:dead-code:production
-      - name: Frontend production build
-        working-directory: frontend
-        run: npm run build
       - name: Test native cross-layer runtime
         working-directory: backend
         env:
@@ -579,6 +665,8 @@ jobs:
               raise SystemExit("runtime proof incomplete: " + "; ".join(failures))
           print("runtime proof complete: %d cases" % len(cases))
           PY
+      - name: Check the job budget
+        run: node scripts/ci-budget.mjs e2e-runtime
       - name: Upload runtime proof
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -587,3 +675,104 @@ jobs:
           path: backend/runtime-results.xml
           if-no-files-found: warn
           retention-days: 3
+
+  # Scheduled runs only (`nightly.yml`): the full backend corpus that the
+  # critical gate deselects, with its 70 percent coverage gate.
+  full-backend:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.full_corpus == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Prepare the backend environment
+        run: node scripts/test.mjs setup --scope backend
+      - name: Test the full backend corpus
+        env:
+          RATELIMIT_ENABLED: "false"
+        run: node scripts/test.mjs all --scope backend
+      - name: Upload full backend reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: full-backend-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .test-artifacts/**/*.xml
+            .test-artifacts/**/run.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Scheduled runs only: the whole Vitest corpus with coverage, lint, Knip,
+  # the marketing checks, the build and the production audit.
+  full-frontend:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.full_corpus == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Test the full frontend corpus
+        run: node scripts/test.mjs all --scope frontend
+      - name: Upload full frontend reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: full-frontend-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .test-artifacts/**/*.xml
+            .test-artifacts/**/run.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Weekly run only: the long CP-SAT proofs, including the realistic pilot
+  # school at a full year of lessons. The construction equivalence campaign
+  # stays a manual campaign: it needs a frozen local base (see the Command
+  # Reference).
+  slow-solver:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.slow_solver == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install locked dependencies
+        working-directory: backend
+        run: >-
+          python -m pip install --no-compile --require-hashes --only-binary=:all:
+          --no-binary=standardwebhooks -r requirements-dev.txt
+      - name: Test the long solver proofs
+        working-directory: backend
+        run: >-
+          python -m pytest -q -m slow_solver tests/unit
+          --ignore=tests/unit/test_scheduler_construction_campaign_v1.py
+          --junitxml=slow-solver-results.xml
+      - name: Upload solver report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: slow-solver-${{ github.run_id }}-${{ github.run_attempt }}
+          path: backend/slow-solver-results.xml
+          if-no-files-found: warn
+          retention-days: 7

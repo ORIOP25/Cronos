@@ -26,6 +26,43 @@ class ClerkUser:
 
 
 @dataclass(frozen=True, slots=True)
+class ClerkTestUser:
+    id: str
+    email: str | None
+    created_at_ms: int
+
+
+# Disposable journeys create their own Clerk test users and delete them at the
+# end. A cancelled run leaves them behind, and the development instance stops
+# at 100 users. Every run removes the leftovers that no live run can own: a
+# browser job has a 30-minute timeout, so one hour is a safe margin.
+TEST_USER_SUFFIX = "+clerk_test@example.com"
+STALE_TEST_USER_AGE_MS = 3_600_000
+
+
+def stale_disposable_user_ids(
+    users: list[ClerkTestUser], *, keep_emails: set[str], now_ms: int
+) -> list[str]:
+    kept = {email.strip().lower() for email in keep_emails}
+    stale = []
+    for user in users:
+        email = (user.email or "").strip().lower()
+        if not email.endswith(TEST_USER_SUFFIX) or email in kept:
+            continue
+        if now_ms - user.created_at_ms > STALE_TEST_USER_AGE_MS:
+            stale.append(user.id)
+    return stale
+
+
+async def purge_stale_disposable_users(directory, *, keep_emails: set[str], now_ms: int) -> int:
+    users = await directory.list_test_users()
+    stale = stale_disposable_user_ids(users, keep_emails=keep_emails, now_ms=now_ms)
+    for user_id in stale:
+        await directory.delete_user(user_id)
+    return len(stale)
+
+
+@dataclass(frozen=True, slots=True)
 class ClerkOrganization:
     id: str
     name: str
@@ -238,6 +275,41 @@ class SdkClerkDirectory:
             email=primary_email.strip().lower(),
             name=_user_name(raw_user),
         )
+
+    async def list_test_users(self) -> list[ClerkTestUser]:
+        def _page(offset: int):
+            try:
+                return self._sdk.users.list(request={"limit": 100, "offset": offset})
+            except TypeError:
+                return self._sdk.users.list(limit=100, offset=offset)
+
+        users: list[ClerkTestUser] = []
+        try:
+            for offset in range(0, 10_000, 100):
+                page = _items(await asyncio.to_thread(_page, offset))
+                users.extend(
+                    ClerkTestUser(
+                        id=raw.id,
+                        email=_primary_email(raw),
+                        created_at_ms=int(getattr(raw, "created_at", 0) or 0),
+                    )
+                    for raw in page
+                )
+                if len(page) < 100:
+                    break
+        except Exception as exc:
+            raise E2EClerkPreflightError(
+                "Could not list Clerk users. Check CLERK_SECRET_KEY and Clerk API availability."
+            ) from exc
+        return users
+
+    async def delete_user(self, user_id: str) -> None:
+        try:
+            await asyncio.to_thread(self._sdk.users.delete, user_id=user_id)
+        except Exception as exc:
+            raise E2EClerkPreflightError(
+                f"Could not delete the stale Clerk test user {user_id}."
+            ) from exc
 
     async def get_organization(self, organization_id: str) -> ClerkOrganization | None:
         try:

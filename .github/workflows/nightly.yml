@@ -1,0 +1,38 @@
+name: Nightly
+
+# Runs what pull requests leave out: every browser journey, the capacity
+# smoke and the full backend and frontend corpora every night, plus the long
+# CP-SAT proofs on Sundays. A red run makes every pull request run its
+# complete plan (see the `plan` job in ci.yml) until a run passes again.
+on:
+  schedule:
+    - cron: "0 2 * * 1-6"
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      weekly:
+        description: Also run the long CP-SAT proofs
+        type: boolean
+        default: false
+      force:
+        description: Run even when main has not changed since the last green run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  actions: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  suites:
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: ${{ (github.event.schedule == '0 2 * * 0' || inputs.weekly) && 'weekly' || 'nightly' }}
+      force: ${{ inputs.force == true }}
+    secrets: inherit

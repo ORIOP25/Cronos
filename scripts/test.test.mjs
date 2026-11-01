@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
   backendFastArgs,
+  changedE2eArgs,
   childSpec,
   cleanupOwnedResources,
   criticalPytestArgs,
@@ -14,6 +15,7 @@ import {
   e2eStackTargetIdentity,
   frontendFastArgs,
   frontendJunitEnv,
+  fullUnitPytestArgs,
   integrationRunsContracts,
   isOwnedResource,
   loadE2eEnvFile,
@@ -57,6 +59,18 @@ test('rejects invalid arguments with usage code information', () => {
   assert.equal(parseArgs(['benchmark', '--profile', 'fast', '--scope', 'frontend']).scope, 'frontend')
 })
 
+test('e2e --changed selects the browser specs of the local changes', () => {
+  assert.equal(parseArgs(['e2e', '--changed']).changed, true)
+  assert.equal(parseArgs(['e2e']).changed, false)
+  assert.throws(() => parseArgs(['fast', '--scope', 'all', '--changed']), /--changed is only valid for e2e/)
+  assert.throws(() => parseArgs(['e2e', '--changed', '--project', 'app']), /--changed replaces --project/)
+  assert.deepEqual(changedE2eArgs(['frontend/src/pages/Timesheets.jsx']), [
+    'e2e/operations/weekly-operations.spec.js', 'e2e/smoke/real-stack.spec.js',
+  ])
+  assert.deepEqual(changedE2eArgs(['frontend/src/apiClient.js']), [])
+  assert.equal(changedE2eArgs(['documentation/x.md']), null)
+})
+
 test('keeps capacity as an explicit E2E gate', () => {
   assert.equal(parseArgs(['capacity']).command, 'capacity')
   assert.equal(parseArgs(['capacity-smoke']).command, 'capacity-smoke')
@@ -72,6 +86,8 @@ test('selects the isolated and readonly projects and retires the faults alias', 
 test('the fast backend run skips the slow solver test unless the caller selects a marker', () => {
   assert.deepEqual(backendFastArgs(), ['-m', 'not slow_solver'])
   assert.deepEqual(backendFastArgs(['-k', 'timesheet']), ['-m', 'not slow_solver', '-k', 'timesheet'])
+  // The full corpus also leaves the long CP-SAT proofs to the weekly slow-solver job.
+  assert.deepEqual(fullUnitPytestArgs('unit.xml').slice(-5, -2), ['-m', 'not slow_solver', '--disable-socket'])
   assert.deepEqual(backendFastArgs(['-m', 'slow_solver']), ['-m', 'slow_solver'])
 })
 
@@ -205,15 +221,21 @@ test('critical pytest arguments keep every manifest path as a separate native ar
   )
 })
 
-test('root CI keeps push on main while pull requests and manual dispatch run full checks', () => {
+test('root CI runs on main, on ready pull requests, by hand and from the nightly workflow', () => {
   const lines = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8').split(/\r?\n/)
   const start = lines.indexOf('on:')
   assert.notEqual(start, -1, 'ci.yml must declare an on: trigger block')
   const end = lines.findIndex((line, index) => index > start && line !== '' && !/^\s/.test(line))
-  assert.equal(
-    lines.slice(start + 1, end).join('\n').trimEnd(),
-    ['  push:', '    branches: [main]', '  pull_request:', '  workflow_dispatch:'].join('\n'),
-  )
+  const triggers = lines.slice(start + 1, end).filter((line) => !/^\s*#/.test(line)).join('\n').trimEnd()
+  assert.equal(triggers, [
+    '  push:', '    branches: [main]',
+    '  pull_request:', '    types: [opened, synchronize, reopened, ready_for_review]',
+    '  workflow_dispatch:',
+    '  workflow_call:', '    inputs:', '      suite:', '        type: string', '        required: true',
+    '      force:', '        type: boolean', '        default: false',
+  ].join('\n'))
+  // A draft pull request runs no job: the plan job is skipped and every suite needs it.
+  assert.ok(lines.includes("    if: github.event_name != 'pull_request' || !github.event.pull_request.draft"))
 })
 
 test('the e2e-browser job prepares a disposable own Clerk organization and passes its id to the browser', () => {
@@ -240,47 +262,41 @@ test('the e2e-browser job prepares a disposable own Clerk organization and passe
   assert.match(job, /E2E_CLERK_DELETE_ORG=true/)
 })
 
-test('the frontend fast macro stays narrow and e2e-runtime owns the relocated mandatory checks', () => {
+test('the frontend fast macro stays narrow and the frontend job owns the whole-source checks', () => {
   const scripts = JSON.parse(readFileSync(join(ROOT, 'frontend/package.json'), 'utf8')).scripts
   const fast = scripts['verify:critical:fast']
   assert.ok(fast, 'verify:critical:fast must remain a developer macro')
   assert.match(fast, /npm run test:critical:coverage/, 'the critical coverage gate must stay in the fast macro')
-  assert.doesNotMatch(fast, /npm run lint/, 'the full-source frontend lint belongs to e2e-runtime')
-  assert.doesNotMatch(fast, /audit:production/, 'the production dependency audit belongs to e2e-runtime')
-  assert.doesNotMatch(fast, /test:scripts/, 'the repository script tests belong to e2e-runtime')
+  assert.doesNotMatch(fast, /npm run lint/, 'the full-source frontend lint is a separate step')
+  assert.doesNotMatch(fast, /audit:production/, 'the production dependency audit is a separate step')
+  assert.doesNotMatch(fast, /test:scripts/, 'the repository script tests are a separate step')
 
   const lines = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8').split(/\r?\n/)
-  const runtimeStart = lines.indexOf('  e2e-runtime:')
-  assert.notEqual(runtimeStart, -1, 'the e2e-runtime job must exist')
-  const runtimeEnd = lines.findIndex((line, index) => index > runtimeStart && /^  [a-z0-9-]+:$/.test(line))
-  const runtime = lines.slice(runtimeStart, runtimeEnd === -1 ? lines.length : runtimeEnd)
-  // The YAML step block that owns a run line, from its `- name:` marker to the
-  // next one. It lets the guard reject a step-level `if:` on the step itself,
-  // not only a job-level condition.
+  const jobStart = lines.indexOf('  frontend:')
+  assert.notEqual(jobStart, -1, 'the frontend job must exist')
+  const jobEnd = lines.findIndex((line, index) => index > jobStart && /^  [a-z0-9-]+:$/.test(line))
+  const job = lines.slice(jobStart, jobEnd === -1 ? lines.length : jobEnd)
+  // The YAML step block that owns a run line, from its `- name:` marker to the next one.
   const stepBlock = (runLine) => {
     let start = runLine
-    while (start > 0 && !/^      - /.test(runtime[start])) start -= 1
+    while (start > 0 && !/^      - /.test(job[start])) start -= 1
     let end = start + 1
-    while (end < runtime.length && !/^      - /.test(runtime[end])) end += 1
-    return runtime.slice(start, end)
+    while (end < job.length && !/^      - /.test(job[end])) end += 1
+    return job.slice(start, end)
   }
-  const install = runtime.findIndex((line) => line.includes('Install frontend dependencies'))
-  const lint = runtime.indexOf('        run: npm run lint')
-  const audit = runtime.indexOf('        run: npm run audit:production')
-  const infrastructure = runtime.indexOf('        run: npm run test:scripts')
-  assert.ok(
-    install !== -1 && install < lint && lint < audit && install < infrastructure,
-    'the relocated commands run after the frontend install',
-  )
-  // The only job condition is the skip for a merge whose pull request head already passed.
-  assert.deepEqual(runtime.filter((line) => /^    if:/.test(line)), [
-    "    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}",
-  ], 'the e2e-runtime job runs unless the same tree already passed')
-  for (const [label, runLine] of [['frontend lint', lint], ['production dependency audit', audit], ['repository script tests', infrastructure]]) {
+  const install = job.indexOf('        run: npm ci --ignore-scripts')
+  const commands = ['lint', 'audit:production', 'test:scripts', 'lint:dead-code', 'lint:dead-code:production', 'build']
+    .map((name) => [name, job.indexOf(`        run: npm run ${name}`)])
+  for (const [name, runLine] of commands) {
+    assert.ok(install !== -1 && install < runLine, `${name} runs after the frontend install`)
     const block = stepBlock(runLine)
-    assert.ok(block.includes('        working-directory: frontend'), `${label} runs in the frontend directory`)
-    assert.equal(block.some((line) => /^        if:/.test(line)), false, `${label} step must stay unconditional`)
+    assert.ok(block.includes('        working-directory: frontend'), `${name} runs in the frontend directory`)
+    assert.equal(block.some((line) => /^        if:/.test(line)), false, `${name} step must stay unconditional`)
   }
+  // The job runs when the plan asks for it, or for every change when the plan failed.
+  assert.deepEqual(job.filter((line) => /^    if:/.test(line)), [
+    "    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.frontend == 'true') }}",
+  ])
 })
 
 test('preserves paths and arguments containing spaces as separate child arguments', () => {
