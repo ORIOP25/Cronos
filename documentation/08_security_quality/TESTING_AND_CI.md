@@ -125,6 +125,7 @@ There is no aggregate job; the four required suite checks are `backend`, `fronte
 
 Every browser spec belongs to one area, to the smoke journey, or to the nightly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
 A new application file needs its area prefix in `scripts/test-plan.mjs` in the same pull request. Without it, the file runs everything.
+Playwright always runs the dependency projects of a selected spec in full. The `provider` project (`members/invitations`) and the `readonly` project (tutorial journeys) depend on the whole `app` chain, so the `membros` and `tutorial` areas take almost as long as a complete browser run.
 
 ### Nightly and weekly runs
 

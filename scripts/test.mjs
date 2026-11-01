@@ -82,11 +82,14 @@ function validateParsedArgs(parsed, provided) {
     throw usageError(`Invalid E2E project: ${project}`)
   }
   if (command !== 'e2e' && project !== undefined) throw usageError('--project is only valid for e2e.')
-  if (parsed.changed && command !== 'e2e') throw usageError('--changed is only valid for e2e.')
-  if (parsed.changed && project !== undefined) throw usageError('--changed replaces --project.')
   if (command === 'benchmark' && profile !== 'fast' && provided.has('scope')) {
     throw usageError('--scope is only valid for benchmark --profile fast.')
   }
+}
+
+function validateChanged({ changed, command, project }) {
+  if (changed && command !== 'e2e') throw usageError('--changed is only valid for e2e.')
+  if (changed && project !== undefined) throw usageError('--changed replaces --project.')
 }
 
 export function parseArgs(argv) {
@@ -112,11 +115,13 @@ export function parseArgs(argv) {
   const provided = parseOptions(options, parsed)
   if (command === 'critical' && !provided.has('scope')) parsed.scope = 'backend'
   validateParsedArgs(parsed, provided)
+  validateChanged(parsed)
   return parsed
 }
 
+// Usage messages echo command-line input: keep each one on a single line.
 function usageError(message) {
-  return Object.assign(new Error(`${message}\n\n${HELP}`), { usage: true })
+  return Object.assign(new Error(`${message.replace(/[\r\n]+/g, ' ')}\n\n${HELP}`), { usage: true })
 }
 
 export function preservePrimaryFailure(primaryCode, cleanupCode) {
@@ -1084,6 +1089,16 @@ export function fullUnitPytestArgs(unitReport) {
   ]
 }
 
+async function runE2eCommand({ changed, project, forwarded }, context) {
+  const selected = changed ? changedE2eArgs(localChangedPaths()) : []
+  if (selected === null) {
+    console.log('[test] e2e --changed: the local changes need no browser journey')
+    return
+  }
+  if (changed) console.log(`[test] e2e --changed: ${selected.length ? selected.join(' ') : 'every project'}`)
+  await runE2e(project, context, {}, [...selected, ...forwarded])
+}
+
 async function runAllBackend(context) {
   await runChecked(backendPythonSpec(['-m', 'ruff', 'format', '--check', BACKEND], baseTestEnvironment(), context), {
     cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff format check',
@@ -1433,16 +1448,7 @@ export async function main(argv = process.argv.slice(2)) {
       case 'fast': await runFast(parsed.scope, parsed.forwarded, context); break
       case 'critical': await runCriticalBackend(context); break
       case 'integration': await runIntegration(parsed.forwarded, context); break
-      case 'e2e': {
-        const selected = parsed.changed ? changedE2eArgs(localChangedPaths()) : []
-        if (selected === null) {
-          console.log('[test] e2e --changed: the local changes need no browser journey')
-          break
-        }
-        if (parsed.changed) console.log(`[test] e2e --changed: ${selected.length ? selected.join(' ') : 'every project'}`)
-        await runE2e(parsed.project, context, {}, [...selected, ...parsed.forwarded])
-        break
-      }
+      case 'e2e': await runE2eCommand(parsed, context); break
       case 'capacity': await runE2e('capacity', context); break
       case 'capacity-smoke':
         await runE2e('capacity', context, {
