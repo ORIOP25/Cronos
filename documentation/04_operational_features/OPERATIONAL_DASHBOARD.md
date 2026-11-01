@@ -25,7 +25,7 @@ Both responses use the active school year and the active (published) v1 schedule
 3. **Horas em dívida ao longo do ano**: a line of the open debt at the end of each school week.
    The administrator can filter it by course or class. "Ver detalhes" opens the debt tab with the same class.
 4. **Progresso curricular**: class progress with a vertical mark where the class should be today.
-5. **Rankings**: classes furthest behind their expected progress, classes with the most debt, teachers with the most absence time, and teachers with the most missing lesson logs.
+5. **Rankings**: classes with the most hours behind the lessons planned up to today, classes with the most debt, teachers with the most absence time, and teachers with the most missing lesson logs.
 6. **Disponibilidade**: the teacher availability heatmap.
 7. **A escola e o horário**: resource counts, ratios per class, and the approved schedule period and averages.
 

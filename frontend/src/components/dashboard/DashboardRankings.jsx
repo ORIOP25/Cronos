@@ -33,8 +33,8 @@ export default function DashboardRankings({ insights, progress }) {
       <Ranking
         title="Turmas mais atrasadas" testId="ranking-classes-behind" empty="Nenhuma turma abaixo do previsto."
         rows={behind.map((item) => ({
-          key: item.class_id, name: item.class_name, to: classPath(item), value: `−${item.behind} p.p.`,
-          detail: `${item.overall_percentage}% dado, ${item.expected}% previsto até hoje`,
+          key: item.class_id, name: item.class_name, to: classPath(item), value: formatDurationMinutes(item.behindMinutes),
+          detail: `${formatDurationMinutes(item.givenMinutes)} dadas de ${formatDurationMinutes(item.expectedMinutes)} previstas até hoje`,
         }))}
       />
       <Ranking

@@ -35,12 +35,14 @@ export function expectedPercentage(item, plannedMinutes) {
 
 export function classesBehind(progress, plannedMinutes) {
   return progress
+    .filter((item) => item.total_hours > 0)
     .map((item) => {
-      const expected = expectedPercentage(item, plannedMinutes)
-      return { ...item, expected, behind: expected === null ? 0 : Math.round(expected - item.overall_percentage) }
+      const expectedMinutes = Math.min(item.total_hours * 60, plannedMinutes[item.class_id] ?? 0)
+      const givenMinutes = Math.round((item.completed_hours ?? 0) * 60)
+      return { ...item, expectedMinutes, givenMinutes, behindMinutes: Math.round(expectedMinutes - givenMinutes) }
     })
-    .filter((item) => item.behind > 0)
-    .sort((left, right) => right.behind - left.behind)
+    .filter((item) => item.behindMinutes > 0)
+    .sort((left, right) => right.behindMinutes - left.behindMinutes)
 }
 
 export function classDebtRanking(debtWeeks, progress) {

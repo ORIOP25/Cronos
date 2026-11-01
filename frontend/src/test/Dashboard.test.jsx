@@ -229,7 +229,9 @@ describe('Dashboard', () => {
 
     const behind = within(screen.getByTestId('ranking-classes-behind'))
     expect(behind.getByRole('link', { name: /TI 10/ })).toHaveAttribute('href', '/courses/10/classes/1')
-    expect(behind.getByText('20% dado, 50% previsto até hoje')).toBeInTheDocument()
+    expect(behind.getByRole('link', { name: /TI 10/ })).toHaveTextContent('30 h')
+    expect(behind.getByText('20 h dadas de 50 h previstas até hoje')).toBeInTheDocument()
+    expect(behind.queryByText(/p\.p\./)).not.toBeInTheDocument()
     expect(behind.queryByText('TUR 11')).not.toBeInTheDocument()
     const debt = within(screen.getByTestId('ranking-classes-debt'))
     expect(debt.getAllByRole('link').map((link) => link.textContent)).toEqual(['TI 102 h', 'TUR 1130 min'])
