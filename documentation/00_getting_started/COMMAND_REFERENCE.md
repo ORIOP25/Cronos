@@ -219,7 +219,7 @@ The [Cloud Operations](../09_ops_observability/CLOUD_OPERATIONS.md) guide covers
 | :--- | :--- | :--- |
 | `fast` | Backend unit corpus without the `slow_solver` tests. Vitest without coverage. | Database, Redis, coverage gates, lint, the 48-class CP-SAT test. |
 | `critical` | The backend CI test selection with coverage. | Ruff, Alembic drift, audits, the full corpus. |
-| `all --scope backend` | Ruff, full unit, integration, and contract corpus with coverage; 70% overall; 100% for `constraint_policy.py`. | Alembic drift and downgrade, trigger and integrity audits, `pip-audit`, and the 90% gate for `candidate_validation.py`. |
+| `all --scope backend` | Ruff, full unit (without `slow_solver`), integration, and contract corpus with coverage; 70% overall; 100% for `constraint_policy.py`. | The `slow_solver` cases, Alembic drift and downgrade, trigger and integrity audits, `pip-audit`, and the 90% gate for `candidate_validation.py`. |
 | `all --scope frontend` | ESLint, both Knip runs, marketing build tests, asset audit, full coverage, build, and production audit. | Legal contract, repository script tests, and the edge worker test. |
 | `npm run verify` | Every frontend check except the production audit. | Backend and E2E. |
 | CI on a pull request | The `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` jobs that the test plan selects. | The full corpora, the browser journeys of other areas, and the capacity smoke: the nightly run has them. |

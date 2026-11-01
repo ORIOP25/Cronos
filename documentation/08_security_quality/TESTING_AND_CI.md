@@ -96,7 +96,7 @@ This prevents organization activation during a sign-in navigation while the brow
 | `frontend` | 20 min | The plan asks for it | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. |
 | `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker beat frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). Scheduled runs add `capacity-smoke`. |
 | `e2e-runtime` | 25 min | The plan asks for it | Native PostgreSQL/Redis. Runs `test_worker_process_recovery.py` and the 48-class CP-SAT cases. A script fails the job if fewer than 10 cases were collected, if any case was skipped or failed, or if one of the required case names is missing. |
-| `full-backend` | 60 min | Scheduled runs | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit, integration and contract corpus with the 70 percent coverage gate. |
+| `full-backend` | 60 min | Scheduled runs | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit (without `slow_solver`), integration and contract corpus with the 70 percent coverage gate. |
 | `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
 | `slow-solver` | 180 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school. |
 
@@ -170,7 +170,7 @@ The workflows use exactly one secret and one variable:
 | `CLERK_SECRET_KEY` | secret | `e2e-browser` (must start with `sk_test_`). |
 | `VITE_CLERK_PUBLISHABLE_KEY` | variable | `e2e-browser` (must start with `pk_test_`). |
 
-Database passwords are generated per run (`openssl rand -hex 24`), masked and never stored. No `CLERK_WEBHOOK_SECRET`, Cloudflare, Sonar or Postgres password secret exists. E2E identities are dedicated Clerk reserved test users (`+clerk_test@example.com`); the job revokes its invitations at the end.
+Database passwords are generated per run (`openssl rand -hex 24`), masked and never stored. No `CLERK_WEBHOOK_SECRET`, Cloudflare, Sonar or Postgres password secret exists. E2E identities are dedicated Clerk reserved test users (`+clerk_test@example.com`); the job revokes its invitations at the end. Before each browser run, `scripts/prepare_e2e_clerk_state.py` deletes the disposable Clerk test users (`+clerk_test@example.com`, older than one hour, not the two fixed CI identities) that cancelled runs left behind, because the development instance stops at 100 users.
 
 SonarQube Cloud automatic analysis reads `.sonarcloud.properties`. The repository has no `sonar-project.properties`.
 It separates source and test paths and excludes generated migration revisions from source analysis.

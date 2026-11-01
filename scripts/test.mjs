@@ -1073,6 +1073,17 @@ async function runE2e(project, context, extraEnv = {}, forwarded = []) {
   context.e2e = project || 'all'
 }
 
+// The long CP-SAT proofs (`slow_solver`) have their own weekly CI job, so the
+// full corpus leaves them out, like `fast`.
+export function fullUnitPytestArgs(unitReport) {
+  return [
+    '-m', 'pytest', '--cov=app', '--cov-branch', '--cov-report=', '--cov-fail-under=0',
+    '-c', join(BACKEND, 'pyproject.toml'), join(BACKEND, 'tests', 'unit'),
+    ...backendFastArgs(),
+    '--disable-socket', '--allow-hosts=127.0.0.1,localhost', `--junitxml=${unitReport}`,
+  ]
+}
+
 async function runAllBackend(context) {
   await runChecked(backendPythonSpec(['-m', 'ruff', 'format', '--check', BACKEND], baseTestEnvironment(), context), {
     cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff format check',
@@ -1081,11 +1092,7 @@ async function runAllBackend(context) {
     cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff lint',
   })
   const unitReport = join(context.artifactDir, 'backend-unit.xml')
-  await runRecorded(backendPythonSpec([
-    '-m', 'pytest', '--cov=app', '--cov-branch', '--cov-report=', '--cov-fail-under=0',
-    '-c', join(BACKEND, 'pyproject.toml'), join(BACKEND, 'tests', 'unit'),
-    '--disable-socket', '--allow-hosts=127.0.0.1,localhost', `--junitxml=${unitReport}`,
-  ], baseTestEnvironment(), context), {
+  await runRecorded(backendPythonSpec(fullUnitPytestArgs(unitReport), baseTestEnvironment(), context), {
     cwd: BACKEND, env: baseTestEnvironment(), label: 'backend unit tests with coverage',
   }, context, {
     name: 'backend-unit',

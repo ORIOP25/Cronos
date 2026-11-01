@@ -206,7 +206,10 @@ export function planFor({ changedPaths, nightlyGreen = true }) {
   }
 }
 
-const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean) // NOSONAR - git from PATH, as in the runner
+// A path with any other character keeps its place but matches no rule, so it runs everything.
+const safePath = (path) => path.replace(/[^\w./@+-]/g, '_')
+const git = (args) => execFileSync('git', args, { encoding: 'utf8' }) // NOSONAR - git from PATH, as in the runner
+  .split(/\r?\n/).filter(Boolean).map(safePath)
 
 // Committed changes since `base`, plus the working tree and untracked files.
 export function localChangedPaths(base = 'origin/main') {

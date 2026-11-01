@@ -15,6 +15,7 @@ import {
   e2eStackTargetIdentity,
   frontendFastArgs,
   frontendJunitEnv,
+  fullUnitPytestArgs,
   integrationRunsContracts,
   isOwnedResource,
   loadE2eEnvFile,
@@ -85,6 +86,8 @@ test('selects the isolated and readonly projects and retires the faults alias', 
 test('the fast backend run skips the slow solver test unless the caller selects a marker', () => {
   assert.deepEqual(backendFastArgs(), ['-m', 'not slow_solver'])
   assert.deepEqual(backendFastArgs(['-k', 'timesheet']), ['-m', 'not slow_solver', '-k', 'timesheet'])
+  // The full corpus also leaves the long CP-SAT proofs to the weekly slow-solver job.
+  assert.deepEqual(fullUnitPytestArgs('unit.xml').slice(-5, -2), ['-m', 'not slow_solver', '--disable-socket'])
   assert.deepEqual(backendFastArgs(['-m', 'slow_solver']), ['-m', 'slow_solver'])
 })
 
