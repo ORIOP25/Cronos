@@ -6,11 +6,15 @@ email-validator==2.3.0
 fastapi==0.143.0
 holidays==0.106
 httpx==0.28.1
+limits==5.8.0
 ortools==9.15.6755
 psycopg2-binary==2.9.13
 pydantic-settings==2.15.0
+pydantic==2.13.5
 redis==8.1.0
 slowapi==0.1.10
+sqlalchemy==2.0.52
+starlette==1.6.0
 structlog==26.1.0
 svix==2.8.0
 uvicorn==0.54.0
