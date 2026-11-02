@@ -1,6 +1,6 @@
 # Dependency inventory
 
-Last reviewed: 2026-10-13
+Last reviewed: 2026-11-02
 
 The committed lockfiles are the complete transitive dependency inventories. The input manifests below are the maintained direct-dependency inventories.
 
@@ -45,7 +45,6 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 | `@testing-library/jest-dom` | `^7.0.1` |
 | `@testing-library/react` | `^16.3.3` |
 | `@testing-library/user-event` | `14.6.7` |
-| `@types/react` / `@types/react-dom` | `^19.3.0` |
 | `@vitejs/plugin-react` | `^6.1.2` |
 | `@vitest/coverage-v8` | `^5.0.3` |
 | `eslint` | `^9.39.5` |
@@ -63,7 +62,9 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 
 ### Runtime (`backend/requirements.in`)
 
-`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `structlog==26.1.0`, `svix==2.8.0`, `uvicorn==0.54.0`.
+`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `limits==5.8.0`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic==2.13.5`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `sqlalchemy==2.0.52`, `starlette==1.6.0`, `structlog==26.1.0`, `svix==2.8.0`, `uvicorn==0.54.0`.
+
+Every package the code imports is declared here, including `sqlalchemy`, `pydantic`, `starlette` and `limits`, which also arrive through `alembic`, `fastapi` and `slowapi`.
 
 ### Development and security tooling (`backend/requirements-dev.in`)
 
