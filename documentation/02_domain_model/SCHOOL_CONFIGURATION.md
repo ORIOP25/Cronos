@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document describes school-year settings, schedule priorities, lunch rules, calendar events, rooms, and timeslot generation.
+This document describes school-year settings, schedule priorities, the public class timetable link, lunch rules, calendar events, rooms, and timeslot generation.
 
 ## Intended Reader
 
@@ -216,6 +216,14 @@ each changed part in its own request, the presence rule and the grid. A part
 that succeeds stops being pending even when the other fails, and the message
 names the part that was not saved. The Equipa list shows "Sem almoço" and
 "Mín. {N}h · furo {M}h" when they apply.
+
+## Horário público das turmas
+
+The **Horário público** tab turns the school's public class timetable link on or off. The link starts off.
+Turning it on the first time creates a secret link `/horario/{token}`; turning it off and on again keeps the same link.
+**Gerar novo link** asks for confirmation and replaces the link at once: the old one stops working.
+The switch is not scheduler state: it never makes a proposal stale. Deactivating the school turns the link off.
+The rules live in the [Tech Spec — Horário público das turmas](PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md); the tab is `frontend/src/features/schoolConfig/PublicTimetableSection.jsx`.
 
 ## Evitar and Preferencial in generation
 

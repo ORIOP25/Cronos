@@ -271,3 +271,21 @@ test('removes response bodies for HEAD and never shells unknown unsafe methods',
   assert.equal(post.response.status, 404)
   assert.match(await post.response.text(), /Voltar ao início/)
 })
+
+test('serves the public class timetable link without letting search engines index it', async () => {
+  const token = 'publicTokenA0123456789'
+  assert.equal(isKnownApplicationRoute(`/horario/${token}`), true)
+  assert.equal(isKnownApplicationRoute('/horario'), false)
+  assert.equal(isKnownApplicationRoute(`/horario/${token}/extra`), false)
+
+  const { response, calls } = await request(`/horario/${token}`)
+  assert.equal(response.status, 200)
+  assert.equal(calls.at(-1).pathname, '/app-shell')
+  assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, nofollow')
+  assert.equal(response.headers.get('Cache-Control'), 'no-store')
+
+  const { response: home } = await request('/', { headers: { Accept: 'text/html' } })
+  assert.equal(home.headers.get('X-Robots-Tag'), null)
+  const { response: app } = await request('/dashboard')
+  assert.equal(app.headers.get('X-Robots-Tag'), null)
+})

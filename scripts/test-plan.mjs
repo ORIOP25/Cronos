@@ -89,14 +89,16 @@ export const AREAS = {
     runtime: true,
     code: [
       `${PAGES}Schedules.jsx`, `${PAGES}MySchedules.jsx`, `${FEATURES}scheduling/`, `${FEATURES}timetable/`,
-      `${FEATURES}readiness/`, `${COMPONENTS}schedules/`,
+      `${FEATURES}readiness/`, `${COMPONENTS}schedules/`, `${PAGES}PublicTimetable.jsx`, `${FEATURES}publicTimetable/`,
       `${SERVICES}schedule_service.py`, `${SERVICES}grid_`, `${SERVICES}scheduler_`, `${SERVICES}school_readiness_service.py`,
-      `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`,
+      `${SERVICES}public_timetable_service.py`,
+      `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`,
       'backend/app/scheduler_v1_worker.py', 'backend/app/scheduler_recovery_worker.py',
     ],
     specs: [
       'e2e/foundation/first-schedule-approval-dashboard.spec.js', 'e2e/readiness/first-schedule.spec.js',
       'e2e/scheduler/generation.spec.js', 'e2e/scheduler/priorities.spec.js',
+      'e2e/public-timetable/public-timetable.spec.js',
     ],
   },
   operacoes: {

@@ -76,6 +76,11 @@ function getCellVisuals(slot) {
   if (!slot) return { className: '', style: {} }
   const color = getSubjectColor(slot.subject?.id ?? 0)
 
+  // 0. Public timetable: a lesson that does not happen
+  if (slot.is_cancelled) {
+    return { className: `zen-state-card ${OCCURRENCE_CLASSES.GAP} is-muted`, style: {} }
+  }
+
   // 1. Lesson log waiting for approval or sent back by the administrator
   if (PENDING_APPROVAL_STATUSES.includes(slot.lesson_log_status)) {
     return {
@@ -177,7 +182,9 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
   const { className: cellClassName, style: cellStyle } = getCellVisuals(slot)
   const isSubstituteBlock = slot.is_substituted_block === true
   let statusLabel = null
-  if (isSubstituteBlock) {
+  if (slot.status_label) {
+    statusLabel = slot.status_label
+  } else if (isSubstituteBlock) {
     statusLabel = 'Substituição'
   } else if (slot.lesson_log_status === 'COMPLETED') {
     statusLabel = 'Concluído'
@@ -296,6 +303,8 @@ const WeekGrid = ({
   dayGrids = null,
   gridTransitionDate = '',
   internshipDays = [],
+  emptyTitle = 'Sem aulas nesta seleção',
+  emptyDescription = 'Escolha outra turma, professor ou semana para consultar o horário.',
 }) => {
   const {
     slotMap,
@@ -324,7 +333,7 @@ const WeekGrid = ({
   }
 
   if (!slots.length) {
-    return <StatePanel state="empty" title="Sem aulas nesta seleção" description="Escolha outra turma, professor ou semana para consultar o horário." />
+    return <StatePanel state="empty" title={emptyTitle} description={emptyDescription} />
   }
 
   return (

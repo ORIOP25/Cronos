@@ -12,6 +12,7 @@ const RESOURCES = {
   heatmap: 'heatmap',
   settings: 'org-settings',
   schedulePriorities: 'schedule-priorities',
+  publicTimetable: 'public-timetable',
 }
 
 const CALENDAR_DEPENDENCIES = [
@@ -119,6 +120,33 @@ export function useUpdateSchedulePriorities() {
       void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft'])
     },
   })
+}
+
+export function usePublicTimetable() {
+  const orgId = useOrganizationId()
+  return useQuery({
+    queryKey: orgQueryKey(RESOURCES.publicTimetable, orgId),
+    enabled: Boolean(orgId),
+    queryFn: () => apiClient.get('/school/settings/public-timetable'),
+  })
+}
+
+function usePublicTimetableMutation(mutationFn) {
+  const orgId = useOrganizationId()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationKey: orgQueryKey(RESOURCES.publicTimetable, orgId),
+    mutationFn,
+    onSuccess: (data) => queryClient.setQueryData(orgQueryKey(RESOURCES.publicTimetable, orgId), data),
+  })
+}
+
+export function useSetPublicTimetableEnabled() {
+  return usePublicTimetableMutation((enabled) => apiClient.put('/school/settings/public-timetable', { enabled }))
+}
+
+export function useRegeneratePublicTimetable() {
+  return usePublicTimetableMutation(() => apiClient.post('/school/settings/public-timetable/regenerate'))
 }
 
 export function useSoftResetSchoolYear() {

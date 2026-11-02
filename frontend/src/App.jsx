@@ -29,6 +29,7 @@ const BulkImport = lazy(() => import('./pages/BulkImport'))
 const Foundation = lazy(() => import('./pages/Foundation'))
 const FoundationWaiting = lazy(() => import('./pages/FoundationWaiting'))
 const Guide = lazy(() => import('./pages/Guide'))
+const PublicTimetable = lazy(() => import('./pages/PublicTimetable'))
 const LegalDocumentLayout = lazy(() => import('./features/legal/LegalDocumentLayout.jsx'))
 
 const MarketingLayout = lazy(() => import('./features/marketing/components/layout/MarketingLayout.jsx'))
@@ -99,6 +100,8 @@ function App() {
             <Route path="/dpa" element={<LegalDocumentLayout kind="dpa" />} />
             <Route path="/cookies" element={<LegalDocumentLayout kind="cookies" />} />
           </Route>
+
+          <Route path="/horario/:token" element={<PublicTimetable />} />
 
           <Route path="/login/*" element={<SignInPage />} />
           <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />
