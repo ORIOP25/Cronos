@@ -145,7 +145,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const jobStorageKey = persistView ? getJobStorageKey(orgId) : null
   const viewStorageKey = getViewStorageKey(orgId)
 
-  // Parse query params for cross-navigation (Fase 7.4)
+  // Parse query params for cross-navigation
   const urlParams = new URLSearchParams(location.search)
   const urlTeacherId = urlParams.get('teacherId')
   const urlWeekStart = urlParams.get('weekStart')
@@ -154,13 +154,13 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Restore persisted view state (admin only, URL params take priority)
   const storedView = persistView && !hasUrlParams ? readStoredView(viewStorageKey) : null
 
-  // Sprint 3 state
+  // Generation job state
   const [activeJobId, setActiveJobId]         = useState(() => {
     const storedJobId = readStoredJobId(jobStorageKey)
     return storedJobId ? Number(storedJobId) : null
   })
 
-  // Sprint 4 state
+  // Week view state
   const [viewMode, setViewMode]                   = useState(
     storedView?.viewMode || 'class'
   )
@@ -176,7 +176,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     }
     return initialWeekStart || storedView?.weekStart || getCurrentWeekMonday()
   })
-  // Bug #4: Keep weekStart in sync with URL query param changes (cross-navigation)
+  // Keep weekStart in sync with URL query param changes (cross-navigation)
   useEffect(() => {
     if (urlWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(urlWeekStart) && urlWeekStart !== weekStart) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -188,7 +188,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const [generationConfirmation, setGenerationConfirmation] = useState(null)
   const [previewedProposalId, setPreviewedProposalId] = useState(null)
 
-  // Sprint 3 hooks
+  // Generation data
   const { data: schedulerStatus, refetch: refetchSchedulerStatus } = useSchedulerStatus()
   const hasPendingDraft = Boolean(schedulerStatus?.pending_proposal)
   const { data: currentDraft, refetch: refetchCurrentDraft } = useCurrentDraftSummary(
@@ -227,13 +227,13 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const prevalidationBlocked = prevalidation?.status === 'BLOCKED'
   const prevalidationNotReady = prevalidationLoading || prevalidationBlocked || prevalidationError
 
-  // Sprint 4 hooks
+  // Week view data
   const { data: classes  = [] } = useClasses()
   const { data: teachers = [] } = useTeachers()
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
 
-  // Apply URL query params for cross-navigation (Fase 7.4)
+  // Apply URL query params for cross-navigation
   useEffect(() => {
     if (!urlTeacherId) return
     const teacherExists = teachers.some((t) => String(t.id) === urlTeacherId)
@@ -586,7 +586,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           )}
       </div>
 
-      {/* ── Sprint 4: View controls ── */}
+      {/* ── View controls ── */}
       <CCard className="border-0 shadow-sm mb-3 schedule-controls">
         <CCardBody className="py-2 px-3">
           <CRow className="g-3 align-items-end flex-wrap">

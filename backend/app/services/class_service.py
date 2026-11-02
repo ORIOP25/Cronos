@@ -1,10 +1,9 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, delete, func
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
@@ -184,16 +183,6 @@ async def _selected_module_map(
     for link_id, module_id in result.all():
         selected.setdefault(link_id, set()).add(module_id)
     return selected
-
-
-async def _selected_module_ids(db: AsyncSession, organization_id: int, link_id: int) -> set[int]:
-    result = await db.execute(
-        select(models.class_subject_module.c.module_id).where(
-            models.class_subject_module.c.organization_id == organization_id,
-            models.class_subject_module.c.class_subject_link_id == link_id,
-        )
-    )
-    return set(result.scalars().all())
 
 
 async def _subject_catalogue_with_selection(

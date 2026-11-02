@@ -32,7 +32,7 @@ async def create_room(
     return await room_service.create_room(
         db,
         room,
-        organization_id=current_user.organization_id,  # <--- Passamos o ID aqui internamente
+        organization_id=current_user.organization_id,
         changed_by_membership_id=current_user.membership_id,
     )
 

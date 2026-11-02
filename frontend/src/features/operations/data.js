@@ -90,7 +90,6 @@ export const useUpdateOccurrence = () => {
 
 /**
  * Cancelar uma ocorrência (OPEN ou decidida), revertendo LessonLog → PENDING.
- * WBS V3 Fase 3.
  */
 export const useCancelOccurrence = () => {
   const apiClient = useApiClient()
@@ -171,7 +170,7 @@ export const useDecideLessonApprovals = () => {
 }
 
 // ============================================================
-//  Sprint 3 — Rascunhos e Diff de Horários
+//  Rascunhos e Diff de Horários
 // ============================================================
 
 /**

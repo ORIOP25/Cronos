@@ -104,9 +104,8 @@ class SearchEvidence:
             raise ValueError("The certified prefix cannot exceed the recorded stages.")
         if any(not stage.proven for stage in self.stages[: self.certified_stages]):
             raise ValueError("A certified prefix only contains proven stages.")
-        if self.certified_stages < len(self.stages):
-            if self.stages[self.certified_stages].proven:
-                raise ValueError("The certified prefix must be contiguous.")
+        if self.certified_stages < len(self.stages) and self.stages[self.certified_stages].proven:
+            raise ValueError("The certified prefix must be contiguous.")
         if self.rounds < 1 or self.proposals_excluded < 0:
             raise ValueError("Search evidence needs a positive round count.")
         if (
@@ -305,15 +304,17 @@ class AdaptiveQualityPolicy:
             or self.disruption_weight <= 0
         ):
             raise ValueError("Adaptive quality needs a version and positive disruption weight.")
-        if type(self.daily_slopes) is not tuple or any(
-            type(slope) is not int or slope <= 0 for slope in self.daily_slopes
-        ):
-            raise ValueError("Margin slopes must be positive integers.")
-        if any(
-            left >= right
-            for left, right in zip(self.daily_slopes, self.daily_slopes[1:], strict=False)
-        ):
-            raise ValueError("Margin slopes must increase toward the preferred end date.")
+        validate_margin_slopes(self.daily_slopes)
+
+
+def validate_margin_slopes(daily_slopes: tuple[int, ...]) -> None:
+    """Margin slopes are positive integers that increase toward the preferred end date."""
+    if type(daily_slopes) is not tuple or any(
+        type(slope) is not int or slope <= 0 for slope in daily_slopes
+    ):
+        raise ValueError("Margin slopes must be positive integers.")
+    if any(left >= right for left, right in zip(daily_slopes, daily_slopes[1:], strict=False)):
+        raise ValueError("Margin slopes must increase toward the preferred end date.")
 
 
 @dataclass(frozen=True, order=True)

@@ -9,13 +9,12 @@ export function useSlowRequest(isLoading) {
   const [isSlowRequest, setIsSlowRequest] = useState(false)
 
   useEffect(() => {
-    if (!isLoading) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsSlowRequest(false)
-      return undefined
-    }
+    if (!isLoading) return undefined
     const timer = setTimeout(() => setIsSlowRequest(true), SLOW_REQUEST_MILLISECONDS)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      setIsSlowRequest(false)
+    }
   }, [isLoading])
 
   return isSlowRequest

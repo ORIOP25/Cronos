@@ -135,6 +135,30 @@ async def _active_year(
     return year, state
 
 
+async def _replayed_request(
+    db: AsyncSession, organization_id: int, key: str
+) -> EnqueueOutcome | None:
+    """Return the job an earlier request with the same idempotency key created."""
+    existing = await db.scalar(
+        select(SchedulerJobV1).where(
+            SchedulerJobV1.organization_id == organization_id,
+            SchedulerJobV1.origin == key,
+            SchedulerJobV1.revision == 1,
+        )
+    )
+    if existing is None:
+        return None
+    position = await queue_position(db, existing.id)
+    await db.commit()
+    await set_async_tenant_context(db, organization_id)
+    return EnqueueOutcome(
+        job=existing,
+        created=False,
+        queue_position=position,
+        digest=existing.snapshot_digest or "",
+    )
+
+
 async def enqueue_generation(
     db: AsyncSession,
     organization_id: int,
@@ -147,23 +171,9 @@ async def enqueue_generation(
     """Admit one manual generation request into the global FIFO."""
     key = _normalise_key(idempotency_key)
     year, state = await _active_year(db, organization_id, for_update_state=True)
-    existing = await db.scalar(
-        select(SchedulerJobV1).where(
-            SchedulerJobV1.organization_id == organization_id,
-            SchedulerJobV1.origin == key,
-            SchedulerJobV1.revision == 1,
-        )
-    )
-    if existing is not None:
-        position = await queue_position(db, existing.id)
-        await db.commit()
-        await set_async_tenant_context(db, organization_id)
-        return EnqueueOutcome(
-            job=existing,
-            created=False,
-            queue_position=position,
-            digest=existing.snapshot_digest or "",
-        )
+    replay = await _replayed_request(db, organization_id, key)
+    if replay is not None:
+        return replay
     active_job = await db.scalar(
         select(SchedulerJobV1)
         .where(
@@ -287,23 +297,9 @@ async def enqueue_grid_change(
     """
     key = _normalise_key(idempotency_key)
     year, _state = await _active_year(db, organization_id, for_update_state=True)
-    existing = await db.scalar(
-        select(SchedulerJobV1).where(
-            SchedulerJobV1.organization_id == organization_id,
-            SchedulerJobV1.origin == key,
-            SchedulerJobV1.revision == 1,
-        )
-    )
-    if existing is not None:
-        position = await queue_position(db, existing.id)
-        await db.commit()
-        await set_async_tenant_context(db, organization_id)
-        return EnqueueOutcome(
-            job=existing,
-            created=False,
-            queue_position=position,
-            digest=existing.snapshot_digest or "",
-        )
+    replay = await _replayed_request(db, organization_id, key)
+    if replay is not None:
+        return replay
     version = await db.scalar(
         select(models.GridVersion).where(
             models.GridVersion.organization_id == organization_id,

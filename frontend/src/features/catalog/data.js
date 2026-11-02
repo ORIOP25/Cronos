@@ -188,7 +188,7 @@ export const useDeleteSubject = () => useDeleteEntity('subjects', ['courses', 'r
 export const useCreateCourse = () => useCreateEntity('courses')
 
 // ==========================================
-//  FASE 4: GESTÃO DE CURSOS
+//  GESTÃO DE CURSOS
 //  Hooks específicos para operações de cursos com hierarchia (Course → Class)
 // ==========================================
 
@@ -333,8 +333,7 @@ export const useDeleteCourseClass = () => {
 }
 
 // ==========================================
-//  FASE 4: GESTÃO DE TURMAS (Esqueleto)
-//  Implementação completa na Fase 5
+//  GESTÃO DE TURMAS
 // ==========================================
 
 /**
@@ -702,7 +701,7 @@ export const useDeleteJointGroup = () => {
 }
 
 // ==========================================
-//  SPRINT 2 — OCORRÊNCIAS & DÍVIDAS
+//  OCORRÊNCIAS & DÍVIDAS
 // ==========================================
 
 /**

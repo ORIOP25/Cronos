@@ -42,6 +42,7 @@ from app.scheduler.domain.quality import (
     InitialQualityMetrics,
     adaptive_quality_vector,
     measure_initial_quality,
+    validate_margin_slopes,
 )
 
 
@@ -269,15 +270,7 @@ class RecoveryPolicy:
     def __post_init__(self) -> None:
         if not self.version:
             raise ValueError("A recovery policy needs a version.")
-        if type(self.daily_slopes) is not tuple or any(
-            type(slope) is not int or slope <= 0 for slope in self.daily_slopes
-        ):
-            raise ValueError("Margin slopes must be positive integers.")
-        if any(
-            left >= right
-            for left, right in zip(self.daily_slopes, self.daily_slopes[1:], strict=False)
-        ):
-            raise ValueError("Margin slopes must increase toward the preferred end date.")
+        validate_margin_slopes(self.daily_slopes)
         for name in ("disruption_weight", "move_cost", "insert_cost", "remove_cost"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:

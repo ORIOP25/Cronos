@@ -416,3 +416,48 @@ async def get_teacher_progress(
 
 
 # ── Clerk Integration ─────────────────────────────────────────────
+
+
+async def get_availability_heatmap(db: AsyncSession, organization_id: int) -> list[dict]:
+    """Share of teachers available in each block of the visible grid.
+
+    Only "Impossível" removes a teacher: "Evitar" still covers the block.
+    """
+    total_teachers = await db.scalar(
+        select(func.count(models.Teacher.id)).where(
+            models.Teacher.organization_id == organization_id
+        )
+    )
+    if not total_teachers:
+        return []
+
+    resolved = await grid_version_service.resolve_grid(
+        db,
+        organization_id,
+        await grid_version_service.school_today(db, organization_id),
+    )
+    impossible_rows = await db.execute(
+        select(models.Availability.timeslot_id, func.count(models.Availability.teacher_id))
+        .join(models.Teacher)
+        .where(
+            models.Teacher.organization_id == organization_id,
+            models.Availability.score == models.PreferenceLevel.IMPOSSIBLE.value,
+        )
+        .group_by(models.Availability.timeslot_id)
+    )
+    impossible_by_slot = dict(impossible_rows.all())
+
+    heatmap = []
+    for slot in sorted(resolved.blocks, key=lambda block: (block.day_of_week, block.start_time)):
+        available_count = max(0, total_teachers - impossible_by_slot.get(slot.id, 0))
+        heatmap.append(
+            {
+                "timeslot_id": slot.id,
+                "day_of_week": slot.day_of_week,
+                "start_time": str(slot.start_time),
+                "total_teachers": total_teachers,
+                "available_count": available_count,
+                "availability_ratio": available_count / total_teachers,
+            }
+        )
+    return heatmap

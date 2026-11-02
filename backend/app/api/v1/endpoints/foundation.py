@@ -15,6 +15,37 @@ from app.services.settings_service import HolidaySyncError
 router = APIRouter(prefix="/foundation", tags=["foundation"])
 
 
+_FOUNDATION_ERRORS = (
+    FoundationAlreadyCompletedError,
+    FoundationBreakOverrideError,
+    FoundationDraftVersionConflictError,
+    FoundationIncompleteDraftError,
+    HolidaySyncError,
+)
+
+
+def _foundation_app_error(exc: Exception) -> AppError:
+    if isinstance(exc, FoundationDraftVersionConflictError):
+        return AppError(
+            kind="conflict",
+            code="FOUNDATION_DRAFT_VERSION_CONFLICT",
+            detail=str(exc),
+            public_context={"current_version": exc.current_version},
+        )
+    if isinstance(exc, FoundationAlreadyCompletedError):
+        return AppError(kind="conflict", code="FOUNDATION_ALREADY_COMPLETED", detail=str(exc))
+    if isinstance(exc, FoundationIncompleteDraftError):
+        return AppError(kind="validation", code="FOUNDATION_INCOMPLETE", detail=str(exc))
+    if isinstance(exc, FoundationBreakOverrideError):
+        return AppError(
+            kind="validation",
+            code="FOUNDATION_BREAK_OVERRIDE_UNUSED",
+            detail=str(exc),
+            public_context={"after_slot": exc.position},
+        )
+    return AppError(kind="unavailable", code=exc.code, detail=str(exc), public_retryable=True)
+
+
 @router.get("/status", response_model=schemas.FoundationStatusResponse)
 async def get_foundation_status(
     current_user: deps.SessionActor,
@@ -46,33 +77,8 @@ async def save_foundation_draft(
             data,
             membership_id=current_user.membership_id,
         )
-    except FoundationDraftVersionConflictError as exc:
-        raise AppError(
-            kind="conflict",
-            code="FOUNDATION_DRAFT_VERSION_CONFLICT",
-            detail=str(exc),
-            public_context={"current_version": exc.current_version},
-        ) from exc
-    except FoundationAlreadyCompletedError as exc:
-        raise AppError(
-            kind="conflict",
-            code="FOUNDATION_ALREADY_COMPLETED",
-            detail=str(exc),
-        ) from exc
-    except FoundationBreakOverrideError as exc:
-        raise AppError(
-            kind="validation",
-            code="FOUNDATION_BREAK_OVERRIDE_UNUSED",
-            detail=str(exc),
-            public_context={"after_slot": exc.position},
-        ) from exc
-    except HolidaySyncError as exc:
-        raise AppError(
-            kind="unavailable",
-            code=exc.code,
-            detail=str(exc),
-            public_retryable=True,
-        ) from exc
+    except _FOUNDATION_ERRORS as exc:
+        raise _foundation_app_error(exc) from exc
 
 
 @router.post("/complete", response_model=schemas.FoundationCompleteResponse)
@@ -88,30 +94,5 @@ async def complete_foundation(
             command,
             membership_id=current_user.membership_id,
         )
-    except FoundationDraftVersionConflictError as exc:
-        raise AppError(
-            kind="conflict",
-            code="FOUNDATION_DRAFT_VERSION_CONFLICT",
-            detail=str(exc),
-            public_context={"current_version": exc.current_version},
-        ) from exc
-    except FoundationIncompleteDraftError as exc:
-        raise AppError(
-            kind="validation",
-            code="FOUNDATION_INCOMPLETE",
-            detail=str(exc),
-        ) from exc
-    except FoundationBreakOverrideError as exc:
-        raise AppError(
-            kind="validation",
-            code="FOUNDATION_BREAK_OVERRIDE_UNUSED",
-            detail=str(exc),
-            public_context={"after_slot": exc.position},
-        ) from exc
-    except HolidaySyncError as exc:
-        raise AppError(
-            kind="unavailable",
-            code=exc.code,
-            detail=str(exc),
-            public_retryable=True,
-        ) from exc
+    except _FOUNDATION_ERRORS as exc:
+        raise _foundation_app_error(exc) from exc

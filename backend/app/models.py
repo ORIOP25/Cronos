@@ -1034,7 +1034,6 @@ class Class(Base):
     end_year: Mapped[int] = mapped_column(Integer, nullable=False)  # Ex: 2028
     grade_level: Mapped[int] = mapped_column(Integer, nullable=False)  # 10, 11, 12
 
-    # Sprint 0: Dados de progresso do solver
     projected_end_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 

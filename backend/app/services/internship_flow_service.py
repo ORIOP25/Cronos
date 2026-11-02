@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
 from app import models, schemas
 from app.scheduler.domain.serialization import payload_digest
@@ -129,44 +128,6 @@ async def resolve_school_start_year(
     if settings is None or settings.school_start_date is None:
         raise InternshipFlowError(MISSING_SCHOOL_YEAR_MESSAGE)
     return settings.school_start_date.year
-
-
-def class_blocked_on_sync(
-    db: Session,
-    organization_id: int,
-    class_id: int,
-    target_date: date,
-) -> bool:
-    """Sync guard for operational decisions that would create lessons in a flow."""
-    active_start_year = db.scalar(
-        select(models.OrganizationSettings.school_start_date).where(
-            models.OrganizationSettings.organization_id == organization_id
-        )
-    )
-    active_start_year = None if active_start_year is None else active_start_year.year
-    if active_start_year is None:
-        return False
-    blocked = db.scalar(
-        select(models.SchoolCalendarEventClass.id)
-        .join(
-            models.SchoolCalendarEvent,
-            and_(
-                models.SchoolCalendarEvent.id == models.SchoolCalendarEventClass.calendar_event_id,
-                models.SchoolCalendarEvent.organization_id
-                == models.SchoolCalendarEventClass.organization_id,
-            ),
-        )
-        .where(
-            models.SchoolCalendarEventClass.organization_id == organization_id,
-            models.SchoolCalendarEventClass.class_id == class_id,
-            models.SchoolCalendarEvent.event_type == models.CalendarEventType.internship_flow,
-            models.SchoolCalendarEvent.school_year_start_year == active_start_year,
-            models.SchoolCalendarEvent.start_date <= target_date,
-            models.SchoolCalendarEvent.end_date >= target_date,
-        )
-        .limit(1)
-    )
-    return blocked is not None
 
 
 async def validate_flow_input(
