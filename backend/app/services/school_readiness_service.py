@@ -12,14 +12,17 @@ from app.models import ScheduleGenerationStrategy
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
 
+COURSES_ROUTE = "/courses"
+ROOMS_ROUTE = "/rooms"
+
 logger = structlog.get_logger(__name__)
 
 STEPS_METADATA = [
-    ("ACTIVE_CLASSES", "/courses"),
+    ("ACTIVE_CLASSES", COURSES_ROUTE),
     ("MODULES", "/subjects"),
     ("TEACHERS", "/members"),
-    ("TEACHER_ASSIGNMENT", "/courses"),
-    ("COMPATIBLE_ROOM", "/rooms"),
+    ("TEACHER_ASSIGNMENT", COURSES_ROUTE),
+    ("COMPATIBLE_ROOM", ROOMS_ROUTE),
     ("TEACHER_AVAILABILITY", "/members"),
 ]
 
@@ -303,7 +306,7 @@ class SchoolReadinessService:
                         "Uma aula conjunta tem ligações inválidas. Corrija as "
                         "disciplinas das turmas ou desfaça a junção."
                     ),
-                    route="/courses",
+                    route=COURSES_ROUTE,
                 )
             )
 
@@ -367,7 +370,7 @@ class SchoolReadinessService:
             )
         ).first()
         if row is None:
-            return "/courses"
+            return COURSES_ROUTE
         return f"/courses/{row.course_id}/classes/{row.id}/subjects"
 
     def _build_response(
@@ -377,7 +380,7 @@ class SchoolReadinessService:
         fingerprint: str | None = None,
         step_routes: dict[str, str] | None = None,
     ) -> schemas.BasesReadinessResponse:
-        routes = {code: route for code, route in STEPS_METADATA}
+        routes = dict(STEPS_METADATA)
         routes.update(step_routes or {})
         if depth < len(STEPS_METADATA) and not issues:
             code, _ = STEPS_METADATA[depth]

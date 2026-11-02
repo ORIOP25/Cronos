@@ -208,7 +208,7 @@ def migrated_test_database(worker_id):
         conn.execute(text("CREATE SCHEMA public"))
         conn.execute(text("GRANT ALL ON SCHEMA public TO public"))
     command.upgrade(_alembic_config(), "head")
-    yield _public_table_list()
+    return _public_table_list()
 
 
 @pytest.fixture

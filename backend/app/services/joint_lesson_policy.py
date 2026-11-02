@@ -79,7 +79,6 @@ def validate_has_modules(module_ids: Sequence[int]) -> JointRuleViolation | None
 
 
 def validate_modules_selected(
-    subject_name: str,
     classes: Sequence[JointClassFacts],
     module_ids: Sequence[int],
     module_names: Mapping[int, str],
@@ -158,7 +157,7 @@ def validate_joint_configuration(
         lambda: validate_classes_have_subject(subject_name, classes),
         lambda: validate_classes_not_joined(subject_name, classes, ignore_group_id),
         lambda: validate_has_modules(module_ids),
-        lambda: validate_modules_selected(subject_name, classes, module_ids, module_names),
+        lambda: validate_modules_selected(classes, module_ids, module_names),
         lambda: validate_teacher_eligible(teacher_id, eligible_teacher_ids),
         lambda: validate_classes_not_started(
             previous_class_ids, class_ids, previous_joint_module_started

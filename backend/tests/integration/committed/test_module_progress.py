@@ -3,9 +3,9 @@ Testes de Progresso de Módulos
 Parte de test_business_logic.py (split).
 """
 
+import pytest
 from factories import API, _setup_course_class_subject
 from httpx import AsyncClient
-from pytest import approx
 
 from app.services import teacher_service
 from tests._support.db_fixtures import create_teacher_profile
@@ -32,7 +32,7 @@ class TestModuleProgress:
         assert m1 is not None
         assert m1["hours_completed"] == 10
         assert m1["is_completed"] is False
-        assert m1["percentage"] == approx(40.0)
+        assert m1["percentage"] == pytest.approx(40.0)
 
     async def test_progress_auto_complete(
         self, async_client: AsyncClient, clerk_admin_headers: dict
@@ -51,7 +51,7 @@ class TestModuleProgress:
                     m1 = mod
                     break
         assert m1["is_completed"] is True
-        assert m1["percentage"] == approx(100.0)
+        assert m1["percentage"] == pytest.approx(100.0)
 
     async def test_progress_clamp_to_max(
         self, async_client: AsyncClient, clerk_admin_headers: dict

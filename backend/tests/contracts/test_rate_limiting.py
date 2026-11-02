@@ -13,7 +13,7 @@ from app.core.ratelimit import FailClosedSlowAPIMiddleware, limiter
 pytestmark = pytest.mark.redis
 
 
-async def test_enabled_redis_limit_returns_exact_429():
+async def test_enabled_redis_limit_returns_exact_429(monkeypatch):
     test_app = FastAPI()
     test_app.state.limiter = limiter
     test_app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -24,18 +24,14 @@ async def test_enabled_redis_limit_returns_exact_429():
     async def limited(request: Request):
         return {"ok": True}
 
-    previous_enabled = limiter.enabled
-    limiter.enabled = True
+    monkeypatch.setattr(limiter, "enabled", True)
     limiter.reset()
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=test_app), base_url="http://ratelimit.test"
-        ) as client:
-            assert (await client.get("/limited")).status_code == 200
-            assert (await client.get("/limited")).status_code == 200
-            assert (await client.get("/limited")).status_code == 429
-    finally:
-        limiter.enabled = previous_enabled
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app), base_url="http://ratelimit.test"
+    ) as client:
+        assert (await client.get("/limited")).status_code == 200
+        assert (await client.get("/limited")).status_code == 200
+        assert (await client.get("/limited")).status_code == 429
 
 
 async def test_redis_failure_returns_stable_503_without_memory_fallback(monkeypatch):
@@ -48,11 +44,6 @@ async def test_redis_failure_returns_stable_503_without_memory_fallback(monkeypa
         return {"ok": True}
 
     test_app.add_api_route("/limited", limited, methods=["GET"])
-    previous_storage, previous_limiter, previous_enabled = (
-        limiter._storage,
-        limiter._limiter,
-        limiter.enabled,
-    )
 
     class BrokenStorage(RedisStorage):
         def incr(self, *_args, **_kwargs):
@@ -63,20 +54,14 @@ async def test_redis_failure_returns_stable_503_without_memory_fallback(monkeypa
         "app.core.ratelimit.logger.error",
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
-    limiter._storage = BrokenStorage("redis://127.0.0.1:9/0")
-    limiter._limiter = FixedWindowRateLimiter(limiter._storage)
-    limiter.enabled = True
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=test_app), base_url="http://ratelimit.test"
-        ) as client:
-            response = await client.get("/limited")
-    finally:
-        limiter._storage, limiter._limiter, limiter.enabled = (
-            previous_storage,
-            previous_limiter,
-            previous_enabled,
-        )
+    broken_storage = BrokenStorage("redis://127.0.0.1:9/0")
+    monkeypatch.setattr(limiter, "_storage", broken_storage)
+    monkeypatch.setattr(limiter, "_limiter", FixedWindowRateLimiter(broken_storage))
+    monkeypatch.setattr(limiter, "enabled", True)
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app), base_url="http://ratelimit.test"
+    ) as client:
+        response = await client.get("/limited")
 
     assert response.status_code == 503
     assert response.json() == {

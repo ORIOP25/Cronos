@@ -1072,9 +1072,7 @@ async def update_class_subject(
                 )
             )
         ).all()
-        subject_by_module = {
-            module_id: module_subject_id for module_id, module_subject_id in module_rows
-        }
+        subject_by_module = dict(module_rows)
         for module_id in unique_module_ids:
             if module_id not in subject_by_module:
                 raise AppError(

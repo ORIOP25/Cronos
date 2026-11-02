@@ -449,11 +449,12 @@ def _check_reservations(
         seen.add(key)
         owner = owners.get(lesson.assignment_id)
         claim_class = snapshot.claim_classes.get(allocation.claim_id)
-        member_classes = (
-            lesson.class_ids
-            if lesson.class_ids is not None
-            else (owner.class_ids if owner is not None else ())
-        )
+        if lesson.class_ids is not None:
+            member_classes = lesson.class_ids
+        elif owner is not None:
+            member_classes = owner.class_ids
+        else:
+            member_classes = ()
         if claim_class is None and member_classes:
             claim_class = member_classes[0]
         if snapshot.claim_assignments.get(allocation.claim_id) != lesson.assignment_id or (

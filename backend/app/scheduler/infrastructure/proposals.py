@@ -295,7 +295,7 @@ async def persist_proposal(
         school_year_id=state.school_year_id,
         previous_version_id=job.base_version_id,
         new_version_id=version.id,
-        candidate_identities={identity for identity, _class_id in lesson_rows},
+        candidate_identities={identity for identity, _class_id in lesson_rows.keys()},
         bundle=bundle,
         zone=ZoneInfo(bundle.snapshot.timezone_name),
         lesson_rows=lesson_rows,

@@ -760,6 +760,15 @@ def _joint_search(
     )
 
 
+# (adaptive recovery, priorities followed) -> evidence objective scope.
+_CONSTRUCTIVE_SCOPES = {
+    (True, True): "CONSTRUCTIVE_RECOVERY_PRIORITIES",
+    (False, True): "CONSTRUCTIVE_PRIORITIES",
+    (True, False): "CONSTRUCTIVE_RECOVERY",
+    (False, False): "CONSTRUCTIVE_INITIAL",
+}
+
+
 def _constructive_outcome(
     snapshot: PlanningSnapshot,
     profile: _SearchProfile,
@@ -783,15 +792,7 @@ def _constructive_outcome(
     certificate.
     """
     evidence = SearchEvidence(
-        objective_scope=(
-            "CONSTRUCTIVE_RECOVERY_PRIORITIES"
-            if profile.adaptive and priorities_followed
-            else "CONSTRUCTIVE_PRIORITIES"
-            if priorities_followed
-            else "CONSTRUCTIVE_RECOVERY"
-            if profile.adaptive
-            else "CONSTRUCTIVE_INITIAL"
-        ),
+        objective_scope=_CONSTRUCTIVE_SCOPES[(bool(profile.adaptive), priorities_followed)],
         stages=(),
         certified_stages=0,
         stop_reason="CONSTRUCTIVE_RECOVERY" if profile.adaptive else "CONSTRUCTIVE",

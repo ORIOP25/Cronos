@@ -429,11 +429,11 @@ async def test_grid_settings_service_validates_combined_partial_lunch_update(mon
 
     monkeypatch.setattr(settings_service, "get_grid_settings", fake_get_grid_settings)
 
-    with pytest.raises(ValueError):
-        await settings_service.upsert_grid_settings(
-            _NoopDb(),
-            1,
-            schemas.OrganizationGridSettingsUpsert(lunch_window_end=time(11, 30)),
-        )
+    # Valid on its own, but longer than the saved 12:00-14:00 window.
+    payload = schemas.OrganizationGridSettingsUpsert(lunch_min_duration_minutes=180)
+    db = _NoopDb()
 
-    assert existing.lunch_window_end == time(14, 0)
+    with pytest.raises(ValueError, match=schemas.ERR_LUNCH_WINDOW_DURATION):
+        await settings_service.upsert_grid_settings(db, 1, payload)
+
+    assert existing.lunch_min_duration_minutes == 60

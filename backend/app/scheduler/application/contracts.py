@@ -91,7 +91,7 @@ class RepairSummary:
             raise ValueError("A repair summary needs dated completions.")
         if max(self.completion_dates.values()) != self.latest_completion_date:
             raise ValueError("The repair latest completion must be the maximum completion.")
-        if not self.preferred_end_date <= self.hard_end_date:
+        if self.preferred_end_date > self.hard_end_date:
             raise ValueError("The hard limit must not precede the preference.")
         after = tuple(
             sorted(
