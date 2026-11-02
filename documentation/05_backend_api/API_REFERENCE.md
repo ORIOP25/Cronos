@@ -57,6 +57,8 @@ Stable route families keep frontend features and provider webhooks independent f
 | `GET` | `/api/v1/health` | Public; rate-limit exempt |
 | `POST` | `/api/v1/contact` | Public; Turnstile; body limit 16 KiB |
 | `POST` | `/api/v1/client-errors` | Public; body limit 4 KiB |
+| `GET` | `/api/v1/public/timetables/{token}` | Public; secret link of one school |
+| `GET` | `/api/v1/public/timetables/{token}/week` | Public; secret link of one school |
 | `POST` | `/api/v1/session/bootstrap` | Signed in |
 | `GET` | `/api/v1/foundation/status` | Signed in |
 | `GET` | `/api/v1/foundation/draft` | Foundation admin |
@@ -156,6 +158,8 @@ The `class_availability`, `teacher_availability` and `teacher_presence` resource
 | :--- | :--- | :--- |
 | `GET` / `POST` | `/api/v1/school/settings/` | Admin |
 | `GET` / `PUT` | `/api/v1/school/settings/schedule-priorities` | Admin |
+| `GET` / `PUT` | `/api/v1/school/settings/public-timetable` | Admin |
+| `POST` | `/api/v1/school/settings/public-timetable/regenerate` | Admin |
 | `POST` | `/api/v1/school/settings/soft-reset` | Admin |
 | `GET` / `POST` | `/api/v1/school/grid-settings/` | Admin |
 | `POST` | `/api/v1/school/grid-settings/regenerate` | Admin |
@@ -174,6 +178,8 @@ When the calendar and `preferred_end_date` change together, the scheduler year p
 Valid calendar replacements do not produce a constraint conflict. Invalid date combinations return `422`.
 Schedule-priority settings return the 10 levels the school chooses and their recommended defaults. `finish_early` is fixed at the maximum and is not part of the contract. The update requires exactly those 10 criteria with integer levels from 0 to 4; a request with `finish_early` or a missing criterion returns `422 schedule_priorities_invalid`. A changed value invalidates a pending proposal. Saving the same resolved levels leaves the scheduler revision unchanged.
 Each `affected_availabilities` entry of `POST /school/grid-changes/preview` includes a `classes` list.
+The public timetable settings return `{enabled, token}`. Turning the link on the first time creates a 22-character token; turning it off keeps it, and `regenerate` replaces it. These writes are not scheduler state.
+The public routes resolve the token with `app_security.resolve_public_timetable_organization`, then read under that school's tenant context. An unknown, disabled or replaced token, or a deactivated school, returns `404 public_timetable_unavailable`; a class of another school or an archived class returns `404 public_class_not_found`. The week lists only the approved version, and each item carries only the date, the times, the subject, the room and `status` (`SCHEDULED` or `CANCELLED`). See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
 
 ### Scheduler and schedule operations
 
@@ -397,6 +403,7 @@ storage fails. Endpoint-specific limits are:
 | `POST /api/v1/scheduler/generate` | `5/minute` |
 | `GET /api/v1/schedule/week` | `60/minute` and `600/hour` |
 | `GET /api/v1/schedule/me/horizon` | `300/hour` |
+| `GET /api/v1/public/timetables/{token}` and `.../week` | `300/minute` (a school can share one IP) |
 
 `GET /api/v1/health` is rate-limit exempt.
 

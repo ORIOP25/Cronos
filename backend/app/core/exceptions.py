@@ -27,6 +27,8 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         "message": "Escolha um nível de 0 a 4 em cada critério.",
     },
     "settings_not_found": {"message": "Configurações da escola não encontradas"},
+    "public_timetable_unavailable": {"message": "Este link não está disponível."},
+    "public_class_not_found": {"message": "Esta turma não existe neste horário."},
     "bad_request": {"message": "Não foi possível processar o pedido."},
     "course_has_classes": {"message": "Apague primeiro as turmas deste curso."},
     "grid_regeneration_blocked": {

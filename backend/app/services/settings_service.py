@@ -9,6 +9,7 @@ Responsável por:
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Sequence
 from datetime import date
 
@@ -28,6 +29,8 @@ from app.services.scheduler_state_service import (
 )
 
 SETTINGS_NOT_FOUND = "Configurações da escola não encontradas"
+# 16 random bytes: a 22-character URL-safe token with 128 bits.
+PUBLIC_TIMETABLE_TOKEN_BYTES = 16
 logger = structlog.get_logger(__name__)
 
 
@@ -211,6 +214,51 @@ async def update_schedule_priorities(
         changed_by_membership_id=changed_by_membership_id,
     )
     return schemas.SchedulePrioritiesRead(levels=after, defaults=dict(SCHOOL_DEFAULT_LEVELS))
+
+
+def _public_timetable_read(
+    settings: models.OrganizationSettings,
+) -> schemas.PublicTimetableSettingsRead:
+    return schemas.PublicTimetableSettingsRead(
+        enabled=settings.public_timetable_enabled, token=settings.public_timetable_token
+    )
+
+
+async def get_public_timetable(
+    db: AsyncSession, organization_id: int
+) -> schemas.PublicTimetableSettingsRead | None:
+    settings = await get_settings(db, organization_id)
+    return None if settings is None else _public_timetable_read(settings)
+
+
+async def set_public_timetable_enabled(
+    db: AsyncSession, organization_id: int, enabled: bool
+) -> schemas.PublicTimetableSettingsRead | None:
+    """Turn the public link on or off. The first time it is turned on it gets a token.
+
+    The switch is not scheduler state, so it records no scheduler change.
+    """
+    settings = await get_settings(db, organization_id, for_update=True)
+    if settings is None:
+        return None
+    settings.public_timetable_enabled = enabled
+    if enabled and settings.public_timetable_token is None:
+        settings.public_timetable_token = secrets.token_urlsafe(PUBLIC_TIMETABLE_TOKEN_BYTES)
+    await db.flush()
+    logger.info("public_timetable_switched", organization_id=organization_id, enabled=enabled)
+    return _public_timetable_read(settings)
+
+
+async def regenerate_public_timetable_token(
+    db: AsyncSession, organization_id: int
+) -> schemas.PublicTimetableSettingsRead | None:
+    settings = await get_settings(db, organization_id, for_update=True)
+    if settings is None:
+        return None
+    settings.public_timetable_token = secrets.token_urlsafe(PUBLIC_TIMETABLE_TOKEN_BYTES)
+    await db.flush()
+    logger.info("public_timetable_token_regenerated", organization_id=organization_id)
+    return _public_timetable_read(settings)
 
 
 async def upsert_settings(

@@ -247,6 +247,22 @@ def sync_db(db_session):
         db.close()
 
 
+# --- Fixture: limitador de pedidos real (Redis) ---
+@pytest.fixture
+def enabled_rate_limiter(monkeypatch):
+    from app.core.ratelimit import limiter
+
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", "127.0.0.1/32")
+    previous_enabled = limiter.enabled
+    limiter.enabled = True
+    limiter.reset()
+    try:
+        yield
+    finally:
+        limiter.reset()
+        limiter.enabled = previous_enabled
+
+
 # --- Fixture: Cliente API ---
 @pytest_asyncio.fixture(scope="function")
 async def async_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:

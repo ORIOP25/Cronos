@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
@@ -1237,6 +1238,62 @@ class SchedulePrioritiesUpdate(BaseModel):
     @classmethod
     def validate_levels(cls, levels: dict[str, int]) -> dict[str, int]:
         return validate_school_levels(levels)
+
+
+class PublicTimetableSettingsRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    token: str | None
+
+
+class PublicTimetableSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+
+
+class PublicTimetableClass(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    name: str
+
+
+class PublicTimetableTimeslot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    day_of_week: int
+    start_time: str
+    end_time: str
+
+
+class PublicTimetableRead(BaseModel):
+    """Public, login-free summary of one school's class timetable link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    school_name: str
+    start_date: date | None
+    end_date: date | None
+    has_schedule: bool
+    classes: list[PublicTimetableClass]
+    timeslots: list[PublicTimetableTimeslot]
+
+
+class PublicWeekSlotRead(BaseModel):
+    """One lesson of the public class timetable: subject and room only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    day_of_week: int
+    start_time: str
+    end_time: str
+    subject_id: int
+    subject_name: str
+    room_name: str | None
+    status: Literal["SCHEDULED", "CANCELLED"]
 
 
 class OrganizationGridSettingsUpsert(BaseModel):

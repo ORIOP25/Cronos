@@ -99,19 +99,6 @@ def _seed_rate_limit(limit: str, *, ip: str, path: str, count: int) -> None:
         assert limiter._limiter.hit(item, ip, path)
 
 
-@pytest.fixture
-def enabled_rate_limiter(monkeypatch):
-    monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", "127.0.0.1/32")
-    previous_enabled = limiter.enabled
-    limiter.enabled = True
-    limiter.reset()
-    try:
-        yield
-    finally:
-        limiter.reset()
-        limiter.enabled = previous_enabled
-
-
 class TestTeacherRoleRegressionContracts:
     async def test_teacher_self_availability_contract_200(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
