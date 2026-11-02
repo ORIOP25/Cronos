@@ -8,7 +8,7 @@ import {
   useSetPublicTimetableEnabled,
 } from './data'
 
-export function publicTimetableLink(token) {
+function publicTimetableLink(token) {
   return `${globalThis.location.origin}/horario/${token}`
 }
 
