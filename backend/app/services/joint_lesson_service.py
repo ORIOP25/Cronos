@@ -84,7 +84,7 @@ async def _module_names(db: AsyncSession, organization_id: int, subject_id: int)
             models.Module.subject_id == subject_id,
         )
     )
-    return {module_id: name for module_id, name in rows.all()}
+    return dict(rows.all())
 
 
 async def _eligible_teacher_ids(
@@ -147,7 +147,7 @@ async def _joined_group_by_link(
             models.joint_lesson_group_member.c.class_subject_link_id.in_(link_ids),
         )
     )
-    return {link_id: group_id for link_id, group_id in rows.all()}
+    return dict(rows.all())
 
 
 async def _started_modules_by_class(
@@ -174,7 +174,7 @@ async def _started_modules_by_class(
             CurricularAssignment.class_id.in_(class_ids),
         )
     )
-    assignment_class = {assignment_id: class_id for assignment_id, class_id in rows.all()}
+    assignment_class = dict(rows.all())
     executed = await load_executed_minutes(db, organization_id, list(assignment_class))
     started: dict[int, set[int]] = defaultdict(set)
     for assignment_id, modules in executed.items():

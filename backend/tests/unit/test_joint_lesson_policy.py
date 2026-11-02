@@ -57,7 +57,6 @@ def test_empty_module_list_is_rejected():
 
 def test_module_not_selected_in_a_class_is_rejected():
     violation = policy.validate_modules_selected(
-        "Português",
         [_facts(1, selected=(1,)), _facts(2, selected=(1, 2))],
         [1, 2],
         MODULE_NAMES,

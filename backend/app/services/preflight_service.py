@@ -24,6 +24,9 @@ from app.services.availability_matrix_service import AvailabilityMatrixInspector
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
 
+COURSES_ROUTE = "/courses"
+ROOMS_ROUTE = "/rooms"
+
 logger = structlog.get_logger(__name__)
 
 
@@ -500,7 +503,7 @@ async def _validate_room_requirements(
                 code="NO_ELIGIBLE_ROOM",
                 severity="BLOCKER",
                 message=_room_issue_message(context),
-                route="/rooms",
+                route=ROOMS_ROUTE,
                 context=context,
             )
         )
@@ -586,7 +589,7 @@ def _joint_requirements_from_rows(
                     first.required_room_type_name,
                     required_capacity,
                 ),
-                route="/rooms",
+                route=ROOMS_ROUTE,
             )
         )
     return issues
@@ -594,7 +597,7 @@ def _joint_requirements_from_rows(
 
 def _joint_group_route(members) -> str:
     if not members:
-        return "/courses"
+        return COURSES_ROUTE
     member = members[0]
     return f"/courses/{member.course_id}/classes/{member.class_id}/subjects"
 
@@ -710,7 +713,7 @@ class PreflightService:
                     code="MISSING_CLASSES",
                     severity="BLOCKER",
                     message="Nenhuma turma ativa registada.",
-                    route="/courses",
+                    route=COURSES_ROUTE,
                 )
             )
 
@@ -728,7 +731,7 @@ class PreflightService:
                     code="MISSING_ROOMS",
                     severity="BLOCKER",
                     message="Nenhuma sala configurada.",
-                    route="/rooms",
+                    route=ROOMS_ROUTE,
                 )
             )
 
@@ -742,7 +745,7 @@ class PreflightService:
                     code="MISSING_ALLOCATIONS",
                     severity="BLOCKER",
                     message="Nenhuma disciplina atribuída a turmas/professores.",
-                    route="/courses",
+                    route=COURSES_ROUTE,
                 )
             )
         else:

@@ -375,7 +375,7 @@ async def _lock_member_logs(
     db: AsyncSession, organization_id: int, log_ids: Iterable[int]
 ) -> dict[int, SchedulerLessonLogV1]:
     """Lock member logs by ``id`` and refresh their facts (tenant scoped)."""
-    identifiers = sorted({log_id for log_id in log_ids})
+    identifiers = sorted(set(log_ids))
     if not identifiers:
         return {}
     rows = (
@@ -581,11 +581,8 @@ async def _items(
                 ),
                 "decided_by_membership_id": log.decided_by_membership_id,
                 "decided_by_membership_name": None,
-                "decided_at": (
-                    log.decided_at
-                    if log.decided_at is not None
-                    else (log.logged_at if log.decision is not None else None)
-                ),
+                "decided_at": log.decided_at
+                or (log.logged_at if log.decision is not None else None),
                 "revoked_at": log.revoked_at
                 or (log.updated_at if log.status == "REVOKED" else None),
                 "revoked_by_membership_id": (
@@ -2081,7 +2078,7 @@ async def cancel_occurrence(
     found = await _find_item(db, organization_id, occurrence_id, moment)
     if found is None:
         raise _error(404, OCCURRENCE_NOT_FOUND)
-    item, year, _ = found
+    _, year, _ = found
     # Lock the school-year state row before any mutable log row (state -> logs).
     await lock_school_year_state(db, organization_id, year.id)
     log = await db.scalar(

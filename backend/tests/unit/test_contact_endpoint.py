@@ -153,28 +153,16 @@ async def test_body_limit_does_not_apply_to_other_endpoint(fake_service):
 
 
 @pytest.mark.asyncio
-async def test_contact_limit_rejects_sixth_request(fake_service):
-    original_storage, original_limiter, original_enabled = (
-        limiter._storage,
-        limiter._limiter,
-        limiter.enabled,
-    )
+async def test_contact_limit_rejects_sixth_request(fake_service, monkeypatch):
     memory_storage = MemoryStorage()
-    limiter._storage = memory_storage
-    limiter._limiter = FixedWindowRateLimiter(memory_storage)
-    limiter.enabled = True
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=app, client=("127.0.0.1", 1234)),
-            base_url="http://test",
-        ) as client:
-            for _ in range(5):
-                assert (await client.post("/api/v1/contact", json=PAYLOAD)).status_code == 204
-            assert (await client.post("/api/v1/contact", json=PAYLOAD)).status_code == 429
-    finally:
-        limiter._storage, limiter._limiter, limiter.enabled = (
-            original_storage,
-            original_limiter,
-            original_enabled,
-        )
+    monkeypatch.setattr(limiter, "_storage", memory_storage)
+    monkeypatch.setattr(limiter, "_limiter", FixedWindowRateLimiter(memory_storage))
+    monkeypatch.setattr(limiter, "enabled", True)
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("127.0.0.1", 1234)),
+        base_url="http://test",
+    ) as client:
+        for _ in range(5):
+            assert (await client.post("/api/v1/contact", json=PAYLOAD)).status_code == 204
+        assert (await client.post("/api/v1/contact", json=PAYLOAD)).status_code == 429
     assert len(fake_service.calls) == 5

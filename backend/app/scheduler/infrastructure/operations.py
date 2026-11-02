@@ -57,6 +57,9 @@ PROPOSAL_PREVIEW_BLOCK = "proposal_preview"
 UNAPPROVED_LOG_STATUSES = ("SUBMITTED", "REJECTED")
 
 
+LESSON_NOT_FOUND_MESSAGE = "Aula não encontrada."
+
+
 class OperationsError(ValueError):
     """A school operation cannot be applied to the current v1 state."""
 
@@ -776,7 +779,9 @@ async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int)
         )
     )
     if lesson is None:
-        raise OperationsError("scheduler_lesson_not_found", "Aula não encontrada.", status_code=404)
+        raise OperationsError(
+            "scheduler_lesson_not_found", LESSON_NOT_FOUND_MESSAGE, status_code=404
+        )
     assignment = await db.scalar(
         select(CurricularAssignment).where(
             CurricularAssignment.id == lesson.assignment_id,
@@ -784,7 +789,9 @@ async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int)
         )
     )
     if assignment is None:
-        raise OperationsError("scheduler_lesson_not_found", "Aula não encontrada.", status_code=404)
+        raise OperationsError(
+            "scheduler_lesson_not_found", LESSON_NOT_FOUND_MESSAGE, status_code=404
+        )
     slices = tuple(
         (
             await db.scalars(
@@ -1204,7 +1211,9 @@ async def record_lesson_log(
         db, organization_id, [row.assignment_id for row in siblings]
     )
     if any(row.assignment_id not in assignments for row in siblings):
-        raise OperationsError("scheduler_lesson_not_found", "Aula não encontrada.", status_code=404)
+        raise OperationsError(
+            "scheduler_lesson_not_found", LESSON_NOT_FOUND_MESSAGE, status_code=404
+        )
     class_by_lesson = {row.id: assignments[row.assignment_id].class_id for row in siblings}
     class_ids = sorted(set(class_by_lesson.values()))
     absent = _resolve_absent_classes(absent_class_ids, class_ids, joint=len(siblings) > 1)

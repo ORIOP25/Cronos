@@ -48,7 +48,7 @@ async def download_template(
     )
 
 
-@router.post("/validate", response_model=schemas.BulkImportValidationResponse)
+@router.post("/validate")
 async def validate_import(
     request: schemas.BulkImportFilesRequest,
     db: deps.DbSession,
@@ -59,7 +59,6 @@ async def validate_import(
 
 @router.post(
     "/commit",
-    response_model=schemas.BulkImportCommitResponse,
     status_code=201,
 )
 async def commit_import(

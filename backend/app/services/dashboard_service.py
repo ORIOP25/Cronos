@@ -524,7 +524,7 @@ def _get_v1_schedule_health(
     ).first()
     if version is None:
         return None
-    version_id, school_year_id = version
+    version_id, _ = version
     rows = db.execute(
         select(
             SchedulerLessonV1.id.label("lesson_id"),

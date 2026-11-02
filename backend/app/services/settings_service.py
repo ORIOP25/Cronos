@@ -361,18 +361,15 @@ async def upsert_grid_settings(
     changed_by_membership_id: int | None = None,
 ) -> models.OrganizationGridSettings:
     """Legacy transactional wrapper for lunch settings."""
-    try:
-        settings, _ = await prepare_grid_settings(
-            db,
-            organization_id,
-            data,
-            changed_by_membership_id=changed_by_membership_id,
-        )
-        await db.flush()
-        await db.refresh(settings)
-        return settings
-    except Exception:
-        raise
+    settings, _ = await prepare_grid_settings(
+        db,
+        organization_id,
+        data,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    await db.flush()
+    await db.refresh(settings)
+    return settings
 
 
 async def prepare_grid_settings(
@@ -457,31 +454,28 @@ async def save_and_regenerate_grid(
     changed_by_membership_id: int | None = None,
 ) -> schemas.GridConfigurationResponse:
     """Commit lunch settings and a protected timetable-grid replacement atomically."""
-    try:
-        plan = await timeslot_service.preflight_grid_regeneration(
-            db,
-            command.timeslots,
-            organization_id,
-            changed_by_membership_id,
-        )
-        _, settings_changed = await prepare_grid_settings(
-            db,
-            organization_id,
-            command.grid_settings,
-            changed_by_membership_id,
-        )
-        generated_count = await timeslot_service.apply_grid_regeneration(
-            db,
-            plan,
-            changed_by_membership_id,
-        )
-        if plan.changed:
-            from app.services.availability_matrix_service import AvailabilityMatrixRepairService
+    plan = await timeslot_service.preflight_grid_regeneration(
+        db,
+        command.timeslots,
+        organization_id,
+        changed_by_membership_id,
+    )
+    _, settings_changed = await prepare_grid_settings(
+        db,
+        organization_id,
+        command.grid_settings,
+        changed_by_membership_id,
+    )
+    generated_count = await timeslot_service.apply_grid_regeneration(
+        db,
+        plan,
+        changed_by_membership_id,
+    )
+    if plan.changed:
+        from app.services.availability_matrix_service import AvailabilityMatrixRepairService
 
-            await AvailabilityMatrixRepairService.repair(db, organization_id=organization_id)
-        await db.flush()
-    except Exception:
-        raise
+        await AvailabilityMatrixRepairService.repair(db, organization_id=organization_id)
+    await db.flush()
 
     changed = settings_changed or plan.changed or plan.configuration_changed
     logger.info(

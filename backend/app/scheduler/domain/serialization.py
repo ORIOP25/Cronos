@@ -285,8 +285,7 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         ),
         assignments=tuple(_assignment_from_dict(row) for row in data["assignments"]),
         executed_minutes={
-            assignment_id: {module_id: minutes for module_id, minutes in rows}
-            for assignment_id, rows in data["executed_minutes"]
+            assignment_id: dict(rows) for assignment_id, rows in data["executed_minutes"]
         },
         blocked_dates=frozenset(date.fromisoformat(day) for day in data["blocked_dates"]),
         unavailable=tuple(_unavailability_from_dict(row) for row in data["unavailable"]),
@@ -301,14 +300,10 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
             RecoveryAllocation(row[0], row[1], row[2], row[3])
             for row in data.get("reservations", ())
         ),
-        open_debt_minutes={
-            claim_id: minutes for claim_id, minutes in data.get("open_debt_minutes", ())
-        },
-        claim_assignments={
-            claim_id: assignment_id for claim_id, assignment_id in data.get("claim_assignments", ())
-        },
+        open_debt_minutes=dict(data.get("open_debt_minutes", ())),
+        claim_assignments=dict(data.get("claim_assignments", ())),
         precedences=tuple(tuple(edge) for edge in data.get("precedences", ())),
-        claim_classes={claim_id: class_id for claim_id, class_id in data.get("claim_classes", ())},
+        claim_classes=dict(data.get("claim_classes", ())),
         active_version_id=data.get("active_version_id"),
         reserved_lesson_ids=frozenset(data.get("reserved_lesson_ids", ())),
         teacher_presence=tuple(

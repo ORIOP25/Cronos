@@ -97,7 +97,6 @@ async def upsert_org_settings(
 
 @router.get(
     "/settings/schedule-priorities",
-    response_model=schemas.SchedulePrioritiesRead,
     summary="Obter prioridades do horário",
 )
 async def get_schedule_priorities(
@@ -114,7 +113,6 @@ async def get_schedule_priorities(
 
 @router.put(
     "/settings/schedule-priorities",
-    response_model=schemas.SchedulePrioritiesRead,
     summary="Guardar prioridades do horário",
 )
 async def update_schedule_priorities(
@@ -236,7 +234,6 @@ async def upsert_grid_settings(
 
 @router.post(
     "/grid-settings/regenerate",
-    response_model=schemas.GridConfigurationResponse,
     summary="Guardar configuração e regenerar grelha atomicamente",
 )
 async def regenerate_grid_settings(
@@ -257,7 +254,6 @@ async def regenerate_grid_settings(
 
 @router.get(
     "/grid-configuration/",
-    response_model=schemas.GridConfigurationRead,
     summary="Obter a configuração da grelha visível (versão ativa)",
 )
 async def get_grid_configuration(
@@ -271,7 +267,6 @@ async def get_grid_configuration(
 
 @router.post(
     "/grid-changes/preview",
-    response_model=schemas.GridChangePreviewResponse,
     summary="Analisar uma alteração da grelha sem escrever dados",
 )
 async def preview_grid_change(
@@ -289,7 +284,6 @@ async def preview_grid_change(
 
 @router.post(
     "/grid-changes",
-    response_model=schemas.GridChangeProposalResponse,
     summary="Propor uma alteração da grelha e iniciar a geração",
 )
 async def create_grid_change(
@@ -348,7 +342,6 @@ async def create_grid_change(
 
 @router.get(
     "/grid-changes/pending",
-    response_model=schemas.GridChangePendingResponse | None,
     summary="Obter a proposta de grelha pendente",
 )
 async def get_pending_grid_change(
@@ -400,7 +393,6 @@ def _raise_calendar_event_error(exc: Exception) -> None:
 
 @router.post(
     "/calendar-events/preview",
-    response_model=schemas.CalendarEventChangePreviewRead,
     responses={409: {"description": "Evento desatualizado ou não encontrado"}},
     summary="Pré-visualizar as aulas afetadas por um fluxo de estágio",
 )

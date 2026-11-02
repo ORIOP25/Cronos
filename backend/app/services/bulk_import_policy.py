@@ -18,13 +18,21 @@ from typing import Literal
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 5 * 1024 * 1024
 MAX_LINES = 5_000
+TEACHER_NAME_HEADER = "Nome do professor"
+TEACHER_EMAIL_HEADER = "Email do professor"
+SUBJECT_NAME_HEADER = "Nome da disciplina"
+COURSE_ABBREVIATION_HEADER = "Sigla do curso"
+CLASS_NAME_HEADER = "Nome da turma"
+EXAMPLE_SUBJECT = "Disciplina de Exemplo"
+NO_DATA_MESSAGE = "Selecione um ficheiro com pelo menos uma linha real."
+FIELD_REQUIRED_MESSAGE = "Campo obrigatório."
 CLASS_AVAILABILITY = "class_availability"
 TEACHER_AVAILABILITY = "teacher_availability"
 TEACHER_PRESENCE = "teacher_presence"
 TEACHER_PRESENCE_FILENAME = "Cronos_PresencaProfessores_Template.csv"
 TEACHER_PRESENCE_HEADERS = (
-    "Nome do professor",
-    "Email do professor",
+    TEACHER_NAME_HEADER,
+    TEACHER_EMAIL_HEADER,
     "Hora de almoço",
     "Mínimo de horas por presença",
     "Furo máximo (horas)",
@@ -60,7 +68,7 @@ TEMPLATE_DEFINITIONS = {
     ),
     "subjects": TemplateDefinition(
         (
-            "Nome da disciplina",
+            SUBJECT_NAME_HEADER,
             "Tipo de sala",
             "Nome do módulo",
             "Código do módulo",
@@ -75,14 +83,14 @@ TEMPLATE_DEFINITIONS = {
             "module_hours",
             "module_order",
         ),
-        ("Disciplina de Exemplo", "Normal", "Módulo de Exemplo", "MOD-EXEMPLO", "30", "1"),
+        (EXAMPLE_SUBJECT, "Normal", "Módulo de Exemplo", "MOD-EXEMPLO", "30", "1"),
         "Cronos_DisciplinasEModulos_Template.csv",
     ),
     "courses": TemplateDefinition(
         (
-            "Sigla do curso",
+            COURSE_ABBREVIATION_HEADER,
             "Nome do curso",
-            "Nome da turma",
+            CLASS_NAME_HEADER,
             "Ano escolar",
             "Ano de início",
             "Ano de fim",
@@ -103,18 +111,18 @@ TEMPLATE_DEFINITIONS = {
         "Cronos_CursosETurmas_Template.csv",
     ),
     "teachers": TemplateDefinition(
-        ("Nome do professor", "Email do professor", "Nome da disciplina"),
+        (TEACHER_NAME_HEADER, TEACHER_EMAIL_HEADER, SUBJECT_NAME_HEADER),
         ("name", "email", "competency_subject"),
-        ("Professor de Exemplo", "professor.exemplo@example.invalid", "Disciplina de Exemplo"),
+        ("Professor de Exemplo", "professor.exemplo@example.invalid", EXAMPLE_SUBJECT),
         "Cronos_ProfessoresECompetencias_Template.csv",
     ),
     "assignments": TemplateDefinition(
-        ("Sigla do curso", "Nome da turma", "Nome da disciplina", "Email do professor"),
+        (COURSE_ABBREVIATION_HEADER, CLASS_NAME_HEADER, SUBJECT_NAME_HEADER, TEACHER_EMAIL_HEADER),
         ("course_abbreviation", "class_name", "subject_name", "teacher_email"),
         (
             "EXEMPLO",
             "Turma de Exemplo",
-            "Disciplina de Exemplo",
+            EXAMPLE_SUBJECT,
             "professor.exemplo@example.invalid",
         ),
         "Cronos_Atribuicoes_Template.csv",
@@ -479,14 +487,14 @@ class AvailabilityResource:
 AVAILABILITY_RESOURCES: dict[str, AvailabilityResource] = {
     CLASS_AVAILABILITY: AvailabilityResource(
         filename="Cronos_DisponibilidadeTurmas_Template.csv",
-        fixed_headers=("Sigla do curso", "Nome da turma", "Dia"),
+        fixed_headers=(COURSE_ABBREVIATION_HEADER, CLASS_NAME_HEADER, "Dia"),
         fields=("course_abbreviation", "class_name", "day"),
         values=lambda item: (item.course_abbreviation, item.name),
         sort_key=lambda item: (item.course_abbreviation, item.name),
     ),
     TEACHER_AVAILABILITY: AvailabilityResource(
         filename="Cronos_DisponibilidadeProfessores_Template.csv",
-        fixed_headers=("Nome do professor", "Email do professor", "Dia"),
+        fixed_headers=(TEACHER_NAME_HEADER, TEACHER_EMAIL_HEADER, "Dia"),
         fields=("teacher_name", "teacher_email", "day"),
         values=lambda item: (item.name, item.email),
         sort_key=lambda item: (item.name.casefold(), _email(item.email)),
@@ -708,9 +716,7 @@ def parse_resource_file(resource: str, filename: str, content_base64: str) -> Pa
                 )
             )
     if not rows:
-        issues.append(
-            _issue(resource, "no_data", "Selecione um ficheiro com pelo menos uma linha real.")
-        )
+        issues.append(_issue(resource, "no_data", NO_DATA_MESSAGE))
     return ParsedResourceFile(resource, filename, tuple(rows), tuple(issues), len(raw))
 
 
@@ -794,9 +800,7 @@ def _parse_availability_file(
         row["line"] = line
         rows.append(row)
     if not rows:
-        issues.append(
-            _issue(resource, "no_data", "Selecione um ficheiro com pelo menos uma linha real.")
-        )
+        issues.append(_issue(resource, "no_data", NO_DATA_MESSAGE))
     return ParsedResourceFile(
         resource,
         filename,
@@ -860,9 +864,7 @@ def _parse_teacher_presence_file(
         row["line"] = line
         rows.append(row)
     if not rows:
-        issues.append(
-            _issue(resource, "no_data", "Selecione um ficheiro com pelo menos uma linha real.")
-        )
+        issues.append(_issue(resource, "no_data", NO_DATA_MESSAGE))
     return ParsedResourceFile(resource, filename, tuple(rows), tuple(issues), decoded_bytes)
 
 
@@ -882,7 +884,11 @@ def _int_value(
     if not raw:
         issues.append(
             _issue(
-                resource, "field_required", "Campo obrigatório.", line=int(row["line"]), field=field
+                resource,
+                "field_required",
+                FIELD_REQUIRED_MESSAGE,
+                line=int(row["line"]),
+                field=field,
             )
         )
         return None
@@ -957,7 +963,7 @@ def _validate_rooms(
         capacity = _int_value(row, "rooms", "capacity", issues, minimum=1)
         if not name:
             issues.append(
-                _issue("rooms", "field_required", "Campo obrigatório.", line=line, field="name")
+                _issue("rooms", "field_required", FIELD_REQUIRED_MESSAGE, line=line, field="name")
             )
         type_issue = _room_type_issue("rooms", raw_type, line=line, field="type")
         if type_issue is not None:
@@ -1004,7 +1010,9 @@ def _validate_subjects(
         raw_type = _value(first, "required_room_type")
         if not name:
             issues.append(
-                _issue("subjects", "field_required", "Campo obrigatório.", line=line, field="name")
+                _issue(
+                    "subjects", "field_required", FIELD_REQUIRED_MESSAGE, line=line, field="name"
+                )
             )
         type_issue = _room_type_issue("subjects", raw_type, line=line, field="required_room_type")
         if type_issue is not None:
@@ -1163,14 +1171,14 @@ def _validate_courses(
                 _issue(
                     "courses",
                     "field_required",
-                    "Campo obrigatório.",
+                    FIELD_REQUIRED_MESSAGE,
                     line=line,
                     field="abbreviation",
                 )
             )
         if not name:
             issues.append(
-                _issue("courses", "field_required", "Campo obrigatório.", line=line, field="name")
+                _issue("courses", "field_required", FIELD_REQUIRED_MESSAGE, line=line, field="name")
             )
         if abbreviation in existing:
             issues.append(
@@ -1314,7 +1322,9 @@ def _validate_teachers(
         name = _value(first, "name")
         if not name:
             issues.append(
-                _issue("teachers", "field_required", "Campo obrigatório.", line=line, field="name")
+                _issue(
+                    "teachers", "field_required", FIELD_REQUIRED_MESSAGE, line=line, field="name"
+                )
             )
         if not _valid_email(email):
             issues.append(
@@ -1395,7 +1405,7 @@ def _validate_assignments(
                     _issue(
                         "assignments",
                         "field_required",
-                        "Campo obrigatório.",
+                        FIELD_REQUIRED_MESSAGE,
                         line=line,
                         field=field_name,
                     )

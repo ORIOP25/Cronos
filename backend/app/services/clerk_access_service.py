@@ -399,11 +399,10 @@ class ClerkAccessService:
         if not result.ok:
             return result
         raw = result.raw
-        item = (
-            raw.data[0]
-            if hasattr(raw, "data") and raw.data
-            else (None if hasattr(raw, "data") else raw)
-        )
+        if hasattr(raw, "data"):
+            item = raw.data[0] if raw.data else None
+        else:
+            item = raw
         return ClerkAccessResult(
             membership_id=getattr(item, "id", None),
             user_id=clerk_user_id,

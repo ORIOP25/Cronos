@@ -45,13 +45,21 @@ JOB_TERMINAL_STATUSES = (
 )
 JOB_STRATEGIES = ("COMPLETE_GENERATION", "ADAPTIVE_RECOVERY")
 PROPOSAL_STATUSES = ("PENDING", "APPROVED", "REJECTED", "STALE", "SUPERSEDED")
+FK_ORG_ID = "organization.id"
+POSITIVE_REVISION = "revision > 0"
+NON_EMPTY_REASON = "length(trim(reason)) > 0"
+
+
+def _columns(table: str, *names: str) -> list[str]:
+    """Qualified column names of one table, for composite foreign keys."""
+    return [f"{table}.{name}" for name in names]
 
 
 class CurricularAssignment(Base):
     __tablename__ = "curricular_assignment"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     class_id: Mapped[int] = mapped_column(Integer, nullable=False)
     subject_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -60,22 +68,22 @@ class CurricularAssignment(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id"],
-            ["scheduler_school_year.organization_id", "scheduler_school_year.id"],
+            _columns("scheduler_school_year", "organization_id", "id"),
             name="fk_curricular_assignment_year_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "class_id"],
-            ["class.organization_id", "class.id"],
+            _columns("class", "organization_id", "id"),
             name="fk_curricular_assignment_class_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "subject_id"],
-            ["subject.organization_id", "subject.id"],
+            _columns("subject", "organization_id", "id"),
             name="fk_curricular_assignment_subject_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "teacher_id"],
-            ["teacher.organization_id", "teacher.id"],
+            _columns("teacher", "organization_id", "id"),
             name="fk_curricular_assignment_teacher_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_assignment_org_id"),
@@ -99,7 +107,7 @@ class CurricularRequirement(Base):
     __tablename__ = "curricular_requirement"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
     module_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -112,12 +120,12 @@ class CurricularRequirement(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "assignment_id"],
-            ["curricular_assignment.organization_id", "curricular_assignment.id"],
+            _columns("curricular_assignment", "organization_id", "id"),
             name="fk_curricular_requirement_assignment_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "module_id"],
-            ["module.organization_id", "module.id"],
+            _columns("module", "organization_id", "id"),
             name="fk_curricular_requirement_module_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_requirement_org_id"),
@@ -132,7 +140,7 @@ class CurricularExecution(Base):
     __tablename__ = "curricular_execution"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
     origin: Mapped[str] = mapped_column(String(160), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -145,25 +153,25 @@ class CurricularExecution(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "assignment_id"],
-            ["curricular_assignment.organization_id", "curricular_assignment.id"],
+            _columns("curricular_assignment", "organization_id", "id"),
             name="fk_curricular_execution_assignment_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "author_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_curricular_execution_author_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "reversal_of_id"],
-            ["curricular_execution.organization_id", "curricular_execution.id"],
+            _columns("curricular_execution", "organization_id", "id"),
             name="fk_curricular_execution_reversal_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_execution_org_id"),
         UniqueConstraint(
             "organization_id", "origin", "revision", name="uq_curricular_execution_origin_revision"
         ),
-        CheckConstraint("revision > 0", name="ck_curricular_execution_revision_positive"),
-        CheckConstraint("length(trim(reason)) > 0", name="ck_curricular_execution_reason_nonempty"),
+        CheckConstraint(POSITIVE_REVISION, name="ck_curricular_execution_revision_positive"),
+        CheckConstraint(NON_EMPTY_REASON, name="ck_curricular_execution_reason_nonempty"),
         CheckConstraint("length(trim(origin)) > 0", name="ck_curricular_execution_origin_nonempty"),
         CheckConstraint(
             "reversal_of_id IS NULL OR reversal_of_id <> id",
@@ -182,7 +190,7 @@ class CurricularExecutionCredit(Base):
     __tablename__ = "curricular_execution_credit"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     execution_id: Mapped[int] = mapped_column(Integer, nullable=False)
     module_id: Mapped[int] = mapped_column(Integer, nullable=False)
     offset_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -191,12 +199,12 @@ class CurricularExecutionCredit(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "execution_id"],
-            ["curricular_execution.organization_id", "curricular_execution.id"],
+            _columns("curricular_execution", "organization_id", "id"),
             name="fk_curricular_execution_credit_execution_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "module_id"],
-            ["module.organization_id", "module.id"],
+            _columns("module", "organization_id", "id"),
             name="fk_curricular_execution_credit_module_org",
         ),
         UniqueConstraint("execution_id", "module_id", name="uq_curricular_execution_credit_module"),
@@ -209,7 +217,7 @@ class CurricularDebt(Base):
     __tablename__ = "curricular_debt"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
     origin: Mapped[str] = mapped_column(String(160), nullable=False)
     origin_revision: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -222,12 +230,12 @@ class CurricularDebt(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "assignment_id"],
-            ["curricular_assignment.organization_id", "curricular_assignment.id"],
+            _columns("curricular_assignment", "organization_id", "id"),
             name="fk_curricular_debt_assignment_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "author_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_curricular_debt_author_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_debt_org_id"),
@@ -239,7 +247,7 @@ class CurricularDebt(Base):
         ),
         CheckConstraint("origin_revision > 0", name="ck_curricular_debt_revision_positive"),
         CheckConstraint("created_minutes > 0", name="ck_curricular_debt_minutes_positive"),
-        CheckConstraint("length(trim(reason)) > 0", name="ck_curricular_debt_reason_nonempty"),
+        CheckConstraint(NON_EMPTY_REASON, name="ck_curricular_debt_reason_nonempty"),
         Index(
             "ix_curricular_debt_assignment_origin",
             "organization_id",
@@ -253,7 +261,7 @@ class CurricularDebtRevision(Base):
     __tablename__ = "curricular_debt_revision"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     debt_id: Mapped[int] = mapped_column(Integer, nullable=False)
     origin: Mapped[str] = mapped_column(String(160), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -265,23 +273,21 @@ class CurricularDebtRevision(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "debt_id"],
-            ["curricular_debt.organization_id", "curricular_debt.id"],
+            _columns("curricular_debt", "organization_id", "id"),
             name="fk_curricular_debt_revision_debt_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "author_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_curricular_debt_revision_author_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_debt_revision_org_id"),
         UniqueConstraint(
             "debt_id", "origin", "revision", name="uq_curricular_debt_revision_origin"
         ),
-        CheckConstraint("revision > 0", name="ck_curricular_debt_revision_number_positive"),
+        CheckConstraint(POSITIVE_REVISION, name="ck_curricular_debt_revision_number_positive"),
         CheckConstraint("delta_minutes <> 0", name="ck_curricular_debt_revision_nonzero"),
-        CheckConstraint(
-            "length(trim(reason)) > 0", name="ck_curricular_debt_revision_reason_nonempty"
-        ),
+        CheckConstraint(NON_EMPTY_REASON, name="ck_curricular_debt_revision_reason_nonempty"),
     )
 
 
@@ -289,7 +295,7 @@ class CurricularDebtSettlement(Base):
     __tablename__ = "curricular_debt_settlement"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     debt_id: Mapped[int] = mapped_column(Integer, nullable=False)
     execution_id: Mapped[int] = mapped_column(Integer, nullable=False)
     minutes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -298,17 +304,17 @@ class CurricularDebtSettlement(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "debt_id"],
-            ["curricular_debt.organization_id", "curricular_debt.id"],
+            _columns("curricular_debt", "organization_id", "id"),
             name="fk_curricular_debt_settlement_debt_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "execution_id"],
-            ["curricular_execution.organization_id", "curricular_execution.id"],
+            _columns("curricular_execution", "organization_id", "id"),
             name="fk_curricular_debt_settlement_execution_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "reversal_of_id"],
-            ["curricular_debt_settlement.organization_id", "curricular_debt_settlement.id"],
+            _columns("curricular_debt_settlement", "organization_id", "id"),
             name="fk_curricular_debt_settlement_reversal_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_debt_settlement_org_id"),
@@ -325,7 +331,7 @@ class SchedulerVersionV1(Base):
     __tablename__ = "scheduler_version_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     origin: Mapped[str] = mapped_column(String(160), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -337,16 +343,12 @@ class SchedulerVersionV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id"],
-            ["scheduler_school_year.organization_id", "scheduler_school_year.id"],
+            _columns("scheduler_school_year", "organization_id", "id"),
             name="fk_scheduler_version_v1_year_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "previous_version_id"],
-            [
-                "scheduler_version_v1.organization_id",
-                "scheduler_version_v1.school_year_id",
-                "scheduler_version_v1.id",
-            ],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_version_v1_previous",
         ),
         UniqueConstraint(
@@ -378,7 +380,7 @@ class SchedulerLessonV1(Base):
     __tablename__ = "scheduler_lesson_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     version_id: Mapped[int] = mapped_column(Integer, nullable=False)
     assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -395,34 +397,22 @@ class SchedulerLessonV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "version_id"],
-            [
-                "scheduler_version_v1.organization_id",
-                "scheduler_version_v1.school_year_id",
-                "scheduler_version_v1.id",
-            ],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_v1_version",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "assignment_id"],
-            [
-                "curricular_assignment.organization_id",
-                "curricular_assignment.school_year_id",
-                "curricular_assignment.id",
-            ],
+            _columns("curricular_assignment", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_v1_assignment",
         ),
         ForeignKeyConstraint(
             ["organization_id", "room_id"],
-            ["room.organization_id", "room.id"],
+            _columns("room", "organization_id", "id"),
             name="fk_scheduler_lesson_v1_room",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "source_lesson_id"],
-            [
-                "scheduler_lesson_v1.organization_id",
-                "scheduler_lesson_v1.school_year_id",
-                "scheduler_lesson_v1.id",
-            ],
+            _columns("scheduler_lesson_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_v1_source",
         ),
         UniqueConstraint(
@@ -484,7 +474,7 @@ class SchedulerLessonSliceV1(Base):
     __tablename__ = "scheduler_lesson_slice_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     lesson_id: Mapped[int] = mapped_column(Integer, nullable=False)
     module_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -494,16 +484,12 @@ class SchedulerLessonSliceV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "lesson_id"],
-            [
-                "scheduler_lesson_v1.organization_id",
-                "scheduler_lesson_v1.school_year_id",
-                "scheduler_lesson_v1.id",
-            ],
+            _columns("scheduler_lesson_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_slice_v1_lesson",
         ),
         ForeignKeyConstraint(
             ["organization_id", "module_id"],
-            ["module.organization_id", "module.id"],
+            _columns("module", "organization_id", "id"),
             name="fk_scheduler_lesson_slice_v1_module",
         ),
         UniqueConstraint("lesson_id", "module_id", name="uq_scheduler_lesson_slice_v1_module"),
@@ -516,7 +502,7 @@ class SchedulerRecoveryReservationV1(Base):
     __tablename__ = "scheduler_recovery_reservation_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     version_id: Mapped[int] = mapped_column(Integer, nullable=False)
     assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -527,36 +513,26 @@ class SchedulerRecoveryReservationV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "version_id", "lesson_id"],
-            [
-                "scheduler_lesson_v1.organization_id",
-                "scheduler_lesson_v1.school_year_id",
-                "scheduler_lesson_v1.version_id",
-                "scheduler_lesson_v1.id",
-            ],
+            _columns(
+                "scheduler_lesson_v1", "organization_id", "school_year_id", "version_id", "id"
+            ),
             name="fk_scheduler_recovery_reservation_v1_lesson",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "assignment_id", "lesson_id"],
-            [
-                "scheduler_lesson_v1.organization_id",
-                "scheduler_lesson_v1.school_year_id",
-                "scheduler_lesson_v1.assignment_id",
-                "scheduler_lesson_v1.id",
-            ],
+            _columns(
+                "scheduler_lesson_v1", "organization_id", "school_year_id", "assignment_id", "id"
+            ),
             name="fk_scheduler_recovery_reservation_v1_lesson_assignment",
         ),
         ForeignKeyConstraint(
             ["organization_id", "assignment_id", "debt_id"],
-            [
-                "curricular_debt.organization_id",
-                "curricular_debt.assignment_id",
-                "curricular_debt.id",
-            ],
+            _columns("curricular_debt", "organization_id", "assignment_id", "id"),
             name="fk_scheduler_recovery_reservation_v1_debt_assignment",
         ),
         ForeignKeyConstraint(
             ["organization_id", "debt_id"],
-            ["curricular_debt.organization_id", "curricular_debt.id"],
+            _columns("curricular_debt", "organization_id", "id"),
             name="fk_scheduler_recovery_reservation_v1_debt",
         ),
         UniqueConstraint(
@@ -600,36 +576,32 @@ class SchedulerLessonLogV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "lesson_id"],
-            [
-                "scheduler_lesson_v1.organization_id",
-                "scheduler_lesson_v1.school_year_id",
-                "scheduler_lesson_v1.id",
-            ],
+            _columns("scheduler_lesson_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_log_v1_lesson",
         ),
         ForeignKeyConstraint(
             ["organization_id", "logged_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_lesson_log_v1_author_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "decided_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_lesson_log_v1_decider_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "revoked_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_lesson_log_v1_revoker_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "reviewed_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_lesson_log_v1_reviewer_org",
         ),
         UniqueConstraint("lesson_id", name="uq_scheduler_lesson_log_v1_lesson"),
         UniqueConstraint("organization_id", "id", name="uq_scheduler_lesson_log_v1_org_id"),
-        CheckConstraint("revision > 0", name="ck_scheduler_lesson_log_v1_revision"),
+        CheckConstraint(POSITIVE_REVISION, name="ck_scheduler_lesson_log_v1_revision"),
         CheckConstraint(
             "status IN ('COMPLETED', 'OCCURRENCE', 'REVOKED', 'SUBMITTED', 'REJECTED')",
             name="ck_scheduler_lesson_log_v1_status",
@@ -649,7 +621,7 @@ class SchedulerJobV1(Base):
     __tablename__ = "scheduler_job_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     strategy: Mapped[str] = mapped_column(String(30), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -676,26 +648,22 @@ class SchedulerJobV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id"],
-            ["scheduler_school_year.organization_id", "scheduler_school_year.id"],
+            _columns("scheduler_school_year", "organization_id", "id"),
             name="fk_scheduler_job_v1_year_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "requested_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_job_v1_requester_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "base_version_id"],
-            [
-                "scheduler_version_v1.organization_id",
-                "scheduler_version_v1.school_year_id",
-                "scheduler_version_v1.id",
-            ],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_job_v1_base_version",
         ),
         ForeignKeyConstraint(
             ["organization_id", "grid_version_id"],
-            ["grid_version.organization_id", "grid_version.id"],
+            _columns("grid_version", "organization_id", "id"),
             name="fk_scheduler_job_v1_grid_version_tenant_scoped",
             ondelete="RESTRICT",
         ),
@@ -706,7 +674,7 @@ class SchedulerJobV1(Base):
         UniqueConstraint(
             "organization_id", "origin", "revision", name="uq_scheduler_job_v1_origin_revision"
         ),
-        CheckConstraint("revision > 0", name="ck_scheduler_job_v1_revision_positive"),
+        CheckConstraint(POSITIVE_REVISION, name="ck_scheduler_job_v1_revision_positive"),
         CheckConstraint("attempt_token > 0", name="ck_scheduler_job_v1_attempt_positive"),
         CheckConstraint(
             "strategy IN (" + ", ".join(f"'{value}'" for value in JOB_STRATEGIES) + ")",
@@ -746,7 +714,7 @@ class SchedulerProposalV1(Base):
     __tablename__ = "scheduler_proposal_v1"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"), nullable=False)
+    organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID), nullable=False)
     school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
     job_id: Mapped[int] = mapped_column(Integer, nullable=False)
     version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -766,39 +734,27 @@ class SchedulerProposalV1(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id"],
-            ["scheduler_school_year.organization_id", "scheduler_school_year.id"],
+            _columns("scheduler_school_year", "organization_id", "id"),
             name="fk_scheduler_proposal_v1_year_org",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "job_id"],
-            [
-                "scheduler_job_v1.organization_id",
-                "scheduler_job_v1.school_year_id",
-                "scheduler_job_v1.id",
-            ],
+            _columns("scheduler_job_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_proposal_v1_job",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "version_id"],
-            [
-                "scheduler_version_v1.organization_id",
-                "scheduler_version_v1.school_year_id",
-                "scheduler_version_v1.id",
-            ],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_proposal_v1_version",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "base_version_id"],
-            [
-                "scheduler_version_v1.organization_id",
-                "scheduler_version_v1.school_year_id",
-                "scheduler_version_v1.id",
-            ],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_proposal_v1_base_version",
         ),
         ForeignKeyConstraint(
             ["organization_id", "decided_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            _columns("organization_membership", "organization_id", "id"),
             name="fk_scheduler_proposal_v1_decider_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_scheduler_proposal_v1_org_id"),
