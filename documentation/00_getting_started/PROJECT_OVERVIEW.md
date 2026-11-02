@@ -32,7 +32,7 @@ Schedules must account for resource conflicts, availability, calendar events, ex
 | Frontend | Public site, authenticated UI, client state | React 19, Vite 8, CoreUI, TanStack Query |
 | Scheduler | Complete generation and adaptive repair | Google OR-Tools CP-SAT |
 | Worker | Background generation jobs | Celery and Redis |
-| Beat | Hourly member reconciliation | Celery Beat and Redis |
+| Beat | Hourly member reconciliation, daily privacy maintenance, and the 60-second supervisor | Celery Beat (inside the supervisor) and Redis |
 | Database | Tenant data, RLS, audit records | PostgreSQL 18 |
 | Identity | Users, organizations, roles, webhooks | Clerk |
 

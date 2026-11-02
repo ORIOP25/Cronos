@@ -27,10 +27,10 @@ MeuProjeto/
 │   └── skills/                   # Claude Code adapters that point to .agents/skills
 ├── .github/                      # GitHub Action workflows and agent definitions
 │   ├── agents/                   # Agent_Cronos.md router
-│   ├── workflows/                # ci.yml and deploy-check.yml
+│   ├── workflows/                # ci.yml, nightly.yml and deploy-check.yml
 │   └── dependabot.yml            # Automated dependency update configuration
 ├── backend/                      # Python FastAPI application
-│   ├── alembic/                  # Linear chain from the frozen 0001_scheduler_v1_baseline (currently 0004_joint_lesson_groups)
+│   ├── alembic/                  # Linear chain from the frozen 0001_scheduler_v1_baseline (one revision per feature)
 │   ├── app/                      # Backend application source
 │   │   ├── api/                  # API routers (v1 endpoints)
 │   │   ├── contact/              # Contact service, ports, and provider gateways
@@ -83,6 +83,9 @@ MeuProjeto/
 │   └── 09_ops_observability/     # Local runtime, cloud operations, and runbooks
 ├── scripts/                      # Root test and quality runners
 │   ├── test.mjs                  # Unified local and CI test runner
+│   ├── test-plan.mjs             # Selects the CI jobs and browser specs a change needs
+│   ├── ci-budget.mjs             # Time budget of each pull request job
+│   ├── ci-minutes.mjs            # Billed GitHub Actions minutes report
 │   ├── loc-report.mjs            # Measured lines-of-code report
 │   └── sanitize-test-artifacts.mjs # Test artifact sanitizer
 ├── .env.example                  # Template root environment variable file
@@ -193,7 +196,7 @@ Invariants: one solver at a time; lock school state before job or proposal; appr
 | Tests | `integration/committed/test_scheduler_v1_occurrences.py`, `test_scheduler_v1_operations.py`; `unit/test_lesson_time_rule.py`; `frontend/src/test/OccurrencesTabs.test.jsx`, `LessonLogModal.test.jsx`; `frontend/e2e/operations/weekly-operations.spec.js` |
 | Guides | [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md), [Occurrence Reconciliation](../09_ops_observability/OCCURRENCE_RECONCILIATION.md) |
 
-Invariants: only `GAP` or `SUBSTITUTED` creates debt; execution only after the lesson ends; a submitted week is frozen.
+Invariants: only `GAP` or `SUBSTITUTED` creates debt; execution only after the lesson ends; a `SUBMITTED` lesson is not executed until an administrator approves it.
 
 ### Hour debt, progress, and lesson approval
 
@@ -221,6 +224,20 @@ Invariants: `OPEN` -> `SUBMITTED` -> `APPROVED`, admins reopen; history is appen
 | Guide | [Operational Dashboard](../04_operational_features/OPERATIONAL_DASHBOARD.md) |
 
 Invariants: insights read only the active school year and active schedule version; each debt claim stays at or above zero.
+
+### Public class timetable
+
+| Layer | Location |
+| :--- | :--- |
+| Pages | `pages/PublicTimetable.jsx` (`/horario/:token`); switch and link in `features/schoolConfig/PublicTimetableSection.jsx` (`/config`) |
+| Hooks | `features/publicTimetable/data.js`; `features/schoolConfig/data.js` |
+| Endpoints | `api/v1/endpoints/public_timetable.py` (`/public/timetables/{token}`, `/week`); `org_settings.py` (`/school/...` switch) |
+| Services | `services/public_timetable_service.py`, `settings_service.py`; pure projection `scheduler/domain/public_timetable.py` |
+| Persistence | `organization_settings.public_timetable_enabled` and `public_timetable_token`; `app_security.resolve_public_timetable_organization` |
+| Tests | `unit/test_public_timetable_projection.py`; `integration/committed/test_public_timetable_api.py`, `test_public_timetable_settings_api.py`; `frontend/src/test/PublicTimetable.test.jsx`, `SchoolConfigPublicTimetable.test.jsx`; `frontend/e2e/public-timetable/public-timetable.spec.js` |
+| Guide | [Public Class Timetable Tech Spec](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md) |
+
+Invariants: the link is off by default; the token is secret and unique per school; the page shows subject and room only, and never a teacher.
 
 ### Curriculum catalog
 

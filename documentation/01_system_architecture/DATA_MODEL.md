@@ -50,6 +50,14 @@ Separate scheduler v1 records preserve curricular demand, execution evidence, de
 
 `joint_lesson_group` is one joint lesson: a subject, its member class/subject links and its joint modules. `joint_lesson_group_member` has primary key `(organization_id, class_subject_link_id)`, so a link belongs to at most one group. `joint_lesson_group_module` has primary key `(organization_id, group_id, module_id)`. The member and module foreign keys do not cascade, so the database refuses removing a link or module that a joint lesson uses. The migration `0004_joint_lesson_groups` creates the three tables and adds `scheduler_lesson_v1.teaching_unit_key` (backfilled as `A:{assignment_id}`); the lesson identity becomes `(version_id, stable_key, assignment_id)` so sibling lessons of a joint lesson share a `stable_key`. See [Professional Education](../02_domain_model/PROFESSIONAL_EDUCATION.md).
 
+`teacher` carries the presence rule: `lunch_required`, `minimum_presence_hours` and `maximum_presence_gap_hours` (migration `0005_teacher_presence`). The two hour columns are both null or both set. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
+
+`organization_settings.schedule_priorities` is a nullable JSONB column (migration `0008_schedule_priorities`); null means the default priorities. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
+
+`organization_settings.public_timetable_enabled` (default `false`) and the unique `public_timetable_token` hold the public class timetable link (migration `0010_public_class_timetable`). The `app_security.resolve_public_timetable_organization` function resolves a token to its organization without a tenant context. See the [Public Class Timetable Tech Spec](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
+
+`lesson_log` and `scheduler_lesson_log_v1` carry `reviewed_at`, `reviewed_by_membership_id` and `rejection_reason` (migration `0009_lesson_approval`). The migration dropped `teacher_weekly_timesheet`. See [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
+
 ## Data or Request Flow
 
 ```mermaid
@@ -134,7 +142,7 @@ erDiagram
 - ORM models: `backend/app/models.py`
 - Scheduler v1 models: `backend/app/scheduler/infrastructure/models.py`
 - Schemas: `backend/app/schemas.py`
-- Migrations: `backend/alembic/versions/` holds the baseline `0001_scheduler_v1_baseline`, a PostgreSQL 18 SQL schema dump, and the linear chain that stacks on it, including `0002_class_subject_modules`, `0003_class_availability` and `0004_joint_lesson_groups`.
+- Migrations: `backend/alembic/versions/` holds the baseline `0001_scheduler_v1_baseline`, a PostgreSQL 18 SQL schema dump, and the linear chain that stacks on it, one revision per feature after the baseline (for example `0002_class_subject_modules` and `0010_public_class_timetable`). The directory owns the full list.
 - RLS tests: `backend/tests/contracts/test_rls_database_policies.py`
 - Integrity tests: `backend/tests/integration/committed/test_tenant_isolation_complete.py`
 

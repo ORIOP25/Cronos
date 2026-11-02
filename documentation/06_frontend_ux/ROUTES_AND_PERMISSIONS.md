@@ -42,7 +42,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/rooms` | `Rooms.jsx` | Admin | Room catalog management |
 | `/absences` | `Occurrences.jsx` | Admin | Occurrence and substitution management |
 | `/lesson-approvals` | `LessonApprovals.jsx` | Admin | Approve or reject lessons that teachers sent, one at a time or all of one teacher |
-| `/my-schedules` | `MySchedules.jsx` | Teacher | Personal schedule, logs, and week submission |
+| `/my-schedules` | `MySchedules.jsx` | Teacher | Personal schedule and lesson logs; the teacher sends each lesson for approval |
 | `/my-availability` | `MyAvailability.jsx` | Teacher | Teacher availability grid |
 | `/my-progress` | `MyProgress.jsx` | Teacher | Teacher assigned class progress |
 | `/config` | `SchoolConfig.jsx` | Admin | School parameters & shift settings; the post-Foundation settings surface for administrators |

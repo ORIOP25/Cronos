@@ -4,12 +4,12 @@ This section documents the Cronos scheduler v1: complete annual generation, adap
 
 The scheduler v1 is active in production. The original execution plan and work breakdown (packages W00–W14) were removed once delivered; they remain in git history. Their binding product decisions now live in section 1.1 of the technical specification.
 
-Administrators can configure eleven schedule criteria with five priority levels per organization. The scheduler records each proposal's measured values and, for updates, the published schedule's values. When construction cannot follow the configured priorities, the proposal warning reports that directly and does not say the fallback used recommended values. The [Schedule Priorities Tech Spec](SCHEDULE_PRIORITIES_TECH_SPEC.md) defines the settings, fallback behavior, metrics, and UI contract.
+Administrators can configure ten schedule criteria with five priority levels per organization; an eleventh, finishing the modules early, is fixed at the top level. The scheduler records each proposal's measured values and, for updates, the published schedule's values. When construction cannot follow the configured priorities, the proposal warning reports that directly and does not say the fallback used recommended values. The [Schedule Priorities Tech Spec](SCHEDULE_PRIORITIES_TECH_SPEC.md) defines the settings, fallback behavior, metrics, and UI contract.
 
 ## Documents
 
 - [SCHEDULER_V1_TECH_SPEC_V2.md](SCHEDULER_V1_TECH_SPEC_V2.md): Technical specification — product decisions, contracts, models, quality policy, queue, API and operations.
-- [AVAILABILITY_PRIORITY_TECH_SPEC.md](AVAILABILITY_PRIORITY_TECH_SPEC.md) and [AVAILABILITY_PRIORITY_WBS.md](AVAILABILITY_PRIORITY_WBS.md): Plan in implementation — priority to teachers and classes with little availability, Evitar and Preferencial in construction, and the per-teacher time proof.
+- [AVAILABILITY_PRIORITY_TECH_SPEC.md](AVAILABILITY_PRIORITY_TECH_SPEC.md) and [AVAILABILITY_PRIORITY_WBS.md](AVAILABILITY_PRIORITY_WBS.md): Priority to teachers and classes with little availability, Evitar and Preferencial in construction, and the per-teacher time proof.
 - [SCHEDULE_PRIORITIES_TECH_SPEC.md](SCHEDULE_PRIORITIES_TECH_SPEC.md) and [SCHEDULE_PRIORITIES_WBS.md](SCHEDULE_PRIORITIES_WBS.md): School schedule priorities — eleven criteria with levels 0–4 in generation and updates.
 - [SCHEDULE_PRIORITIES_ENGINEERING_LOG.md](SCHEDULE_PRIORITIES_ENGINEERING_LOG.md): How the weighted generator was built, calibrated and fixed — good and bad decisions, measurements per version, and the test process.
 - [CONSTRUCTION_REFACTOR_TECH_SPEC.md](CONSTRUCTION_REFACTOR_TECH_SPEC.md) and [CONSTRUCTION_REFACTOR_WBS.md](CONSTRUCTION_REFACTOR_WBS.md): Construction refactor contract — private pass owners, frozen oracle, campaign profiles, update fixture and implementation slices.

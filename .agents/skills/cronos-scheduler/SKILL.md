@@ -32,7 +32,7 @@ Read the [Scheduler V1 Tech Spec](../../../documentation/03_scheduler_engine/SCH
 ## Boundaries
 
 - `domain/` imports no FastAPI, SQLAlchemy, Celery, Redis, `app.api`, or `app.services`. `application/` imports no OR-Tools or infrastructure. `backend/tests/unit/test_backend_foundation_contracts.py` enforces this.
-- Only `placement_model.py`, `constructive.py`, and `annual_model.py` import OR-Tools. The API process never imports `app.scheduler_v1_worker`.
+- Only `placement_model.py`, `constructive.py`, `annual_model.py`, and `room_assignment.py` import OR-Tools. The API process never imports `app.scheduler_v1_worker`.
 - One solver at a time: worker concurrency 1 and a PostgreSQL advisory lock.
 - Lock order: school state row first, then job or proposal.
 - Generation never publishes by itself. Approval revalidates `expected_input_revision` and never runs the solver.
