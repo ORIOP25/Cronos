@@ -107,6 +107,18 @@ describe('PublicTimetable', () => {
     )
   })
 
+  it('shows a lesson whose time is not in the current grid', async () => {
+    const lateLesson = {
+      date: '2027-07-28', day_of_week: 2, start_time: '14:00', end_time: '15:00',
+      subject_id: 4, subject_name: 'Física', room_name: 'Laboratório', status: 'SCHEDULED',
+    }
+    mockApi({ week: [200, [...WEEK, lateLesson]] })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByRole('gridcell', { name: /Física/ })).toBeInTheDocument()
+  })
+
   it('keeps the week inside the school year', async () => {
     mockApi()
     renderPage()

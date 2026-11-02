@@ -80,7 +80,9 @@ function ClassWeek({ token, classId, weekStart, timeslots }) {
   const allSlots = useMemo(() => (weekQuery.data ?? []).map(toGridSlot), [weekQuery.data])
   // On a phone the grid shows one day: only that day's rows and lessons.
   const slots = isWide ? allSlots : allSlots.filter((slot) => slot.timeslot.day_of_week === day)
-  const gridTimeslots = isWide ? timeslots : timeslots.filter((slot) => slot.day_of_week === day)
+  // A week under another grid version keeps its own lesson times as rows.
+  const rows = useMemo(() => [...timeslots, ...allSlots.map((slot) => slot.timeslot)], [timeslots, allSlots])
+  const gridTimeslots = isWide ? rows : rows.filter((slot) => slot.day_of_week === day)
 
   if (weekQuery.isError) {
     return (
