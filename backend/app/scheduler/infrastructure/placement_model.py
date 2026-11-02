@@ -1039,7 +1039,7 @@ def _add_completion_measure(state: _ScopeState) -> None:
     if not state.scope.completing_classes:
         return
     values: set[int] = {0, *state.scope.protected_days.values()}
-    for (assignment_id, period), _variable in state.x.items():
+    for assignment_id, period in state.x:
         if set(state.assignment_by_id[assignment_id].class_ids) & set(
             state.scope.completing_classes
         ):
@@ -1104,7 +1104,7 @@ def _room_disruption_expression(
 ) -> Any | None:
     """Cost of using a room other than the published one at a published period."""
     terms: list[Any] = []
-    for (assignment_id, period), _variable in state.x.items():
+    for assignment_id, period in state.x:
         assignment = state.assignment_by_id[assignment_id]
         for room_id in state.rooms_of[(assignment_id, period)]:
             cost = room_cost(assignment, period, room_id)
@@ -1510,7 +1510,7 @@ def _optimize_rooms(
                     else 1,
                 )
             )
-    for _room_id, rows in exclusive.items():
+    for rows in exclusive.values():
         _add_resource_exclusivity(model, rows)
 
     room_preference = 0

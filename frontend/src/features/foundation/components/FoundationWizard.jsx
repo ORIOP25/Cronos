@@ -49,6 +49,17 @@ function apiErrorMessage(detail, fallback) {
   return fallback
 }
 
+// Steps that edit wizard values through the same props.
+const FORM_STEPS = {
+  [STEP_PERIOD]: PeriodStep,
+  [STEP_DAYS]: DaysStep,
+  [STEP_OPENING]: OpeningStep,
+  [STEP_SLOT_DURATION]: SlotDurationStep,
+  [STEP_BREAK_DURATION]: BreakDurationStep,
+  [STEP_LUNCH]: LunchStep,
+  [STEP_INTERNSHIP]: InternshipFlowsStep,
+}
+
 export function FoundationWizard() {
   const navigate = useNavigate()
   const statusQuery = useFoundationStatus()
@@ -352,6 +363,8 @@ export function FoundationWizard() {
     )
   }
 
+  const FormStep = FORM_STEPS[state.currentStep]
+
   return (
     <div className="foundation-wizard-wrapper">
       <GuidedFormShell
@@ -403,48 +416,8 @@ export function FoundationWizard() {
         )}
 
         <fieldset disabled={isBlocked || !isInitialSynced} className="foundation-step-content py-2 border-0 p-0 m-0">
-          {state.currentStep === STEP_PERIOD && (
-            <PeriodStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
-
-          {state.currentStep === STEP_DAYS && (
-            <DaysStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
-
-          {state.currentStep === STEP_OPENING && (
-            <OpeningStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
-
-          {state.currentStep === STEP_SLOT_DURATION && (
-            <SlotDurationStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
-
-          {state.currentStep === STEP_BREAK_DURATION && (
-            <BreakDurationStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
-
-          {state.currentStep === STEP_LUNCH && (
-            <LunchStep
+          {FormStep && (
+            <FormStep
               values={state.values}
               fieldErrors={state.fieldErrors}
               onChange={handleChange}
@@ -465,13 +438,6 @@ export function FoundationWizard() {
             />
           )}
 
-          {state.currentStep === STEP_INTERNSHIP && (
-            <InternshipFlowsStep
-              values={state.values}
-              fieldErrors={state.fieldErrors}
-              onChange={handleChange}
-            />
-          )}
 
           {state.currentStep === STEP_CONFIRMATION && (
             <SummaryStep

@@ -1718,6 +1718,23 @@ async def _complete_joint_substitution(
     return result_log
 
 
+async def active_operational_block(
+    db: AsyncSession, organization_id: int, operational_block_id: int
+) -> models.OperationalScheduleBlock:
+    block = await db.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.id == operational_block_id,
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+        )
+    )
+    if block is None:
+        raise OperationsError(
+            "operational_block_not_found", "Bloco operacional não encontrado.", status_code=404
+        )
+    return block
+
+
 async def record_operational_lesson_log(
     db: AsyncSession,
     organization_id: int,
@@ -1735,17 +1752,7 @@ async def record_operational_lesson_log(
     """
     # Resolve the school year without locking, then take the state lock before
     # the mutable block and log rows (repository lock order: state -> logs).
-    block = await db.scalar(
-        select(models.OperationalScheduleBlock).where(
-            models.OperationalScheduleBlock.id == operational_block_id,
-            models.OperationalScheduleBlock.organization_id == organization_id,
-            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-        )
-    )
-    if block is None:
-        raise OperationsError(
-            "operational_block_not_found", "Bloco operacional não encontrado.", status_code=404
-        )
+    block = await active_operational_block(db, organization_id, operational_block_id)
     if (
         block.origin_kind != models.OperationalBlockOrigin.V1
         or block.source_v1_lesson_log_id is None

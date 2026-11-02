@@ -26,6 +26,7 @@ from app.core.logging import safe_exception_frames, setup_logging
 from app.core.ratelimit import FailClosedSlowAPIMiddleware, limiter
 from app.db.database import SessionLocal, engine_async
 from app.middleware.request_body_limit import RequestBodyLimitMiddleware
+from app.scheduler.infrastructure.operations import OperationsError
 
 # ==========================================
 # CICLO DE VIDA (LIFESPAN)
@@ -303,6 +304,15 @@ async def app_error_handler(request: Request, exc: AppError):
         support_required=exc.public_support_required,
         diagnostic_metadata=exc.diagnostic_metadata,
     )
+
+
+_OPERATIONS_ERROR_KINDS = {400: "bad_request", 403: "forbidden", 404: "not_found", 409: "conflict"}
+
+
+@app.exception_handler(OperationsError)
+async def operations_error_handler(request: Request, exc: OperationsError):
+    kind = _OPERATIONS_ERROR_KINDS.get(exc.status_code, "validation")
+    return await app_error_handler(request, AppError(kind=kind, code=exc.code, detail=str(exc)))
 
 
 # --- Security Headers ---

@@ -168,7 +168,7 @@ export const useCancelScheduleTask = () => {
 }
 
 /**
- * Sprint 4 — Horário de uma semana para uma turma ou professor.
+ * Horário de uma semana para uma turma ou professor.
  *
  * Retorna os blocos publicados cruzados com as ocorrencias reais.
  * Requer classId ou teacherId.

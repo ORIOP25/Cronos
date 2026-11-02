@@ -58,8 +58,6 @@ const Subjects = ({ readOnly = false, allowedActions }) => {
 
   const handleEdit = (item) => {
     if (!canOpenDetails) return
-    // RESTRIÇÃO: Por enquanto, edição simples (Fase 6)
-    // O Wizard é apenas para CRIAÇÃO (Opção A)
     setSelectedItem(item)
     setModalVisible(true)
   }

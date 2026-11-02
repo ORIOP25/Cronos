@@ -129,9 +129,6 @@ class TeacherRead(TeacherBase):
     # NOVO: Para o frontend saber se a conta está ativa ou inativa
     is_active: bool = False
     subject_ids: list[int] = Field(default_factory=list, description=DESC_SUBJECT_IDS)
-    # Opcional: Incluir lista de disponibilidades quando pedes o professor
-    # availabilities: List[AvailabilityRead] = []
-
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -1136,7 +1133,7 @@ class ClassProgressBulkUpdate(BaseModel):
 
 
 # ==========================================
-#  CONFIGURAÇÕES DA ESCOLA (Sprint 0)
+#  CONFIGURAÇÕES DA ESCOLA
 # ==========================================
 
 DESC_HARD_END_DATE = "Data-limite rígida para término das aulas (hard stop do gerador)"
@@ -1690,7 +1687,7 @@ class EligibleTeacherRead(BaseModel):
 
 
 # ==========================================
-#  SPRINT 2 — OCORRÊNCIAS DE AULAS
+#  OCORRÊNCIAS DE AULAS
 # ==========================================
 
 DESC_OCCURRENCE_STATUS = "Estado da ocorrência: GIVEN | GAP | SUBSTITUTED"
@@ -1891,12 +1888,7 @@ class SubstituteDiagnosticsRead(BaseModel):
 
 
 # ==========================================
-#  SPRINT 3 — RASCUNHOS E DIFF DE HORÁRIOS
-# ==========================================
-
-
-# ==========================================
-#  SPRINT 4 — VISUALIZAÇÃO SEMANAL
+#  VISUALIZAÇÃO SEMANAL
 # ==========================================
 
 
@@ -1983,14 +1975,13 @@ class WeekSlotRead(BaseModel):
     occurrence_decided_at: datetime | None = None
     can_create_occurrence: bool
     can_decide_occurrence: bool
-    # WBS Fase 1: campos de registo de execução
+    # Registo de execução da aula
     lesson_log_id: int | None = None
     lesson_log_status: LessonLogStatus | None = None
     lesson_log_summary: str | None = None
     lesson_log_notes: str | None = None
     lesson_log_logged_at: datetime | None = None
     rejection_reason: str | None = None
-    # WBS V3 Fase 4: indicador de bloco de substituição
     is_substituted_block: bool = False
     # Scheduler v1: aula com identidade estável e várias parcelas modulares
     scheduler_lesson_id: int | None = None
@@ -2007,7 +1998,7 @@ class WeekSlotRead(BaseModel):
 
 
 # ==========================================
-#  WBS FASE 1 — LESSON LOG (REGISTO DE EXECUÇÃO)
+#  LESSON LOG (REGISTO DE EXECUÇÃO)
 # ==========================================
 
 

@@ -65,6 +65,11 @@ selects the status: `bad_request` -> `400`, `validation` -> `422`,
 `unauthorized` -> `401`, `too_many_requests` -> `429`, `unavailable` -> `503`,
 and unknown kinds -> `500`.
 
+`OperationsError` from `backend/app/scheduler/infrastructure/operations.py` needs no
+`try` in the endpoint. Its handler in `backend/app/main.py` keeps the error `code` and
+maps `status_code` `400`, `403`, `404`, and `409` to the same status. Any other value
+becomes `422`.
+
 | Code | HTTP | Notes |
 | :--- | :--- | :--- |
 | `validation_error` | `422` | Pydantic or payload validation |

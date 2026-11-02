@@ -1,4 +1,4 @@
-"""Endpoints para gestão de ocorrências de aulas (Sprint 2).
+"""Endpoints para gestão de ocorrências de aulas.
 
 Rotas:
   GET  /occurrences/         — listar ocorrências (com filtros)

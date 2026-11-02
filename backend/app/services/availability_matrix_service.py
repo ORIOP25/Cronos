@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import structlog
-from sqlalchemy import exists, func, literal, or_, select
+from sqlalchemy import Select, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,35 @@ async def _effective_timeslot_ids(
         await grid_version_service.school_today(db, organization_id),
     )
     return [slot.id for slot in resolved.blocks]
+
+
+def _teaching_member_ids(organization_id: int, teacher_ids: list[int] | set[int] | None) -> Select:
+    """Teachers whose membership is active and allowed to teach."""
+    query = (
+        select(Teacher.id)
+        .join(
+            OrganizationMembership,
+            OrganizationMembership.id == Teacher.organization_membership_id,
+        )
+        .where(
+            Teacher.organization_id == organization_id,
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.lifecycle_status == MembershipLifecycleStatus.active,
+            OrganizationMembership.can_teach.is_(True),
+        )
+    )
+    if teacher_ids is not None:
+        query = query.where(Teacher.id.in_(teacher_ids))
+    return query
+
+
+async def _timeslot_ids_query(
+    db: AsyncSession, organization_id: int, timeslot_ids: list[int] | set[int] | None
+) -> Select:
+    return select(Timeslot.id).where(
+        Timeslot.organization_id == organization_id,
+        Timeslot.id.in_(await _effective_timeslot_ids(db, organization_id, timeslot_ids)),
+    )
 
 
 @dataclass(frozen=True)
@@ -142,29 +171,10 @@ class AvailabilityMatrixInspector:
         teacher_ids: list[int] | set[int] | None = None,
         timeslot_ids: list[int] | set[int] | None = None,
     ) -> set[int]:
-        teacher_query = (
-            select(Teacher.id)
-            .join(
-                OrganizationMembership,
-                OrganizationMembership.id == Teacher.organization_membership_id,
-            )
-            .where(
-                Teacher.organization_id == organization_id,
-                OrganizationMembership.organization_id == organization_id,
-                OrganizationMembership.lifecycle_status == MembershipLifecycleStatus.active,
-                OrganizationMembership.can_teach.is_(True),
-            )
+        teachers = _teaching_member_ids(organization_id, teacher_ids).subquery("teachers")
+        timeslots = (await _timeslot_ids_query(db, organization_id, timeslot_ids)).subquery(
+            "timeslots"
         )
-        if teacher_ids is not None:
-            teacher_query = teacher_query.where(Teacher.id.in_(teacher_ids))
-
-        timeslot_query = select(Timeslot.id).where(
-            Timeslot.organization_id == organization_id,
-            Timeslot.id.in_(await _effective_timeslot_ids(db, organization_id, timeslot_ids)),
-        )
-
-        teachers = teacher_query.subquery("teachers")
-        timeslots = timeslot_query.subquery("timeslots")
         possible_slot = (
             select(literal(1))
             .select_from(timeslots)
@@ -202,28 +212,12 @@ class AvailabilityMatrixRepairService:
         teacher_ids: list[int] | set[int] | None = None,
         timeslot_ids: list[int] | set[int] | None = None,
     ) -> int:
-        teacher_query = (
-            select(Teacher.id)
-            .join(
-                OrganizationMembership,
-                OrganizationMembership.id == Teacher.organization_membership_id,
-            )
-            .where(
-                Teacher.organization_id == organization_id,
-                OrganizationMembership.organization_id == organization_id,
-                OrganizationMembership.lifecycle_status == MembershipLifecycleStatus.active,
-                OrganizationMembership.can_teach.is_(True),
-            )
+        valid_teachers = _teaching_member_ids(organization_id, teacher_ids).subquery(
+            "valid_teachers"
         )
-        if teacher_ids is not None:
-            teacher_query = teacher_query.where(Teacher.id.in_(teacher_ids))
-        valid_teachers = teacher_query.subquery("valid_teachers")
-
-        timeslot_query = select(Timeslot.id).where(
-            Timeslot.organization_id == organization_id,
-            Timeslot.id.in_(await _effective_timeslot_ids(db, organization_id, timeslot_ids)),
+        valid_timeslots = (await _timeslot_ids_query(db, organization_id, timeslot_ids)).subquery(
+            "valid_timeslots"
         )
-        valid_timeslots = timeslot_query.subquery("valid_timeslots")
 
         candidate_rows = select(
             literal(organization_id).label("organization_id"),

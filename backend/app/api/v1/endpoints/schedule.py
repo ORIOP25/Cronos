@@ -1,16 +1,14 @@
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import select
 
-from app import models, schemas
+from app import schemas
 from app.api import deps
 from app.core.exceptions import AppError
 from app.core.ratelimit import limiter
 from app.scheduler.infrastructure import operations
-from app.scheduler.infrastructure.models import SchedulerVersionV1
 from app.services import schedule_service
 
 router = APIRouter()
@@ -32,14 +30,12 @@ def _raise_schedule_error(status_code: int, code: str, detail: str) -> None:
     raise AppError(kind=kind, code=code, detail=detail)
 
 
-# --- CONSTRAINTS (Regras) ---
 @router.post("/constraints/", response_model=schemas.ConstraintRead)
 async def create_constraint(
     item: schemas.ConstraintCreate,
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ):
-    # Garante que usamos o organization_id do utilizador logado
     try:
         return await schedule_service.create_constraint(
             db,
@@ -51,79 +47,8 @@ async def create_constraint(
         raise AppError(kind="validation", code="constraint_invalid", detail=str(exc)) from exc
 
 
-# ==========================================
-#  SPRINT 4 — VISUALIZAÇÃO SEMANAL
-# ==========================================
-
 WEEK_FILTER_REQUIRED_MSG = "Indique class_id ou teacher_id para filtrar o horário."
 WEEK_SCHEDULE_RATE_LIMIT = "60/minute;600/hour"
-
-
-def _to_week_monday(target_date: date) -> date:
-    return target_date - timedelta(days=target_date.weekday())
-
-
-def _resolve_teacher_horizon_payload(
-    settings_rows: list[models.OrganizationSettings],
-) -> dict[str, date] | None:
-    if not settings_rows:
-        return None
-
-    today = date.today()
-    today_monday = _to_week_monday(today)
-    candidates: list[tuple[date, date]] = []
-
-    for org_settings in settings_rows:
-        hard_end_date = org_settings.school_hard_end_date
-        if hard_end_date is None:
-            continue
-
-        start_reference = org_settings.school_start_date or hard_end_date
-        if start_reference > hard_end_date:
-            continue
-
-        candidates.append((start_reference, hard_end_date))
-
-    if not candidates:
-        return None
-
-    selected_start_reference: date | None = None
-    selected_hard_end_date: date | None = None
-
-    for start_reference, hard_end_date in candidates:
-        if start_reference <= today <= hard_end_date:
-            selected_start_reference = start_reference
-            selected_hard_end_date = hard_end_date
-            break
-
-    if selected_start_reference is None or selected_hard_end_date is None:
-        future_candidates = [item for item in candidates if today < item[0]]
-        if future_candidates:
-            selected_start_reference, selected_hard_end_date = min(
-                future_candidates,
-                key=lambda item: item[0],
-            )
-
-    if selected_start_reference is None or selected_hard_end_date is None:
-        selected_start_reference, selected_hard_end_date = max(
-            candidates,
-            key=lambda item: item[1],
-        )
-
-    min_week_start = _to_week_monday(selected_start_reference)
-    max_week_start = _to_week_monday(selected_hard_end_date)
-    recommended_week_start = today_monday
-
-    if recommended_week_start < min_week_start:
-        recommended_week_start = min_week_start
-    if recommended_week_start > max_week_start:
-        recommended_week_start = max_week_start
-
-    return {
-        "min_week_start": min_week_start,
-        "week_start_recommended": recommended_week_start,
-        "hard_end_date": selected_hard_end_date,
-    }
 
 
 @router.get(
@@ -146,29 +71,9 @@ async def get_teacher_schedule_horizon(
     if current_user.teacher_id is None:
         _raise_schedule_error(403, "teacher_profile_required", ERR_TEACHER_PROFILE_REQUIRED)
 
-    def _run(sync_db):
-        settings_rows = (
-            sync_db.query(models.OrganizationSettings)
-            .filter(models.OrganizationSettings.organization_id == current_user.organization_id)
-            .order_by(models.OrganizationSettings.id.desc())
-            .all()
-        )
-        payload = _resolve_teacher_horizon_payload(settings_rows)
-        if payload is None:
-            return None
-
-        v1_version_id = sync_db.execute(
-            select(SchedulerVersionV1.id).where(
-                SchedulerVersionV1.organization_id == current_user.organization_id,
-                SchedulerVersionV1.status == "ACTIVE",
-            )
-        ).scalar()
-        payload["active_generation_id"] = (
-            f"v1-{v1_version_id}" if v1_version_id is not None else None
-        )
-        return payload
-
-    horizon_payload = await db.run_sync(_run)
+    horizon_payload = await schedule_service.teacher_schedule_horizon(
+        db, current_user.organization_id
+    )
     if horizon_payload is None:
         _raise_schedule_error(404, "teacher_horizon_not_found", ERR_TEACHER_HORIZON_NOT_FOUND)
 
@@ -238,10 +143,6 @@ async def get_week_schedule(
     return v1_slots or []
 
 
-# ==========================================
-#  WBS FASE 1/2 — REGISTO DE AULAS (LESSON LOG)
-# ==========================================
-
 LESSON_LOG_ACCESS_DENIED = "Acesso negado."
 LESSON_LOG_OTHER_TEACHER_DENIED = "Nao pode alterar registos de outros professores."
 
@@ -278,36 +179,24 @@ async def upsert_operational_lesson_log(
 ):
     is_admin = _require_lesson_log_actor(current_user)
 
-    block = await db.scalar(
-        select(models.OperationalScheduleBlock).where(
-            models.OperationalScheduleBlock.id == operational_block_id,
-            models.OperationalScheduleBlock.organization_id == current_user.organization_id,
-            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-        )
+    block = await operations.active_operational_block(
+        db, current_user.organization_id, operational_block_id
     )
-    if block is None:
-        _raise_schedule_error(
-            404, "operational_schedule_block_not_found", "Bloco operacional nao encontrado."
-        )
-
     _authorize_lesson_log_teacher(
         current_user,
         block_teacher_id=block.teacher_id,
         is_admin=is_admin,
     )
 
-    try:
-        return await operations.record_operational_lesson_log(
-            db,
-            current_user.organization_id,
-            membership_id=current_user.membership_id,
-            operational_block_id=operational_block_id,
-            payload=payload,
-            now_utc=datetime.now(UTC),
-            requires_approval=not is_admin,
-        )
-    except operations.OperationsError as exc:
-        _raise_operations_error(exc)
+    return await operations.record_operational_lesson_log(
+        db,
+        current_user.organization_id,
+        membership_id=current_user.membership_id,
+        operational_block_id=operational_block_id,
+        payload=payload,
+        now_utc=datetime.now(UTC),
+        requires_approval=not is_admin,
+    )
 
 
 @router.put(
@@ -322,37 +211,22 @@ async def upsert_scheduler_v1_lesson_log(
     current_user: deps.ActiveActor,
 ):
     is_admin = _require_lesson_log_actor(current_user)
-    try:
-        context = await operations.lesson_context(db, current_user.organization_id, lesson_id)
-    except operations.OperationsError as exc:
-        _raise_operations_error(exc)
+    context = await operations.lesson_context(db, current_user.organization_id, lesson_id)
     _authorize_lesson_log_teacher(
         current_user,
         block_teacher_id=context.assignment.teacher_id,
         is_admin=is_admin,
     )
-    try:
-        return await operations.record_lesson_log(
-            db,
-            current_user.organization_id,
-            membership_id=current_user.membership_id,
-            lesson_id=lesson_id,
-            status=payload.status,
-            summary=payload.summary,
-            notes=payload.notes,
-            now_utc=datetime.now(UTC),
-            planning_relevant=payload.status == "OCCURRENCE",
-            absent_class_ids=payload.absent_class_ids,
-            requires_approval=not is_admin,
-        )
-    except operations.OperationsError as exc:
-        _raise_operations_error(exc)
-
-
-def _raise_operations_error(exc: operations.OperationsError) -> None:
-    kinds = {400: "bad_request", 403: "forbidden", 404: "not_found", 409: "conflict"}
-    raise AppError(
-        kind=kinds.get(exc.status_code, "validation"),
-        code=exc.code,
-        detail=str(exc),
-    ) from exc
+    return await operations.record_lesson_log(
+        db,
+        current_user.organization_id,
+        membership_id=current_user.membership_id,
+        lesson_id=lesson_id,
+        status=payload.status,
+        summary=payload.summary,
+        notes=payload.notes,
+        now_utc=datetime.now(UTC),
+        planning_relevant=payload.status == "OCCURRENCE",
+        absent_class_ids=payload.absent_class_ids,
+        requires_approval=not is_admin,
+    )

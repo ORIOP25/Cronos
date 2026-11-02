@@ -8,8 +8,10 @@ from app.main import (
     _error_response,
     global_exception_handler,
     http_error_handler,
+    operations_error_handler,
     request_validation_error_handler,
 )
+from app.scheduler.infrastructure.operations import OperationsError
 
 
 def make_request(headers=()):
@@ -165,3 +167,19 @@ async def test_global_exception_handler_hides_internal_error_details(monkeypatch
         for frame in logged["context"]["exception_frames"]
     )
     assert "production-secret-token" not in repr(logged)
+
+
+async def test_operations_error_maps_its_status_to_the_public_envelope():
+    request = make_request(("X-Request-ID", "SAFE12ABC789"))
+
+    conflict = await operations_error_handler(
+        request, OperationsError("lesson_locked", "internal detail", status_code=409)
+    )
+    unknown_status = await operations_error_handler(
+        request, OperationsError("lesson_invalid", "internal detail")
+    )
+
+    assert conflict.status_code == 409
+    assert json.loads(conflict.body)["detail"]["code"] == "lesson_locked"
+    assert unknown_status.status_code == 422
+    assert b"internal detail" not in conflict.body
