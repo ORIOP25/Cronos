@@ -35,6 +35,8 @@ const APPLICATION_ROUTES = new Set([
 ])
 
 const AUTH_ROUTE_PATTERN = /^\/(?:login|register|sign-in|sign-up)(?:\/.*)?$/
+// The public class timetable is reachable by its secret link only; never index it.
+const PUBLIC_TIMETABLE_ROUTE_PATTERN = /^\/horario\/[A-Za-z0-9_-]{16,64}$/
 const COURSE_ROUTE_PATTERNS = [
   /^\/courses\/[^/]+$/,
   /^\/courses\/[^/]+\/classes\/[^/]+$/,
@@ -116,6 +118,7 @@ export function isKnownApplicationRoute(pathname) {
   const normalizedPath = normalizePathname(pathname)
   return APPLICATION_ROUTES.has(normalizedPath)
     || AUTH_ROUTE_PATTERN.test(normalizedPath)
+    || PUBLIC_TIMETABLE_ROUTE_PATTERN.test(normalizedPath)
     || COURSE_ROUTE_PATTERNS.some((pattern) => pattern.test(normalizedPath))
 }
 
@@ -142,9 +145,10 @@ function mergeVary(existingValue, requiredValue) {
   return values.join(', ')
 }
 
-export function withWorkerHeaders(response, { contentType, status, vary, cacheControl } = {}, method = 'GET') {
+export function withWorkerHeaders(response, { contentType, status, vary, cacheControl, robots } = {}, method = 'GET') {
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value)
+  if (robots) headers.set('X-Robots-Tag', robots)
   if (contentType) headers.set('Content-Type', contentType)
   if (vary) headers.set('Vary', mergeVary(headers.get('Vary'), vary))
   if (cacheControl) headers.set('Cache-Control', cacheControl)
@@ -215,6 +219,7 @@ async function handleRequest(request, env) {
     return withWorkerHeaders(shell, {
       contentType: 'text/html; charset=utf-8',
       cacheControl: CACHE_CONTROL.noStore,
+      robots: PUBLIC_TIMETABLE_ROUTE_PATTERN.test(pathname) ? 'noindex, nofollow' : undefined,
     }, method)
   }
 
