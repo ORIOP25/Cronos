@@ -174,6 +174,7 @@ The workflows use exactly one secret and one variable:
 Database passwords are generated per run (`openssl rand -hex 24`), masked and never stored. No `CLERK_WEBHOOK_SECRET`, Cloudflare, Sonar or Postgres password secret exists. E2E identities are dedicated Clerk reserved test users (`+clerk_test@example.com`); the job revokes its invitations at the end. Before each browser run, `scripts/prepare_e2e_clerk_state.py` deletes the disposable Clerk test users (`+clerk_test@example.com`, older than one hour, not the two fixed CI identities) that cancelled runs left behind, because the development instance stops at 100 users.
 
 SonarQube Cloud automatic analysis reads `.sonarcloud.properties`. The repository has no `sonar-project.properties`.
+The free plan stops an analysis above 50 000 lines of code for a private project, so the scope is `backend/app` without the scheduler lab. The frontend and the scripts stay under ESLint and Knip in the `frontend` job.
 It separates source and test paths and excludes generated migration revisions from source analysis.
 Automatic analysis does not import coverage reports. CI coverage gates remain authoritative.
 
