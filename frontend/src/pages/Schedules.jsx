@@ -76,12 +76,11 @@ function getDraftMutationErrorMessage(error, fallback) {
   return getApiErrorMessage(error, fallback, 'schedule.approve')
 }
 
-function getViewStorageKey(orgId) {
-  if (!orgId) return null
-  return `${VIEW_STORAGE_KEY_PREFIX}${orgId}`
+function orgStorageKey(prefix, orgId) {
+  return orgId ? `${prefix}${orgId}` : null
 }
 
-function readStoredView(storageKey) {
+function readStoredValue(storageKey) {
   if (!storageKey) return null
   try {
     return readExpiringValue(localStorage, storageKey)
@@ -90,33 +89,10 @@ function readStoredView(storageKey) {
   }
 }
 
-function writeStoredView(storageKey, viewState) {
+function writeStoredValue(storageKey, value) {
   if (!storageKey) return
   try {
-    writeExpiringValue(localStorage, storageKey, viewState)
-  } catch {
-    // no-op
-  }
-}
-
-function getJobStorageKey(orgId) {
-  if (!orgId) return null
-  return `${ACTIVE_JOB_STORAGE_KEY_PREFIX}${orgId}`
-}
-
-function readStoredJobId(storageKey) {
-  if (!storageKey) return null
-  try {
-    return readExpiringValue(localStorage, storageKey)
-  } catch {
-    return null
-  }
-}
-
-function writeStoredJobId(storageKey, jobId) {
-  if (!storageKey || !jobId) return
-  try {
-    writeExpiringValue(localStorage, storageKey, String(jobId))
+    writeExpiringValue(localStorage, storageKey, value)
   } catch {
     // no-op for environments without storage access
   }
@@ -142,8 +118,8 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const canGenerate = !readOnly && (!isTutorial || allowedActions.includes('GENERATE_SCHEDULE'))
   const canApprove = !readOnly && (!isTutorial || allowedActions.includes('APPROVE_SCHEDULE') || allowedActions.includes('APPROVE_RECOVERY'))
   const canReject = !readOnly && !isTutorial
-  const jobStorageKey = persistView ? getJobStorageKey(orgId) : null
-  const viewStorageKey = getViewStorageKey(orgId)
+  const jobStorageKey = persistView ? orgStorageKey(ACTIVE_JOB_STORAGE_KEY_PREFIX, orgId) : null
+  const viewStorageKey = orgStorageKey(VIEW_STORAGE_KEY_PREFIX, orgId)
 
   // Parse query params for cross-navigation
   const urlParams = new URLSearchParams(location.search)
@@ -152,11 +128,11 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const hasUrlParams = Boolean(urlTeacherId || urlWeekStart)
 
   // Restore persisted view state (admin only, URL params take priority)
-  const storedView = persistView && !hasUrlParams ? readStoredView(viewStorageKey) : null
+  const storedView = persistView && !hasUrlParams ? readStoredValue(viewStorageKey) : null
 
   // Generation job state
   const [activeJobId, setActiveJobId]         = useState(() => {
-    const storedJobId = readStoredJobId(jobStorageKey)
+    const storedJobId = readStoredValue(jobStorageKey)
     return storedJobId ? Number(storedJobId) : null
   })
 
@@ -257,7 +233,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Persist view state so the user returns to the same class/teacher
   useEffect(() => {
     if (hasUrlParams || !persistView) return
-    writeStoredView(viewStorageKey, {
+    writeStoredValue(viewStorageKey, {
       viewMode,
       selectedClassId,
       selectedTeacherId,
@@ -316,7 +292,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   useEffect(() => {
     if (activeJobId) {
-      writeStoredJobId(jobStorageKey, activeJobId)
+      writeStoredValue(jobStorageKey, String(activeJobId))
     }
   }, [activeJobId, jobStorageKey])
 

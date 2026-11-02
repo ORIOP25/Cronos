@@ -42,6 +42,10 @@ FK_TEACHER_ID = "teacher.id"
 FK_SUBJECT_ID = "subject.id"
 FK_CLASS_ID = "class.id"
 FK_TIMESLOT_ID = "timeslot.id"
+FK_MEMBERSHIP_ID = "organization_membership.id"
+FK_USER_ID = "user.id"
+FK_MODULE_ID = "module.id"
+FK_ROOM_ID = "room.id"
 CASCADE_ALL_DELETE = "all, delete-orphan"
 ON_DELETE_SET_NULL = "SET NULL"
 
@@ -705,7 +709,7 @@ class OrganizationMembership(Base):
         ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     account_id: Mapped[int] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey(FK_USER_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     organization_display_name: Mapped[str] = mapped_column(String(150), nullable=False)
     lifecycle_status: Mapped[MembershipLifecycleStatus] = mapped_column(
@@ -737,10 +741,10 @@ class OrganizationMembership(Base):
     access_error_safe_message: Mapped[str | None] = mapped_column(String(240), nullable=True)
     access_block_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     updated_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     lock_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(
@@ -885,12 +889,12 @@ class MemberAccessOperation(Base):
         ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL),
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL),
         nullable=True,
         index=True,
     )
     account_id: Mapped[int | None] = mapped_column(
-        ForeignKey("user.id", ondelete=ON_DELETE_SET_NULL), nullable=True, index=True
+        ForeignKey(FK_USER_ID, ondelete=ON_DELETE_SET_NULL), nullable=True, index=True
     )
     target_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     operation_type: Mapped[MemberAccessOperationType] = mapped_column(
@@ -924,14 +928,14 @@ class MemberAccessOperation(Base):
     )
     support_resolution_action: Mapped[str | None] = mapped_column(String(80), nullable=True)
     support_resolved_by_user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("user.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_USER_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     support_resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     support_resolution_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_by_membership_id: Mapped[int] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete="RESTRICT"), nullable=False
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete="RESTRICT"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
@@ -997,7 +1001,7 @@ class ClerkWebhookEvent(Base):
     error_category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     support_resolution_action: Mapped[str | None] = mapped_column(String(80), nullable=True)
     support_resolved_by_user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("user.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_USER_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     support_resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -1295,7 +1299,7 @@ class Constraint(Base):
     class_id: Mapped[int | None] = mapped_column(ForeignKey(FK_CLASS_ID), nullable=True)
     subject_id: Mapped[int | None] = mapped_column(ForeignKey(FK_SUBJECT_ID), nullable=True)
     teacher_id: Mapped[int | None] = mapped_column(ForeignKey(FK_TEACHER_ID), nullable=True)
-    room_id: Mapped[int | None] = mapped_column(ForeignKey("room.id"), nullable=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey(FK_ROOM_ID), nullable=True)
     timeslot_id: Mapped[int | None] = mapped_column(ForeignKey(FK_TIMESLOT_ID), nullable=True)
     constraint_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
     day_of_week: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1448,7 +1452,7 @@ class SchedulerSchoolYearState(Base):
     approved_scheduler_state_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reset_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL),
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL),
         nullable=True,
     )
     lock_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -1520,7 +1524,7 @@ class SchedulerStateVersionEvent(Base):
         SAEnum(SchedulerStateChangeScope), nullable=False
     )
     changed_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
@@ -1705,14 +1709,14 @@ class LessonOccurrence(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     created_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     creation_source: Mapped[str | None] = mapped_column(String(40), nullable=True)
     reason: Mapped[str | None] = mapped_column(String(250), nullable=True)
 
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     revoked_reason: Mapped[str | None] = mapped_column(String(250), nullable=True)
 
@@ -1720,7 +1724,7 @@ class LessonOccurrence(Base):
         ForeignKey(FK_TIMESLOT_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     planned_room_id: Mapped[int | None] = mapped_column(
-        ForeignKey("room.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_ROOM_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     planned_generation_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
@@ -1745,10 +1749,10 @@ class LessonOccurrence(Base):
 
     # Módulo planeado e módulo efetivamente executado
     planned_module_id: Mapped[int | None] = mapped_column(
-        ForeignKey("module.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MODULE_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     executed_module_id: Mapped[int | None] = mapped_column(
-        ForeignKey("module.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MODULE_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
 
     # Horas efetivamente dadas na execução (0.0 quando GAP)
@@ -1772,7 +1776,7 @@ class LessonOccurrence(Base):
 
     # Quem decidiu e quando decidiu o estado final
     decided_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -1852,13 +1856,13 @@ class OperationalScheduleBlock(Base):
     date: Mapped[date_type] = mapped_column(Date, nullable=False, index=True)
     timeslot_id: Mapped[int] = mapped_column(ForeignKey(FK_TIMESLOT_ID), nullable=False, index=True)
     room_id: Mapped[int | None] = mapped_column(
-        ForeignKey("room.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_ROOM_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     class_id: Mapped[int] = mapped_column(ForeignKey(FK_CLASS_ID), nullable=False, index=True)
     teacher_id: Mapped[int] = mapped_column(ForeignKey(FK_TEACHER_ID), nullable=False, index=True)
     subject_id: Mapped[int] = mapped_column(ForeignKey(FK_SUBJECT_ID), nullable=False, index=True)
     module_id: Mapped[int | None] = mapped_column(
-        ForeignKey("module.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MODULE_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     status: Mapped[OperationalBlockStatus] = mapped_column(
         SAEnum(OperationalBlockStatus), nullable=False, default=OperationalBlockStatus.ACTIVE
@@ -1869,7 +1873,7 @@ class OperationalScheduleBlock(Base):
         default=OperationalBlockExecutionStatus.PENDING_LOG,
     )
     created_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
@@ -1963,14 +1967,14 @@ class LessonLog(Base):
 
     # Auditoria — quem registou e quando
     logged_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     logged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Revisão do administrador
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reviewed_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
@@ -2100,14 +2104,14 @@ class ProgressLedgerEntry(Base):
     source_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     source_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     class_id: Mapped[int] = mapped_column(ForeignKey(FK_CLASS_ID), nullable=False, index=True)
-    module_id: Mapped[int] = mapped_column(ForeignKey("module.id"), nullable=False, index=True)
+    module_id: Mapped[int] = mapped_column(ForeignKey(FK_MODULE_ID), nullable=False, index=True)
     completed_minutes_delta: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     debt_minutes_delta: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     idempotency_key: Mapped[str] = mapped_column(
         String(160), nullable=False, unique=True, index=True
     )
     created_by_membership_id: Mapped[int | None] = mapped_column(
-        ForeignKey("organization_membership.id", ondelete=ON_DELETE_SET_NULL), nullable=True
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False

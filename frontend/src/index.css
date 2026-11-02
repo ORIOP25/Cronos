@@ -509,7 +509,8 @@ html {
 
 body {
   font-family: var(--font-body);
-  background: var(--cui-body-bg);
+  -webkit-font-smoothing: antialiased;
+  background: var(--rs-body-bg);
   color: var(--cui-body-color);
 }
 
@@ -827,12 +828,6 @@ button:focus-visible {
 /* ===========================
    GENERAL POLISH
    =========================== */
-body {
-  font-family: var(--font-body);
-  -webkit-font-smoothing: antialiased;
-  background-color: var(--rs-body-bg);
-}
-
 h1, h2, h3, h4, h5, h6 {
   color: var(--rs-heading);
 }

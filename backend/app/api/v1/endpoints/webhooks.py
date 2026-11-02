@@ -16,7 +16,14 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(tags=["webhooks"])
 
 
-@router.post("/clerk")
+@router.post(
+    "/clerk",
+    responses={
+        400: {"description": "Missing Svix headers"},
+        401: {"description": "Invalid webhook signature"},
+        503: {"description": "Clerk webhook secret is not configured"},
+    },
+)
 async def handle_clerk_webhook(
     request: Request, db: Annotated[AsyncSession, Depends(get_db, scope="function")]
 ):
