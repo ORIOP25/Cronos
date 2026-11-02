@@ -43,7 +43,7 @@ Load `cronos-base`, `ponytail`, and `cronos-backend` or `cronos-frontend` first.
 - `SUBMITTED` and `REJECTED` rows exist in both log tables. A reader that tests `log is None` to mean "not registered" must also treat these states correctly.
 - `week_schedule` in `operations.py` returns about 30 keys that `WeekGrid` and `LessonLogModal` read. Renaming one breaks the UI.
 - `Occurrences.jsx` and `LessonApprovals.jsx` are embedded in the tutorial. Run the tutorial tests after changing them.
-- No frontend test covers `MyProgress.jsx`. Add one when you change it.
+- `frontend/src/test/MyProgress.test.jsx` covers `MyProgress.jsx`. Update it when you change the page.
 
 ## Done when
 
