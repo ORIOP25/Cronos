@@ -1363,6 +1363,12 @@ class OrganizationSettings(Base):
     automatic_holidays_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    public_timetable_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    public_timetable_token: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, unique=True
+    )
 
     organization: Mapped["Organization"] = relationship(back_populates="settings")
 

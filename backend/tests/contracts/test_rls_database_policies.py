@@ -315,3 +315,61 @@ def test_identity_sync_cannot_reactivate_blocked_membership(clean_database):
     assert synced.organization_id == organization_id
     assert status == ("blocked", "active", True)
     assert principal == []
+
+
+def test_public_timetable_resolution_requires_enabled_link_and_active_school(clean_database):
+    marker = uuid.uuid4().hex
+    token = f"tok-{marker[:20]}"
+    clerk_org_id = f"public-{marker}"
+    with sync_test_engine.begin() as connection:
+        organization_id = connection.execute(
+            text(
+                "INSERT INTO organization(name, clerk_org_id, plan_status) "
+                "VALUES ('Public timetable', :clerk_org_id, 'active') RETURNING id"
+            ),
+            {"clerk_org_id": clerk_org_id},
+        ).scalar_one()
+        connection.execute(
+            text(
+                "INSERT INTO organization_settings("
+                "organization_id, public_timetable_enabled, public_timetable_token) "
+                "VALUES (:organization_id, false, :token)"
+            ),
+            {"organization_id": organization_id, "token": token},
+        )
+
+    def resolve(connection):
+        return connection.scalar(
+            text("SELECT app_security.resolve_public_timetable_organization(:token)"),
+            {"token": token},
+        )
+
+    with runtime_sync_test_engine.connect() as connection:
+        assert resolve(connection) is None
+    with sync_test_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE organization_settings SET public_timetable_enabled = true "
+                "WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": organization_id},
+        )
+    with runtime_sync_test_engine.connect() as connection:
+        assert resolve(connection) == organization_id
+        assert connection.scalar(
+            text("SELECT app_security.resolve_public_timetable_organization('unknown-token')")
+        ) is None
+        assert connection.scalar(
+            text("SELECT app_security.deactivate_organization(:clerk_org_id)"),
+            {"clerk_org_id": clerk_org_id},
+        ) is True
+        connection.commit()
+        assert resolve(connection) is None
+    with sync_test_engine.connect() as connection:
+        assert connection.scalar(
+            text(
+                "SELECT public_timetable_enabled FROM organization_settings "
+                "WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": organization_id},
+        ) is False
