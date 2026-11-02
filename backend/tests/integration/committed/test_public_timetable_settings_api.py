@@ -86,9 +86,7 @@ async def test_public_timetable_settings_are_admin_only_and_strict(
     )
     assert teacher_write.status_code == 403
     assert (await async_client.post(REGENERATE, headers=clerk_teacher_headers)).status_code == 403
-    invalid = await async_client.put(
-        ENDPOINT, json={"enabled": "yes"}, headers=clerk_admin_headers
-    )
+    invalid = await async_client.put(ENDPOINT, json={"enabled": "yes"}, headers=clerk_admin_headers)
     assert invalid.status_code == 422
 
     unchanged = await async_client.get(ENDPOINT, headers=clerk_admin_headers)

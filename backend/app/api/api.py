@@ -16,6 +16,7 @@ from app.api.v1.endpoints import (
     members,
     occurrences,
     org_settings,
+    public_timetable,
     readiness,
     room_types,
     rooms,
@@ -32,6 +33,9 @@ api_router = APIRouter()
 
 api_router.include_router(contact.router, prefix="/contact", tags=["Contacto"])
 api_router.include_router(client_errors.router, prefix="/client-errors", tags=["Client errors"])
+api_router.include_router(
+    public_timetable.router, prefix="/public/timetables", tags=["Horário público"]
+)
 
 # --- Registar Rotas ---
 # Nota: Aqui definimos apenas o "caminho relativo".

@@ -51,7 +51,13 @@ def test_lesson_state_follows_the_direction_decision():
         [
             _slot(start="08:00", subject="Matemática", occurrence="GAP"),
             _slot(start="09:00", subject="Inglês", occurrence="PENDING"),
-            _slot(start="10:00", subject="Física", source="operational", occurrence="SUBSTITUTED", room=None),
+            _slot(
+                start="10:00",
+                subject="Física",
+                source="operational",
+                occurrence="SUBSTITUTED",
+                room=None,
+            ),
             _slot(start="11:00", subject="Química", occurrence="SUBSTITUTED"),
             _slot(start="12:00", subject="História", occurrence="GIVEN"),
             _slot(start="13:00", subject="Filosofia", occurrence="REVOKED"),

@@ -356,20 +356,29 @@ def test_public_timetable_resolution_requires_enabled_link_and_active_school(cle
         )
     with runtime_sync_test_engine.connect() as connection:
         assert resolve(connection) == organization_id
-        assert connection.scalar(
-            text("SELECT app_security.resolve_public_timetable_organization('unknown-token')")
-        ) is None
-        assert connection.scalar(
-            text("SELECT app_security.deactivate_organization(:clerk_org_id)"),
-            {"clerk_org_id": clerk_org_id},
-        ) is True
+        assert (
+            connection.scalar(
+                text("SELECT app_security.resolve_public_timetable_organization('unknown-token')")
+            )
+            is None
+        )
+        assert (
+            connection.scalar(
+                text("SELECT app_security.deactivate_organization(:clerk_org_id)"),
+                {"clerk_org_id": clerk_org_id},
+            )
+            is True
+        )
         connection.commit()
         assert resolve(connection) is None
     with sync_test_engine.connect() as connection:
-        assert connection.scalar(
-            text(
-                "SELECT public_timetable_enabled FROM organization_settings "
-                "WHERE organization_id = :organization_id"
-            ),
-            {"organization_id": organization_id},
-        ) is False
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT public_timetable_enabled FROM organization_settings "
+                    "WHERE organization_id = :organization_id"
+                ),
+                {"organization_id": organization_id},
+            )
+            is False
+        )

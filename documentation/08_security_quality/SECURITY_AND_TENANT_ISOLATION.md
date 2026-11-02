@@ -18,6 +18,8 @@ Cronos resolves an authenticated actor, checks local membership, installs tenant
 
 Public contact and webhook routes use separate provider-specific controls.
 
+The public class timetable has no login. A secret per-school token replaces the actor: `app_security.resolve_public_timetable_organization` (SECURITY DEFINER) maps an enabled token to its school, and the service sets the tenant context before any other read. The responses carry only the subject, the room and the time of each lesson, never teacher data. See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
+
 ## Why the Behavior Exists
 
 Application checks improve user feedback.
@@ -36,6 +38,7 @@ Database policies provide a second boundary when application code or a query is 
 | Proxy IP policy | `backend/app/core/client_ip.py` |
 | HTTP headers and CORS | `backend/app/main.py` |
 | Webhook signature and idempotency | `backend/app/api/v1/endpoints/webhooks.py` |
+| Public timetable token resolution | `backend/app/services/public_timetable_service.py` |
 
 ## Data or Request Flow
 
@@ -60,6 +63,7 @@ flowchart TD
 - The application role is `cronos_app LOGIN NOSUPERUSER NOBYPASSRLS`.
 - The migration role is `cronos_migrator LOGIN NOSUPERUSER BYPASSRLS`.
 - The definer role is `cronos_auth_definer NOLOGIN NOSUPERUSER BYPASSRLS`.
+- The definer role reads only `organization_id` and the two public timetable columns of `organization_settings`, and updates only `public_timetable_enabled`. Deactivating a school turns its public link off.
 - Tenant tables use `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`.
 - Tenant context uses `app.current_organization_id`.
 - Policies compare tenant rows with `app_security.current_organization_id()`.
