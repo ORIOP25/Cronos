@@ -25,7 +25,8 @@ router = APIRouter(tags=["webhooks"])
     },
 )
 async def handle_clerk_webhook(
-    request: Request, db: Annotated[AsyncSession, Depends(get_db, scope="function")]
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db, scope="function")],  # NOSONAR
 ):
     svix_id = request.headers.get("svix-id")
     svix_timestamp = request.headers.get("svix-timestamp")

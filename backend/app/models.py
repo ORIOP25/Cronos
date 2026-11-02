@@ -292,7 +292,7 @@ class_subject_module = Table(
     ),
     ForeignKeyConstraint(
         ["organization_id", "module_id"],
-        ["module.organization_id", "module.id"],
+        ["module.organization_id", FK_MODULE_ID],
         name="fk_class_subject_module_module_org",
         ondelete="CASCADE",
     ),
@@ -354,7 +354,7 @@ class JointLessonGroup(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "subject_id"],
-            ["subject.organization_id", "subject.id"],
+            ["subject.organization_id", FK_SUBJECT_ID],
             name="fk_joint_lesson_group_subject_org",
         ),
         UniqueConstraint("organization_id", "id", name="uq_joint_lesson_group_org_id"),
@@ -412,7 +412,7 @@ joint_lesson_group_module = Table(
     ),
     ForeignKeyConstraint(
         ["organization_id", "module_id"],
-        ["module.organization_id", "module.id"],
+        ["module.organization_id", FK_MODULE_ID],
         name="fk_joint_lesson_group_module_module_org",
     ),
 )
@@ -464,13 +464,13 @@ class ClassAvailability(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "class_id"],
-            ["class.organization_id", "class.id"],
+            ["class.organization_id", FK_CLASS_ID],
             name="fk_class_availability_class_tenant_scoped",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
             ["organization_id", "timeslot_id"],
-            ["timeslot.organization_id", "timeslot.id"],
+            ["timeslot.organization_id", FK_TIMESLOT_ID],
             name="fk_class_availability_timeslot_tenant_scoped",
             ondelete="CASCADE",
         ),
@@ -584,7 +584,7 @@ class OrganizationFoundationDraft(Base):
         ),
         ForeignKeyConstraint(
             ["organization_id", "updated_by_membership_id"],
-            ["organization_membership.organization_id", "organization_membership.id"],
+            ["organization_membership.organization_id", FK_MEMBERSHIP_ID],
             name="fk_org_foundation_draft_membership_tenant_scoped",
             ondelete="RESTRICT",
         ),
@@ -632,7 +632,7 @@ class Teacher(Base):
     organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID))
     organization_membership_id: Mapped[int] = mapped_column(
         ForeignKey(
-            "organization_membership.id",
+            FK_MEMBERSHIP_ID,
             name="fk_teacher_organization_membership",
             use_alter=True,
         ),
@@ -1068,7 +1068,7 @@ class Class(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "home_room_id"],
-            ["room.organization_id", "room.id"],
+            ["room.organization_id", FK_ROOM_ID],
             name="fk_class_home_room_org",
         ),
     )
@@ -1658,7 +1658,7 @@ class SchoolCalendarEventClass(Base):
         ),
         ForeignKeyConstraint(
             ["organization_id", "class_id"],
-            ["class.organization_id", "class.id"],
+            ["class.organization_id", FK_CLASS_ID],
             name="fk_school_calendar_event_class_class_scope",
             ondelete="CASCADE",
         ),
