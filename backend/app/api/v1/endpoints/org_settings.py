@@ -142,6 +142,58 @@ async def update_schedule_priorities(
     return priorities
 
 
+def _require_public_timetable(
+    public_timetable: schemas.PublicTimetableSettingsRead | None,
+) -> schemas.PublicTimetableSettingsRead:
+    if public_timetable is None:
+        raise AppError(
+            kind="not_found", code="settings_not_found", detail=settings_service.SETTINGS_NOT_FOUND
+        )
+    return public_timetable
+
+
+@router.get(
+    "/settings/public-timetable",
+    summary="Obter o estado do horário público das turmas",
+)
+async def get_public_timetable(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_public_timetable(
+        await settings_service.get_public_timetable(db, current_user.organization_id)
+    )
+
+
+@router.put(
+    "/settings/public-timetable",
+    summary="Ligar ou desligar o horário público das turmas",
+)
+async def update_public_timetable(
+    payload: schemas.PublicTimetableSettingsUpdate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_public_timetable(
+        await settings_service.set_public_timetable_enabled(
+            db, current_user.organization_id, payload.enabled
+        )
+    )
+
+
+@router.post(
+    "/settings/public-timetable/regenerate",
+    summary="Gerar um novo link para o horário público das turmas",
+)
+async def regenerate_public_timetable(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_public_timetable(
+        await settings_service.regenerate_public_timetable_token(db, current_user.organization_id)
+    )
+
+
 class SoftResetRequest(BaseModel):
     confirm_phrase: str
 
