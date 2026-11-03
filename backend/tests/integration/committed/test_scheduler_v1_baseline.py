@@ -46,6 +46,7 @@ MUTABLE_CURRICULAR_TABLES = {
     "curricular_assignment",
     "curricular_requirement",
     "scheduler_version_v1",
+    "scheduler_recovery_reservation_v1",
     "scheduler_job_v1",
     "scheduler_proposal_v1",
 }
