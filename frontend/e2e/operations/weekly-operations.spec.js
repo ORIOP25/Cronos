@@ -43,10 +43,11 @@ async function openTeacherWeek(page, horizon, weekStart) {
   }
 }
 
-// The same subject can repeat in a week: match the lesson's own interval, class and date.
+// The teacher's grid names the class. The same subject can repeat in a week:
+// match the lesson's own interval, class and date.
 async function openLessonRecord(page, row, status) {
   const cells = page.getByRole('table', { name: 'Grelha semanal de horários', exact: true })
-    .getByRole('gridcell', { name: `${row.subject.name}, ${row.teacher.name}, ${row.room.name}, ${status}`, exact: true })
+    .getByRole('gridcell', { name: `${row.subject.name}, ${row.class_info.name}, ${row.room.name}, ${status}`, exact: true })
   await expect(cells.first()).toBeVisible()
   const interval = `${row.timeslot.start_time} – ${row.timeslot.end_time}`
   for (const cell of await cells.all()) {
@@ -160,7 +161,7 @@ test('teacher records an occurrence in advance and the admin decides it once', a
       const row = (await apiRequest(teacherPage, 'GET', weekPath)).find((item) => item.scheduler_lesson_id === lesson.scheduler_lesson_id)
       expect(row).toMatchObject({ occurrence_id: occurrence.id, occurrence_status: 'GAP' })
       await expect(teacherPage.getByRole('table', { name: 'Grelha semanal de horários', exact: true })
-        .getByRole('gridcell', { name: `${lesson.subject.name}, ${lesson.teacher.name}, ${lesson.room.name}, ${getLessonLogStatus('OCCURRENCE').label}`, exact: true })
+        .getByRole('gridcell', { name: `${lesson.subject.name}, ${lesson.class_info.name}, ${lesson.room.name}, ${getLessonLogStatus('OCCURRENCE').label}`, exact: true })
         .first()).toBeVisible()
     })
   } finally {
