@@ -18,11 +18,15 @@ import {
 import { formatDate } from '../utils/formatUtils'
 import { getApiErrorMessage } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 
 const EMPTY_LIST = []
 const REJECTION_REASON_MAX_LENGTH = 500
 const LIST_FAILURE_MESSAGE = 'Não foi possível carregar as aulas a aguardar aprovação.'
 const DECISION_FAILURE_MESSAGE = 'Não foi possível registar a decisão. Tente novamente.'
+const LESSON_LIST_LABEL = 'Aulas a aguardar aprovação'
+// Below this width the lessons stack as blocks; the table would need sideways scrolling.
+const TABLE_MEDIA_QUERY = '(min-width: 768px)'
 
 function lessonCountLabel(count) {
   return `${count} ${count === 1 ? 'aula' : 'aulas'}`
@@ -31,6 +35,27 @@ function lessonCountLabel(count) {
 function lessonDateTimeLabel(item) {
   return `${formatDate(item.date)} ${item.start_time}`
 }
+
+const DecisionButtons = ({ item, disabled, onReject, onApprove }) => (
+  <div className="d-flex flex-wrap justify-content-end gap-2">
+    <CButton
+      color="secondary" variant="outline" size="sm"
+      disabled={disabled}
+      aria-label={`Rejeitar aula de ${lessonDateTimeLabel(item)}`}
+      onClick={() => onReject(item)}
+    >
+      Rejeitar
+    </CButton>
+    <CButton
+      color="primary" size="sm"
+      disabled={disabled}
+      aria-label={`Aprovar aula de ${lessonDateTimeLabel(item)}`}
+      onClick={() => onApprove(item)}
+    >
+      Aprovar
+    </CButton>
+  </div>
+)
 
 /**
  * Administrator view of the lessons that teachers sent for approval.
@@ -49,6 +74,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
 
   const canDecide = !readOnly && !Array.isArray(allowedActions)
   const isDeciding = decideMutation.isPending
+  const showsTable = useMediaQuery(TABLE_MEDIA_QUERY)
 
   const teachers = useMemo(() => groupPendingLessonsByTeacher(pendingLessons), [pendingLessons])
   const visibleTeachers = useMemo(() => {
@@ -92,6 +118,14 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
   }
 
   const rejectionCount = rejection?.items.length ?? 0
+  const renderDecisions = (item) => (
+    <DecisionButtons
+      item={item}
+      disabled={isDeciding}
+      onReject={(lesson) => setRejection({ items: [lesson] })}
+      onApprove={(lesson) => runDecision({ decision: 'APPROVE', items: [lesson] })}
+    />
+  )
 
   return (
     <div className="p-4" data-tutorial-target="lesson-approvals-workspace">
@@ -183,53 +217,48 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
                       )}
                     </div>
 
-                    <div className="table-responsive">
-                      <table className="table table-sm align-middle mb-0" aria-label="Aulas a aguardar aprovação">
-                        <thead>
-                          <tr>
-                            <th scope="col">Data</th>
-                            <th scope="col">Hora</th>
-                            <th scope="col">Turma(s)</th>
-                            <th scope="col">Disciplina</th>
-                            <th scope="col">Sumário</th>
-                            {canDecide && <th scope="col"><span className="visually-hidden">Decisão</span></th>}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {selectedTeacher.items.map((item) => (
-                            <tr key={`${item.kind}:${item.id}`}>
-                              <td>{formatDate(item.date)}</td>
-                              <td className="text-nowrap">{item.start_time} – {item.end_time}</td>
-                              <td>{(item.class_names ?? []).join(', ')}</td>
-                              <td>{item.subject_name}</td>
-                              <td style={{ whiteSpace: 'pre-wrap' }}>{item.summary || '—'}</td>
-                              {canDecide && (
-                                <td>
-                                  <div className="d-flex flex-wrap justify-content-end gap-2">
-                                    <CButton
-                                      color="secondary" variant="outline" size="sm"
-                                      disabled={isDeciding}
-                                      aria-label={`Rejeitar aula de ${lessonDateTimeLabel(item)}`}
-                                      onClick={() => setRejection({ items: [item] })}
-                                    >
-                                      Rejeitar
-                                    </CButton>
-                                    <CButton
-                                      color="primary" size="sm"
-                                      disabled={isDeciding}
-                                      aria-label={`Aprovar aula de ${lessonDateTimeLabel(item)}`}
-                                      onClick={() => runDecision({ decision: 'APPROVE', items: [item] })}
-                                    >
-                                      Aprovar
-                                    </CButton>
-                                  </div>
-                                </td>
-                              )}
+                    {showsTable ? (
+                      <div className="table-responsive">
+                        <table className="table table-sm align-middle mb-0" aria-label={LESSON_LIST_LABEL}>
+                          <thead>
+                            <tr>
+                              <th scope="col">Data</th>
+                              <th scope="col">Hora</th>
+                              <th scope="col">Turma(s)</th>
+                              <th scope="col">Disciplina</th>
+                              <th scope="col">Sumário</th>
+                              {canDecide && <th scope="col"><span className="visually-hidden">Decisão</span></th>}
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody>
+                            {selectedTeacher.items.map((item) => (
+                              <tr key={`${item.kind}:${item.id}`}>
+                                <td>{formatDate(item.date)}</td>
+                                <td className="text-nowrap">{item.start_time} – {item.end_time}</td>
+                                <td>{(item.class_names ?? []).join(', ')}</td>
+                                <td>{item.subject_name}</td>
+                                <td style={{ whiteSpace: 'pre-wrap' }}>{item.summary || '—'}</td>
+                                {canDecide && <td>{renderDecisions(item)}</td>}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <ul className="list-unstyled mb-0" role="list" aria-label={LESSON_LIST_LABEL}>
+                        {selectedTeacher.items.map((item) => (
+                          <li key={`${item.kind}:${item.id}`} className="border rounded p-3 mb-2">
+                            <div className="d-flex justify-content-between flex-wrap gap-1">
+                              <span className="fw-semibold">{formatDate(item.date)}</span>
+                              <span className="text-nowrap">{item.start_time} – {item.end_time}</span>
+                            </div>
+                            <div className="text-muted small">{item.subject_name} · {(item.class_names ?? []).join(', ')}</div>
+                            <p className="mt-2 mb-0" style={{ whiteSpace: 'pre-wrap' }}>{item.summary || '—'}</p>
+                            {canDecide && <div className="mt-2">{renderDecisions(item)}</div>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </>
                 ) : (
                   <div className="text-center p-5 text-muted">

@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import StatePanel from '../components/StatePanel'
 import WeekGrid from '../components/WeekGrid'
@@ -6,19 +6,10 @@ import WeekNavigator from '../components/WeekNavigator'
 import { isUnavailableLink, usePublicClassWeek, usePublicTimetable } from '../features/publicTimetable/data'
 import { DAY_LABELS } from '../constants'
 import { getCurrentWeekMonday, toWeekMonday } from '../utils/formatUtils'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 
 const CANCELLED_LABEL = 'Sem aula'
 const WIDE_SCREEN_QUERY = '(min-width: 768px)'
-
-function subscribeToWidth(onChange) {
-  const query = globalThis.matchMedia?.(WIDE_SCREEN_QUERY)
-  query?.addEventListener('change', onChange)
-  return () => query?.removeEventListener('change', onChange)
-}
-
-function useWideScreen() {
-  return useSyncExternalStore(subscribeToWidth, () => globalThis.matchMedia?.(WIDE_SCREEN_QUERY).matches ?? true)
-}
 
 function todayDayOfWeek() {
   return (new Date().getDay() + 6) % 7
@@ -73,7 +64,7 @@ function DayPicker({ days, value, onChange }) {
 
 function ClassWeek({ token, classId, weekStart, timeslots }) {
   const weekQuery = usePublicClassWeek(token, classId, weekStart)
-  const isWide = useWideScreen()
+  const isWide = useMediaQuery(WIDE_SCREEN_QUERY)
   const days = useMemo(() => [...new Set(timeslots.map((slot) => slot.day_of_week))].sort((left, right) => left - right), [timeslots])
   const [chosenDay, setChosenDay] = useState(todayDayOfWeek)
   const day = days.includes(chosenDay) ? chosenDay : days[0]

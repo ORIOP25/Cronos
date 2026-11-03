@@ -24,26 +24,9 @@ import FeedbackBanner from '../components/FeedbackBanner'
 import PortugueseDateInput from '../components/PortugueseDateInput'
 import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 
 const HISTORY_TABLE_MEDIA_QUERY = '(min-width: 1000px)'
-
-const useWideHistoryLayout = () => {
-  const [isWide, setIsWide] = useState(() => (
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(HISTORY_TABLE_MEDIA_QUERY).matches
-      : true
-  ))
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
-    const mediaQuery = window.matchMedia(HISTORY_TABLE_MEDIA_QUERY)
-    const handleChange = (event) => setIsWide(event.matches)
-    mediaQuery.addEventListener('change', handleChange)
-    return () => mediaQuery.removeEventListener('change', handleChange)
-  }, [])
-
-  return isWide
-}
 
 // ---------------------------------------------------------------------------
 // Constantes
@@ -709,7 +692,7 @@ const OccurrencesPanel = ({
   const cancelMutation = useCancelOccurrence()
   const attemptScope = useAttemptScope()
   const [expandedId, setExpandedId] = useState(null)
-  const isWideHistory = useWideHistoryLayout()
+  const isWideHistory = useMediaQuery(HISTORY_TABLE_MEDIA_QUERY)
   const isTutorial = Array.isArray(allowedActions)
   const canDecide = !readOnly && (!isTutorial || allowedActions.includes('DECIDE_SUBSTITUTION'))
   const canRevert = !readOnly && !isTutorial
