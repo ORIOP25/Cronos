@@ -150,7 +150,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     if (urlWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(urlWeekStart)) {
       return urlWeekStart
     }
-    return initialWeekStart || storedView?.weekStart || getCurrentWeekMonday()
+    return initialWeekStart || getCurrentWeekMonday()
   })
   // Keep weekStart in sync with URL query param changes (cross-navigation)
   useEffect(() => {
@@ -230,16 +230,15 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     }
   }, [classes, selectedClassId])
 
-  // Persist view state so the user returns to the same class/teacher
+  // Persist the class/teacher selection; the week always opens on the current one
   useEffect(() => {
     if (hasUrlParams || !persistView) return
     writeStoredValue(viewStorageKey, {
       viewMode,
       selectedClassId,
       selectedTeacherId,
-      weekStart,
     })
-  }, [hasUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId, weekStart])
+  }, [hasUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId])
 
   const classId   = viewMode === 'class'   && selectedClassId   ? Number.parseInt(selectedClassId, 10)   : null
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
@@ -388,6 +387,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         isOperationalEnabled={!showingProposal}
         onOpenOperationalAction={showingProposal ? undefined : openCreateOccurrenceModal}
         internshipDays={internshipDays}
+        perspective={viewMode}
         fitViewport
       />
     )

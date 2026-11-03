@@ -146,7 +146,7 @@ function getCellVisuals(slot) {
 // ---------------------------------------------------------------------------
 // SlotCell — individual table cell
 // ---------------------------------------------------------------------------
-const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }) => {
+const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, perspective }) => {
   if (!slotEntries || slotEntries.length === 0) {
     return (
       <td className="week-grid__cell week-grid__empty">
@@ -212,6 +212,12 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
   }
 
   const isDraft = slot.is_draft === true
+  // A teacher's own grid names the class; a class grid names the teacher.
+  const showsClass = perspective === 'teacher'
+  const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
+    ? slotClassNames(slot)
+    : ''
+  const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
 
   const cardContent = (
       <div
@@ -222,12 +228,12 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
         {slot.subject?.name ?? '—'}
         {jointOtherClassNames(slot) ? ` · em conjunto com ${jointOtherClassNames(slot)}` : ''}
       </div>
-      {Array.isArray(slot.class_infos) && slot.class_infos.length > 1 ? (
-        <div className="week-grid__secondary week-grid__classes">{slotClassNames(slot)}</div>
+      {multiClassNames && !showsClass ? (
+        <div className="week-grid__secondary week-grid__classes">{multiClassNames}</div>
       ) : null}
       <div className="week-grid__details">
         <span className="week-grid__secondary">
-          {[slot.teacher?.name, slot.room?.name].filter(Boolean).join(' · ')}
+          {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
         </span>
         {statusLabel ? (
           <span className={`week-grid__action${slot.lesson_log_status === 'COMPLETED' ? ' week-grid__action--completed' : ''}`}>
@@ -262,11 +268,9 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction }
     : (statusLabel ?? 'Planeado')
 
   const jointClassNames = jointOtherClassNames(slot)
-  const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
-    ? slotClassNames(slot)
-    : ''
+  const ariaClassNames = showsClass ? '' : multiClassNames
   const ariaLabel = slot
-    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${multiClassNames ? `${multiClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${slot.teacher?.name ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
+    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
     : 'Célula vazia'
 
   return (
@@ -305,6 +309,7 @@ const WeekGrid = ({
   internshipDays = [],
   emptyTitle = 'Sem aulas nesta seleção',
   emptyDescription = 'Escolha outra turma, professor ou semana para consultar o horário.',
+  perspective = 'class',
 }) => {
   const {
     slotMap,
@@ -430,6 +435,7 @@ const WeekGrid = ({
                     slotEntries={slotMap[`${dayIdx}:${time}`] ?? []}
                     isOperationalEnabled={isOperationalEnabled}
                     onOpenOperationalAction={onOpenOperationalAction}
+                    perspective={perspective}
                   />
                 ))}
               </tr>

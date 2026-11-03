@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LessonApprovals from '../pages/LessonApprovals'
 import { renderWithRouter } from './testUtils'
 
@@ -196,5 +196,38 @@ describe('LessonApprovals', () => {
     expect(within(table).getByText('Introdução às variáveis.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Bruno/ }))
     expect(within(table).getByText('Funções.')).toBeInTheDocument()
+  })
+
+  describe('on a narrow screen', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', vi.fn((query) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('shows each lesson as a block with its details and decisions instead of a table', async () => {
+      const user = userEvent.setup()
+      renderWithRouter(<LessonApprovals />)
+
+      expect(screen.queryByRole('table')).not.toBeInTheDocument()
+      const lessons = screen.getByRole('list', { name: 'Aulas a aguardar aprovação' })
+      const second = within(lessons).getAllByRole('listitem')[1]
+      expect(second).toHaveTextContent('19/10/2026')
+      expect(second).toHaveTextContent('10:00 – 11:00')
+      expect(second).toHaveTextContent('Programação · 10.º TIS, 10.º MKT')
+      expect(second).toHaveTextContent('Ciclos.')
+
+      await user.click(within(second).getByRole('button', { name: 'Aprovar aula de 19/10/2026 10:00' }))
+
+      expect(hooks.decide).toHaveBeenCalledWith({
+        decision: 'APPROVE',
+        reason: null,
+        items: [{ kind: 'lesson', id: 12 }],
+      })
+    })
   })
 })

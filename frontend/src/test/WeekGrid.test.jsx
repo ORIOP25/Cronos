@@ -416,6 +416,40 @@ describe('WeekGrid joint lessons', () => {
   })
 })
 
+describe('WeekGrid teacher perspective', () => {
+  const renderTeacherGrid = (slot) => render(
+    <WeekGrid
+      slots={[slot]}
+      isLoading={false}
+      baseTimeslots={[slot.timeslot]}
+      weekStart="2026-04-20"
+      perspective="teacher"
+    />,
+  )
+
+  it('shows the class and room instead of the teacher', () => {
+    renderTeacherGrid(baseSlot)
+
+    expect(screen.getByText('10TGPSI · Sala 101')).toBeInTheDocument()
+    expect(screen.queryByText(/Prof\. Ana/)).not.toBeInTheDocument()
+    expect(screen.getByRole('gridcell', { name: /^Programação, 10TGPSI, Sala 101, / })).toBeInTheDocument()
+  })
+
+  it('lists every class of a joint lesson once', () => {
+    renderTeacherGrid({
+      ...baseSlot,
+      class_info: undefined,
+      class_infos: [
+        { class_id: 11, class_name: '10.º MKT' },
+        { class_id: 12, class_name: '10.º MAS' },
+      ],
+    })
+
+    expect(screen.getAllByText(/10\.º MKT \+ 10\.º MAS/)).toHaveLength(1)
+    expect(screen.getByText('10.º MKT + 10.º MAS · Sala 101')).toBeInTheDocument()
+  })
+})
+
 describe('WeekGrid (W07.3 grid versions)', () => {
   const mondaySlot = {
     ...baseSlot,
