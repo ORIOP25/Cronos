@@ -109,7 +109,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
         <FeedbackBanner tone="info">Não há aulas a aguardar aprovação.</FeedbackBanner>
       ) : (
         <CRow className="g-4">
-          <CCol md={4} lg={3}>
+          <CCol lg={4} xl={3}>
             <CCard className="border-0 shadow-sm h-100">
               <CCardBody className="p-3">
                 <div className="d-flex align-items-center gap-2 mb-3">
@@ -154,7 +154,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
             </CCard>
           </CCol>
 
-          <CCol md={8} lg={9}>
+          <CCol lg={8} xl={9}>
             <CCard className="border-0 shadow-sm h-100">
               <CCardBody className="p-3">
                 {selectedTeacher ? (
@@ -204,23 +204,25 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
                               <td>{item.subject_name}</td>
                               <td style={{ whiteSpace: 'pre-wrap' }}>{item.summary || '—'}</td>
                               {canDecide && (
-                                <td className="text-nowrap text-end">
-                                  <CButton
-                                    color="secondary" variant="outline" size="sm" className="me-2"
-                                    disabled={isDeciding}
-                                    aria-label={`Rejeitar aula de ${lessonDateTimeLabel(item)}`}
-                                    onClick={() => setRejection({ items: [item] })}
-                                  >
-                                    Rejeitar
-                                  </CButton>
-                                  <CButton
-                                    color="primary" size="sm"
-                                    disabled={isDeciding}
-                                    aria-label={`Aprovar aula de ${lessonDateTimeLabel(item)}`}
-                                    onClick={() => runDecision({ decision: 'APPROVE', items: [item] })}
-                                  >
-                                    Aprovar
-                                  </CButton>
+                                <td>
+                                  <div className="d-flex flex-wrap justify-content-end gap-2">
+                                    <CButton
+                                      color="secondary" variant="outline" size="sm"
+                                      disabled={isDeciding}
+                                      aria-label={`Rejeitar aula de ${lessonDateTimeLabel(item)}`}
+                                      onClick={() => setRejection({ items: [item] })}
+                                    >
+                                      Rejeitar
+                                    </CButton>
+                                    <CButton
+                                      color="primary" size="sm"
+                                      disabled={isDeciding}
+                                      aria-label={`Aprovar aula de ${lessonDateTimeLabel(item)}`}
+                                      onClick={() => runDecision({ decision: 'APPROVE', items: [item] })}
+                                    >
+                                      Aprovar
+                                    </CButton>
+                                  </div>
                                 </td>
                               )}
                             </tr>

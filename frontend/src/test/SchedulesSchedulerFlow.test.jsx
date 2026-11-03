@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import Schedules from '../pages/Schedules'
 import { renderWithRouter } from './testUtils'
 import { writeExpiringValue } from '../utils/expiringStorage'
+import { getCurrentWeekMonday } from '../utils/formatUtils'
 import { resetClerkState, setClerkState } from './setup'
 
 const mocks = vi.hoisted(() => ({
@@ -201,7 +202,7 @@ describe('Schedules scheduler flow', () => {
     mocks.status = proposalStatus({ publication_state: 'PUBLISHED', active_version_id: 5, default_strategy: 'ADAPTIVE_RECOVERY' })
 
     renderClassGrid()
-    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: true })
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: true, perspective: 'class' })
     expect(mocks.gridProps.mock.lastCall[0].onOpenOperationalAction).toEqual(expect.any(Function))
 
     fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
@@ -518,6 +519,22 @@ describe('Schedules scheduler flow', () => {
       expect(mocks.schedulerStatusRefetch).toHaveBeenCalled()
       expect(mocks.prevalidation.refetch).toHaveBeenCalled()
     })
+  })
+
+  it('keeps the persisted class but opens on the current week', async () => {
+    writeExpiringValue(localStorage, 'hz-schedule-view-org-1', {
+      viewMode: 'class',
+      selectedClassId: '5',
+      selectedTeacherId: '',
+      weekStart: '2026-09-21',
+    })
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.classes = [{ id: 5, name: 'Turma 5' }]
+
+    renderPage()
+
+    expect(await screen.findByLabelText('Turma')).toHaveValue('5')
+    expect(mocks.weekRequest).toHaveBeenLastCalledWith(5, null, getCurrentWeekMonday(), null)
   })
 
   it('drops a persisted class that is not part of the current organization', async () => {

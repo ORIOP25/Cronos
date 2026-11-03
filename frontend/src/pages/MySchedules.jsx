@@ -201,6 +201,7 @@ function MySchedules() {
       gridTransitionDate={weekGridVersions?.transition_date ?? ''}
       isOperationalEnabled
       onOpenOperationalAction={setSelectedSlot}
+      perspective="teacher"
     />
   )
 

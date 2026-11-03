@@ -5,7 +5,9 @@ import MySchedules from '../pages/MySchedules'
 const state = vi.hoisted(() => ({ sameWeekError: false }))
 
 vi.mock('../components/WeekGrid', () => ({
-  default: ({ slots }) => <div data-testid="week-grid">{slots.map((slot) => slot.id).join(',')}</div>,
+  default: ({ slots, perspective }) => (
+    <div data-testid="week-grid" data-perspective={perspective}>{slots.map((slot) => slot.id).join(',')}</div>
+  ),
 }))
 vi.mock('../components/LessonLogModal', () => ({ default: () => null }))
 vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: { teacher_id: 7 } }) }))
@@ -48,6 +50,11 @@ describe('MySchedules query-key failures', () => {
     const navigation = within(week).getByRole('group', { name: 'Navegar entre semanas' })
     expect(within(navigation).getAllByRole('button')).toHaveLength(3)
     expect(within(week).queryByRole('button', { name: 'Submeter semana' })).not.toBeInTheDocument()
+  })
+
+  it('names the class, not the teacher, in each lesson of the grid', () => {
+    render(<MySchedules />)
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-perspective', 'teacher')
   })
 
   it('retains the lower horizon bound after regrouping the week controls', () => {
