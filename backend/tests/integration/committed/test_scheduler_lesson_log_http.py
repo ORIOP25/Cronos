@@ -10,13 +10,18 @@ runtime role honest.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from joint_lesson_support import add_joint_lesson, seed_joint_pair
+from sqlalchemy import select
 
-from app.scheduler.infrastructure.models import SchedulerLessonSliceV1
-from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.domain.debt import DebtOrigin
+from app.scheduler.infrastructure.models import (
+    SchedulerLessonSliceV1,
+    SchedulerRecoveryReservationV1,
+)
+from app.scheduler.infrastructure.progress import load_executed_minutes, record_debt
 from tests._support.scheduler_v1 import add_lesson, add_version, seed_v1_assignment
 
 pytestmark = pytest.mark.postgresql
@@ -143,3 +148,51 @@ async def test_joint_absent_completed_is_atomic_over_http(db_session, async_clie
     await db_session.commit()
     executed_b = await load_executed_minutes(db_session, seed.organization.id, [assignment_b.id])
     assert sum(executed_b.get(assignment_b.id, {}).values()) == 0
+
+
+async def test_completed_log_releases_excess_recovery_reservation_over_http(
+    db_session, async_client
+):
+    seed, version = await _seed_http_school(
+        db_session, clerk_user_id="http_release_admin", clerk_org_id="http_release_org"
+    )
+    lesson = await _add_lesson(db_session, seed, version, key="http-release", start=PAST_START)
+    recovery = await _add_lesson(db_session, seed, version, key="http-recovery", start=FUTURE_START)
+    debt_id = await record_debt(
+        db_session,
+        seed.organization.id,
+        seed.year.id,
+        seed.assignment.id,
+        DebtOrigin(
+            "occurrence:http-release",
+            1,
+            date(2026, 9, 21),
+            50,
+            seed.membership.id,
+            "Missed lesson",
+            PAST_START,
+        ),
+    )
+    db_session.add(
+        SchedulerRecoveryReservationV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            version_id=version.id,
+            assignment_id=seed.assignment.id,
+            lesson_id=recovery.id,
+            debt_id=debt_id,
+            minutes=50,
+        )
+    )
+    await db_session.commit()
+
+    response = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson.id}/log",
+        json={"status": "COMPLETED", "summary": "Aula dada.", "notes": None},
+        headers=_headers("http_release_admin"),
+    )
+
+    assert response.status_code == 200, response.text
+    await db_session.commit()
+    reservations = (await db_session.scalars(select(SchedulerRecoveryReservationV1))).all()
+    assert reservations == []
