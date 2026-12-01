@@ -38,7 +38,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:8.2-alpine@sha256:b51665e66f00759be7c3152ad5ac3c66fb2f619c13ef62dea7cc1f9914524635
+    image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     restart: unless-stopped
     command: redis-server --appendonly yes
     volumes: [redis_data:/data]
