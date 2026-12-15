@@ -13,6 +13,7 @@ from app.core.auth import Actor
 from app.core.clerk import ClerkGateway
 from app.core.exceptions import AppError
 from app.db.tenant import set_async_tenant_context
+from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import CurricularAssignment
 from app.services import clerk_sync
 from app.services.clerk_access_service import (
@@ -2048,6 +2049,9 @@ async def current_member(
             can_admin=member.can_admin,
         )
 
+    logs_enabled, approval_enabled = await operations.lesson_switches(
+        db, current_user.organization_id
+    )
     return schemas.CurrentMemberRead(
         member_id=member.id,
         account_id=current_user.account_id,
@@ -2060,4 +2064,6 @@ async def current_member(
         available_modes=modes,
         foundation_status=status_str,
         can_manage_foundation=can_manage,
+        lesson_logs_enabled=logs_enabled,
+        lesson_approval_enabled=approval_enabled,
     )

@@ -87,7 +87,7 @@ export default function Dashboard() {
     <div className="p-4">
       {header}
       <div className="dashboard-stack">
-        <AlertBar alerts={data?.alerts} currentWeek={insights?.weeks?.at(-1)} isLoading={isLoading} />
+        <AlertBar alerts={data?.alerts} currentWeek={insights?.weeks?.at(-1)} isLoading={isLoading} logsEnabled={insights?.lesson_logs_enabled !== false} />
         {insightsQuery.isError ? (
           <StatePanel
             state="error"
@@ -103,7 +103,7 @@ export default function Dashboard() {
             title={`O ano letivo começa a ${formatDate(data.schedule_health.period_start)}. As tendências semanais aparecem a partir dessa semana.`}
           />
         ) : insights ? (
-          <WeeklyPulse weeks={insights.weeks ?? []} />
+          <WeeklyPulse weeks={insights.weeks ?? []} logsEnabled={insights.lesson_logs_enabled !== false} />
         ) : (
           <StatePanel state="loading" compact title="A calcular as tendências da semana" />
         )}

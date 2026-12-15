@@ -28,8 +28,12 @@ import { getLessonLogStatus } from '../utils/presentation'
  * SUBMITTED → the teacher corrects and resends; the administrator approves with "Aula dada".
  * COMPLETED → read-only for the teacher; the administrator can correct it.
  * OCCURRENCE → read-only.
+ * Lesson logs off: only the absence is offered. Approval off: "Aula dada" counts at once.
  */
-const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allowedActions, referenceDate }) => {
+const LessonLogModal = ({
+  onClose, slot, isAdmin = false, readOnly = false, allowedActions, referenceDate,
+  lessonLogsEnabled = true, lessonApprovalEnabled = true,
+}) => {
   const [summary, setSummary] = useState(() => slot.lesson_log_summary || '')
   const [notes, setNotes] = useState(() => slot.lesson_log_notes || '')
   const [errorMessage, setErrorMessage] = useState('')
@@ -90,7 +94,7 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
       })
       if (!attemptScope.isCurrent(attempt)) return
       onClose()
-      toast.success(status === 'COMPLETED' && !isAdmin ? 'Aula enviada para aprovação.' : 'Registo guardado.')
+      toast.success(status === 'COMPLETED' && !isAdmin && lessonApprovalEnabled ? 'Aula enviada para aprovação.' : 'Registo guardado.')
     } catch (err) {
       if (!attemptScope.isCurrent(attempt)) return
       const message = getApiErrorMessage(err, 'Não foi possível guardar o registo. Tente novamente.')
@@ -126,10 +130,10 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
   const canCreateOccurrence = !readOnly && (!isTutorial || allowedActions.includes('CREATE_OCCURRENCE'))
   const canEditApprovedLog = !readOnly && (!isTutorial || allowedActions.includes('UPDATE_LESSON_LOG'))
   // Teachers change a lesson only while it is not approved; administrators can also correct an approved one.
-  const canCorrectApprovedLog = isCompleted && isAdmin && canEditApprovedLog
+  const canCorrectApprovedLog = lessonLogsEnabled && isCompleted && isAdmin && canEditApprovedLog
   const canEditForm = canCorrectApprovedLog || (isLessonLogOpen && canCreateOccurrence)
-  const canResubmitLesson = isSubmitted && !isAdmin && canCreateOccurrence
-  const canMarkLessonGiven = !isTutorial && isLessonLogOpen && canCreateOccurrence && (isAdmin || !isSubmitted)
+  const canResubmitLesson = lessonLogsEnabled && isSubmitted && !isAdmin && canCreateOccurrence
+  const canMarkLessonGiven = lessonLogsEnabled && !isTutorial && isLessonLogOpen && canCreateOccurrence && (isAdmin || !isSubmitted)
 
   const statusInfo = getLessonLogStatus(currentStatus)
 
@@ -184,7 +188,13 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
           <div className="mb-3"><FeedbackBanner tone="danger">{errorMessage}</FeedbackBanner></div>
         )}
 
-        {isFuture && isPending && (
+        {!lessonLogsEnabled && (
+          <div className="mb-3">
+            <FeedbackBanner tone="info">Os sumários estão desligados nesta escola. Só pode comunicar uma falta.</FeedbackBanner>
+          </div>
+        )}
+
+        {lessonLogsEnabled && isFuture && isPending && (
           <div className="mb-3">
             <FeedbackBanner tone="info">
               Só pode concluir esta aula depois do seu término. Pode preencher o sumário e criar ocorrência antecipadamente.
@@ -208,7 +218,7 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
 
         {isCompleted && !isAdmin && (
           <div className="mb-3">
-            <FeedbackBanner tone="success">Aula aprovada.</FeedbackBanner>
+            <FeedbackBanner tone="success">{lessonApprovalEnabled ? 'Aula aprovada.' : 'Aula registada.'}</FeedbackBanner>
           </div>
         )}
 
@@ -245,6 +255,7 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
         )}
 
         {/* Lesson log form */}
+        {lessonLogsEnabled && <>
         <div className="mb-3">
           <label htmlFor="lessonSummary" className="form-label fw-semibold">Sumário</label>
           <p id="lesson-log-privacy-note" className="form-text">
@@ -280,6 +291,7 @@ const LessonLogModal = ({ onClose, slot, isAdmin = false, readOnly = false, allo
             {notes.length}/{MAX_NOTES_LENGTH}
           </div>
         </div>
+        </>}
       </CModalBody>
 
       {showOccurrenceConfirm && (

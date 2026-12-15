@@ -41,3 +41,20 @@ export function buildLessonDecisionPayload({ decision, items, reason = null }) {
     items: items.map(({ kind, id }) => ({ kind, id })),
   }
 }
+
+/**
+ * The school's two lesson switches, read from the current member. A member that
+ * carries neither field (not loaded yet, or an older payload) means both on.
+ */
+export function lessonSwitchesOf(member) {
+  return {
+    lessonLogsEnabled: member?.lesson_logs_enabled !== false,
+    lessonApprovalEnabled: member?.lesson_approval_enabled !== false,
+  }
+}
+
+/** The lessons that waited when turning a switch off was refused (409 lesson_approvals_pending). */
+export function waitingLessonsOf(error) {
+  const detail = error?.response?.data?.detail
+  return detail?.code === 'lesson_approvals_pending' ? (detail.context?.pending ?? []) : null
+}

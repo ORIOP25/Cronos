@@ -338,6 +338,8 @@ class CurrentMemberRead(BaseModel):
     available_modes: list[Literal["admin", "teacher"]]
     foundation_status: OrganizationFoundationStatus
     can_manage_foundation: bool
+    lesson_logs_enabled: bool = True
+    lesson_approval_enabled: bool = True
 
 
 class SessionBootstrapOrganization(BaseModel):
@@ -2321,6 +2323,7 @@ class DashboardTeacherRank(BaseModel):
 
 class DashboardInsightsResponse(BaseModel):
     as_of_date: date | None = None
+    lesson_logs_enabled: bool = True
     weeks: list[DashboardWeekPulse] = Field(default_factory=list)
     debt_weeks: list[DashboardDebtWeek] = Field(default_factory=list)
     teacher_absence_minutes: list[DashboardTeacherRank] = Field(default_factory=list)

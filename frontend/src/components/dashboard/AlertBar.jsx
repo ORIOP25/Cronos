@@ -38,9 +38,9 @@ function attentionItems(alerts) {
   ].filter((item) => item.count > 0)
 }
 
-function healthyFacts(alerts, currentWeek) {
+function healthyFacts(alerts, currentWeek, logsEnabled) {
   const facts = []
-  if (currentWeek?.lessons_due > 0) {
+  if (logsEnabled && currentWeek?.lessons_due > 0) {
     const logged = currentWeek.lessons_due - currentWeek.missing_logs
     facts.push(`Sumários desta semana: ${Math.round((logged / currentWeek.lessons_due) * 100)}%`)
   }
@@ -51,13 +51,13 @@ function healthyFacts(alerts, currentWeek) {
   return facts
 }
 
-export default function AlertBar({ alerts, currentWeek, isLoading }) {
+export default function AlertBar({ alerts, currentWeek, isLoading, logsEnabled = true }) {
   const navigate = useNavigate()
   if (isLoading) return <div data-testid="alert-bar"><StatePanel state="loading" title="A verificar o que requer atenção" compact /></div>
   const items = attentionItems(alerts)
   const total = items.reduce((sum, item) => sum + item.count, 0)
   // With no task the heading is the whole message.
-  const facts = items.length ? healthyFacts(alerts, currentWeek) : []
+  const facts = items.length ? healthyFacts(alerts, currentWeek, logsEnabled) : []
   return (
     <section className="attention-panel" data-testid="alert-bar" data-clear={items.length === 0} aria-labelledby="attention-heading">
       <div className="attention-panel__heading">

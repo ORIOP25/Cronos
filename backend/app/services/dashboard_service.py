@@ -19,6 +19,7 @@ from app.scheduler.domain.dashboard_insights import (
     weekly_pulse,
 )
 from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -159,11 +160,14 @@ async def get_dashboard_insights(
 ) -> schemas.DashboardInsightsResponse:
     """Tendências semanais, dívida ao longo do ano e rankings de professores."""
     moment = now or datetime.now(UTC)
-    return await db.run_sync(lambda sync_db: _get_insights(sync_db, organization_id, moment))
+    logs_enabled, _approval_enabled = await operations.lesson_switches(db, organization_id)
+    return await db.run_sync(
+        lambda sync_db: _get_insights(sync_db, organization_id, moment, logs_enabled)
+    )
 
 
 def _get_insights(
-    db: Session, organization_id: int, now: datetime
+    db: Session, organization_id: int, now: datetime, logs_enabled: bool
 ) -> schemas.DashboardInsightsResponse:
     context = db.execute(
         select(
@@ -192,6 +196,8 @@ def _get_insights(
 
     lessons = _lesson_facts(db, organization_id, version_id)
     absence, missing = teacher_totals(lessons, now)
+    if not logs_enabled:
+        missing.clear()  # nobody records lessons, so none is missing a record
     debt_series = weekly_debt(_debt_events(db, organization_id, year_id, tz), first_week, last_week)
     ranked_absence = absence.most_common(RANKING_SIZE)
     ranked_missing = missing.most_common(RANKING_SIZE)
@@ -214,8 +220,9 @@ def _get_insights(
 
     return schemas.DashboardInsightsResponse(
         as_of_date=today,
+        lesson_logs_enabled=logs_enabled,
         weeks=[
-            schemas.DashboardWeekPulse(**vars(week))
+            schemas.DashboardWeekPulse(**vars(week) | ({} if logs_enabled else {"missing_logs": 0}))
             for week in weekly_pulse(lessons, first_week, last_week, now)
         ],
         debt_weeks=[

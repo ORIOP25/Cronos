@@ -27,6 +27,15 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         "message": "Escolha um nível de 0 a 4 em cada critério.",
     },
     "settings_not_found": {"message": "Configurações da escola não encontradas"},
+    "lesson_approvals_pending": {
+        "message": "Há aulas à espera de aprovação. Decida-as antes de desligar esta opção.",
+    },
+    "lesson_approval_requires_logs": {
+        "message": "Ligue primeiro os sumários para ligar a aprovação de aulas.",
+    },
+    "lesson_logs_disabled": {
+        "message": "Os sumários estão desligados nesta escola. Esta aula não se regista no Cronos.",
+    },
     "public_timetable_unavailable": {"message": "Este link não está disponível."},
     "public_class_not_found": {"message": "Esta turma não existe neste horário."},
     "bad_request": {"message": "Não foi possível processar o pedido."},
