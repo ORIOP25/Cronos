@@ -73,7 +73,7 @@ The [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#secrets-and-environment) lists th
 ## Data or Request Flow
 
 1. Merge to `main`.
-2. Railway rebuilds the backend services when `backend/` changed. Cloudflare Pages rebuilds the frontend.
+2. Railway rebuilds the backend services, even when `backend/` did not change, because they have no watch patterns. Cloudflare Pages rebuilds the frontend.
 3. The `Deploy check` workflow waits up to 20 minutes for the expected revision.
 4. It checks readiness, revision, `/`, and `/login` in Chromium.
 
@@ -112,7 +112,7 @@ On failure, read the workflow errors, then the Railway build and deploy logs, be
 
 | Symptom | First check |
 | :--- | :--- |
-| Deploy check waits for the revision | `railway logs --service api --build` for a failed build. A frontend-only merge keeps the previous API revision. |
+| Deploy check waits for the revision | `railway logs --service api --build` for a failed build. |
 | Readiness `503` | PostgreSQL and Redis service state in `railway status --json`. |
 | Contact form fails | Resend sender authentication for `forms.cronos.pt`, then `RESEND_API_KEY` presence on `api` (names only). |
 | Invitations fail | Clerk production instance webhooks and `CLERK_WEBHOOK_SECRET` presence (names only). |
@@ -122,13 +122,12 @@ On failure, read the workflow errors, then the Railway build and deploy logs, be
 
 These items were observed on 2026-10-14 and are not resolved. Re-verify them before you rely on them.
 
-- Railway ends support for existing `railway.json` config-as-code on 1 December 2026. See the [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#required-migration-railway-configuration-as-code).
-- The `scheduler-supervisor` settings live only in the Railway dashboard. Compare them with `backend/railway/supervisor.json`.
 - Railway showed a warning on `Postgres` without a cause in the consulted view.
 - Backup policy, restore evidence, log retention, and alerts are unverified.
 - The Cloudflare API returned `403` to the available token. Cloudflare state is readable only through the dashboard or public endpoints.
 - Locally, the API reports revision `unknown` because no `DEPLOYED_REVISION` is set.
 
+Resolved on 2026-12-15: the `api` and `worker` settings moved from `railway.json` files to the Railway service settings. See the [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#railway-service-settings).
 Resolved on 2026-10-14: the owner removed the unused shared variables `SECRET_KEY`, `SOLVER_ENGINE_VERSION`, and `SOLVER_V2_ROLLING_WEEKS` in the Railway dashboard.
 
 ## Verification Procedure
