@@ -70,7 +70,7 @@ The selection is stored on the class-subject link, which is keyed by grade level
 - Ledger entries use idempotency keys and preserve source evidence.
 - A new subject on a class selects all its modules. A new module is not selected on any class.
 - A selected module belongs to the subject of its class link.
-- The scheduler projects one requirement per selected module with `sequence = order + 1`.
+- The scheduler projects one requirement per selected module with `sequence = order + 1`, using the teacher, hours and order of the class when it has its own (see the [scheduler README](../03_scheduler_engine/README.md)).
 - Deselecting a module without executed credits deletes its requirement. Deselecting a module with credits keeps `planned = false` and closes it at the executed minutes.
 - Deselecting is always allowed, including the last selected module. Generation then blocks with `CLASS_SUBJECT_WITHOUT_MODULES` until at least one module is selected.
 - Re-selecting a module restores its catalogue minutes and counts its history again.
