@@ -170,6 +170,13 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         "retryable": True,
         "support_required": True,
     },
+    "process_number_in_use": {"message": "Já existe um professor com este número de processo."},
+    "process_number_required": {
+        "message": "Um professor sem email precisa de número de processo.",
+    },
+    "member_email_required": {
+        "message": "Indique o email do professor para lhe dar acesso à aplicação.",
+    },
     "invitation_delivery_failed": {
         "message": "Não foi possível enviar o convite. Tente novamente dentro de instantes.",
         "retryable": True,

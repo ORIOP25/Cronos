@@ -55,6 +55,17 @@ Local state supports tenant queries, route guards, operational permissions, and 
 - Completed organizations return `can_manage_foundation=false` from `/members/me` without another Clerk organization lookup.
   The Foundation endpoint dependencies still verify the creator before serving draft or completion requests.
 - `scheduler_only` teacher access does not imply platform login access.
+- A `scheduler_only` teacher can exist without an account: the membership has no `account_id`, access stays `none`, and the teacher never reaches Clerk.
+  No invitation, access operation, or reconciliation applies to that teacher.
+  Every other member needs an account.
+- The process number (`Teacher.process_number`) is optional text, unique per school, and keeps leading zeros.
+  It identifies a teacher without an email in the CSV files.
+  A duplicate gives `409 process_number_in_use`.
+  A teacher without an email cannot lose the number (`422 process_number_required`).
+- Giving platform access to a teacher without an account needs an email in the same update (`422 member_email_required`).
+  The update links a pending account to the same membership and teacher, then sends the invitation through the access operation ledger.
+  An email that already belongs to another member of the school gives `409 member_already_exists`.
+  Adding an email without changing access links the account and sends nothing.
 - Member operations record provider and local outcomes.
 
 ## States and Transitions

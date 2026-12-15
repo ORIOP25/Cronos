@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from sqlalchemy import delete, func, insert, or_, select, text, union_all
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -68,6 +69,24 @@ def member_error(
 
 def _normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+def _email_of(member: models.OrganizationMembership) -> str | None:
+    """Lower-case email of the member, or None for a teacher without an account."""
+    return member.account.email.lower() if member.account else None
+
+
+def _email_required_error() -> AppError:
+    return member_error(
+        "validation",
+        "member_email_required",
+        "An email is required to give access to the application.",
+        fields={"email": "Required."},
+    )
+
+
+_UNCHANGED = object()
+PROCESS_NUMBER_CONSTRAINT = "uq_teacher_org_process_number"
 
 
 def _capability_values(caps: list[str]) -> set[models.MembershipCapability]:
@@ -218,7 +237,8 @@ def _to_read(
         account_id=member.account_id,
         organization_id=member.organization_id,
         organization_display_name=member.organization_display_name,
-        email=account.email,
+        email=account.email if account else None,
+        process_number=teacher.process_number if teacher else None,
         capabilities=caps,
         lifecycle_status=member.lifecycle_status.value,
         access_status=access_status.value,
@@ -228,7 +248,7 @@ def _to_read(
         expected_clerk_role=member.expected_clerk_role.value
         if member.expected_clerk_role
         else None,
-        clerk_user_id=account.clerk_user_id,
+        clerk_user_id=account.clerk_user_id if account else None,
         clerk_membership_id=member.clerk_membership_id,
         clerk_invitation_id=member.clerk_invitation_id,
         clerk_invitation_status=invitation_status.value if invitation_status else None,
@@ -271,6 +291,48 @@ async def _ensure_pending_account_id(
     if account_id is None:
         raise RuntimeError("The pending member account could not be created.")
     return int(account_id)
+
+
+async def _account_id_for_email(
+    db: AsyncSession,
+    *,
+    organization_id: int,
+    email: str,
+    display_name: str,
+) -> int:
+    """Reuse the account that owns this email, or create a pending one.
+
+    A school holds one membership per account: another member with this email is a conflict.
+    """
+    normalized_email = _normalize_email(email)
+    account = await db.scalar(
+        select(models.User).where(func.lower(models.User.email) == normalized_email)
+    )
+    if account is not None:
+        existing = await db.scalar(
+            select(models.OrganizationMembership.id).where(
+                models.OrganizationMembership.organization_id == organization_id,
+                models.OrganizationMembership.account_id == account.id,
+            )
+        )
+        if existing is not None:
+            raise member_error(
+                "conflict",
+                "member_already_exists",
+                "This member already exists in the organization.",
+            )
+        return account.id
+    return await _ensure_pending_account_id(
+        db, organization_id=organization_id, email=normalized_email, display_name=display_name
+    )
+
+
+async def _load_account(db: AsyncSession, account_id: int) -> models.User:
+    """Load the account once a membership points to it: the row policy needs that link."""
+    account = await db.get(models.User, account_id)
+    if account is None:
+        raise RuntimeError("The pending member account could not be loaded.")
+    return account
 
 
 async def _link_account_to_clerk(
@@ -503,6 +565,36 @@ async def _replace_teacher_competencies(
     return after_subjects
 
 
+async def _set_process_number(
+    db: AsyncSession,
+    member: models.OrganizationMembership,
+    teacher: models.Teacher,
+    process_number: str | None,
+) -> None:
+    if teacher.process_number == process_number:
+        return
+    if process_number is None and member.account is None:
+        raise member_error(
+            "validation",
+            "process_number_required",
+            "A teacher without an email needs a process number.",
+            fields={"process_number": "Required."},
+        )
+    teacher.process_number = process_number
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:
+        if PROCESS_NUMBER_CONSTRAINT not in str(exc.orig):
+            raise
+        raise member_error(
+            "conflict",
+            "process_number_in_use",
+            "Another teacher already has this process number.",
+            fields={"process_number": "Already in use."},
+        ) from exc
+
+
 async def _sync_teacher_profile(
     db: AsyncSession,
     member: models.OrganizationMembership,
@@ -512,6 +604,7 @@ async def _sync_teacher_profile(
     current_admin: Actor,
     previous_can_teach: bool | None = None,
     record_change: bool = True,
+    process_number: str | None | object = _UNCHANGED,
 ) -> None:
     wants_teacher = models.MembershipCapability.teacher in capabilities
     teacher = await db.scalar(
@@ -564,6 +657,8 @@ async def _sync_teacher_profile(
         return
 
     if wants_teacher and teacher is not None:
+        if process_number is not _UNCHANGED:
+            await _set_process_number(db, member, teacher, process_number)
         if not teacher_was_created:
             before_subjects = sorted(teacher.subject_ids)
             scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
@@ -710,6 +805,8 @@ async def _send_invitation(
     previous_snapshot: dict | None = None,
     draft_payload: dict | None = None,
 ) -> None:
+    if member.account is None:
+        raise _email_required_error()
     org = await _organization(db, member.organization_id)
     clerk_org_id = _require_clerk_org(org, current_admin)
     operation_service = _require_operation_service(operation_service)
@@ -1043,7 +1140,7 @@ async def _revoke_provider_access(
     operation_service: MemberAccessOperationService | None = None,
 ) -> None:
     org = await _organization(db, member.organization_id)
-    if not org.clerk_org_id:
+    if not org.clerk_org_id or member.account is None:
         return
     operation_service = _require_operation_service(operation_service)
     organization_id = member.organization_id
@@ -1197,7 +1294,7 @@ async def list_members(
     )
     members = result.scalars().all()
     member_ids = [member.id for member in members]
-    member_emails = [member.account.email.lower() for member in members]
+    member_emails = [email for member in members if (email := _email_of(member))]
     support_references: dict[int | str, str] = {}
     if member_ids:
         operations = await db.execute(
@@ -1234,7 +1331,7 @@ async def list_members(
                 and member.teacher_profile.id in history_ids,
                 reference_time=now,
                 support_reference=support_references.get(member.id)
-                or support_references.get(member.account.email.lower()),
+                or support_references.get(_email_of(member)),
             )
             for member in members
         ],
@@ -1262,7 +1359,7 @@ async def get_member_read(
             models.MemberAccessOperation.operation_status.in_(UNRESOLVED_STATUSES),
             or_(
                 models.MemberAccessOperation.membership_id == member_id,
-                models.MemberAccessOperation.target_email == member.account.email.lower(),
+                models.MemberAccessOperation.target_email == _email_of(member),
             ),
             models.MemberAccessOperation.provider_error_reference.is_not(None),
         )
@@ -1294,37 +1391,19 @@ async def create_member(
     capabilities, teacher_access_mode, expected_role = _normalize_capability_policy(
         capabilities, teacher_access_mode
     )
-    normalized_email = _normalize_email(str(member_in.email))
-    account = await db.scalar(
-        select(models.User).where(func.lower(models.User.email) == normalized_email)
-    )
-
-    if account is not None:
-        existing = await db.scalar(
-            select(models.OrganizationMembership).where(
-                models.OrganizationMembership.organization_id == organization_id,
-                models.OrganizationMembership.account_id == account.id,
-            )
+    account_id = (
+        await _account_id_for_email(
+            db,
+            organization_id=organization_id,
+            email=str(member_in.email),
+            display_name=member_in.organization_display_name,
         )
-        if existing is not None:
-            raise member_error(
-                "conflict",
-                "member_already_exists",
-                "This member already exists in the organization.",
-            )
+        if member_in.email
+        else None
+    )
 
     clerk_access = clerk_access or ClerkAccessService()
     try:
-        account_id = (
-            account.id
-            if account is not None
-            else await _ensure_pending_account_id(
-                db,
-                organization_id=organization_id,
-                email=normalized_email,
-                display_name=member_in.organization_display_name,
-            )
-        )
         membership = models.OrganizationMembership(
             organization_id=organization_id,
             account_id=account_id,
@@ -1339,10 +1418,7 @@ async def create_member(
         )
         db.add(membership)
         await db.flush()
-        account = await db.get(models.User, account_id)
-        if account is None:
-            raise RuntimeError("The pending member account could not be loaded.")
-        membership.account = account
+        membership.account = await _load_account(db, account_id) if account_id else None
         await _replace_capabilities(db, membership, capabilities)
         await _sync_teacher_profile(
             db,
@@ -1350,6 +1426,7 @@ async def create_member(
             capabilities=capabilities,
             subject_ids=member_in.subject_ids,
             current_admin=current_admin,
+            process_number=member_in.process_number,
         )
         await db.flush()
         if expected_role is not None:
@@ -1405,6 +1482,8 @@ async def update_member(
     if member_in.teacher_access_mode is not None:
         next_mode = models.TeacherAccessMode(member_in.teacher_access_mode)
     next_caps, next_mode, target_role = _normalize_capability_policy(next_caps, next_mode)
+    if target_role is not None and member.account is None and not member_in.email:
+        raise _email_required_error()
 
     await _assert_can_remove_admin_capability(
         db, member, current_admin, next_capabilities=next_caps
@@ -1415,7 +1494,16 @@ async def update_member(
     if models.MembershipCapability.teacher in next_caps and member_in.subject_ids is not None:
         await _validate_subject_ids(db, organization_id, member_in.subject_ids)
 
-    if member_in.email and member.access_status != models.MembershipAccessStatus.active:
+    if member_in.email and member.account is None:
+        member.account_id = await _account_id_for_email(
+            db,
+            organization_id=organization_id,
+            email=str(member_in.email),
+            display_name=member.organization_display_name,
+        )
+        await db.flush()
+        member.account = await _load_account(db, member.account_id)
+    elif member_in.email and member.access_status != models.MembershipAccessStatus.active:
         updated = await db.scalar(
             text(
                 """
@@ -1452,6 +1540,11 @@ async def update_member(
         subject_ids=member_in.subject_ids,
         current_admin=current_admin,
         previous_can_teach=previous_can_teach,
+        process_number=(
+            member_in.process_number
+            if "process_number" in member_in.model_fields_set
+            else _UNCHANGED
+        ),
     )
     await db.flush()
     member = await _load_member(db, organization_id, member.id)
@@ -1735,7 +1828,7 @@ async def restore_member(
             )
     if member.expected_clerk_role is None:
         member.access_status = models.MembershipAccessStatus.none
-    elif member.account.clerk_user_id and member.clerk_membership_id:
+    elif member.account and member.account.clerk_user_id and member.clerk_membership_id:
         clerk_access = clerk_access or ClerkAccessService()
         member.access_status = models.MembershipAccessStatus.active
         member.access_error_category = None

@@ -317,7 +317,8 @@ async def _erase_locked(
     membership_account_ids = list(
         await db.scalars(
             select(models.OrganizationMembership.account_id).where(
-                models.OrganizationMembership.organization_id == organization_id
+                models.OrganizationMembership.organization_id == organization_id,
+                models.OrganizationMembership.account_id.is_not(None),
             )
         )
     )
