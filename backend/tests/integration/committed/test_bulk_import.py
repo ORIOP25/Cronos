@@ -2110,3 +2110,155 @@ async def test_teacher_presence_template_excludes_active_members_without_teacher
     assert response.status_code == 200
     lines = response.content.decode("utf-8-sig").splitlines()
     assert all("sem.capacidade@example.invalid" not in line for line in lines)
+
+
+# --- A teacher without an email is named by the process number in the CSV files (W17) ---
+
+
+async def _seed_numbered_teacher(
+    db_session: AsyncSession, *, name: str, number: str, organization_id: int = 1
+) -> models.Teacher:
+    membership = models.OrganizationMembership(
+        organization_id=organization_id,
+        account_id=None,
+        organization_display_name=name,
+        lifecycle_status=models.MembershipLifecycleStatus.active,
+        access_status=models.MembershipAccessStatus.none,
+        teacher_access_mode=models.TeacherAccessMode.scheduler_only,
+        can_teach=True,
+    )
+    db_session.add(membership)
+    await db_session.flush()
+    teacher = models.Teacher(
+        organization_id=organization_id,
+        organization_membership_id=membership.id,
+        process_number=number,
+    )
+    db_session.add(teacher)
+    await db_session.commit()
+    return teacher
+
+
+async def _validate_issue_messages(client, headers, resource: str, filename: str, content: str):
+    response = await client.post(
+        f"{API}/imports/validate",
+        json={"files": {resource: csv_payload(filename, content)}},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_templates_write_the_process_number_for_a_teacher_without_an_email(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    await _prepare_class_grid(async_client, clerk_admin_headers)
+    await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
+    await _seed_numbered_teacher(db_session, name="Rui Sem Email", number="00123")
+
+    availability = await async_client.get(
+        f"{API}/imports/templates/teacher_availability", headers=clerk_admin_headers
+    )
+    presence = await async_client.get(
+        f"{API}/imports/templates/teacher_presence", headers=clerk_admin_headers
+    )
+
+    availability_lines = availability.content.decode("utf-8-sig").splitlines()
+    assert any(line.startswith("Rui Sem Email;00123;Segunda;") for line in availability_lines)
+    assert any(line.startswith("Ana Silva;ana.silva@import.test;Segunda;") for line in availability_lines)
+    presence_lines = presence.content.decode("utf-8-sig").splitlines()
+    assert "Rui Sem Email;00123;Sim;;" in presence_lines
+    assert any(line.startswith("Ana Silva;ana.silva@import.test;") for line in presence_lines)
+
+
+async def test_availability_commit_finds_a_teacher_by_process_number_and_keeps_zeros(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    teacher = await _seed_numbered_teacher(db_session, name="Rui Sem Email", number="00123")
+    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    content = (
+        _teacher_availability_header(hours) + "\r\n" + f"Rui Sem Email;00123;Segunda;{cells}\r\n"
+    )
+
+    commit = await async_client.post(
+        f"{API}/imports/commit",
+        json={
+            "files": {
+                "teacher_availability": csv_payload(
+                    "Cronos_DisponibilidadeProfessores_Template.csv", content
+                )
+            }
+        },
+        headers=clerk_admin_headers,
+    )
+
+    assert commit.status_code == 201, commit.text
+    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
+    expected[_first_block(blocks, hours, 0)["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    assert await _teacher_availability_rows(db_session, teacher.id) == expected
+
+
+async def test_presence_commit_finds_a_teacher_by_process_number(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    await _seed_scheduler_year(db_session, await _org_id(db_session))
+    teacher = await _seed_numbered_teacher(db_session, name="Rui Sem Email", number="00123")
+    presence = csv_payload(
+        "Cronos_PresencaProfessores_Template.csv",
+        TEACHER_PRESENCE_HEADER + teacher_presence_row("Rui Sem Email", "00123", "Não", "3", "1"),
+    )
+
+    commit = await async_client.post(
+        f"{API}/imports/commit", json={"files": {"teacher_presence": presence}}, headers=clerk_admin_headers
+    )
+
+    assert commit.status_code == 201, commit.text
+    await db_session.refresh(teacher)
+    assert (
+        teacher.lunch_required,
+        teacher.minimum_presence_hours,
+        teacher.maximum_presence_gap_hours,
+    ) == (False, 3, 1)
+
+
+async def test_a_process_number_of_another_school_or_unknown_is_a_row_error(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    foreign_org = models.Organization(name=f"Foreign {uuid4().hex[:6]}", plan_status="active")
+    db_session.add(foreign_org)
+    await db_session.flush()
+    foreign = await _seed_numbered_teacher(
+        db_session, name="Foreign", number="777", organization_id=foreign_org.id
+    )
+    await _seed_numbered_teacher(db_session, name="Rui Sem Email", number="00123")
+
+    availability = await _validate_issue_messages(
+        async_client,
+        clerk_admin_headers,
+        "teacher_availability",
+        "Cronos_DisponibilidadeProfessores_Template.csv",
+        _teacher_availability_header(hours)
+        + "\r\n"
+        + f"Foreign;777;Segunda;{cells}\r\nNinguem;999;Sexta;{cells}\r\n",
+    )
+    presence = await _validate_issue_messages(
+        async_client,
+        clerk_admin_headers,
+        "teacher_presence",
+        "Cronos_PresencaProfessores_Template.csv",
+        TEACHER_PRESENCE_HEADER + teacher_presence_row("Foreign", "777", "Sim"),
+    )
+
+    for body in (availability, presence):
+        assert body["can_commit"] is False
+        missing = [i for i in body["issues"] if i["code"] == "teacher_reference_missing"]
+        assert missing, body
+        assert all("número de processo" in issue["message"] for issue in missing)
+    assert len([i for i in availability["issues"] if i["code"] == "teacher_reference_missing"]) == 2
+    await db_session.refresh(foreign)
+    assert foreign.process_number == "777"

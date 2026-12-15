@@ -1454,3 +1454,39 @@ def test_teacher_presence_r10_only_the_named_teachers_are_changed():
         "bruno@example.com",
     }
     assert result.counts[TEACHER_PRESENCE] == 2
+
+
+def test_a_teacher_without_an_email_is_found_by_process_number_in_the_availability_file():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;08:30\r\n"
+            "Rui;00123;Segunda;Impossível\r\n"
+            "Ana;ana@escola.pt;Terça;Impossível\r\n"
+            "Ninguém;999;Quarta;Impossível\r\n"
+        ),
+    )
+
+    result = validate_import(
+        {TEACHER_AVAILABILITY: parsed},
+        ImportSnapshot(
+            teachers=[
+                ExistingTeacher(id=1, email="", name="Rui", process_number="00123", is_active=True),
+                ExistingTeacher(id=2, email="ana@escola.pt", name="Ana", is_active=True),
+            ],
+            timeslots=[
+                ExistingTimeslot(id=10 + day, day_of_week=day, start_time=time(8, 30))
+                for day in (0, 1, 2)
+            ],
+        ),
+    )
+
+    assert sorted(item.teacher_email for item in result.teacher_availability) == [
+        "00123",
+        "ana@escola.pt",
+    ]
+    missing = [issue for issue in result.issues if issue.code == "teacher_reference_missing"]
+    assert [(issue.line, issue.message) for issue in missing] == [
+        (4, "Não existe nenhum professor com este número de processo.")
+    ]

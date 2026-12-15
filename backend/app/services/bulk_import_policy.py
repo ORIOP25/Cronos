@@ -313,6 +313,12 @@ class ExistingTeacher:
     lunch_required: bool = True
     minimum_hours: int | None = None
     max_gap_hours: int | None = None
+    process_number: str | None = None
+
+    @property
+    def identifier(self) -> str:
+        """What the school writes in the files' email column: the email, else the process number."""
+        return self.email or self.process_number or ""
 
 
 @dataclass(frozen=True)
@@ -468,6 +474,13 @@ def _email(value: str) -> str:
     return _clean(value).lower()
 
 
+def _unknown_teacher_message(value: str, email_message: str) -> str:
+    """Name the process number in the error when the file gave one instead of an email."""
+    if value and "@" not in value:
+        return "Não existe nenhum professor com este número de processo."
+    return email_message
+
+
 def _valid_email(value: str) -> bool:
     parsed = parseaddr(value)[1]
     return parsed == value and "@" in value and not value.endswith("@") and " " not in value
@@ -496,8 +509,8 @@ AVAILABILITY_RESOURCES: dict[str, AvailabilityResource] = {
         filename="Cronos_DisponibilidadeProfessores_Template.csv",
         fixed_headers=(TEACHER_NAME_HEADER, TEACHER_EMAIL_HEADER, "Dia"),
         fields=("teacher_name", "teacher_email", "day"),
-        values=lambda item: (item.name, item.email),
-        sort_key=lambda item: (item.name.casefold(), _email(item.email)),
+        values=lambda item: (item.name, item.identifier),
+        sort_key=lambda item: (item.name.casefold(), _email(item.identifier)),
     ),
 }
 
@@ -580,7 +593,7 @@ def render_teacher_presence_template(
         writer.writerow(
             [
                 item.name,
-                item.email,
+                item.identifier,
                 "Sim" if item.lunch_required else "Não",
                 "" if item.minimum_hours is None else str(item.minimum_hours),
                 "" if item.max_gap_hours is None else str(item.max_gap_hours),
@@ -1312,7 +1325,7 @@ def _validate_teachers(
     parsed: ParsedResourceFile, snapshot: ImportSnapshot, issues: list[BulkImportIssue]
 ) -> tuple[TeacherImport, ...]:
     groups: dict[str, list[dict]] = defaultdict(list)
-    existing = {_email(item.email) for item in snapshot.teachers}
+    existing = {_email(item.identifier) for item in snapshot.teachers}
     for row in parsed.rows:
         groups[_email(_value(row, "email"))].append(row)
     result = []
@@ -1651,7 +1664,7 @@ def _validate_teacher_availability(
     batch_teachers: tuple[TeacherImport, ...],
     issues: list[BulkImportIssue],
 ) -> tuple[TeacherAvailabilityImport, ...]:
-    existing = {_email(teacher.email): teacher for teacher in snapshot.teachers}
+    existing = {_email(teacher.identifier): teacher for teacher in snapshot.teachers}
     batch_names = {_email(teacher.email): teacher.name for teacher in batch_teachers}
 
     def resolve(row: dict, issues: list[BulkImportIssue]) -> _AvailabilityTarget | None:
@@ -1663,7 +1676,9 @@ def _validate_teacher_availability(
                 _issue(
                     TEACHER_AVAILABILITY,
                     "teacher_reference_missing",
-                    "Não existe nenhum professor com este email.",
+                    _unknown_teacher_message(
+                        email, "Não existe nenhum professor com este email."
+                    ),
                     line=line,
                     field="teacher_email",
                 )
@@ -1805,7 +1820,7 @@ def _validate_teacher_presence(
                 _issue(
                     TEACHER_PRESENCE,
                     "teacher_reference_missing",
-                    TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE,
+                    _unknown_teacher_message(email, TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE),
                     line=line,
                     field="email",
                 )
@@ -1865,7 +1880,7 @@ def validate_import(
         else ()
     )
     teacher_emails = {_email(item.email) for item in teachers}
-    existing_teacher_emails = {_email(item.email) for item in snapshot.teachers}
+    existing_teacher_emails = {_email(item.identifier) for item in snapshot.teachers}
     inferred: dict[str, set[str]] = defaultdict(set)
     for teacher in teachers:
         inferred[teacher.email].update(teacher.competency_subjects)
