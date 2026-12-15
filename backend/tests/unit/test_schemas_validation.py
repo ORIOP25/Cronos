@@ -393,3 +393,54 @@ class TestMemberValidationMessages:
                 capabilities=capabilities,
                 teacher_access_mode=teacher_access_mode,
             )
+
+
+class TestMemberWithoutEmail:
+    @staticmethod
+    def _teacher(**fields):
+        return MemberCreate(
+            organization_display_name="Professor Exemplo",
+            capabilities=["teacher"],
+            teacher_access_mode="scheduler_only",
+            **fields,
+        )
+
+    def test_scheduler_only_teacher_accepts_a_process_number_without_email(self):
+        member = self._teacher(process_number="007")
+
+        assert member.email is None
+        assert member.process_number == "007"
+
+    def test_scheduler_only_teacher_needs_an_email_or_a_process_number(self):
+        with pytest.raises(ValidationError, match="email ou número de processo"):
+            self._teacher()
+
+    def test_blank_process_number_becomes_none_and_is_trimmed(self):
+        assert self._teacher(email="a@example.pt", process_number="  ").process_number is None
+        assert self._teacher(email="a@example.pt", process_number=" 12 ").process_number == "12"
+
+    def test_process_number_is_limited_to_forty_characters(self):
+        with pytest.raises(ValidationError):
+            self._teacher(process_number="1" * 41)
+
+    @pytest.mark.parametrize(
+        ("capabilities", "teacher_access_mode"),
+        [(["admin"], None), (["teacher"], "platform")],
+    )
+    def test_members_with_access_need_an_email(self, capabilities, teacher_access_mode):
+        with pytest.raises(ValidationError, match="O email é obrigatório"):
+            MemberCreate(
+                organization_display_name="Professor Exemplo",
+                process_number="1",
+                capabilities=capabilities,
+                teacher_access_mode=teacher_access_mode,
+            )
+
+
+class TestLessonSwitchSettings:
+    def test_switches_are_optional_on_update(self):
+        assert OrganizationSettingsUpsert().lesson_logs_enabled is None
+        assert (
+            OrganizationSettingsUpsert(lesson_approval_enabled=False).lesson_approval_enabled
+            is False
+        )
