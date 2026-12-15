@@ -202,17 +202,16 @@ Porquê esta ordem:
 
 ### Fase 0: preparação
 
-Observado a 15 de dezembro de 2026. Voltar a verificar antes de agir.
+**Fechada a 15 de dezembro de 2026.** Nada bloqueia a fase 1.
 
-| ID | Problema | Efeito | Saída |
-| :--- | :--- | :--- | :--- |
-| P01 | O CI falha em qualquer pull request com código, por avisos de segurança: `dnspython` 2.9.0, `opentelemetry-api` 1.45.1 e `react-router` | Nenhuma fase consegue entregar | Dependências atualizadas e um pull request de código com o CI verde |
-| P02 | O suporte da Railway a `railway.json` acabou a 1 de dezembro de 2026. `api` e `worker` ainda dependem dele | O próximo deploy do backend pode falhar ou perder definições | Migração feita segundo o [Deployment Runbook](../09_ops_observability/DEPLOYMENT_RUNBOOK.md#required-migration-railway-configuration-as-code), com aprovação do responsável |
-| P03 | Há mais de 100 worktrees antigas neste computador | Confusão entre versões e espaço em disco | Worktrees de trabalho já entregue removidas, com aprovação do responsável |
+| ID | Problema | Resultado |
+| :--- | :--- | :--- |
+| P01 | O CI falhava em qualquer pull request com código, por avisos de segurança | Dependências atualizadas no pull request 272, com os quatro jobs exigidos verdes |
+| P02 | `api` e `worker` dependiam de `railway.json`, que a Railway deixa de ler a 1 de janeiro de 2027 | Definições migradas para a Railway, com aprovação do responsável, e provadas no deploy do pull request 272. Ver [Railway service settings](../09_ops_observability/DEPLOYMENT_RUNBOOK.md#railway-service-settings) |
+| P03 | Havia mais de 100 worktrees antigas no computador do responsável | Removidas 77, de trabalho já entregue, com aprovação do responsável |
 
-P01 e P02 bloqueiam a fase 1. P03 não bloqueia.
-Qualquer merge em `main` volta a publicar a API na Railway, mesmo sem código de backend: em produção, a API tem a revisão de um merge só de frontend. Por isso, confirmar P02 antes de qualquer merge, incluindo o deste programa.
-P02 mexe no fornecedor de produção. Qualquer escrita precisa de aprovação explícita.
+Qualquer merge em `main` volta a publicar a API, o worker e o supervisor na Railway, mesmo sem código de backend.
+Uma mudança em `backend/railway/*.json` não tem efeito na Railway. Qualquer escrita no fornecedor precisa de aprovação explícita.
 
 ### Trabalho de uma fase
 
