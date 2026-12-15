@@ -18,6 +18,7 @@ from app.schemas import (
     CourseUpdate,
     GridConfigurationCommand,
     MemberCreate,
+    MemberUpdate,
     OrganizationSettingsUpsert,
     RoomCreate,
     RoomUpdate,
@@ -418,6 +419,10 @@ class TestMemberWithoutEmail:
     def test_blank_process_number_becomes_none_and_is_trimmed(self):
         assert self._teacher(email="a@example.pt", process_number="  ").process_number is None
         assert self._teacher(email="a@example.pt", process_number=" 12 ").process_number == "12"
+
+    def test_blank_email_means_no_email_on_create_and_update(self):
+        assert self._teacher(email="", process_number="12").email is None
+        assert MemberUpdate(email="  ").email is None
 
     def test_process_number_is_limited_to_forty_characters(self):
         with pytest.raises(ValidationError):

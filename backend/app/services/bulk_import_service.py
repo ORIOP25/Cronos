@@ -620,10 +620,10 @@ async def commit_import(
         )
         created_counts[TEACHER_AVAILABILITY] += 1
 
-    presence_teacher_ids = {item.identifier.lower(): item.id for item in snapshot.teachers}
+    presence_teacher_ids = {_email(item.identifier): item.id for item in snapshot.teachers}
     presence_teacher_ids.update(teacher_ids)
     existing_presence = {
-        item.identifier.lower(): (item.lunch_required, item.minimum_hours, item.max_gap_hours)
+        _email(item.identifier): (item.lunch_required, item.minimum_hours, item.max_gap_hours)
         for item in snapshot.teachers
     }
     for item in result.teacher_presence:

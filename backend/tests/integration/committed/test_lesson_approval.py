@@ -191,6 +191,9 @@ async def test_teacher_cannot_change_an_approved_lesson(db_session, async_client
         )
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["code"] == "lesson_approved"
+        assert response.json()["detail"]["message"] == (
+            "Esta aula já foi aprovada. Peça ao administrador para a corrigir."
+        )
 
     log = await _log_of(db_session, lesson.id)
     assert log.status == "COMPLETED"

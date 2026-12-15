@@ -1504,6 +1504,20 @@ async def update_member(
         )
         await db.flush()
         member.account = await _load_account(db, member.account_id)
+    elif (
+        member_in.email
+        and _normalize_email(str(member_in.email)) != member.account.email
+        and (
+            member.account.clerk_user_id
+            or member.access_status == models.MembershipAccessStatus.active
+        )
+    ):
+        raise member_error(
+            "conflict",
+            "active_identity_email_locked",
+            "The email of an active access account is managed by the user or support.",
+            fields={"email": "Locked for active members."},
+        )
     elif member_in.email and member.access_status != models.MembershipAccessStatus.active:
         updated = await db.scalar(
             text(
@@ -1522,13 +1536,6 @@ async def update_member(
         if not updated:
             raise RuntimeError("The pending member email could not be updated.")
         await db.refresh(member.account)
-    elif member_in.email and _normalize_email(str(member_in.email)) != member.account.email:
-        raise member_error(
-            "conflict",
-            "active_identity_email_locked",
-            "The email of an active access account is managed by the user or support.",
-            fields={"email": "Locked for active members."},
-        )
     if member_in.organization_display_name is not None:
         member.organization_display_name = member_in.organization_display_name.strip()
     member.teacher_access_mode = next_mode

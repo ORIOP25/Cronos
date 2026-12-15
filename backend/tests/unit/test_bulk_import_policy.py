@@ -1490,3 +1490,64 @@ def test_a_teacher_without_an_email_is_found_by_process_number_in_the_availabili
     assert [(issue.line, issue.message) for issue in missing] == [
         (4, "Não existe nenhum professor com este número de processo.")
     ]
+
+
+def _numbered_snapshot(*teachers: ExistingTeacher) -> ImportSnapshot:
+    return ImportSnapshot(
+        teachers=list(teachers),
+        timeslots=[ExistingTimeslot(id=10, day_of_week=0, start_time=time(8, 30))],
+    )
+
+
+def _availability_file(identifier: str):
+    return parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            f"Nome do professor;Email do professor;Dia;08:30\r\nRui;{identifier};Segunda;Impossível\r\n"
+        ),
+    )
+
+
+def test_process_numbers_that_differ_only_by_case_stay_two_teachers():
+    snapshot = _numbered_snapshot(
+        ExistingTeacher(id=1, email="", name="Um", process_number="A1", is_active=True),
+        ExistingTeacher(id=2, email="", name="Dois", process_number="a1", is_active=True),
+    )
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;08:30\r\n"
+            "Um;A1;Segunda;Impossível\r\n"
+            "Dois;a1;Segunda;Impossível\r\n"
+        ),
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert sorted(item.teacher_email for item in result.teacher_availability) == ["A1", "a1"]
+
+
+def test_a_process_number_must_match_the_case_in_the_database():
+    snapshot = _numbered_snapshot(
+        ExistingTeacher(id=1, email="", name="Um", process_number="A1", is_active=True)
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: _availability_file("a1")}, snapshot)
+
+    assert [issue.code for issue in result.issues] == ["teacher_reference_missing"]
+
+
+def test_a_process_number_of_a_teacher_with_an_email_says_to_use_the_email():
+    snapshot = _numbered_snapshot(
+        ExistingTeacher(
+            id=1, email="ana@escola.pt", name="Ana", process_number="00123", is_active=True
+        )
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: _availability_file("00123")}, snapshot)
+
+    assert [issue.message for issue in result.issues] == [
+        "Este professor tem email. Use o email em vez do número de processo."
+    ]

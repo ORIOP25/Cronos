@@ -49,6 +49,9 @@ APPROVAL_OFF = {"lesson_approval_enabled": False}
 PENDING_MESSAGE = "Há aulas à espera de aprovação. Decida-as antes de desligar esta opção."
 
 
+COUNTS_ALREADY_MESSAGE = "Esta aula já conta. Peça ao administrador para a corrigir."
+
+
 async def _save(async_client, clerk_user_id: str, **fields):
     return await async_client.post(SETTINGS, json=fields, headers=_headers(clerk_user_id))
 
@@ -253,7 +256,8 @@ async def test_f1_d38_with_approval_off_the_teacher_lesson_counts_at_once(db_ses
     assert waiting.json() == []
     again = await _put_log(async_client, lesson.id, "d38_teacher", summary="Outra vez.")
     assert again.status_code == 409, again.text
-    assert again.json()["detail"]["code"] == "lesson_approved"
+    assert again.json()["detail"]["code"] == "lesson_counted"
+    assert again.json()["detail"]["message"] == COUNTS_ALREADY_MESSAGE
 
 
 async def test_f1_d38_with_approval_off_a_substitute_lesson_counts_at_once(
@@ -285,6 +289,13 @@ async def test_f1_d38_with_approval_off_a_substitute_lesson_counts_at_once(
     assert sum(executed[assignments[seed.class_.id].id].values()) == lesson_a.credit_minutes
     waiting = await async_client.get("/api/v1/lesson-approvals/", headers=_headers("d38b_admin"))
     assert waiting.json() == []
+    again = await async_client.put(
+        f"/api/v1/schedule/operational-blocks/{blocks[seed.class_.id].id}/log",
+        json={"status": "COMPLETED", "summary": "Outra vez.", "notes": None},
+        headers=_headers("d38b_sub"),
+    )
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["message"] == COUNTS_ALREADY_MESSAGE
 
 
 async def test_with_logs_off_nobody_records_a_lesson_given(db_session, async_client):

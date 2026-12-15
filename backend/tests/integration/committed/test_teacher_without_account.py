@@ -234,6 +234,34 @@ class TestTeacherWithoutAccountApi:
         assert await _operations_count(db_session) == 0
         assert provider_calls == []
 
+    async def test_the_screen_payload_with_a_blank_email_creates_and_edits_the_teacher(
+        self, async_client, clerk_admin_headers
+    ):
+        payload = {
+            "organization_display_name": "Rui Do Ecrã",
+            "email": "",
+            "process_number": "00456",
+            "capabilities": ["teacher"],
+            "subject_ids": [],
+            "teacher_access_mode": "scheduler_only",
+        }
+
+        created = await async_client.post(
+            "/api/v1/members", headers=clerk_admin_headers, json=payload
+        )
+        edited = await async_client.patch(
+            f"/api/v1/members/{created.json()['id']}",
+            headers=clerk_admin_headers,
+            json={**payload, "organization_display_name": "Rui Editado", "lock_version": 1},
+        )
+
+        assert created.status_code == 201, created.text
+        assert edited.status_code == 200, edited.text
+        assert (edited.json()["email"], edited.json()["organization_display_name"]) == (
+            None,
+            "Rui Editado",
+        )
+
     async def test_list_read_and_teacher_list_show_the_teacher(
         self, async_client, clerk_admin_headers
     ):
@@ -445,6 +473,38 @@ class TestTeacherWithoutAccountApi:
         assert restored.status_code == 200, restored.text
         assert restored.json()["lifecycle_status"] == "active"
         assert provider_calls == []
+
+    async def test_a_school_cannot_change_the_email_of_a_person_who_signs_in(
+        self, async_client, clerk_admin_headers, db_session
+    ):
+        from tests._support.db_fixtures import create_org_and_user
+
+        _, school_a_admin = await create_org_and_user(
+            db_session,
+            clerk_user_id="user_admin_school_a",
+            email="admin@school-a.com",
+            role="admin",
+            clerk_org_id="org_school_a",
+        )
+        await db_session.commit()
+        teacher = await _create_numbered_teacher(async_client, clerk_admin_headers)
+        linked = await async_client.patch(
+            f"/api/v1/members/{teacher['id']}",
+            headers=clerk_admin_headers,
+            json={"email": "admin@school-a.com", "lock_version": teacher["lock_version"]},
+        )
+        assert linked.status_code == 200, linked.text
+
+        changed = await async_client.patch(
+            f"/api/v1/members/{teacher['id']}",
+            headers=clerk_admin_headers,
+            json={"email": "other@school-b.com", "lock_version": linked.json()["lock_version"]},
+        )
+
+        assert changed.status_code == 409, changed.text
+        assert changed.json()["detail"]["code"] == "active_identity_email_locked"
+        await db_session.refresh(school_a_admin)
+        assert school_a_admin.email == "admin@school-a.com"
 
     async def test_two_schools_never_share_a_process_number(
         self, async_client, clerk_admin_headers, db_session

@@ -214,7 +214,7 @@ class MemberCreate(BaseModel):
     teacher_access_mode: TeacherAccessModeLiteral | None = None
     subject_ids: list[int] = Field(default_factory=list, description=DESC_SUBJECT_IDS)
 
-    _trim_process_number = field_validator("process_number", mode="before")(_blank_to_none)
+    _trim_blanks = field_validator("email", "process_number", mode="before")(_blank_to_none)
 
     @model_validator(mode="after")
     def validate_member_shape(self):
@@ -246,7 +246,7 @@ class MemberUpdate(BaseModel):
     subject_ids: list[int] | None = Field(None, description=DESC_SUBJECT_IDS)
     lock_version: int | None = Field(None, ge=1)
 
-    _trim_process_number = field_validator("process_number", mode="before")(_blank_to_none)
+    _trim_blanks = field_validator("email", "process_number", mode="before")(_blank_to_none)
 
     @model_validator(mode="after")
     def validate_member_update_shape(self):

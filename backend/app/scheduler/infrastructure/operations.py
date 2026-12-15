@@ -1182,6 +1182,17 @@ async def lesson_switches(db: AsyncSession, organization_id: int) -> tuple[bool,
     return (True, True) if row is None else (row[0], row[1])
 
 
+def _lesson_already_counts(approval_on: bool) -> OperationsError:
+    """A teacher cannot change a finished lesson; the code says who decided it counts."""
+    code = "lesson_approved" if approval_on else "lesson_counted"
+    text = "foi aprovada" if approval_on else "conta"
+    return OperationsError(
+        code,
+        f"Esta aula já {text}. Peça ao administrador para a corrigir.",
+        status_code=409,
+    )
+
+
 async def _submits_for_review(
     db: AsyncSession, organization_id: int, *, status: str, requires_approval: bool
 ) -> bool:
@@ -1281,11 +1292,7 @@ async def record_lesson_log(
             "lesson_withdrawn", "A aula foi retirada por fluxo de estágio.", status_code=409
         )
     if requires_approval and any(row.status == "COMPLETED" for row in logs):
-        raise OperationsError(
-            "lesson_approved",
-            "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
-            status_code=409,
-        )
+        raise _lesson_already_counts(submit_for_review)
     if status == "COMPLETED":
         for row in siblings:
             if class_by_lesson[row.id] in absent:
@@ -1596,7 +1603,7 @@ async def _upsert_block_log(
 
 
 async def _ensure_blocks_not_approved(
-    db: AsyncSession, organization_id: int, block_ids: Sequence[int]
+    db: AsyncSession, organization_id: int, block_ids: Sequence[int], *, approval_on: bool
 ) -> None:
     """A teacher cannot change a lesson the administrator already approved (I04)."""
     approved = await db.scalar(
@@ -1609,11 +1616,7 @@ async def _ensure_blocks_not_approved(
         .limit(1)
     )
     if approved is not None:
-        raise OperationsError(
-            "lesson_approved",
-            "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
-            status_code=409,
-        )
+        raise _lesson_already_counts(approval_on)
 
 
 def _joint_absent_classes(
@@ -1861,7 +1864,9 @@ async def record_operational_lesson_log(
         )
     joint_blocks = await joint_substitute_blocks(db, organization_id, lesson)
     if requires_approval:
-        await _ensure_blocks_not_approved(db, organization_id, [row.id for row in joint_blocks])
+        await _ensure_blocks_not_approved(
+            db, organization_id, [row.id for row in joint_blocks], approval_on=submit_for_review
+        )
         if submit_for_review and status == "COMPLETED":
             return await _submit_block_lesson(
                 db,

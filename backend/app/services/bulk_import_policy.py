@@ -9,7 +9,7 @@ import re
 import unicodedata
 import zipfile
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import time
 from email.utils import parseaddr
@@ -471,12 +471,18 @@ def normalize_yes_no(value: str) -> bool | None:
 
 
 def _email(value: str) -> str:
-    return _clean(value).lower()
+    """Key of a teacher cell: emails ignore case, process numbers are matched exactly."""
+    cleaned = _clean(value)
+    return cleaned.lower() if "@" in cleaned else cleaned
 
 
-def _unknown_teacher_message(value: str, email_message: str) -> str:
+def _unknown_teacher_message(
+    value: str, email_message: str, teachers: Iterable[ExistingTeacher]
+) -> str:
     """Name the process number in the error when the file gave one instead of an email."""
     if value and "@" not in value:
+        if any(item.email and item.process_number == value for item in teachers):
+            return "Este professor tem email. Use o email em vez do número de processo."
         return "Não existe nenhum professor com este número de processo."
     return email_message
 
@@ -1677,7 +1683,7 @@ def _validate_teacher_availability(
                     TEACHER_AVAILABILITY,
                     "teacher_reference_missing",
                     _unknown_teacher_message(
-                        email, "Não existe nenhum professor com este email."
+                        email, "Não existe nenhum professor com este email.", snapshot.teachers
                     ),
                     line=line,
                     field="teacher_email",
@@ -1785,6 +1791,7 @@ def _teacher_presence_hours(
 def _validate_teacher_presence(
     parsed: ParsedResourceFile,
     known_teacher_emails: set[str],
+    existing_teachers: Iterable[ExistingTeacher],
     issues: list[BulkImportIssue],
 ) -> tuple[TeacherPresenceImport, ...]:
     result = []
@@ -1820,7 +1827,9 @@ def _validate_teacher_presence(
                 _issue(
                     TEACHER_PRESENCE,
                     "teacher_reference_missing",
-                    _unknown_teacher_message(email, TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE),
+                    _unknown_teacher_message(
+                        email, TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE, existing_teachers
+                    ),
                     line=line,
                     field="email",
                 )
@@ -1952,7 +1961,9 @@ def validate_import(
 
     known_teacher_emails = teacher_emails | existing_teacher_emails
     teacher_presence = (
-        _validate_teacher_presence(files[TEACHER_PRESENCE], known_teacher_emails, issues)
+        _validate_teacher_presence(
+            files[TEACHER_PRESENCE], known_teacher_emails, snapshot.teachers, issues
+        )
         if TEACHER_PRESENCE in files
         else ()
     )

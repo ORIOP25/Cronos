@@ -36,6 +36,12 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "lesson_logs_disabled": {
         "message": "Os sumários estão desligados nesta escola. Esta aula não se regista no Cronos.",
     },
+    "lesson_approved": {
+        "message": "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
+    },
+    "lesson_counted": {
+        "message": "Esta aula já conta. Peça ao administrador para a corrigir.",
+    },
     "public_timetable_unavailable": {"message": "Este link não está disponível."},
     "public_class_not_found": {"message": "Esta turma não existe neste horário."},
     "bad_request": {"message": "Não foi possível processar o pedido."},
