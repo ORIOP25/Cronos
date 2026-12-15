@@ -137,10 +137,12 @@ For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose
 
 ### Verification by change type
 
-Run the narrowest proof during the TDD cycle. Open the pull request when the change is complete: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
+Run the narrowest proof during the TDD cycle. Before the push, run format and lint, the `-k <area>` proofs, and the browser scenarios that you added or changed.
+Run the unfiltered `fast` and `integration` proofs after the push, while CI runs, and merge only when both pass. CI on a pull request runs the critical core, not the full corpora.
+Open the pull request when the change is complete: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
 `fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs the 48-class cases, and the weekly `slow-solver` job runs all of them. Pass `-m slow_solver` only to diagnose a failure of one of those jobs.
 
-| Change | Local proof before the pull request |
+| Change | Local proof before the merge |
 | :--- | :--- |
 | Documentation or skills only | Link check (see [Verification Procedure](#verification-procedure)) and `git diff --check`. |
 | Backend pure logic | `fast --scope backend -- -k <area>`. |
@@ -148,7 +150,7 @@ Run the narrowest proof during the TDD cycle. Open the pull request when the cha
 | Migration | `integration`, then the migration drift and audit checks above. |
 | Tenant data or RLS | `integration`. Keep `test_rls_database_policies.py` and the tenant isolation tests green. |
 | Frontend component or hook | `fast --scope frontend -- <test file>`, then `npm run verify:checks`. |
-| Frontend route or user journey | The above, then `e2e --project <name> -- -g <test title>` for the changed scenario when Clerk test inputs exist. Run `e2e --changed` once before the pull request. |
+| Frontend route or user journey | The above, then `e2e --project <name> -- -g <test title>` for the changed scenario when Clerk test inputs exist. CI runs the other journeys that `e2e --changed` selects. |
 | Scheduler solver | `fast --scope backend -- -k scheduler`. CI runs the `slow_solver` test in `e2e-runtime`. |
 | Scheduler jobs, proposals, or API | `integration -- -k scheduler`. CI does not run `test_scheduler_v1_api.py` or `test_scheduler_v1_lifecycle.py`. |
 | Priority benchmark | In the backend test image: `python -m app.scheduler.lab.priority_bench --scenario scale-3 --profile recommended --repetitions 3 --output /workspace/.test-artifacts/priority-bench.json`. Repeat `--scenario` and `--profile` for more cases; use `--scenario pilot-48` for the sample CSV pilot, `--scenario pilot-real` for the realistic pilot school (`lab/realistic_pilot.py`) or `--input /workspace/.test-artifacts/snapshot.json` for a JSON bundle. Keep exported schedules and input bundles under `.test-artifacts/` or another local path, outside source control. |

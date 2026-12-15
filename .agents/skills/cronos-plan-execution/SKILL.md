@@ -58,12 +58,15 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | :--- | :--- |
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
 | End of a lane with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
-| Before a pull request | Each broad proof that the WBS names for the pull request, once. Add the unfiltered `integration` run only for a migration or RLS change. |
+| Before the first push | Format and lint, the `-k <area>` proofs, and each new or changed browser scenario. No broad proof. |
+| While CI runs | Each broad proof that the WBS names for the pull request, once, on the pushed commit. Add the unfiltered `integration` run only for a migration or RLS change. |
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
-- Before the pull request, run the browser journeys of your change once with `node scripts/test.mjs e2e --changed`.
+- The broad proofs stay mandatory: CI on the pull request runs only the critical core and the planned browser journeys. They run beside CI, not before it, so nobody waits for them.
+- Run the broad proofs in an idle lane worktree at the pushed commit. The pull request worktree stays free for a fix.
+- Do not run `e2e --changed` before the push: CI runs the same selection. Run only the scenarios that you added or changed, plus any scenario that failed in CI.
 - Preview the CI plan with `node scripts/test-plan.mjs --base origin/main` before you open the pull request. A plan of "tudo" from a file without an area costs a full run: add the file to its area.
 - Never rerun a passing proof on the same commit. Rerun only after the tested files or the environment change.
 - When a broad run fails, rerun only the failing tests until they pass, then rerun the broad command once.
@@ -97,7 +100,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 
 ## 6. Review
 
-- Review once per pull request, before the first push. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
+- Review once per pull request, as soon as the lanes are merged and before any broad proof. A broad proof that runs first locks the files and delays the fixes. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
 - Fix every confirmed finding with a failing test first.
 
 ## 7. Delivery
@@ -107,7 +110,7 @@ One complete push gives one CI cycle. Each later push repeats the planned CI. Ke
 
 - Follow the delivery loop in `cronos-infra` for each pull request.
 - Put status notes in the pull request description or comments, not in repository files.
-- Merge each pull request when its checks are green. Start the next pull request from the updated `main`.
+- Merge each pull request when its checks are green and its broad proofs passed. After a later fix commit, repeat only the proofs of the area that the fix touches. Start the next pull request from the updated `main`.
 - Rebase onto `main` at each pull request boundary, not in the middle of a lane.
 - For manual checks, rebuild the local stack from the worktree that holds the change. Tell the owner which branch and commit it serves.
 

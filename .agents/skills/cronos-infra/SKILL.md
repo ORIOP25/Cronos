@@ -21,7 +21,7 @@ Load `cronos-base` and `ponytail` first.
 1. Push the branch and open a pull request.
 2. Run `gh pr checks <number> --watch` until `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` finish. A check that the plan skips is not a failure; the `plan` job summary says why.
 3. On failure, run `gh run view <run-id> --log-failed`, fix the cause, push, and repeat.
-4. Squash-merge with `gh pr merge <number> --squash` only when all four checks are green or skipped by the plan.
+4. Squash-merge with `gh pr merge <number> --squash` only when all four checks are green or skipped by the plan, and the local broad proofs of the change passed.
 5. Run `gh run list --workflow "Deploy check" --limit 1` until the run for the merge commit passes.
 6. The next morning, check `gh run list --workflow Nightly --limit 1`. A red run makes every pull request run its complete plan: fix it first.
 
