@@ -207,6 +207,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Week view data
   const { data: classes  = [] } = useClasses()
   const { data: teachers = [] } = useTeachers()
+  const { data: currentMember } = useCurrentMember()
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
 

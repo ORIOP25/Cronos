@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   weekRefetch: vi.fn(),
   weekRequest: vi.fn(),
   gridProps: vi.fn(),
+  member: { teacher_id: null },
   prevalidation: { data: null, isFetching: false, isError: false, refetch: vi.fn() },
 }))
 
@@ -51,7 +52,7 @@ vi.mock('../features/scheduling/data', () => ({
 }))
 
 vi.mock('../features/members/data', () => ({
-  useCurrentMember: () => ({ data: { teacher_id: null } }),
+  useCurrentMember: () => ({ data: mocks.member }),
   useTeachers: () => ({ data: [] }),
 }))
 
@@ -74,7 +75,11 @@ vi.mock('../components/schedules/DraftPanel', () => ({
 vi.mock('../components/WeekGrid', () => ({
   default: (props) => { mocks.gridProps(props); return <div>Week grid</div> },
 }))
-vi.mock('../components/LessonLogModal', () => ({ default: () => null }))
+vi.mock('../components/LessonLogModal', () => ({
+  default: ({ isAdmin, lessonLogsEnabled }) => (
+    <div>Lesson log modal {isAdmin ? 'admin' : 'other'} {lessonLogsEnabled ? 'logs on' : 'logs off'}</div>
+  ),
+}))
 vi.mock('../components/schedules/KPISidebar', () => ({ default: () => null }))
 vi.mock('../components/schedules/GenerationStatusPanel', () => ({ default: () => null }))
 
@@ -121,6 +126,7 @@ describe('Schedules scheduler flow', () => {
     mocks.weekRefetch.mockReset()
     mocks.weekRequest.mockReset()
     mocks.gridProps.mockReset()
+    mocks.member = { teacher_id: null }
     mocks.currentDraft = null
     mocks.jobData = null
     mocks.classes = []
@@ -167,6 +173,19 @@ describe('Schedules scheduler flow', () => {
 
     expect(mocks.weekRequest).toHaveBeenLastCalledWith(5, null, expect.any(String), null)
     expect(screen.queryByText(PROPOSAL_BANNER)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ teacher_id: null }, 'logs on'],
+    [{ teacher_id: null, lesson_logs_enabled: false }, 'logs off'],
+  ])('opens the administrator lesson log with the school switches of %j', (member, expected) => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = member
+
+    renderClassGrid()
+    act(() => { mocks.gridProps.mock.lastCall[0].onOpenOperationalAction({ id: 1 }) })
+
+    expect(screen.getByText(`Lesson log modal admin ${expected}`)).toBeInTheDocument()
   })
 
   it('does not offer the proposal toggle without a pending proposal', () => {

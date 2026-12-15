@@ -336,6 +336,26 @@ describe('RequireFoundationAdmin', () => {
     expect(screen.queryByText('Wizard')).toBeNull()
   })
 
+  it('sends the founder to the dashboard when the member completes while the wizard is open, with no mutation pending', () => {
+    const wizard = () => (
+      <MemoryRouter initialEntries={['/protected']}>
+        <Routes>
+          <Route path="/protected" element={<RequireFoundationAdmin><div data-testid="wizard">Wizard</div></RequireFoundationAdmin>} />
+          <Route path="/dashboard" element={<div data-testid="dashboard-route">Dashboard</div>} />
+          <Route path="/config" element={<div data-testid="config-route">Config</div>} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const { rerender } = renderWithProviders(wizard())
+    expect(screen.getByTestId('wizard')).toBeInTheDocument()
+
+    memberState.value = { ...memberState.value, foundation_status: 'COMPLETED' }
+    rerender(wizard())
+
+    expect(screen.getByTestId('dashboard-route')).toBeInTheDocument()
+    expect(screen.queryByTestId('config-route')).not.toBeInTheDocument()
+  })
+
   it.each([[1, 'dashboard-route'], [2, 'config-route']])(
     'uses the activation destination only for the organization being completed (%s)',
     async (organizationId, destination) => {

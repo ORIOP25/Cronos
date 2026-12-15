@@ -2165,7 +2165,9 @@ async def test_templates_write_the_process_number_for_a_teacher_without_an_email
 
     availability_lines = availability.content.decode("utf-8-sig").splitlines()
     assert any(line.startswith("Rui Sem Email;00123;Segunda;") for line in availability_lines)
-    assert any(line.startswith("Ana Silva;ana.silva@import.test;Segunda;") for line in availability_lines)
+    assert any(
+        line.startswith("Ana Silva;ana.silva@import.test;Segunda;") for line in availability_lines
+    )
     presence_lines = presence.content.decode("utf-8-sig").splitlines()
     assert "Rui Sem Email;00123;Sim;;" in presence_lines
     assert any(line.startswith("Ana Silva;ana.silva@import.test;") for line in presence_lines)
@@ -2211,7 +2213,9 @@ async def test_presence_commit_finds_a_teacher_by_process_number(
     )
 
     commit = await async_client.post(
-        f"{API}/imports/commit", json={"files": {"teacher_presence": presence}}, headers=clerk_admin_headers
+        f"{API}/imports/commit",
+        json={"files": {"teacher_presence": presence}},
+        headers=clerk_admin_headers,
     )
 
     assert commit.status_code == 201, commit.text
