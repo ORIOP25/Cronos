@@ -23,7 +23,7 @@ O orquestrador da fase 1. Os implementadores recebem dele só o que precisam.
 | HO-02 | Tabela de ficheiros e "Particularidades" | Colunas e casos estranhos |
 | HO-03 | SAL-01 a SAL-05; ensaio 1 | Aceitação |
 | HO-DSD | Folhas DSD, Matrizes, Disciplinas Agregadas, Abreviaturas | Formato |
-| HO-SUM | Folha Sumários | Formato |
+| HO-SUM | Folha Sumários | Só para preparar a aceitação. O Cronos não lê este ficheiro. |
 | HO-CFG | `turmas`, `05_AGREGACOES` | Alunos por turma e pares certos, para conferir |
 
 ## What the System Does
@@ -70,20 +70,22 @@ Origem de cada decisão: **(G)** responsável, **(H)** handover, **(D)** deduzid
 | F1-D24 | (H) Um módulo cujo professor está inativo ou em falta entra como aviso. O módulo existe, sem professor, e a direção tem de o resolver antes de gerar. |
 | F1-D25 | (T) Turma, disciplina, sala e professor têm um código do eSchooling, editável. O do professor é o número de processo. O da disciplina pode ser diferente numa turma. A folha Abreviaturas preenche os das disciplinas. |
 
-### Importar sumários (M06)
+### Horas dadas (M06)
+
+O responsável rejeitou a importação de sumários a 15 de dezembro de 2026. As decisões D26 a D35 substituem as anteriores com os mesmos números.
 
 | ID | Decisão |
 | :--- | :--- |
-| F1-D26 | (H) Uma linha é uma hora de 60 minutos. `Sumariado` verdadeiro é aula dada. |
-| F1-D27 | (H) O **corte** é o último dia que conta como histórico. A direção escolhe-o ao importar. O valor proposto é o último dia com aulas sumariadas. |
-| F1-D28 | (T) Até ao corte manda o ficheiro. Uma aula do horário do Cronos com data até ao corte deixa de contar horas por si: ou está no ficheiro, ou não foi dada. |
-| F1-D29 | (H) Uma linha por sumariar até ao corte é uma aula **estimada**. (D) Estas linhas vêm sem módulo: têm turma, disciplina e professor. A estimativa desconta no próximo módulo por acabar desse professor. Conta para planear, mostra-se à parte e não é um crédito registado. Cada importação refaz as estimativas. |
-| F1-D30 | (T) Uma linha por sumariar depois do corte é ignorada. É o plano da ferramenta anterior. |
-| F1-D31 | (H) Uma linha sem módulo reconhecido nunca recebe um módulo inventado. Fica numa lista "por resolver", onde a direção escolhe o módulo ou a ignora. |
-| F1-D32 | (H) A aula conta para o módulo da turma mesmo que a tenha dado outro professor. O nome de quem a deu fica guardado. |
-| F1-D33 | (D) As aulas conjuntas aparecem duas vezes, uma em cada turma. Contam uma hora ao professor e uma hora a cada turma. |
-| F1-D34 | (T) Importar o mesmo ficheiro duas vezes não muda nada. Uma linha que desapareceu do ficheiro novo é anulada com um registo contrário. |
-| F1-D35 | (D) A chave de uma linha é turma + disciplina + número de lição, que é única nas aulas dadas. A hora não serve: há 142 aulas dadas sem hora (00:00), e 33 grupos partilham o mesmo dia. (T) Se o número de lição repetir, conta uma vez e aparece como aviso. O eSchooling permite renumerar lições: uma mudança de muitas chaves de uma vez pede confirmação. |
+| F1-D26 | (G) Com os sumários desligados, uma aula do horário publicado conta como dada quando a sua hora de fim passa, se ninguém comunicou uma falta. Com os sumários ligados, nada muda. |
+| F1-D27 | (G) Uma falta por decidir não conta e espera pela direção. Um furo confirmado não dá horas e cria dívida. Uma aula de substituição ou de recuperação que passou conta e salda a dívida mais antiga. |
+| F1-D28 | (T) Uma falta decidida como "dada" conta. Uma falta anulada deixa de existir: a aula volta a contar. |
+| F1-D29 | (T) A contagem **grava-se**, com o mesmo registo e a mesma origem de uma aula registada por um professor, e com a marca "contada automaticamente". Assim a dívida, o progresso, o painel e o gerador leem o número que já leem hoje. |
+| F1-D30 | (T) A contagem corre de hora a hora e antes de cada operação que depende dela: gerar, aprovar um horário, mudar a grelha, acertar horas, mudar o professor de um módulo, mudar os interruptores. |
+| F1-D31 | (T) Uma falta comunicada depois de a aula contar retira essas horas com um registo contrário. A dívida só nasce quando a direção decide. |
+| F1-D32 | (T) Desligar os sumários a meio do ano conta as aulas passadas sem registo, incluindo as rejeitadas. A escola vê quantas são e confirma. Voltar a ligar conta primeiro o que já passou, mantém essas horas e só pede registo das aulas seguintes. |
+| F1-D33 | (G) Uma escola que começa a meio do ano carrega as **horas dadas antes do Cronos**, por módulo, num modelo que o Cronos entrega já preenchido com turma, disciplina, módulo e horas do módulo. Só falta escrever a coluna "Horas já dadas". |
+| F1-D34 | (T) "Antes do Cronos" é tudo o que foi dado até à véspera da primeira aula do primeiro horário publicado. As aulas do horário somam-se a esse valor e nunca o repetem. O ecrã diz a data. |
+| F1-D35 | (T) Carregar o modelo outra vez corrige os valores. Uma célula vazia não muda nada; zero apaga. Depois, um acerto pontual faz-se no ecrã da turma, como hoje. |
 
 ### Interruptores (M33)
 
@@ -101,7 +103,8 @@ Disponibilidades, cargos e salas por ficheiro: fase 3. Componente da disciplina 
 
 ## Why the Behavior Exists
 
-Ninguém na direção vai passar à mão 1 476 linhas de módulos e 16 283 sumários, e os sumários voltam a chegar de 4 em 4 semanas.
+Ninguém na direção vai passar à mão 1 476 linhas de módulos e registar depois, uma a uma, as aulas que já estão no eSchooling.
+Uma escola que não regista sumários no Cronos precisa, mesmo assim, de horas dadas certas. Sem elas, cada atualização do horário voltaria a planear aulas já dadas.
 Com um só professor por disciplina, o Cronos não consegue representar 129 das 436 disciplinas de turma.
 
 ## Components and Ownership
@@ -118,7 +121,7 @@ Medido em `44a6ba21`. Voltar a medir ao escrever o WBS.
 | Horas e ordem do catálogo (`Module.required_minutes`, `Module.order`) | `curriculum.py`, `progress.py` (`_catalogue_modules`, `_catalogue_requirements`), `operations.py`, `class_service.py`, `dashboard_service.py`, `grid_change_service.py`, `preflight_service.py`, `scheduler_fingerprint_service.py`, `school_readiness_service.py` | Ler por turma |
 | Professor de uma aula passada | `occurrences.py`, `operations.py`, `queries.py`, `dashboard_service.py`, `lesson_approval_service.py`, `schedule_service.py`, `public_timetable_service.py` | Ler da aula |
 | Junções | `scheduler/domain/teaching_units.py` (`_shared_teacher`), `services/joint_lesson_policy.py`, `joint_lesson_service.py` | Professor por módulo conjunto |
-| Registo de horas dadas | `progress.py` (`record_execution`, `load_executed_minutes`), `operations.py` (`adjust_class_progress`), `candidate.py` (`split_consumed_lessons`), `snapshot.py` (`split_version_history`) | Corte e origem importada |
+| Registo de horas dadas | `progress.py` (`record_execution`, `load_executed_minutes`), `operations.py` (`adjust_class_progress`), `candidate.py` (`split_consumed_lessons`), `snapshot.py` (`split_version_history`), `occurrences.py` (`_decide_line`, `cancel_occurrence`), `proposals.py`, `school_year_reset_service.py` | Contar as aulas passadas; horas antes do Cronos |
 | Bloqueio por revisões pendentes | `jobs.py` (`count_pending_reviews`), `queries.py`, `dashboard_service.py` | Respeitar os interruptores |
 | Interface | `pages/BulkImport.jsx`, `features/imports/data.js`, `pages/Members.jsx`, `ClassSubjects.jsx`, `ClassDetails.jsx`, `MySchedules.jsx`, `LessonApprovals.jsx`, `features/schoolConfig/`, `components/appNavigation.js`, tutorial | Novos campos e estados |
 
@@ -134,17 +137,16 @@ Caminhos relativos a `backend/app/` e `frontend/src/`.
 2. O Cronos mostra o que reconheceu, o que vai mudar, os avisos e os erros. Nada é gravado.
 3. A direção preenche o que falta, por exemplo os alunos das turmas novas, e confirma.
 4. O Cronos grava tudo ou nada, numa transação, e regista a mudança do horário.
-5. A direção arrasta os sumários, confirma o corte e vê as horas dadas, as estimadas e as linhas por resolver.
-
-A importação de sumários repete-se todos os meses. Tem de custar três cliques: arrastar, confirmar o corte, importar.
+5. Se o ano já começou, a direção descarrega o modelo das horas já dadas, preenche uma coluna e carrega-o. Faz isto uma vez.
+6. Com os sumários desligados, as aulas contam sozinhas à medida que passam. A direção só comunica e decide faltas.
 
 ## Contracts and Invariants
 
 | ID | Invariante |
 | :--- | :--- |
-| F1-I01 | Para cada turma e módulo, horas dadas + estimadas nunca passam as horas do módulo nessa turma. O excesso aparece como aviso e não dá crédito. |
+| F1-I01 | Para cada turma e módulo, as horas dadas nunca passam as horas do módulo nessa turma. Uma aula sem espaço no módulo fica no histórico sem horas, com aviso. |
 | F1-I02 | Para cada turma e módulo, a soma das horas em todas as atribuições é igual às horas do módulo nessa turma. |
-| F1-I03 | A mesma hora de aula conta uma vez, venha do Cronos, do ficheiro ou de um acerto manual. |
+| F1-I03 | A mesma hora de aula conta uma vez, venha de um registo, da contagem automática, das horas antes do Cronos ou de um acerto manual. |
 | F1-I04 | Mudar o professor, as horas ou a ordem nunca altera uma aula passada nem um crédito. |
 | F1-I05 | Reduzir as horas de um módulo abaixo das já dadas é recusado, com os dois valores. |
 | F1-I06 | A pré-visualização não grava nada. A confirmação volta a validar no servidor. |
@@ -163,14 +165,21 @@ A importação de sumários repete-se todos os meses. Tem de custar três clique
 
 ### Limites de ficheiros
 
-O ficheiro de sumários real tem 1,1 MB e 16 283 linhas. O limite atual é 1 MB e 5 000 linhas por ficheiro (`bulk_import_policy.py`).
+O limite atual dos CSV é 1 MB e 5 000 linhas por ficheiro (`bulk_import_policy.py`). Chega para o modelo das horas já dadas, com 1 476 linhas na escola piloto.
 Definir limites próprios para `.xlsx`: tamanho do ficheiro, tamanho depois de descomprimido e número de linhas. Um ficheiro acima do limite é recusado antes de ser lido.
 Não subir o limite geral de 8 MiB do pedido.
 
 ## States and Transitions
 
-Linha de sumário importada: `dada`, `estimada`, `por resolver`, `ignorada` ou `anulada`.
-`estimada` passa a `dada` ou `anulada` na importação seguinte. `por resolver` passa a `dada` ou `ignorada` por decisão da direção.
+Aula do horário publicado, com os sumários desligados:
+
+| De | Acontece | Para | Horas |
+| :--- | :--- | :--- | :--- |
+| Por dar | A hora de fim passa, sem falta | Dada, contada automaticamente | Somam |
+| Por dar ou dada | Falta comunicada | Falta por decidir | Saem, se já contavam |
+| Falta por decidir | Direção: "furo" | Furo | Não contam; nasce a dívida |
+| Falta por decidir | Direção: "substituição" | Substituída | Contam na disciplina de quem substitui, quando essa hora passa |
+| Falta por decidir ou furo | Direção: "dada", ou falta anulada | Dada | Somam; a dívida desaparece |
 
 ## Failure Modes
 
@@ -179,9 +188,10 @@ Linha de sumário importada: `dada`, `estimada`, `por resolver`, `ignorada` ou `
 | Folha ou coluna em falta | Erro com o nome da folha e a célula. Nada se grava. |
 | Professor da matriz que não está na DSD | Erro de linha com o nome |
 | Par de turmas conjuntas ambíguo | Pergunta na pré-visualização, guardada para a próxima vez |
-| Mais horas dadas do que previstas | Aviso com a turma, o módulo e os dois valores |
-| Data sem hora (00:00) | Conta a hora dada, se tiver módulo, com aviso. Não ocupa o horário. |
-| Aula conjunta já começada | A primeira importação pode criar junções com módulos começados. Hoje a regra J19 recusa-o. |
+| Horas já dadas acima das horas do módulo | Erro de linha com a turma, o módulo e os dois valores. Nada se grava. |
+| Aula passada que já não cabe no módulo | Histórico sem horas, com aviso. A geração não falha. |
+| A contagem automática falha numa escola | As outras escolas continuam. A hora seguinte recupera o atraso. |
+| Aula conjunta já começada | A primeira importação da DSD pode criar junções com módulos começados. Hoje a regra J19 recusa-o. |
 
 ## Cenários de risco
 
@@ -195,13 +205,13 @@ Cada cenário é um teste que falha primeiro. Nos sítios indicados, usar base d
 | F1-R04 | Reversão | Passar o módulo de A para B e de volta para A | Horas por dar e dadas iguais ao início; nenhum crédito duplicado |
 | F1-R05 | Professor sem conta | Importar um professor só com número e nome, correr a reconciliação e gerar | Fica sem conta, sem convite, e o horário usa-o |
 | F1-R06 | Dar acesso | Dar acesso a esse professor com um email | Mesmo `teacher.id`, mesmas aulas, convite enviado |
-| F1-R07 | Corte | O plano tinha 20 aulas até ao corte; o ficheiro traz 18 | 18 horas dadas, 2 voltam ao saldo, nenhuma aula passada conta por si |
-| F1-R08 | Repetição | Importar os mesmos sumários duas vezes | Segundo resultado: zero alterações |
-| F1-R09 | Linha retirada | Importar, depois importar um ficheiro sem uma das linhas | Um registo contrário de 60 minutos; o histórico mantém os dois |
-| F1-R10 | Conta dupla | Aula dada no Cronos e também no ficheiro | Conta uma vez |
-| F1-R11 | Conjunta | Módulo a zero numa turma, com sumários nas duas | Uma junção; cada turma com as suas horas; o professor ocupa uma hora |
-| F1-R20 | Sem hora | Duas aulas no mesmo dia, ambas a 00:00, com números de lição diferentes | Contam duas horas |
-| F1-R21 | Estimativa | Linha passada por sumariar, sem módulo, com M1 acabado e M2 a meio | O plano desconta 60 minutos a M2; o registo de horas dadas não muda |
+| F1-R07 | Contagem | Sumários desligados; 20 aulas de 60 minutos passadas, uma com falta por decidir | 19 horas dadas, 1 falta à espera, dívida 0 |
+| F1-R08 | Repetição | Correr a contagem duas vezes seguidas | Segunda vez: zero registos novos |
+| F1-R09 | Falta tardia | Aula já contada; três dias depois comunica-se a falta e a direção decide "furo" | Menos 60 minutos dados ao comunicar; 60 de dívida ao decidir; o histórico mantém os dois registos |
+| F1-R10 | Sumários ligados | Aula passada sem registo, numa escola com sumários | Não conta, como hoje |
+| F1-R11 | Conjunta | Módulo conjunto de duas turmas, uma delas com falta | A presente soma 60 minutos e a outra zero; o professor ocupa uma hora |
+| F1-R20 | Falta anulada | Furo com 60 minutos de dívida, depois anulado | A aula conta 60 minutos; dívida 0 |
+| F1-R21 | Um só número | 10 aulas contadas, 1 furo e 5 horas antes do Cronos | Turma, painel e gerador leem 15 horas dadas e 1 hora de dívida |
 | F1-R12 | Dedução do par | Duas turmas possíveis para o par | A pré-visualização pergunta e não grava |
 | F1-R13 | Nova importação | Segunda DSD retira um módulo com horas dadas | O módulo fecha nas horas dadas; não desaparece |
 | F1-R14 | Isolamento | Duas escolas com o mesmo número de processo e os mesmos códigos | Nenhuma mistura; `integration` com RLS |
@@ -220,7 +230,7 @@ Quatro pull requests, por esta ordem. O WBS fecha os slices e os ficheiros.
 | 1 | Professor com número de processo e sem conta (D01–D05), interruptores (D36–D40) | Campos novos, opcionais; interruptores ligados como hoje | `member_service.py` é delicado: seguir o ledger da Clerk |
 | 2 | `[MOTOR]` Currículo por turma e professor por módulo (D06–D13) | Valores vazios herdam o atual; F1-R17 prova-o | A parte mais arriscada da fase. Uma só lane. |
 | 3 | Importar a DSD e códigos (D14–D25) | Novo tipo de ficheiro em `/imports` | Cria o gerador de ficheiros inventados com a forma da DSD |
-| 4 | Importar sumários (D26–D35) | Novo tipo de ficheiro em `/imports` | O corte muda a leitura do histórico: testar com horário publicado |
+| 4 | `[MOTOR]` Contar as aulas passadas e carregar as horas antes do Cronos (D26–D35) | Com os sumários ligados e sem modelo carregado, nada muda | Mexe no registo de horas: testar com horário publicado e 1 050 horas por turma |
 
 Dentro de cada PR, a lane 0 trata de `models.py`, `schemas.py` e da migração.
 
@@ -235,9 +245,9 @@ Dentro de cada PR, a lane 0 trata de `models.py`, `schemas.py` e da migração.
 Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 1. Importar a DSD real, pela interface. Comparar: 92 professores (65 ativos), 36 turmas, 1 476 módulos de turma, 6 pares conjuntos deduzidos, 29 877 horas de professor, 32 592 horas de turma e zero diferenças de carga.
-2. Importar os sumários reais com corte a 7 de dezembro de 2026. Comparar: 8 326 horas dadas, 22 linhas por resolver, 818 estimadas e nenhum módulo acima das suas horas.
+2. Preencher o modelo das horas já dadas, fora do repositório, com os totais por módulo de HO-SUM até 7 de dezembro de 2026. Carregar e comparar: 8 326 horas dadas e nenhum módulo acima das suas horas.
 3. Importar os dois outra vez. O resultado é zero alterações.
-4. Medir o tempo da pré-visualização dos sumários. Acima de 10 segundos, mostrar progresso.
+4. Com um horário publicado localmente e os sumários desligados, avançar o relógio quatro semanas. Comparar as horas dadas com as aulas passadas menos as faltas, na turma, no painel e na atualização seguinte.
 5. Escrever em `/config` o calendário de HO-CAL: períodos, pausas, feriados e os dois fluxos de FCT. As fases seguintes precisam dele.
 6. Confirmar o ensaio 1 de HO-03.
 

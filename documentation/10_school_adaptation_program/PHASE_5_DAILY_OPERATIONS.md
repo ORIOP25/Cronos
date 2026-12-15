@@ -181,7 +181,7 @@ Os estados de falta e de substituição não mudam. Ver o guia de faltas.
 | F5-R18 | Sala livre | Aula com falta sem substituto | A sala aparece livre |
 | F5-R19 | Privacidade | Ler toda a resposta pública | Sem nomes de pessoas, turmas ou disciplinas |
 | F5-R20 | Isolamento | Link de uma escola com identificadores de outra | Nada de outra escola |
-| F5-R21 | Importação depois | Importar sumários de uma semana com aulas movidas | Conta cada hora uma vez (F1-I03) |
+| F5-R21 | Contagem depois | Sumários desligados; uma semana com aulas movidas passa | Conta cada hora uma vez (F1-I03) |
 | F5-R22 | Carga real | Calcular os sítios de uma aula com 36 turmas no ano | Menos de 2 segundos |
 
 ## Divisão proposta

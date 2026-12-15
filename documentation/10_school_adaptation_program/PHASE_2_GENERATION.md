@@ -59,7 +59,7 @@ Origem: **(G)** responsável, **(H)** handover, **(D)** dados, **(T)** proposta 
 
 | ID | Decisão |
 | :--- | :--- |
-| F2-D18 | (H) Uma página **Progressão** mostra, por turma, disciplina, módulo e professor: horas do ano, dadas, estimadas, por dar, ritmo necessário, semanas que faltam e risco. |
+| F2-D18 | (H) Uma página **Progressão** mostra, por turma, disciplina, módulo e professor: horas do ano, dadas, por dar, ritmo necessário, semanas que faltam e risco. |
 | F2-D19 | (H) Ritmo necessário = horas por dar ÷ (dias letivos que faltam ÷ 5). Os dias letivos são os reais da turma: sem feriados, pausas nem FCT. |
 | F2-D20 | (H) Uma turma com horas por dar e zero dias letivos aparece à parte, sem divisão por zero. |
 | F2-D21 | (H) Os valores mostram uma casa decimal. Os cálculos não arredondam. |

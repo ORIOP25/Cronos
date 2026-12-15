@@ -41,7 +41,7 @@ Este documento é comum às 6 fases. Cada fase tem o seu próprio documento.
 | M03 | Um professor por módulo | 1 |
 | M04 | Horas e ordem dos módulos por turma | 1 |
 | M05 | Mudar de professor a meio do ano sem perder quem deu cada aula | 1 |
-| M06 | Horas dadas calculadas pelos sumários importados | 1 |
+| M06 | Horas dadas: as aulas do horário contam quando passam, se a escola não usa sumários; as horas antes do Cronos carregam-se uma vez | 1 |
 | M07 | Códigos do eSchooling guardados e editáveis | 1 |
 | M08 | Vários edifícios, cada um com horário e salas | 3 |
 | M09 | Turmas que passam certos dias noutro edifício | 3 |
@@ -122,7 +122,7 @@ Os documentos usam estas siglas:
 | HO-02 | `02_CONTRATO_DE_DADOS.md` | Colunas e formatos de cada ficheiro |
 | HO-03 | `03_AUDITORIA_E_ACEITACAO.md` | Problemas conhecidos e 6 ensaios mínimos |
 | HO-DSD | `fontes/DSD.xlsx` | Distribuição de serviço docente: professores, módulos, horas |
-| HO-SUM | `fontes/Sumarios.xlsx` | Exportação de sumários do eSchooling |
+| HO-SUM | `fontes/Sumarios.xlsx` | Exportação de sumários do eSchooling. Só serve de controlo: o Cronos não a importa. |
 | HO-DISP | `fontes/Disponibilidades.xlsx` | Propostas de disponibilidade, em JSON |
 | HO-CAL | `fontes/Calendario.xlsx` | Períodos, feriados e FCT |
 | HO-CFG | `fontes/Configuracao_operacional.json` | Turmas, salas, 77 regras e folhas operacionais |
@@ -261,7 +261,7 @@ Estes contratos ligam as fases. Uma fase pode mudar o nome, nunca o sentido. Que
 | C01 | Uma atribuição curricular é turma + disciplina + professor. A ordem dos módulos só obriga dentro da mesma atribuição. | 1 | 2 a 6 |
 | C02 | Cada aula guarda o seu professor. Quem precisa de saber quem deu uma aula lê a aula, nunca a atribuição. | 1 | 5, 6 |
 | C03 | As horas e a ordem de um módulo leem-se sempre por turma. O catálogo é só o valor de partida. | 1 | 2 a 6 |
-| C04 | As horas dadas vêm de uma origem com nome: sumário no Cronos, importação ou acerto manual. A mesma aula nunca conta duas vezes. | 1 | 2, 5, 6 |
+| C04 | As horas dadas vêm de uma origem com nome: aula registada ou contada automaticamente, substituição, horas antes do Cronos ou acerto manual. A mesma aula nunca conta duas vezes. | 1 | 2, 5, 6 |
 | C05 | Um horário pode ficar com horas por colocar. Essas horas são explícitas: horas colocadas + horas por colocar = saldo. | 2 | 3 a 6 |
 | C06 | Cada sala, turma e grelha pertence a um edifício. Uma escola com um só edifício não vê este conceito. | 3 | 4, 5, 6 |
 | C07 | As salas possíveis de uma aula dependem da data, não só da disciplina. | 3 | 4, 5 |
