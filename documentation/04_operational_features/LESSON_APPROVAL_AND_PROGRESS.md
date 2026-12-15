@@ -75,8 +75,10 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - Lesson logs off: nobody records "Aula dada", teacher or administrator, for normal, joint and substitute lessons: `409 lesson_logs_disabled`. The guard sits on the two `PUT` log endpoints (`enforce_switches=True`). Absences, occurrence decisions, substitutions and approvals call the record functions without it and keep working.
 - Turning approval off, or lesson logs off, while lessons wait for approval returns `409 lesson_approvals_pending` and saves nothing. `error.context.pending` lists each waiting lesson (`kind`, `date`, `start_time`, `end_time`, `class_names`, `subject_name`, `teacher_name`), including submitted substitute lessons. The check runs under the school-year state lock, so a lesson submitted at the same moment cannot slip through.
 - Lesson logs off: only an absence without a decision still blocks generation (`PENDING_REVIEWS`), because no lesson can wait for approval. A grid change no longer asks for a log on past lessons.
-- The dashboard insights return `lesson_logs_enabled`. With it off, the missing-log counts and the ranking are empty.
+- The dashboard insights return `lesson_logs_enabled`. With it off, the missing-log counts and the ranking are empty and the dashboard hides them.
 - `GET /api/v1/members/me` carries `lesson_logs_enabled` and `lesson_approval_enabled`, so teacher screens read them without the administrator settings endpoint.
+- Screens read the switches from `members/me` (`lessonSwitchesOf` in `frontend/src/features/operations/lessonApprovals.js`) and from `/config` (tab "Sumários e aprovação", `frontend/src/features/schoolConfig/LessonSwitchesSection.jsx`). A refused turn-off lists the waiting lessons and links to the approvals page.
+- Approval off: the menu entry "Aprovação de aulas" is hidden and `/lesson-approvals` explains the setting. Lesson logs off: the lesson dialog offers only the absence, and the dashboard hides "Aulas dadas", "Sumários em falta" and the missing-logs ranking. Absences and their decisions work everywhere.
 
 ## States and Transitions
 
@@ -113,6 +115,7 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - `backend/app/services/settings_service.py` (`_apply_lesson_switches`)
 - `frontend/src/pages/LessonApprovals.jsx`
 - `frontend/src/features/operations/lessonApprovals.js`
+- `frontend/src/features/schoolConfig/LessonSwitchesSection.jsx`
 - `frontend/src/pages/MyProgress.jsx`
 - Tests: `backend/tests/integration/committed/test_lesson_approval.py`, `backend/tests/integration/committed/test_lesson_switches.py`, `backend/tests/integration/committed/test_module_progress.py`, `frontend/src/test/LessonApprovals.test.jsx`, `frontend/src/test/lessonApprovals.test.js`, `frontend/src/test/LessonLogModal.test.jsx`
 
