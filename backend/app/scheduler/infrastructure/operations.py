@@ -1169,6 +1169,37 @@ async def _apply_lesson_log(
     return credited, revision
 
 
+async def lesson_switches(db: AsyncSession, organization_id: int) -> tuple[bool, bool]:
+    """The school's (lesson_logs_enabled, lesson_approval_enabled); no settings row means both on."""
+    row = (
+        await db.execute(
+            select(
+                models.OrganizationSettings.lesson_logs_enabled,
+                models.OrganizationSettings.lesson_approval_enabled,
+            ).where(models.OrganizationSettings.organization_id == organization_id)
+        )
+    ).one_or_none()
+    return (True, True) if row is None else (row[0], row[1])
+
+
+async def _submits_for_review(
+    db: AsyncSession, organization_id: int, *, status: str, requires_approval: bool
+) -> bool:
+    """Apply the school's switches to a user's lesson record, under the state lock.
+
+    Raises when the school keeps no lesson logs and the user gives a lesson.
+    Returns whether a completed lesson of a teacher waits for the administrator.
+    """
+    logs_enabled, approval_enabled = await lesson_switches(db, organization_id)
+    if status == "COMPLETED" and not logs_enabled:
+        raise OperationsError(
+            "lesson_logs_disabled",
+            "Os sumários estão desligados nesta escola. Esta aula não se regista no Cronos.",
+            status_code=409,
+        )
+    return requires_approval and approval_enabled
+
+
 async def record_lesson_log(
     db: AsyncSession,
     organization_id: int,
@@ -1184,6 +1215,7 @@ async def record_lesson_log(
     absent_class_ids: Sequence[int] = (),
     include_siblings: bool = True,
     requires_approval: bool = False,
+    enforce_switches: bool = False,
 ) -> dict:
     """Register a lesson and move the v1 ledger of every sibling class.
 
@@ -1195,13 +1227,20 @@ async def record_lesson_log(
     applies the log to the given lesson only, which the occurrence decision
     uses to complete a single member class. ``requires_approval`` is the
     teacher path: a completed lesson waits as ``SUBMITTED`` and earns no credit
-    until the administrator approves it.
+    until the administrator approves it. ``enforce_switches`` marks a user's own
+    record: the school's lesson switches then apply. Internal callers (decisions,
+    approvals) leave it off.
     """
     if status not in ("COMPLETED", "OCCURRENCE"):
         raise OperationsError("invalid_lesson_log_status", "Estado de aula inválido.")
     primary = await lesson_context(db, organization_id, lesson_id)
     # Repository lock order: the school-year state row first.
     await lock_school_year_state(db, organization_id, primary.year.id)
+    submit_for_review = requires_approval
+    if enforce_switches:
+        submit_for_review = await _submits_for_review(
+            db, organization_id, status=status, requires_approval=requires_approval
+        )
     siblings = (
         await lesson_siblings(db, organization_id, primary.lesson)
         if include_siblings
@@ -1257,7 +1296,7 @@ async def record_lesson_log(
                     "Só pode concluir esta aula depois do seu término.",
                 )
     # The status the present classes receive: a teacher's completion waits for review.
-    present_status = "SUBMITTED" if requires_approval and status == "COMPLETED" else status
+    present_status = "SUBMITTED" if submit_for_review and status == "COMPLETED" else status
     target_by_lesson = {
         row.id: "OCCURRENCE" if class_by_lesson[row.id] in absent else present_status
         for row in siblings
@@ -1753,11 +1792,13 @@ async def record_operational_lesson_log(
     payload: schemas.LessonLogCreate,
     now_utc: datetime,
     requires_approval: bool = False,
+    enforce_switches: bool = False,
 ) -> models.LessonLog:
     """Register execution of a v1-origin substitute block in the v1 ledger.
 
     ``requires_approval`` is the teacher path: a completed block is stored as
     ``SUBMITTED`` and writes no execution until the administrator approves it.
+    ``enforce_switches`` applies the school's lesson switches to a user's record.
     """
     # Resolve the school year without locking, then take the state lock before
     # the mutable block and log rows (repository lock order: state -> logs).
@@ -1793,6 +1834,11 @@ async def record_operational_lesson_log(
             "scheduler_lesson_not_found", "Aula de origem não encontrada.", status_code=404
         )
     await lock_school_year_state(db, organization_id, lesson.school_year_id)
+    submit_for_review = requires_approval
+    if enforce_switches:
+        submit_for_review = await _submits_for_review(
+            db, organization_id, status=status, requires_approval=requires_approval
+        )
     # Re-read the block under the state lock before touching its mutable rows.
     block = await db.scalar(
         select(models.OperationalScheduleBlock)
@@ -1816,7 +1862,7 @@ async def record_operational_lesson_log(
     joint_blocks = await joint_substitute_blocks(db, organization_id, lesson)
     if requires_approval:
         await _ensure_blocks_not_approved(db, organization_id, [row.id for row in joint_blocks])
-        if status == "COMPLETED":
+        if submit_for_review and status == "COMPLETED":
             return await _submit_block_lesson(
                 db,
                 organization_id,

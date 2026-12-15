@@ -225,6 +225,20 @@ Turning it on the first time creates a secret link `/horario/{token}`; turning i
 The switch is not scheduler state: it never makes a proposal stale. Deactivating the school turns the link off.
 The rules live in the [Tech Spec — Horário público das turmas](PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md); the tab is `frontend/src/features/schoolConfig/PublicTimetableSection.jsx`.
 
+## Sumários e aprovação de aulas
+
+A school turns two switches on or off in `/config`. Both start on, as before.
+
+| Switch | On | Off |
+| :--- | :--- | :--- |
+| Sumários no Cronos (`lesson_logs_enabled`) | Teachers and administrators record "Aula dada". | Nobody records "Aula dada". The teacher sees the schedule and can still report an absence. Only absences without a decision block generation, and a grid change no longer needs a log on past lessons. |
+| Aprovação de aulas (`lesson_approval_enabled`) | A teacher's "Aula dada" waits for the administrator. | A teacher's "Aula dada" counts at once. |
+
+Turning the lesson logs off turns approval off in the same save. Approval cannot be on while the lesson logs are off (`422 lesson_approval_requires_logs`).
+Turning either off while lessons wait for approval is refused with `409 lesson_approvals_pending` and the list of waiting lessons.
+Saving only these switches is not scheduler state: it records no planning revision. Omitted fields keep their value.
+The rules, error codes and screens are in [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
+
 ## Evitar and Preferencial in generation
 
 Teachers and classes use the same four levels in generation.

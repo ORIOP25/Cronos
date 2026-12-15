@@ -19,10 +19,12 @@ from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.core.exceptions import AppError
 from app.core.logging import safe_exception_frames
 from app.scheduler.domain.priorities import SCHOOL_DEFAULT_LEVELS, school_levels
+from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.progress import configure_school_year
-from app.services import internship_flow_service, timeslot_service
+from app.services import internship_flow_service, lesson_approval_service, timeslot_service
 from app.services.scheduler_state_service import (
     SchedulerStateService,
     record_scheduler_change,
@@ -32,6 +34,11 @@ SETTINGS_NOT_FOUND = "Configurações da escola não encontradas"
 # 16 random bytes: a 22-character URL-safe token with 128 bits.
 PUBLIC_TIMETABLE_TOKEN_BYTES = 16
 logger = structlog.get_logger(__name__)
+
+
+LESSON_SWITCH_FIELDS = frozenset({"lesson_logs_enabled", "lesson_approval_enabled"})
+APPROVALS_PENDING_DETAIL = "Há aulas à espera de aprovação."
+APPROVAL_NEEDS_LOGS_DETAIL = "A aprovação de aulas exige os sumários ligados."
 
 
 class HolidaySyncError(RuntimeError):
@@ -261,6 +268,83 @@ async def regenerate_public_timetable_token(
     return _public_timetable_read(settings)
 
 
+async def _apply_lesson_switches(
+    db: AsyncSession,
+    organization_id: int,
+    settings: models.OrganizationSettings,
+    data: schemas.OrganizationSettingsUpsert,
+) -> None:
+    """Save the two lesson switches. Nothing changes when the request is refused.
+
+    Logs off turns approval off in the same save. Approval cannot be on while
+    logs are off. Turning either off while lessons wait for approval is refused
+    with the list of what waits, under the school-year lock that the lesson
+    mutators use, so no lesson can be submitted meanwhile.
+    """
+    logs = (
+        settings.lesson_logs_enabled
+        if data.lesson_logs_enabled is None
+        else data.lesson_logs_enabled
+    )
+    approval = (
+        settings.lesson_approval_enabled
+        if data.lesson_approval_enabled is None
+        else data.lesson_approval_enabled
+    )
+    if not logs and approval:
+        if data.lesson_approval_enabled:
+            raise AppError(
+                kind="validation",
+                code="lesson_approval_requires_logs",
+                detail=APPROVAL_NEEDS_LOGS_DETAIL,
+            )
+        approval = False
+    if (logs, approval) == (settings.lesson_logs_enabled, settings.lesson_approval_enabled):
+        return
+    if settings.lesson_approval_enabled and not approval:
+        await _refuse_while_lessons_wait(db, organization_id)
+    settings.lesson_logs_enabled = logs
+    settings.lesson_approval_enabled = approval
+    await db.flush()
+    logger.info(
+        "lesson_switches_saved",
+        organization_id=organization_id,
+        lesson_logs_enabled=logs,
+        lesson_approval_enabled=approval,
+    )
+
+
+async def _refuse_while_lessons_wait(db: AsyncSession, organization_id: int) -> None:
+    year, _version = await operations.active_year_and_version(db, organization_id)
+    if year is None:
+        return
+    await operations.lock_school_year_state(db, organization_id, year.id)
+    waiting = await lesson_approval_service.list_pending(db, organization_id)
+    if waiting:
+        raise AppError(
+            kind="conflict",
+            code="lesson_approvals_pending",
+            detail=APPROVALS_PENDING_DETAIL,
+            public_context={
+                "pending": [
+                    item.model_dump(
+                        mode="json",
+                        include={
+                            "kind",
+                            "date",
+                            "start_time",
+                            "end_time",
+                            "class_names",
+                            "subject_name",
+                            "teacher_name",
+                        },
+                    )
+                    for item in waiting
+                ]
+            },
+        )
+
+
 async def upsert_settings(
     db: AsyncSession,
     organization_id: int,
@@ -278,6 +362,11 @@ async def upsert_settings(
         if organization_exists is None:
             raise RuntimeError(f"Organization {organization_id} not found")
         existing = await get_settings(db, organization_id, True)
+    switches_only = bool(data.model_fields_set) and data.model_fields_set <= LESSON_SWITCH_FIELDS
+    if existing is None and switches_only:
+        existing = models.OrganizationSettings(organization_id=organization_id)
+        db.add(existing)
+        await db.flush()
     if existing:
         before_calendar = _calendar_settings_snapshot(existing)
         before_policy = _repair_policy_snapshot(existing)
@@ -307,6 +396,12 @@ async def upsert_settings(
             next_hard_end_date,
             next_preferred_end_date,
         )
+
+        await _apply_lesson_switches(db, organization_id, existing, data)
+        if switches_only:
+            # The switches are not scheduler state: no calendar or policy change is recorded.
+            await db.refresh(existing)
+            return existing
 
         if data.school_start_date is not None:
             existing.school_start_date = data.school_start_date
@@ -359,6 +454,7 @@ async def upsert_settings(
     )
     db.add(new_settings)
     await db.flush()
+    await _apply_lesson_switches(db, organization_id, new_settings, data)
     await _sync_school_year_and_record_settings_changes(
         db,
         organization_id,
