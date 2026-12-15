@@ -17,10 +17,9 @@ Do not treat this document as proof that an external dashboard is configured.
 
 The repository stores deployment settings for one API service, one worker, one supervisor that also runs Celery Beat, and an on-demand bootstrap job.
 The provider topology requires private PostgreSQL and Redis services.
-Railway deprecated `railway.json` config-as-code for new service attachments.
-The `api` and `worker` services still use their `backend/railway/*.json` files.
-The `scheduler-supervisor` service is configured in the Railway dashboard with the command and restart policy from `backend/railway/supervisor.json`.
-The supervisor file stays in the repository as the reference for those dashboard settings.
+The `api`, `worker`, and `scheduler-supervisor` services are configured in the Railway service settings.
+Railway does not read `backend/railway/*.json`. Those files are the reference for the service settings.
+A change to one of those files has no effect until an operator applies the same change in Railway, with owner approval.
 The frontend builds from `frontend/` and produces `frontend/dist`.
 The build emits `index.html`, `app-shell.html`, one marketing HTML file per route, and the `_worker.js` edge handler.
 
@@ -35,9 +34,9 @@ The bootstrap job creates restricted roles before runtime deployment.
 
 | Service | Configuration | Command or purpose |
 | :--- | :--- | :--- |
-| API | `backend/railway/api.json` | Alembic pre-deploy, Uvicorn, readiness healthcheck |
-| Worker | `backend/railway/worker.json` | Celery scheduler solver worker, concurrency one |
-| Supervisor | Railway dashboard; reference in `backend/railway/supervisor.json` | Celery recovery supervisor on the `scheduler-supervisor` queue, with embedded Beat for reconciliation, maintenance, and supervisor dispatch |
+| API | Railway service settings; reference in `backend/railway/api.json` | Alembic pre-deploy, Uvicorn, readiness healthcheck |
+| Worker | Railway service settings; reference in `backend/railway/worker.json` | Celery scheduler solver worker, concurrency one |
+| Supervisor | Railway service settings; reference in `backend/railway/supervisor.json` | Celery recovery supervisor on the `scheduler-supervisor` queue, with embedded Beat for reconciliation, maintenance, and supervisor dispatch |
 | Bootstrap | `backend/railway/bootstrap.json` | `python -m app.ops.provision_database`; for a temporary job only, there is no standing Railway service |
 | Frontend | Cloudflare Pages project (the `production` target of `frontend/Dockerfile` serves the same build behind `frontend/nginx.conf`) | Vite build output `dist` |
 
@@ -86,8 +85,8 @@ Do not import `app.scheduler_v1_worker` in the API process.
 ### Railway worker and supervisor
 
 Use root directory `/backend` and the settings in `worker.json`.
-Configure `scheduler-supervisor` in the dashboard with the command and restart policy from `supervisor.json`.
-Confirm the dashboard commands match those files.
+Configure each service in Railway with the command and restart policy from its file.
+Confirm that the service settings match those files.
 Set `DATABASE_POOLING_ENABLED=false`.
 Use private PostgreSQL and Redis URLs.
 Run one worker and one supervisor replica. A second supervisor replica would also run a second Beat and publish every periodic task twice.
@@ -181,14 +180,23 @@ Preserve a backup and verify it before starting.
 
 A fresh database needs no reset. Local downgrade and upgrade checks use the same revision tree.
 
-### Required migration: Railway configuration as code
+### Railway service settings
 
-Railway sets 1 December 2026 as the end of support for existing `railway.json` config-as-code.
-The `api` and `worker` services still depend on `backend/railway/*.json`.
-Migrate their settings before that date, for example to `.railway/railway.ts` or to verified dashboard settings.
-The migration must also cover the dashboard-only supervisor.
-The repository does not contain `.railway/railway.ts` today.
-This work is planned, not done. Confirm the current deadline in the Railway documentation before you start.
+Railway stops reading `railway.json` files on 1 January 2027 ([Railway documentation](https://docs.railway.com/config-as-code)).
+On 15 December 2026 the `api` and `worker` settings moved to the Railway service settings, and their config file path was cleared.
+
+- Railway finds `backend/Dockerfile` through the root directory `/backend`. No builder or Dockerfile path is set.
+- Without a start command, a service runs the image default, which is the API. A `worker` without its start command would run a second API and no solver.
+- Without the `api` pre-deploy command, a deploy does not apply migrations.
+- The `production` environment can hold staged changes. Do not run `railway environment edit`, which would apply them. Use a `serviceInstanceUpdate` mutation for one service.
+
+Compare the live settings with the files. This query is read-only and returns no variables:
+
+```bash
+railway api 'query { environment(id: "<environment-id>") { serviceInstances { edges { node { serviceName railwayConfigFile rootDirectory startCommand preDeployCommand healthcheckPath healthcheckTimeout restartPolicyType restartPolicyMaxRetries } } } } }'
+```
+
+`railway status` prints the environment ID.
 
 ## Contracts and Invariants
 
@@ -242,7 +250,7 @@ downgrade the additive database migration during rollback.
 
 - `backend/railway/api.json`
 - `backend/railway/worker.json`
-- `backend/railway/supervisor.json` (reference for the dashboard-configured supervisor)
+- `backend/railway/supervisor.json`
 - `backend/railway/bootstrap.json`
 - `backend/app/config.py`
 - `backend/app/ops/provision_database.py`

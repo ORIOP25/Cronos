@@ -203,7 +203,7 @@ It passes when all of these are true:
 - `/` and `/login` answer with the application shell.
 - In Chromium, `/` shows its heading and `/login` shows the Clerk email and password fields, with no JavaScript error and no failed `cronos.pt` resource.
 
-Railway redeploys the API only for backend changes, so a frontend-only commit keeps the previous API revision.
+Railway redeploys the API on every merge, including frontend-only and documentation merges.
 A failure prints each unmet condition as a workflow error.
 
 ## References
