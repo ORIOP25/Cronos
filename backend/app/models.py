@@ -273,6 +273,8 @@ teacher_subject_link = Table(
 
 # Tabela Relacional: Módulos selecionados numa ligação turma-disciplina.
 # Uma linha representa um módulo marcado na checklist de módulos da turma.
+# teacher_id, required_minutes e order são opcionais: vazio herda (professor da ligação,
+# horas e ordem do catálogo). Lê-se só por scheduler/infrastructure/class_modules.py.
 class_subject_module = Table(
     "class_subject_module",
     Base.metadata,
@@ -284,11 +286,26 @@ class_subject_module = Table(
     ),
     Column("class_subject_link_id", Integer, nullable=False, primary_key=True),
     Column("module_id", Integer, nullable=False, primary_key=True),
+    Column("teacher_id", Integer, nullable=True),
+    Column("required_minutes", Integer, nullable=True),
+    Column("order", Integer, nullable=True),
     ForeignKeyConstraint(
         ["organization_id", "class_subject_link_id"],
         ["class_subject_link.organization_id", "class_subject_link.id"],
         name="fk_class_subject_module_link_org",
         ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["organization_id", "teacher_id"],
+        ["teacher.organization_id", FK_TEACHER_ID],
+        name="fk_class_subject_module_teacher_org",
+    ),
+    CheckConstraint(
+        "required_minutes IS NULL OR required_minutes > 0",
+        name="ck_class_subject_module_required_minutes",
+    ),
+    CheckConstraint(
+        '"order" IS NULL OR "order" >= 0', name="ck_class_subject_module_order_nonnegative"
     ),
     ForeignKeyConstraint(
         ["organization_id", "module_id"],

@@ -24,6 +24,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
     CurricularDebt,
     SchedulerJobV1,
     SchedulerLessonLogV1,
@@ -165,6 +166,19 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
     return fresh
 
 
+async def _assignment_teachers(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[int, int]:
+    """Current teacher of every assignment, the one a new lesson records."""
+    rows = await db.execute(
+        select(CurricularAssignment.id, CurricularAssignment.teacher_id).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.school_year_id == school_year_id,
+        )
+    )
+    return dict(rows.all())
+
+
 async def persist_proposal(
     db: AsyncSession,
     *,
@@ -235,6 +249,7 @@ async def persist_proposal(
     db.add(version)
     await db.flush()
     unit_key_by_id = {unit_id: key for key, unit_id in bundle.unit_keys.items()}
+    teacher_by_assignment = await _assignment_teachers(db, organization_id, state.school_year_id)
     accounting_by_unit_class = {
         (unit_id, bundle.accounting_classes[payer]): payer
         for unit_id, payers in bundle.unit_accounting.items()
@@ -261,6 +276,7 @@ async def persist_proposal(
                 school_year_id=state.school_year_id,
                 version_id=version.id,
                 assignment_id=accounting_id,
+                teacher_id=teacher_by_assignment[accounting_id],
                 stable_key=str(lesson.lesson_id),
                 school_date=lesson.period.school_date,
                 starts_at=lesson.period.start_utc,
@@ -750,6 +766,7 @@ async def _carry_consumed_lessons(
         )
     ).all()
     previous_ids = [row.id for row in previous_rows]
+    teacher_by_assignment = await _assignment_teachers(db, organization_id, school_year_id)
     slices_by_db_id: dict[int, list[SchedulerLessonSliceV1]] = defaultdict(list)
     if previous_ids:
         for slice_row in (
@@ -773,6 +790,8 @@ async def _carry_consumed_lessons(
             school_year_id=school_year_id,
             version_id=new_version_id,
             assignment_id=row.assignment_id,
+            # History keeps the recorded teacher (F1-I04); old code left it empty.
+            teacher_id=row.teacher_id or teacher_by_assignment[row.assignment_id],
             stable_key=row.stable_key,
             school_date=row.school_date,
             starts_at=row.starts_at,

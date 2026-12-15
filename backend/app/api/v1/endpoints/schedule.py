@@ -215,7 +215,7 @@ async def upsert_scheduler_v1_lesson_log(
     context = await operations.lesson_context(db, current_user.organization_id, lesson_id)
     _authorize_lesson_log_teacher(
         current_user,
-        block_teacher_id=context.assignment.teacher_id,
+        block_teacher_id=context.teacher_id,
         is_admin=is_admin,
     )
     return await operations.record_lesson_log(

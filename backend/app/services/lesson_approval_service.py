@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     SchedulerLessonLogV1,
     SchedulerLessonV1,
@@ -73,7 +74,7 @@ async def _pending_lessons(
                 models.Teacher,
                 and_(
                     models.Teacher.organization_id == organization_id,
-                    models.Teacher.id == CurricularAssignment.teacher_id,
+                    models.Teacher.id == LESSON_TEACHER_ID,
                 ),
             )
             .join(

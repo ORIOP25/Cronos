@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    func,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -98,7 +99,8 @@ class CurricularAssignment(Base):
             "school_year_id",
             "class_id",
             "subject_id",
-            name="uq_curricular_assignment_class_subject",
+            "teacher_id",
+            name="uq_curricular_assignment_class_subject_teacher",
         ),
     )
 
@@ -130,7 +132,14 @@ class CurricularRequirement(Base):
         ),
         UniqueConstraint("organization_id", "id", name="uq_curricular_requirement_org_id"),
         UniqueConstraint("assignment_id", "module_id", name="uq_curricular_requirement_module"),
-        UniqueConstraint("assignment_id", "sequence", name="uq_curricular_requirement_sequence"),
+        # Deferred so one transaction can swap the order of two modules.
+        UniqueConstraint(
+            "assignment_id",
+            "sequence",
+            name="uq_curricular_requirement_sequence",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         CheckConstraint("sequence > 0", name="ck_curricular_requirement_sequence_positive"),
         CheckConstraint("required_minutes > 0", name="ck_curricular_requirement_minutes_positive"),
     )
@@ -393,12 +402,20 @@ class SchedulerLessonV1(Base):
     credit_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     source_lesson_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     teaching_unit_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    # The teacher recorded when the lesson was published. NULL only for a lesson that old
+    # code wrote during a deploy: readers fall back to the assignment (LESSON_TEACHER_ID).
+    teacher_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "version_id"],
             _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_v1_version",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            _columns("teacher", "organization_id", "id"),
+            name="fk_scheduler_lesson_v1_teacher",
         ),
         ForeignKeyConstraint(
             ["organization_id", "school_year_id", "assignment_id"],
@@ -457,6 +474,11 @@ class SchedulerLessonV1(Base):
             "school_date",
         ),
     )
+
+
+# The teacher of a lesson: the one recorded on it, else the assignment's (old code, deploy window).
+# Every reader joins CurricularAssignment already, so this needs no extra join.
+LESSON_TEACHER_ID = func.coalesce(SchedulerLessonV1.teacher_id, CurricularAssignment.teacher_id)
 
 
 @event.listens_for(SchedulerLessonV1, "before_insert")

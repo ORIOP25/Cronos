@@ -24,6 +24,7 @@ from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_c
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     CurricularDebt,
     CurricularDebtRevision,
@@ -157,7 +158,7 @@ async def _log_rows(
             models.Teacher,
             and_(
                 models.Teacher.organization_id == organization_id,
-                models.Teacher.id == CurricularAssignment.teacher_id,
+                models.Teacher.id == LESSON_TEACHER_ID,
             ),
         )
         .join(
@@ -1268,7 +1269,7 @@ async def _substitute_exclusions(
             SchedulerLessonV1.organization_id == organization_id,
             SchedulerLessonV1.school_year_id == year.id,
             SchedulerLessonV1.version_id == version.id,
-            CurricularAssignment.teacher_id == teacher_id,
+            LESSON_TEACHER_ID == teacher_id,
             SchedulerLessonV1.school_date == lesson.school_date,
             SchedulerLessonV1.starts_at < lesson.ends_at,
             lesson.starts_at < SchedulerLessonV1.ends_at,

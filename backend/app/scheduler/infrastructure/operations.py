@@ -28,6 +28,7 @@ from app.scheduler.domain.demand import (
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     CurricularRequirement,
     SchedulerLessonLogV1,
@@ -264,7 +265,7 @@ async def week_schedule(
         .join(
             models.Teacher,
             (models.Teacher.organization_id == SchedulerLessonV1.organization_id)
-            & (models.Teacher.id == CurricularAssignment.teacher_id),
+            & (models.Teacher.id == LESSON_TEACHER_ID),
         )
         .join(
             models.Class,
@@ -291,7 +292,7 @@ async def week_schedule(
     if class_id is not None:
         lessons_query = lessons_query.where(CurricularAssignment.class_id == class_id)
     if teacher_id is not None:
-        lessons_query = lessons_query.where(CurricularAssignment.teacher_id == teacher_id)
+        lessons_query = lessons_query.where(LESSON_TEACHER_ID == teacher_id)
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),
@@ -760,6 +761,11 @@ class LessonContext:
     assignment: CurricularAssignment
     slices: tuple[SchedulerLessonSliceV1, ...]
     modules: dict[int, models.Module]
+
+    @property
+    def teacher_id(self) -> int:
+        """The teacher recorded on the lesson, else the assignment's (old code)."""
+        return self.lesson.teacher_id or self.assignment.teacher_id
 
 
 async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int) -> LessonContext:

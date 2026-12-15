@@ -354,13 +354,22 @@ async def add_lesson(
     room_id: int | None = None,
     assignment_id: int | None = None,
     teaching_unit_key: str | None = None,
+    record_teacher: bool = True,
 ) -> SchedulerLessonV1:
+    """Add a lesson with the assignment's teacher; ``record_teacher=False`` mimics old code."""
     duration = int((end - start).total_seconds() // 60)
+    assignment_id = assignment_id or seed.assignment.id
+    teacher_id = None
+    if record_teacher:
+        teacher_id = await db_session.scalar(
+            select(CurricularAssignment.teacher_id).where(CurricularAssignment.id == assignment_id)
+        )
     lesson = SchedulerLessonV1(
         organization_id=seed.organization.id,
         school_year_id=seed.year.id,
         version_id=version.id,
-        assignment_id=assignment_id or seed.assignment.id,
+        assignment_id=assignment_id,
+        teacher_id=teacher_id,
         stable_key=stable_key,
         school_date=school_date,
         starts_at=start,
@@ -468,12 +477,22 @@ async def seed_published_baseline(
     version = await add_version(
         db_session, seed, status="ACTIVE", digest=bundle.digest, approved_at=now_utc
     )
+    teacher_by_assignment = dict(
+        (
+            await db_session.execute(
+                select(CurricularAssignment.id, CurricularAssignment.teacher_id).where(
+                    CurricularAssignment.organization_id == seed.organization.id
+                )
+            )
+        ).all()
+    )
     for lesson in candidate.lessons:
         row = SchedulerLessonV1(
             organization_id=seed.organization.id,
             school_year_id=seed.year.id,
             version_id=version.id,
             assignment_id=lesson.assignment_id,
+            teacher_id=teacher_by_assignment[lesson.assignment_id],
             stable_key=str(lesson.lesson_id),
             school_date=lesson.period.school_date,
             starts_at=lesson.period.start_utc,

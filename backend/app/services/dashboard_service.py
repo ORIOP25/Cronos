@@ -21,6 +21,7 @@ from app.scheduler.domain.dashboard_insights import (
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     CurricularDebt,
     CurricularDebtRevision,
@@ -246,7 +247,7 @@ def _lesson_facts(db: Session, organization_id: int, version_id: int) -> list[Le
             SchedulerLessonV1.physical_minutes,
             SchedulerLessonV1.credit_minutes,
             SchedulerLessonV1.teaching_unit_key,
-            CurricularAssignment.teacher_id,
+            LESSON_TEACHER_ID.label("teacher_id"),
             CurricularAssignment.class_id,
             SchedulerLessonLogV1.status,
             SchedulerLessonLogV1.decision,
@@ -536,7 +537,7 @@ def _get_v1_schedule_health(
         select(
             SchedulerLessonV1.id.label("lesson_id"),
             CurricularAssignment.class_id,
-            CurricularAssignment.teacher_id,
+            LESSON_TEACHER_ID.label("teacher_id"),
             SchedulerLessonV1.school_date,
             SchedulerLessonV1.starts_at,
             SchedulerLessonV1.ends_at,
@@ -565,7 +566,7 @@ def _get_v1_schedule_health(
             models.Teacher,
             and_(
                 models.Teacher.organization_id == CurricularAssignment.organization_id,
-                models.Teacher.id == CurricularAssignment.teacher_id,
+                models.Teacher.id == LESSON_TEACHER_ID,
             ),
         )
         .join(
