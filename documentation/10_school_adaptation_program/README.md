@@ -233,7 +233,7 @@ O último pull request inclui os passos 6 e 7.
 2. **Confirmar a passagem.** Verificar que os contratos que a fase anterior promete existem mesmo no código.
 3. **Escrever o WBS.** Criar `PHASE_<n>_<NOME>_WBS.md` nesta pasta, com o modelo da skill `cronos-planning`. Atualizar o inventário de ficheiros, porque as fases anteriores mudaram o código.
 4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim. Depois, abrir o primeiro pull request em rascunho, com o WBS, e acabar a conversa.
-5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. No fim de cada pull request, escrever na descrição o que a conversa seguinte precisa de saber.
+5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. A revisão vem antes das provas completas, e estas correm ao mesmo tempo que o CI. No fim de cada pull request, escrever na descrição o que a conversa seguinte precisa de saber.
 6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local.
 7. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
 
@@ -403,7 +403,8 @@ Ramo ou pull request de partida: <ramo>. Pasta do handover: <caminho>
 Segue a skill cronos-plan-execution, com as regras de "Context budget".
 Para ler código e correr testes, usa subagentes Haiku 5.5 com esforço medium.
 Implementa através de subagentes Sonnet 5.5 com esforço medium. Nos slices [MOTOR], usa esforço high.
-Antes de entregar, pede a revisão a um subagente novo Opus 5.5: esforço high se houver slices [MOTOR], medium nos outros casos.
+Com as lanes juntas, pede logo a revisão a um subagente novo Opus 5.5: esforço high se houver slices [MOTOR], medium nos outros casos.
+Corrige, corre a formatação, os testes da área e os cenários de browser novos, e envia. Corre as provas completas enquanto o CI corre. Só junta a main com ambos verdes.
 
 Entrega, diz-me em português simples o que mudou e o que posso experimentar.
 Acaba com a mensagem de arranque da conversa seguinte já preenchida. Não comeces o pull request seguinte.
