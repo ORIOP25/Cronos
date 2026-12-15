@@ -227,7 +227,7 @@ The rules live in the [Tech Spec — Horário público das turmas](PUBLIC_CLASS_
 
 ## Sumários e aprovação de aulas
 
-A school turns two switches on or off in `/config`. Both start on, as before.
+A school turns two switches on or off in `/config`, tab "Sumários e aprovação". Both start on, as before.
 
 | Switch | On | Off |
 | :--- | :--- | :--- |
