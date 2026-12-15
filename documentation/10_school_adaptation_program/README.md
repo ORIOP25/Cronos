@@ -164,13 +164,24 @@ Servem para provar cada fase com os dados reais. Foram medidos nos ficheiros do 
 | Papel | Modelo e esforço | Faz | Não faz |
 | :--- | :--- | :--- | :--- |
 | Responsável | — | Decide o comportamento, experimenta o resultado | Ler código |
-| Orquestrador (1 por fase, conversa própria) | Opus 5.5, high | Escreve o WBS, distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
+| Planeador (1 por fase, conversa própria) | Opus 5.5, high | Escreve o WBS e mostra-o ao responsável | Escrever código |
+| Orquestrador (1 por pull request, conversa própria) | Opus 5.5, medium | Distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
+| Leitor (subagente, 1 por pergunta) | Haiku 5.5, medium | Procura ficheiros, leitores e escritores. Corre testes. Devolve um resumo | Decidir, programar, rever |
 | Implementador (subagente, 1 por lane) | Sonnet 5.5, medium | Testes, código e prova da sua lane | Mudar decisões, limites ou asserções |
 | Implementador de motor (slices `[MOTOR]`) | Sonnet 5.5, high | O mesmo, em `backend/app/scheduler/` | O mesmo |
-| Revisor independente (subagente novo, 1 por pull request) | Opus 5.5, high | Revê o diff completo contra os riscos `R` | Corrigir |
+| Revisor do plano (subagente novo, 1 por fase) | Opus 5.5, high | Procura falhas no WBS antes de haver código | Corrigir |
+| Revisor do pull request (subagente novo, 1 por pull request) | Opus 5.5, high se houver slices `[MOTOR]`; medium nos outros | Revê o diff completo contra os riscos `R` | Corrigir |
 
-O orquestrador passa `model` e `effort` de forma explícita ao criar cada subagente. O pedido do responsável na mensagem de arranque autoriza-o.
-O revisor é sempre um agente novo. O orquestrador escreveu o plano e distribuiu o trabalho, por isso não chega como única revisão.
+Quem cria um subagente passa `model` e `effort` de forma explícita. O pedido do responsável na mensagem de arranque autoriza-o.
+O revisor é sempre um agente novo. Quem escreveu o plano ou distribuiu o trabalho não chega como única revisão.
+Esta tabela prevalece sobre um WBS que diga outra coisa.
+
+### Consumo de tokens
+
+Cada resposta volta a ler a conversa inteira. Por isso, uma conversa longa gasta mais do que o modelo ou o esforço.
+Medição da fase 1, a 15 de dezembro de 2026: a conversa principal chegou a 436 mil tokens antes de distribuir as lanes, e gastou metade da fase até aí.
+
+As regras estão em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
 
 ## Data or Request Flow
 
@@ -215,11 +226,14 @@ Uma mudança em `backend/railway/*.json` não tem efeito na Railway. Qualquer es
 
 ### Trabalho de uma fase
 
+Uma fase usa uma conversa para planear (passos 1 a 4) e uma conversa nova para cada pull request (passo 5).
+O último pull request inclui os passos 6 e 7.
+
 1. **Ler.** Este documento, o da fase, as secções do handover indicadas e o estado real de `main`.
 2. **Confirmar a passagem.** Verificar que os contratos que a fase anterior promete existem mesmo no código.
 3. **Escrever o WBS.** Criar `PHASE_<n>_<NOME>_WBS.md` nesta pasta, com o modelo da skill `cronos-planning`. Atualizar o inventário de ficheiros, porque as fases anteriores mudaram o código.
-4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim.
-5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega.
+4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim. Depois, abrir o primeiro pull request em rascunho, com o WBS, e acabar a conversa.
+5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. No fim de cada pull request, escrever na descrição o que a conversa seguinte precisa de saber.
 6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local.
 7. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
 
@@ -294,7 +308,7 @@ Mantêm-se as restantes, em especial: a direção inicia sempre a geração, nad
 
 Uma fase passa por: `por começar` -> `WBS aprovado` -> `em execução` -> `provada com dados reais` -> `experimentada pelo responsável` -> `fechada`.
 
-O estado vive na conversa da fase e nos pull requests, não neste documento.
+O estado vive no WBS e na descrição dos pull requests, não neste documento.
 A fase seguinte só começa com a anterior `fechada`.
 
 ## Failure Modes
@@ -349,10 +363,12 @@ Trabalho parcial fica em rascunho, que não gasta minutos. Ver [Testing and CI](
 
 ### Mensagem de arranque de uma fase
 
-O responsável abre uma conversa nova, com Opus 5.5 em esforço high, e envia este texto com os valores preenchidos:
+Cada conversa acaba com a mensagem da conversa seguinte já preenchida. O responsável só a copia.
+
+**Para planear a fase**, o responsável abre uma conversa nova, com Opus 5.5 em esforço high:
 
 ```text
-És o orquestrador e revisor da fase <N> do programa de adaptação às escolas.
+És o planeador da fase <N> do programa de adaptação às escolas. Não escrevas código.
 
 Lê, por esta ordem:
 1. AGENTS.md
@@ -361,13 +377,36 @@ Lê, por esta ordem:
 4. As secções do handover que o documento da fase indica. Pasta: <caminho>
 
 Trabalha numa worktree nova a partir de origin/main atualizado.
-Implementa através de subagentes Sonnet 5.5 com esforço medium.
-Nos slices marcados [MOTOR], usa Sonnet 5.5 com esforço high.
-Antes de cada pull request, pede a revisão a um subagente novo Opus 5.5 com esforço high.
+Segue as regras de "Context budget" da skill cronos-plan-execution.
+Para ler código, usa subagentes Haiku 5.5 com esforço medium. Abre tu só as linhas que decidem alguma coisa.
 
-Primeiro confirma a passagem da fase anterior e escreve o WBS.
+Confirma a passagem da fase anterior e escreve o WBS.
+Pede a revisão do WBS a um subagente novo Opus 5.5 com esforço high.
 Depois explica-me em português simples o que muda em cada ecrã e espera pelo meu sim.
-Não comeces outra fase.
+Com o meu sim, abre o pull request 1 em rascunho, com o WBS.
+Acaba com a mensagem de arranque do pull request 1 já preenchida.
+```
+
+**Para cada pull request**, o responsável abre outra conversa nova, com Opus 5.5 em esforço medium:
+
+```text
+És o orquestrador do pull request <P> da fase <N> do programa de adaptação às escolas.
+O plano já está aprovado. Faz só este pull request.
+
+Lê, por esta ordem:
+1. AGENTS.md
+2. Em documentation/10_school_adaptation_program/README.md: "Papéis", "Consumo de tokens" e "Trabalho de uma fase"
+3. documentation/10_school_adaptation_program/PHASE_<N>_<NOME>_WBS.md: as decisões e os slices deste pull request
+4. A descrição do pull request anterior desta fase, se houver
+Ramo ou pull request de partida: <ramo>. Pasta do handover: <caminho>
+
+Segue a skill cronos-plan-execution, com as regras de "Context budget".
+Para ler código e correr testes, usa subagentes Haiku 5.5 com esforço medium.
+Implementa através de subagentes Sonnet 5.5 com esforço medium. Nos slices [MOTOR], usa esforço high.
+Antes de entregar, pede a revisão a um subagente novo Opus 5.5: esforço high se houver slices [MOTOR], medium nos outros casos.
+
+Entrega, diz-me em português simples o que mudou e o que posso experimentar.
+Acaba com a mensagem de arranque da conversa seguinte já preenchida. Não comeces o pull request seguinte.
 ```
 
 ## Source Map

@@ -83,6 +83,18 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
   - Return format: status, commits, the proof record of each slice, and deviations from the spec.
 - Read the returned diff and proof records. Do not rerun a proof that the record shows on the same commit.
 
+### Context budget
+
+Every answer reads the whole conversation again, so a long conversation costs more than the model or the effort.
+
+- Use one conversation per pull request. The WBS and the pull request description carry the state to the next one.
+- The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Haiku.
+  Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent.
+- A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
+- Filter command output at the source: failing tests and the last lines, not the full log.
+- Give a reviewer the diff, the risk table, and the proof records. The reviewer opens other files only to confirm a finding.
+- Do not leave a large conversation idle for more than one hour and then continue it. Its first answer pays for the whole context again. Start a new conversation.
+
 ## 6. Review
 
 - Review once per pull request, before the first push. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
