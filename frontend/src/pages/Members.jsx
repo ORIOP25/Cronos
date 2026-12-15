@@ -42,6 +42,7 @@ import TeacherAvailabilityModal from '../components/TeacherAvailabilityModal'
 const emptyDraft = {
   organization_display_name: '',
   email: '',
+  process_number: '',
   capability_mode: 'teacher',
   teacher_access_mode: 'scheduler_only',
   subject_ids: [],
@@ -112,6 +113,7 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
   const [draft, setDraft] = useState(() => member ? {
     organization_display_name: member.organization_display_name ?? '',
     email: member.email ?? '',
+    process_number: member.process_number ?? '',
     capability_mode: capabilitiesToMode(member.capabilities),
     teacher_access_mode: member.teacher_access_mode ?? 'scheduler_only',
     subject_ids: member.subject_ids ?? [],
@@ -123,12 +125,19 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
   const hasAdmin = draft.capability_mode === 'admin' || draft.capability_mode === 'mixed'
   const syncBlocked = member?.access_status === 'sync_error'
   const adminRequiresConfirmation = hasAdmin && !adminConfirmed
+  const hasEmail = draft.email.trim() !== ''
+  const accessNeedsEmail = hasAdmin || (hasTeacher && draft.teacher_access_mode === 'platform')
+  const identityMissing = accessNeedsEmail ? !hasEmail : !hasEmail && draft.process_number.trim() === ''
+  const identityMessage = accessNeedsEmail
+    ? 'Indique o email para dar acesso a este professor.'
+    : 'Indique o email ou o número de processo.'
 
   const submit = () => {
-    if (!canEdit || adminRequiresConfirmation || syncBlocked || isSaving) return
+    if (!canEdit || adminRequiresConfirmation || identityMissing || syncBlocked || isSaving) return
     const payload = {
       organization_display_name: draft.organization_display_name,
       email: draft.email,
+      process_number: draft.process_number,
       capabilities: modeToCapabilities(draft.capability_mode),
       subject_ids: hasTeacher ? draft.subject_ids : [],
     }
@@ -161,6 +170,8 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
         <fieldset disabled={!canEdit} className="d-grid gap-3">
           <CFormInput id="member-name" label="Nome" value={draft.organization_display_name} onChange={(event) => setDraft({ ...draft, organization_display_name: event.target.value })} disabled={isSaving || syncBlocked || competenciesOnly} />
           <CFormInput id="member-email" label="Email" type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} disabled={isSaving || syncBlocked || member?.access_status === 'active' || competenciesOnly} />
+          <CFormInput id="member-process-number" label="Número de processo" value={draft.process_number} onChange={(event) => setDraft({ ...draft, process_number: event.target.value })} disabled={isSaving || syncBlocked || competenciesOnly} />
+          {identityMissing && <FeedbackBanner tone="warning">{identityMessage}</FeedbackBanner>}
           <CFormSelect
             id="member-capability-mode"
             label="Tipo de membro"
@@ -210,7 +221,7 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
       </CModalBody>
       <CModalFooter>
         <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>Cancelar</CButton>
-        <CButton color="primary" onClick={submit} disabled={!canEdit || isSaving || syncBlocked || adminRequiresConfirmation}>
+        <CButton color="primary" onClick={submit} disabled={!canEdit || isSaving || syncBlocked || adminRequiresConfirmation || identityMissing}>
           {isSaving && <CSpinner size="sm" className="me-2" />}{isSaving ? TXT.SAVING : submitLabel}
         </CButton>
       </CModalFooter>
@@ -278,7 +289,8 @@ const Members = ({ readOnly = false, allowedActions }) => {
     return rows.filter((member) => {
       const matchesSearch = !normalizedSearch
         || member.organization_display_name.toLowerCase().includes(normalizedSearch)
-        || member.email.toLowerCase().includes(normalizedSearch)
+        || (member.email ?? '').toLowerCase().includes(normalizedSearch)
+        || (member.process_number ?? '').toLowerCase().includes(normalizedSearch)
       const matchesStatus = statusFilter === 'all'
         || member.access_status === statusFilter
         || member.lifecycle_status === statusFilter
@@ -361,7 +373,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
           <CFormInput
             aria-label="Pesquisar equipa"
             value={search}
-            placeholder="Pesquisar por nome ou email"
+            placeholder="Pesquisar por nome, email ou nº de processo"
             onChange={(event) => setSearch(event.target.value)}
             style={{ minWidth: 260 }}
           />
@@ -407,9 +419,9 @@ const Members = ({ readOnly = false, allowedActions }) => {
       {canCreate && <BulkRemovalActions bulk={bulk} message="Os membros com histórico serão arquivados; os restantes poderão ser removidos definitivamente. O acesso será removido." />}
       <div className="table-responsive">
         <table className="table align-middle">
-          <thead><tr>{canCreate && <th className="selection-column"><BulkSelectionCheckbox label="Selecionar todos os membros disponíveis" checked={removableMembers.length > 0 && bulk.available.length === removableMembers.length} mixed={bulk.available.length > 0 && bulk.available.length < removableMembers.length} onChange={bulk.toggleAll} disabled={!removableMembers.length || bulk.pending} /></th>}<th>Nome</th><th>Email</th><th>Tipo</th><th>Estado</th><th>Competências</th><th className="text-end">Ações</th></tr></thead>
+          <thead><tr>{canCreate && <th className="selection-column"><BulkSelectionCheckbox label="Selecionar todos os membros disponíveis" checked={removableMembers.length > 0 && bulk.available.length === removableMembers.length} mixed={bulk.available.length > 0 && bulk.available.length < removableMembers.length} onChange={bulk.toggleAll} disabled={!removableMembers.length || bulk.pending} /></th>}<th>Nome</th><th>Email</th><th>Nº de processo</th><th>Tipo</th><th>Estado</th><th>Competências</th><th className="text-end">Ações</th></tr></thead>
           <tbody>
-            {isLoading && <tr><td colSpan={canCreate ? 7 : 6}><CSpinner size="sm" /> A carregar equipa...</td></tr>}
+            {isLoading && <tr><td colSpan={canCreate ? 8 : 7}><CSpinner size="sm" /> A carregar equipa...</td></tr>}
             {!isLoading && members.map((member) => {
               const [accessLabel, accessColor] = accessLabels[member.access_status] ?? [member.access_status, 'secondary']
               const [lifecycleLabel, lifecycleColor] = lifecycleLabels[member.lifecycle_status] ?? [member.lifecycle_status, 'secondary']
@@ -422,6 +434,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
                   {canCreate && <td className="selection-column"><BulkSelectionCheckbox label={`Selecionar ${member.organization_display_name}`} checked={bulk.selected.includes(member.id)} onChange={() => bulk.toggle(member.id)} disabled={!member.actions?.can_remove || bulk.pending} /></td>}
                   <td className="fw-semibold">{member.organization_display_name}</td>
                   <td>{member.email}</td>
+                  <td>{member.process_number}</td>
                   <td>
                     {member.capabilities.includes('teacher') && <CBadge color="primary" className="me-1">Professor</CBadge>}
                     {member.capabilities.includes('admin') && <CBadge color="dark">Administrador</CBadge>}
@@ -461,7 +474,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
             })}
             {!isLoading && members.length === 0 && (
               <tr>
-                <td colSpan="6" className="text-muted">
+                <td colSpan="7" className="text-muted">
                   {search || statusFilter !== 'all'
                     ? 'Sem membros com estes filtros.'
                     : 'Adicione o primeiro membro da equipa.'}

@@ -128,7 +128,7 @@ export const IMPORT_RESOURCES = Object.freeze([
     instructions: [
       'O modelo já traz os professores ativos, as horas da grelha e a disponibilidade atual.',
       'Cada linha é um professor num dia. Cada coluna de hora é um bloco.',
-      'O email identifica o professor. O nome serve só para ler o ficheiro.',
+      'O email identifica o professor; sem email, escreva o número de processo. O nome serve só para ler o ficheiro.',
       'Escreva Impossível, Evitar, Neutro ou Preferencial. Uma célula vazia conta como Neutro.',
       'Cada professor do ficheiro fica com a grelha do ficheiro. Os professores que não aparecem ficam iguais.',
       'Não apague colunas de hora. Se a grelha mudar, descarregue um modelo novo.',
@@ -146,7 +146,7 @@ export const IMPORT_RESOURCES = Object.freeze([
     origin: '/members',
     instructions: [
       'O modelo já traz os professores ativos e a regra atual.',
-      'O email identifica o professor; pode já existir ou vir no ficheiro de Professores.',
+      'O email identifica o professor, ou o número de processo se não tiver email; pode já existir ou vir no ficheiro de Professores.',
       'Hora de almoço: Sim ou Não. Uma célula vazia vale Sim.',
       'Deixe o mínimo em branco para não definir uma regra. Se definir um mínimo e deixar o tempo máximo sem aulas em branco, aplica-se 1 hora.',
       'Cada linha substitui os três valores desse professor. Os professores ausentes ficam iguais.',

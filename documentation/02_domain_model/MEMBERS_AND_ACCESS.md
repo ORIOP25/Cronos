@@ -66,6 +66,9 @@ Local state supports tenant queries, route guards, operational permissions, and 
   The update links a pending account to the same membership and teacher, then sends the invitation through the access operation ledger.
   An email that already belongs to another member of the school gives `409 member_already_exists`.
   Adding an email without changing access links the account and sends nothing.
+- The team screen (`Members.jsx`) lists the process number, shows "Sem acesso" for a teacher without access, and blocks saving until an email is given when the change grants access.
+  It also blocks a member with neither an email nor a process number.
+  The CSV rule for the process number is in [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md).
 - Member operations record provider and local outcomes.
 
 ## States and Transitions

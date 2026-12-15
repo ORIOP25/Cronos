@@ -336,3 +336,25 @@ test.describe.serial('Member invitations — real Clerk', () => {
     await expect(row).toContainText('Convite enviado; aguarda aceitação.')
   })
 })
+
+test.describe('Teacher without an email', () => {
+  test.beforeEach(async ({ page }) => {
+    attachRuntimeGuards(page)
+    await loginAsAdminReal(page)
+    await goTo(page, '/members')
+  })
+
+  test('is created with a process number only and listed as "Sem acesso"', async ({ page }) => {
+    const processNumber = `00${createE2eRunKey()}`
+    await openMemberForm(page)
+    await fillTeacher(page, { name: 'E2E Teacher Without Email', email: '', access: 'scheduler_only' })
+    await page.getByLabel('Número de processo').fill(processNumber)
+    const created = await saveAndExpect(page, 201)
+    expect(created.email).toBeNull()
+    expect(created.process_number).toBe(processNumber)
+
+    const row = page.getByRole('row').filter({ hasText: processNumber })
+    await expect(row).toContainText('E2E Teacher Without Email')
+    await expect(row).toContainText('Sem acesso')
+  })
+})
