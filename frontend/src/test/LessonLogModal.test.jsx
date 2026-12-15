@@ -74,6 +74,34 @@ describe('LessonLogModal permissions', () => {
     expect(screen.getByRole('button', { name: /criar ocorrência/i })).toBeEnabled()
   })
 
+  it('with the lesson logs off hides the joint present classes', () => {
+    const jointSlot = {
+      ...pendingSlot,
+      class_infos: [{ id: 11, name: '10.º MKT' }, { id: 12, name: '10.º MAS' }],
+    }
+    renderWithProviders(<LessonLogModal onClose={vi.fn()} slot={jointSlot} lessonLogsEnabled={false} />)
+
+    expect(screen.queryByText('Turmas presentes')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a completed lesson', slotWithStatus('COMPLETED')],
+    ['a substitute block', { ...pendingSlot, operational_block_id: 5 }],
+    ['an existing occurrence', slotWithStatus('OCCURRENCE')],
+  ])('with the lesson logs off does not offer an absence report for %s', (_, slot) => {
+    renderWithProviders(<LessonLogModal onClose={vi.fn()} slot={slot} lessonLogsEnabled={false} />)
+
+    expect(screen.queryByText(/Só pode comunicar uma falta/)).not.toBeInTheDocument()
+  })
+
+  it('with the lesson logs off keeps an existing summary visible and read-only', () => {
+    renderWithProviders(<LessonLogModal onClose={vi.fn()} slot={slotWithStatus('COMPLETED')} lessonLogsEnabled={false} />)
+
+    expect(screen.getByLabelText('Sumário')).toHaveValue('Sumário registado')
+    expect(screen.getByLabelText('Sumário')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
+  })
+
   it('with approval off the teacher lesson is saved at once and never said to wait', async () => {
     mutations.upsert.mockResolvedValueOnce({})
     renderWithProviders(<LessonLogModal onClose={vi.fn()} slot={pendingSlot} lessonApprovalEnabled={false} />, { withToaster: true })

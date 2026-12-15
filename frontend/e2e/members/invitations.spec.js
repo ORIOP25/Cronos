@@ -9,6 +9,7 @@ import {
   expectRouteReady,
 } from '../utils/clerk-helpers.js'
 import { createE2eRunKey, E2E_BASE_URL } from '../utils/e2e-config.js'
+import { apiRequest } from '../utils/scheduler-fixtures.js'
 import { revokePendingInvitation } from '../utils/clerk-invitation-cleanup.js'
 
 test.use({ storageState: '.auth/admin.json' })
@@ -350,11 +351,15 @@ test.describe('Teacher without an email', () => {
     await fillTeacher(page, { name: 'E2E Teacher Without Email', email: '', access: 'scheduler_only' })
     await page.getByLabel('Número de processo').fill(processNumber)
     const created = await saveAndExpect(page, 201)
-    expect(created.email).toBeNull()
-    expect(created.process_number).toBe(processNumber)
+    try {
+      expect(created.email).toBeNull()
+      expect(created.process_number).toBe(processNumber)
 
-    const row = page.getByRole('row').filter({ hasText: processNumber })
-    await expect(row).toContainText('E2E Teacher Without Email')
-    await expect(row).toContainText('Sem acesso')
+      const row = page.getByRole('row').filter({ hasText: processNumber })
+      await expect(row).toContainText('E2E Teacher Without Email')
+      await expect(row).toContainText('Sem acesso')
+    } finally {
+      await apiRequest(page, 'POST', `/members/${created.id}/remove`)
+    }
   })
 })

@@ -325,6 +325,17 @@ describe('Members: a teacher without an email', () => {
     await waitFor(() => expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({ id: 21, process_number: '00456', email: '' })))
   })
 
+  it('does not let a member that has an email save with the email blanked', async () => {
+    useMembersMock.mockReturnValue({ data: { items: [{ ...noEmailTeacher, email: 'rui@example.test' }] }, isLoading: false, isError: false })
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Email'), { target: { value: '' } })
+
+    expect(within(dialog).getByText('Não é possível retirar o email a quem já o tem.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Guardar alterações' })).toBeDisabled()
+  })
+
   it('asks for the email before giving platform access, then sends it for the same member', async () => {
     renderWithRouter(<Members />)
     fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))

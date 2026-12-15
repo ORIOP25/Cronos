@@ -157,6 +157,11 @@ export function useSaveLessonSwitches() {
     mutationFn: (payload) => apiClient.post('/school/settings/', payload),
     onSuccess: (data) => {
       queryClient.setQueryData(orgQueryKey(RESOURCES.settings, orgId), data)
+      queryClient.setQueryData(orgQueryKey('current-member', orgId), (member) => member && {
+        ...member,
+        lesson_logs_enabled: data.lesson_logs_enabled,
+        lesson_approval_enabled: data.lesson_approval_enabled,
+      })
       void invalidateOrgQueries(queryClient, orgId, ['current-member', 'dashboard'])
     },
   })

@@ -77,6 +77,20 @@ describe('SchoolConfig lesson switches', () => {
     expect(screen.getByText('Ligue primeiro os sumários para poder ligar a aprovação de aulas.')).toBeInTheDocument()
   })
 
+  it('shows the saved value at once, before the member is read again', async () => {
+    let memberReads = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url !== '/members/me') return Promise.resolve(url === '/school/settings/' ? {} : [])
+      memberReads += 1
+      return memberReads === 1 ? Promise.resolve(member) : new Promise(() => {})
+    })
+    openTab()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: APPROVAL }))
+
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: APPROVAL })).not.toBeChecked())
+  })
+
   it('turns approval off on its own', async () => {
     openTab()
     fireEvent.click(await screen.findByRole('checkbox', { name: APPROVAL }))

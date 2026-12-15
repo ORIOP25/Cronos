@@ -131,9 +131,12 @@ const LessonLogModal = ({
   const canEditApprovedLog = !readOnly && (!isTutorial || allowedActions.includes('UPDATE_LESSON_LOG'))
   // Teachers change a lesson only while it is not approved; administrators can also correct an approved one.
   const canCorrectApprovedLog = lessonLogsEnabled && isCompleted && isAdmin && canEditApprovedLog
-  const canEditForm = canCorrectApprovedLog || (isLessonLogOpen && canCreateOccurrence)
+  const canEditForm = lessonLogsEnabled && (canCorrectApprovedLog || (isLessonLogOpen && canCreateOccurrence))
   const canResubmitLesson = lessonLogsEnabled && isSubmitted && !isAdmin && canCreateOccurrence
   const canMarkLessonGiven = lessonLogsEnabled && !isTutorial && isLessonLogOpen && canCreateOccurrence && (isAdmin || !isSubmitted)
+
+  const canReportAbsence = isLessonLogOpen && canCreateOccurrence && !isOperationalBlock
+  const showLogForm = lessonLogsEnabled || Boolean(slot.lesson_log_summary || slot.lesson_log_notes)
 
   const statusInfo = getLessonLogStatus(currentStatus)
 
@@ -188,7 +191,7 @@ const LessonLogModal = ({
           <div className="mb-3"><FeedbackBanner tone="danger">{errorMessage}</FeedbackBanner></div>
         )}
 
-        {!lessonLogsEnabled && (
+        {!lessonLogsEnabled && canReportAbsence && (
           <div className="mb-3">
             <FeedbackBanner tone="info">Os sumários estão desligados nesta escola. Só pode comunicar uma falta.</FeedbackBanner>
           </div>
@@ -229,7 +232,7 @@ const LessonLogModal = ({
         )}
 
         {/* Turmas presentes numa aula conjunta */}
-        {isJointLesson && (
+        {lessonLogsEnabled && isJointLesson && (
           <fieldset className="mb-3">
             <legend className="h6">Turmas presentes</legend>
             {jointClasses.map((item) => {
@@ -255,7 +258,7 @@ const LessonLogModal = ({
         )}
 
         {/* Lesson log form */}
-        {lessonLogsEnabled && <>
+        {showLogForm && <>
         <div className="mb-3">
           <label htmlFor="lessonSummary" className="form-label fw-semibold">Sumário</label>
           <p id="lesson-log-privacy-note" className="form-text">

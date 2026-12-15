@@ -127,10 +127,12 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
   const adminRequiresConfirmation = hasAdmin && !adminConfirmed
   const hasEmail = draft.email.trim() !== ''
   const accessNeedsEmail = hasAdmin || (hasTeacher && draft.teacher_access_mode === 'platform')
-  const identityMissing = accessNeedsEmail ? !hasEmail : !hasEmail && draft.process_number.trim() === ''
-  const identityMessage = accessNeedsEmail
-    ? 'Indique o email para dar acesso a este professor.'
-    : 'Indique o email ou o número de processo.'
+  // An empty email means "not given" for the server, so a stored email cannot be removed here.
+  const emailRemoved = Boolean(member?.email) && !hasEmail
+  const identityMissing = emailRemoved || (accessNeedsEmail ? !hasEmail : !hasEmail && draft.process_number.trim() === '')
+  let identityMessage = 'Indique o email ou o número de processo.'
+  if (emailRemoved) identityMessage = 'Não é possível retirar o email a quem já o tem.'
+  else if (accessNeedsEmail) identityMessage = 'Indique o email para dar acesso a este professor.'
 
   const submit = () => {
     if (!canEdit || adminRequiresConfirmation || identityMissing || syncBlocked || isSaving) return
