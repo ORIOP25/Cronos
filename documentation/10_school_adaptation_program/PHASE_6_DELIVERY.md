@@ -21,7 +21,7 @@ O orquestrador da fase 6.
 | Documento | Secção | Para |
 | :--- | :--- | :--- |
 | HO-01 | "PDFs, CDV e publicação" | Tudo |
-| HO-01 | Primeira secção, "três datas independentes" | Corte, horizonte e vigência |
+| HO-01 | Primeira secção, "três datas independentes" | Horizonte e vigência. O corte não se aplica: o Cronos não importa sumários |
 | HO-02 | "CDV" | As 8 colunas conhecidas |
 | HO-03 | EXP-01 a EXP-05; ensaio 5 | Aceitação |
 
@@ -117,7 +117,7 @@ Para o PDF, uma só biblioteca Python com licença permissiva, por exemplo `repo
 2. Confirma. Professores e link público passam a ver essas semanas.
 3. Em "Exportar", escolhe eSchooling ou PDF. As datas já vêm preenchidas.
 4. No eSchooling: pré-visualiza, corrige códigos, descarrega, importa lá e marca como importado.
-5. Passadas 4 semanas, importa os sumários (fase 1), gera a atualização e repete.
+5. Passadas 4 semanas, gera a atualização e repete. As aulas passadas já contam sozinhas (F1-D26).
 
 ## Contracts and Invariants
 
@@ -168,7 +168,7 @@ Exportação: `descarregada` -> `importada no eSchooling`, marcada pela direçã
 | F6-R15 | Texto comprido | Disciplina com 60 caracteres | Sem texto cortado nem sobreposto |
 | F6-R16 | Fórmula | Turma chamada `=1+1` | Texto no ficheiro |
 | F6-R17 | Isolamento | Exportar com o identificador de outra escola | `404` |
-| F6-R18 | Ida e volta | Exportar, e importar sumários inventados com os mesmos códigos | Todas as linhas reconhecidas |
+| F6-R18 | Códigos | Exportar com turmas, disciplinas, salas e professores importados da DSD | Cada linha sai com os códigos guardados na importação |
 
 ## Divisão proposta
 
@@ -193,7 +193,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 2. Exportar os PDF e abrir 3 turmas e 3 professores, no ecrã e impressos a preto e branco.
 3. Com o modelo, exportar o período e pedir ao professor que o importe no eSchooling. É a única prova que conta.
 4. Confirmar o ensaio 5 de HO-03.
-5. Fazer um ciclo completo: importar sumários, gerar, publicar, exportar. Medir o tempo da direção.
+5. Fazer um ciclo completo: decidir as faltas, gerar, publicar, exportar. Medir o tempo da direção.
 
 Depois desta fase, o [fecho do programa](README.md#fecho-do-programa) faz-se numa conversa nova.
 
