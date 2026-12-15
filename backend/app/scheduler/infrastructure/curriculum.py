@@ -10,9 +10,9 @@ transaction.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
@@ -42,8 +42,14 @@ async def sync_curricular_projection(
     db: AsyncSession,
     organization_id: int,
     school_year: models.SchedulerSchoolYear,
+    *,
+    keys: Collection[ClassSubjectKey] | None = None,
 ) -> int:
     """Upsert live class/subject links and drop projections that no longer apply.
+
+    ``keys`` limits the work to those class and subject pairs (W24). A pair whose
+    selection is empty is then left out of the plan instead of failing, because the
+    edit that is saving it may be the one that selects the first module.
 
     Each module of a link has its own teacher, hours and order (read through
     ``class_modules``), so a link projects one assignment per teacher that owns a
@@ -55,14 +61,18 @@ async def sync_curricular_projection(
     # Sessions run with autoflush off: pending link and selection changes must reach the
     # database before the reader selects columns from it.
     await db.flush()
+    if keys is not None and not keys:
+        return 0
     class_subjects = await load_class_modules(
-        db, organization_id, year_start=school_year.start_date.year
+        db, organization_id, keys=keys, year_start=school_year.start_date.year
     )
     live: dict[ClassSubjectKey, ClassSubjectModules] = {}
     for key, class_subject in class_subjects.items():
         if not class_subject.has_teacher:
             continue
         if not class_subject.selected:
+            if keys is not None:
+                continue
             raise SnapshotConfigurationError(
                 "CLASS_SUBJECT_WITHOUT_MODULES",
                 f"A turma {class_subject.class_name} tem a disciplina "
@@ -72,15 +82,16 @@ async def sync_curricular_projection(
             )
         live[key] = class_subject
 
-    by_key: dict[ClassSubjectKey, dict[int, CurricularAssignment]] = defaultdict(dict)
-    for row in (
-        await db.scalars(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == school_year.id,
-            )
+    assignment_query = select(CurricularAssignment).where(
+        CurricularAssignment.organization_id == organization_id,
+        CurricularAssignment.school_year_id == school_year.id,
+    )
+    if keys is not None:
+        assignment_query = assignment_query.where(
+            tuple_(CurricularAssignment.class_id, CurricularAssignment.subject_id).in_(list(keys))
         )
-    ).all():
+    by_key: dict[ClassSubjectKey, dict[int, CurricularAssignment]] = defaultdict(dict)
+    for row in (await db.scalars(assignment_query)).all():
         by_key[(row.class_id, row.subject_id)][row.teacher_id] = row
     for key, class_subject in live.items():
         _move_the_only_assignment(by_key[key], class_subject)

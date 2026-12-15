@@ -379,6 +379,10 @@ A class-subject link selects the modules the class takes for its grade level.
 `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` accepts an optional `module_ids` list.
 An empty list clears the selection.
 An omitted or `null` `module_ids` leaves the selection unchanged.
+`modules` is an optional list of `{module_id, teacher_id, required_minutes, order}` for modules that are selected in the class.
+A field that is left out stays as it is; a field sent as `null` inherits the subject teacher, the catalogue hours or the catalogue order.
+The route returns `400` with `teacher_inactive`, `teacher_competency_missing`, `module_hours_below_given` (the context has `given_minutes` and `required_minutes`) or `module_order_invalid`, and `409` with `joint_module_values_differ`.
+With a school year, the route projects the class and the subject in the same transaction.
 
 The `PATCH` route validates the whole list before it writes.
 Duplicate IDs and modules from another subject return `400`.

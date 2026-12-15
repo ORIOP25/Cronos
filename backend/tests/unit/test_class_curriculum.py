@@ -3,6 +3,7 @@
 from app.scheduler.domain.class_curriculum import (
     ClassModule,
     ClassRequirement,
+    own_orders_are_valid,
     replacement_teacher,
     requirements_by_teacher,
 )
@@ -112,3 +113,11 @@ def test_no_replacement_when_the_owner_already_has_an_assignment_or_owners_diffe
     assert replacement_teacher([module(1, teacher=B), module(2, teacher=A)], {A}) is None
     assert replacement_teacher([module(1, teacher=B)], {A, 13}) is None
     assert replacement_teacher([module(1, teacher=B, selected=False)], {A}) is None
+
+
+def test_own_orders_are_all_or_none_and_unique():
+    assert own_orders_are_valid([None, None])
+    assert own_orders_are_valid([])
+    assert own_orders_are_valid([1, 0, 5])
+    assert not own_orders_are_valid([0, None])
+    assert not own_orders_are_valid([2, 2])

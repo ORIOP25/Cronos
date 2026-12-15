@@ -1044,6 +1044,31 @@ async def load_executed_minutes(
     return executed
 
 
+async def load_given_by_module(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    class_id: int,
+    subject_id: int,
+) -> dict[int, int]:
+    """Minutes given in one class and subject per module, over every teacher's assignment."""
+    identifiers = (
+        await db.scalars(
+            select(CurricularAssignment.id).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == school_year_id,
+                CurricularAssignment.class_id == class_id,
+                CurricularAssignment.subject_id == subject_id,
+            )
+        )
+    ).all()
+    given: dict[int, int] = defaultdict(int)
+    for by_module in (await load_executed_minutes(db, organization_id, identifiers)).values():
+        for module_id, minutes in by_module.items():
+            given[module_id] += minutes
+    return dict(given)
+
+
 async def _load_retired_modules(
     db: AsyncSession, organization_id: int, identifiers: Sequence[int]
 ) -> dict[int, frozenset[int]]:

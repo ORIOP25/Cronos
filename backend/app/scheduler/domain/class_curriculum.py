@@ -40,6 +40,16 @@ class ClassRequirement:
     planned: bool
 
 
+def own_orders_are_valid(orders: Sequence[int | None]) -> bool:
+    """The own order of a class goes on every selected module of the subject or on none (W18).
+
+    An order given to some modules only would mix with the catalogue order and repeat
+    positions, so the orders must be all empty or all set and different.
+    """
+    given = [order for order in orders if order is not None]
+    return not given or (len(given) == len(orders) and len(set(given)) == len(given))
+
+
 def replacement_teacher(
     modules: Sequence[ClassModule], assignment_teachers: Collection[int]
 ) -> int | None:

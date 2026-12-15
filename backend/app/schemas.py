@@ -1716,6 +1716,19 @@ class ClassSubjectCreate(BaseModel):
     subject_id: int
 
 
+class ClassModuleValuesUpdate(BaseModel):
+    """Professor, horas e ordem próprios de um módulo da turma.
+
+    Um campo ausente fica como está. Um campo enviado a null volta a herdar o
+    professor da disciplina, as horas do catálogo ou a ordem do catálogo.
+    """
+
+    module_id: int
+    teacher_id: int | None = None
+    required_minutes: int | None = Field(None, gt=0, description="Minutos do módulo nesta turma")
+    order: int | None = Field(None, ge=0, description="Posição do módulo nesta turma")
+
+
 class ClassSubjectUpdate(BaseModel):
     """Atribuir professor e/ou selecionar módulos de uma disciplina da turma"""
 
@@ -1724,6 +1737,9 @@ class ClassSubjectUpdate(BaseModel):
     )
     module_ids: list[int] | None = Field(
         None, description="IDs dos módulos selecionados (lista vazia para limpar)"
+    )
+    modules: list[ClassModuleValuesUpdate] | None = Field(
+        None, description="Professor, horas e ordem próprios de módulos já selecionados"
     )
 
 

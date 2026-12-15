@@ -2183,12 +2183,14 @@ async def class_progress_map(
         )
         if target is not None:
             debt_by_module[target.module_id] += minutes
-    progress: dict[int, tuple[int, int]] = {}
+    # A module can sit in several assignments (the teacher who gave part of it and the
+    # one who owns the rest), so what each gave is summed.
+    given_by_module: dict[int, int] = defaultdict(int)
     for assignment_id, modules in requirements.items():
         completed = executed.get(assignment_id, {})
         for module in modules:
-            progress[module.module_id] = (
-                int(completed.get(module.module_id, 0)),
-                int(debt_by_module.get(module.module_id, 0)),
-            )
-    return progress
+            given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
+    return {
+        module_id: (given, int(debt_by_module.get(module_id, 0)))
+        for module_id, given in given_by_module.items()
+    }
