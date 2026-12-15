@@ -80,7 +80,8 @@ MeuProjeto/
 │   ├── 07_data_and_seed/         # Seed scenarios and test data
 │   │   └── sample_import_48_classes/ # Sample CSV import set (48 classes, 16 courses)
 │   ├── 08_security_quality/      # Security controls, RLS, and CI workflows
-│   └── 09_ops_observability/     # Local runtime, cloud operations, and runbooks
+│   ├── 09_ops_observability/     # Local runtime, cloud operations, and runbooks
+│   └── 10_school_adaptation_program/ # Six-phase program: shared contracts and one document per phase
 ├── scripts/                      # Root test and quality runners
 │   ├── test.mjs                  # Unified local and CI test runner
 │   ├── test-plan.mjs             # Selects the CI jobs and browser specs a change needs

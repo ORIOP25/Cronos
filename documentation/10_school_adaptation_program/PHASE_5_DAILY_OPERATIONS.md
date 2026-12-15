@@ -1,0 +1,223 @@
+# Fase 5 — Dia a dia da direção
+
+## Purpose
+
+A direção resolve os imprevistos no próprio dia, sem gerar o ano outra vez: regista uma falta de vários dias, escolhe substitutos, mexe numa aula e encontra uma sala livre.
+**Mudanças:** M25–M29. **Programa:** [README](README.md).
+
+## Intended Reader
+
+O orquestrador da fase 5.
+
+## Prerequisites
+
+- Fase 4 fechada. Confirmar C02, C07, C08 e C09: as regras de uma aula isolada e as do dia ou da semana são funções puras que se podem reutilizar.
+- Ler antes: [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md), [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Public Class Timetable](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md), [Repository Map](../00_getting_started/REPOSITORY_MAP.md#lesson-logs-occurrences-and-substitutions).
+- Skills: `cronos-operations`, `cronos-backend`, `cronos-scheduler`, `cronos-frontend`, `cronos-frontend-designer`.
+
+### Leitura do handover
+
+| Documento | Secção | Para |
+| :--- | :--- | :--- |
+| HO-01 | "Motor, validação e autonomia", último parágrafo | Edição à mão, vistas, salas livres |
+| HO-03 | EDI-01, EDI-02, REG-04 a REG-07, UX-02 a UX-05; ensaio 2 | Aceitação |
+
+O handover não fala de faltas nem de substituições. São do Cronos, e o responsável confirmou-as com o professor (G09).
+
+## What the System Does
+
+Origem: **(G)** responsável, **(H)** handover, **(T)** proposta técnica.
+
+### Falta de um professor (M25)
+
+| ID | Decisão |
+| :--- | :--- |
+| F5-D01 | (G) Os professores não usam o Cronos nesta etapa. É a direção que regista as faltas. |
+| F5-D02 | (G) Um só passo: escolher o professor, o primeiro e o último dia, e confirmar. Hoje regista-se aula a aula. |
+| F5-D03 | (T) Pode indicar-se também a hora, para faltas de meio dia. Por omissão é o dia inteiro. |
+| F5-D04 | (T) Depois de escolher, o ecrã mostra todas as aulas afetadas, por dia, com o substituto sugerido em cada uma. |
+| F5-D05 | (T) A direção pode aceitar todas as sugestões, deixar todas por repor, ou decidir aula a aula. |
+| F5-D06 | (T) Para uma ausência longa e conhecida, como férias, o ecrã sugere uma regra com datas (M20) em vez de faltas. Explica a diferença numa frase: a falta precisa de substituto, a regra refaz o horário. |
+| F5-D07 | (T) Uma falta já registada na mesma aula mantém-se e aparece assinalada. |
+| F5-D08 | (T) A entrada é um botão "Registar falta" em Faltas e no horário do professor. |
+
+### Criar, mover e remover uma aula (M26)
+
+| ID | Decisão |
+| :--- | :--- |
+| F5-D09 | (G) A direção pode criar, mover ou remover uma aula. Fica sempre dentro da grelha do edifício da turma. |
+| F5-D10 | (H) Ao escolher uma aula, o Cronos mostra os sítios onde pode ficar. O servidor calcula-os e volta a verificar ao gravar. |
+| F5-D11 | (H) Um sítio impossível diz porquê: professor ocupado, sala ocupada, regra, viagem, almoço. |
+| F5-D12 | (T) Só se mexe em aulas futuras. Uma aula dada, com falta ou com substituição não se move. |
+| F5-D13 | (T) Criar: a direção escolhe a turma e uma hora vazia. O Cronos propõe as disciplinas com horas por dar cujo professor está livre. Serve para tapar um furo. |
+| F5-D14 | (T) Remover: as horas voltam a "por colocar" (C05). A geração seguinte encaixa-as. |
+| F5-D15 | (T) Uma aula conjunta ou de grupo move-se e remove-se em todas as turmas, com aviso. |
+| F5-D16 | (T) A mudança vale logo, sem proposta. Guarda quem mudou, quando, o antes e o depois. Pode ser desfeita enquanto a aula for futura. |
+| F5-D17 | (T) Uma regra obrigatória não se pode violar à mão. Uma preferência pode, com aviso. |
+| F5-D18 | (T) A geração seguinte respeita as aulas mexidas à mão dentro do período protegido. Fora dele, trata-as como as outras. |
+
+### Substituições (M27)
+
+| ID | Decisão |
+| :--- | :--- |
+| F5-D19 | (G) Um substituto dá a sua própria disciplina ou módulo, e as horas contam para ele. É a regra de hoje. |
+| F5-D20 | (T) Com um professor por módulo, outro professor da mesma disciplina passa a poder substituir, com o seu módulo. Hoje é recusado (`same_subject`). |
+| F5-D21 | (T) As sugestões respeitam edifício, viagem, almoço, cargos, reuniões, regras com datas e horas semanais do professor. |
+| F5-D22 | (T) A ordem das sugestões: turmas mais atrasadas na disciplina do substituto, depois professores que já estão na escola nesse dia, depois quem está em Adicionais. |
+| F5-D23 | (T) Uma hora de cargo não protegido pode ser usada para substituir, dentro da margem. |
+
+### Horário por sala e salas livres (M28, M29)
+
+| ID | Decisão |
+| :--- | :--- |
+| F5-D24 | (H) Em Horários, a direção escolhe turma, professor ou **sala**. |
+| F5-D25 | (G) Uma página pública, sem conta, mostra as salas livres. Cada escola liga ou desliga. Nasce desligada. |
+| F5-D26 | (T) A página tem um link secreto, como o horário público, com o mesmo modo de renovar. |
+| F5-D27 | (T) Mostra edifício, sala, lugares, computadores e as horas livres do dia escolhido. Nunca mostra quem a ocupa: nem turma, nem disciplina, nem professor. |
+| F5-D28 | (T) Uma sala reservada ou interdita nunca aparece como livre. |
+| F5-D29 | (T) As aulas mexidas, canceladas e substituídas contam no momento. Uma aula sem professor nem substituto liberta a sala. |
+| F5-D30 | (T) Não se reservam salas nesta página. É só consulta. |
+
+### Fora do âmbito
+
+Avisos por email ou telemóvel. Reserva de salas. Faltas de alunos. Novidades na área do professor.
+
+## Why the Behavior Exists
+
+Um professor que falta uma semana são cerca de 11 registos à mão. E um furo inesperado obriga hoje a gerar o ano outra vez.
+
+## Components and Ownership
+
+### Inventário
+
+Medido em `44a6ba21`.
+
+| Área | Ficheiros | O que muda |
+| :--- | :--- | :--- |
+| Faltas | `infrastructure/occurrences.py` (`list_occurrences`, `update_occurrence`, `cancel_occurrence`), `operations.py` (`record_lesson_log`), `endpoints/occurrences.py`, `schedule.py` | Registar e decidir em lote |
+| Substitutos | `occurrences.py` (`_substitute_exclusions`, `_room_fits_substitute`, `get_substitute_recommendations`, `get_substitute_diagnostics`) | Novas razões e nova ordem |
+| Blocos de substituição | `models.py` (`OperationalScheduleBlock`), `operations.py` | Edifício e professor por módulo |
+| Aulas publicadas | `infrastructure/models.py` (`SchedulerLessonV1`, `SchedulerLessonSliceV1`), `operations.py` (`week_schedule`), `snapshot.py` (`_load_baseline`, `load_version_lessons`), `proposals.py` (`_carry_consumed_lessons`) | Aulas criadas, movidas e removidas |
+| Modelo de retirada | `services/internship_flow_service.py` (`compute_impact`, `remove_affected_blocks`) | Exemplo de mudança com pré-visualização, impressão digital e bloqueio |
+| Regras reutilizadas | `domain/candidate_validation.py` e as funções de dia e semana da fase 4 | Só leitura |
+| Público | `domain/public_timetable.py`, `services/public_timetable_service.py`, `endpoints/public_timetable.py`, `frontend/public/_worker.js`, `frontend/nginx.conf`, `frontend/nginx.ci.conf` | Segunda página pública |
+| Interface | `pages/Occurrences.jsx`, `Schedules.jsx`, `components/WeekGrid.jsx`, `LessonLogModal.jsx`, `features/operations/data.js`, `features/scheduling/data.js`, `features/schoolConfig/PublicTimetableSection.jsx`, tutorial | Novas ações |
+
+Os caminhos `infrastructure/` e `domain/` são relativos a `backend/app/scheduler/`.
+
+### Como guardar uma mudança à mão
+
+(T) Mudar a versão ativa no lugar, com um registo só de acréscimo que guarda o antes e o depois. Copiar a versão inteira por cada mudança criaria cerca de 30 000 linhas de cada vez.
+O orquestrador confirma esta escolha com uma medição antes de fechar o WBS.
+Em qualquer caso: bloquear primeiro o estado do ano letivo, depois a versão e as aulas, pela ordem que o motor já usa.
+
+## Data or Request Flow
+
+### Falta de vários dias
+
+1. "Registar falta", professor, de, até.
+2. O Cronos mostra as aulas e as sugestões. Nada está gravado.
+3. "Aceitar sugestões" ou decisão aula a aula.
+4. Grava tudo ou nada, numa transação.
+
+### Mover uma aula
+
+1. Carregar na aula e em "Mover".
+2. A grelha mostra os sítios possíveis. Os outros ficam apagados, com a razão ao passar por cima ou ao tocar.
+3. Escolher e confirmar. A grelha atualiza-se.
+
+Arrastar pode existir, mas nunca é a única forma.
+
+## Contracts and Invariants
+
+| ID | Invariante |
+| :--- | :--- |
+| F5-I01 | O que a edição à mão aceita, o validador da geração também aceita. É a mesma função. |
+| F5-I02 | A soma das horas de cada turma e módulo não muda ao mover. Ao remover, passa para "por colocar". Ao criar, sai de lá. |
+| F5-I03 | Não se cria uma aula sem horas por dar nesse módulo. |
+| F5-I04 | Uma falta em lote é tudo ou nada. |
+| F5-I05 | Faltas, dívidas e créditos passados não mudam com uma edição. |
+| F5-I06 | Uma edição à mão aumenta a revisão de planeamento. Uma proposta pendente fica velha. |
+| F5-I07 | Duas pessoas a mexer na mesma aula: a segunda recebe `409` e vê o estado atual. |
+| F5-I08 | A página pública não expõe nenhum nome nem identificador interno. |
+| F5-I09 | Os módulos das aulas futuras recalculam-se depois de uma edição, como já acontece hoje. |
+
+## States and Transitions
+
+Aula publicada: `gerada` -> `movida` ou `removida`; ou `criada à mão`. Desfazer volta ao estado anterior, com um registo novo.
+Os estados de falta e de substituição não mudam. Ver o guia de faltas.
+
+## Failure Modes
+
+| Situação | Comportamento |
+| :--- | :--- |
+| Nenhum sítio possível | Diz a razão mais frequente e sugere registar a falta ou gerar de novo |
+| O sítio ficou ocupado entretanto | `409`, com os sítios atualizados |
+| Falta em dias sem aulas | "Não há aulas nesses dias." Nada se grava |
+| Lote grande | Escolher as aulas por consulta e não por lista de identificadores. Já houve um erro de limite de parâmetros na aprovação em lote. |
+| Link público desligado | A mesma resposta de hoje para um link desconhecido |
+
+## Cenários de risco
+
+| ID | Perigo | Cenário | Resultado exato |
+| :--- | :--- | :--- | :--- |
+| F5-R01 | Lote | Falta de 5 dias com 11 aulas, uma já com falta | 10 registos novos, 1 mantido, uma transação |
+| F5-R02 | Lote parcial | O mesmo, com erro na oitava aula | Nenhum registo |
+| F5-R03 | Conjunta | Falta do professor de uma aula conjunta | Um cartão, todas as turmas |
+| F5-R04 | Mover | Mover para uma hora com a turma livre e o professor ocupado | Recusado, razão "professor ocupado" |
+| F5-R05 | Mesmo juiz | 200 posições ao acaso de um horário real | A edição e `validate_candidate` concordam nas 200 |
+| F5-R06 | Viagem | Mover uma aula que deixa 20 minutos para mudar de edifício | Recusado, razão "viagem" |
+| F5-R07 | Passado | Mover uma aula de ontem | Recusado |
+| F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual |
+| F5-R09 | Criar | Criar numa turma sem horas por dar na disciplina | Disciplina não aparece; pedido direto recusado |
+| F5-R10 | Ordem dos módulos | Remover a primeira aula de M1 com M2 a seguir | As aulas seguintes passam a M1 até acabar; nenhum crédito passado muda |
+| F5-R11 | Desfazer | Mover, desfazer | Mesma hora e sala; dois registos no histórico |
+| F5-R12 | Corrida | Dois pedidos para a mesma sala e hora | Um grava, o outro recebe `409` |
+| F5-R13 | Corrida com aprovação | Aprovar uma proposta durante uma edição | Uma das duas falha sem efeitos parciais |
+| F5-R14 | Mesma disciplina | Professor B com M3 substitui A, que dava M1 | Aceite; crédito em M3 de B; dívida em M1 |
+| F5-R15 | Cargo | Substituto com cargo protegido a essa hora | Excluído, com a razão |
+| F5-R16 | Regra com datas | Substituto em férias | Excluído, com a razão |
+| F5-R17 | Horas semanais | Substituto já no seu máximo | Excluído, com a razão |
+| F5-R18 | Sala livre | Aula com falta sem substituto | A sala aparece livre |
+| F5-R19 | Privacidade | Ler toda a resposta pública | Sem nomes de pessoas, turmas ou disciplinas |
+| F5-R20 | Isolamento | Link de uma escola com identificadores de outra | Nada de outra escola |
+| F5-R21 | Importação depois | Importar sumários de uma semana com aulas movidas | Conta cada hora uma vez (F1-I03) |
+| F5-R22 | Carga real | Calcular os sítios de uma aula com 36 turmas no ano | Menos de 2 segundos |
+
+## Divisão proposta
+
+| PR | Conteúdo | Notas |
+| :--- | :--- | :--- |
+| 1 | Falta de vários dias e substituições (D01–D08, D19–D23) | O que a direção mais usa. Primeiro. |
+| 2 | `[MOTOR]` Sítios possíveis e edição à mão (D09–D18) | Começa por F5-R05 |
+| 3 | Horário por sala e página pública de salas livres (D24–D30) | Independente. Pode correr em paralelo com o PR 2. |
+
+Cada PR traz uma jornada de browser na pasta `frontend/e2e/operations/` ou `public-timetable/`, registada em `scripts/test-plan.mjs`.
+
+## Coexistência
+
+O período publicado (fase 6) ainda não existe. Nesta fase, "protegido" é a janela de estabilidade atual.
+`week_schedule` devolve cerca de 30 campos que a grelha lê. Acrescentar sem mudar nomes.
+A decisão D07 do horário público, uma falta com decisão mostra "Sem aula", mantém-se.
+
+## Verification Procedure
+
+Além da [aceitação comum](README.md#aceitação-de-cada-fase):
+
+1. Com o ano da escola piloto publicado, registar uma falta de uma semana. Contar os cliques: no máximo 6 com as sugestões aceites.
+2. Mover 10 aulas, criar 3 e remover 3. Correr o validador sobre o horário inteiro: zero violações novas.
+3. Gerar a atualização. As horas removidas voltam a ter lugar.
+4. Abrir a página pública num telemóvel, sem sessão.
+5. Confirmar o ensaio 2 de HO-03: tentar criar, mover e gerar aulas numa turma em FCT.
+6. O responsável faz os passos 1 e 2 sozinho, sem ajuda.
+
+## Source Map
+
+- `backend/app/scheduler/infrastructure/occurrences.py`, `operations.py`
+- `backend/app/services/internship_flow_service.py`, `public_timetable_service.py`
+- `frontend/src/pages/Occurrences.jsx`, `Schedules.jsx`, `frontend/src/components/WeekGrid.jsx`
+
+## Related Documents
+
+- [Fase 4 — Regras do horário](PHASE_4_SCHEDULE_RULES.md)
+- [Fase 6 — Entregar](PHASE_6_DELIVERY.md)
