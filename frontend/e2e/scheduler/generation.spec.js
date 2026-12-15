@@ -202,7 +202,7 @@ async function findPreparedTeacherMember(page, requestedEmail) {
 
   const members = await apiRequest(page, 'GET', '/members')
   const teacher = members.items.find(
-    (member) => member.email.toLowerCase() === teacherEmail.toLowerCase(),
+    (member) => member.email?.toLowerCase() === teacherEmail.toLowerCase(),
   )
   if (!teacher) {
     throw new Error(`Prepared E2E teacher member not found: ${teacherEmail}`)

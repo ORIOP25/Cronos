@@ -56,7 +56,7 @@ async function ensureSelectionClass(page, courseId, baseClass) {
 async function grantTeacherCompetency(page, subjectId) {
   const email = process.env.E2E_CLERK_TEACHER_EMAIL
   const members = await apiRequest(page, 'GET', '/members')
-  const member = members.items.find((item) => item.email.toLowerCase() === email.toLowerCase())
+  const member = members.items.find((item) => item.email?.toLowerCase() === email.toLowerCase())
   if (!member) throw new Error(`Prepared E2E teacher member not found: ${email}`)
   const capabilities = Array.from(new Set([...member.capabilities, 'teacher']))
   return apiRequest(page, 'PATCH', `/members/${member.id}`, {
