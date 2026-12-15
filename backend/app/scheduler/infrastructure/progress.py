@@ -1,8 +1,8 @@
 """Persist audited curricular execution under the school-year state lock."""
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from uuid import uuid4
 
@@ -489,7 +489,12 @@ async def record_execution(
     """Append one execution and bump revisions in the caller's transaction."""
     state, assignment = await _locked_assignment(db, organization_id, school_year_id, assignment_id)
 
-    await reconcile_assignment_requirements(db, organization_id, assignment.id)
+    await reconcile_assignment_requirements(
+        db,
+        organization_id,
+        assignment.id,
+        crediting={credit.module_id for credit in entry.credits if credit.minutes > 0},
+    )
     modules = await _requirements(db, organization_id, assignment)
 
     stored, credits_by_execution, earlier = await _execution_history(
@@ -877,8 +882,14 @@ async def revise_debt(
     author_id: int,
     reason: str,
     recorded_at,
+    reconcile: bool = True,
 ) -> int:
-    """Append one audited debt revision under the school-year state lock."""
+    """Append one audited debt revision under the school-year state lock.
+
+    ``reconcile=False`` validates against the requirement rows as stored. A caller that
+    already changed the live class values uses it to settle debt before the next sync
+    rewrites those rows (W05).
+    """
     state = await db.scalar(
         select(models.SchedulerSchoolYearState)
         .where(
@@ -945,7 +956,8 @@ async def revise_debt(
     )
     if assignment is None:
         raise ValueError("Debt does not belong to this school year.")
-    await reconcile_assignment_requirements(db, organization_id, assignment.id)
+    if reconcile:
+        await reconcile_assignment_requirements(db, organization_id, assignment.id)
     modules = await _requirements(db, organization_id, assignment)
     stored, _, entries = await _execution_history(db, organization_id, assignment.id)
     debts, revisions, _, settlements = await _debt_history(
@@ -1067,6 +1079,72 @@ async def load_given_by_module(
         for module_id, minutes in by_module.items():
             given[module_id] += minutes
     return dict(given)
+
+
+async def load_late_room(
+    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
+) -> dict[int, dict[int, int]]:
+    """Minutes a lesson can still credit in a module another teacher now owns (W07).
+
+    A lesson planned for the former owner and approved after the module moved still
+    counts in its own module, while the class has hours left in it. Per assignment:
+    module -> required minutes of the class minus the minutes given by every teacher.
+    """
+    identifiers = sorted(set(assignment_ids))
+    teachers, keys, siblings = await _class_subject_assignments(db, organization_id, identifiers)
+    live = await load_class_modules(db, organization_id, keys=set(keys.values()))
+    _apply_replacements(live, teachers, siblings)
+    every_assignment = sorted(
+        {aid for by_teacher in siblings.values() for aid in by_teacher.values()}
+    )
+    executed = await load_executed_minutes(db, organization_id, every_assignment)
+    room: dict[int, dict[int, int]] = {}
+    for assignment_id in identifiers:
+        key = keys.get(assignment_id)
+        if key not in live:
+            continue
+        given: dict[int, int] = defaultdict(int)
+        for aid in siblings[key].values():
+            for module_id, minutes in executed.get(aid, {}).items():
+                given[module_id] += minutes
+        room[assignment_id] = {
+            module.module_id: module.required_minutes - given[module.module_id]
+            for module in live[key].modules
+            if module.selected
+            and module.teacher_id != teachers[assignment_id]
+            and module.required_minutes > given[module.module_id]
+        }
+    return room
+
+
+@dataclass(frozen=True)
+class ModuleOwners:
+    """Who owns each selected module of one class subject, as the next sync leaves it."""
+
+    teacher_by_module: Mapping[int, int]
+    assignment_by_teacher: Mapping[int, int]
+
+
+async def load_module_owners(
+    db: AsyncSession, organization_id: int, assignment_id: int
+) -> ModuleOwners:
+    """Owner teacher of each selected module of this assignment's class subject (W05, W07)."""
+    teachers, keys, siblings = await _class_subject_assignments(
+        db, organization_id, [assignment_id]
+    )
+    key = keys.get(assignment_id)
+    live = await load_class_modules(db, organization_id, keys={key}) if key else {}
+    if key not in live:
+        return ModuleOwners({}, {teachers[assignment_id]: assignment_id} if key else {})
+    _apply_replacements(live, teachers, siblings)
+    return ModuleOwners(
+        {
+            module.module_id: module.teacher_id
+            for module in live[key].modules
+            if module.selected and module.teacher_id is not None
+        },
+        siblings[key],
+    )
 
 
 async def _load_retired_modules(
@@ -1305,7 +1383,11 @@ async def store_requirements(
 
 
 async def reconcile_assignment_requirements(
-    db: AsyncSession, organization_id: int, assignment_id: int
+    db: AsyncSession,
+    organization_id: int,
+    assignment_id: int,
+    *,
+    crediting: Collection[int] = (),
 ) -> None:
     """Persist the current class values as canonical requirement rows for one assignment.
 
@@ -1333,10 +1415,15 @@ async def reconcile_assignment_requirements(
     executed = await load_executed_minutes(db, organization_id, list(siblings[key].values()))
     credited = await load_credited_modules(db, organization_id, [assignment_id])
     teacher_id = teachers[assignment_id]
+    late = {
+        module.module_id
+        for module in live[key].modules
+        if module.selected and module.module_id in crediting and module.teacher_id != teacher_id
+    }
     owned = requirements_by_teacher(
         live[key].modules,
         _given_by_teacher(siblings[key], executed),
-        {teacher_id: credited[assignment_id]},
+        {teacher_id: credited[assignment_id] | late},
     )
     await store_requirements(db, organization_id, assignment_id, owned.get(teacher_id, ()))
 

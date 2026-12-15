@@ -70,6 +70,7 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - Generation and grid changes return `409 pending_reviews` while a lesson is `SUBMITTED` or a reported absence has no decision. `GET /api/v1/scheduler/status` shows the blocker `PENDING_REVIEWS`.
 - Missing lesson logs on the dashboard count lessons without a log, revoked logs, and rejected logs.
 - Ledger entries require non-zero deltas and unique idempotency keys.
+- A lesson approved after its module moved to another teacher still credits its own module on the teacher of the lesson, while the class has hours left in that module. The new owner then plans that many minutes less. When the module has no hours left, the credit goes to the planning frontier of the teacher of the lesson.
 - Both switches default to on. A school without a settings row behaves as both on (`operations.lesson_switches`).
 - Approval off, lesson logs on: a teacher's "Aula dada" is `COMPLETED` at once, for normal, joint and substitute lessons. A teacher still cannot change a lesson that is already `COMPLETED`: `409 lesson_counted` ("Esta aula já conta. Peça ao administrador para a corrigir."), because nobody approved it.
 - Lesson logs off: nobody records "Aula dada", teacher or administrator, for normal, joint and substitute lessons: `409 lesson_logs_disabled`. The guard sits on the two `PUT` log endpoints (`enforce_switches=True`). Absences, occurrence decisions, substitutions and approvals call the record functions without it and keep working.

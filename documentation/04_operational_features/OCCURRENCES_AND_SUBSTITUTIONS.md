@@ -74,6 +74,8 @@ Create a v1 occurrence through the scheduled lesson workflow. There is no standa
 - A reversal cancels debt after reversing execution, including reopened settlements from historical provisional claims.
 - Debt claims follow source lessons across published versions. Each claim contributes only its remaining balance to debt totals.
 - Deselecting a module annuls the open debt on its lessons as a negative debt revision. The claim stays, and re-selecting the module does not restore the debt.
+- When a module of a class moves to another teacher, the open debt on its lessons moves with it: the old claim gets a negative revision (`module-moved:{claim_id}`) and the new owner gets a claim with the same origin and origin date and the next revision of that origin. A debt decided after the move (`GAP` or `SUBSTITUTED`) goes to the current owner. A lesson with modules of several owners splits the debt by slice minutes.
+- A substitute is an assignment of the substitute subject for that teacher: a subject shared by several teachers checks the assignment of the candidate, not the first one. A teacher of another module of the planned subject is never a substitute (`same_subject`).
 - Repeating cancellation can reconcile residual historical debt in an open week. It preserves revocation metadata and adds only needed debt revisions.
 - Valid completed lessons without an occurrence decision stay outside occurrence history.
 - An internship flow withdraws its lessons and records a `GAP` decision for each. Withdrawn-lesson absences stay listed after a new schedule version.

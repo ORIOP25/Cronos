@@ -149,6 +149,25 @@ def debt_to_annul_for_retired_modules(
     return annulled
 
 
+def debt_to_move_to_owners(
+    open_minutes: int, claim_assignment: int, minutes_by_owner: Mapping[int, int]
+) -> dict[int, int]:
+    """Open minutes of one claim that belong to the owners of other assignments (W05).
+
+    ``minutes_by_owner`` is how the lesson of the claim splits between the assignments
+    that own its modules now. The claim keeps what its own assignment owns and never
+    gives away more than it still owes.
+    """
+    moves: dict[int, int] = {}
+    left = open_minutes
+    for owner, minutes in sorted(minutes_by_owner.items()):
+        moved = min(left, minutes) if owner != claim_assignment else 0
+        if moved > 0:
+            moves[owner] = moved
+            left -= moved
+    return moves
+
+
 def reconcile_debt(
     claims: Sequence[DebtClaim],
     *,

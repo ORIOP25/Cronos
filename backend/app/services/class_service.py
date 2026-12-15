@@ -12,7 +12,12 @@ from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.class_curriculum import own_orders_are_valid
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
-from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
+from app.scheduler.infrastructure.occurrences import (
+    MovedDebt,
+    annul_retired_module_debt,
+    raise_moved_debt,
+    release_moved_debt,
+)
 from app.scheduler.infrastructure.operations import (
     adjust_class_progress,
     class_progress_map,
@@ -1498,7 +1503,15 @@ async def update_class_subject(
             .execution_options(synchronize_session=False)
         )
 
-    # 7. Projetar logo a turma e a disciplina afetadas (W24).
+    # 7. A dívida aberta acompanha o módulo; liberta-se antes de a projeção reescrever os requisitos.
+    moved: list[MovedDebt] = []
+    if year is not None and (edits or "teacher_id" in update_data):
+        for affected in member_classes.values():
+            moved += await release_moved_debt(
+                db, organization_id, affected, subject_id, membership_id=changed_by_membership_id
+            )
+
+    # 8. Projetar logo a turma e a disciplina afetadas (W24).
     if year is not None:
         await sync_curricular_projection(
             db,
@@ -1506,6 +1519,7 @@ async def update_class_subject(
             year,
             keys={(affected, subject_id) for affected in member_classes.values()},
         )
+        await raise_moved_debt(db, organization_id, moved, membership_id=changed_by_membership_id)
 
     own_after = (await _own_module_values(db, organization_id, [link.id]))[link.id]
     await record_scheduler_change(
