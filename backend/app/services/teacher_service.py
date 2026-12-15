@@ -76,7 +76,7 @@ async def get_teachers_by_org(
             models.OrganizationMembership,
             models.OrganizationMembership.id == models.Teacher.organization_membership_id,
         )
-        .join(
+        .outerjoin(
             models.User,
             models.User.id == models.OrganizationMembership.account_id,
         )

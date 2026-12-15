@@ -7,7 +7,8 @@ import { TXT } from '../utils/terminology'
 import FeedbackBanner from './FeedbackBanner'
 import CIcon from '@coreui/icons-react'
 import { cilMenu, cilX } from '@coreui/icons'
-import { ADMIN_NAVIGATION, SIGN_OUT_ICON, TEACHER_NAVIGATION } from './appNavigation'
+import { ADMIN_NAVIGATION, SIGN_OUT_ICON, TEACHER_NAVIGATION, visibleNavigation } from './appNavigation'
+import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import { publicAsset } from '../utils/publicAsset'
 
 const SIDEBAR_STORAGE_KEY = 'hz-sidebar-collapsed'
@@ -32,7 +33,7 @@ function SidebarLink({ to, icon, children, collapsed, onNavigate, activePath, di
   )
 }
 
-function AppSidebarContent({ collapsed, isAdmin, isTeacher, user, roleLabel, onToggle, onNavigate, onProfile, onSignOut, mobile = false, activePath, navigationDisabled = false }) {
+function AppSidebarContent({ collapsed, isAdmin, isTeacher, switches, user, roleLabel, onToggle, onNavigate, onProfile, onSignOut, mobile = false, activePath, navigationDisabled = false }) {
   return (
     <div className={`app-sidebar${collapsed ? ' is-collapsed' : ''}${mobile ? ' app-sidebar--mobile' : ''}`}>
       <div className="app-sidebar__top">
@@ -55,7 +56,7 @@ function AppSidebarContent({ collapsed, isAdmin, isTeacher, user, roleLabel, onT
       </div>
 
       <nav className="app-sidebar__nav" aria-label="Navegação da aplicação">
-        {(isAdmin ? ADMIN_NAVIGATION : isTeacher ? TEACHER_NAVIGATION : []).map((item, index) => item.section
+        {visibleNavigation(isAdmin ? ADMIN_NAVIGATION : isTeacher ? TEACHER_NAVIGATION : [], switches).map((item, index) => item.section
           ? (!collapsed && <div key={`section-${item.section}-${index}`} className="app-sidebar__section">{item.section}</div>)
           : <SidebarLink key={item.path} to={item.path} icon={item.icon} collapsed={collapsed} onNavigate={onNavigate} activePath={activePath} disabled={navigationDisabled}>{item.label}</SidebarLink>)}
       </nav>
@@ -84,6 +85,7 @@ const DefaultLayout = ({ children, activePath, navigationDisabled = false, navig
   const currentRole = useRole()
   const isAdmin = navigationRole === 'admin' || currentRole.isAdmin
   const isTeacher = navigationRole === 'teacher' || (!navigationRole && currentRole.isTeacher)
+  const switches = lessonSwitchesOf(currentRole.member)
   const menuButtonRef = useRef(null)
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true' } catch { return false }
@@ -121,7 +123,7 @@ const DefaultLayout = ({ children, activePath, navigationDisabled = false, navig
   return (
     <div className={`app-shell${className ? ` ${className}` : ''}`}>
       <aside className="app-sidebar--desktop" aria-label="Navegação principal">
-        <AppSidebarContent collapsed={collapsed} isAdmin={isAdmin} isTeacher={isTeacher} user={user} roleLabel={roleLabel} onToggle={() => setCollapsed((value) => !value)} onNavigate={() => {}} onProfile={openUserProfile} onSignOut={() => signOut()} activePath={activePath} navigationDisabled={navigationDisabled} />
+        <AppSidebarContent collapsed={collapsed} isAdmin={isAdmin} isTeacher={isTeacher} switches={switches} user={user} roleLabel={roleLabel} onToggle={() => setCollapsed((value) => !value)} onNavigate={() => {}} onProfile={openUserProfile} onSignOut={() => signOut()} activePath={activePath} navigationDisabled={navigationDisabled} />
       </aside>
       <header className="app-mobile-header">
         <div className="app-mobile-header__brand"><img src={publicAsset('/logo-white.png')} alt="Cronos" /> Cronos</div>
@@ -132,7 +134,7 @@ const DefaultLayout = ({ children, activePath, navigationDisabled = false, navig
       {mobileOpen && <COffcanvas className="app-drawer" placement="start" visible={mobileOpen} onHide={closeMobile} backdrop scroll={false} aria-labelledby="app-drawer-title">
         <COffcanvasBody className="p-0">
           <span id="app-drawer-title" className="visually-hidden">Menu de navegação</span>
-          <AppSidebarContent collapsed={false} isAdmin={isAdmin} isTeacher={isTeacher} user={user} roleLabel={roleLabel} onToggle={() => {}} onNavigate={closeMobile} onProfile={() => { closeMobile(); openUserProfile() }} onSignOut={() => { closeMobile(); signOut() }} activePath={activePath} navigationDisabled={navigationDisabled} mobile />
+          <AppSidebarContent collapsed={false} isAdmin={isAdmin} isTeacher={isTeacher} switches={switches} user={user} roleLabel={roleLabel} onToggle={() => {}} onNavigate={closeMobile} onProfile={() => { closeMobile(); openUserProfile() }} onSignOut={() => { closeMobile(); signOut() }} activePath={activePath} navigationDisabled={navigationDisabled} mobile />
         </COffcanvasBody>
       </COffcanvas>}
       <main className="app-main">

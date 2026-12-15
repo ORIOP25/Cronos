@@ -84,7 +84,7 @@ export async function seedMinimalSchedulerInputs(page, requestedTeacherEmail = p
   const teacherEmail = requestedTeacherEmail
   if (!teacherEmail) throw new Error('E2E_CLERK_TEACHER_EMAIL is required for scheduler E2E.')
   const teacherMember = members.items.find((member) => (
-    member.email.toLowerCase() === teacherEmail.toLowerCase()
+    member.email?.toLowerCase() === teacherEmail.toLowerCase()
   ))
   if (!teacherMember) throw new Error(`Prepared E2E teacher member not found: ${teacherEmail}`)
   const subjectIds = Array.from(new Set([...(teacherMember.subject_ids || []), subject.id]))
@@ -244,7 +244,7 @@ async function prepareFixtureTeacher(page, subjectId) {
   const members = await apiRequest(page, 'GET', '/members')
   const teacherEmail = process.env.E2E_CLERK_TEACHER_EMAIL
   if (!teacherEmail) throw new Error('E2E_CLERK_TEACHER_EMAIL is required for scheduler E2E.')
-  const teacherMember = members.items.find((member) => member.email.toLowerCase() === teacherEmail.toLowerCase())
+  const teacherMember = members.items.find((member) => member.email?.toLowerCase() === teacherEmail.toLowerCase())
   if (!teacherMember) throw new Error(`Prepared E2E teacher member not found: ${teacherEmail}`)
   const teacher = await apiRequest(page, 'PATCH', `/members/${teacherMember.id}`, {
     capabilities: Array.from(new Set([...teacherMember.capabilities, 'teacher'])),

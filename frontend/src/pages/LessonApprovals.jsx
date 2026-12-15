@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import {
   CBadge, CButton, CCard, CCardBody, CCol, CFormInput, CFormTextarea, CModal, CModalBody,
@@ -9,11 +10,13 @@ import { cilCheckCircle, cilPeople, cilXCircle } from '@coreui/icons'
 import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
 import ConfirmationModal from '../components/ConfirmationModal'
+import { useCurrentMember } from '../features/members/data'
 import { useDecideLessonApprovals, useLessonApprovals } from '../features/operations/data'
 import {
   buildLessonDecisionPayload,
   groupPendingLessonsByTeacher,
   hasRejectionReason,
+  lessonSwitchesOf,
 } from '../features/operations/lessonApprovals'
 import { formatDate } from '../utils/formatUtils'
 import { getApiErrorMessage } from '../utils/apiErrors'
@@ -73,6 +76,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
   const [decisionError, setDecisionError] = useState('')
 
   const canDecide = !readOnly && !Array.isArray(allowedActions)
+  const { lessonApprovalEnabled } = lessonSwitchesOf(useCurrentMember().data)
   const isDeciding = decideMutation.isPending
   const showsTable = useMediaQuery(TABLE_MEDIA_QUERY)
 
@@ -126,6 +130,18 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
       onApprove={(lesson) => runDecision({ decision: 'APPROVE', items: [lesson] })}
     />
   )
+
+  if (canDecide && !lessonApprovalEnabled) {
+    return (
+      <div className="p-4">
+        <PageHeader title="Aprovação de aulas" />
+        <FeedbackBanner tone="info">
+          A aprovação de aulas está desligada nesta escola, por isso não há aulas para aprovar.{' '}
+          <Link to="/config">Abrir a configuração</Link>
+        </FeedbackBanner>
+      </div>
+    )
+  }
 
   return (
     <div className="p-4" data-tutorial-target="lesson-approvals-workspace">

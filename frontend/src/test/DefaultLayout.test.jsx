@@ -6,7 +6,7 @@ import { setClerkState } from './setup'
 import DefaultLayout from '../components/DefaultLayout'
 import { publicAsset } from '../utils/publicAsset'
 
-const roleState = vi.hoisted(() => ({ isAdmin: true, isTeacher: false }))
+const roleState = vi.hoisted(() => ({ isAdmin: true, isTeacher: false, member: undefined }))
 
 vi.mock('../hooks/useRole', () => ({ useRole: () => roleState }))
 
@@ -29,6 +29,43 @@ describe('DefaultLayout', () => {
     expect(getByRole('button', { name: /terminar sessão/i })).toBeInTheDocument()
     expect(getByTestId('child')).toHaveTextContent('Content')
     expect(within(getByRole('group', { name: 'Selecionar escola' })).getByTestId('organization-switcher')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['approval', { lesson_approval_enabled: false }],
+    ['lesson logs', { lesson_logs_enabled: false, lesson_approval_enabled: false }],
+  ])('leaves Aprovação de aulas out of the administrator menu when %s is off', (_name, member) => {
+    roleState.isAdmin = true
+    roleState.member = member
+    const { getByRole } = renderWithProviders(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <Routes>
+          <Route element={<DefaultLayout />}>
+            <Route path="/dashboard" element={<span>Content</span>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    )
+    roleState.member = undefined
+
+    const menu = within(getByRole('navigation'))
+    expect(menu.getByRole('link', { name: 'Faltas' })).toBeInTheDocument()
+    expect(menu.queryByRole('link', { name: 'Aprovação de aulas' })).not.toBeInTheDocument()
+  })
+
+  it('keeps Aprovação de aulas in the menu while the school has not changed the switches', () => {
+    roleState.isAdmin = true
+    const { getByRole } = renderWithProviders(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <Routes>
+          <Route element={<DefaultLayout />}>
+            <Route path="/dashboard" element={<span>Content</span>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    )
+
+    expect(within(getByRole('navigation')).getByRole('link', { name: 'Aprovação de aulas' })).toBeInTheDocument()
   })
 
   it('renders the requested demo navigation before the member role is available', () => {

@@ -228,6 +228,18 @@ describe('Dashboard', () => {
     expect(screen.getByTestId('location-display')).toHaveTextContent('/absences?tab=debts&class_id=1')
   })
 
+  it('shows no lesson log figures when the school turned the lesson logs off', () => {
+    useDashboardInsights.mockReturnValue({ data: { ...useDashboardInsights().data, lesson_logs_enabled: false }, isLoading: false, isError: false })
+    renderWithRouter(<Dashboard />)
+
+    expect(screen.queryByTestId('pulse-missing-logs')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pulse-given')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('ranking-teacher-logs')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Sumários desta semana/)).not.toBeInTheDocument()
+    expect(screen.getByTestId('pulse-absences')).toBeInTheDocument()
+    expect(screen.getByTestId('ranking-teacher-absences')).toBeInTheDocument()
+  })
+
   it('ranks the classes and teachers that need follow-up', () => {
     useDashboard().data.class_progress = progress
     renderWithRouter(<Dashboard />)

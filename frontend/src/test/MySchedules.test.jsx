@@ -2,15 +2,18 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MySchedules from '../pages/MySchedules'
 
-const state = vi.hoisted(() => ({ sameWeekError: false }))
+const state = vi.hoisted(() => ({ sameWeekError: false, member: { teacher_id: 7 }, modalProps: null }))
 
 vi.mock('../components/WeekGrid', () => ({
-  default: ({ slots, perspective }) => (
-    <div data-testid="week-grid" data-perspective={perspective}>{slots.map((slot) => slot.id).join(',')}</div>
+  default: ({ slots, perspective, onOpenOperationalAction }) => (
+    <>
+      <div data-testid="week-grid" data-perspective={perspective}>{slots.map((slot) => slot.id).join(',')}</div>
+      <button type="button" onClick={() => onOpenOperationalAction(slots[0])}>Abrir aula</button>
+    </>
   ),
 }))
-vi.mock('../components/LessonLogModal', () => ({ default: () => null }))
-vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: { teacher_id: 7 } }) }))
+vi.mock('../components/LessonLogModal', () => ({ default: (props) => { state.modalProps = props; return null } }))
+vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: state.member }) }))
 vi.mock('../features/catalog/data', () => ({
   useTimeslots: () => ({ data: [] }),
   useWeekGridVersions: () => ({ data: null }),
@@ -41,7 +44,11 @@ vi.mock('../features/scheduling/data', () => ({
 }))
 
 describe('MySchedules query-key failures', () => {
-  beforeEach(() => { state.sameWeekError = false })
+  beforeEach(() => {
+    state.sameWeekError = false
+    state.member = { teacher_id: 7 }
+    state.modalProps = null
+  })
 
   it('shows the publication status and week navigation without a weekly submission action', () => {
     render(<MySchedules />)
@@ -50,6 +57,17 @@ describe('MySchedules query-key failures', () => {
     const navigation = within(week).getByRole('group', { name: 'Navegar entre semanas' })
     expect(within(navigation).getAllByRole('button')).toHaveLength(3)
     expect(within(week).queryByRole('button', { name: 'Submeter semana' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ teacher_id: 7 }, { lessonLogsEnabled: true, lessonApprovalEnabled: true }],
+    [{ teacher_id: 7, lesson_approval_enabled: false }, { lessonLogsEnabled: true, lessonApprovalEnabled: false }],
+    [{ teacher_id: 7, lesson_logs_enabled: false, lesson_approval_enabled: false }, { lessonLogsEnabled: false, lessonApprovalEnabled: false }],
+  ])('tells the lesson modal which switches the school has (%j)', (member, expected) => {
+    state.member = member
+    render(<MySchedules />)
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    expect(state.modalProps).toMatchObject(expected)
   })
 
   it('names the class, not the teacher, in each lesson of the grid', () => {

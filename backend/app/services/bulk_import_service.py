@@ -55,6 +55,11 @@ NO_GRID_BLOCKS_MESSAGE = "A escola ainda não configurou blocos."
 WEEKLY_AVAILABILITY_RESOURCES = (CLASS_AVAILABILITY, TEACHER_AVAILABILITY)
 
 
+def _account_email(membership: models.OrganizationMembership) -> str:
+    """Email of the account, or empty for a teacher without one."""
+    return membership.account.email if membership.account else ""
+
+
 def _teacher_is_active(membership: models.OrganizationMembership) -> bool:
     """A teacher is active with an active membership and the teacher capability."""
     return (
@@ -154,7 +159,12 @@ async def _teacher_availability_template(db: AsyncSession, organization_id: int)
         TEACHER_AVAILABILITY,
         _existing_timeslots(timeslots),
         [
-            ExistingTeacher(item.id, item.organization_membership.account.email, item.name)
+            ExistingTeacher(
+                item.id,
+                _account_email(item.organization_membership),
+                item.name,
+                process_number=item.process_number,
+            )
             for item in teacher_rows
             if _teacher_is_active(item.organization_membership)
         ],
@@ -171,7 +181,7 @@ async def _teacher_presence_template(db: AsyncSession, organization_id: int) -> 
                 models.OrganizationMembership,
                 models.OrganizationMembership.id == models.Teacher.organization_membership_id,
             )
-            .join(models.User, models.User.id == models.OrganizationMembership.account_id)
+            .outerjoin(models.User, models.User.id == models.OrganizationMembership.account_id)
             .where(
                 models.Teacher.organization_id == organization_id,
                 models.OrganizationMembership.organization_id == organization_id,
@@ -185,7 +195,8 @@ async def _teacher_presence_template(db: AsyncSession, organization_id: int) -> 
         [
             ExistingTeacher(
                 id=item.id,
-                email=user_email,
+                email=user_email or "",
+                process_number=item.process_number,
                 name=item.name,
                 lunch_required=item.lunch_required,
                 minimum_hours=item.minimum_presence_hours,
@@ -346,7 +357,8 @@ async def load_snapshot(
         teachers=[
             ExistingTeacher(
                 id=item.id,
-                email=item.organization_membership.account.email,
+                email=_account_email(item.organization_membership),
+                process_number=item.process_number,
                 name=item.name,
                 is_active=_teacher_is_active(item.organization_membership),
                 lunch_required=item.lunch_required,
@@ -587,7 +599,7 @@ async def commit_import(
     # Teacher grids are written last, once per teacher, through the same service the
     # availability window uses (I04). Every visible block gets a level; a block
     # absent from the file stays NEUTRAL.
-    existing_teacher_ids = {_email(item.email): item.id for item in snapshot.teachers}
+    existing_teacher_ids = {_email(item.identifier): item.id for item in snapshot.teachers}
     for item in result.teacher_availability:
         teacher_id = teacher_ids.get(item.teacher_email) or existing_teacher_ids[item.teacher_email]
         payload = [
@@ -608,10 +620,10 @@ async def commit_import(
         )
         created_counts[TEACHER_AVAILABILITY] += 1
 
-    presence_teacher_ids = {item.email.lower(): item.id for item in snapshot.teachers}
+    presence_teacher_ids = {_email(item.identifier): item.id for item in snapshot.teachers}
     presence_teacher_ids.update(teacher_ids)
     existing_presence = {
-        item.email.lower(): (item.lunch_required, item.minimum_hours, item.max_gap_hours)
+        _email(item.identifier): (item.lunch_required, item.minimum_hours, item.max_gap_hours)
         for item in snapshot.teachers
     }
     for item in result.teacher_presence:

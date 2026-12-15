@@ -114,6 +114,7 @@ O modelo é dinâmico: a função pura `render_availability_template` monta-o a 
 - Uma hora sem bloco nesse dia fica com a célula vazia.
 
 O email identifica o professor, sem distinguir maiúsculas; o nome só serve para ler o ficheiro e não é validado.
+Um professor sem email (sem conta) escreve-se com o número de processo na coluna `Email do professor`, que o modelo preenche assim. Os zeros à esquerda mantêm-se e o número é da escola. Ver [Membros e acesso](../02_domain_model/MEMBERS_AND_ACCESS.md).
 Um professor arquivado ou sem a capacidade de professor dá erro; retire a linha ou reative-o na Equipa.
 Um professor novo pode vir no mesmo lote, no ficheiro de Professores e competências.
 
@@ -130,7 +131,7 @@ O modelo é dinâmico: a função pura `render_teacher_presence_template` monta-
 - Há uma linha por professor ativo, por ordem de nome, com a regra guardada.
 - Nomes e emails dos professores são só de leitura.
 
-O email identifica o professor, com a mesma procura da secção Professores.
+O email, ou o número de processo de um professor sem email, identifica o professor, com a mesma procura da secção Professores.
 Pode já existir ou vir no mesmo lote, no ficheiro de Professores.
 Um email desconhecido ou de outra organização é recusado com a linha e a coluna.
 

@@ -18,6 +18,7 @@ A teacher records each lesson when it ends. "Aula dada" sends the lesson to the 
 The administrator approves or rejects each lesson, or every pending lesson of one teacher at once.
 An approved lesson counts for progress, debt, and the scheduler history. A rejected lesson returns to the teacher with the reason.
 There is no weekly submission or weekly closure.
+A school can change this flow with two switches in `/config`, described in [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md#sumários-e-aprovação-de-aulas): without approval, "Aula dada" counts at once; without lesson logs, nobody records "Aula dada".
 
 Progress views aggregate append-only completed and debt minute deltas.
 The teacher progress view uses the same v1 execution and open-debt projection as the class dashboard when curricular assignments exist.
@@ -69,6 +70,15 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - Generation and grid changes return `409 pending_reviews` while a lesson is `SUBMITTED` or a reported absence has no decision. `GET /api/v1/scheduler/status` shows the blocker `PENDING_REVIEWS`.
 - Missing lesson logs on the dashboard count lessons without a log, revoked logs, and rejected logs.
 - Ledger entries require non-zero deltas and unique idempotency keys.
+- Both switches default to on. A school without a settings row behaves as both on (`operations.lesson_switches`).
+- Approval off, lesson logs on: a teacher's "Aula dada" is `COMPLETED` at once, for normal, joint and substitute lessons. A teacher still cannot change a lesson that is already `COMPLETED`: `409 lesson_counted` ("Esta aula já conta. Peça ao administrador para a corrigir."), because nobody approved it.
+- Lesson logs off: nobody records "Aula dada", teacher or administrator, for normal, joint and substitute lessons: `409 lesson_logs_disabled`. The guard sits on the two `PUT` log endpoints (`enforce_switches=True`). Absences, occurrence decisions, substitutions and approvals call the record functions without it and keep working.
+- Turning approval off, or lesson logs off, while lessons wait for approval returns `409 lesson_approvals_pending` and saves nothing. `error.context.pending` lists each waiting lesson (`kind`, `date`, `start_time`, `end_time`, `class_names`, `subject_name`, `teacher_name`), including submitted substitute lessons. The check runs under the school-year state lock, so a lesson submitted at the same moment cannot slip through.
+- Lesson logs off: only an absence without a decision still blocks generation (`PENDING_REVIEWS`), because no lesson can wait for approval. A grid change no longer asks for a log on past lessons.
+- The dashboard insights return `lesson_logs_enabled`. With it off, the missing-log counts and the ranking are empty and the dashboard hides them.
+- `GET /api/v1/members/me` carries `lesson_logs_enabled` and `lesson_approval_enabled`, so teacher screens read them without the administrator settings endpoint.
+- Screens read the switches from `members/me` (`lessonSwitchesOf` in `frontend/src/features/operations/lessonApprovals.js`) and from `/config` (tab "Sumários e aprovação", `frontend/src/features/schoolConfig/LessonSwitchesSection.jsx`). A refused turn-off lists the waiting lessons and links to the approvals page.
+- Approval off: the menu entry "Aprovação de aulas" is hidden and `/lesson-approvals` explains the setting. Lesson logs off: the lesson dialog offers only the absence, and the dashboard hides "Aulas dadas", "Sumários em falta" and the missing-logs ranking. Absences and their decisions work everywhere.
 
 ## States and Transitions
 
@@ -83,6 +93,7 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 ## Failure Modes
 
 - A teacher cannot read or decide approvals: `403`.
+- Saving `lesson_approval_enabled: true` while lesson logs are off returns `422 lesson_approval_requires_logs`.
 - An item of another organization returns `404` and writes nothing.
 - An existing lesson-log rule that fails during approval, for example `occurrence_active`, rolls back the whole request.
 - A duplicate ledger source does not apply its delta twice.
@@ -101,10 +112,12 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - `backend/app/services/lesson_approval_service.py`
 - `backend/app/scheduler/infrastructure/operations.py`
 - `backend/app/scheduler/domain/eligibility.py`
+- `backend/app/services/settings_service.py` (`_apply_lesson_switches`)
 - `frontend/src/pages/LessonApprovals.jsx`
 - `frontend/src/features/operations/lessonApprovals.js`
+- `frontend/src/features/schoolConfig/LessonSwitchesSection.jsx`
 - `frontend/src/pages/MyProgress.jsx`
-- Tests: `backend/tests/integration/committed/test_lesson_approval.py`, `backend/tests/integration/committed/test_module_progress.py`, `frontend/src/test/LessonApprovals.test.jsx`, `frontend/src/test/lessonApprovals.test.js`, `frontend/src/test/LessonLogModal.test.jsx`
+- Tests: `backend/tests/integration/committed/test_lesson_approval.py`, `backend/tests/integration/committed/test_lesson_switches.py`, `backend/tests/integration/committed/test_module_progress.py`, `frontend/src/test/LessonApprovals.test.jsx`, `frontend/src/test/lessonApprovals.test.js`, `frontend/src/test/LessonLogModal.test.jsx`
 
 ## Related Documents
 

@@ -9,6 +9,7 @@ import {
   expectRouteReady,
 } from '../utils/clerk-helpers.js'
 import { createE2eRunKey, E2E_BASE_URL } from '../utils/e2e-config.js'
+import { apiRequest } from '../utils/scheduler-fixtures.js'
 import { revokePendingInvitation } from '../utils/clerk-invitation-cleanup.js'
 
 test.use({ storageState: '.auth/admin.json' })
@@ -334,5 +335,31 @@ test.describe.serial('Member invitations — real Clerk', () => {
     await saveAndExpect(page, 200, 'Guardar alterações')
     await expect(row).toContainText('Convite pendente')
     await expect(row).toContainText('Convite enviado; aguarda aceitação.')
+  })
+})
+
+test.describe('Teacher without an email', () => {
+  test.beforeEach(async ({ page }) => {
+    attachRuntimeGuards(page)
+    await loginAsAdminReal(page)
+    await goTo(page, '/members')
+  })
+
+  test('is created with a process number only and listed as "Sem acesso"', async ({ page }) => {
+    const processNumber = `00${createE2eRunKey()}`
+    await openMemberForm(page)
+    await fillTeacher(page, { name: 'E2E Teacher Without Email', email: '', access: 'scheduler_only' })
+    await page.getByLabel('Número de processo').fill(processNumber)
+    const created = await saveAndExpect(page, 201)
+    try {
+      expect(created.email).toBeNull()
+      expect(created.process_number).toBe(processNumber)
+
+      const row = page.getByRole('row').filter({ hasText: processNumber })
+      await expect(row).toContainText('E2E Teacher Without Email')
+      await expect(row).toContainText('Sem acesso')
+    } finally {
+      await apiRequest(page, 'POST', `/members/${created.id}/remove`)
+    }
   })
 })

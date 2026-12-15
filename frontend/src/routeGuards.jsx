@@ -208,6 +208,10 @@ function MemberGate({ children, capability, requireTeacherId = false, redirectTo
   const foundationCompletionPending = useIsMutating({
     mutationKey: orgQueryKey(FOUNDATION_COMPLETE_ROOT, state.organization?.id),
   }) > 0
+  // True once this gate has rendered the wizard for an incomplete member. The
+  // member and the end of the completion mutation can reach one render together,
+  // so the mutation state alone cannot tell activation from a fresh visit.
+  const [wizardWasShown, setWizardWasShown] = useState(false)
   const { data: member, isLoading: memberLoading, isError, error, refetch } = state.member
   if (!state.isLoaded || !state.sessionLoaded) return <PageLoader />
   if (state.session?.currentTask) return <RedirectToTasks />
@@ -239,10 +243,11 @@ function MemberGate({ children, capability, requireTeacherId = false, redirectTo
   if (foundationWizard) {
     if (isFoundationComplete(member)) {
       return hasMemberCapability(member, 'admin')
-        ? <Navigate to={foundationCompletionPending ? ROUTE_DASHBOARD : ROUTE_SCHOOL_CONFIG} replace />
+        ? <Navigate to={foundationCompletionPending || wizardWasShown ? ROUTE_DASHBOARD : ROUTE_SCHOOL_CONFIG} replace />
         : <Navigate to={getDefaultRouteForMember(member)} replace />
     }
     const canRunWizard = hasMemberCapability(member, 'admin') && member.can_manage_foundation === true
+    if (canRunWizard && !wizardWasShown) setWizardWasShown(true)
     return canRunWizard
       ? children ?? <Outlet />
       : <Navigate to={ROUTE_FOUNDATION_WAITING} replace />

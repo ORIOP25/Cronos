@@ -681,8 +681,15 @@ class Teacher(Base):
     )
     minimum_presence_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     maximum_presence_gap_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    # Text so leading zeros survive; identifies the teacher in the school's files.
+    process_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     __table_args__ = (
+        UniqueConstraint("organization_id", "process_number", name="uq_teacher_org_process_number"),
+        CheckConstraint(
+            "process_number IS NULL OR btrim(process_number) <> ''",
+            name="ck_teacher_process_number_not_blank",
+        ),
         CheckConstraint(
             "minimum_presence_hours BETWEEN 1 AND 12",
             name="ck_teacher_minimum_presence_hours_range",
@@ -708,8 +715,8 @@ class OrganizationMembership(Base):
     organization_id: Mapped[int] = mapped_column(
         ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
     )
-    account_id: Mapped[int] = mapped_column(
-        ForeignKey(FK_USER_ID, ondelete="CASCADE"), nullable=False, index=True
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey(FK_USER_ID, ondelete="CASCADE"), nullable=True, index=True
     )
     organization_display_name: Mapped[str] = mapped_column(String(150), nullable=False)
     lifecycle_status: Mapped[MembershipLifecycleStatus] = mapped_column(
@@ -758,7 +765,9 @@ class OrganizationMembership(Base):
     )
 
     organization: Mapped["Organization"] = relationship()
-    account: Mapped["User"] = relationship(back_populates="memberships", foreign_keys=[account_id])
+    account: Mapped[Optional["User"]] = relationship(
+        back_populates="memberships", foreign_keys=[account_id]
+    )
     teacher_profile: Mapped[Optional["Teacher"]] = relationship(
         back_populates="organization_membership", uselist=False
     )
@@ -808,6 +817,11 @@ class OrganizationMembership(Base):
         CheckConstraint(
             "access_status != 'active' OR account_id IS NOT NULL",
             name="ck_membership_active_has_account",
+        ),
+        # IS NOT DISTINCT FROM: with "=" a missing mode gives NULL and the check would pass.
+        CheckConstraint(
+            "account_id IS NOT NULL OR teacher_access_mode IS NOT DISTINCT FROM 'scheduler_only'",
+            name="ck_membership_account_required",
         ),
         CheckConstraint("can_admin OR can_teach", name="ck_membership_has_capability"),
         CheckConstraint(
@@ -1368,6 +1382,19 @@ class OrganizationSettings(Base):
     )
     public_timetable_token: Mapped[str | None] = mapped_column(
         String(32), nullable=True, unique=True
+    )
+    lesson_logs_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    lesson_approval_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "lesson_logs_enabled OR NOT lesson_approval_enabled",
+            name="ck_org_settings_logs_off_approval_off",
+        ),
     )
 
     organization: Mapped["Organization"] = relationship(back_populates="settings")

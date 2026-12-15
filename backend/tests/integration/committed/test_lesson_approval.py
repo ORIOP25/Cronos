@@ -191,6 +191,9 @@ async def test_teacher_cannot_change_an_approved_lesson(db_session, async_client
         )
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["code"] == "lesson_approved"
+        assert response.json()["detail"]["message"] == (
+            "Esta aula já foi aprovada. Peça ao administrador para a corrigir."
+        )
 
     log = await _log_of(db_session, lesson.id)
     assert log.status == "COMPLETED"
@@ -218,11 +221,19 @@ async def test_administrator_completion_is_approved_and_credited_at_once(db_sess
     assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
 
 
-async def _joint_substitution(db_session, *, prefix: str):
+async def _joint_substitution(db_session, *, prefix: str, switches_off: bool = False):
     """A joint lesson whose two classes are covered by one joint substitute subject."""
     seed, class_b, assignment_b, _group = await seed_joint_pair(
         db_session, clerk_user_id=f"{prefix}_admin", clerk_org_id=f"{prefix}_org"
     )
+    if switches_off:
+        db_session.add(
+            models.OrganizationSettings(
+                organization_id=seed.organization.id,
+                lesson_logs_enabled=False,
+                lesson_approval_enabled=False,
+            )
+        )
     seed.year.timezone = "UTC"
     version = await add_version(db_session, seed, status="ACTIVE")
     lesson_a, _lesson_b = await add_joint_lesson(

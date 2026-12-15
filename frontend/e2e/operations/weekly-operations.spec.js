@@ -168,3 +168,52 @@ test('teacher records an occurrence in advance and the admin decides it once', a
     await teacherContext.close()
   }
 })
+
+// Runs after the test above, on the schedule it published (the file runs in order).
+test('with lesson logs off the approvals menu goes away and a lesson cannot be logged', async ({ page, browser }) => {
+  test.setTimeout(180_000)
+  attachRuntimeGuards(page)
+  allowApiFailure(page, { status: 409, url: '/log' })
+  await loginAsAdminReal(page)
+  await goTo(page, '/dashboard')
+  const menu = page.getByRole('navigation', { name: 'Navegação da aplicação' })
+  await expect(menu.getByRole('link', { name: 'Aprovação de aulas', exact: true })).toBeVisible()
+
+  const teacherContext = await browser.newContext()
+  try {
+    const teacherPage = await teacherContext.newPage()
+    attachRuntimeGuards(teacherPage)
+    allowApiFailure(teacherPage, { status: 409, url: '/log' })
+    await loginAsTeacherReal(teacherPage)
+    const horizon = await apiRequest(teacherPage, 'GET', '/schedule/me/horizon')
+    const week = await firstPublishedWeek(teacherPage, horizon)
+    const lesson = week.rows.at(-1)
+
+    try {
+      await goTo(page, '/config')
+      await page.getByRole('tab', { name: 'Sumários e aprovação', exact: true }).click()
+      const saved = page.waitForResponse((response) => isApi(response, 'school/settings/', 'POST'))
+      const logsSwitch = page.getByLabel('Sumários no Cronos', { exact: true })
+      await logsSwitch.click()
+      await expect(logsSwitch).not.toBeChecked()
+      expect((await saved).status()).toBe(200)
+      await expect(page.getByLabel('Aprovação de aulas', { exact: true })).toBeDisabled()
+      await expect(menu.getByRole('link', { name: 'Aprovação de aulas', exact: true })).toHaveCount(0)
+
+      await openTeacherWeek(teacherPage, horizon, week.weekStart)
+      const dialog = await openLessonRecord(teacherPage, lesson, 'Planeado')
+      await expect(dialog.getByText('Os sumários estão desligados nesta escola. Só pode comunicar uma falta.', { exact: true })).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Aula dada', exact: true })).toHaveCount(0)
+      await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click()
+
+      await expect(apiRequest(teacherPage, 'PUT', `/schedule/lessons/${lesson.scheduler_lesson_id}/log`,
+        { status: 'COMPLETED', summary: 'CI', notes: '' })).rejects.toThrow('lesson_logs_disabled')
+    } finally {
+      await apiRequest(page, 'POST', '/school/settings/', { lesson_logs_enabled: true, lesson_approval_enabled: true })
+    }
+    await page.reload()
+    await expect(menu.getByRole('link', { name: 'Aprovação de aulas', exact: true })).toBeVisible()
+  } finally {
+    await teacherContext.close()
+  }
+})

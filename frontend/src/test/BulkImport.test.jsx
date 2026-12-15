@@ -251,7 +251,7 @@ describe('BulkImport', () => {
     expect(screen.getByText('Disponibilidade dos professores')).toBeInTheDocument()
     expect(
       screen.getByText(
-        'O email identifica o professor. O nome serve só para ler o ficheiro.',
+        'O email identifica o professor; sem email, escreva o número de processo. O nome serve só para ler o ficheiro.',
       ),
     ).toBeInTheDocument()
     expect(within(cardFor('Disponibilidade dos professores')).getByText('Sem ficheiro')).toBeInTheDocument()

@@ -196,6 +196,7 @@ async def upsert_operational_lesson_log(
         payload=payload,
         now_utc=datetime.now(UTC),
         requires_approval=not is_admin,
+        enforce_switches=True,
     )
 
 
@@ -229,4 +230,5 @@ async def upsert_scheduler_v1_lesson_log(
         planning_relevant=payload.status == "OCCURRENCE",
         absent_class_ids=payload.absent_class_ids,
         requires_approval=not is_admin,
+        enforce_switches=True,
     )

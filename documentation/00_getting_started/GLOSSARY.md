@@ -26,6 +26,8 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Aula conjunta** | Joint lesson | A lesson of a joint group, taught to every member class at the same time, by one teacher, in one room. Each member class has one sibling lesson row. |
 | **Módulo conjunto** | Joint module | A module of a joint lesson group. It must be selected on every member class and is taught to all of them together. |
 | **Sumário** | Lesson Log | Formal record of lesson execution, topics taught, and student attendance entered by a teacher. |
+| **Sumários no Cronos** | Lesson logs switch | School switch in `/config`. Off means nobody records "Aula dada" in Cronos. Turning it off also turns off Aprovação de aulas. |
+| **Aprovação de aulas** | Lesson approval switch | School switch in `/config`. Off means a teacher's "Aula dada" counts at once, without administrator approval. |
 | **Falta** | Absence | Record of teacher absence for a scheduled lesson block. |
 | **Substituição** | Cover / Substitution | Arrangement assigning a replacement teacher or subject to an absence block. |
 | **Bloco** | Schedule Block | A dated timeslot assigned to a class, subject, teacher, and room. |

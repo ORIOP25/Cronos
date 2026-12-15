@@ -120,6 +120,7 @@ DESC_HOURS_TOTAL = "Carga horária total do módulo"
 class TeacherBase(BaseModel):
     name: str
     email: EmailStr | None = None
+    process_number: str | None = None
 
 
 class TeacherRead(TeacherBase):
@@ -193,14 +194,27 @@ class ClientErrorReport(BaseModel):
     revision: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
 
 
+ProcessNumber = Annotated[str | None, Field(None, max_length=40)]
+
+
+def _blank_to_none(value: Any) -> Any:
+    """Trim text; an empty or blank value means "not given"."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
 class MemberCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     organization_display_name: str = Field(..., min_length=1, max_length=150)
-    email: EmailStr
+    email: EmailStr | None = None
+    process_number: ProcessNumber = None
     capabilities: list[MemberCapabilityLiteral] = Field(..., min_length=1)
     teacher_access_mode: TeacherAccessModeLiteral | None = None
     subject_ids: list[int] = Field(default_factory=list, description=DESC_SUBJECT_IDS)
+
+    _trim_blanks = field_validator("email", "process_number", mode="before")(_blank_to_none)
 
     @model_validator(mode="after")
     def validate_member_shape(self):
@@ -213,6 +227,11 @@ class MemberCreate(BaseModel):
             raise ValueError("teacher_access_mode só pode ser usado para professores")
         if "admin" in caps and self.teacher_access_mode == "scheduler_only":
             raise ValueError("Administrador requer acesso à plataforma")
+        if self.teacher_access_mode == "scheduler_only":
+            if not (self.email or self.process_number):
+                raise ValueError("Indique o email ou número de processo")
+        elif not self.email:
+            raise ValueError("O email é obrigatório para quem tem acesso à aplicação")
         return self
 
 
@@ -221,10 +240,13 @@ class MemberUpdate(BaseModel):
 
     organization_display_name: str | None = Field(None, min_length=1, max_length=150)
     email: EmailStr | None = None
+    process_number: ProcessNumber = None
     capabilities: list[MemberCapabilityLiteral] | None = Field(None, min_length=1)
     teacher_access_mode: TeacherAccessModeLiteral | None = None
     subject_ids: list[int] | None = Field(None, description=DESC_SUBJECT_IDS)
     lock_version: int | None = Field(None, ge=1)
+
+    _trim_blanks = field_validator("email", "process_number", mode="before")(_blank_to_none)
 
     @model_validator(mode="after")
     def validate_member_update_shape(self):
@@ -268,10 +290,11 @@ class MemberActionFlags(BaseModel):
 
 class MemberRead(BaseModel):
     id: int
-    account_id: int
+    account_id: int | None = None
     organization_id: int
     organization_display_name: str
-    email: EmailStr
+    email: EmailStr | None = None
+    process_number: str | None = None
     capabilities: list[MemberCapabilityLiteral]
     lifecycle_status: LifecycleStatusLiteral
     access_status: AccessStatusLiteral
@@ -315,6 +338,8 @@ class CurrentMemberRead(BaseModel):
     available_modes: list[Literal["admin", "teacher"]]
     foundation_status: OrganizationFoundationStatus
     can_manage_foundation: bool
+    lesson_logs_enabled: bool = True
+    lesson_approval_enabled: bool = True
 
 
 class SessionBootstrapOrganization(BaseModel):
@@ -1187,6 +1212,8 @@ class OrganizationSettingsUpsert(BaseModel):
     automatic_holidays_enabled: bool | None = Field(
         None, description="Importar feriados nacionais automaticamente"
     )
+    lesson_logs_enabled: bool | None = Field(None, description="Sumários no Cronos")
+    lesson_approval_enabled: bool | None = Field(None, description="Aprovação de aulas")
 
     @staticmethod
     def _validate_school_dates(
@@ -1219,6 +1246,8 @@ class OrganizationSettingsRead(BaseModel):
     preferred_end_date: date | None = None
     repair_stability_window_days: int | None = None
     automatic_holidays_enabled: bool = False
+    lesson_logs_enabled: bool = True
+    lesson_approval_enabled: bool = True
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -2294,6 +2323,7 @@ class DashboardTeacherRank(BaseModel):
 
 class DashboardInsightsResponse(BaseModel):
     as_of_date: date | None = None
+    lesson_logs_enabled: bool = True
     weeks: list[DashboardWeekPulse] = Field(default_factory=list)
     debt_weeks: list[DashboardDebtWeek] = Field(default_factory=list)
     teacher_absence_minutes: list[DashboardTeacherRank] = Field(default_factory=list)

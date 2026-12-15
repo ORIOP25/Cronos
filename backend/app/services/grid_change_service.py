@@ -14,6 +14,7 @@ from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window
 from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.serialization import canonical_json_value, payload_digest
 from app.scheduler.domain.timetable import BreakOverride, build_daily_slots
+from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.jobs import (
     GenerationUnavailable,
     enqueue_grid_change,
@@ -424,8 +425,12 @@ async def analyze_grid_change(
             }
         )
 
-    pending_lessons = await _past_lessons_without_decision(
-        db, organization_id, school_today=school_today
+    # With the lesson logs off nobody records past lessons, so none is waiting (F1-R42).
+    logs_enabled, _approval_enabled = await operations.lesson_switches(db, organization_id)
+    pending_lessons = (
+        await _past_lessons_without_decision(db, organization_id, school_today=school_today)
+        if logs_enabled
+        else []
     )
 
     (

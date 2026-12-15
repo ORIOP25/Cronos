@@ -294,3 +294,61 @@ it('only allows removable members to be selected for bulk removal', async () => 
   await waitFor(() => expect(removeMock).toHaveBeenCalledWith(4))
   expect(removeMock).not.toHaveBeenCalledWith(5)
 })
+
+describe('Members: a teacher without an email', () => {
+  const noEmailTeacher = {
+    id: 21, teacher_id: 5, organization_display_name: 'Rui Sem Email', email: null, process_number: '00123',
+    capabilities: ['teacher'], teacher_access_mode: 'scheduler_only', subject_ids: [],
+    access_status: 'none', lifecycle_status: 'active', lock_version: 3, actions: { can_edit: true },
+  }
+
+  beforeEach(() => {
+    updateMock.mockReset().mockResolvedValue({})
+    useMembersMock.mockReturnValue({ data: { items: [noEmailTeacher] }, isLoading: false, isError: false })
+  })
+
+  it('lists the process number and "Sem acesso", and is found by the number', () => {
+    renderWithRouter(<Members />)
+    const row = screen.getByRole('row', { name: /Rui Sem Email/ })
+    expect(within(row).getByText('00123')).toBeInTheDocument()
+    expect(within(row).getByText('Sem acesso')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Pesquisar por nome, email ou nº de processo'), { target: { value: '0012' } })
+    expect(screen.getByRole('row', { name: /Rui Sem Email/ })).toBeInTheDocument()
+  })
+
+  it('edits the process number and sends it with the member', async () => {
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Número de processo' }), { target: { value: '00456' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar alterações' }))
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({ id: 21, process_number: '00456', email: '' })))
+  })
+
+  it('does not let a member that has an email save with the email blanked', async () => {
+    useMembersMock.mockReturnValue({ data: { items: [{ ...noEmailTeacher, email: 'rui@example.test' }] }, isLoading: false, isError: false })
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Email'), { target: { value: '' } })
+
+    expect(within(dialog).getByText('Não é possível retirar o email a quem já o tem.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Guardar alterações' })).toBeDisabled()
+  })
+
+  it('asks for the email before giving platform access, then sends it for the same member', async () => {
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Acesso do professor' }), { target: { value: 'platform' } })
+    expect(within(dialog).getByText('Indique o email para dar acesso a este professor.')).toBeInTheDocument()
+    const save = within(dialog).getByRole('button', { name: 'Guardar alterações' })
+    expect(save).toBeDisabled()
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Email' }), { target: { value: 'rui@example.test' } })
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 21, email: 'rui@example.test', teacher_access_mode: 'platform', process_number: '00123',
+    })))
+  })
+})

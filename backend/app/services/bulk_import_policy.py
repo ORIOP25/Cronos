@@ -9,7 +9,7 @@ import re
 import unicodedata
 import zipfile
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import time
 from email.utils import parseaddr
@@ -313,6 +313,12 @@ class ExistingTeacher:
     lunch_required: bool = True
     minimum_hours: int | None = None
     max_gap_hours: int | None = None
+    process_number: str | None = None
+
+    @property
+    def identifier(self) -> str:
+        """What the school writes in the files' email column: the email, else the process number."""
+        return self.email or self.process_number or ""
 
 
 @dataclass(frozen=True)
@@ -465,7 +471,20 @@ def normalize_yes_no(value: str) -> bool | None:
 
 
 def _email(value: str) -> str:
-    return _clean(value).lower()
+    """Key of a teacher cell: emails ignore case, process numbers are matched exactly."""
+    cleaned = _clean(value)
+    return cleaned.lower() if "@" in cleaned else cleaned
+
+
+def _unknown_teacher_message(
+    value: str, email_message: str, teachers: Iterable[ExistingTeacher]
+) -> str:
+    """Name the process number in the error when the file gave one instead of an email."""
+    if value and "@" not in value:
+        if any(item.email and item.process_number == value for item in teachers):
+            return "Este professor tem email. Use o email em vez do número de processo."
+        return "Não existe nenhum professor com este número de processo."
+    return email_message
 
 
 def _valid_email(value: str) -> bool:
@@ -496,8 +515,8 @@ AVAILABILITY_RESOURCES: dict[str, AvailabilityResource] = {
         filename="Cronos_DisponibilidadeProfessores_Template.csv",
         fixed_headers=(TEACHER_NAME_HEADER, TEACHER_EMAIL_HEADER, "Dia"),
         fields=("teacher_name", "teacher_email", "day"),
-        values=lambda item: (item.name, item.email),
-        sort_key=lambda item: (item.name.casefold(), _email(item.email)),
+        values=lambda item: (item.name, item.identifier),
+        sort_key=lambda item: (item.name.casefold(), _email(item.identifier)),
     ),
 }
 
@@ -580,7 +599,7 @@ def render_teacher_presence_template(
         writer.writerow(
             [
                 item.name,
-                item.email,
+                item.identifier,
                 "Sim" if item.lunch_required else "Não",
                 "" if item.minimum_hours is None else str(item.minimum_hours),
                 "" if item.max_gap_hours is None else str(item.max_gap_hours),
@@ -1312,7 +1331,7 @@ def _validate_teachers(
     parsed: ParsedResourceFile, snapshot: ImportSnapshot, issues: list[BulkImportIssue]
 ) -> tuple[TeacherImport, ...]:
     groups: dict[str, list[dict]] = defaultdict(list)
-    existing = {_email(item.email) for item in snapshot.teachers}
+    existing = {_email(item.identifier) for item in snapshot.teachers}
     for row in parsed.rows:
         groups[_email(_value(row, "email"))].append(row)
     result = []
@@ -1651,7 +1670,7 @@ def _validate_teacher_availability(
     batch_teachers: tuple[TeacherImport, ...],
     issues: list[BulkImportIssue],
 ) -> tuple[TeacherAvailabilityImport, ...]:
-    existing = {_email(teacher.email): teacher for teacher in snapshot.teachers}
+    existing = {_email(teacher.identifier): teacher for teacher in snapshot.teachers}
     batch_names = {_email(teacher.email): teacher.name for teacher in batch_teachers}
 
     def resolve(row: dict, issues: list[BulkImportIssue]) -> _AvailabilityTarget | None:
@@ -1663,7 +1682,9 @@ def _validate_teacher_availability(
                 _issue(
                     TEACHER_AVAILABILITY,
                     "teacher_reference_missing",
-                    "Não existe nenhum professor com este email.",
+                    _unknown_teacher_message(
+                        email, "Não existe nenhum professor com este email.", snapshot.teachers
+                    ),
                     line=line,
                     field="teacher_email",
                 )
@@ -1770,6 +1791,7 @@ def _teacher_presence_hours(
 def _validate_teacher_presence(
     parsed: ParsedResourceFile,
     known_teacher_emails: set[str],
+    existing_teachers: Iterable[ExistingTeacher],
     issues: list[BulkImportIssue],
 ) -> tuple[TeacherPresenceImport, ...]:
     result = []
@@ -1805,7 +1827,9 @@ def _validate_teacher_presence(
                 _issue(
                     TEACHER_PRESENCE,
                     "teacher_reference_missing",
-                    TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE,
+                    _unknown_teacher_message(
+                        email, TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE, existing_teachers
+                    ),
                     line=line,
                     field="email",
                 )
@@ -1865,7 +1889,7 @@ def validate_import(
         else ()
     )
     teacher_emails = {_email(item.email) for item in teachers}
-    existing_teacher_emails = {_email(item.email) for item in snapshot.teachers}
+    existing_teacher_emails = {_email(item.identifier) for item in snapshot.teachers}
     inferred: dict[str, set[str]] = defaultdict(set)
     for teacher in teachers:
         inferred[teacher.email].update(teacher.competency_subjects)
@@ -1937,7 +1961,9 @@ def validate_import(
 
     known_teacher_emails = teacher_emails | existing_teacher_emails
     teacher_presence = (
-        _validate_teacher_presence(files[TEACHER_PRESENCE], known_teacher_emails, issues)
+        _validate_teacher_presence(
+            files[TEACHER_PRESENCE], known_teacher_emails, snapshot.teachers, issues
+        )
         if TEACHER_PRESENCE in files
         else ()
     )

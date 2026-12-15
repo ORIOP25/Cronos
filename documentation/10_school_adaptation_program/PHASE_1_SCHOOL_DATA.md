@@ -51,7 +51,7 @@ Origem de cada decisão: **(G)** responsável, **(H)** handover, **(D)** deduzid
 | F1-D10 | (H) Ao mudar o professor de um módulo, as horas que faltam passam para o novo. As aulas dadas ficam com quem as deu. |
 | F1-D11 | (T) `scheduler_lesson_v1` guarda o professor da aula (C02). A migração preenche as aulas existentes com o professor atual da atribuição. |
 | F1-D12 | (T) Para a mudança a meio de um módulo, reutilizar o fecho que já existe para módulos retirados (`close_retired_modules`): a atribuição antiga fecha nas horas dadas e a nova fica com o resto. |
-| F1-D13 | (D) Numa aula conjunta, o professor é o mesmo nos módulos conjuntos. Os módulos separados podem ter outro. Substitui a regra J06 das junções. |
+| F1-D13 | (D) Em cada módulo conjunto, o professor é o mesmo em todas as turmas. Módulos conjuntos diferentes podem ter professores diferentes, e os módulos separados também. Substitui a regra J06 das junções. |
 
 ### Importar a DSD (M01, M07)
 
@@ -252,6 +252,7 @@ A importação real precisa de salas e de alunos por turma. Vêm de HO-CFG: pass
 
 ## Related Documents
 
+- [WBS da fase 1](PHASE_1_SCHOOL_DATA_WBS.md)
 - [Fase 2 — Gerar o ano](PHASE_2_GENERATION.md)
 - [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md)
 - [Data Model](../01_system_architecture/DATA_MODEL.md)
