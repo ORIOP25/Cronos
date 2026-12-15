@@ -66,6 +66,7 @@ Read the relevant guide before editing a subsystem:
 | Data, CSV import, bootstrap, seed | [documentation/07_data_and_seed/](documentation/07_data_and_seed/) |
 | Security, tenant isolation, testing, CI | [documentation/08_security_quality/](documentation/08_security_quality/) |
 | Local runtime, deployment, observability, privacy | [documentation/09_ops_observability/](documentation/09_ops_observability/) |
+| School adaptation program: 6 phases, shared contracts, one document per phase | [documentation/10_school_adaptation_program/](documentation/10_school_adaptation_program/) |
 
 ## Documentation rules
 

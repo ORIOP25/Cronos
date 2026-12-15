@@ -29,6 +29,7 @@ Short, controlled sentences reduce ambiguity during development, release, and in
 | Area | Location | Rule |
 | :--- | :--- | :--- |
 | Application guides | `documentation/00_getting_started/` through `documentation/09_ops_observability/` | Describe current behavior. |
+| Program plans | `documentation/10_school_adaptation_program/` | Describe planned behavior. Update the guides when a phase ships. |
 | Cronos agent guidance | `AGENTS.md`, `.agents/skills/cronos-*/` | Describe current engineering contracts. |
 | Claude Code adapters | `.claude/skills/*/` | Repeat the source frontmatter and point to `.agents/skills/`. |
 | Imported skills | `.agents/skills/clerk*`, `grill-me`, `ponytail`, and others | Do not modify. |
