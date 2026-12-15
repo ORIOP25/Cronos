@@ -54,10 +54,14 @@ test('o aluno vê o horário da turma pelo link público, sem professores', asyn
     const lesson = await firstPublishedFutureSlot(page, classId)
 
     const cells = visitor.getByRole('gridcell', { name: new RegExp(lesson.subject.name) })
+    // The response arrives before the grid is drawn: count only a drawn week.
+    const drawnWeek = cells.or(visitor.getByText('Sem aulas nesta semana')).first()
+    await expect(drawnWeek).toBeVisible()
     for (let week = 0; week < MAX_WEEKS && !(await cells.count()); week += 1) {
       const loaded = visitor.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/week'))
       await visitor.getByRole('button', { name: 'Próxima semana', exact: true }).click()
       expect((await loaded).status()).toBe(200)
+      await expect(drawnWeek).toBeVisible()
     }
     await expect(cells.first()).toBeVisible()
     await expect(cells.first()).toContainText(lesson.room.name)
