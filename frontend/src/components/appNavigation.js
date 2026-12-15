@@ -27,6 +27,11 @@ export const ADMIN_NAVIGATION = Object.freeze([
   { path: '/config', label: 'Configuração', icon: cilSettings },
 ])
 
+/** Hides the approvals entry when the school turned lesson approval off. */
+export function visibleNavigation(items, { lessonApprovalEnabled = true } = {}) {
+  return items.filter((item) => lessonApprovalEnabled || item.path !== '/lesson-approvals')
+}
+
 export const TEACHER_NAVIGATION = Object.freeze([
   { path: '/my-availability', label: 'Minha disponibilidade', icon: cilUser },
   { path: ROUTE_MY_SCHEDULES, label: 'Meus horários', icon: cilCalendar },

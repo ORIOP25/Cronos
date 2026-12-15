@@ -51,13 +51,13 @@ export default function DashboardRankings({ insights, progress }) {
           to: `/schedules?teacherId=${row.teacher_id}`,
         }))}
       />
-      <Ranking
+      {insights.lesson_logs_enabled !== false && <Ranking
         title="Professores com mais sumários em falta" testId="ranking-teacher-logs" empty="Todos os sumários estão registados."
         rows={(insights.teacher_missing_logs ?? []).map((row) => ({
           key: row.teacher_id, name: row.teacher_name, value: row.value,
           to: `/schedules?teacherId=${row.teacher_id}`,
         }))}
-      />
+      />}
     </section>
   )
 }

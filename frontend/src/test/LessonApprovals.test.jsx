@@ -5,12 +5,15 @@ import LessonApprovals from '../pages/LessonApprovals'
 import { renderWithRouter } from './testUtils'
 
 const hooks = vi.hoisted(() => ({
+  member: vi.fn(),
   approvals: vi.fn(),
   decide: vi.fn(),
   toastSuccess: vi.fn(),
 }))
 
 vi.mock('react-hot-toast', () => ({ toast: { success: hooks.toastSuccess, error: vi.fn() } }))
+
+vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: hooks.member() }) }))
 
 vi.mock('../features/operations/data', () => ({
   useLessonApprovals: () => hooks.approvals(),
@@ -64,9 +67,22 @@ const pendingLessons = [
 
 describe('LessonApprovals', () => {
   beforeEach(() => {
+    hooks.member.mockReset().mockReturnValue({ lesson_logs_enabled: true, lesson_approval_enabled: true })
     hooks.approvals.mockReset().mockReturnValue({ data: pendingLessons, isLoading: false, isError: false })
     hooks.decide.mockReset().mockResolvedValue({ decided: 2 })
     hooks.toastSuccess.mockReset()
+  })
+
+  it.each([
+    ['approval', { lesson_logs_enabled: true, lesson_approval_enabled: false }],
+    ['lesson logs', { lesson_logs_enabled: false, lesson_approval_enabled: false }],
+  ])('explains that the approval is off and links to the configuration when %s is off', (_name, member) => {
+    hooks.member.mockReturnValue(member)
+    renderWithRouter(<LessonApprovals />)
+
+    expect(screen.getByText('A aprovação de aulas está desligada nesta escola, por isso não há aulas para aprovar.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Abrir a configuração' })).toHaveAttribute('href', '/config')
+    expect(screen.queryByRole('button', { name: /Ana/ })).not.toBeInTheDocument()
   })
 
   it('lists each teacher with pending lessons and the number waiting', () => {

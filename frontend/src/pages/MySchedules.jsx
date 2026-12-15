@@ -13,6 +13,7 @@ import {
 import { useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCurrentMember } from '../features/members/data'
 import { getCurrentWeekMonday, addDays, formatWeekRange, formatDate, toWeekMonday, isAfterDate } from '../utils/formatUtils'
+import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import { getApiErrorPresentation } from '../utils/apiErrors'
 import FailureState from '../components/FailureState'
 
@@ -277,6 +278,7 @@ function MySchedules() {
           key={selectedSlot.operational_block_id ?? selectedSlot.id}
           onClose={() => setSelectedSlot(null)}
           slot={selectedSlot}
+          {...lessonSwitchesOf(currentMember)}
         />
       )}
     </div>

@@ -149,6 +149,19 @@ export function useRegeneratePublicTimetable() {
   return usePublicTimetableMutation(() => apiClient.post('/school/settings/public-timetable/regenerate'))
 }
 
+// The switches are read from the current member, which teachers and the menu also use.
+export function useSaveLessonSwitches() {
+  const orgId = useOrganizationId()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload) => apiClient.post('/school/settings/', payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(orgQueryKey(RESOURCES.settings, orgId), data)
+      void invalidateOrgQueries(queryClient, orgId, ['current-member', 'dashboard'])
+    },
+  })
+}
+
 export function useSoftResetSchoolYear() {
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()

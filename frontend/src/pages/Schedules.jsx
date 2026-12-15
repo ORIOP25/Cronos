@@ -18,7 +18,8 @@ import {
 import { usePrevalidation } from '../features/readiness/data'
 import { useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCalendarEvents } from '../features/schoolConfig/data'
-import { useTeachers } from '../features/members/data'
+import { useCurrentMember, useTeachers } from '../features/members/data'
+import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import LessonLogModal from '../components/LessonLogModal'
@@ -416,6 +417,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           onClose={() => setAdminLessonLogSlot(null)}
           slot={adminLessonLogSlot}
           isAdmin
+          {...lessonSwitchesOf(currentMember)}
           readOnly={readOnly}
           allowedActions={allowedActions}
           referenceDate={referenceDate}
