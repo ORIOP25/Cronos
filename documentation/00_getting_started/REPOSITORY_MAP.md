@@ -42,7 +42,7 @@ MeuProjeto/
 │   │   ├── schemas.py            # Pydantic data schemas
 │   │   ├── services/             # Business logic and domain services
 │   │   └── scheduler/            # Scheduler domain and infrastructure adapters
-│   ├── railway/                  # Railway service deployment definitions
+│   ├── railway/                  # Reference for the Railway service settings
 │   │   └── *.json                # api, bootstrap, supervisor, and worker services
 │   ├── scripts/                  # Database provisioning, audits, privacy, and E2E preparation
 │   ├── tests/                    # Pytest test suite
@@ -301,7 +301,7 @@ Invariants: Turnstile is verified before any send; the honeypot returns `204` si
 - Onboarding API: `backend/app/api/v1/endpoints/session.py`, `backend/app/api/v1/endpoints/foundation.py`, `backend/app/api/v1/endpoints/readiness.py`
 - Onboarding services: `backend/app/services/foundation_service.py`, `backend/app/services/school_readiness_service.py`, `backend/app/services/dashboard_service.py`
 - Compose configurations: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.ci.yml`, `docker-compose.test.yml`
-- Railway service definitions: `backend/railway/*.json` (supervisor is a dashboard reference)
+- Reference for the Railway service settings: `backend/railway/*.json`
 - Sample CSV import set: `documentation/07_data_and_seed/sample_import_48_classes/`
 
 ## Related Documents
