@@ -3,6 +3,7 @@
 from app.scheduler.domain.class_curriculum import (
     ClassModule,
     ClassRequirement,
+    replacement_teacher,
     requirements_by_teacher,
 )
 
@@ -100,3 +101,14 @@ def test_a_retired_sequence_never_collides_with_a_class_order():
     sequences = [row.sequence for row in result[A]]
     assert rows(result, A)[1] == (2, 1500, True)
     assert len(set(sequences)) == 2
+
+
+def test_the_only_assignment_goes_to_the_only_new_owner():
+    assert replacement_teacher([module(1, teacher=B), module(2, teacher=B)], {A}) == B
+
+
+def test_no_replacement_when_the_owner_already_has_an_assignment_or_owners_differ():
+    assert replacement_teacher([module(1, teacher=A)], {A}) is None
+    assert replacement_teacher([module(1, teacher=B), module(2, teacher=A)], {A}) is None
+    assert replacement_teacher([module(1, teacher=B)], {A, 13}) is None
+    assert replacement_teacher([module(1, teacher=B, selected=False)], {A}) is None

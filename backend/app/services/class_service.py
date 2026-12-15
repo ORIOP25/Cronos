@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import and_, delete, func, select
@@ -164,25 +165,65 @@ async def _get_class_by_course_and_org(
     return result.scalars().first()
 
 
+@dataclass(frozen=True)
+class _ClassModule:
+    """A selected module with the hours and order of its class.
+
+    A value the class did not set inherits the catalogue.
+    """
+
+    id: int
+    name: str
+    code: str | None
+    hours_total: float
+    order: int
+
+
 async def _selected_module_map(
     db: AsyncSession, organization_id: int, link_ids: list[int]
-) -> dict[int, set[int]]:
-    """Módulos marcados por ligação turma-disciplina, numa só consulta."""
+) -> dict[int, dict[int, tuple[int | None, int | None]]]:
+    """Módulos marcados por ligação turma-disciplina, numa só consulta.
+
+    Cada módulo traz as horas (minutos) e a ordem próprias da turma, ou ``None``.
+    """
     if not link_ids:
         return {}
     result = await db.execute(
         select(
             models.class_subject_module.c.class_subject_link_id,
             models.class_subject_module.c.module_id,
+            models.class_subject_module.c.required_minutes,
+            models.class_subject_module.c.order,
         ).where(
             models.class_subject_module.c.organization_id == organization_id,
             models.class_subject_module.c.class_subject_link_id.in_(link_ids),
         )
     )
-    selected: dict[int, set[int]] = {}
-    for link_id, module_id in result.all():
-        selected.setdefault(link_id, set()).add(module_id)
+    selected: dict[int, dict[int, tuple[int | None, int | None]]] = {}
+    for link_id, module_id, minutes, order in result.all():
+        selected.setdefault(link_id, {})[module_id] = (minutes, order)
     return selected
+
+
+def selected_class_modules(
+    subject: models.Subject, selection: dict[int, tuple[int | None, int | None]]
+) -> list[_ClassModule]:
+    """The selected modules of a subject with the hours and order of the class."""
+    modules = []
+    for module in subject.modules:
+        if module.id not in selection:
+            continue
+        minutes, order = selection[module.id]
+        modules.append(
+            _ClassModule(
+                id=module.id,
+                name=module.name,
+                code=module.code,
+                hours_total=(module.required_minutes if minutes is None else minutes) / 60,
+                order=module.order if order is None else order,
+            )
+        )
+    return modules
 
 
 async def _subject_catalogue_with_selection(
@@ -621,8 +662,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         subject = link.subject
         if not subject:
             continue
-        selected_ids = selected_map.get(link.id, set())
-        selected_modules = [module for module in subject.modules if module.id in selected_ids]
+        selected_modules = selected_class_modules(subject, selected_map.get(link.id, {}))
         response["subjects"].append(
             _build_subject_with_progress(subject, selected_modules, progress_map)
         )
@@ -689,8 +729,7 @@ async def update_class_progress(
         module.id: module.hours_total
         for link in links
         if link.subject is not None
-        for module in link.subject.modules
-        if module.id in selected_map.get(link.id, set())
+        for module in selected_class_modules(link.subject, selected_map.get(link.id, {}))
     }
 
     for update in progress_updates:

@@ -97,6 +97,42 @@ class SchoolReadinessService:
                 membership_alias.can_teach.is_(True),
             )
         )
+        # A teacher chosen for one module of the link must be competent too.
+        owner_teacher = aliased(models.Teacher)
+        owner_membership = aliased(models.OrganizationMembership)
+        owner_competent = exists(
+            select(1)
+            .select_from(owner_teacher)
+            .join(
+                owner_membership,
+                owner_membership.id == owner_teacher.organization_membership_id,
+            )
+            .where(
+                owner_teacher.organization_id == organization_id,
+                owner_teacher.id == models.class_subject_module.c.teacher_id,
+                owner_membership.organization_id == organization_id,
+                owner_membership.lifecycle_status == models.MembershipLifecycleStatus.active,
+                owner_membership.can_teach.is_(True),
+                exists(
+                    select(1).where(
+                        models.teacher_subject_link.c.organization_id == organization_id,
+                        models.teacher_subject_link.c.teacher_id
+                        == models.class_subject_module.c.teacher_id,
+                        models.teacher_subject_link.c.subject_id == link_alias.subject_id,
+                    )
+                ),
+            )
+        )
+        unfit_module_owner = exists(
+            select(1)
+            .select_from(models.class_subject_module)
+            .where(
+                models.class_subject_module.c.organization_id == organization_id,
+                models.class_subject_module.c.class_subject_link_id == link_alias.id,
+                models.class_subject_module.c.teacher_id.is_not(None),
+                ~owner_competent,
+            )
+        )
         competent_link = (
             valid_link
             & link_alias.teacher_id.is_not(None)
@@ -108,6 +144,7 @@ class SchoolReadinessService:
                     models.teacher_subject_link.c.subject_id == link_alias.subject_id,
                 )
             )
+            & ~unfit_module_owner
         )
         active_teacher = exists(
             select(1)

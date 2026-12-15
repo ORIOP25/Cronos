@@ -19,6 +19,16 @@ from app.scheduler.domain.serialization import (
 from app.services import grid_version_service
 
 
+def _own_module_values(row) -> dict[str, int]:
+    """The teacher, hours and order a class gave a module. Empty values stay out of the digest."""
+    own = {
+        "teacher_id": row.teacher_id,
+        "required_minutes": row.required_minutes,
+        "order": row.order,
+    }
+    return {name: value for name, value in own.items() if value is not None}
+
+
 class SchedulerFingerprintError(RuntimeError):
     pass
 
@@ -227,8 +237,41 @@ class SchedulerFingerprintService:
             if class_ids
             else []
         )
+        link_ids = {row.id for row in assignment_rows}
+        selection_rows = (
+            (
+                await self._db.execute(
+                    select(
+                        models.ClassSubjectLink.class_id,
+                        models.ClassSubjectLink.subject_id,
+                        models.ClassSubjectLink.grade_level,
+                        models.class_subject_module.c.module_id,
+                        models.class_subject_module.c.teacher_id,
+                        models.class_subject_module.c.required_minutes,
+                        models.class_subject_module.c.order,
+                    )
+                    .select_from(models.class_subject_module)
+                    .join(
+                        models.ClassSubjectLink,
+                        and_(
+                            models.ClassSubjectLink.organization_id
+                            == models.class_subject_module.c.organization_id,
+                            models.ClassSubjectLink.id
+                            == models.class_subject_module.c.class_subject_link_id,
+                        ),
+                    )
+                    .where(
+                        models.class_subject_module.c.organization_id == organization_id,
+                        models.class_subject_module.c.class_subject_link_id.in_(link_ids),
+                    )
+                )
+            ).all()
+            if link_ids
+            else []
+        )
         subject_ids = {row.subject_id for row in assignment_rows}
         teacher_ids = {row.teacher_id for row in assignment_rows if row.teacher_id is not None}
+        teacher_ids |= {row.teacher_id for row in selection_rows if row.teacher_id is not None}
         teacher_rows = (
             (
                 await self._db.execute(
@@ -305,35 +348,6 @@ class SchedulerFingerprintService:
             else []
         )
         module_ids = {row.id for row in module_rows}
-        link_ids = {row.id for row in assignment_rows}
-        selection_rows = (
-            (
-                await self._db.execute(
-                    select(
-                        models.ClassSubjectLink.class_id,
-                        models.ClassSubjectLink.subject_id,
-                        models.ClassSubjectLink.grade_level,
-                        models.class_subject_module.c.module_id,
-                    )
-                    .select_from(models.class_subject_module)
-                    .join(
-                        models.ClassSubjectLink,
-                        and_(
-                            models.ClassSubjectLink.organization_id
-                            == models.class_subject_module.c.organization_id,
-                            models.ClassSubjectLink.id
-                            == models.class_subject_module.c.class_subject_link_id,
-                        ),
-                    )
-                    .where(
-                        models.class_subject_module.c.organization_id == organization_id,
-                        models.class_subject_module.c.class_subject_link_id.in_(link_ids),
-                    )
-                )
-            ).all()
-            if link_ids
-            else []
-        )
         progress_rows = (
             (
                 await self._db.execute(
@@ -705,6 +719,7 @@ class SchedulerFingerprintService:
                     "subject_id": row.subject_id,
                     "grade_level": row.grade_level,
                     "module_id": row.module_id,
+                    **_own_module_values(row),
                 }
                 for row in sorted(
                     selection_rows,

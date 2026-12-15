@@ -658,9 +658,12 @@ def _get_class_progress(
         )
         .scalar_subquery()
     )
+    # Minutes given per class, subject and module: a class subject can have one
+    # assignment for each teacher of its modules, so the credit is summed across them.
     ledger = (
         select(
-            CurricularExecution.assignment_id.label("assignment_id"),
+            CurricularAssignment.class_id.label("class_id"),
+            CurricularAssignment.subject_id.label("subject_id"),
             CurricularExecutionCredit.module_id.label("module_id"),
             func.sum(CurricularExecutionCredit.delta_minutes).label("minutes"),
         )
@@ -669,8 +672,18 @@ def _get_class_progress(
             (CurricularExecution.id == CurricularExecutionCredit.execution_id)
             & (CurricularExecution.organization_id == organization_id),
         )
+        .join(
+            CurricularAssignment,
+            (CurricularAssignment.id == CurricularExecution.assignment_id)
+            & (CurricularAssignment.organization_id == organization_id)
+            & (CurricularAssignment.school_year_id == active_year),
+        )
         .where(CurricularExecutionCredit.organization_id == organization_id)
-        .group_by(CurricularExecution.assignment_id, CurricularExecutionCredit.module_id)
+        .group_by(
+            CurricularAssignment.class_id,
+            CurricularAssignment.subject_id,
+            CurricularExecutionCredit.module_id,
+        )
         .subquery()
     )
     rows = db.execute(
@@ -681,7 +694,15 @@ def _get_class_progress(
             models.Course.id,
             models.Course.name,
             func.coalesce(func.sum(ledger.c.minutes), 0),
-            func.coalesce(func.sum(models.Module.required_minutes), 0),
+            func.coalesce(
+                func.sum(
+                    func.coalesce(
+                        models.class_subject_module.c.required_minutes,
+                        models.Module.required_minutes,
+                    )
+                ),
+                0,
+            ),
         )
         .select_from(models.Class)
         .join(models.Course, models.Class.course_id == models.Course.id)
@@ -707,15 +728,9 @@ def _get_class_progress(
             & (models.Module.id == models.class_subject_module.c.module_id),
         )
         .outerjoin(
-            CurricularAssignment,
-            (CurricularAssignment.organization_id == organization_id)
-            & (CurricularAssignment.class_id == models.Class.id)
-            & (CurricularAssignment.subject_id == models.ClassSubjectLink.subject_id)
-            & (CurricularAssignment.school_year_id == active_year),
-        )
-        .outerjoin(
             ledger,
-            (ledger.c.assignment_id == CurricularAssignment.id)
+            (ledger.c.class_id == models.Class.id)
+            & (ledger.c.subject_id == models.ClassSubjectLink.subject_id)
             & (ledger.c.module_id == models.Module.id),
         )
         .where(models.Class.organization_id == organization_id, models.Class.is_archived.is_(False))

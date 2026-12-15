@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from uuid import uuid4
 
@@ -10,7 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app import models
-from app.scheduler.domain.class_curriculum import ClassRequirement, requirements_by_teacher
+from app.scheduler.domain.class_curriculum import (
+    ClassRequirement,
+    replacement_teacher,
+    requirements_by_teacher,
+)
 from app.scheduler.domain.debt import (
     DebtBalance,
     DebtClaim,
@@ -30,7 +35,11 @@ from app.scheduler.domain.demand import (
     remaining_minutes,
 )
 from app.scheduler.domain.projection import ModuleRequirement
-from app.scheduler.infrastructure.class_modules import ClassSubjectKey, load_class_modules
+from app.scheduler.infrastructure.class_modules import (
+    ClassSubjectKey,
+    ClassSubjectModules,
+    load_class_modules,
+)
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -1096,6 +1105,33 @@ async def _class_subject_assignments(
     return teachers, keys, dict(siblings)
 
 
+def _apply_replacements(
+    live: dict[ClassSubjectKey, ClassSubjectModules],
+    teachers: dict[int, int],
+    siblings: dict[ClassSubjectKey, dict[int, int]],
+) -> None:
+    """Read the only assignment of a class subject as the next sync will leave it.
+
+    A new owner of every selected module takes the assignment. A module nobody owns stays
+    with the assignment that exists, so a class subject without a teacher keeps its plan.
+    """
+    for key, by_teacher in siblings.items():
+        if key not in live:
+            continue
+        owner = replacement_teacher(live[key].modules, by_teacher)
+        if owner is not None:
+            (assignment_id,) = by_teacher.values()
+            siblings[key] = {owner: assignment_id}
+            teachers[assignment_id] = owner
+        elif len(by_teacher) == 1:
+            (teacher_id,) = by_teacher
+            modules = tuple(
+                replace(module, teacher_id=teacher_id) if module.teacher_id is None else module
+                for module in live[key].modules
+            )
+            live[key] = replace(live[key], modules=modules)
+
+
 def _given_by_teacher(
     siblings: Mapping[int, int], executed: Mapping[int, Mapping[int, int]]
 ) -> dict[int, Mapping[int, int]]:
@@ -1132,6 +1168,7 @@ async def load_planning_requirements(
         db, organization_id, sorted({*identifiers, *every_assignment}), requirements=requirements
     )
     live = await load_class_modules(db, organization_id, keys=set(keys.values()))
+    _apply_replacements(live, teachers, siblings)
     fallback = [aid for aid in identifiers if keys.get(aid) not in live]
     retired = await _load_retired_modules(db, organization_id, fallback) if fallback else {}
     owned: dict[ClassSubjectKey, dict[int, tuple[ClassRequirement, ...]]] = {}
@@ -1267,6 +1304,7 @@ async def reconcile_assignment_requirements(
     live = await load_class_modules(db, organization_id, keys={key})
     if key not in live:
         return
+    _apply_replacements(live, teachers, siblings)
     executed = await load_executed_minutes(db, organization_id, list(siblings[key].values()))
     credited = await load_credited_modules(db, organization_id, [assignment_id])
     teacher_id = teachers[assignment_id]

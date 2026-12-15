@@ -16,7 +16,7 @@ from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.scheduler.domain.class_curriculum import requirements_by_teacher
+from app.scheduler.domain.class_curriculum import replacement_teacher, requirements_by_teacher
 from app.scheduler.infrastructure.class_modules import (
     ClassSubjectKey,
     ClassSubjectModules,
@@ -126,10 +126,9 @@ def _move_the_only_assignment(
 
     The assignment keeps its history and debts; the ledger replays under the new teacher.
     """
-    owners = {module.teacher_id for module in class_subject.selected if module.teacher_id}
-    if len(assignments) == 1 and len(owners) == 1 and owners.isdisjoint(assignments):
+    owner = replacement_teacher(class_subject.modules, assignments.keys())
+    if owner is not None:
         (teacher_id,) = assignments
-        (owner,) = owners
         assignments[owner] = assignments.pop(teacher_id)
         assignments[owner].teacher_id = owner
 

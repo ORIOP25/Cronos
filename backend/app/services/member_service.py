@@ -391,6 +391,34 @@ async def _load_member(
     return await db.scalar(query)
 
 
+def _module_owners(organization_id: int, teacher_ids: list[int], *, live_only: bool = False):
+    """Teachers chosen for a module of a class, the same reference as a class link teacher.
+
+    ``live_only`` keeps the modules of a link that still applies: an unarchived class
+    at the grade level of the link.
+    """
+    selection = models.class_subject_module
+    query = select(selection.c.teacher_id.label("teacher_id")).where(
+        selection.c.organization_id == organization_id,
+        selection.c.teacher_id.in_(teacher_ids),
+    )
+    if live_only:
+        query = (
+            query.join(
+                models.ClassSubjectLink,
+                models.ClassSubjectLink.id == selection.c.class_subject_link_id,
+            )
+            .join(models.Class, models.Class.id == models.ClassSubjectLink.class_id)
+            .where(
+                models.ClassSubjectLink.organization_id == organization_id,
+                models.Class.organization_id == organization_id,
+                models.Class.is_archived.is_(False),
+                models.ClassSubjectLink.grade_level == models.Class.grade_level,
+            )
+        )
+    return query
+
+
 async def _teacher_ids_with_history(
     db: AsyncSession, organization_id: int, teacher_ids: list[int]
 ) -> set[int]:
@@ -418,7 +446,8 @@ async def _teacher_ids_with_history(
                 column.in_(teacher_ids),
             )
             for column in columns
-        )
+        ),
+        _module_owners(organization_id, teacher_ids),
     ).subquery()
     rows = await db.execute(select(history.c.teacher_id).distinct())
     return set(rows.scalars().all())
@@ -460,6 +489,7 @@ async def _teacher_ids_with_scheduler_references(
             models.OperationalScheduleBlock.teacher_id.in_(teacher_ids),
             models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
         ),
+        _module_owners(organization_id, teacher_ids, live_only=True),
     ]
     rows = await db.execute(union_all(*references))
     return {row[0] for row in rows.all() if row[0] is not None}

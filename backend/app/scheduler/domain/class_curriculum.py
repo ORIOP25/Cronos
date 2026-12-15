@@ -13,7 +13,7 @@ replayable; the planning view closes it at the minutes it gave.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass
 
 
@@ -38,6 +38,20 @@ class ClassRequirement:
     sequence: int
     required_minutes: int
     planned: bool
+
+
+def replacement_teacher(
+    modules: Sequence[ClassModule], assignment_teachers: Collection[int]
+) -> int | None:
+    """The teacher that takes over the only assignment of a class subject.
+
+    When the class subject has one assignment and every selected module now belongs to
+    one other teacher, the assignment moves to that teacher, with its history.
+    """
+    owners = {module.teacher_id for module in modules if module.selected and module.teacher_id}
+    if len(assignment_teachers) != 1 or len(owners) != 1 or owners & set(assignment_teachers):
+        return None
+    return next(iter(owners))
 
 
 def requirements_by_teacher(
