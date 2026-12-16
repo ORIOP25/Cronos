@@ -21,11 +21,15 @@ from app.services import joint_lesson_policy as policy
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 JOINT_ENTITY_TYPE = "JOINT_LESSON_GROUP"
-_STARTED_CODES = (policy.JOINT_MODULE_STARTED, policy.JOINT_CLASS_STARTED)
+_CONFLICT_CODES = (
+    policy.JOINT_MODULE_STARTED,
+    policy.JOINT_CLASS_STARTED,
+    policy.JOINT_MODULE_VALUES_DIFFER,
+)
 
 
 def _raise_violation(violation: policy.JointRuleViolation) -> None:
-    kind = "conflict" if violation.code in _STARTED_CODES else "bad_request"
+    kind = "conflict" if violation.code in _CONFLICT_CODES else "bad_request"
     raise AppError(kind=kind, code=violation.code, detail=violation.message)
 
 
@@ -131,6 +135,39 @@ async def _selected_modules_by_link(
     for link_id, module_id in rows.all():
         selected[link_id].add(module_id)
     return selected
+
+
+async def _joint_module_values(
+    db: AsyncSession,
+    organization_id: int,
+    link_ids: list[int],
+    module_ids: list[int],
+    group_teacher_id: int,
+) -> dict[int, list[tuple[int | None, int]]]:
+    """Effective ``(teacher, minutes)`` of each joint module in each member class (W01).
+
+    A module without its own teacher takes the group teacher, which the write puts on
+    the link; a module without its own hours takes the catalogue hours.
+    """
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.module_id,
+            selection.c.teacher_id,
+            func.coalesce(selection.c.required_minutes, models.Module.required_minutes),
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            selection.c.module_id.in_(module_ids),
+            models.Module.organization_id == organization_id,
+        )
+    )
+    values: dict[int, list[tuple[int | None, int]]] = defaultdict(list)
+    for module_id, teacher_id, minutes in rows.all():
+        values[module_id].append((teacher_id or group_teacher_id, minutes))
+    return values
 
 
 async def _joined_group_by_link(
@@ -450,6 +487,20 @@ async def _replace_modules(
         )
 
 
+async def _check_module_values(
+    db: AsyncSession,
+    organization_id: int,
+    link_ids: list[int],
+    module_ids: list[int],
+    module_names: dict[int, str],
+    group_teacher_id: int,
+) -> None:
+    values = await _joint_module_values(db, organization_id, link_ids, module_ids, group_teacher_id)
+    violation = policy.validate_module_values_agree(module_ids, module_names, values)
+    if violation is not None:
+        _raise_violation(violation)
+
+
 async def _propagate_teacher(
     db: AsyncSession, organization_id: int, link_ids: list[int], teacher_id: int | None
 ) -> None:
@@ -504,6 +555,9 @@ async def create_joint_group(
             _raise_violation(violation)
 
         link_ids = [link.id for link in links]
+        await _check_module_values(
+            db, organization_id, link_ids, module_ids, module_names, payload.teacher_id
+        )
         group = models.JointLessonGroup(organization_id=organization_id, subject_id=subject.id)
         db.add(group)
         await db.flush()
@@ -577,6 +631,9 @@ async def update_joint_group(
             _raise_violation(violation)
 
         next_link_ids = [link.id for link in links]
+        await _check_module_values(
+            db, organization_id, next_link_ids, module_ids, module_names, payload.teacher_id
+        )
         before = _snapshot(
             group.subject_id,
             previous_class_ids,

@@ -1,4 +1,4 @@
-"""Pure configuration rules for joint lesson groups (J03-J06, J19).
+"""Pure configuration rules for joint lesson groups (J03-J05, J19, W01).
 
 The service loads the data and calls these functions, each of which returns the
 first violated rule or ``None``. No SQLAlchemy, FastAPI or framework import lives
@@ -18,6 +18,7 @@ JOINT_MODULE_NOT_SELECTED = "JOINT_MODULE_NOT_SELECTED"
 JOINT_TEACHER_NOT_ELIGIBLE = "JOINT_TEACHER_NOT_ELIGIBLE"
 JOINT_MODULE_STARTED = "JOINT_MODULE_STARTED"
 JOINT_CLASS_STARTED = "JOINT_CLASS_STARTED"
+JOINT_MODULE_VALUES_DIFFER = "joint_module_values_differ"
 
 UNKNOWN_MODULE_NAME = "?"
 
@@ -103,6 +104,26 @@ def validate_teacher_eligible(
             JOINT_TEACHER_NOT_ELIGIBLE,
             "O professor indicado não tem competência na disciplina.",
         )
+    return None
+
+
+def validate_module_values_agree(
+    module_ids: Sequence[int],
+    module_names: Mapping[int, str],
+    values: Mapping[int, Sequence[tuple[int | None, int]]],
+) -> JointRuleViolation | None:
+    """W01: a joint module has one teacher and one set of hours in every member class.
+
+    ``values[module_id]`` holds the effective ``(teacher, minutes)`` of the module in
+    each member class. Different modules may have different teachers.
+    """
+    for module_id in module_ids:
+        if len(set(values.get(module_id, ()))) > 1:
+            name = module_names.get(module_id, UNKNOWN_MODULE_NAME)
+            return JointRuleViolation(
+                JOINT_MODULE_VALUES_DIFFER,
+                f"O módulo {name} tem professor ou horas diferentes nas turmas escolhidas.",
+            )
     return None
 
 

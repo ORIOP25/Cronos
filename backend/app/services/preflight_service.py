@@ -92,6 +92,20 @@ def _module_teacher():
     )
 
 
+def _link_has_teacher(organization_id: int):
+    """True when planning has a teacher: on the link or on a selected module of it."""
+    own_teacher = (
+        sa_select(models.class_subject_module.c.module_id)
+        .where(
+            models.class_subject_module.c.organization_id == organization_id,
+            models.class_subject_module.c.class_subject_link_id == models.ClassSubjectLink.id,
+            models.class_subject_module.c.teacher_id.is_not(None),
+        )
+        .exists()
+    )
+    return or_(models.ClassSubjectLink.teacher_id.is_not(None), own_teacher)
+
+
 def _link_modules(organization_id: int):
     """Join of a link to its selected modules; a link without any keeps one empty row."""
     return and_(
@@ -135,7 +149,7 @@ async def _collect_generation_subject_ids(db: AsyncSession, organization_id: int
             models.Class.organization_id == organization_id,
             models.ClassSubjectLink.organization_id == organization_id,
             models.Class.is_archived == False,  # noqa: E712
-            models.ClassSubjectLink.teacher_id.isnot(None),
+            _link_has_teacher(organization_id),
             models.ClassSubjectLink.grade_level == models.Class.grade_level,
         )
         .distinct()
@@ -217,7 +231,7 @@ async def _validate_class_availability(
                 models.Class.organization_id == organization_id,
                 models.ClassSubjectLink.organization_id == organization_id,
                 models.Class.is_archived.is_(False),
-                models.ClassSubjectLink.teacher_id.isnot(None),
+                _link_has_teacher(organization_id),
                 models.ClassSubjectLink.grade_level == models.Class.grade_level,
                 impossible_blocks == len(timeslot_ids),
             )
@@ -481,7 +495,7 @@ async def _validate_room_requirements(
                 models.Class.organization_id == organization_id,
                 models.Subject.organization_id == organization_id,
                 models.Class.is_archived.is_(False),
-                models.ClassSubjectLink.teacher_id.is_not(None),
+                _link_has_teacher(organization_id),
                 models.ClassSubjectLink.grade_level == models.Class.grade_level,
             )
             .order_by(

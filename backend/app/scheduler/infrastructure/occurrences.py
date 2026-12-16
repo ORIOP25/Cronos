@@ -1098,15 +1098,21 @@ async def _next_residual_is_joint(
     year_id: int,
     subject_id: int,
     class_id: int,
+    teacher_id: int,
     joint_module_ids: set[int],
 ) -> bool:
-    """True when the class's next unit with missing minutes is a joint module."""
+    """True when the next module with missing minutes of this teacher in the class is joint.
+
+    A class subject has one assignment per teacher, and a substitute takes the
+    minutes of its own assignment only.
+    """
     assignment = await db.scalar(
         select(CurricularAssignment).where(
             CurricularAssignment.organization_id == organization_id,
             CurricularAssignment.school_year_id == year_id,
             CurricularAssignment.class_id == class_id,
             CurricularAssignment.subject_id == subject_id,
+            CurricularAssignment.teacher_id == teacher_id,
         )
     )
     if assignment is None:
@@ -1131,9 +1137,13 @@ async def _joint_residual_minutes(
     year_id: int,
     subject_id: int,
     class_ids: Sequence[int],
+    teacher_id: int,
     joint_module_ids: set[int],
 ) -> int:
-    """Joint residual of the group: requirement minus the joint progress (J14)."""
+    """Joint residual of the group: requirement minus the joint progress (J14).
+
+    Only the assignments of the substitute teacher count, one per member class.
+    """
     assignments = (
         await db.scalars(
             select(CurricularAssignment).where(
@@ -1141,6 +1151,7 @@ async def _joint_residual_minutes(
                 CurricularAssignment.school_year_id == year_id,
                 CurricularAssignment.class_id.in_(sorted(set(class_ids))),
                 CurricularAssignment.subject_id == subject_id,
+                CurricularAssignment.teacher_id == teacher_id,
             )
         )
     ).all()
@@ -1364,7 +1375,13 @@ async def _substitute_exclusions(
         if joint_group_id is not None:
             joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
             if await _next_residual_is_joint(
-                db, organization_id, year.id, subject_id, item["class_id"], joint_modules
+                db,
+                organization_id,
+                year.id,
+                subject_id,
+                item["class_id"],
+                teacher_id,
+                joint_modules,
             ):
                 exclusions.append(
                     _substitution_exclusion(
@@ -1415,7 +1432,7 @@ async def _substitute_exclusions(
     joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
     next_flags = [
         await _next_residual_is_joint(
-            db, organization_id, year.id, subject_id, class_id, joint_modules
+            db, organization_id, year.id, subject_id, class_id, teacher_id, joint_modules
         )
         for class_id in class_ids
     ]
@@ -1429,7 +1446,7 @@ async def _substitute_exclusions(
         )
         return exclusions
     residual = await _joint_residual_minutes(
-        db, organization_id, year.id, subject_id, class_ids, joint_modules
+        db, organization_id, year.id, subject_id, class_ids, teacher_id, joint_modules
     )
     if residual < lesson.credit_minutes:
         exclusions.append(

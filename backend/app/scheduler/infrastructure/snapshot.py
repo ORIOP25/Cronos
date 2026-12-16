@@ -67,7 +67,6 @@ from app.scheduler.domain.serialization import payload_digest, period_to_dict, s
 from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
     JointGroupPlan,
-    JointTeacherMismatch,
     TeachingUnitPlan,
     build_teaching_units,
 )
@@ -903,14 +902,18 @@ async def _load_assignments(
 
 def _assignment_ids_by_class_subject(
     assignments: Sequence[CurricularAssignment],
-) -> dict[tuple[int, int], int]:
-    return {(row.class_id, row.subject_id): row.id for row in assignments}
+) -> dict[tuple[int, int], list[int]]:
+    """Every assignment of a class subject: one per teacher that owns a module of it."""
+    by_key: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for row in assignments:
+        by_key[(row.class_id, row.subject_id)].append(row.id)
+    return by_key
 
 
 async def _load_joint_groups(
     db: AsyncSession,
     organization_id: int,
-    assignment_id_by_key: Mapping[tuple[int, int], int],
+    assignment_ids_by_key: Mapping[tuple[int, int], Sequence[int]],
 ) -> tuple[JointGroupPlan, ...]:
     """Active joint groups over the current curricular projection (WBS 3.2.1)."""
     groups = (
@@ -961,10 +964,12 @@ async def _load_joint_groups(
         )
     ).all()
     members: dict[int, list[int]] = defaultdict(list)
+    classes: dict[int, set[int]] = defaultdict(set)
     for group_id, class_id, subject_id in member_rows:
-        assignment_id = assignment_id_by_key.get((class_id, subject_id))
-        if assignment_id is not None:
-            members[group_id].append(assignment_id)
+        assignment_ids = assignment_ids_by_key.get((class_id, subject_id), ())
+        members[group_id].extend(assignment_ids)
+        if assignment_ids:
+            classes[group_id].add(class_id)
     modules: dict[int, list[int]] = defaultdict(list)
     for group_id, module_id in module_rows:
         modules[group_id].append(module_id)
@@ -972,7 +977,7 @@ async def _load_joint_groups(
     for group_id, subject_id in groups:
         member_ids = tuple(sorted(set(members.get(group_id, ()))))
         joint_modules = tuple(modules.get(group_id, ()))
-        if len(member_ids) < 2 or not joint_modules:
+        if len(classes.get(group_id, ())) < 2 or not joint_modules:
             raise SnapshotConfigurationError(
                 "JOINT_GROUP_INCOMPLETE",
                 "Existem aulas conjuntas com menos de duas turmas ativas ou sem módulos. "
@@ -1074,6 +1079,20 @@ def _map_claim_units(
     return claim_assignments, claim_classes
 
 
+def _groups_of_planned_members(
+    groups: Sequence[JointGroupPlan], planned_ids: Set[int]
+) -> tuple[JointGroupPlan, ...]:
+    """Joint groups over the assignments that plan; a group left with one member is gone."""
+    reduced: list[JointGroupPlan] = []
+    for group in groups:
+        members = tuple(member for member in group.member_assignment_ids if member in planned_ids)
+        if len(members) >= 2:
+            reduced.append(
+                JointGroupPlan(group.group_id, group.subject_id, members, group.module_ids)
+            )
+    return tuple(reduced)
+
+
 async def _build_assignments(
     db: AsyncSession,
     organization_id: int,
@@ -1143,6 +1162,10 @@ async def _build_assignments(
     ]
     grouped_ids = {member for group in groups for member in group.member_assignment_ids}
     retired = await _retired_modules(db, organization_id, grouped_ids)
+    joint_modules = {
+        member: set(group.module_ids) for group in groups for member in group.member_assignment_ids
+    }
+    assignments_of = _assignment_ids_by_class_subject(assignments)
     plans: list[AssignmentPlan] = []
     for row in assignments:
         kept = requirements[row.id]
@@ -1151,14 +1174,32 @@ async def _build_assignments(
             kept = tuple(module for module in kept if module.module_id not in dropped)
         if not kept:
             if row.id in grouped_ids:
-                raise SnapshotConfigurationError(
-                    "JOINT_GROUP_INCOMPLETE",
-                    "Existem aulas conjuntas sem módulos conjuntos. Edite ou desfaça a junção.",
-                )
+                # A former teacher of the class left only closed modules: nothing to plan.
+                continue
             raise SnapshotConfigurationError(
                 "ASSIGNMENT_WITHOUT_REQUIREMENTS",
                 "Existem disciplinas atribuídas sem módulos com minutos definidos.",
             )
+        own_minutes = executed.get(row.id, {})
+        given_minutes = dict(own_minutes)
+        siblings = assignments_of[(row.class_id, row.subject_id)]
+        for module in kept:
+            if module.module_id not in joint_modules.get(row.id, ()):
+                continue
+            # A joint module counts what every teacher of the class gave and the full
+            # hours, so the member classes compare with each other whoever owns the module.
+            given = sum(executed.get(sibling, {}).get(module.module_id, 0) for sibling in siblings)
+            given_minutes[module.module_id] = given
+        kept = tuple(
+            ModuleRequirement(
+                module.module_id,
+                module.sequence,
+                module.required_minutes
+                + given_minutes.get(module.module_id, 0)
+                - own_minutes.get(module.module_id, 0),
+            )
+            for module in kept
+        )
         kept_ids = {module.module_id for module in kept}
         plans.append(
             AssignmentPlan(
@@ -1170,18 +1211,14 @@ async def _build_assignments(
                 modules=kept,
                 executed_minutes={
                     module_id: minutes
-                    for module_id, minutes in executed.get(row.id, {}).items()
+                    for module_id, minutes in given_minutes.items()
                     if module_id in kept_ids
                 },
             )
         )
+    groups = _groups_of_planned_members(groups, {plan.assignment_id for plan in plans})
     try:
         plan = build_teaching_units(plans, groups, set(published_unit_keys))
-    except JointTeacherMismatch as exc:
-        raise SnapshotConfigurationError(
-            "JOINT_TEACHER_MISMATCH",
-            "As turmas de uma aula conjunta têm professores diferentes.",
-        ) from exc
     except ValueError as exc:
         raise SnapshotConfigurationError(
             "JOINT_GROUP_INCOMPLETE",

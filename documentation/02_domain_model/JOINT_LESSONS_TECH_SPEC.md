@@ -79,7 +79,7 @@ O responsável de produto aprovou estas decisões em 14 de outubro de 2026.
 | J03 | Uma junção pode ter qualquer número de turmas, de qualquer curso e de qualquer ano. | A escola decide. A aplicação não limita. |
 | J04 | Uma turma está, no máximo, numa junção por disciplina. | As aulas conjuntas têm sempre todas as turmas da junção. Não há subgrupos. |
 | J05 | Os módulos conjuntos têm de estar marcados em todas as turmas da junção. | Ao criar, a aplicação marca os módulos comuns a todas. O diretor pode desmarcar. |
-| J06 | O professor da disciplina é o mesmo em todas as turmas da junção. | Inclui os módulos separados. Mudar o professor numa turma muda-o nas outras, com aviso. |
+| J06 | Cada módulo conjunto tem o mesmo professor e as mesmas horas em todas as turmas da junção. | Módulos diferentes da junção podem ter professores diferentes. Os módulos separados seguem o professor da turma. Quem tenta juntar turmas com professor ou horas diferentes num módulo conjunto recebe `joint_module_values_differ`. |
 | J07 | Sequência estrita por horas em cada turma. | Uma turma nunca recebe minutos de um módulo antes de acabar os anteriores. A exceção é a reposição de ausências (J12). |
 | J08 | As turmas esperam umas pelas outras. | A parte conjunta só começa quando todas as turmas acabarem os módulos separados anteriores. |
 | J09 | Uma aula nunca mistura parte conjunta e parte separada. | Se a parte conjunta não encher a última aula, sobram minutos nessa aula. |
@@ -232,7 +232,7 @@ Chave primária `(organization_id, group_id, module_id)`.
 
 O serviço valida que todas as ligações e módulos pertencem à disciplina da junção.
 A base de dados não cobre esta regra, como no item 1.
-O professor não fica na junção. Fica em `class_subject_link.teacher_id`, igual em todos os membros (J06).
+O professor não fica na junção. Fica em `class_subject_link.teacher_id` e, quando um módulo tem professor próprio, em `class_subject_module.teacher_id`. Cada módulo conjunto tem o mesmo professor e as mesmas horas em todos os membros (J06).
 
 #### Coluna `scheduler_lesson_v1.teaching_unit_key`
 
@@ -375,7 +375,7 @@ A MAS espera que a MKT acabe o M2 antes de começar o `J2`.
 | Défice | `D:{a}:{m}` | A turma | Os módulos de `Jk` com progresso conjunto positivo. O requisito de cada módulo é o progresso conjunto. Os minutos executados são os da turma. |
 
 - As unidades `A`, `S` e `J` existem sempre. A unidade `D` existe quando o défice da turma no segmento é positivo, ou quando uma aula publicada usa a sua chave.
-- O professor de todas as unidades da disciplina é o da ligação. Professores diferentes numa junção levantam `JOINT_TEACHER_MISMATCH`.
+- Uma junção com professores diferentes por módulo divide-se por professor: cada professor tem as suas unidades `J`, `S` e `D`, e as unidades de professores diferentes são paralelas, sem precedência entre si. Os módulos conjuntos comparam-se por horas e por ordem relativa, não pelo número de sequência. Um professor que só tem os módulos de uma turma da junção planeia-os como unidades `A`. Os minutos dados por todos os professores da turma contam para as horas completas do módulo conjunto.
 - As salas elegíveis de uma unidade `J` exigem o tipo da disciplina e lotação maior ou igual à soma dos alunos (J10).
 - As salas específicas por turma e disciplina aplicam-se a todas as turmas da unidade. Para `J`, use a interseção. Uma interseção vazia é um problema de sala.
 
@@ -705,7 +705,7 @@ Numa aula conjunta:
 - Toda a consulta às junções filtra por `organization_id`. A RLS forçada protege as três tabelas.
 - Uma ligação turma–disciplina pertence no máximo a uma junção.
 - Os módulos conjuntos estão marcados em todas as turmas membro.
-- As ligações membro têm o mesmo professor.
+- Cada módulo conjunto tem o mesmo professor e as mesmas horas nas turmas membro.
 - Uma aula nunca mistura módulos conjuntos e separados.
 - As aulas irmãs têm o mesmo intervalo, sala, crédito, slices e chave de unidade.
 - Uma aula conjunta ocupa todas as turmas membro, um professor e uma sala.
@@ -746,7 +746,7 @@ Numa aula conjunta:
 | Junção de outra organização | `404 resource_not_found`. |
 | Nenhuma sala para a soma dos alunos | `BLOCKER` na pré-validação. A geração devolve `JOINT_ROOM_CAPACITY`. |
 | Junção com menos de duas turmas ativas | `BLOCKER`. A geração devolve `JOINT_GROUP_INCOMPLETE`. |
-| Professores diferentes nas ligações membro | A geração devolve `JOINT_TEACHER_MISMATCH`. Só acontece com dados escritos fora do serviço. |
+| Módulo conjunto com professor ou horas diferentes nas turmas membro | O serviço recusa a junção com `joint_module_values_differ`. Escrito fora do serviço, o motor planeia o módulo em unidades simples por turma. |
 | Aula protegida sem unidade depois de mudar a junção | A geração devolve `JOINT_PUBLISHED_LESSONS_CONFLICT` com as turmas e as datas. |
 | Aulas irmãs diferentes ou retiradas em parte | O carregamento levanta `JOINT_LESSON_INCONSISTENT`. Nunca repara em silêncio. |
 | Turmas sem horas livres em comum | A geração termina `INFEASIBLE` com `JOINT_NO_COMMON_TIME`. |
