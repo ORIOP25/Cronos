@@ -29,6 +29,7 @@ from app.scheduler.domain.recovery import RecoveryQualityMetrics
 
 WARNING_AFTER_PREFERENCE = "COMPLETION_AFTER_PREFERENCE"
 WARNING_SEARCH_INTERRUPTED = "SEARCH_INTERRUPTED"
+WARNING_PAST_LESSON_WITHOUT_CREDIT = "PAST_LESSON_WITHOUT_CREDIT"
 
 
 @dataclass(frozen=True)
@@ -458,6 +459,7 @@ def recovery_proposal_payload(
     report: ValidationReport,
     evidence: SearchEvidence | None,
     diagnoses: tuple[Diagnosis, ...] = (),
+    warnings: tuple[str, ...] = (),
 ) -> ProposalPayload:
     metrics = _base_metrics(
         snapshot,
@@ -476,5 +478,5 @@ def recovery_proposal_payload(
         changed_lessons=len(quality.disruption.changes),
     )
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
-    metrics["warnings"] = _warnings(metrics)
+    metrics["warnings"] = [*_warnings(metrics), *warnings]
     return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate))

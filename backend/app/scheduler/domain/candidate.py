@@ -280,6 +280,41 @@ def split_consumed_lessons(
     return tuple(consumed), tuple(active)
 
 
+def split_uncredited_lessons(
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+    executed: Mapping[int, Mapping[int, int]],
+) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
+    """Split past unlogged lessons into ``(credited, uncredited)``.
+
+    A past lesson earns credit while the curriculum of its assignment still has
+    room for it, oldest first. A lesson beyond that room (the assignment closed
+    or shrank) is history without credit: it is kept, it never counts.
+    """
+    by_assignment: dict[int, list[ScheduledLesson]] = {}
+    for lesson in lessons:
+        by_assignment.setdefault(lesson.assignment_id, []).append(lesson)
+    credited: list[ScheduledLesson] = []
+    uncredited: list[ScheduledLesson] = []
+    for assignment_id, rows in by_assignment.items():
+        assignment = assignments.get(assignment_id)
+        if assignment is None:
+            credited.extend(rows)
+            continue
+        room = sum(module.required_minutes for module in assignment.modules) - sum(
+            executed.get(assignment_id, {}).values()
+        )
+        for lesson in sorted(
+            rows, key=lambda row: (row.period.school_date, row.period.start_utc, row.lesson_id)
+        ):
+            if lesson.credit_minutes > room:
+                uncredited.append(lesson)
+                continue
+            room -= lesson.credit_minutes
+            credited.append(lesson)
+    return tuple(credited), tuple(uncredited)
+
+
 def _validate_protected_lessons(
     protected: tuple[ScheduledLesson, ...],
     assignments: Mapping[int, Assignment],

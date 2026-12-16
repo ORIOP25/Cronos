@@ -9,8 +9,9 @@ from collections import defaultdict
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
+from app import models
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.infrastructure.constructive import construct_schedule
@@ -253,10 +254,33 @@ async def test_partial_sister_withdrawal_is_inconsistent(db_session, monkeypatch
     assert exc.value.code == "JOINT_LESSON_INCONSISTENT"
 
 
-async def test_a_stale_protected_joint_key_conflicts(db_session, monkeypatch):
+async def test_a_stale_joint_key_is_linked_to_its_unit_by_classes_and_modules(
+    db_session, monkeypatch
+):
+    """F1-W23: a key no unit carries any more still finds the unit that holds its modules."""
     seed, group = await _approved_group(db_session, monkeypatch, "joint-stale-key")
     for row in group:
         row.teaching_unit_key = "J:999999999:1"
+    await db_session.commit()
+
+    bundle = await _reload_adaptive(db_session, seed)
+
+    classes = tuple(sorted((seed.base.class_.id, seed.second_class.id)))
+    assert int(group[0].stable_key) in {
+        lesson.lesson_id
+        for lesson in bundle.snapshot.baseline_lessons
+        if lesson.class_ids == classes
+    }
+
+
+async def test_a_protected_joint_lesson_of_a_dissolved_group_conflicts(db_session, monkeypatch):
+    """No unit holds the lesson any more and nobody logged it: the update asks for a new timetable."""
+    seed, group = await _approved_group(db_session, monkeypatch, "joint-dissolved")
+    for table in (models.joint_lesson_group_member, models.joint_lesson_group_module):
+        await db_session.execute(table.delete().where(table.c.group_id == seed.group_id))
+    await db_session.execute(
+        delete(models.JointLessonGroup).where(models.JointLessonGroup.id == seed.group_id)
+    )
     await db_session.commit()
 
     with pytest.raises(SnapshotConfigurationError) as exc:

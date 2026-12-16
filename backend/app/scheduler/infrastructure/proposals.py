@@ -276,7 +276,8 @@ async def persist_proposal(
                 school_year_id=state.school_year_id,
                 version_id=version.id,
                 assignment_id=accounting_id,
-                teacher_id=teacher_by_assignment[accounting_id],
+                # A protected lesson keeps the teacher recorded when it was published (F1-W06).
+                teacher_id=lesson.teacher_id or teacher_by_assignment[accounting_id],
                 stable_key=str(lesson.lesson_id),
                 school_date=lesson.period.school_date,
                 starts_at=lesson.period.start_utc,
@@ -473,6 +474,7 @@ def _unit_context(bundle: SnapshotBundle) -> dict:
             row.assignment_id: row.class_ids for row in bundle.snapshot.assignments
         },
         "accounting_classes": bundle.accounting_classes,
+        "units": {row.assignment_id: row for row in bundle.snapshot.assignments},
     }
 
 
@@ -515,6 +517,7 @@ async def _validate_approval_candidate(
             {row.assignment_id: row for row in bundle.snapshot.assignments},
             bundle.snapshot.executed_minutes,
             now_utc=now_utc,
+            retired_ids=version_lessons.unresolved_identities,
         )
     except ValueError as exc:
         await _mark_stale(
@@ -748,6 +751,7 @@ async def _carry_consumed_lessons(
         {row.assignment_id: row for row in bundle.snapshot.assignments},
         bundle.snapshot.executed_minutes,
         now_utc=now_utc,
+        retired_ids=version_lessons.unresolved_identities,
     )
     consumed_identities = {
         lesson.lesson_id for lesson in consumed if lesson.lesson_id not in candidate_identities
@@ -829,6 +833,7 @@ async def _check_consumed_history(
     unit_keys=None,
     class_ids_by_unit=None,
     accounting_classes=None,
+    units=None,
 ) -> None:
     """Operational history must match the previous version exactly.
 
@@ -866,6 +871,7 @@ async def _check_consumed_history(
             unit_keys=unit_keys,
             class_ids_by_unit=class_ids_by_unit,
             accounting_classes=accounting_classes,
+            units=units,
         )
     ).lessons
     previous_by_identity = {lesson.lesson_id: lesson for lesson in previous_lessons}

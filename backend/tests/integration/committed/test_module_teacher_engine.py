@@ -30,7 +30,11 @@ from app.core.exceptions import AppError
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.infrastructure import occurrences as occurrences_v1
-from app.scheduler.infrastructure.models import SchedulerLessonLogV1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonLogV1,
+)
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import joint_lesson_service
 from tests._support.scheduler_v1 import (
@@ -278,3 +282,89 @@ async def test_a_joint_group_accepts_one_teacher_per_module(db_session):
     )
 
     assert group_id > 0
+
+
+async def _plain_subject(db_session, joint, name: str, *module_minutes: int) -> list[int]:
+    """A subject with its own teacher, taken by both classes with the catalogue values."""
+    base = joint.base
+    subject = models.Subject(
+        name=name,
+        organization_id=base.organization.id,
+        room_type_id=base.subject.room_type_id,
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    teacher = await _teacher(db_session, base, f"Prof. {name}", subject_ids=[subject.id])
+    modules = [
+        models.Module(
+            organization_id=base.organization.id,
+            subject_id=subject.id,
+            name=f"{name} {order + 1}",
+            required_minutes=minutes,
+            order=order,
+        )
+        for order, minutes in enumerate(module_minutes)
+    ]
+    db_session.add_all(modules)
+    await db_session.flush()
+    assignment_ids = []
+    for class_ in (base.class_, joint.second_class):
+        assignment = CurricularAssignment(
+            organization_id=base.organization.id,
+            school_year_id=base.year.id,
+            class_id=class_.id,
+            subject_id=subject.id,
+            teacher_id=teacher.id,
+        )
+        link = models.ClassSubjectLink(
+            organization_id=base.organization.id,
+            class_id=class_.id,
+            subject_id=subject.id,
+            grade_level=class_.grade_level,
+            teacher_id=teacher.id,
+        )
+        db_session.add_all((assignment, link))
+        await db_session.flush()
+        for sequence, module in enumerate(modules, start=1):
+            db_session.add(
+                CurricularRequirement(
+                    organization_id=base.organization.id,
+                    assignment_id=assignment.id,
+                    module_id=module.id,
+                    sequence=sequence,
+                    required_minutes=module.required_minutes,
+                )
+            )
+            await _select(db_session, base, link.id, module.id)
+        assignment_ids.append(assignment.id)
+    await db_session.flush()
+    return assignment_ids
+
+
+# The digest the snapshot of the school below had before a module could have its own
+# teacher, hours and order. It was taken on main (7df5164b) with the same ids.
+SCHOOL_WITHOUT_MODULE_VALUES_DIGEST = (
+    "15fdcf7d9908f7351babc631c605eb98aa4a05f495c1cda4e60d8d346930eb8b"
+)
+
+
+async def test_a_school_with_no_module_values_keeps_its_snapshot_and_unit_keys(db_session):
+    """R17: nothing set per module, so the snapshot, its digest and the unit keys do not change."""
+    joint = await seed_joint_school(db_session, module_minutes=100)
+    first = await _plain_subject(db_session, joint, "Alpha", 150, 90)
+    second = await _plain_subject(db_session, joint, "Beta", 120)
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        joint.base.organization.id,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        now_utc=MOMENT,
+        school_year_id=joint.base.year.id,
+    )
+
+    expected_keys = {f"J:{joint.group_id}:{joint.base.module.id}"} | {
+        f"A:{assignment_id}" for assignment_id in (*first, *second)
+    }
+    assert set(bundle.unit_keys) == expected_keys
+    assert bundle.digest == SCHOOL_WITHOUT_MODULE_VALUES_DIGEST

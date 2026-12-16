@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window_days
+from app.scheduler.application.publishing import WARNING_PAST_LESSON_WITHOUT_CREDIT
 from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
     Period,
@@ -44,6 +45,7 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     UnavailableResource,
     split_consumed_lessons,
+    split_uncredited_lessons,
 )
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
 from app.scheduler.domain.constraint_policy import (
@@ -139,6 +141,9 @@ class SnapshotBundle:
     # row back to a real assignment FK and links each sister to its own source.
     accounting_classes: Mapping[int, int] = field(default_factory=dict)
     base_lesson_classes: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
+    # One code per past lesson kept as history without credit. Outside the
+    # snapshot, so the digest of a school without such lessons stays unchanged.
+    warnings: tuple[str, ...] = ()
 
     @property
     def baseline(self) -> CandidateSchedule | None:
@@ -304,6 +309,7 @@ async def load_snapshot(
         base_lesson_ids,
         history_unavailable,
         base_lesson_classes,
+        uncredited_count,
     ) = await _load_baseline(
         db,
         organization_id,
@@ -317,6 +323,7 @@ async def load_snapshot(
         unit_keys=unit_plan.unit_ids,
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
+        units={row.assignment_id: row for row in domain_assignments},
         calendar=calendar,
         unavailable=unavailable,
     )
@@ -406,6 +413,7 @@ async def load_snapshot(
                 for identity, rows in base_lesson_classes.items()
             }
         ),
+        warnings=(WARNING_PAST_LESSON_WITHOUT_CREDIT,) * uncredited_count,
     )
 
 
@@ -871,26 +879,8 @@ async def _load_assignments(
             "NO_CURRICULAR_ASSIGNMENTS",
             "Não existem atribuições curriculares configuradas para o ano letivo.",
         )
-    requirement_rows = (
-        await db.execute(
-            select(CurricularRequirement).where(
-                CurricularRequirement.organization_id == organization_id,
-                CurricularRequirement.assignment_id.in_([row.id for row in assignments]),
-            )
-        )
-    ).scalars()
-    requirements: dict[int, list[ModuleRequirement]] = defaultdict(list)
-    for row in requirement_rows:
-        requirements[row.assignment_id].append(
-            ModuleRequirement(row.module_id, row.sequence, row.required_minutes)
-        )
-    for assignment in assignments:
-        modules = requirements.get(assignment.id)
-        if not modules:
-            raise SnapshotConfigurationError(
-                "ASSIGNMENT_WITHOUT_REQUIREMENTS",
-                "Existem disciplinas atribuídas sem módulos com minutos definidos.",
-            )
+    # An assignment without modules leaves the plan: its past lessons stay as history
+    # and its future lessons are released (F1-W22).
     # Planning view: a retired module is closed at its executed minutes and
     # never receives new credit. The executed minutes cover only the modules
     # that remain in the planning order.
@@ -1168,18 +1158,13 @@ async def _build_assignments(
     assignments_of = _assignment_ids_by_class_subject(assignments)
     plans: list[AssignmentPlan] = []
     for row in assignments:
-        kept = requirements[row.id]
+        kept = requirements.get(row.id, ())
         if row.id in grouped_ids and retired.get(row.id):
             dropped = retired[row.id]
             kept = tuple(module for module in kept if module.module_id not in dropped)
         if not kept:
-            if row.id in grouped_ids:
-                # A former teacher of the class left only closed modules: nothing to plan.
-                continue
-            raise SnapshotConfigurationError(
-                "ASSIGNMENT_WITHOUT_REQUIREMENTS",
-                "Existem disciplinas atribuídas sem módulos com minutos definidos.",
-            )
+            # No module left to plan, for example a former teacher of the class: it leaves the plan.
+            continue
         own_minutes = executed.get(row.id, {})
         given_minutes = dict(own_minutes)
         siblings = assignments_of[(row.class_id, row.subject_id)]
@@ -1481,6 +1466,7 @@ async def _load_baseline(
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
+    units: Mapping[int, Assignment] | None = None,
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
 ) -> tuple[
@@ -1490,10 +1476,11 @@ async def _load_baseline(
     Mapping[int, int],
     tuple[Unavailability, ...],
     Mapping[int, Mapping[int, int]],
+    int,
 ]:
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty
+        return (), (), (), empty, (), empty, 0
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -1503,26 +1490,33 @@ async def _load_baseline(
         unit_keys=unit_keys,
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
+        units=units,
     )
     identity_by_db_id = version_lessons.identity_by_db_id
+    unresolved = version_lessons.unresolved_identities
+    # Only a lesson that already started keeps the teacher recorded on it. A later
+    # lesson of a former teacher is released, even inside the stability window
+    # (which forbids new lessons, not removals): the current teacher plans it again.
     baseline = tuple(
         lesson
         for lesson in version_lessons.lessons
-        if lesson.lesson_id not in version_lessons.unresolved_identities
+        if lesson.lesson_id not in unresolved
+        and (lesson.teacher_id is None or lesson.period.start_utc <= now_utc)
     )
-    for lesson in version_lessons.lessons:
-        if lesson.lesson_id not in version_lessons.unresolved_identities:
-            continue
-        if lesson.period.start_utc <= now_utc or lesson.period.school_date in protected_dates:
-            raise SnapshotConfigurationError(
-                "JOINT_PUBLISHED_LESSONS_CONFLICT",
-                "Uma aula conjunta publicada usa uma unidade que já não existe. "
-                "Gere um novo horário.",
-            )
+    await _reject_unlinked_joint_lessons(
+        db,
+        organization_id,
+        school_year_id,
+        active_version,
+        version_lessons,
+        now_utc=now_utc,
+        protected_dates=protected_dates,
+    )
     history_unavailable: list[Unavailability] = []
+    uncredited_count = 0
     if assignments is not None and executed is not None:
         try:
-            history, baseline = await split_version_history(
+            history, baseline, uncredited_count = await _split_version_history(
                 db,
                 organization_id,
                 school_year_id,
@@ -1531,6 +1525,7 @@ async def _load_baseline(
                 assignments,
                 executed,
                 now_utc=now_utc,
+                retired_ids=unresolved,
             )
         except ValueError as exc:
             raise SnapshotConfigurationError(
@@ -1542,15 +1537,23 @@ async def _load_baseline(
         for lesson in history:
             if lesson.period.end_utc <= now_utc:
                 continue
-            assignment = assignments[lesson.assignment_id]
+            if lesson.lesson_id in unresolved:
+                # No unit plans it any more: its classes come from its own rows.
+                class_ids = tuple(version_lessons.db_ids_by_identity_class[lesson.lesson_id])
+                teacher_id = lesson.teacher_id
+            else:
+                assignment = assignments[lesson.assignment_id]
+                class_ids = assignment.class_ids
+                teacher_id = lesson.teacher_id or assignment.teacher_id
             for resource_type, resource_id in (
-                *((UnavailableResource.CLASS, class_id) for class_id in assignment.class_ids),
-                (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),
+                *((UnavailableResource.CLASS, class_id) for class_id in class_ids),
+                (UnavailableResource.TEACHER, teacher_id),
                 (UnavailableResource.ROOM, lesson.room_id),
             ):
-                history_unavailable.append(
-                    Unavailability(resource_type, resource_id, lesson.period)
-                )
+                if resource_id is not None:
+                    history_unavailable.append(
+                        Unavailability(resource_type, resource_id, lesson.period)
+                    )
         baseline = _reproject_baseline(
             _without_released_lessons(
                 baseline,
@@ -1595,26 +1598,53 @@ async def _load_baseline(
         MappingProxyType({identity: db_id for db_id, identity in identity_by_db_id.items()}),
         tuple(history_unavailable),
         version_lessons.db_ids_by_identity_class,
+        uncredited_count,
     )
 
 
-async def split_version_history(
+def _is_protected(lesson: ScheduledLesson, now_utc: datetime, protected_dates: Set[date]) -> bool:
+    return lesson.period.start_utc <= now_utc or lesson.period.school_date in protected_dates
+
+
+async def _reject_unlinked_joint_lessons(
     db: AsyncSession,
     organization_id: int,
     school_year_id: int,
     version: SchedulerVersionV1,
-    lessons: Sequence[ScheduledLesson],
-    assignments: Mapping[int, Assignment],
-    executed: Mapping[int, Mapping[int, int]],
+    version_lessons: VersionLessons,
     *,
     now_utc: datetime,
-) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
-    """Separate logged history, including missed lessons, from planned credit.
+    protected_dates: Set[date],
+) -> None:
+    """A protected joint lesson no unit plans any more, and nobody logged, blocks the update.
 
-    Candidate history still points to the previous version's operational log.
-    Completed lessons are history even when another earlier lesson was missed.
+    Logged history never does: it stays as history (F1-W23).
     """
-    logged = set(
+    unlinked = [
+        lesson
+        for lesson in version_lessons.lessons
+        if lesson.lesson_id in version_lessons.unresolved_identities
+        and len(version_lessons.db_ids_by_identity_class.get(lesson.lesson_id, ())) > 1
+        and _is_protected(lesson, now_utc, protected_dates)
+    ]
+    if not unlinked:
+        return
+    logged = await _logged_stable_keys(db, organization_id, school_year_id, version)
+    if any(str(lesson.lesson_id) not in logged for lesson in unlinked):
+        raise SnapshotConfigurationError(
+            "JOINT_PUBLISHED_LESSONS_CONFLICT",
+            "Uma aula conjunta publicada usa uma unidade que já não existe. Gere um novo horário.",
+        )
+
+
+async def _logged_stable_keys(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    version: SchedulerVersionV1,
+) -> set[str]:
+    """Stable keys of the lessons with a completed or occurrence log."""
+    return set(
         (
             await db.scalars(
                 select(SchedulerLessonV1.stable_key)
@@ -1636,14 +1666,81 @@ async def split_version_history(
             )
         ).all()
     )
-    history = tuple(row for row in lessons if str(row.lesson_id) in logged)
-    unlogged = tuple(row for row in lessons if str(row.lesson_id) not in logged)
+
+
+async def split_version_history(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    version: SchedulerVersionV1,
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+    executed: Mapping[int, Mapping[int, int]],
+    *,
+    now_utc: datetime,
+    retired_ids: Set[int] = frozenset(),
+) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
+    """Separate logged history, including missed lessons, from planned credit.
+
+    Candidate history still points to the previous version's operational log.
+    Completed lessons are history even when another earlier lesson was missed.
+    """
+    history, rest, _ = await _split_version_history(
+        db,
+        organization_id,
+        school_year_id,
+        version,
+        lessons,
+        assignments,
+        executed,
+        now_utc=now_utc,
+        retired_ids=retired_ids,
+    )
+    return history, rest
+
+
+async def _split_version_history(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    version: SchedulerVersionV1,
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+    executed: Mapping[int, Mapping[int, int]],
+    *,
+    now_utc: datetime,
+    retired_ids: Set[int],
+) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...], int]:
+    """``(history, plannable, uncredited)``: the third value counts lessons kept without credit.
+
+    A retired lesson belongs to no unit (its assignment left the plan). Logged,
+    it is history; unlogged and past, it is history without credit; unlogged and
+    ahead, it is released. A past unlogged lesson beyond the room left in its
+    curriculum is history without credit as well (F1-W22).
+    """
+    logged = await _logged_stable_keys(db, organization_id, school_year_id, version)
+    retired = tuple(row for row in lessons if row.lesson_id in retired_ids)
+    planned = tuple(row for row in lessons if row.lesson_id not in retired_ids)
+    history = tuple(row for row in planned if str(row.lesson_id) in logged)
+    unlogged = tuple(row for row in planned if str(row.lesson_id) not in logged)
     past = tuple(row for row in unlogged if row.period.start_utc <= now_utc)
     future = tuple(row for row in unlogged if row.period.start_utc > now_utc)
     consumed, protected = split_consumed_lessons(past, assignments, executed)
+    protected, uncredited = split_uncredited_lessons(protected, assignments, executed)
+    retired_history = tuple(
+        row for row in retired if str(row.lesson_id) in logged or row.period.start_utc <= now_utc
+    )
+    without_credit = (
+        *uncredited,
+        *(row for row in retired_history if str(row.lesson_id) not in logged),
+    )
     # Manual ledger corrections change future demand. A hypothetical future
     # lesson covered by those minutes was never operational history.
-    return (*history, *consumed), (*protected, *future)
+    return (
+        (*history, *consumed, *uncredited, *retired_history),
+        (*protected, *future),
+        len(without_credit),
+    )
 
 
 def _without_released_lessons(
@@ -1812,21 +1909,27 @@ async def load_version_lessons(
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
+    units: Mapping[int, Assignment] | None = None,
 ) -> VersionLessons:
     """Lessons of one version grouped into logical lessons (WBS 3.2.3).
 
     Sister rows of a joint lesson share ``stable_key``; they collapse into one
     domain ``ScheduledLesson`` carrying every member class and the unit id
     resolved from ``teaching_unit_key``. Physical metadata, slices and the unit
-    key must match across sisters (``JOINT_LESSON_INCONSISTENT``). A protected
-    sister whose key has no current unit is rejected earlier; an editable
-    future lesson without a unit only pairs identities.
+    key must match across sisters (``JOINT_LESSON_INCONSISTENT``).
+
+    A key that no longer names a unit is linked to the unit that now holds the
+    classes and modules of the lesson (F1-W23, needs ``units``). A lesson no unit
+    holds is ``unresolved``: it keeps its own assignment and never joins the plan.
+    A lesson whose recorded teacher is not the unit's teacher carries that
+    teacher (F1-W06); a lesson of the unit's own teacher carries none.
     """
     rows = (
         await db.execute(
             select(
                 SchedulerLessonV1.id,
                 SchedulerLessonV1.assignment_id,
+                SchedulerLessonV1.teacher_id,
                 SchedulerLessonV1.stable_key,
                 SchedulerLessonV1.school_date,
                 SchedulerLessonV1.starts_at,
@@ -1886,6 +1989,7 @@ async def load_version_lessons(
     known_unit_keys = dict(unit_keys or {})
     unit_class_ids = dict(class_ids_by_unit or {})
     accounting_class = dict(accounting_classes or {})
+    unit_of_class_module = _unit_of_class_module(units or {})
     groups: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         groups[row.stable_key].append(row)
@@ -1912,6 +2016,15 @@ async def load_version_lessons(
                 "As aulas irmãs de uma aula conjunta não partilham os mesmos módulos.",
             )
         unit_id = known_unit_keys.get(first.teaching_unit_key)
+        if unit_id is None:
+            unit_id = _linked_unit(
+                {accounting_class.get(row.assignment_id) for row in group},
+                {module_id for module_id, _, _ in base_slices},
+                unit_of_class_module,
+                units or {},
+            )
+            if unit_id is not None:
+                unit_class_ids[unit_id] = units[unit_id].class_ids
         expected_classes = unit_class_ids.get(unit_id) if unit_id is not None else None
         class_ids: tuple[int, ...] | None = None
         if expected_classes is not None:
@@ -1922,11 +2035,6 @@ async def load_version_lessons(
                     "Uma aula conjunta publicada não tem exatamente as aulas irmãs das suas turmas.",
                 )
             class_ids = tuple(expected_classes)
-        elif len(group) > 1:
-            raise SnapshotConfigurationError(
-                "JOINT_PUBLISHED_LESSONS_CONFLICT",
-                "Uma aula conjunta publicada usa uma unidade que já não existe. Gere um novo horário.",
-            )
         else:
             unresolved.add(identity)
         local_start = first.starts_at.astimezone(zone)
@@ -1953,6 +2061,9 @@ async def load_version_lessons(
                     else None
                 ),
                 class_ids=class_ids,
+                teacher_id=_recorded_teacher(
+                    first.teacher_id, unit_id, units, unresolved, identity
+                ),
             )
         )
         for row in group:
@@ -1973,6 +2084,52 @@ async def load_version_lessons(
         ),
         frozenset(unresolved),
     )
+
+
+def _unit_of_class_module(units: Mapping[int, Assignment]) -> dict[tuple[int, int], int]:
+    """The unit that plans each (class, module); a pair two units claim is left out."""
+    owners: dict[tuple[int, int], int | None] = {}
+    for unit_id, unit in units.items():
+        for class_id in unit.class_ids:
+            for module in unit.modules:
+                pair = (class_id, module.module_id)
+                owners[pair] = unit_id if pair not in owners else None
+    return {pair: unit_id for pair, unit_id in owners.items() if unit_id is not None}
+
+
+def _linked_unit(
+    class_ids: set[int | None],
+    module_ids: set[int],
+    unit_of_class_module: Mapping[tuple[int, int], int],
+    units: Mapping[int, Assignment],
+) -> int | None:
+    """The one unit that plans all these modules for exactly these classes, if any."""
+    if None in class_ids or not module_ids:
+        return None
+    found = {
+        unit_of_class_module.get((class_id, module_id))
+        for class_id in class_ids
+        for module_id in module_ids
+    }
+    if len(found) != 1 or None in found:
+        return None
+    unit_id = found.pop()
+    return unit_id if set(units[unit_id].class_ids) == class_ids else None
+
+
+def _recorded_teacher(
+    recorded: int | None,
+    unit_id: int | None,
+    units: Mapping[int, Assignment] | None,
+    unresolved: Set[int],
+    identity: int,
+) -> int | None:
+    """The recorded teacher, only when it is not the one the lesson's unit plans with."""
+    if identity in unresolved:
+        return recorded
+    if recorded is None or unit_id is None or not units or unit_id not in units:
+        return None
+    return recorded if recorded != units[unit_id].teacher_id else None
 
 
 def _identity(stable_key: str) -> int:

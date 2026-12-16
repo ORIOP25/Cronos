@@ -516,7 +516,7 @@ Em `load_snapshot`:
 3. Chame `build_teaching_units` e construa um `Assignment` por unidade.
 4. Agrupe as linhas publicadas por `(version_id, stable_key)`. Cada grupo é uma aula do domínio.
 5. Associe cada aula à unidade da sua `teaching_unit_key`. As turmas das linhas têm de ser as turmas da unidade.
-6. Uma aula protegida sem unidade correspondente levanta `JOINT_PUBLISHED_LESSONS_CONFLICT`.
+6. Uma aula publicada cuja `teaching_unit_key` já não existe liga-se à unidade pelas suas turmas e pelos módulos das suas fatias (`load_version_lessons`, `_linked_unit`). Só uma aula protegida de várias turmas, sem registo e sem unidade possível levanta `JOINT_PUBLISHED_LESSONS_CONFLICT`. O histórico registado nunca levanta o conflito.
 7. Uma aula futura editável sem unidade correspondente só serve para emparelhar identidades.
 8. Associe cada dívida aberta a uma unidade e a uma turma:
    - A dívida de uma aula com `GAP` em todas as aulas irmãs vai para a unidade da aula (`J` ou `A`).
@@ -747,7 +747,7 @@ Numa aula conjunta:
 | Nenhuma sala para a soma dos alunos | `BLOCKER` na pré-validação. A geração devolve `JOINT_ROOM_CAPACITY`. |
 | Junção com menos de duas turmas ativas | `BLOCKER`. A geração devolve `JOINT_GROUP_INCOMPLETE`. |
 | Módulo conjunto com professor ou horas diferentes nas turmas membro | O serviço recusa a junção com `joint_module_values_differ`. Escrito fora do serviço, o motor planeia o módulo em unidades simples por turma. |
-| Aula protegida sem unidade depois de mudar a junção | A geração devolve `JOINT_PUBLISHED_LESSONS_CONFLICT` com as turmas e as datas. |
+| Aula protegida sem unidade depois de mudar a junção | A aula liga-se à unidade das mesmas turmas e módulos. Sem ligação possível e sem registo, a geração devolve `JOINT_PUBLISHED_LESSONS_CONFLICT` com as turmas e as datas. |
 | Aulas irmãs diferentes ou retiradas em parte | O carregamento levanta `JOINT_LESSON_INCONSISTENT`. Nunca repara em silêncio. |
 | Turmas sem horas livres em comum | A geração termina `INFEASIBLE` com `JOINT_NO_COMMON_TIME`. |
 | Sumário com todas as turmas ausentes | `422`. A mensagem pede "Registar ocorrência". |
@@ -820,7 +820,7 @@ Define os pacotes, as dependências, o caminho crítico e os critérios de concl
 | Substituto conjunto válido e as três exclusões novas. | `test_scheduler_v1_occurrences.py` |
 | Folha semanal conta a aula conjunta uma vez e exige todos os registos. | `test_timesheets_v1.py` |
 | Estágio de uma turma retira as aulas irmãs e regista `GAP` em todas. | `test_internship_flows.py` |
-| Alterar uma junção com aulas protegidas devolve `JOINT_PUBLISHED_LESSONS_CONFLICT`. | `test_scheduler_v1_adaptive_changes.py` |
+| Alterar uma junção com aulas protegidas sem ligação possível devolve `JOINT_PUBLISHED_LESSONS_CONFLICT`. | `test_scheduler_v1_adaptive_changes.py` |
 | A pré-validação e o snapshot devolvem `JOINT_ROOM_CAPACITY`. | `backend/tests/contracts/test_preflight_service.py` |
 | A fingerprint muda quando a junção muda. | `test_scheduler_fingerprint_service.py` |
 
