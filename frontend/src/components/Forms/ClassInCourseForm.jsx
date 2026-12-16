@@ -10,6 +10,7 @@ import {
   CFormFeedback,
 } from '@coreui/react'
 import { createClassDraft, validateClassDraft } from '../../utils/classDraft'
+import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
 
 const FEEDBACK_ID = 'classInCourseValidation'
 const FIELD_IDS = {
@@ -26,7 +27,7 @@ const toValidation = (result) => (
 )
 
 const ClassInCourseForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
-  const [formData, setFormData] = useState(() => createClassDraft(initialData))
+  const [formData, setFormData] = useState(() => ({ ...createClassDraft(initialData), external_code: initialData?.external_code ?? '' }))
   const [validation, setValidation] = useState(null)
 
   const isInvalid = (field) => validation?.field === field
@@ -64,7 +65,7 @@ const ClassInCourseForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       focusField(nextValidation.field)
       return
     }
-    onSubmit(result.value)
+    onSubmit({ ...result.value, ...externalCodeChange(formData.external_code, initialData?.external_code) })
   }
 
   let submitLabel = 'Criar turma'
@@ -149,6 +150,19 @@ const ClassInCourseForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
             {...inputProps('end_year')}
           />
           {fieldFeedback('end_year')}
+        </CCol>
+
+        <CCol md={12}>
+          <CFormInput
+            id="classInCourseExternalCode"
+            type="text"
+            label={EXTERNAL_CODE_LABEL}
+            name="external_code"
+            value={formData.external_code}
+            onChange={handleChange}
+            maxLength={EXTERNAL_CODE_MAX_LENGTH}
+            text="Opcional. O código desta turma no eSchooling."
+          />
         </CCol>
       </CRow>
 

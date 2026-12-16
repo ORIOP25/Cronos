@@ -547,11 +547,12 @@ export const useUpdateClassSubject = () => {
   const orgId = useOrganization().organization?.id
 
   return useMutation({
-    mutationFn: async ({ classId, subjectId, teacherId, moduleIds, modules }) => {
+    mutationFn: async ({ classId, subjectId, teacherId, moduleIds, modules, externalCode }) => {
       const payload = {}
       if (teacherId !== undefined) payload.teacher_id = teacherId
       if (moduleIds !== undefined) payload.module_ids = moduleIds
       if (modules !== undefined) payload.modules = modules
+      if (externalCode !== undefined) payload.external_code = externalCode
       return apiClient.patch(`/classes/${classId}/subjects/${subjectId}`, payload)
     },
     onSuccess: (data, variables) => {

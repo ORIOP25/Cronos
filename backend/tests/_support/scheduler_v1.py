@@ -354,16 +354,13 @@ async def add_lesson(
     room_id: int | None = None,
     assignment_id: int | None = None,
     teaching_unit_key: str | None = None,
-    record_teacher: bool = True,
 ) -> SchedulerLessonV1:
-    """Add a lesson with the assignment's teacher; ``record_teacher=False`` mimics old code."""
+    """Add a lesson with the assignment's teacher."""
     duration = int((end - start).total_seconds() // 60)
     assignment_id = assignment_id or seed.assignment.id
-    teacher_id = None
-    if record_teacher:
-        teacher_id = await db_session.scalar(
-            select(CurricularAssignment.teacher_id).where(CurricularAssignment.id == assignment_id)
-        )
+    teacher_id = await db_session.scalar(
+        select(CurricularAssignment.teacher_id).where(CurricularAssignment.id == assignment_id)
+    )
     lesson = SchedulerLessonV1(
         organization_id=seed.organization.id,
         school_year_id=seed.year.id,

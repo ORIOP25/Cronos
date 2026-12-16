@@ -59,6 +59,9 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
             "essas regras antes de substituir a grelha."
         ),
     },
+    "external_code_in_use": {
+        "message": "Este código do eSchooling já está a ser usado por outra turma ou sala.",
+    },
     "room_type_name_taken": {"message": "Já existe um tipo de sala com este nome."},
     "room_type_fixed": {
         "message": "O tipo Normal é fixo: não pode mudar de nome nem ser removido.",

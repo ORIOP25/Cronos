@@ -6,6 +6,7 @@ const PRESENTATIONS = {
   access_forbidden: { title: 'Acesso não disponível', message: 'Não tem permissão para realizar esta ação.' },
   resource_not_found: { title: 'Não encontrámos o que procura', message: 'O item pedido já não existe ou não está disponível.' },
   conflict: { title: 'Os dados foram alterados', message: 'Atualize a página e tente novamente.', retryable: true },
+  external_code_in_use: { title: 'Código já usado', message: 'Este código do eSchooling já está a ser usado por outra turma ou sala.' },
   resource_in_use: { title: 'Em utilização', message: 'Este item está a ser utilizado no horário atual. Remova ou republique o horário primeiro.' },
   grid_regeneration_blocked: { title: 'Grelha em utilização', message: 'Não é possível regenerar a grelha enquanto existirem horários, rascunhos ou registos operacionais. Se pretende apagar esses dados, use “Período letivo > Recomeçar ano letivo” e confirme a operação antes de tentar novamente.' },
   grid_slot_rules_blocked: { title: 'Regras nos blocos horários', message: 'Existem regras associadas aos blocos horários atuais. Remova ou recrie essas regras antes de substituir a grelha.' },

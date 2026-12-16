@@ -4,7 +4,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.services import class_service, resource_removal
+from app.services import class_service, external_codes, resource_removal
 from app.services.room_type_service import resolve_active_room_type
 from app.services.scheduler_state_service import record_scheduler_change
 
@@ -54,8 +54,10 @@ async def create_room(
     changed_by_membership_id: int | None = None,
 ):
     room_type = await resolve_active_room_type(db, organization_id, item.room_type_id)
+    await external_codes.ensure_code_free(db, models.Room, organization_id, item.external_code)
     db_item = models.Room(
         name=item.name,
+        external_code=item.external_code,
         room_type_id=room_type.id,
         capacity=item.capacity,
         organization_id=organization_id,
@@ -105,20 +107,25 @@ async def update_room(
     update_data = room_in.model_dump(exclude_unset=True)
     if room_type is not None:
         update_data["room_type_id"] = room_type.id
+    if "external_code" in update_data:
+        await external_codes.ensure_code_free(
+            db, models.Room, organization_id, update_data["external_code"], own_id=room.id
+        )
     for field, value in update_data.items():
         setattr(room, field, value)
 
     db.add(room)
-    await record_scheduler_change(
-        db,
-        organization_id,
-        entity_type="ROOM",
-        entity_id=room.id,
-        operation=models.SchedulerStateChangeOperation.UPDATE,
-        before=before,
-        after=_room_snapshot(room),
-        changed_by_membership_id=changed_by_membership_id,
-    )
+    if not external_codes.only_a_code_changes(update_data):
+        await record_scheduler_change(
+            db,
+            organization_id,
+            entity_type="ROOM",
+            entity_id=room.id,
+            operation=models.SchedulerStateChangeOperation.UPDATE,
+            before=before,
+            after=_room_snapshot(room),
+            changed_by_membership_id=changed_by_membership_id,
+        )
     await db.flush()
     await db.refresh(room)
     return await _room_with_type(db, room.id, organization_id)

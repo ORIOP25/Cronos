@@ -402,9 +402,8 @@ class SchedulerLessonV1(Base):
     credit_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     source_lesson_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     teaching_unit_key: Mapped[str] = mapped_column(String(80), nullable=False)
-    # The teacher recorded when the lesson was published. NULL only for a lesson that old
-    # code wrote during a deploy: readers fall back to the assignment (LESSON_TEACHER_ID).
-    teacher_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The teacher recorded when the lesson was published.
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
 
     __table_args__ = (
         ForeignKeyConstraint(

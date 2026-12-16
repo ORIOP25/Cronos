@@ -7,11 +7,13 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
     StrictBool,
     StrictInt,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -512,10 +514,23 @@ class BasesReadinessResponse(BaseModel):
     steps: list[ReadinessStep] = Field(default_factory=list)
 
 
+def _blank_to_none(value: Any) -> Any:
+    return (value.strip() or None) if isinstance(value, str) else value
+
+
+# Code of the school's other system (eSchooling). Blank text means no code.
+ExternalCode = Annotated[
+    Annotated[str, StringConstraints(max_length=50)] | None,
+    BeforeValidator(_blank_to_none),
+    Field(description="Código do eSchooling; vazio guarda sem código"),
+]
+
+
 # --- Class (Turma) ---
 class ClassBase(BaseModel):
     name: str
     size: int = Field(default=25, gt=0, description=DESC_CLASS_SIZE)
+    external_code: ExternalCode = None
 
 
 class ClassCreateInCourse(ClassBase):
@@ -536,6 +551,7 @@ class ClassUpdateInCourse(BaseModel):
     grade_level: int | None = Field(None, ge=10, le=12, description=DESC_GRADE_LEVEL)
     start_year: int | None = Field(None, description=DESC_START_YEAR)
     end_year: int | None = Field(None, description=DESC_END_YEAR)
+    external_code: ExternalCode = None
     home_room_id: int | None = Field(
         None,
         description="Sala da turma (id de uma sala). Nulo = Automática; ausente = sem mudança.",
@@ -619,6 +635,7 @@ class RoomTypeUpdate(BaseModel):
 class SubjectBase(BaseModel):
     name: str
     room_type_id: int | None = Field(None, description="Tipo de sala da escola")
+    external_code: ExternalCode = None
 
 
 class SubjectCreate(SubjectBase):
@@ -658,6 +675,7 @@ class SubjectUpdate(BaseModel):
 
     name: str | None = None
     room_type_id: int | None = None
+    external_code: ExternalCode = None
     modules: list[ModuleUpsert] | None = None
 
     @model_validator(mode="after")
@@ -688,6 +706,7 @@ class RoomBase(BaseModel):
     name: str
     room_type_id: int | None = Field(None, description="Tipo de sala da escola")
     capacity: int = Field(30, gt=0)
+    external_code: ExternalCode = None
 
 
 class RoomCreate(RoomBase):
@@ -700,6 +719,7 @@ class RoomUpdate(BaseModel):
     name: str | None = None
     room_type_id: int | None = None
     capacity: int | None = Field(None, gt=0)
+    external_code: ExternalCode = None
 
 
 class HomeClassRef(BaseModel):
@@ -1868,6 +1888,9 @@ class ClassSubjectUpdate(BaseModel):
     module_ids: list[int] | None = Field(
         None, description="IDs dos módulos selecionados (lista vazia para limpar)"
     )
+    external_code: ExternalCode = Field(
+        None, description="Código do eSchooling desta disciplina nesta turma; null herda"
+    )
     modules: list[ClassModuleValuesUpdate] | None = Field(
         None, description="Professor, horas e ordem próprios de módulos já selecionados"
     )
@@ -1904,6 +1927,8 @@ class ClassSubjectRead(BaseModel):
     grade_level: int
     teacher_id: int | None = None
     teacher_name: str | None = None
+    external_code: str | None = Field(None, description="Código próprio desta turma; null herda")
+    subject_external_code: str | None = Field(None, description="Código da disciplina")
     modules: list[ClassSubjectModuleRead] = []
     joint_group: JointLessonGroupRead | None = None
 

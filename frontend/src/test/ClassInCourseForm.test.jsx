@@ -32,13 +32,13 @@ describe('ClassInCourseForm', () => {
     const onSubmit = vi.fn()
     render(<ClassInCourseForm {...defaultProps} onSubmit={onSubmit} />)
 
-    const nameInput = screen.getByRole('textbox')
+    const nameInput = screen.getByLabelText('Nome da turma')
     fireEvent.change(nameInput, {
       target: { value: ' Turma CIF A ' },
     })
     fireEvent.change(screen.getByLabelText(/n.*alunos/i), { target: { value: '28' } })
     fireEvent.change(screen.getByLabelText(/ano/i), { target: { value: '11' } })
-    fireEvent.change(screen.getByLabelText(/in/i), { target: { value: '2026' } })
+    fireEvent.change(screen.getByLabelText('Início'), { target: { value: '2026' } })
     fireEvent.change(screen.getByLabelText(/fim/i), { target: { value: '2029' } })
 
     fireEvent.click(screen.getByRole('button', { name: /criar turma/i }))
@@ -56,8 +56,8 @@ describe('ClassInCourseForm', () => {
     const onSubmit = vi.fn()
     render(<ClassInCourseForm {...defaultProps} onSubmit={onSubmit} />)
 
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Turma CIF B' } })
-    const startYear = screen.getByLabelText(/in/i)
+    fireEvent.change(screen.getByLabelText('Nome da turma'), { target: { value: 'Turma CIF B' } })
+    const startYear = screen.getByLabelText('Início')
     fireEvent.change(startYear, { target: { value: '2027' } })
     const endYear = screen.getByLabelText(/fim/i)
     fireEvent.change(endYear, { target: { value: '2027' } })
@@ -79,7 +79,7 @@ describe('ClassInCourseForm', () => {
     const onSubmit = vi.fn()
     render(<ClassInCourseForm {...defaultProps} onSubmit={onSubmit} />)
 
-    const nameInput = screen.getByRole('textbox')
+    const nameInput = screen.getByLabelText('Nome da turma')
     await user.click(screen.getByRole('button', { name: /criar turma/i }))
 
     expect(onSubmit).not.toHaveBeenCalled()
@@ -98,7 +98,7 @@ describe('ClassInCourseForm', () => {
     const onSubmit = vi.fn()
     render(<ClassInCourseForm {...defaultProps} onSubmit={onSubmit} />)
 
-    await user.type(screen.getByRole('textbox'), 'Turma CIF D')
+    await user.type(screen.getByLabelText('Nome da turma'), 'Turma CIF D')
     const sizeInput = screen.getByLabelText(/nº alunos/i)
     await user.clear(sizeInput)
     await user.type(sizeInput, '101')
@@ -126,5 +126,27 @@ describe('ClassInCourseForm', () => {
     render(<ClassInCourseForm {...defaultProps} onCancel={onCancel} />)
     fireEvent.click(screen.getByText('Cancelar'))
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ClassInCourseForm external code', () => {
+  const fill = () => fireEvent.change(screen.getByLabelText('Nome da turma'), { target: { value: 'Turma X' } })
+
+  it('sends the eSchooling code, and nothing when it stays blank', () => {
+    const onSubmit = vi.fn()
+    render(<ClassInCourseForm {...defaultProps} onSubmit={onSubmit} />)
+    fill()
+    fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: ' 10ABC-G01 ' } })
+    fireEvent.click(screen.getByRole('button', { name: /criar turma/i }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: '10ABC-G01' }))
+  })
+
+  it('clears an existing code with null when the field is emptied', () => {
+    const onSubmit = vi.fn()
+    render(<ClassInCourseForm {...defaultProps} initialData={{ name: 'T', size: 20, external_code: 'OLD' }} onSubmit={onSubmit} />)
+    expect(screen.getByLabelText('Código do eSchooling')).toHaveValue('OLD')
+    fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: '  ' } })
+    fireEvent.click(screen.getByRole('button', { name: /guardar/i }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: null }))
   })
 })

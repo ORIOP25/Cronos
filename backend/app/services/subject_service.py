@@ -4,7 +4,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.services import resource_removal
+from app.services import external_codes, resource_removal
 from app.services.room_type_service import resolve_active_room_type
 from app.services.scheduler_state_service import record_scheduler_change
 
@@ -251,6 +251,12 @@ async def update_subject(
         )
     before = _subject_demand_snapshot(subject)
     active_resource = await _subject_is_scheduled(db, organization_id, subject_id)
+    code_only = (
+        external_codes.only_a_code_changes(
+            subject_in.model_dump(exclude_unset=True, exclude={"modules"})
+        )
+        and subject_in.modules is None
+    )
 
     # 2. Validar Nome Único (Security)
     if subject_in.name and subject_in.name != subject.name:
@@ -284,17 +290,18 @@ async def update_subject(
 
     await db.flush()
     await db.refresh(subject, ["modules"])
-    await record_scheduler_change(
-        db,
-        organization_id,
-        entity_type="SUBJECT_DEMAND",
-        entity_id=subject.id,
-        operation=models.SchedulerStateChangeOperation.UPDATE,
-        before=before,
-        after=_subject_demand_snapshot(subject),
-        changed_by_membership_id=changed_by_membership_id,
-        active_resource=active_resource,
-    )
+    if not code_only:
+        await record_scheduler_change(
+            db,
+            organization_id,
+            entity_type="SUBJECT_DEMAND",
+            entity_id=subject.id,
+            operation=models.SchedulerStateChangeOperation.UPDATE,
+            before=before,
+            after=_subject_demand_snapshot(subject),
+            changed_by_membership_id=changed_by_membership_id,
+            active_resource=active_resource,
+        )
 
     # subject já está tracked pela sessão — commit grava todas as alterações
     await db.flush()
