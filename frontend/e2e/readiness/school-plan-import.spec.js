@@ -55,7 +55,7 @@ async function completeFoundation(page, dates) {
 
 async function loadWorkbook(page) {
   await goTo(page, '/imports')
-  await page.getByLabel('Selecionar ficheiros CSV').setInputFiles(WORKBOOK)
+  await page.getByLabel('Selecionar ficheiros CSV ou Excel (.xlsx)').setInputFiles(WORKBOOK)
   await expect(page.getByText('Resultado da verificação')).toBeVisible({ timeout: 30_000 })
 }
 

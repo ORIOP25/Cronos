@@ -49,7 +49,7 @@ function renderPage() {
 }
 
 async function load(user, file = workbook()) {
-  await user.upload(screen.getByLabelText('Selecionar ficheiros CSV'), file)
+  await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), file)
   await screen.findByText(/Resultado da verificação/)
 }
 
@@ -79,7 +79,7 @@ describe('school plan workbook import', () => {
   it('refuses a workbook above 5 MiB without calling the server', async () => {
     const user = userEvent.setup()
     renderPage()
-    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV'), workbook('grande.xlsx', 5 * 1024 * 1024 + 1))
+    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), workbook('grande.xlsx', 5 * 1024 * 1024 + 1))
     expect(await screen.findByText(/grande\.xlsx.*5 MB/)).toBeInTheDocument()
     expect(mocks.validate).not.toHaveBeenCalled()
   })
@@ -88,9 +88,9 @@ describe('school plan workbook import', () => {
     const user = userEvent.setup()
     renderPage()
     const csv = new File(['Nome da sala;Tipo de sala;Capacidade\r\n'], 'salas.csv', { type: 'text/csv' })
-    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV'), [csv, workbook()])
+    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), [csv, workbook()])
     await screen.findByText(/Resultado da verificação/)
-    expect(screen.getByText(/O livro do plano é carregado sozinho/)).toBeInTheDocument()
+    expect(screen.getByText(/O ficheiro Excel do plano da escola é carregado sozinho.*salas\.csv/)).toBeInTheDocument()
     expect(mocks.validate).toHaveBeenCalledTimes(1)
   })
 
@@ -101,10 +101,11 @@ describe('school plan workbook import', () => {
       .mockResolvedValueOnce(preview({ questions: [] }))
     renderPage()
     await load(user)
-    expect(screen.queryByRole('button', { name: 'Confirmar importação' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmar importação' })).toBeDisabled()
+    expect(screen.getByText('Falta indicar o número de alunos de 1 turma. Depois escolha «Verificar de novo».')).toBeInTheDocument()
 
     const table = screen.getByRole('table', { name: 'Turmas novas' })
-    expect(within(table).getByLabelText('Alunos da turma 10XYZ-B')).toHaveValue(22)
+    expect(within(table).getByLabelText('Alunos da turma 10XYZ-B')).toHaveValue('22')
     await user.type(within(table).getByLabelText('Alunos da turma 10XYZ-A'), '25')
     await user.click(screen.getByRole('button', { name: 'Verificar de novo' }))
 
@@ -174,7 +175,131 @@ describe('school plan workbook import', () => {
     mocks.validate.mockResolvedValueOnce(preview({ kind: null, can_commit: false, counts: {}, change_counts: {}, new_classes: [], questions: [], joint_pairs: [] }))
     renderPage()
     await load(user)
-    expect(screen.getByText(/não é o livro do plano da escola/)).toBeInTheDocument()
+    expect(screen.getByText(/não é o ficheiro Excel do plano da escola/)).toBeInTheDocument()
+  })
+
+  it('shows the server issues instead of the fixed text when the file is not recognised', async () => {
+    const user = userEvent.setup()
+    mocks.validate.mockResolvedValueOnce(preview({
+      kind: null, can_commit: false, new_classes: [], questions: [], joint_pairs: [], change_counts: {},
+      issues: [{ code: 'sheet_missing', severity: 'error', resource: 'DSD', line: null, field: null, message: 'Falta a folha DSD.' }],
+    }))
+    renderPage()
+    await load(user)
+    expect(screen.getByText('Falta a folha DSD.')).toBeInTheDocument()
+    expect(screen.queryByText(/não é o ficheiro Excel/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the answers and offers a retry when a check fails', async () => {
+    const user = userEvent.setup()
+    mocks.validate
+      .mockResolvedValueOnce(preview())
+      .mockRejectedValueOnce({ response: { status: 500, data: {} } })
+      .mockResolvedValueOnce(preview())
+    renderPage()
+    await load(user)
+    await user.type(screen.getByLabelText('Alunos da turma 10XYZ-A'), '25')
+    await user.click(screen.getByRole('button', { name: 'Verificar de novo' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByLabelText('Alunos da turma 10XYZ-A')).toHaveValue('25')
+    expect(screen.getByRole('button', { name: 'Confirmar importação' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Verificar de novo' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar importação' })).toBeEnabled())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the reasons of a refused commit and blocks the confirmation', async () => {
+    const user = userEvent.setup()
+    mocks.commit.mockRejectedValueOnce({ response: { status: 422, data: { detail: { context: { issues: [
+      { code: 'changed', severity: 'error', resource: 'Matrizes', line: 4, field: 'G4', message: 'O plano mudou.' },
+    ] } } } } })
+    renderPage()
+    await load(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar importação' }))
+    expect(await screen.findByText(/Folha Matrizes, linha 4, célula G4: O plano mudou/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmar importação' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Verificar de novo' })).toBeEnabled()
+  })
+
+  it('refuses pupil numbers that are not whole numbers above zero', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await load(user)
+    await user.type(screen.getByLabelText('Alunos da turma 10XYZ-A'), '2.5')
+    expect(screen.getAllByText('Escreva um número inteiro maior que 0').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Verificar de novo' })).toBeDisabled()
+  })
+
+  it('keeps the joint partner selects after they are answered', async () => {
+    const user = userEvent.setup()
+    mocks.validate
+      .mockResolvedValueOnce(preview({
+        can_commit: false,
+        questions: [{ kind: 'joint_partner', class_code: '10XYZ-A', candidates: ['10XYZ-B', '10XYZ-C'] }],
+      }))
+      .mockResolvedValueOnce(preview({ questions: [] }))
+    renderPage()
+    await load(user)
+    expect(screen.getByText(/a turma parceira de 1 turma/)).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Com que turma a 10XYZ-A tem aulas conjuntas?'), '10XYZ-C')
+    await user.click(screen.getByRole('button', { name: 'Verificar de novo' }))
+    await screen.findByRole('button', { name: 'Confirmar importação' })
+    expect(screen.getByLabelText('Com que turma a 10XYZ-A tem aulas conjuntas?')).toHaveValue('10XYZ-C')
+  })
+
+  it('does not overwrite a size typed while the check runs', async () => {
+    const user = userEvent.setup()
+    let finish
+    mocks.validate.mockResolvedValueOnce(preview({ new_classes: [
+      { class_code: '10XYZ-A', course: 'XYZ', grade_level: 10, size: 20, module_count: 7, required_minutes: 60000 },
+    ] }))
+    mocks.validate.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    renderPage()
+    await load(user)
+    await user.click(screen.getByRole('button', { name: 'Verificar de novo' }))
+    const input = screen.getByLabelText('Alunos da turma 10XYZ-A')
+    await user.clear(input)
+    await user.type(input, '30')
+    await act(async () => finish(preview({ new_classes: [
+      { class_code: '10XYZ-A', course: 'XYZ', grade_level: 10, size: 20, module_count: 7, required_minutes: 60000 },
+    ] })))
+    expect(input).toHaveValue('30')
+    expect(screen.getByRole('button', { name: 'Confirmar importação' })).toBeDisabled()
+  })
+
+  it('locks the file controls while the plan is being loaded', async () => {
+    const user = userEvent.setup()
+    mocks.commit.mockImplementationOnce(() => new Promise(() => {}))
+    renderPage()
+    await load(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar importação' }))
+    expect(await screen.findByText('A carregar o plano…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remover ficheiro' })).toBeDisabled()
+    expect(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)')).toBeDisabled()
+  })
+
+  it('names every ignored file, refuses old Excel formats and keeps the loaded plan on an unknown file', async () => {
+    const user = userEvent.setup({ applyAccept: false })
+    renderPage()
+    const input = screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)')
+    await user.upload(input, [workbook('um.xlsx'), workbook('dois.xlsx'), new File(['x'], 'nota.txt')])
+    await screen.findByText(/Resultado da verificação/)
+    expect(screen.getByText(/Foram ignorados: dois\.xlsx, nota\.txt/)).toBeInTheDocument()
+    await user.upload(input, new File(['x'], 'velho.xls'))
+    expect(await screen.findByText('velho.xls: Guarde o ficheiro como .xlsx e tente de novo.')).toBeInTheDocument()
+    await user.upload(input, new File(['x'], 'estranho.csv', { type: 'text/csv' }))
+    expect(await screen.findByText(/estranho\.csv: não reconhecemos/)).toBeInTheDocument()
+    expect(screen.getByText('Plano da escola: um.xlsx')).toBeInTheDocument()
+    expect(mocks.validate).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks again when the same file is chosen again', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    const file = workbook()
+    await load(user, file)
+    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), file)
+    await waitFor(() => expect(mocks.validate).toHaveBeenCalledTimes(2))
   })
 
   it('commits the same body and reports what changed', async () => {
@@ -214,7 +339,7 @@ describe('school plan workbook import', () => {
     const user = userEvent.setup()
     mocks.validate.mockRejectedValueOnce({ response: { status: 500, data: {} } })
     renderPage()
-    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV'), workbook())
+    await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), workbook())
     await waitFor(() => expect(mocks.validate).toHaveBeenCalled())
     await act(async () => {})
     expect(screen.queryByRole('button', { name: 'Confirmar importação' })).not.toBeInTheDocument()

@@ -40,7 +40,7 @@ function csv(resource, name, rows = '') {
 }
 
 function fileInput() {
-  return screen.getByLabelText('Selecionar ficheiros CSV')
+  return screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)')
 }
 
 async function upload(user, ...files) {

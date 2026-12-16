@@ -24,12 +24,16 @@ const CHANGE_LABELS = Object.freeze({
   code_changed: 'Códigos alterados',
 })
 
+const SIZE_PATTERN = /^[1-9]\d*$/
+const isInvalidSize = (value) => value !== undefined && value !== '' && !SIZE_PATTERN.test(String(value).trim())
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`
+
 const EMPTY_ANSWERS = { classSizes: {}, jointPartners: {} }
 
 function answersBody(answers) {
   return {
     class_sizes: Object.entries(answers.classSizes)
-      .filter(([, size]) => Number(size) > 0)
+      .filter(([, size]) => SIZE_PATTERN.test(String(size).trim()))
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([class_code, size]) => ({ class_code, size: Number(size) })),
     joint_partners: Object.entries(answers.jointPartners)
@@ -40,11 +44,11 @@ function answersBody(answers) {
 }
 
 function formatIssue(issue) {
-  const parts = []
-  if (issue.resource) parts.push(`Folha ${issue.resource}`)
+  if (!issue.line && !issue.field) return issue.message
+  const parts = [`Folha ${issue.resource}`]
   if (issue.line) parts.push(`linha ${issue.line}`)
   if (issue.field) parts.push(`célula ${issue.field}`)
-  return parts.length ? `${parts.join(', ')}: ${issue.message}` : issue.message
+  return `${parts.join(', ')}: ${issue.message}`
 }
 
 function describeChange(change) {
@@ -118,10 +122,12 @@ function NewClassesTable({ classes, sizes, onSize }) {
               <td>{item.module_count}</td>
               <td>
                 <CFormInput
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
                   size="sm"
                   aria-label={`Alunos da turma ${item.class_code}`}
+                  invalid={isInvalidSize(sizes[item.class_code])}
+                  feedbackInvalid="Escreva um número inteiro maior que 0"
                   value={sizes[item.class_code] ?? ''}
                   onChange={(event) => onSize(item.class_code, event.target.value)}
                 />
@@ -153,48 +159,55 @@ function JointQuestions({ questions, partners, onPartner }) {
   )
 }
 
-export default function SchoolPlanImport({ file, onRemove }) {
+export default function SchoolPlanImport({ file, onRemove, onLockChange }) {
   const validateMutation = useValidateSchoolWorkbook()
   const commitMutation = useCommitSchoolWorkbook()
   const attemptScope = useAttemptScope()
   const version = useRef(0)
+  const successRef = useRef(null)
   const [answers, setAnswers] = useState(EMPTY_ANSWERS)
   const [validation, setValidation] = useState(null)
   const [validatedKey, setValidatedKey] = useState(null)
-  const [failure, setFailure] = useState(null)
+  const [problem, setProblem] = useState(null)
   const [committed, setCommitted] = useState(null)
-  const [busy, setBusy] = useState(true) // the first check starts on mount
+  const [jointQuestions, setJointQuestions] = useState([])
+  const [phase, setPhase] = useState('checking') // the first check starts on mount
 
   const key = JSON.stringify(answersBody(answers))
+  const busy = phase !== null
 
   const validate = async (base = answers, initial = false) => {
     const body = answersBody(base)
     const attempt = attemptScope.capture()
     const current = ++version.current
     if (!initial) {
-      setBusy(true)
-      setFailure(null)
-      setCommitted(null)
+      setPhase('checking')
+      setProblem(null)
     }
     try {
       const result = await validateMutation.mutateAsync({ file, answers: body })
       if (!attemptScope.isCurrent(attempt) || current !== version.current) return
       setValidation(result)
-      // The server knows the size of a class that the file already gives: show it as the answer.
-      const classSizes = { ...(base.classSizes) }
-      for (const item of result.new_classes ?? []) {
-        if (item.size && !classSizes[item.class_code]) classSizes[item.class_code] = String(item.size)
-      }
-      const checked = { ...base, classSizes }
-      setAnswers(checked)
-      setValidatedKey(JSON.stringify(answersBody(checked)))
+      // The server knows the size of a class that the file already gives: use it only where nothing was typed.
+      const given = Object.fromEntries((result.new_classes ?? []).filter((item) => item.size).map((item) => [item.class_code, String(item.size)]))
+      const sent = { ...base, classSizes: { ...given, ...base.classSizes } }
+      setValidatedKey(JSON.stringify(answersBody(sent)))
+      setAnswers((previous) => {
+        const classSizes = { ...previous.classSizes }
+        for (const [code, size] of Object.entries(given)) if (!classSizes[code]) classSizes[code] = size
+        return { ...previous, classSizes }
+      })
+      // An answered question leaves the server's list, so keep it to let the owner change the answer.
+      setJointQuestions((previous) => {
+        const known = new Set(previous.map((item) => item.class_code))
+        return [...previous, ...(result.questions ?? []).filter((item) => item.kind === 'joint_partner' && !known.has(item.class_code))]
+      })
     } catch (error) {
       if (!attemptScope.isCurrent(attempt) || current !== version.current) return
-      setValidation(null)
-      setFailure(error)
-      toast.error(getApiErrorMessage(error, 'Não foi possível verificar o ficheiro. Tente novamente.'))
+      setValidatedKey(null)
+      setProblem({ error, fallback: 'Não foi possível verificar o ficheiro. Tente novamente.' })
     } finally {
-      if (current === version.current) setBusy(false)
+      if (current === version.current) setPhase(null)
     }
   }
 
@@ -205,9 +218,13 @@ export default function SchoolPlanImport({ file, onRemove }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent remounts this panel for each new file
   }, [])
 
+  useEffect(() => { if (committed) successRef.current?.focus() }, [committed])
+
   const commit = async () => {
     const attempt = attemptScope.capture()
-    setBusy(true)
+    setPhase('committing')
+    setProblem(null)
+    onLockChange?.(true)
     try {
       const result = await commitMutation.mutateAsync({ file, answers: JSON.parse(validatedKey) })
       if (!attemptScope.isCurrent(attempt)) return
@@ -216,49 +233,70 @@ export default function SchoolPlanImport({ file, onRemove }) {
       toast.success('Importação concluída.')
     } catch (error) {
       if (!attemptScope.isCurrent(attempt)) return
-      setFailure(error)
-      toast.error(getApiErrorMessage(error, 'Não foi possível carregar o plano. Tente novamente.'))
+      setValidatedKey(null)
+      setProblem({ error, fallback: 'Não foi possível carregar o plano. Tente novamente.' })
     } finally {
-      setBusy(false)
+      setPhase(null)
+      onLockChange?.(false)
     }
   }
 
-  const issues = validation?.issues || failure?.response?.data?.detail?.context?.issues || []
+  const problemIssues = problem?.error?.response?.data?.detail?.context?.issues ?? []
+  const issues = [...(validation?.issues ?? [])]
+  const isPlan = validation?.kind === 'school_plan'
   const errors = issues.filter((issue) => issue.severity === 'error')
   const warnings = issues.filter((issue) => issue.severity === 'warning')
-  const jointQuestions = (validation?.questions ?? []).filter((item) => item.kind === 'joint_partner')
   const changed = hasChanges(validation?.change_counts)
   const upToDate = validatedKey === key
+  const invalidSizes = Object.values(answers.classSizes).some(isInvalidSize)
+  const missingSizes = (validation?.new_classes ?? []).filter((item) => !SIZE_PATTERN.test(String(answers.classSizes[item.class_code] ?? '').trim())).length
+  const missingPartners = jointQuestions.filter((item) => !answers.jointPartners[item.class_code]).length
   const canConfirm = Boolean(validation?.can_commit) && upToDate && changed && !busy
+  const missing = [
+    missingSizes > 0 && `o número de alunos de ${plural(missingSizes, 'turma', 'turmas')}`,
+    missingPartners > 0 && `a turma parceira de ${plural(missingPartners, 'turma', 'turmas')}`,
+  ].filter(Boolean)
+  const locked = phase === 'committing'
 
   return (
     <section className="mt-4" aria-labelledby="school-plan-title">
       <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-        <h2 id="school-plan-title" className="h5 mb-0">Plano da escola: {file.name}</h2>
-        <CButton color="link" size="sm" onClick={onRemove}>Remover ficheiro</CButton>
+        <h2 id="school-plan-title" className="h5 mb-0" style={{ overflowWrap: 'anywhere' }}>Plano da escola: {file.name}</h2>
+        <CButton color="link" size="sm" disabled={locked} onClick={onRemove}>Remover ficheiro</CButton>
       </div>
 
       <div role="status" aria-live="polite">
-        {busy && <span><CSpinner size="sm" className="me-2" />A verificar…</span>}
+        {busy && <span><CSpinner size="sm" className="me-2" />{locked ? 'A carregar o plano…' : 'A verificar…'}</span>}
       </div>
+
+      {problem && (
+        <CAlert color="danger" role="alert">
+          <strong>{getApiErrorMessage(problem.error, problem.fallback)}</strong>
+          {problemIssues.length > 0 && <IssueList issues={problemIssues} />}
+        </CAlert>
+      )}
 
       {committed && (
         <CAlert color={hasChanges(committed.change_counts) ? 'success' : 'info'}>
-          <strong>{hasChanges(committed.change_counts) ? committed.message : 'Nada mudou'}</strong>
-          <ChangeBadges counts={committed.change_counts ?? {}} />
-          {(committed.warnings ?? []).length > 0 && <IssueList issues={committed.warnings} />}
+          <div ref={successRef} tabIndex={-1}>
+            <strong>{hasChanges(committed.change_counts) ? committed.message : 'Nada mudou'}</strong>
+            <ChangeBadges counts={committed.change_counts ?? {}} />
+            {(committed.warnings ?? []).length > 0 && <IssueList issues={committed.warnings} />}
+          </div>
         </CAlert>
       )}
 
       {validation && <h3 className="h6">Resultado da verificação</h3>}
 
-      {validation && validation.kind === null && (
+      {validation && !isPlan && (
         <CAlert color="warning">
-          Este ficheiro não é o livro do plano da escola. Confirme que tem as folhas DSD, Matrizes e Abreviaturas.
+          {issues.length > 0
+            ? <IssueList issues={issues} />
+            : 'Este ficheiro não é o ficheiro Excel do plano da escola. Confirme que tem as folhas DSD, Matrizes e Abreviaturas.'}
         </CAlert>
       )}
 
-      {validation && validation.kind !== null && (
+      {isPlan && (
         <div aria-live="polite">
           <Recognised counts={validation.counts} />
 
@@ -325,20 +363,25 @@ export default function SchoolPlanImport({ file, onRemove }) {
         </div>
       )}
 
-      <div className="d-flex flex-wrap gap-2 align-items-center mt-4">
-        {validation?.kind && (
-          <CButton color="secondary" variant="outline" disabled={busy} onClick={() => void validate()}>
+      {!committed && (
+        <div className="d-flex flex-wrap gap-2 align-items-center mt-4">
+          <CButton color="secondary" variant="outline" disabled={busy || invalidSizes} onClick={() => void validate()}>
             Verificar de novo
           </CButton>
-        )}
-        {validation?.can_commit && changed && (
-          <CButton color="primary" disabled={!canConfirm} onClick={() => void commit()}>
-            {commitMutation.isPending ? <><CSpinner size="sm" className="me-2" />A carregar…</> : 'Confirmar importação'}
-          </CButton>
-        )}
-      </div>
-      {validation?.can_commit && changed && !upToDate && (
-        <p className="small text-muted mt-2 mb-0">Mudou uma resposta. Verifique de novo antes de confirmar.</p>
+          {isPlan && changed && errors.length === 0 && (
+            <CButton color="primary" disabled={!canConfirm} onClick={() => void commit()}>
+              Confirmar importação
+            </CButton>
+          )}
+        </div>
+      )}
+      {!committed && isPlan && changed && errors.length === 0 && !canConfirm && !busy && (
+        <p className="small text-muted mt-2 mb-0">
+          {invalidSizes && 'Corrija o número de alunos. '}
+          {missing.length > 0
+            ? `Falta indicar ${missing.join(' e ')}. Depois escolha «Verificar de novo».`
+            : !upToDate && 'Mudou uma resposta. Escolha «Verificar de novo» antes de confirmar.'}
+        </p>
       )}
     </section>
   )

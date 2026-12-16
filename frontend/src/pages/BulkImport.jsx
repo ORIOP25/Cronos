@@ -24,6 +24,7 @@ import {
   getImportCountLabel,
   IMPORT_RESOURCES,
   IMPORT_STEPS,
+  isLegacyExcel,
   isSchoolWorkbook,
   SCHOOL_WORKBOOK_MAX_BYTES,
   useCommitBulkImport,
@@ -70,6 +71,8 @@ const BulkImport = () => {
   const validationVersion = useRef(0)
   const [files, setFiles] = useState({})
   const [workbook, setWorkbook] = useState(null)
+  const [workbookSelection, setWorkbookSelection] = useState(0)
+  const [workbookLocked, setWorkbookLocked] = useState(false)
   const [validation, setValidation] = useState(null)
   const [validationError, setValidationError] = useState(null)
   const [localError, setLocalError] = useState('')
@@ -108,33 +111,45 @@ const BulkImport = () => {
     setValidationError(null)
   }
 
-  const addWorkbook = (selected) => {
-    const [file] = selected.filter(isSchoolWorkbook)
-    const csvFiles = selected.filter((item) => !isSchoolWorkbook(item))
-    resetValidation()
-    setFiles({})
+  const addWorkbook = (selected, notices) => {
+    const [file, ...extra] = selected.filter(isSchoolWorkbook)
+    const ignored = [...extra, ...selected.filter((item) => !isSchoolWorkbook(item))].map((item) => item.name)
     if (file.size > SCHOOL_WORKBOOK_MAX_BYTES) {
-      setWorkbook(null)
-      setFileNotices([`${file.name}: o ficheiro tem mais de 5 MB. Guarde só as folhas DSD, Matrizes e Abreviaturas.`])
+      setFileNotices([...notices, `${file.name}: o ficheiro tem mais de 5 MB. Guarde só as folhas DSD, Matrizes e Abreviaturas.`])
       return
     }
+    resetValidation()
+    setFiles({})
     setWorkbook(file)
-    setFileNotices(csvFiles.length ? ['O livro do plano é carregado sozinho: os ficheiros CSV desta seleção foram ignorados.'] : [])
+    setWorkbookSelection((count) => count + 1)
+    if (ignored.length) notices.push(`O ficheiro Excel do plano da escola é carregado sozinho. Foram ignorados: ${ignored.join(', ')}.`)
+    setFileNotices(notices)
   }
 
   const addFiles = async (selected) => {
-    selected = Array.from(selected)
-    if (selected.some(isSchoolWorkbook)) {
-      addWorkbook(selected)
+    if (workbookLocked) return
+    const legacy = Array.from(selected).filter(isLegacyExcel)
+    selected = Array.from(selected).filter((item) => !isLegacyExcel(item))
+    const legacyNotices = legacy.map((item) => `${item.name}: Guarde o ficheiro como .xlsx e tente de novo.`)
+    if (!selected.length) {
+      if (legacy.length) setFileNotices(legacyNotices)
       return
     }
-    if (workbook) setWorkbook(null)
+    if (selected.some(isSchoolWorkbook)) {
+      addWorkbook(selected, legacyNotices)
+      return
+    }
     const detected = await Promise.all(
       selected.map(async (file) => [file, await detectImportResource(file)]),
     )
     if (!detected.length) return
+    const notices = [...legacyNotices]
+    if (workbook && detected.every(([, resource]) => !resource)) {
+      setFileNotices(detected.map(([item]) => `${item.name}: não reconhecemos este ficheiro. Use um modelo do Cronos sem alterar os títulos das colunas.`))
+      return
+    }
+    if (workbook) setWorkbook(null)
     resetValidation()
-    const notices = []
     const next = { ...files }
     for (const [file, resource] of detected) {
       if (!resource) {
@@ -242,9 +257,9 @@ const BulkImport = () => {
       >
         <p className="mb-2" id="import-files-help">
           Arraste os ficheiros CSV para aqui ou escolha-os. O Cronos coloca cada ficheiro na sua secção.
-          Para carregar o plano da escola, escolha um único livro Excel (.xlsx).
+          Para carregar o plano da escola, escolha um único ficheiro Excel (.xlsx).
         </p>
-        <label className="visually-hidden" htmlFor="import-files">Selecionar ficheiros CSV</label>
+        <label className="visually-hidden" htmlFor="import-files">Selecionar ficheiros CSV ou Excel (.xlsx)</label>
         <CFormInput
           ref={initialInput}
           id="import-files"
@@ -252,6 +267,7 @@ const BulkImport = () => {
           accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           aria-describedby="import-files-help"
           multiple
+          disabled={workbookLocked}
           onChange={(event) => {
             const selected = Array.from(event.target.files)
             event.target.value = ''
@@ -268,7 +284,7 @@ const BulkImport = () => {
         </div>
       )}
 
-      {workbook && <SchoolPlanImport key={`${workbook.name}-${workbook.size}-${workbook.lastModified}`} file={workbook} onRemove={() => { setWorkbook(null); setFileNotices([]) }} />}
+      {workbook && <SchoolPlanImport key={workbookSelection} file={workbook} onLockChange={setWorkbookLocked} onRemove={() => { setWorkbook(null); setFileNotices([]) }} />}
 
       {!workbook && IMPORT_STEPS.map((step, index) => {
         const stepKey = `step-${index}`

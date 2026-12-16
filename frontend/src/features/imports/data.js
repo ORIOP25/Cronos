@@ -391,6 +391,10 @@ export function isSchoolWorkbook(file) {
   return file.name.toLowerCase().endsWith('.xlsx')
 }
 
+export function isLegacyExcel(file) {
+  return /\.(xls|xlsm)$/i.test(file.name)
+}
+
 export async function schoolWorkbookBody(file, answers) {
   return { file: { filename: file.name, content_base64: await fileToBase64(file) }, answers }
 }
