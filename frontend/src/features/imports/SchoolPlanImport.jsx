@@ -354,7 +354,7 @@ export default function SchoolPlanImport({ file, onRemove, onLockChange }) {
               <ul className="mb-0">
                 {validation.joint_pairs.map((pair) => (
                   <li key={`${pair.class_code}-${pair.partner_code}`}>
-                    {pair.class_code} e {pair.partner_code}: {pair.subject_count} disciplinas, {pair.module_count} módulos
+                    {pair.class_code} e {pair.partner_code}: {plural(pair.subject_count, 'disciplina', 'disciplinas')}, {plural(pair.module_count, 'módulo', 'módulos')}
                   </li>
                 ))}
               </ul>

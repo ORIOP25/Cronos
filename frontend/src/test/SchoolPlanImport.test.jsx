@@ -37,7 +37,7 @@ function preview(overrides = {}) {
       { class_code: '10XYZ-A', course: 'XYZ', grade_level: 10, size: null, module_count: 7, required_minutes: 60000 },
       { class_code: '10XYZ-B', course: 'XYZ', grade_level: 10, size: 22, module_count: 7, required_minutes: 60000 },
     ],
-    joint_pairs: [{ class_code: '10XYZ-A', partner_code: '10XYZ-B', subject_count: 2, module_count: 3, source: 'deduced' }],
+    joint_pairs: [{ class_code: '10XYZ-A', partner_code: '10XYZ-B', subject_count: 2, module_count: 1, source: 'deduced' }],
     questions: [{ kind: 'class_size', class_code: '10XYZ-A', candidates: [] }],
     issues: [],
     ...overrides,
@@ -74,6 +74,7 @@ describe('school plan workbook import', () => {
     expect(screen.getByText('Pares de aulas conjuntas: 1')).toBeInTheDocument()
     expect(screen.getByText('Turmas novas: 2')).toBeInTheDocument()
     expect(screen.getByText('Professores novos: 3')).toBeInTheDocument()
+    expect(screen.getByText('10XYZ-A e 10XYZ-B: 2 disciplinas, 1 módulo')).toBeInTheDocument()
   })
 
   it('refuses a workbook above 5 MiB without calling the server', async () => {
