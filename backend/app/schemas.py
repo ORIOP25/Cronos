@@ -1060,6 +1060,123 @@ class BulkImportCommitResponse(BaseModel):
     message: str = "Importação concluída."
 
 
+# --- Workbook of the school plan (sheets DSD, Matrizes, Abreviaturas) ---
+SchoolPlanChangeKind = Literal[
+    "teacher_added",
+    "teacher_updated",
+    "teacher_archived",
+    "subject_added",
+    "class_added",
+    "class_subject_added",
+    "class_subject_removed",
+    "module_added",
+    "module_removed",
+    "hours_changed",
+    "teacher_changed",
+    "order_changed",
+    "joint_added",
+    "joint_changed",
+    "code_changed",
+]
+
+
+class SchoolWorkbookClassSize(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_code: str = Field(..., min_length=1, max_length=100)
+    size: int = Field(..., gt=0, description=DESC_CLASS_SIZE)
+
+
+class SchoolWorkbookJointPartner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_code: str = Field(..., min_length=1, max_length=100)
+    partner_code: str = Field(..., min_length=1, max_length=100)
+
+
+class SchoolWorkbookAnswers(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_sizes: list[SchoolWorkbookClassSize] = Field(default_factory=list)
+    joint_partners: list[SchoolWorkbookJointPartner] = Field(default_factory=list)
+
+
+class SchoolWorkbookRequest(BaseModel):
+    """Same body for validate and commit: the file in base64 plus the answers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: BulkImportFilePayload
+    answers: SchoolWorkbookAnswers = Field(default_factory=SchoolWorkbookAnswers)
+
+
+class SchoolPlanNewClass(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_code: str
+    course: str
+    grade_level: int
+    size: int | None = None
+    module_count: int
+    required_minutes: int
+
+
+class SchoolPlanJointPair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_code: str
+    partner_code: str
+    subject_count: int
+    module_count: int
+    source: Literal["deduced", "answered", "existing"]
+
+
+class SchoolPlanChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: SchoolPlanChangeKind
+    class_code: str | None = None
+    subject: str | None = None
+    module_code: str | None = None
+    module_name: str | None = None
+    teacher: str | None = None
+    before: str | None = None
+    after: str | None = None
+
+
+class SchoolPlanQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["class_size", "joint_partner"]
+    class_code: str
+    candidates: list[str] = Field(default_factory=list)
+
+
+class SchoolWorkbookPreview(BaseModel):
+    """Answer of validate. kind is null when the file is not a school plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["school_plan"] | None = None
+    can_commit: bool
+    counts: dict[str, int] = Field(default_factory=dict)
+    change_counts: dict[str, int] = Field(default_factory=dict)
+    changes: list[SchoolPlanChange] = Field(default_factory=list)
+    new_classes: list[SchoolPlanNewClass] = Field(default_factory=list)
+    joint_pairs: list[SchoolPlanJointPair] = Field(default_factory=list)
+    questions: list[SchoolPlanQuestion] = Field(default_factory=list)
+    issues: list[BulkImportIssue] = Field(default_factory=list)
+
+
+class SchoolWorkbookCommitResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    import_id: int
+    change_counts: dict[str, int] = Field(default_factory=dict)
+    warnings: list[BulkImportIssue] = Field(default_factory=list)
+    message: str
+
+
 class SubjectSimple(BaseModel):
     """Versão simplificada de Subject para não over-fetch"""
 
