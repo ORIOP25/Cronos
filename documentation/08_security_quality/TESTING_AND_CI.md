@@ -35,7 +35,7 @@ The runner exposes `setup`, `doctor`, `fast`, `critical`, `integration`, `e2e`, 
 The `e2e` command accepts `--project public|auth|app|isolated|readonly|provider|capacity`.
 The `critical` command accepts only `--scope backend` and is the backend CI gate. E2E starts its own stack on port `5174`.
 
-`fast` never starts Docker or installs packages. Forwarded arguments are accepted only after `--` by `fast` and `integration`, and are passed as separate process arguments. Run artefacts are written to `.test-artifacts/`.
+`fast` never installs packages. On Windows its backend scope runs inside the test image. A filtered backend run there reuses the [warm test stack](../00_getting_started/COMMAND_REFERENCE.md#warm-test-stack). Forwarded arguments are accepted only after `--` by `fast`, `integration`, and `e2e`, and are passed as separate process arguments. Run artefacts are written to `.test-artifacts/`.
 
 ## Backend suites
 
