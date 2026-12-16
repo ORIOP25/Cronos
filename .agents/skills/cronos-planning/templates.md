@@ -70,9 +70,9 @@ Agentes que implementam e o responsável de produto.
 Decompõe o tech spec `<FEATURE>_TECH_SPEC.md` (com link) em slices verticais. As regras vivem no spec.
 
 ## Slices
-| ID | PR | Comportamento | Write set | Teste primeiro | Prova | Depende | Tamanho |
-| S1 | PR 1 | Contratos partilhados: alterações aos ficheiros quentes | `schemas.py`, `models.py`, migração | R01 em <test file> | `fast --scope backend -- -k <area>` | — | M |
-| S2 | PR 1 | <comportamento observável> | <ficheiros> | R02, R03 em <test file> | `integration -- -k <area>` | S1 | M |
+| ID | Grupo | Comportamento | Write set | Teste primeiro | Prova | Depende | Tamanho |
+| S1 | 1 | Contratos partilhados: alterações aos ficheiros quentes | `schemas.py`, `models.py`, migração | R01 em <test file> | `fast --scope backend -- -k <area>` | — | M |
+| S2 | 1 | <comportamento observável> | <ficheiros> | R02, R03 em <test file> | `integration -- -k <area>` | S1 | M |
 
 ## Lanes
 | Lane | Slices | Ficheiros quentes |
@@ -80,10 +80,11 @@ Decompõe o tech spec `<FEATURE>_TECH_SPEC.md` (com link) em slices verticais. A
 | A | S2 → S3 | — |
 | B | S4 | — |
 A lane 0 corre primeiro e sozinha. As outras lanes partem do seu commit e correm em paralelo, cada uma na sua worktree.
+Cada slice é um pull request. Um grupo tem no máximo cinco e uma só conversa.
 
 ## Pull requests
 | PR | Merge sozinho porque | Prova local antes do PR | Cenários E2E |
-| PR 1 | <ex.: sem UI, campo novo com valor por omissão> | <profile> | <título do teste ou "nenhum"> |
+| S1 | <ex.: sem UI, campo novo com valor por omissão> | <profile> | <título do teste ou "nenhum"> |
 
 ## Rastreabilidade
 | Decisão ou risco | Slices |

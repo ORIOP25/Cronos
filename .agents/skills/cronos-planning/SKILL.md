@@ -26,9 +26,14 @@ Link to code and the [Command Reference](../../../documentation/00_getting_start
 4. **Write the risk scenarios.** Each scenario is a failing test that implementation writes first. State the exact expected result, for example `outcome == "COMPLETE"` or "the first day stays". Never write "returns a result". Cover every applicable hazard from the list below. Give each an id (`R01`).
 5. **Check coexistence.** List open branches and specs that touch the same files (`git worktree list`, open pull requests). Record the base commit of `main` and the latest Alembic revision. State the merge order if another feature must land first.
 6. **Slice vertically.** Split the work into 4 to 10 slices. Each slice delivers observable behavior with its tests, and fits in 90 minutes. Split any larger slice.
-7. **Group slices into pull requests.** Each pull request merges alone and keeps `main` deployable. Use 2 or 3 pull requests. Each one costs about 20 minutes of CI, merge, and deploy check. Hide incomplete UI behind the existing route or permission until its pull request lands.
+7. **Make each slice a pull request.** Each pull request merges alone and is safe in production without the next one. Write why in the WBS.
+   Order the slices so that new behavior stays unreachable until the last one: contracts, then rules, then endpoints, then the screen.
+   Join two slices in one pull request only when the first one alone would break a screen or show two different numbers.
+   Collect the slices in groups of at most five. One coordinator conversation delivers one group.
 8. **Assign write sets.** For each slice, list the files it creates or changes. Mark files that more than one slice changes as hot files. Only slices with disjoint write sets can run in parallel lanes.
    Put every change to a hot file, such as `schemas.py`, `models.py`, or a migration, in one first slice. The parallel lanes start from that slice and do not touch the hot files again.
+   When a screen and its endpoint run in parallel, the contract goes to `main` first, in an earlier slice.
+   When two lanes need the same large module, plan the new code in a new module. Do not split an existing module only for this.
 9. **Set the proof per slice.** Name the narrowest test file, `-k` filter, or E2E scenario, and the runner profile from [Verification by change type](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#verification-by-change-type).
 10. **Review the plan.** Ask a fresh agent to execute slice 1 on paper: does every path exist, is every call site covered by a slice, does every decision and risk map to a slice? Fix gaps before you hand over the plan.
 

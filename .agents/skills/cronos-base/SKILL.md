@@ -21,7 +21,7 @@ description: Base rules shared by all Cronos skills. Load it for every task in t
 - **Tenant isolation**: every tenant query carries `organization_id`; forced RLS protects the tables. Never bypass it.
 - **Explicit verification**: name the exact command or CI job behind every "passed" claim.
 - **Tests that prove behavior**: follow the [rules for new tests](../../../documentation/08_security_quality/TESTING_AND_CI.md#rules-for-new-tests). Prefer a browser journey or a real-database API test. A unit test is only for a pure domain rule. Never mock the database or the HTTP client to assert internal calls.
-- **CI minutes**: one pull request per feature or per group of fixes. A new browser spec or application file goes into its area in `scripts/test-plan.mjs` in the same pull request.
+- **CI minutes**: one complete push per pull request. A new browser spec or application file goes into its area in `scripts/test-plan.mjs` in the same pull request.
 - **Production**: provider settings, secrets, DNS, and production data need explicit owner approval.
 - Do not modify imported third-party skills (`.agents/skills/clerk*`, `ponytail`, `grill-me`, `design-taste-frontend`).
 
