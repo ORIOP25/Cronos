@@ -127,6 +127,32 @@ def validate_module_values_agree(
     return None
 
 
+def validate_module_order_agrees(
+    module_ids: Sequence[int],
+    module_names: Mapping[int, str],
+    orders: Sequence[Mapping[int, int]],
+) -> JointRuleViolation | None:
+    """W01: the joint modules follow the same relative order in every member class.
+
+    ``orders`` holds, for each member class, the effective order of each joint module
+    (the own order of the class, else the catalogue order); equal orders break by module.
+    """
+    sequences = {
+        tuple(sorted(module_ids, key=lambda module_id: (order[module_id], module_id)))
+        for order in orders
+    }
+    if len(sequences) > 1:
+        shown = " e ".join(
+            " antes de ".join(module_names.get(m, UNKNOWN_MODULE_NAME) for m in sequence)
+            for sequence in sorted(sequences)
+        )
+        return JointRuleViolation(
+            JOINT_MODULE_VALUES_DIFFER,
+            f"Os módulos da aula conjunta têm ordens diferentes nas turmas escolhidas: {shown}.",
+        )
+    return None
+
+
 def validate_modules_not_started(
     previous_module_ids: Sequence[int],
     next_module_ids: Sequence[int],

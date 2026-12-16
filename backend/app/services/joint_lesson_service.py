@@ -210,6 +210,31 @@ async def _joint_module_values(
     return values
 
 
+async def _joint_module_orders(
+    db: AsyncSession, organization_id: int, link_ids: list[int], module_ids: list[int]
+) -> list[dict[int, int]]:
+    """Effective order of each joint module in each member class: own order, else catalogue."""
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.class_subject_link_id,
+            selection.c.module_id,
+            func.coalesce(selection.c.order, models.Module.order),
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            selection.c.module_id.in_(module_ids),
+            models.Module.organization_id == organization_id,
+        )
+    )
+    orders: dict[int, dict[int, int]] = defaultdict(dict)
+    for link_id, module_id, order in rows.all():
+        orders[link_id][module_id] = order
+    return list(orders.values())
+
+
 async def _joined_group_by_link(
     db: AsyncSession, organization_id: int, link_ids: list[int]
 ) -> dict[int, int]:
@@ -562,6 +587,12 @@ async def _check_module_values(
 ) -> None:
     values = await _joint_module_values(db, organization_id, link_ids, module_ids, group_teacher_id)
     violation = policy.validate_module_values_agree(module_ids, module_names, values)
+    if violation is None:
+        violation = policy.validate_module_order_agrees(
+            module_ids,
+            module_names,
+            await _joint_module_orders(db, organization_id, link_ids, module_ids),
+        )
     if violation is not None:
         _raise_violation(violation)
 

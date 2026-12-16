@@ -20,7 +20,7 @@ from app.scheduler.infrastructure.operations import (
     lock_school_year_state,
 )
 from app.scheduler.infrastructure.progress import load_given_by_module
-from app.services import joint_lesson_service, resource_removal
+from app.services import joint_lesson_policy, joint_lesson_service, resource_removal
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 OwnValues = tuple[int | None, int | None, int | None]  # teacher, minutes, order
@@ -1296,11 +1296,14 @@ async def _check_joint_modules_agree(
     joint: _JointModules,
     edits: dict[int, dict],
     new_link_teacher: tuple[bool, int | None],
+    link_id: int,
 ) -> None:
-    """W01: a joint module has one teacher and one set of hours in every member class.
+    """W01: a joint module has one teacher, one set of hours and one place in the order.
 
-    An edit of a joint module goes to every member, so only a member that already holds
-    other values, or a new link teacher that a member overrides, can break the rule.
+    An edit of the teacher or hours of a joint module goes to every member, so only a
+    member that already holds other values, or a new link teacher that a member
+    overrides, can break the rule. The own order belongs to the class that is edited,
+    so it can differ from the others and is refused.
     """
     own = await _own_module_values(db, organization_id, joint.link_ids)
     link_teachers = dict(
@@ -1313,37 +1316,51 @@ async def _check_joint_modules_agree(
             )
         ).all()
     )
-    catalogue = dict(
-        (
-            await db.execute(
-                select(models.Module.id, models.Module.required_minutes).where(
+    catalogue = {
+        module.id: module
+        for module in (
+            await db.scalars(
+                select(models.Module).where(
                     models.Module.organization_id == organization_id,
                     models.Module.id.in_(joint.module_ids),
                 )
             )
         ).all()
-    )
+    }
     teacher_changes, new_teacher = new_link_teacher
-    for module_id in joint.module_ids:
+    orders: dict[int, dict[int, int]] = {member_id: {} for member_id in joint.link_ids}
+    for module_id in sorted(joint.module_ids):
         seen = set()
-        for link_id in joint.link_ids:
-            teacher, minutes, _ = own.get(link_id, {}).get(module_id, (None, None, None))
+        for member_id in joint.link_ids:
+            teacher, minutes, order = own.get(member_id, {}).get(module_id, (None, None, None))
             fields = edits.get(module_id, {})
             teacher = fields["teacher_id"] if "teacher_id" in fields else teacher
             minutes = fields["required_minutes"] if "required_minutes" in fields else minutes
+            if member_id == link_id and "order" in fields:
+                order = fields["order"]
+            orders[member_id][module_id] = catalogue[module_id].order if order is None else order
             if teacher is None:
-                teacher = new_teacher if teacher_changes else link_teachers[link_id]
-            seen.add((teacher, catalogue[module_id] if minutes is None else minutes))
+                teacher = new_teacher if teacher_changes else link_teachers[member_id]
+            seen.add(
+                (teacher, catalogue[module_id].required_minutes if minutes is None else minutes)
+            )
         if len(seen) > 1:
             raise AppError(
                 kind="conflict",
                 code="joint_module_values_differ",
                 detail=(
-                    f"O módulo {module_id} em aula conjunta tem professor ou horas "
-                    "diferentes nas turmas da junção."
+                    f"O módulo {catalogue[module_id].name} em aula conjunta tem professor ou "
+                    "horas diferentes nas turmas da junção."
                 ),
                 public_context={"module_id": module_id},
             )
+    violation = joint_lesson_policy.validate_module_order_agrees(
+        sorted(joint.module_ids),
+        {module.id: module.name for module in catalogue.values()},
+        list(orders.values()),
+    )
+    if violation is not None:
+        raise AppError(kind="conflict", code=violation.code, detail=violation.message)
 
 
 async def _write_module_edits(
@@ -1522,6 +1539,7 @@ async def update_class_subject(
             joint,
             edits,
             ("teacher_id" in update_data, update_data.get("teacher_id")),
+            link.id,
         )
     await _check_hours_not_below_given(
         db,

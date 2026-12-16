@@ -79,7 +79,7 @@ O responsável de produto aprovou estas decisões em 14 de outubro de 2026.
 | J03 | Uma junção pode ter qualquer número de turmas, de qualquer curso e de qualquer ano. | A escola decide. A aplicação não limita. |
 | J04 | Uma turma está, no máximo, numa junção por disciplina. | As aulas conjuntas têm sempre todas as turmas da junção. Não há subgrupos. |
 | J05 | Os módulos conjuntos têm de estar marcados em todas as turmas da junção. | Ao criar, a aplicação marca os módulos comuns a todas. O diretor pode desmarcar. |
-| J06 | Cada módulo conjunto tem o mesmo professor e as mesmas horas em todas as turmas da junção. | Módulos diferentes da junção podem ter professores diferentes. Os módulos separados seguem o professor da turma. Quem tenta juntar turmas com professor ou horas diferentes num módulo conjunto recebe `joint_module_values_differ`. |
+| J06 | Cada módulo conjunto tem o mesmo professor e as mesmas horas em todas as turmas da junção. | Módulos diferentes da junção podem ter professores diferentes. Os módulos separados seguem o professor da turma. Os módulos conjuntos seguem também a mesma ordem relativa em todas as turmas. Quem tenta juntar turmas com professor, horas ou ordem diferentes num módulo conjunto, ou dar a uma só turma da junção outra ordem própria, recebe `joint_module_values_differ`. |
 | J07 | Sequência estrita por horas em cada turma. | Uma turma nunca recebe minutos de um módulo antes de acabar os anteriores. A exceção é a reposição de ausências (J12). |
 | J08 | As turmas esperam umas pelas outras. | A parte conjunta só começa quando todas as turmas acabarem os módulos separados anteriores. |
 | J09 | Uma aula nunca mistura parte conjunta e parte separada. | Se a parte conjunta não encher a última aula, sobram minutos nessa aula. |
@@ -746,7 +746,7 @@ Numa aula conjunta:
 | Junção de outra organização | `404 resource_not_found`. |
 | Nenhuma sala para a soma dos alunos | `BLOCKER` na pré-validação. A geração devolve `JOINT_ROOM_CAPACITY`. |
 | Junção com menos de duas turmas ativas | `BLOCKER`. A geração devolve `JOINT_GROUP_INCOMPLETE`. |
-| Módulo conjunto com professor ou horas diferentes nas turmas membro | O serviço recusa a junção com `joint_module_values_differ`. Escrito fora do serviço, o motor planeia o módulo em unidades simples por turma. |
+| Módulo conjunto com professor, horas ou ordem relativa diferentes nas turmas membro | O serviço recusa a junção com `joint_module_values_differ`. Escrito fora do serviço, o motor planeia o módulo em unidades simples por turma. |
 | Aula protegida sem unidade depois de mudar a junção | A aula liga-se à unidade das mesmas turmas e módulos. Sem ligação possível e sem registo, a geração devolve `JOINT_PUBLISHED_LESSONS_CONFLICT` com as turmas e as datas. |
 | Aulas irmãs diferentes ou retiradas em parte | O carregamento levanta `JOINT_LESSON_INCONSISTENT`. Nunca repara em silêncio. |
 | Turmas sem horas livres em comum | A geração termina `INFEASIBLE` com `JOINT_NO_COMMON_TIME`. |
