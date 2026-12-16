@@ -289,7 +289,9 @@ def split_uncredited_lessons(
 
     A past lesson earns credit while the curriculum of its assignment still has
     room for it, oldest first. A lesson beyond that room (the assignment closed
-    or shrank) is history without credit: it is kept, it never counts.
+    or shrank) is history without credit: it is kept, it never counts. So is a
+    lesson with a slice of a module the assignment no longer holds: it keeps its
+    slices, because a started lesson is never re-projected onto another module.
     """
     by_assignment: dict[int, list[ScheduledLesson]] = {}
     for lesson in lessons:
@@ -304,10 +306,13 @@ def split_uncredited_lessons(
         room = sum(module.required_minutes for module in assignment.modules) - sum(
             executed.get(assignment_id, {}).values()
         )
+        held = {module.module_id for module in assignment.modules}
         for lesson in sorted(
             rows, key=lambda row: (row.period.school_date, row.period.start_utc, row.lesson_id)
         ):
-            if lesson.credit_minutes > room:
+            if lesson.credit_minutes > room or any(
+                piece.module_id not in held for piece in lesson.slices
+            ):
                 uncredited.append(lesson)
                 continue
             room -= lesson.credit_minutes

@@ -41,6 +41,8 @@ from app.scheduler.infrastructure.progress import (
     revise_debt,
     settle_open_debt,
 )
+from app.scheduler.infrastructure.proposals import approve_proposal
+from app.scheduler.infrastructure.queries import current_proposal
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 from app.services import class_service
 from tests._support.scheduler_v1 import (
@@ -48,6 +50,7 @@ from tests._support.scheduler_v1 import (
     add_version,
     lesson_interval,
     run_generation,
+    run_job,
     seed_generatable_school,
     seed_published_baseline,
     set_stability_window,
@@ -1319,7 +1322,10 @@ async def test_future_protected_excess_is_released_on_a_curriculum_change(db_ses
     assert first.stable_key in {row.stable_key for row in retained}
 
 
-async def test_past_lessons_are_never_deleted(db_session, monkeypatch):
+async def test_past_lessons_stay_as_history_without_credit_when_their_module_leaves(
+    db_session, monkeypatch
+):
+    """W11/W22: a past lesson of a module that left the class is kept, never credited, warned once."""
     seed = await seed_generatable_school(
         db_session,
         clerk_user_id="cms_past",
@@ -1337,16 +1343,55 @@ async def test_past_lessons_are_never_deleted(db_session, monkeypatch):
         )
     )
     await db_session.commit()
+    later = datetime(2026, 9, 15, 8, 0, tzinfo=UTC)
+    before = await _lesson_facts(db_session, seed, later)
 
     await _select(db_session, seed, [module_b.id])
     await db_session.commit()
+    await run_job(db_session, monkeypatch, seed, key="cms-past", now=later)
+    proposal = await current_proposal(db_session, seed.organization.id)
+    assert proposal is not None
+    await approve_proposal(
+        db_session,
+        organization_id=seed.organization.id,
+        proposal_id=proposal["proposal_id"],
+        decided_by_membership_id=seed.membership.id,
+        now_utc=later,
+    )
 
-    # Moving "today" past three unlogged lessons makes them impossible to drop.
-    later = datetime(2026, 9, 15, 8, 0, tzinfo=UTC)
-    with pytest.raises(SnapshotConfigurationError) as error:
-        await run_generation(db_session, monkeypatch, seed, key="cms-past", now=later)
+    # Lessons 1 and 2 teach the module that left: kept as they were, no credit, one warning each.
+    assert proposal["warnings"] == ["PAST_LESSON_WITHOUT_CREDIT"] * 2
+    assert await _lesson_facts(db_session, seed, later) == before
+    executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert executed[seed.assignment.id] == {module_b.id: 0}
 
-    assert error.value.code == "PROTECTED_LESSON_EXCEEDS_CURRICULUM"
+
+async def _lesson_facts(db_session, seed, now: datetime) -> list[tuple]:
+    """Key, start, end, teacher and module slices of the active version's lessons started by ``now``."""
+    version_id = int(seed.state.active_schedule_version_id)
+    rows = (
+        await db_session.execute(
+            select(SchedulerLessonV1, SchedulerLessonSliceV1)
+            .join(SchedulerLessonSliceV1, SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id)
+            .where(
+                SchedulerLessonV1.organization_id == seed.organization.id,
+                SchedulerLessonV1.version_id == version_id,
+                SchedulerLessonV1.starts_at <= now,
+            )
+            .order_by(SchedulerLessonV1.starts_at, SchedulerLessonV1.id)
+        )
+    ).all()
+    return [
+        (
+            lesson.stable_key,
+            lesson.starts_at,
+            lesson.ends_at,
+            lesson.teacher_id,
+            piece.module_id,
+            piece.minutes,
+        )
+        for lesson, piece in rows
+    ]
 
 
 async def _lessons_with_module(

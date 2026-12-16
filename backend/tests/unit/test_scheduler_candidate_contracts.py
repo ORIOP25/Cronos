@@ -12,6 +12,7 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
     TeacherPresenceRule,
     hand_over_future_lessons,
+    split_uncredited_lessons,
 )
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 
@@ -338,3 +339,15 @@ def test_of_two_handed_over_lessons_that_collide_the_earlier_one_stays():
     kept = hand_over_future_lessons(lessons, {1: 100, 2: 100}, now_utc=now)
 
     assert [row.lesson_id for row in kept] == [4]
+
+
+def test_a_past_lesson_of_a_module_the_assignment_no_longer_holds_is_history_without_credit():
+    held = _taught(1, 1, date(2026, 9, 14))
+    left = replace(_taught(2, 1, date(2026, 9, 15)), slices=(ModuleSlice(2, 2, 0, 60),))
+
+    credited, uncredited = split_uncredited_lessons([held, left], {1: _assignment()}, {})
+
+    assert ([row.lesson_id for row in credited], [row.lesson_id for row in uncredited]) == (
+        [1],
+        [2],
+    )
