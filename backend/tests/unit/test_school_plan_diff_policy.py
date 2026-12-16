@@ -39,10 +39,18 @@ def state_from(plan, *, has_access=False, year=2026) -> SchoolState:
     codes = {a.subject: a.abbreviation for a in plan.abbreviations}
     subjects: dict[str, StateSubject] = {}
     for module in plan.modules:
-        subject = subjects.setdefault(module.subject, StateSubject(len(subjects) + 1, module.subject, codes.get(module.subject), ()))
+        subject = subjects.setdefault(
+            module.subject,
+            StateSubject(len(subjects) + 1, module.subject, codes.get(module.subject), ()),
+        )
         if all(m.code != module.code for m in subject.modules):
-            added = StateModule(len(subject.modules) + 1 + 100 * subject.id, module.code, module.name,
-                                hours[(module.subject, module.code)], len(subject.modules))
+            added = StateModule(
+                len(subject.modules) + 1 + 100 * subject.id,
+                module.code,
+                module.name,
+                hours[(module.subject, module.code)],
+                len(subject.modules),
+            )
             subjects[module.subject] = replace(subject, modules=(*subject.modules, added))
     classes = []
     for class_id, code in enumerate(dict.fromkeys(m.class_code for m in plan.modules), start=1):
@@ -51,8 +59,12 @@ def state_from(plan, *, has_access=False, year=2026) -> SchoolState:
         for name in dict.fromkeys(m.subject for m in rows):
             catalogue = {m.code: m for m in subjects[name].modules}
             modules = tuple(
-                StateClassModule(catalogue[m.code].id, teacher_id.get(m.teacher_process),
-                                 hours[(m.subject, m.code)], position)
+                StateClassModule(
+                    catalogue[m.code].id,
+                    teacher_id.get(m.teacher_process),
+                    hours[(m.subject, m.code)],
+                    position,
+                )
                 for position, m in enumerate(r for r in rows if r.subject == name)
             )
             links.append(StateClassSubject(subjects[name].id, None, modules))
@@ -62,16 +74,31 @@ def state_from(plan, *, has_access=False, year=2026) -> SchoolState:
     for module in plan.modules:
         if module.minutes:
             continue
-        partner = next(m for m in plan.modules if m.class_code != module.class_code and m.grade == module.grade
-                       and (m.subject, m.code) == (module.subject, module.code) and m.minutes)
+        partner = next(
+            m
+            for m in plan.modules
+            if m.class_code != module.class_code
+            and m.grade == module.grade
+            and (m.subject, m.code) == (module.subject, module.code)
+            and m.minutes
+        )
         subject = subjects[module.subject]
-        groups.append(StateJointGroup(subject.id, frozenset({by_name[module.class_code].id, by_name[partner.class_code].id}),
-                                      frozenset(m.id for m in subject.modules if m.code == module.code)))
+        groups.append(
+            StateJointGroup(
+                subject.id,
+                frozenset({by_name[module.class_code].id, by_name[partner.class_code].id}),
+                frozenset(m.id for m in subject.modules if m.code == module.code),
+            )
+        )
     merged = {}
     for g in groups:
         key = (g.subject_id, g.class_ids)
-        merged[key] = replace(g, module_ids=g.module_ids | merged[key].module_ids) if key in merged else g
-    return SchoolState(year, teachers, tuple(subjects.values()), tuple(classes), tuple(merged.values()), {}, {})
+        merged[key] = (
+            replace(g, module_ids=g.module_ids | merged[key].module_ids) if key in merged else g
+        )
+    return SchoolState(
+        year, teachers, tuple(subjects.values()), tuple(classes), tuple(merged.values()), {}, {}
+    )
 
 
 def _compare(plan, state, answers=NO_ANSWERS):
@@ -108,7 +135,10 @@ def test_a_school_that_already_holds_the_plan_has_no_changes():
 def test_changed_hours_are_listed_with_both_values():
     plan = _plan()
     state = state_from(plan)
-    changed = replace(plan, modules=(replace(plan.modules[0], minutes=plan.modules[0].minutes + 30), *plan.modules[1:]))
+    changed = replace(
+        plan,
+        modules=(replace(plan.modules[0], minutes=plan.modules[0].minutes + 30), *plan.modules[1:]),
+    )
     result = _compare(changed, state)
     assert result.change_counts == {"hours_changed": 1}
     [change] = result.listed
@@ -137,8 +167,13 @@ def test_changed_teacher_is_listed():
     plan = _plan()
     state = state_from(plan)
     other = plan.teachers[1]
-    changed = replace(plan, modules=(replace(plan.modules[0], teacher_process=other.process_number,
-                                             teacher_name=other.name), *plan.modules[1:]))
+    changed = replace(
+        plan,
+        modules=(
+            replace(plan.modules[0], teacher_process=other.process_number, teacher_name=other.name),
+            *plan.modules[1:],
+        ),
+    )
     result = _compare(changed, state)
     assert result.change_counts == {"teacher_changed": 1}
 
@@ -157,8 +192,14 @@ def test_a_subject_of_a_listed_class_that_is_not_in_the_file_is_removed_from_tha
     plan = _plan(classes=2)
     state = state_from(plan)
     first_subject = plan.modules[0].subject
-    kept = replace(plan, modules=tuple(
-        m for m in plan.modules if not (m.class_code == "10ABC-G00" and m.subject == first_subject)))
+    kept = replace(
+        plan,
+        modules=tuple(
+            m
+            for m in plan.modules
+            if not (m.class_code == "10ABC-G00" and m.subject == first_subject)
+        ),
+    )
     result = _compare(kept, state)
     assert result.change_counts == {"class_subject_removed": 1}
     assert result.listed[0].class_code == "10ABC-G00"
@@ -176,7 +217,9 @@ def test_swapped_order_is_listed():
     state = state_from(plan)
     subject = plan.modules[0].subject
     rows = [m for m in plan.modules if m.class_code == "10ABC-G00" and m.subject == subject]
-    swapped = replace(plan, modules=(rows[1], rows[0], *[m for m in plan.modules if m not in rows[:2]]))
+    swapped = replace(
+        plan, modules=(rows[1], rows[0], *[m for m in plan.modules if m not in rows[:2]])
+    )
     result = _compare(swapped, state)
     assert result.change_counts == {"order_changed": 2}
 
@@ -184,13 +227,20 @@ def test_swapped_order_is_listed():
 def test_new_teacher_updated_name_and_archived_teacher():
     plan = _plan(teachers=3, inactive_teachers=1)
     state = state_from(plan)
-    renamed_state = replace(state, teachers=(replace(state.teachers[0], name="Outro Nome"), *state.teachers[1:]))
+    renamed_state = replace(
+        state, teachers=(replace(state.teachers[0], name="Outro Nome"), *state.teachers[1:])
+    )
     assert _compare(plan, renamed_state).change_counts == {"teacher_updated": 1}
-    active_state = replace(state, teachers=(*state.teachers[:2], replace(state.teachers[2], active=True)))
+    active_state = replace(
+        state, teachers=(*state.teachers[:2], replace(state.teachers[2], active=True))
+    )
     result = _compare(plan, active_state)
     assert result.change_counts == {"teacher_archived": 1}
     with_access = state_from(plan, has_access=True)
-    with_access = replace(with_access, teachers=(*with_access.teachers[:2], replace(with_access.teachers[2], active=True)))
+    with_access = replace(
+        with_access,
+        teachers=(*with_access.teachers[:2], replace(with_access.teachers[2], active=True)),
+    )
     kept = _compare(plan, with_access)
     assert kept.change_counts == {}
     assert _codes(kept, "warning") == ["teacher_access_kept"]
@@ -201,7 +251,11 @@ def test_joint_pair_is_deduced_and_the_zero_module_takes_the_hours_of_the_partne
     empty = SchoolState(2026, (), (), (), (), {}, {})
     result = _compare(plan, empty, PlanAnswers({"10ABC-G00": 20, "10ABC-G01": 20}, {}))
     [pair] = result.joint_pairs
-    assert (pair.class_code, pair.partner_code, pair.source) == ("10ABC-G01", "10ABC-G00", "deduced")
+    assert (pair.class_code, pair.partner_code, pair.source) == (
+        "10ABC-G01",
+        "10ABC-G00",
+        "deduced",
+    )
     assert pair.subject_count == 1 and pair.module_count == 2
     by_class = {c.class_code: c.required_minutes for c in result.new_classes}
     assert by_class["10ABC-G00"] == by_class["10ABC-G01"] > 0
@@ -209,8 +263,11 @@ def test_joint_pair_is_deduced_and_the_zero_module_takes_the_hours_of_the_partne
 
 
 def _with_second_candidate(plan):
-    extra = tuple(replace(m, class_code="10ABC-G09", course="ABC", row=m.row + 500) for m in plan.modules
-                  if m.class_code == "10ABC-G00")
+    extra = tuple(
+        replace(m, class_code="10ABC-G09", course="ABC", row=m.row + 500)
+        for m in plan.modules
+        if m.class_code == "10ABC-G00"
+    )
     return replace(plan, modules=(*plan.modules, *extra))
 
 
@@ -253,7 +310,9 @@ def test_an_existing_joint_group_decides_between_two_candidates():
 def test_no_partner_is_an_error_on_the_first_zero_row_that_says_what_was_looked_for():
     plan = _plan(classes=2, joint_pairs=1)
     lonely = replace(plan, modules=tuple(m for m in plan.modules if m.class_code == "10ABC-G01"))
-    result = _compare(lonely, SchoolState(2026, (), (), (), (), {}, {}), PlanAnswers({"10ABC-G01": 20}, {}))
+    result = _compare(
+        lonely, SchoolState(2026, (), (), (), (), {}, {}), PlanAnswers({"10ABC-G01": 20}, {})
+    )
     [issue] = [i for i in result.issues if i.code == "joint_partner_not_found"]
     first_zero = next(m for m in lonely.modules if m.minutes == 0)
     assert (issue.line, issue.field) == (first_zero.row, f"G{first_zero.row}")
@@ -269,10 +328,14 @@ def test_without_an_active_school_year_nothing_can_be_committed():
 def test_new_subject_and_codes_are_counted():
     plan = _plan()
     state = state_from(plan)
-    with_codes = replace(plan, abbreviations=(
-        type(plan.abbreviations[0])(2, plan.modules[0].subject, "NEW1"),))
+    with_codes = replace(
+        plan, abbreviations=(type(plan.abbreviations[0])(2, plan.modules[0].subject, "NEW1"),)
+    )
     assert _compare(with_codes, state).change_counts == {"code_changed": 1}
     gone = state.subjects[0].id
-    classes = tuple(replace(c, subjects=tuple(l for l in c.subjects if l.subject_id != gone)) for c in state.classes)
+    classes = tuple(
+        replace(c, subjects=tuple(k for k in c.subjects if k.subject_id != gone))
+        for c in state.classes
+    )
     renamed = replace(state, subjects=state.subjects[1:], classes=classes, joint_groups=())
     assert _compare(plan, renamed).change_counts["subject_added"] == 1

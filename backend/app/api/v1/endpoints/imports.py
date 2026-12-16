@@ -5,7 +5,7 @@ from fastapi import APIRouter, Query, Response
 
 from app import schemas
 from app.api import deps
-from app.services import bulk_import_service
+from app.services import bulk_import_service, school_plan_service
 from app.services.bulk_import_policy import template_filename
 
 router = APIRouter()
@@ -72,3 +72,12 @@ async def commit_import(
         current_user.organization_id,
         current_user,
     )
+
+
+@router.post("/workbook/validate")
+async def validate_workbook(
+    request: schemas.SchoolWorkbookRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.SchoolWorkbookPreview:
+    return await school_plan_service.validate(db, request, current_user.organization_id)
