@@ -8,7 +8,7 @@ philosophy-free data only; no clock, database, solver or environment access.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -313,6 +313,46 @@ def split_uncredited_lessons(
             room -= lesson.credit_minutes
             credited.append(lesson)
     return tuple(credited), tuple(uncredited)
+
+
+def hand_over_future_lessons(
+    lessons: Sequence[ScheduledLesson],
+    unit_teachers: Mapping[int, int],
+    *,
+    now_utc: datetime,
+) -> tuple[ScheduledLesson, ...]:
+    """Future lessons recorded with a former teacher pass to the current teacher of their unit.
+
+    A lesson that starts after ``now_utc`` keeps its slot and loses the recorded
+    teacher, so the unit's current teacher gives it (F1-W06). That teacher may
+    already have another lesson at the same time: the lesson is then released.
+    Of two handed-over lessons that collide, the earlier one stays.
+    """
+    handed = {
+        lesson.lesson_id: lesson
+        for lesson in lessons
+        if lesson.teacher_id is not None and lesson.period.start_utc > now_utc
+    }
+    busy: dict[int, list[Period]] = {}
+    for lesson in lessons:
+        teacher_id = lesson.teacher_id or unit_teachers.get(lesson.assignment_id)
+        if lesson.lesson_id not in handed and teacher_id is not None:
+            busy.setdefault(teacher_id, []).append(lesson.period)
+    released: set[int] = set()
+    for lesson in sorted(handed.values(), key=lambda row: (row.period.start_utc, row.lesson_id)):
+        periods = busy.setdefault(unit_teachers[lesson.assignment_id], [])
+        if any(
+            lesson.period.start_utc < other.end_utc and other.start_utc < lesson.period.end_utc
+            for other in periods
+        ):
+            released.add(lesson.lesson_id)
+        else:
+            periods.append(lesson.period)
+    return tuple(
+        replace(lesson, teacher_id=None) if lesson.lesson_id in handed else lesson
+        for lesson in lessons
+        if lesson.lesson_id not in released
+    )
 
 
 def _validate_protected_lessons(

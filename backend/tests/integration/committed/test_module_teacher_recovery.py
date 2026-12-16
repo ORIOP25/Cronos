@@ -4,6 +4,8 @@ The update keeps every past lesson with the teacher who gave it and plans the
 future with the current teachers. An assignment left without modules leaves the plan.
 """
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import select, update
 from test_module_teacher_change import (
@@ -16,12 +18,18 @@ from test_module_teacher_change import (
 from test_module_teachers import _credit, _select, _sync
 
 from app import models
-from app.scheduler.infrastructure.models import SchedulerLessonSliceV1, SchedulerLessonV1
+from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS
+from app.scheduler.infrastructure.models import (
+    SchedulerLessonSliceV1,
+    SchedulerLessonV1,
+    SchedulerVersionV1,
+)
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from tests._support.scheduler_v1 import (
     MOMENT,
     add_class_sharing_subject,
+    add_lesson,
     add_version,
     publish_schedule,
     run_job,
@@ -62,6 +70,27 @@ async def _approve(db_session, seed, proposal, *, now=MOMENT) -> list[SchedulerL
     )
 
 
+def _window_facts_of(lessons: list[SchedulerLessonV1]) -> set[tuple]:
+    """Slot and teacher of the lessons inside the default stability window of MOMENT."""
+    last = MOMENT.date() + timedelta(days=DEFAULT_REPAIR_WINDOW_DAYS)
+    return {
+        (lesson.stable_key, lesson.starts_at, lesson.ends_at, lesson.teacher_id)
+        for lesson in lessons
+        if lesson.school_date <= last
+    }
+
+
+async def _window_facts(db_session, seed) -> set[tuple]:
+    version_id = int(seed.state.active_schedule_version_id)
+    lessons = await db_session.scalars(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == seed.organization.id,
+            SchedulerLessonV1.version_id == version_id,
+        )
+    )
+    return _window_facts_of(list(lessons))
+
+
 async def test_every_module_moved_away_from_an_assignment_without_history_ends_it(
     db_session, monkeypatch
 ):
@@ -78,11 +107,19 @@ async def test_every_module_moved_away_from_an_assignment_without_history_ends_i
         {"module_id": second.id, "teacher_id": teacher_c.id},
     )
 
+    window_before = await _window_facts(db_session, seed)
+
     proposal = await _update(db_session, monkeypatch, seed, key="r34")
     lessons = await _approve(db_session, seed, proposal)
 
     assert {lesson.teacher_id for lesson in lessons} == {teacher_b.id, teacher_c.id}
     assert teacher_a not in {lesson.teacher_id for lesson in lessons}
+    # The stability window keeps its slots: the lessons of M1 pass to B (A1).
+    assert window_before
+    assert {
+        (key, starts_at, ends_at) for key, starts_at, ends_at, _ in _window_facts_of(lessons)
+    } == {(key, starts_at, ends_at) for key, starts_at, ends_at, _ in window_before}
+    assert {teacher for *_, teacher in _window_facts_of(lessons)} == {teacher_b.id}
 
 
 async def _module(db_session, seed, name: str, order: int) -> models.Module:
@@ -190,3 +227,76 @@ async def test_a_past_lesson_nobody_logged_in_a_closed_assignment_is_history_wit
 
     assert proposal["warnings"] == ["PAST_LESSON_WITHOUT_CREDIT"]
     assert [row.stable_key for row in lessons if row.starts_at <= now] == ["9001"]
+
+
+async def test_a_teacher_change_keeps_every_lesson_of_the_window_with_the_new_teacher(
+    db_session, monkeypatch
+):
+    """A1: A teaches a class, the link goes to B; the published dates inside the window stay."""
+    seed = await seed_generatable_school(db_session, module_minutes=1500)
+    await publish_schedule(db_session, monkeypatch, seed)
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    window_before = await _window_facts(db_session, seed)
+    await _change(db_session, seed, teacher_id=teacher_b.id)
+
+    proposal = await _update(db_session, monkeypatch, seed, key="a1-link")
+    lessons = await _approve(db_session, seed, proposal)
+
+    assert window_before
+    assert _window_facts_of(lessons) == {
+        (key, starts_at, ends_at, teacher_b.id) for key, starts_at, ends_at, _ in window_before
+    }
+
+
+async def test_a_lesson_the_new_teacher_cannot_take_is_the_only_one_released(
+    db_session, monkeypatch
+):
+    """A1: B already teaches another class at the time of one lesson: only that lesson goes."""
+    seed = await seed_generatable_school(db_session, module_minutes=1500)
+    await publish_schedule(db_session, monkeypatch, seed)
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    window_before = await _window_facts(db_session, seed)
+    busy = sorted(window_before, key=lambda row: row[1])[1]
+    other_class, other_assignment, _ = await add_class_sharing_subject(
+        db_session, seed, name="B", module_minutes=50
+    )
+    room_two = models.Room(
+        name="Sala 2",
+        capacity=25,
+        organization_id=seed.organization.id,
+        room_type_id=seed.room.room_type_id,
+    )
+    db_session.add(room_two)
+    await db_session.flush()
+    await _change(db_session, seed, class_id=other_class.id, teacher_id=teacher_b.id)
+    busy_lesson = await add_lesson(
+        db_session,
+        seed,
+        await db_session.get(SchedulerVersionV1, int(seed.state.active_schedule_version_id)),
+        stable_key="9000001",
+        school_date=busy[1].date(),
+        start=busy[1],
+        end=busy[2],
+        room_id=room_two.id,
+        assignment_id=other_assignment.id,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=busy_lesson.id,
+            module_id=seed.module.id,
+            offset_minutes=0,
+            minutes=busy_lesson.credit_minutes,
+        )
+    )
+    await _change(db_session, seed, teacher_id=teacher_b.id)
+
+    proposal = await _update(db_session, monkeypatch, seed, key="a1-busy")
+    lessons = await _approve(db_session, seed, proposal)
+
+    first_class = [row for row in lessons if row.assignment_id == seed.assignment.id]
+    assert _window_facts_of(first_class) == {
+        (key, starts_at, ends_at, teacher_b.id)
+        for key, starts_at, ends_at, _ in window_before - {busy}
+    }

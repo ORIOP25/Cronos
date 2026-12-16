@@ -11,6 +11,7 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     SchedulingStrategy,
     TeacherPresenceRule,
+    hand_over_future_lessons,
 )
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 
@@ -291,3 +292,49 @@ def test_priority_weights_are_optional_and_round_trip_in_typology_snapshot():
 
     assert weighted_payload["priority_weights"] == dict(DEFAULT_LEVELS)
     assert snapshot_from_dict(weighted_payload) == weighted_snapshot
+
+
+def _taught(lesson_id: int, assignment_id: int, day: date, teacher_id=None) -> ScheduledLesson:
+    return ScheduledLesson(
+        lesson_id=lesson_id,
+        assignment_id=assignment_id,
+        period=_period(day),
+        room_id=500 + lesson_id,
+        credit_minutes=60,
+        slices=(ModuleSlice(lesson_id, 1, 0, 60),),
+        teacher_id=teacher_id,
+    )
+
+
+def test_a_future_lesson_of_a_former_teacher_passes_to_the_current_teacher_of_its_unit():
+    now = datetime(2026, 9, 20, tzinfo=UTC)
+    past, future = date(2026, 9, 14), date(2026, 9, 21)
+    lessons = [_taught(1, 1, past, teacher_id=7), _taught(2, 1, future, teacher_id=7)]
+
+    kept = hand_over_future_lessons(lessons, {1: 100}, now_utc=now)
+
+    assert [(row.lesson_id, row.teacher_id) for row in kept] == [(1, 7), (2, None)]
+
+
+def test_a_handed_over_lesson_is_released_when_the_current_teacher_is_busy_then():
+    now = datetime(2026, 9, 20, tzinfo=UTC)
+    day = date(2026, 9, 21)
+    lessons = [
+        _taught(1, 1, day, teacher_id=7),
+        _taught(2, 2, day),
+        _taught(3, 1, date(2026, 9, 22), teacher_id=7),
+    ]
+
+    kept = hand_over_future_lessons(lessons, {1: 100, 2: 100}, now_utc=now)
+
+    assert [row.lesson_id for row in kept] == [2, 3]
+
+
+def test_of_two_handed_over_lessons_that_collide_the_earlier_one_stays():
+    now = datetime(2026, 9, 20, tzinfo=UTC)
+    day = date(2026, 9, 21)
+    lessons = [_taught(5, 1, day, teacher_id=7), _taught(4, 2, day, teacher_id=8)]
+
+    kept = hand_over_future_lessons(lessons, {1: 100, 2: 100}, now_utc=now)
+
+    assert [row.lesson_id for row in kept] == [4]

@@ -44,6 +44,7 @@ from app.scheduler.domain.candidate import (
     TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
+    hand_over_future_lessons,
     split_consumed_lessons,
     split_uncredited_lessons,
 )
@@ -1495,13 +1496,12 @@ async def _load_baseline(
     identity_by_db_id = version_lessons.identity_by_db_id
     unresolved = version_lessons.unresolved_identities
     # Only a lesson that already started keeps the teacher recorded on it. A later
-    # lesson of a former teacher is released, even inside the stability window
-    # (which forbids new lessons, not removals): the current teacher plans it again.
-    baseline = tuple(
-        lesson
-        for lesson in version_lessons.lessons
-        if lesson.lesson_id not in unresolved
-        and (lesson.teacher_id is None or lesson.period.start_utc <= now_utc)
+    # lesson of a former teacher keeps its slot and passes to the current teacher of
+    # its unit, unless that teacher has another lesson then (it is released).
+    baseline = hand_over_future_lessons(
+        [lesson for lesson in version_lessons.lessons if lesson.lesson_id not in unresolved],
+        {unit_id: unit.teacher_id for unit_id, unit in (units or {}).items()},
+        now_utc=now_utc,
     )
     await _reject_unlinked_joint_lessons(
         db,
