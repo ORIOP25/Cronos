@@ -1503,6 +1503,9 @@ async def _load_baseline(
         {unit_id: unit.teacher_id for unit_id, unit in (units or {}).items()},
         now_utc=now_utc,
     )
+    # No unit plans an unresolved lesson. It still counts as history when it started,
+    # and as history without credit (one warning) when nobody logged it.
+    retired = tuple(lesson for lesson in version_lessons.lessons if lesson.lesson_id in unresolved)
     await _reject_unlinked_joint_lessons(
         db,
         organization_id,
@@ -1521,7 +1524,7 @@ async def _load_baseline(
                 organization_id,
                 school_year_id,
                 active_version,
-                baseline,
+                (*baseline, *retired),
                 assignments,
                 executed,
                 now_utc=now_utc,
@@ -2015,16 +2018,16 @@ async def load_version_lessons(
                 "JOINT_LESSON_INCONSISTENT",
                 "As aulas irmãs de uma aula conjunta não partilham os mesmos módulos.",
             )
-        unit_id = known_unit_keys.get(first.teaching_unit_key)
-        if unit_id is None:
-            unit_id = _linked_unit(
-                {accounting_class.get(row.assignment_id) for row in group},
-                {module_id for module_id, _, _ in base_slices},
-                unit_of_class_module,
-                units or {},
-            )
-            if unit_id is not None:
-                unit_class_ids[unit_id] = units[unit_id].class_ids
+        key_unit = known_unit_keys.get(first.teaching_unit_key)
+        unit_id = _unit_of_lesson(
+            key_unit,
+            {accounting_class.get(row.assignment_id) for row in group},
+            {module_id for module_id, _, _ in base_slices},
+            unit_of_class_module,
+            units or {},
+        )
+        if unit_id is not None and unit_id != key_unit:
+            unit_class_ids[unit_id] = units[unit_id].class_ids
         expected_classes = unit_class_ids.get(unit_id) if unit_id is not None else None
         class_ids: tuple[int, ...] | None = None
         if expected_classes is not None:
@@ -2095,6 +2098,40 @@ def _unit_of_class_module(units: Mapping[int, Assignment]) -> dict[tuple[int, in
                 pair = (class_id, module.module_id)
                 owners[pair] = unit_id if pair not in owners else None
     return {pair: unit_id for pair, unit_id in owners.items() if unit_id is not None}
+
+
+def _unit_of_lesson(
+    key_unit: int | None,
+    class_ids: set[int | None],
+    module_ids: set[int],
+    unit_of_class_module: Mapping[tuple[int, int], int],
+    units: Mapping[int, Assignment],
+) -> int | None:
+    """The unit that plans a published lesson (F1-W23).
+
+    The unit its key names, while that unit still holds every module of the lesson.
+    When a module moved to another teacher the key names a unit without it: the
+    lesson goes to the unit that now holds all its modules, and to none when two
+    units hold them (nothing may rewrite the slices of such a lesson). A module that
+    left the selection moves to no unit, so the lesson stays with the key's unit.
+    """
+    if key_unit is None:
+        return _linked_unit(class_ids, module_ids, unit_of_class_module, units)
+    unit = units.get(key_unit)
+    if unit is None:
+        return key_unit
+    held = {module.module_id for module in unit.modules}
+    moved = {
+        module_id
+        for module_id in module_ids - held
+        if any(
+            unit_of_class_module.get((class_id, module_id)) not in (None, key_unit)
+            for class_id in class_ids
+        )
+    }
+    if not moved:
+        return key_unit
+    return _linked_unit(class_ids, module_ids, unit_of_class_module, units)
 
 
 def _linked_unit(

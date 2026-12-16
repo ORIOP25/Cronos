@@ -179,6 +179,36 @@ async def _assignment_teachers(
     return dict(rows.all())
 
 
+async def _sibling_assignments(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[tuple[int, int], int]:
+    """``(assignment, teacher)`` -> the assignment of that teacher in the same class subject.
+
+    A started lesson keeps its recorded teacher, so it stays on that teacher's assignment
+    and a late log credits the teacher who gave it (F1-W07).
+    """
+    rows = await db.execute(
+        select(
+            CurricularAssignment.id,
+            CurricularAssignment.class_id,
+            CurricularAssignment.subject_id,
+            CurricularAssignment.teacher_id,
+        ).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.school_year_id == school_year_id,
+        )
+    )
+    by_class_subject: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    for assignment_id, class_id, subject_id, teacher_id in rows.all():
+        by_class_subject[(class_id, subject_id)].append((assignment_id, teacher_id))
+    return {
+        (assignment_id, teacher_id): sibling_id
+        for members in by_class_subject.values()
+        for assignment_id, _ in members
+        for sibling_id, teacher_id in members
+    }
+
+
 async def persist_proposal(
     db: AsyncSession,
     *,
@@ -250,6 +280,7 @@ async def persist_proposal(
     await db.flush()
     unit_key_by_id = {unit_id: key for key, unit_id in bundle.unit_keys.items()}
     teacher_by_assignment = await _assignment_teachers(db, organization_id, state.school_year_id)
+    sibling_of = await _sibling_assignments(db, organization_id, state.school_year_id)
     accounting_by_unit_class = {
         (unit_id, bundle.accounting_classes[payer]): payer
         for unit_id, payers in bundle.unit_accounting.items()
@@ -269,7 +300,12 @@ async def persist_proposal(
         source_identity = (
             lesson.source_lesson_id if lesson.source_lesson_id is not None else lesson.lesson_id
         )
-        for accounting_id in accounting_ids:
+        for unit_accounting_id in accounting_ids:
+            accounting_id = (
+                sibling_of.get((unit_accounting_id, lesson.teacher_id), unit_accounting_id)
+                if lesson.teacher_id is not None
+                else unit_accounting_id
+            )
             class_id = bundle.accounting_classes.get(accounting_id)
             row = SchedulerLessonV1(
                 organization_id=organization_id,

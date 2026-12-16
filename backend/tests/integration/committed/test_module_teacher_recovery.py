@@ -4,7 +4,7 @@ The update keeps every past lesson with the teacher who gave it and plans the
 future with the current teachers. An assignment left without modules leaves the plan.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, update
@@ -15,7 +15,7 @@ from test_module_teacher_change import (
     _teacher,
     _two_module_school,
 )
-from test_module_teachers import _credit, _select, _sync
+from test_module_teachers import _assignment_id, _credit, _select, _sync
 
 from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS
@@ -23,6 +23,10 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
     SchedulerVersionV1,
+)
+from app.scheduler.infrastructure.progress import (
+    load_executed_minutes,
+    load_planning_requirements,
 )
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
@@ -300,3 +304,176 @@ async def test_a_lesson_the_new_teacher_cannot_take_is_the_only_one_released(
         (key, starts_at, ends_at, teacher_b.id)
         for key, starts_at, ends_at, _ in window_before - {busy}
     }
+
+
+LATER = datetime(2026, 9, 10, 12, tzinfo=UTC)
+
+
+def _past_slices(lessons: list[SchedulerLessonV1], slices: list[SchedulerLessonSliceV1]) -> set:
+    """Key, start, teacher and slices of the lessons that started before LATER."""
+    started = {row.id: row for row in lessons if row.starts_at <= LATER}
+    return {
+        (started[row.lesson_id].stable_key, started[row.lesson_id].teacher_id)
+        + (row.module_id, row.offset_minutes, row.minutes)
+        for row in slices
+        if row.lesson_id in started
+    }
+
+
+async def _slices_of(db_session, seed, version_id: int):
+    lessons = list(
+        await db_session.scalars(
+            select(SchedulerLessonV1).where(
+                SchedulerLessonV1.organization_id == seed.organization.id,
+                SchedulerLessonV1.version_id == version_id,
+            )
+        )
+    )
+    slices = list(
+        await db_session.scalars(
+            select(SchedulerLessonSliceV1).where(
+                SchedulerLessonSliceV1.lesson_id.in_([row.id for row in lessons])
+            )
+        )
+    )
+    return lessons, slices
+
+
+async def _executed_by_owner(db_session, seed, *teachers: int) -> dict[int, dict[int, int]]:
+    """Minutes given per teacher and module, for the teachers' assignments of the class."""
+    ids = {teacher: await _assignment_id(db_session, seed, teacher) for teacher in teachers}
+    executed = await load_executed_minutes(db_session, seed.organization.id, list(ids.values()))
+    return {teacher: executed.get(ids[teacher], {}) for teacher in teachers}
+
+
+async def test_a_past_lesson_nobody_logged_keeps_the_assignment_of_its_teacher(
+    db_session, monkeypatch
+):
+    """A2: A's past lesson of M1 is logged after M1 moved to B: it credits A, not B."""
+    seed, _second = await _two_module_school(db_session)
+    teacher_a = seed.assignment.teacher_id
+    await publish_schedule(db_session, monkeypatch, seed)
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    await _change(db_session, seed, {"module_id": seed.module.id, "teacher_id": teacher_b.id})
+    proposal = await _update(db_session, monkeypatch, seed, key="a2", now=LATER)
+    lessons = await _approve(db_session, seed, proposal, now=LATER)
+    past = sorted((row for row in lessons if row.starts_at <= LATER), key=lambda row: row.starts_at)
+    assert past
+    assert {(row.assignment_id, row.teacher_id) for row in past} == {
+        (seed.assignment.id, teacher_a)
+    }
+
+    await _log_lesson(db_session, seed, past[0], "COMPLETED")
+
+    given = await _executed_by_owner(db_session, seed, teacher_a, teacher_b.id)
+    assert given[teacher_a] == {seed.module.id: past[0].credit_minutes, _second.id: 0}
+    assert given[teacher_b.id].get(seed.module.id, 0) == 0
+    planning, _ = await load_planning_requirements(
+        db_session,
+        seed.organization.id,
+        [await _assignment_id(db_session, seed, teacher_b.id)],
+    )
+    assert [row.required_minutes for rows in planning.values() for row in rows] == [
+        1500 - past[0].credit_minutes
+    ]
+
+
+async def test_a_started_lesson_keeps_its_slices_when_its_module_moves_to_another_teacher(
+    db_session, monkeypatch
+):
+    """A3: A keeps M2 and M1 goes to B: A's past lessons of M1 stay M1 and credit M1 when logged."""
+    seed, _second = await _two_module_school(db_session)
+    teacher_a = seed.assignment.teacher_id
+    await publish_schedule(db_session, monkeypatch, seed)
+    before = _past_slices(
+        *await _slices_of(db_session, seed, int(seed.state.active_schedule_version_id))
+    )
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    await _change(db_session, seed, {"module_id": seed.module.id, "teacher_id": teacher_b.id})
+    proposal = await _update(db_session, monkeypatch, seed, key="a3", now=LATER)
+    lessons = await _approve(db_session, seed, proposal, now=LATER)
+
+    after = _past_slices(
+        *await _slices_of(db_session, seed, int(seed.state.active_schedule_version_id))
+    )
+    assert before
+    assert after == before
+    first = min((row for row in lessons if row.starts_at <= LATER), key=lambda row: row.starts_at)
+    await _log_lesson(db_session, seed, first, "COMPLETED")
+    given = await _executed_by_owner(db_session, seed, teacher_a)
+    assert given[teacher_a] == {seed.module.id: first.credit_minutes, _second.id: 0}
+
+
+async def test_a_past_lesson_nobody_logged_of_a_module_given_in_full_and_moved_has_no_credit(
+    db_session, monkeypatch
+):
+    """A4 (R43): the hours are given in full and the module goes to B: yesterday's lesson is history."""
+    seed = await seed_generatable_school(db_session, module_minutes=120)
+    await add_class_sharing_subject(db_session, seed, name="B", module_minutes=120)
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="9001", hour=9)
+    await db_session.execute(
+        update(SchedulerLessonSliceV1)
+        .where(SchedulerLessonSliceV1.lesson_id == lesson.id)
+        .values(offset_minutes=60)
+    )
+    await _credit(db_session, seed, seed.assignment.id, seed.module.id, 60, "given:first")
+    await _change(
+        db_session,
+        seed,
+        {"module_id": seed.module.id, "teacher_id": teacher_b.id, "required_minutes": 60},
+    )
+    await db_session.commit()
+    now = lesson.ends_at
+
+    proposal = await _update(db_session, monkeypatch, seed, key="a4", now=now)
+    lessons = await _approve(db_session, seed, proposal, now=now)
+
+    assert proposal["warnings"] == ["PAST_LESSON_WITHOUT_CREDIT"]
+    past = [row for row in lessons if row.starts_at <= now]
+    assert [(row.stable_key, row.starts_at, row.teacher_id) for row in past] == [
+        ("9001", lesson.starts_at, lesson.teacher_id)
+    ]
+
+
+async def test_a_past_lesson_nobody_logged_that_no_unit_holds_is_history_with_one_warning(
+    db_session, monkeypatch
+):
+    """A4: yesterday's lesson mixes M1 and M2, which now belong to B and C: kept, no credit, 1 warning."""
+    seed, second = await _two_module_school(db_session, first=30, second=30)
+    teacher_b = await _teacher(db_session, seed, "Prof. B")
+    teacher_c = await _teacher(db_session, seed, "Prof. C")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="9001", hour=9)
+    await db_session.execute(
+        update(SchedulerLessonSliceV1)
+        .where(SchedulerLessonSliceV1.lesson_id == lesson.id)
+        .values(minutes=30)
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            module_id=second.id,
+            offset_minutes=0,
+            minutes=30,
+        )
+    )
+    await _change(
+        db_session,
+        seed,
+        {"module_id": seed.module.id, "teacher_id": teacher_b.id},
+        {"module_id": second.id, "teacher_id": teacher_c.id},
+    )
+    await db_session.commit()
+    now = lesson.ends_at
+
+    proposal = await _update(db_session, monkeypatch, seed, key="a4-mixed", now=now)
+    lessons = await _approve(db_session, seed, proposal, now=now)
+
+    assert proposal["warnings"] == ["PAST_LESSON_WITHOUT_CREDIT"]
+    assert [
+        (row.stable_key, row.starts_at, row.teacher_id) for row in lessons if row.starts_at <= now
+    ] == [("9001", lesson.starts_at, lesson.teacher_id)]
