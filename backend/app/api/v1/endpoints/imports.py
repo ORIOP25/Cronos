@@ -81,3 +81,14 @@ async def validate_workbook(
     current_user: deps.AdminActor,
 ) -> schemas.SchoolWorkbookPreview:
     return await school_plan_service.validate(db, request, current_user.organization_id)
+
+
+@router.post("/workbook/commit", status_code=201)
+async def commit_workbook(
+    request: schemas.SchoolWorkbookRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.SchoolWorkbookCommitResponse:
+    return await school_plan_service.commit_import(
+        db, request, current_user.organization_id, current_user
+    )
