@@ -546,3 +546,52 @@ def test_a_new_joint_module_missing_from_the_catalogue_changes_the_group():
     result = _compare(replace(plan, modules=(*plan.modules, *extra)), state_from(plan))
     assert result.change_counts.get("joint_changed") == 1
     assert ordered
+
+
+def test_modules_without_a_code_do_not_block_and_a_removed_one_is_still_named():
+    plan = _plan(classes=1)
+    state = state_from(plan)
+    subject = state.subjects[0]
+    bare = (
+        StateModule(8001, None, "Sem código A", 600, 7),
+        StateModule(8002, None, "Sem código B", 600, 8),
+    )
+    state = replace(
+        state, subjects=(replace(subject, modules=(*subject.modules, *bare)), *state.subjects[1:])
+    )
+    link = state.classes[0].subjects[0]
+    selected = replace(link, modules=(*link.modules, StateClassModule(8001, None, 600, 7)))
+    state = replace(
+        state,
+        classes=(
+            replace(state.classes[0], subjects=(selected, *state.classes[0].subjects[1:])),
+            *state.classes[1:],
+        ),
+    )
+    result = _compare(plan, state)
+    assert "module_code_ambiguous" not in _codes(result)
+    [removed] = [c for c in result.changes if c.kind == "module_removed"]
+    assert removed.module_name == "Sem código A"
+
+
+def test_a_duplicate_code_the_file_never_uses_for_that_subject_does_not_block():
+    plan = _plan(classes=1)
+    state = state_from(plan)
+    subject = state.subjects[0]
+    twins = (
+        StateModule(8101, "ZZ", "Repetido 1", 600, 7),
+        StateModule(8102, "ZZ", "Repetido 2", 600, 8),
+    )
+    subjects = (replace(subject, modules=(*subject.modules, *twins)), *state.subjects[1:])
+    result = _compare(plan, replace(state, subjects=subjects))
+    assert "module_code_ambiguous" not in _codes(result) and result.change_counts == {}
+
+
+def test_two_file_rows_with_one_name_and_one_unnumbered_school_teacher_are_ambiguous():
+    plan = _plan(teachers=3)
+    twin = replace(plan.teachers[0], process_number="99999", row=plan.teachers[-1].row + 1)
+    doubled = replace(plan, teachers=(*plan.teachers, twin))
+    state = state_from(plan)
+    nameless = replace(state.teachers[0], process_number=None)
+    result = _compare(doubled, replace(state, teachers=(nameless, *state.teachers[1:])))
+    assert "teacher_name_ambiguous" in _codes(result) and not result.can_commit

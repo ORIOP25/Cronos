@@ -352,11 +352,27 @@ def resolve_teachers(
             unnumbered[_key(teacher.name)].append(teacher)
     found: dict[str, StateTeacher | None] = {}
     issues: list[BulkImportIssue] = []
+    wanting: dict[str, int] = defaultdict(int)  # file rows that need a name match, per name
+    for person in plan.teachers:
+        if person.process_number not in by_process:
+            wanting[_key(person.name)] += 1
     for person in plan.teachers:
         match = by_process.get(person.process_number)
         if match is None:
             same = unnumbered.get(_key(person.name), [])
-            if len(same) == 1:
+            if len(same) == 1 and wanting[_key(person.name)] > 1:
+                issues.append(
+                    _issue(
+                        "error",
+                        "teacher_name_ambiguous",
+                        DSD,
+                        person.row,
+                        "B",
+                        f"Há várias linhas chamadas {person.name} e um professor da escola sem "
+                        "número de processo. Preencha o número de processo em Equipa.",
+                    )
+                )
+            elif len(same) == 1:
                 match = same[0]
             elif len(same) > 1:
                 issues.append(
@@ -386,9 +402,11 @@ def choose_subjects(
     used_subjects: set[int] = set()
     used_modules: set[int] = set()
     first_row: dict[str, int] = {}
+    file_codes: dict[str, set[str]] = defaultdict(set)
     for file_class in resolved:
         for subject in file_class.subjects:
             first_row.setdefault(_key(subject.name), subject.modules[0].row)
+            file_codes[_key(subject.name)].update(_key(m.code) for m in subject.modules)
         current = classes.get(file_class.class_id)
         for link in current.subjects if current else ():
             used_subjects.add(link.subject_id)
@@ -414,22 +432,30 @@ def choose_subjects(
                     "Arquive ou junte as repetidas antes de importar.",
                 )
             )
-        chosen[key] = _single_modules(pool[0], used_modules, first_row.get(key), issues)
+        chosen[key] = _single_modules(
+            pool[0], used_modules, first_row.get(key), file_codes.get(key, set()), issues
+        )
     return chosen, issues
 
 
 def _single_modules(
-    subject: StateSubject, used: set[int], row: int | None, issues: list[BulkImportIssue]
+    subject: StateSubject,
+    used: set[int],
+    row: int | None,
+    file_codes: set[str],
+    issues: list[BulkImportIssue],
 ) -> StateSubject:
+    """One module per code the file uses; modules without a code stay out of the matching."""
     by_code: dict[str, list[StateModule]] = defaultdict(list)
     for module in subject.modules:
-        by_code[_key(module.code or "")].append(module)
-    kept = []
+        if module.code:
+            by_code[_key(module.code)].append(module)
+    dropped: set[int] = set()
     for code, modules in by_code.items():
-        pool = modules
-        if len(pool) > 1:
-            pool = [m for m in modules if m.id in used] or modules
-        if len(pool) > 1 and row is not None:
+        if len(modules) < 2:
+            continue
+        pool = [m for m in modules if m.id in used] or modules
+        if len(pool) > 1 and row is not None and code in file_codes:
             issues.append(
                 _issue(
                     "error",
@@ -440,8 +466,8 @@ def _single_modules(
                     f"A disciplina {subject.name} tem {len(pool)} módulos com o código {code}.",
                 )
             )
-        kept.append(pool[0])
-    return replace(subject, modules=tuple(m for m in subject.modules if m in kept))
+        dropped.update(m.id for m in modules if m is not pool[0])
+    return replace(subject, modules=tuple(m for m in subject.modules if m.id not in dropped))
 
 
 def _teacher_changes(

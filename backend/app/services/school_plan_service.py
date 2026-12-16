@@ -13,13 +13,14 @@ import binascii
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.infrastructure.class_modules import load_class_modules
+from app.scheduler.infrastructure.models import CurricularAssignment
 from app.scheduler.infrastructure.occurrences import load_open_debt_by_module
-from app.scheduler.infrastructure.progress import load_given_by_module
+from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.services import school_plan_diff_policy as diff
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.scheduler_state_service import SchedulerStateService
@@ -209,28 +210,63 @@ async def _load_joint_groups(
     )
 
 
+FLOOR_CHUNK = 500  # class subjects per batch: two bind values each, far below the 32 767 limit
+
+
 async def _load_floor(
     db: AsyncSession,
     organization_id: int,
     school_year_id: int,
     candidates: list[tuple[int, int, int]],
 ) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
-    """Given and owed minutes, only for the class subjects whose hours go down (F1-I05)."""
+    """Given and owed minutes, only for the class subjects whose hours go down (F1-I05).
+
+    Read in chunks of class subjects, so the queries grow with the chunks and not with the
+    class subjects. Debt is read per class subject only where a claim is open.
+    """
     given: dict[tuple[int, int], int] = {}
     debt: dict[tuple[int, int], int] = {}
-    by_class_subject: dict[tuple[int, int], list[int]] = defaultdict(list)
+    modules_of: dict[tuple[int, int], list[int]] = defaultdict(list)
     for class_id, subject_id, module_id in candidates:
-        by_class_subject[(class_id, subject_id)].append(module_id)
-    for (class_id, subject_id), module_ids in sorted(by_class_subject.items()):
-        given_by_module = await load_given_by_module(
-            db, organization_id, school_year_id, class_id, subject_id
-        )
-        debt_by_module = await load_open_debt_by_module(
-            db, organization_id, class_id, subject_id, module_ids
-        )
-        for module_id in module_ids:
-            given[(class_id, module_id)] = given_by_module.get(module_id, 0)
-            debt[(class_id, module_id)] = debt_by_module.get(module_id, 0)
+        modules_of[(class_id, subject_id)].append(module_id)
+    keys = sorted(modules_of)
+    for start in range(0, len(keys), FLOOR_CHUNK):
+        chunk = keys[start : start + FLOOR_CHUNK]
+        assignments = (
+            await db.execute(
+                select(
+                    CurricularAssignment.id,
+                    CurricularAssignment.class_id,
+                    CurricularAssignment.subject_id,
+                ).where(
+                    CurricularAssignment.organization_id == organization_id,
+                    CurricularAssignment.school_year_id == school_year_id,
+                    tuple_(CurricularAssignment.class_id, CurricularAssignment.subject_id).in_(
+                        chunk
+                    ),
+                )
+            )
+        ).all()
+        key_of = {row.id: (row.class_id, row.subject_id) for row in assignments}
+        executed = await load_executed_minutes(db, organization_id, list(key_of))
+        by_key: dict[tuple[int, int], dict[int, int]] = defaultdict(lambda: defaultdict(int))
+        for assignment_id, by_module in executed.items():
+            for module_id, minutes in by_module.items():
+                by_key[key_of[assignment_id]][module_id] += minutes
+        _, claim_assignments = await load_open_debt(db, organization_id, list(key_of))
+        owing = {key_of[a] for a in claim_assignments.values() if a in key_of}
+        for key in chunk:
+            class_id, subject_id = key
+            owed = (
+                await load_open_debt_by_module(
+                    db, organization_id, class_id, subject_id, modules_of[key]
+                )
+                if key in owing
+                else {}
+            )
+            for module_id in modules_of[key]:
+                given[(class_id, module_id)] = by_key[key].get(module_id, 0)
+                debt[(class_id, module_id)] = owed.get(module_id, 0)
     return given, debt
 
 
@@ -264,7 +300,7 @@ async def analyse(
         )
         return Analysis((_read_issue("workbook_not_recognised", message, filename),), None, parsed)
     if any(issue.severity == "error" for issue in parsed.issues):
-        return Analysis(parsed.issues, None, parsed, None, raw)
+        return Analysis(parsed.issues, None, parsed)
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     state = await load_state(db, organization_id, year.start_date.year if year else None)
     answers = _answers(request)

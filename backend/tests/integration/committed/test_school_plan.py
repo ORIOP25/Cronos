@@ -521,3 +521,61 @@ async def test_hours_cannot_go_below_the_hours_given_or_given_plus_debt(db_sessi
     assert reduced.can_commit is False
     assert "9 h" in errors["module_hours_below_given"].message
     assert "11 h" in errors["module_hours_below_debt"].message
+
+
+async def test_a_recognised_file_with_a_parse_error_returns_its_issues_and_totals_only(
+    async_client: AsyncClient, db_session: AsyncSession, clerk_admin_headers: dict
+):
+    await school(db_session, clerk_admin_headers)
+    sheets = school_plan_sheets(classes=2, teachers=3)
+    sheets["Matrizes"][1][6] = "abc"  # the hours of the first module
+    response = await async_client.post(VALIDATE, json=body(sheets), headers=clerk_admin_headers)
+    assert response.status_code == 200
+    preview = response.json()
+    assert preview["kind"] == "school_plan" and preview["can_commit"] is False
+    assert preview["changes"] == [] and preview["questions"] == []
+    assert preview["counts"]["classes"] == 2
+    assert [i["code"] for i in preview["issues"] if i["severity"] == "error"] != []
+    assert not {i["code"] for i in preview["issues"]} & {
+        "teacher_added",
+        "module_hours_below_given",
+    }
+
+
+def _doubled(sheets):
+    """The same plan with twice the hours, to seed a school whose hours the file then lowers."""
+    copy = {name: [list(row) for row in rows] for name, rows in sheets.items()}
+    for row in copy["Matrizes"][1:]:
+        row[6] = row[6] * 2
+    return copy
+
+
+async def test_the_queries_do_not_grow_with_the_class_subjects_that_lose_hours(
+    async_client: AsyncClient, db_session: AsyncSession, clerk_admin_headers: dict
+):
+    small = await school(db_session, clerk_admin_headers)
+    big, _ = await create_org_and_user(
+        db_session,
+        clerk_user_id="user_admin_floor",
+        email="floor@test.com",
+        role="admin",
+        clerk_org_id="org_school_floor",
+    )
+    await db_session.commit()
+    await seed_year(db_session, big.id)
+    small_sheets = school_plan_sheets(classes=2, teachers=3, subjects_per_class=2)
+    big_sheets = school_plan_sheets(classes=12, teachers=6, subjects_per_class=4)
+    await seed_school(db_session, small, _doubled(small_sheets))
+    await seed_school(db_session, big.id, _doubled(big_sheets))
+    counts = []
+    for headers, sheets in (
+        (clerk_admin_headers, small_sheets),
+        ({"Authorization": "Bearer test_user_admin_floor"}, big_sheets),
+    ):
+        with statements(db_session) as recorded:
+            response = await async_client.post(VALIDATE, json=body(sheets), headers=headers)
+        preview = response.json()
+        assert preview["change_counts"]["hours_changed"] >= 4, preview["issues"]
+        assert preview["can_commit"] is True
+        counts.append(len(recorded))
+    assert counts[0] == counts[1]
