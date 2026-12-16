@@ -30,6 +30,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerRecoveryReservationV1,
 )
+from app.scheduler.infrastructure.occurrences import raise_moved_debt, release_moved_debt
 from app.scheduler.infrastructure.progress import (
     load_credited_modules,
     load_executed_minutes,
@@ -128,6 +129,31 @@ async def sync_curricular_projection(
         )
     await db.flush()
     return len(live)
+
+
+async def project_with_moved_debt(
+    db: AsyncSession,
+    organization_id: int,
+    school_year: models.SchedulerSchoolYear,
+    keys: Collection[ClassSubjectKey],
+    *,
+    membership_id: int | None,
+    release_debt: bool = True,
+) -> None:
+    """Project the class subjects right after a write; open debt follows a moved module (W05, W24).
+
+    Call it after the new teacher, hours and order are written, with the caller's locks
+    held: the school year, then its state. The debt is released before the projection
+    rewrites the requirements and raised again on the new owner after it.
+    """
+    moved = []
+    if release_debt:
+        for class_id, subject_id in sorted(keys):
+            moved += await release_moved_debt(
+                db, organization_id, class_id, subject_id, membership_id=membership_id
+            )
+    await sync_curricular_projection(db, organization_id, school_year, keys=keys)
+    await raise_moved_debt(db, organization_id, moved, membership_id=membership_id)
 
 
 def _move_the_only_assignment(

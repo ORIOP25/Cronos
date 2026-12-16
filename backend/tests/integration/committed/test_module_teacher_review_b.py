@@ -1,6 +1,7 @@
 """Review fixes of the services behind the module screen (review B1 to B8)."""
 
 import pytest
+from joint_lesson_support import add_joint_lesson, seed_joint_pair
 from test_module_teacher_change import (
     _assignment_id,
     _change,
@@ -13,11 +14,13 @@ from test_module_teacher_change import (
 )
 from test_module_teachers import MOMENT
 
-from app import models
+from app import models, schemas
 from app.scheduler.domain.debt import DebtSettlement
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
+from app.scheduler.infrastructure.curriculum import sync_curricular_projection
 from app.scheduler.infrastructure.models import SchedulerLessonSliceV1
 from app.scheduler.infrastructure.progress import load_open_debt, record_execution
+from app.services import joint_lesson_service
 from tests._support.scheduler_v1 import add_lesson, add_version, lesson_interval
 
 pytestmark = pytest.mark.postgresql
@@ -91,3 +94,36 @@ async def test_a_second_edit_does_not_move_again_the_debt_the_first_owner_keeps(
 
     assert await _ledger(db_session, seed) == ledger
     assert await _open_debt(db_session, seed) == {teacher_a: HALF_HOUR, other.id: 0}
+
+
+def _joint_group_write(seed, class_b, teacher_id: int) -> schemas.JointLessonGroupWrite:
+    return schemas.JointLessonGroupWrite(
+        class_ids=[seed.class_.id, class_b.id],
+        module_ids=[seed.module.id],
+        teacher_id=teacher_id,
+    )
+
+
+async def test_a_joint_teacher_change_moves_the_open_debt_to_the_new_teacher(db_session):
+    """B1: the 50 minutes of a joint absence follow the module to the new group teacher."""
+    seed, class_b, assignment_b, group = await seed_joint_pair(db_session)
+    teacher_a = seed.assignment.teacher_id
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson, _ = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="joint-gap"
+    )
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+    await _decide(db_session, seed, lesson, models.LessonOccurrenceStatus.GAP)
+    assert await _open_debt(db_session, seed) == {teacher_a: 50}
+    other = await _teacher(db_session, seed)
+
+    await joint_lesson_service.update_joint_group(
+        db_session,
+        group.id,
+        _joint_group_write(seed, class_b, other.id),
+        seed.organization.id,
+        seed.membership.id,
+    )
+
+    assert await _open_debt(db_session, seed) == {other.id: 50}
+    await sync_curricular_projection(db_session, seed.organization.id, seed.year)

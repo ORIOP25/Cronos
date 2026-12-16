@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.scheduler.infrastructure.curriculum import project_with_moved_debt
 from app.scheduler.infrastructure.models import CurricularAssignment
 from app.scheduler.infrastructure.progress import load_executed_minutes
 from app.services import joint_lesson_policy as policy
@@ -335,7 +336,9 @@ async def _validate_teacher(db: AsyncSession, organization_id: int, teacher_id: 
         raise _not_found(f"Teacher {teacher_id} was not found in organization {organization_id}.")
 
 
-async def _lock_scheduler_state(db: AsyncSession, organization_id: int) -> None:
+async def _lock_scheduler_state(
+    db: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear | None:
     """Take the same lock order as record_scheduler_change before link locks.
 
     ``record_scheduler_change`` locks the active school year and its state.
@@ -347,15 +350,38 @@ async def _lock_scheduler_state(db: AsyncSession, organization_id: int) -> None:
         organization_id, for_update=True
     )
     if school_year is None:
-        return
+        return None
     service = SchedulerStateService(db)
     await service.get_or_create_state(organization_id, school_year.id)
     await service.get_state(organization_id, school_year.id, for_update=True)
+    return school_year
 
 
-async def _lock_joint_facts(db: AsyncSession, organization_id: int, link_ids: list[int]) -> None:
-    await _lock_scheduler_state(db, organization_id)
+async def _lock_joint_facts(
+    db: AsyncSession, organization_id: int, link_ids: list[int]
+) -> models.SchedulerSchoolYear | None:
+    year = await _lock_scheduler_state(db, organization_id)
     await _lock_links(db, organization_id, link_ids)
+    return year
+
+
+async def _project_members(
+    db: AsyncSession,
+    organization_id: int,
+    year: models.SchedulerSchoolYear | None,
+    class_ids: list[int],
+    subject_id: int,
+    membership_id: int | None,
+) -> None:
+    """The group teacher owns the modules now: the open debt follows them (W05, W24)."""
+    if year is not None:
+        await project_with_moved_debt(
+            db,
+            organization_id,
+            year,
+            {(class_id, subject_id) for class_id in class_ids},
+            membership_id=membership_id,
+        )
 
 
 async def _load_facts(
@@ -578,7 +604,7 @@ async def create_joint_group(
     # Lock before reading the joined/started facts so a concurrent writer cannot
     # join the same member between validation and insert.
     link_ids = await _link_ids_for_classes(db, organization_id, subject.id, class_ids)
-    await _lock_joint_facts(db, organization_id, link_ids)
+    year = await _lock_joint_facts(db, organization_id, link_ids)
     try:
         facts, links = await _load_facts(db, organization_id, subject, class_ids)
         violation = policy.validate_joint_configuration(
@@ -603,6 +629,9 @@ async def create_joint_group(
         await _replace_members(db, organization_id, group.id, link_ids)
         await _replace_modules(db, organization_id, group.id, module_ids)
         await _propagate_teacher(db, organization_id, link_ids, payload.teacher_id)
+        await _project_members(
+            db, organization_id, year, class_ids, subject.id, changed_by_membership_id
+        )
         await record_scheduler_change(
             db,
             organization_id,
@@ -640,7 +669,7 @@ async def update_joint_group(
     eligible_teacher_ids = await _eligible_teacher_ids(db, organization_id, subject.id)
 
     next_link_ids = await _link_ids_for_classes(db, organization_id, subject.id, class_ids)
-    await _lock_joint_facts(db, organization_id, previous_link_ids + next_link_ids)
+    year = await _lock_joint_facts(db, organization_id, previous_link_ids + next_link_ids)
     try:
         facts, links = await _load_facts(db, organization_id, subject, class_ids)
         started = await _started_modules_by_class(
@@ -682,6 +711,14 @@ async def update_joint_group(
         await _replace_members(db, organization_id, group_id, next_link_ids)
         await _replace_modules(db, organization_id, group_id, module_ids)
         await _propagate_teacher(db, organization_id, next_link_ids, payload.teacher_id)
+        await _project_members(
+            db,
+            organization_id,
+            year,
+            sorted(set(previous_class_ids) | set(class_ids)),
+            group.subject_id,
+            changed_by_membership_id,
+        )
         await record_scheduler_change(
             db,
             organization_id,

@@ -141,24 +141,41 @@ async def _mark_module_started(db_session, seed, class_id, module_id, *, year_id
             models.OrganizationMembership.can_admin.is_(True),
         )
     )
-    assignment = CurricularAssignment(
-        organization_id=seed["organization_id"],
-        school_year_id=year_id,
-        class_id=class_id,
-        subject_id=seed["subject_id"],
-        teacher_id=seed["teacher_id"],
-    )
-    db_session.add(assignment)
-    await db_session.flush()
-    db_session.add(
-        CurricularRequirement(
-            organization_id=seed["organization_id"],
-            assignment_id=assignment.id,
-            module_id=module_id,
-            sequence=1,
-            required_minutes=50,
+    assignment = await db_session.scalar(
+        select(CurricularAssignment).where(
+            CurricularAssignment.organization_id == seed["organization_id"],
+            CurricularAssignment.school_year_id == year_id,
+            CurricularAssignment.class_id == class_id,
+            CurricularAssignment.subject_id == seed["subject_id"],
+            CurricularAssignment.teacher_id == seed["teacher_id"],
         )
     )
+    if assignment is None:
+        assignment = CurricularAssignment(
+            organization_id=seed["organization_id"],
+            school_year_id=year_id,
+            class_id=class_id,
+            subject_id=seed["subject_id"],
+            teacher_id=seed["teacher_id"],
+        )
+        db_session.add(assignment)
+        await db_session.flush()
+    has_requirement = await db_session.scalar(
+        select(CurricularRequirement.id).where(
+            CurricularRequirement.assignment_id == assignment.id,
+            CurricularRequirement.module_id == module_id,
+        )
+    )
+    if has_requirement is None:
+        db_session.add(
+            CurricularRequirement(
+                organization_id=seed["organization_id"],
+                assignment_id=assignment.id,
+                module_id=module_id,
+                sequence=1,
+                required_minutes=50,
+            )
+        )
     await db_session.flush()
     execution = CurricularExecution(
         organization_id=seed["organization_id"],
