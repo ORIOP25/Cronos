@@ -2,13 +2,20 @@ import io
 import struct
 import subprocess
 import sys
+import time
 import zipfile
+import zlib
 
 import pytest
 
 from app.services import workbook_reader
-from app.services.workbook_reader import WorkbookReadError, read_workbook
-from tests._support.school_workbooks import school_plan_sheets, school_plan_workbook, workbook_bytes
+from app.services.workbook_reader import CellError, WorkbookReadError, read_workbook
+from tests._support.school_workbooks import (
+    real_scale_sheets,
+    school_plan_sheets,
+    school_plan_workbook,
+    workbook_bytes,
+)
 
 
 def _zip_with(entries: dict[str, bytes]) -> bytes:
@@ -125,18 +132,168 @@ def test_sheet_with_too_many_columns_is_refused():
     assert _error_code(workbook_bytes({"S": rows})) == "too_many_columns"
 
 
-def test_error_cell_is_refused():
+def _error_cell_workbook(title="S") -> bytes:
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
 
     workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet("S")
-    bad = WriteOnlyCell(sheet, value="#DIV/0!")
+    sheet = workbook.create_sheet(title)
+    bad = WriteOnlyCell(sheet, value="#N/A")
     bad.data_type = "e"
-    sheet.append([bad])
+    sheet.append(["ok", bad])
     buffer = io.BytesIO()
     workbook.save(buffer)
-    assert _error_code(buffer.getvalue()) == "error_cell"
+    return buffer.getvalue()
+
+
+def test_error_cell_is_returned_as_a_marker_for_the_policy_to_report():
+    assert read_workbook(_error_cell_workbook())["S"] == (("ok", CellError("#N/A")),)
+
+
+def test_only_matches_sheet_names_like_the_policy_does():
+    read = read_workbook(_error_cell_workbook(" d s  d"), only={"D S D"})
+    assert list(read) == [" d s  d"]
+
+
+def _patch_headers(data: bytes, local: int, central: int, fmt: str, value: int) -> bytes:
+    patched = bytearray(data)
+    for signature, offset in ((b"PK\x03\x04", local), (b"PK\x01\x02", central)):
+        at = patched.index(signature) + offset
+        patched[at : at + struct.calcsize(fmt)] = struct.pack(fmt, value)
+    return bytes(patched)
+
+
+def _stored_zip() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", b"hello hello hello")
+    return buffer.getvalue()
+
+
+def _encrypted_flag() -> bytes:
+    return _patch_headers(_stored_zip(), 6, 8, "<H", 1)
+
+
+def _unsupported_method() -> bytes:
+    return _patch_headers(_stored_zip(), 8, 10, "<H", 99)
+
+
+def _broken_deflate() -> bytes:
+    return _patch_headers(_stored_zip(), 8, 10, "<H", 8)
+
+
+@pytest.mark.parametrize("make", [_encrypted_flag, _unsupported_method, _broken_deflate])
+def test_zip_members_that_cannot_be_decompressed_are_corrupt(make, monkeypatch):
+    _fail_if_parsed(monkeypatch)
+    assert _error_code(make()) == "corrupt"
+
+
+@pytest.mark.parametrize("error", [zlib.error, OSError, ValueError, NotImplementedError])
+def test_zip_directory_errors_are_corrupt(error, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise error("bad")
+
+    data = _stored_zip()
+    monkeypatch.setattr(workbook_reader.zipfile, "ZipFile", broken)
+    assert _error_code(data) == "corrupt"
+
+
+def test_styles_part_over_one_mib_is_refused(monkeypatch):
+    _fail_if_parsed(monkeypatch)
+    big = _zip_with({"xl/styles.xml": b"0" * (1024 * 1024 + 1)})
+    assert _error_code(big) == "expands_too_much"
+
+
+def test_archive_over_twelve_mib_is_refused(monkeypatch):
+    _fail_if_parsed(monkeypatch)
+    big = _zip_with({"xl/worksheets/sheet1.xml": b" " * (13 * 1024 * 1024)})
+    assert _error_code(big) == "expands_too_much"
+
+
+def test_sheet_with_too_many_cell_elements_is_refused_before_parsing(monkeypatch):
+    _fail_if_parsed(monkeypatch)
+    monkeypatch.setattr(workbook_reader, "MAX_CELLS", 50)
+    assert _error_code(workbook_bytes({"S": [["x"] * 10] * 6})) == "too_many_cells"
+    prefixed = _zip_with({"xl/worksheets/sheet1.xml": b"<x:c r='A1'/>" * 51})
+    assert _error_code(prefixed) == "too_many_cells"
+    assert _error_code(_zip_with({"xl/worksheets/s.xml": b"<c>" * 51})) == "too_many_cells"
+
+
+def test_a_real_size_plan_is_far_below_the_limits():
+    data = workbook_bytes(real_scale_sheets())
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        total = sum(entry.file_size for entry in archive.infolist())
+    assert total < workbook_reader.MAX_UNCOMPRESSED_BYTES / 4
+    assert len(read_workbook(data)["Matrizes"]) > 1000
+
+
+def _edit_sheet(data: bytes, edit) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    entries["xl/worksheets/sheet1.xml"] = edit(
+        entries["xl/worksheets/sheet1.xml"].decode()
+    ).encode()
+    return _zip_with(entries)
+
+
+def test_a_column_beyond_the_limit_is_found_although_the_dimension_says_otherwise():
+    import re
+
+    def narrow(xml: str) -> str:
+        xml = re.sub(r"<dimension[^>]*/>", "", xml)
+        return xml.replace("<sheetData", '<dimension ref="A1:A1"/><sheetData', 1)
+
+    wide = workbook_bytes({"S": [["x"] * (workbook_reader.MAX_COLUMNS + 1)]})
+    assert _error_code(_edit_sheet(wide, narrow)) == "too_many_columns"
+
+
+def _with_far_row(cell: str) -> bytes:
+    far = f'<row r="1048576">{cell}</row></sheetData>'
+    return _edit_sheet(workbook_bytes({"S": [["a"]]}), lambda xml: xml.replace("</sheetData>", far))
+
+
+def test_a_filled_cell_far_below_the_row_limit_is_refused_quickly():
+    started = time.perf_counter()
+    code = _error_code(_with_far_row('<c r="A1048576" t="inlineStr"><is><t>x</t></is></c>'))
+    assert code == "too_many_rows"
+    assert time.perf_counter() - started < 2
+
+
+def test_an_empty_formatted_cell_far_below_the_row_limit_is_ignored_quickly():
+    started = time.perf_counter()
+    assert read_workbook(_with_far_row('<c r="A1048576" s="1"/>'))["S"] == (("a",),)
+    assert time.perf_counter() - started < 2
+
+
+def test_duplicate_zip_entries_do_not_crash():
+    import warnings
+
+    with zipfile.ZipFile(io.BytesIO(school_plan_workbook())) as source:
+        names = source.namelist()
+        entries = [(name, source.read(name)) for name in names]
+    buffer = io.BytesIO()
+    with warnings.catch_warnings(), zipfile.ZipFile(buffer, "w") as archive:
+        warnings.simplefilter("ignore")
+        for name, content in [*entries, entries[-1]]:
+            archive.writestr(name, content)
+    try:
+        read_workbook(buffer.getvalue())
+    except WorkbookReadError:
+        pass  # a clear refusal is fine; an unhandled error is not
+
+
+def test_a_chart_sheet_named_like_a_plan_sheet_does_not_crash():
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    workbook.active.title = "Other"
+    workbook.create_chartsheet("DSD")
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    try:
+        read_workbook(buffer.getvalue(), only={"DSD"})
+    except WorkbookReadError:
+        pass
 
 
 def test_importing_the_reader_does_not_import_openpyxl():

@@ -1,4 +1,9 @@
+import datetime
+
+import pytest
+
 from app.services.school_plan_policy import parse_school_plan
+from app.services.workbook_reader import CellError
 from tests._support.school_workbooks import school_plan_sheets
 
 
@@ -182,3 +187,104 @@ def test_only_abbreviations_of_subjects_in_the_matrix_are_kept():
     parsed = _parse(sheets)
     assert all(a.subject.startswith("Disciplina") for a in parsed.plan.abbreviations)
     assert [i for i in parsed.issues if i.severity == "error"] == []
+
+
+@pytest.mark.parametrize("hours", ["1e30", "1e40", "1e20", 20000, "10001"])
+def test_absurd_hours_are_an_invalid_value_not_a_crash(hours):
+    sheets = school_plan_sheets()
+    _row(sheets)[6] = hours
+    assert [i.field for i in _issues(sheets, "hours_invalid")] == ["G2"]
+
+
+@pytest.mark.parametrize("grade", ["1e99999999999", "1e400", 10.7, "11.5", True])
+def test_absurd_or_fractional_grade_is_refused_not_truncated(grade):
+    sheets = school_plan_sheets()
+    _row(sheets)[1] = grade
+    assert [i.field for i in _issues(sheets, "grade_invalid")] == ["B2"]
+
+
+def test_a_grade_written_as_a_decimal_integer_is_accepted():
+    sheets = school_plan_sheets()
+    _row(sheets)[1] = "11.0"
+    assert _issues(sheets, "grade_invalid") == []
+
+
+def test_annual_load_that_is_not_a_number_is_a_warning_on_its_cell():
+    sheets = school_plan_sheets(teachers=2)
+    sheets["DSD"][1][5] = "muitas"
+    [issue] = _issues(sheets, "annual_load_invalid")
+    assert (issue.severity, issue.resource, issue.field) == ("warning", "DSD", "F2")
+    sheets["DSD"][2][5] = ""
+    assert len(_issues(sheets, "annual_load_invalid")) == 1
+
+
+def test_error_cell_in_a_read_column_is_an_error_on_that_cell():
+    sheets = school_plan_sheets()
+    sheets["Matrizes"][9][6] = CellError("#N/A")
+    sheets["DSD"][1][21] = CellError("#REF!")
+    parsed = _parse(sheets)
+    assert sorted((i.resource, i.field) for i in parsed.issues if i.code == "error_cell") == [
+        ("DSD", "V2"),
+        ("Matrizes", "G10"),
+    ]
+    assert all(i.severity == "error" for i in parsed.issues)
+    assert not [i for i in parsed.issues if i.code != "error_cell"]
+
+
+def test_error_cells_in_ignored_places_do_not_matter():
+    sheets = school_plan_sheets(teachers=2)
+    sheets["DSD"][1][2] = CellError("#N/A")
+    sheets["Matrizes"][1][0] = CellError("#N/A")
+    sheets["Outra"] = [[CellError("#N/A")]]
+    sheets["Abreviaturas"].append(["", "Outra disciplina", CellError("#N/A")])
+    assert [i for i in _parse(sheets).issues if i.severity == "error"] == []
+
+
+def test_error_cell_in_the_abbreviation_of_a_used_subject_is_an_error():
+    sheets = school_plan_sheets()
+    sheets["Abreviaturas"][1][2] = CellError("#N/A")
+    assert [i.field for i in _issues(sheets, "error_cell")] == ["C2"]
+
+
+@pytest.mark.parametrize(
+    "value", [datetime.date(2026, 1, 1), datetime.datetime(2026, 1, 1, 8), True, 12.5]
+)
+@pytest.mark.parametrize("column", [2, 3, 4, 5])
+def test_date_boolean_or_fractional_number_in_a_matrix_text_column_is_an_error(column, value):
+    sheets = school_plan_sheets()
+    _row(sheets)[column] = value
+    [issue] = _issues(sheets, "text_cell_invalid")
+    assert (issue.resource, issue.severity, issue.field) == (
+        "Matrizes",
+        "error",
+        f"{'ABCDEFGH'[column]}2",
+    )
+
+
+@pytest.mark.parametrize("column", [0, 1])
+def test_date_in_a_teacher_text_column_is_an_error(column):
+    sheets = school_plan_sheets()
+    sheets["DSD"][1][column] = datetime.date(2026, 1, 1)
+    assert [i.field for i in _issues(sheets, "text_cell_invalid")] == [f"{'AB'[column]}2"]
+
+
+def test_boolean_in_an_abbreviation_text_column_is_an_error():
+    sheets = school_plan_sheets()
+    sheets["Abreviaturas"][1][2] = False
+    assert [i.field for i in _issues(sheets, "text_cell_invalid")] == ["C2"]
+
+
+def test_blank_module_name_uses_the_module_code_with_a_warning():
+    sheets = school_plan_sheets()
+    _row(sheets)[5] = ""
+    [issue] = _issues(sheets, "module_name_blank")
+    assert (issue.severity, issue.field) == ("warning", "F2")
+    assert _parse(sheets).plan.modules[0].name == _row(sheets)[4]
+    assert _issues(sheets, "field_required") == []
+
+
+def test_teacher_row_with_an_error_does_not_make_its_modules_fail_too():
+    sheets = school_plan_sheets(teachers=2)
+    sheets["DSD"][1][0] = ""
+    parsed = _parse(sheets)
+    assert [i.field for i in parsed.issues if i.severity == "error"] == ["A2"]

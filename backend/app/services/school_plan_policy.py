@@ -7,13 +7,14 @@ reference as field.
 
 from __future__ import annotations
 
-import re
+import datetime
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from app.services.bulk_import_policy import BulkImportIssue
+from app.services.workbook_reader import CellError, sheet_key
 
 DSD = "DSD"
 MATRIX = "Matrizes"
@@ -36,6 +37,7 @@ HEADERS: dict[str, dict[int, str]] = {
 
 MIN_GRADE = 10
 MAX_GRADE = 12
+MAX_HOURS = 10_000
 # Database column sizes.
 MAX_CLASS_CODE = 100
 MAX_COURSE = 10
@@ -98,7 +100,7 @@ Sheets = Mapping[str, Sequence[Sequence[object]]]
 
 
 def _key(value: object) -> str:
-    return re.sub(r"\s+", " ", _text(value)).casefold()
+    return sheet_key(_text(value))
 
 
 def _text(value: object) -> str:
@@ -107,6 +109,29 @@ def _text(value: object) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value).strip()
+
+
+def _is_plain_text(value: object) -> bool:
+    """Text, a whole number or nothing. A date, a boolean or a fraction was not typed as text."""
+    if isinstance(value, bool | datetime.date | datetime.time | datetime.timedelta):
+        return False
+    return not (isinstance(value, float) and not value.is_integer())
+
+
+def _plain_text_cells(
+    row: Sequence[object], line: int, columns: Sequence[int], issues: _Issues
+) -> bool:
+    ok = True
+    for column in columns:
+        if not _is_plain_text(_cell(row, column)):
+            issues.error(
+                "text_cell_invalid",
+                line,
+                column,
+                "Esta célula tem de ser texto, não data ou número.",
+            )
+            ok = False
+    return ok
 
 
 def _cell(row: Sequence[object], column: int) -> object:
@@ -160,19 +185,19 @@ def _minutes(value: object) -> int | None:
     """Hours as a whole or half number, not negative, in minutes."""
     try:
         hours = Decimal(_text(value).replace(",", "."))
+        if not hours.is_finite() or hours < 0 or hours > MAX_HOURS or hours * 2 != hours * 2 // 1:
+            return None
     except InvalidOperation:
-        return None
-    if not hours.is_finite() or hours < 0 or hours * 2 != hours * 2 // 1:
         return None
     return int(hours * 60)
 
 
 def _grade(value: object) -> int | None:
     try:
-        grade = int(Decimal(_text(value)))
-    except (InvalidOperation, ValueError, OverflowError):
+        grade = Decimal(_text(value))
+        return next((g for g in range(MIN_GRADE, MAX_GRADE + 1) if grade == g), None)
+    except InvalidOperation:
         return None
-    return grade if MIN_GRADE <= grade <= MAX_GRADE else None
 
 
 def _too_long(issues: _Issues, text: str, limit: int, line: int, column: int) -> bool:
@@ -182,14 +207,18 @@ def _too_long(issues: _Issues, text: str, limit: int, line: int, column: int) ->
     return True
 
 
-def _parse_teachers(rows: Sequence[Sequence[object]], issues: _Issues) -> list[PlanTeacher]:
+def _parse_teachers(
+    rows: Sequence[Sequence[object]], issues: _Issues
+) -> tuple[list[PlanTeacher], set[str]]:
+    """The teachers, and the names of the rows that were refused (their modules stay quiet)."""
     teachers: list[PlanTeacher] = []
+    refused: set[str] = set()
     seen: dict[str, int] = {}
     for line, row in enumerate(rows[1:], start=2):
         if _is_blank(row):
             continue
         process, name = _text(_cell(row, 0)), _text(_cell(row, 1))
-        ok = True
+        ok = _plain_text_cells(row, line, (0, 1), issues)
         for column, text, limit in ((0, process, MAX_PROCESS_NUMBER), (1, name, MAX_TEACHER_NAME)):
             if not text:
                 issues.error("field_required", line, column, _REQUIRED)
@@ -205,28 +234,43 @@ def _parse_teachers(rows: Sequence[Sequence[object]], issues: _Issues) -> list[P
             )
             ok = False
         seen.setdefault(process, line)
-        load = _minutes(_cell(row, 5)) if _text(_cell(row, 5)) else None
+        raw_load = _text(_cell(row, 5))
+        load = _minutes(raw_load) if raw_load else None
+        if raw_load and load is None:
+            issues.warning(
+                "annual_load_invalid", line, 5, "Carga anual inválida: só serve de verificação."
+            )
         if ok:
             teachers.append(PlanTeacher(line, process, name, load, _key(_cell(row, 21)) == _ACTIVE))
-    return teachers
+        elif name:
+            refused.add(_key(name))
+    return teachers, refused
 
 
-def _teachers_by_name(teachers: Sequence[PlanTeacher]) -> dict[str, list[PlanTeacher]]:
+@dataclass(frozen=True)
+class _Teachers:
+    by_name: dict[str, list[PlanTeacher]]
+    refused: set[str]
+
+
+def _teachers_by_name(teachers: Sequence[PlanTeacher], refused: set[str]) -> _Teachers:
     by_name: dict[str, list[PlanTeacher]] = defaultdict(list)
     for teacher in teachers:
         by_name[_key(teacher.name)].append(teacher)
-    return by_name
+    return _Teachers(by_name, refused)
 
 
 def _resolve_teacher(
-    row: Sequence[object], line: int, by_name: dict[str, list[PlanTeacher]], issues: _Issues
+    row: Sequence[object], line: int, teachers: _Teachers, issues: _Issues
 ) -> tuple[bool, PlanTeacher | None]:
     """(row is usable, teacher). A blank or inactive teacher is only a warning."""
     name = _text(_cell(row, 7))
     if not name:
         issues.warning("module_without_teacher", line, 7, "Módulo sem docente: fica sem docente.")
         return True, None
-    candidates = by_name.get(_key(name), [])
+    candidates = teachers.by_name.get(_key(name), [])
+    if not candidates and _key(name) in teachers.refused:
+        return False, None  # the DSD row already has its error
     if len(candidates) != 1:
         code = "teacher_name_repeated" if candidates else "teacher_unknown"
         text = (
@@ -244,9 +288,9 @@ def _resolve_teacher(
 
 
 def _parse_module(
-    row: Sequence[object], line: int, by_name: dict[str, list[PlanTeacher]], issues: _Issues
+    row: Sequence[object], line: int, teachers: _Teachers, issues: _Issues
 ) -> PlanModule | None:
-    ok = True
+    ok = _plain_text_cells(row, line, (2, 3, 4, 5), issues)
     grade = _grade(_cell(row, 1))
     if grade is None:
         issues.error("grade_invalid", line, 1, f"O ano tem de ser {MIN_GRADE}, 11 ou {MAX_GRADE}.")
@@ -257,6 +301,11 @@ def _parse_module(
         if not texts[column]:
             issues.error("field_required", line, column, _REQUIRED)
             ok = False
+    if texts[4] and not texts[5]:
+        issues.warning(
+            "module_name_blank", line, 5, "Módulo sem nome: fica o código do módulo como nome."
+        )
+        texts[5] = texts[4]
     course = texts[2].split("-", 1)[0].strip()
     class_code = f"{grade}{texts[2]}" if grade else ""
     for column, text in texts.items():
@@ -274,7 +323,7 @@ def _parse_module(
             "As horas têm de ser um número inteiro ou meio, sem negativos.",
         )
         ok = False
-    teacher_ok, teacher = _resolve_teacher(row, line, by_name, issues)
+    teacher_ok, teacher = _resolve_teacher(row, line, teachers, issues)
     if not (ok and teacher_ok):
         return None
     return PlanModule(
@@ -293,15 +342,16 @@ def _parse_module(
 
 
 def _parse_modules(
-    rows: Sequence[Sequence[object]], teachers: Sequence[PlanTeacher], issues: _Issues
+    rows: Sequence[Sequence[object]],
+    teachers: _Teachers,
+    issues: _Issues,
 ) -> list[PlanModule]:
-    by_name = _teachers_by_name(teachers)
     modules: list[PlanModule] = []
     seen: dict[tuple[str, str, str], int] = {}
     for line, row in enumerate(rows[1:], start=2):
         if _is_blank(row):
             continue
-        module = _parse_module(row, line, by_name, issues)
+        module = _parse_module(row, line, teachers, issues)
         if module is None:
             continue
         identity = (module.class_code, _key(module.subject), _key(module.code))
@@ -318,6 +368,18 @@ def _parse_modules(
     return modules
 
 
+def _error_message(error: CellError, line: int, column: int) -> str:
+    return f"A célula {_ref(column, line)} tem um erro do Excel ({error.text})."
+
+
+def _error_cells(rows: Sequence[Sequence[object]], columns: Sequence[int], issues: _Issues) -> None:
+    for line, row in enumerate(rows[1:], start=2):
+        for column in columns:
+            value = _cell(row, column)
+            if isinstance(value, CellError):
+                issues.error("error_cell", line, column, _error_message(value, line, column))
+
+
 def _parse_abbreviations(
     rows: Sequence[Sequence[object]], modules: Sequence[PlanModule], issues: _Issues
 ) -> list[SubjectAbbreviation]:
@@ -325,8 +387,16 @@ def _parse_abbreviations(
     used = {_key(module.subject) for module in modules}
     kept: dict[str, SubjectAbbreviation] = {}
     for line, row in enumerate(rows[1:], start=2):
+        if isinstance(_cell(row, 1), CellError):
+            issues.error("error_cell", line, 1, _error_message(_cell(row, 1), line, 1))
+            continue
         subject, abbreviation = _text(_cell(row, 1)), _text(_cell(row, 2))
-        if _key(subject) not in used or not abbreviation:
+        if _key(subject) not in used:
+            continue
+        if isinstance(_cell(row, 2), CellError):
+            issues.error("error_cell", line, 2, _error_message(_cell(row, 2), line, 2))
+            continue
+        if not _plain_text_cells(row, line, (1, 2), issues) or not abbreviation:
             continue
         if _too_long(issues, abbreviation, MAX_ABBREVIATION, line, 2):
             continue
@@ -370,10 +440,12 @@ def parse_school_plan(sheets: Sheets) -> SchoolPlanParse:
     for name, rows in named.items():
         _check_headers(name, rows, issues[name])
     all_issues = lambda: tuple(item for name in HEADERS for item in issues[name].items)  # noqa: E731
+    for name in (DSD, MATRIX):
+        _error_cells(named[name], tuple(HEADERS[name]), issues[name])
     if any(issues[name].items for name in HEADERS):
         return SchoolPlanParse(True, SchoolPlan((), (), ()), all_issues())
-    teachers = _parse_teachers(named[DSD], issues[DSD])
-    modules = _parse_modules(named[MATRIX], teachers, issues[MATRIX])
+    teachers, refused = _parse_teachers(named[DSD], issues[DSD])
+    modules = _parse_modules(named[MATRIX], _teachers_by_name(teachers, refused), issues[MATRIX])
     abbreviations = _parse_abbreviations(named[ABBREVIATIONS], modules, issues[ABBREVIATIONS])
     _check_annual_load(teachers, modules, issues[DSD])
     return SchoolPlanParse(
