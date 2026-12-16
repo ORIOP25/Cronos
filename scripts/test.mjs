@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import net from 'node:net'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
@@ -21,6 +21,8 @@ const SCOPES = new Set(['backend', 'frontend', 'all'])
 const PROFILES = new Set(['fast', 'integration', 'e2e', 'all'])
 const E2E_PROJECTS = new Set(['public', 'auth', 'app', 'isolated', 'readonly', 'provider', 'capacity'])
 export const INTEGRATION_WORKERS = 4
+const WARM_PROJECT_PREFIX = 'cronos-test-warm-'
+const WARM_IDLE_MS = 3 * 60 * 60 * 1000
 // Global fan-out for independent E2E projects. The shared-organization chain,
 // the fresh-organization chain and the readonly chain keep one worker each.
 // Restored to 2 after the 4-worker run failed on a 2-vCPU runner.
@@ -190,8 +192,9 @@ function localPython() {
 
 function backendPythonSpec(args, env, context, stack = null) {
   if (!DOCKER_BACKEND) return childSpec(localPython(), args)
+  const artifactMount = stack?.release ? context.artifactDir : '/artifacts'
   const containerPath = (value) => value
-    .replaceAll(context.artifactDir, '/artifacts')
+    .replaceAll(context.artifactDir, artifactMount)
     .replaceAll(ROOT, '/workspace')
     .replaceAll('\\', '/')
   const containerEnv = {
@@ -213,14 +216,19 @@ function backendPythonSpec(args, env, context, stack = null) {
       containerEnv[key] = containerEnv[key].replace(`127.0.0.1:${stack.redisPort}`, 'redis:6379')
     }
   }
+  const containerEnvArgs = Object.entries(containerEnv).flatMap(([key, value]) => ['-e', `${key}=${value}`])
+  const pythonArgs = ['python', ...args.map(containerPath)]
+  if (stack?.release) {
+    return childSpec(executable('docker'), ['exec', ...containerEnvArgs, warmContainer(stack, 'tests'), ...pythonArgs])
+  }
   return childSpec(executable('docker'), [
     'run', '--rm',
     ...(stack ? ['--network', `${stack.project}_default`] : []),
     '--mount', `type=bind,source=${ROOT},target=/workspace`,
     '--mount', `type=bind,source=${context.artifactDir},target=/artifacts`,
     '-w', '/workspace/backend',
-    ...Object.entries(containerEnv).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
-    BACKEND_TEST_IMAGE, 'python', ...args.map(containerPath),
+    ...containerEnvArgs,
+    BACKEND_TEST_IMAGE, ...pythonArgs,
   ])
 }
 
@@ -482,8 +490,8 @@ async function runDoctor(profile, context) {
 function backendCommand(args, overrides, context) {
   const env = baseTestEnvironment(overrides)
   return {
-    spec: backendPythonSpec(['-m', 'pytest', '-c', join(BACKEND, 'pyproject.toml'), ...args], env, context),
-    options: { cwd: ROOT, env },
+    spec: backendPythonSpec(['-m', 'pytest', '-c', join(BACKEND, 'pyproject.toml'), ...args], env, context, context.stack),
+    options: { cwd: BACKEND, env },
   }
 }
 
@@ -502,6 +510,11 @@ async function runBackendTests(paths, forwarded = [], overrides = {}, context, n
 // the critical data hooks, so omitting it silently drops those regressions.
 // The TDD loop skips the 48-class CP-SAT proof (900-second budget). CI runs it
 // by node id in `e2e-runtime`. A caller `-m` selection replaces the default.
+// A path as the first argument replaces the whole suite: pytest loads only it.
+export function backendTestPaths(suite, forwarded = []) {
+  return forwarded[0]?.startsWith('tests/') ? [] : [join(BACKEND, 'tests', suite)]
+}
+
 export function backendFastArgs(forwarded = []) {
   return forwarded.includes('-m') ? forwarded : ['-m', 'not slow_solver', ...forwarded]
 }
@@ -627,8 +640,9 @@ async function runFrontendTests(
 
 async function runFast(scope, forwarded, context) {
   if (scope === 'backend' || scope === 'all') {
+    await reuseWarmStack(forwarded, context)
     await runBackendTests([
-      join(BACKEND, 'tests', 'unit'),
+      ...backendTestPaths('unit', forwarded),
       '--disable-socket',
       '--allow-hosts=127.0.0.1,localhost',
     ], backendFastArgs(forwarded), { RATELIMIT_ENABLED: 'false' }, context, 'backend-unit')
@@ -737,6 +751,148 @@ async function ensurePortAvailable(port) {
   })
 }
 
+// Idempotent, so a warm stack that lost its tmpfs databases can run it again.
+async function provisionTestDatabases({ project, composeEnv, compose }) {
+  await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'provision-db']), {
+    env: composeEnv, label: 'provision test database roles', environmentFailure: true,
+  })
+  const statements = Array.from({ length: INTEGRATION_WORKERS }, (_, worker) => `cronos_test_gw${worker}`)
+    .flatMap((database) => [
+      `DROP DATABASE IF EXISTS ${database}`,
+      `CREATE DATABASE ${database} OWNER cronos_migrator`,
+      `GRANT CONNECT ON DATABASE ${database} TO cronos_app`,
+    ])
+  await runChecked(composeSpec({
+    project,
+    rest: [
+      'exec', '-T', '-e', `PGPASSWORD=${composeEnv.POSTGRES_PASSWORD}`, 'db',
+      'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres',
+      ...statements.flatMap((statement) => ['-c', statement]),
+    ],
+  }), { env: composeEnv, label: 'create worker databases', environmentFailure: true })
+}
+
+// A filtered run is a TDD step: it reuses one stack per worktree. The
+// unfiltered run and other platforms keep a disposable stack.
+export function usesWarmStack(forwarded, artifactDir, dockerBackend = DOCKER_BACKEND) {
+  return dockerBackend && forwarded.length > 0 && artifactDir.startsWith(ARTIFACTS + sep)
+}
+
+// The credentials protect nothing but disposable data on a loopback port, so
+// they derive from the worktree path and the runner keeps no state file.
+export function warmStackIdentity(root = ROOT) {
+  const derive = (name) => createHash('sha256').update(`${root}:${name}`).digest('hex')
+  return {
+    project: `${WARM_PROJECT_PREFIX}${derive('project').slice(0, 12)}`,
+    postgresPassword: derive('postgres'),
+    migratorPassword: derive('migrator'),
+    appPassword: derive('app'),
+  }
+}
+
+// The operating system frees the pipe when the runner dies, so a lock never
+// goes stale. Resolves to the release function, or to null while a run holds it.
+export async function acquireWarmStack(project) {
+  const server = net.createServer()
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\${project}` : `\0${project}`
+  const acquired = await new Promise((resolveResult) => {
+    server.once('error', () => resolveResult(false))
+    server.listen(path, () => resolveResult(true))
+  })
+  return acquired ? () => new Promise((resolveResult) => server.close(() => resolveResult())) : null
+}
+
+export function staleWarmProjects(stacks, { current, now, lastRunAt }) {
+  return stacks
+    .filter(({ project }) => project.startsWith(WARM_PROJECT_PREFIX) && project !== current)
+    .filter(({ root }) => now - (lastRunAt(root) ?? 0) > WARM_IDLE_MS)
+    .map(({ project }) => project)
+}
+
+function warmContainer(stack, service) {
+  return `${stack.project}-${service}-1`
+}
+
+async function removeStaleWarmStacks({ project: current, composeEnv }) {
+  const listed = await runCapture(childSpec(executable('docker'), [
+    'ps', '--all', '--filter', `name=${WARM_PROJECT_PREFIX}`, '--filter', 'label=com.docker.compose.service=db',
+    '--format', '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+  ]))
+  const stacks = listed.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [project, root] = line.split('\t')
+    return { project, root }
+  })
+  // Every run creates its artifact directory, so the parent records the last run.
+  const lastRunAt = (root) => statSync(join(root, '.test-artifacts'), { throwIfNoEntry: false })?.mtimeMs ?? null
+  for (const project of staleWarmProjects(stacks, { current, now: Date.now(), lastRunAt })) {
+    await spawnProcess(composeSpec({ project, rest: ['down', '--volumes', '--remove-orphans'] }), {
+      env: composeEnv, label: 'remove idle warm test stack',
+    })
+  }
+}
+
+async function copyBackendIntoWarmStack(stack) {
+  await runChecked(childSpec(executable('tar'), [
+    '-cf', '.test-artifacts/warm-backend.tar',
+    '--exclude=.venv', '--exclude=.env', '--exclude=.pytest_cache', '--exclude=__pycache__', 'backend',
+  ]), { label: 'pack backend', environmentFailure: true })
+  // A killed runner leaves its pytest alive in the container: stop it first.
+  await runChecked(childSpec(executable('docker'), [
+    'exec', warmContainer(stack, 'tests'), 'sh', '-c',
+    'kill -9 -1 2>/dev/null; find . -mindepth 1 -delete && tar --strip-components=1 -xf /workspace/.test-artifacts/warm-backend.tar',
+  ]), { label: 'copy backend into the warm stack', environmentFailure: true })
+}
+
+async function startWarmStack(context, release) {
+  const { project, postgresPassword, migratorPassword, appPassword } = warmStackIdentity()
+  const composeEnv = {
+    ...process.env,
+    POSTGRES_PASSWORD: postgresPassword,
+    CRONOS_MIGRATOR_PASSWORD: migratorPassword,
+    CRONOS_APP_PASSWORD: appPassword,
+  }
+  const runtimeDatabaseUrl = `postgresql+asyncpg://cronos_app:${appPassword}@db:5432/cronos_test_db`
+  const stack = {
+    project,
+    composeEnv,
+    release,
+    started: true,
+    ownedResourceIds: new Set([project]),
+    compose: (rest) => composeSpec({ project, rest }),
+    env: baseTestEnvironment({
+      DATABASE_URL: runtimeDatabaseUrl,
+      MIGRATION_DATABASE_URL: `postgresql+psycopg2://cronos_migrator:${migratorPassword}@db:5432/cronos_test_db`,
+      TEST_DATABASE_URL: runtimeDatabaseUrl,
+      REDIS_URL: 'redis://redis:6379/0',
+      CELERY_BROKER_URL: 'redis://redis:6379/0',
+    }),
+  }
+  context.stack = stack
+  await runChecked(stack.compose(['up', '-d', '--wait', 'db', 'redis', 'tests']), {
+    env: composeEnv, label: 'start or reuse the warm test stack', environmentFailure: true,
+  })
+  const databases = await runCapture(childSpec(executable('docker'), [
+    'exec', warmContainer(stack, 'db'), 'psql', '-U', 'postgres', '-Atc',
+    "SELECT count(*) FROM pg_database WHERE datname LIKE 'cronos_test_gw%'",
+  ]))
+  if (Number(databases) !== INTEGRATION_WORKERS) await provisionTestDatabases(stack)
+  await Promise.all([
+    copyBackendIntoWarmStack(stack),
+    runCapture(childSpec(executable('docker'), ['exec', warmContainer(stack, 'redis'), 'redis-cli', 'flushall'])),
+    removeStaleWarmStacks(stack),
+  ])
+  return stack
+}
+
+// Resolves to null when the run needs a disposable environment.
+async function reuseWarmStack(forwarded, context) {
+  if (!usesWarmStack(forwarded, context.artifactDir)) return null
+  const release = await acquireWarmStack(warmStackIdentity().project)
+  if (release) return startWarmStack(context, release)
+  console.log('[test] another run holds the warm test stack: using a disposable environment')
+  return null
+}
+
 async function startTestStack(context, { full = false } = {}) {
   const e2eEnvironment = full ? validateE2eEnvironment() : null
   if (full) await ensurePortAvailable(E2E_PORT)
@@ -800,22 +956,7 @@ async function startTestStack(context, { full = false } = {}) {
     database: 'cronos_test_db',
   })
 
-  const psql = (database, sql) => composeSpec({
-    project,
-    rest: ['exec', '-T', '-e', `PGPASSWORD=${postgresPassword}`, 'db', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', database, '-c', sql],
-  })
-  await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'provision-db']), {
-    env: composeEnv, label: 'provision test database roles', environmentFailure: true,
-  })
-  for (let worker = 0; worker < INTEGRATION_WORKERS; worker += 1) {
-    const database = `cronos_test_gw${worker}`
-    await runChecked(psql('postgres', `CREATE DATABASE ${database} OWNER cronos_migrator;`), {
-      env: composeEnv, label: `create ${database}`, environmentFailure: true,
-    })
-    await runChecked(psql('postgres', `GRANT CONNECT ON DATABASE ${database} TO cronos_app;`), {
-      env: composeEnv, label: `grant ${database} access`, environmentFailure: true,
-    })
-  }
+  await provisionTestDatabases(stack)
 
   if (full) {
     await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'db-maintenance']), {
@@ -913,6 +1054,11 @@ async function cleanupE2eClerkState(context) {
 async function stopTestStack(context) {
   const stack = context.stack
   if (!stack?.started || !isOwnedResource(stack.project, stack.ownedResourceIds)) return 0
+  if (stack.release) {
+    await stack.release()
+    stack.started = false
+    return 0
+  }
   const result = await spawnProcess(composeSpec({
     project: stack.project,
     rest: ['down', '--volumes', '--remove-orphans'],
@@ -965,7 +1111,7 @@ export function e2eRunArgs(project, forwarded = []) {
 
 async function runIntegration(forwarded = [], context, { coverage = false } = {}) {
   const preparationStartedAt = monotonicMs()
-  const stack = await startTestStack(context)
+  const stack = await reuseWarmStack(forwarded, context) ?? await startTestStack(context)
   addPhaseTime(context, 'preparation_ms', Math.round(monotonicMs() - preparationStartedAt))
   try {
     const prefix = coverage
@@ -976,7 +1122,7 @@ async function runIntegration(forwarded = [], context, { coverage = false } = {}
       ...prefix,
       '-c',
       join(BACKEND, 'pyproject.toml'),
-      join(BACKEND, 'tests', 'integration'),
+      ...backendTestPaths('integration', forwarded),
       '-n',
       String(INTEGRATION_WORKERS),
       '--dist=loadscope',

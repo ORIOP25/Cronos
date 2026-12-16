@@ -32,6 +32,8 @@ services:
       POSTGRES_DB: cronos_test_db
     ports:
       - "127.0.0.1::5432"
+    # The write-ahead log must stay well below the tmpfs size in a warm stack.
+    command: ["postgres", "-c", "max_wal_size=256MB"]
     tmpfs:
       - /var/lib/postgresql:size=1073741824
     healthcheck:
@@ -48,6 +50,23 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+  # Only the warm stack of filtered integration runs starts this service. The
+  # runner copies the backend into the tmpfs: Python loads it faster from there
+  # than through the Windows bind mount.
+  tests:
+    profiles: [warm]
+    image: cronos-backend-test:local
+    command: ["sleep", "infinity"]
+    stop_signal: SIGKILL
+    working_dir: /workspace/backend
+    environment:
+      PYTHONDONTWRITEBYTECODE: ""
+      PYTHONPYCACHEPREFIX: /tmp/pycache
+    volumes:
+      - .:/workspace
+    tmpfs:
+      - /workspace/backend:mode=1777
+
   provision-db:
     profiles: [maintenance]
     image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873

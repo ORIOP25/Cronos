@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
+  acquireWarmStack,
+  ARTIFACTS,
   backendFastArgs,
+  backendTestPaths,
   changedE2eArgs,
   childSpec,
   cleanupOwnedResources,
@@ -25,8 +28,11 @@ import {
   ROOT,
   resolveE2eBaseUrl,
   runtimeProofFailures,
+  staleWarmProjects,
   summarizeJunit,
+  usesWarmStack,
   validateDatabaseTargets,
+  warmStackIdentity,
 } from './test.mjs'
 import { redactSecrets, sanitizeDirectory } from './sanitize-test-artifacts.mjs'
 import { classifyPath, collectFiles, countNonBlankLines, measureFiles } from './loc-report.mjs'
@@ -94,6 +100,78 @@ test('the fast backend run skips the slow solver test unless the caller selects 
 test('a filtered integration run skips the infrastructure contracts', () => {
   assert.equal(integrationRunsContracts([]), true)
   assert.equal(integrationRunsContracts(['-k', 'occurrences']), false)
+})
+
+test('a backend run collects only the test path that comes first', () => {
+  for (const suite of ['unit', 'integration']) {
+    const wholeSuite = [join(ROOT, 'backend', 'tests', suite)]
+    assert.deepEqual(backendTestPaths(suite), wholeSuite)
+    assert.deepEqual(backendTestPaths(suite, ['-k', 'rooms']), wholeSuite)
+    assert.deepEqual(backendTestPaths(suite, ['--deselect', `tests/${suite}/test_rooms.py`]), wholeSuite)
+    assert.deepEqual(backendTestPaths(suite, [`tests/${suite}/test_rooms.py`]), [])
+  }
+})
+
+test('only a filtered run inside Docker reuses the warm test stack', () => {
+  const artifactDir = join(ARTIFACTS, 'run')
+  assert.equal(usesWarmStack(['-k', 'rooms'], artifactDir, true), true)
+  assert.equal(usesWarmStack([], artifactDir, true), false)
+  assert.equal(usesWarmStack(['-k', 'rooms'], artifactDir, false), false)
+  assert.equal(usesWarmStack(['-k', 'rooms'], join(tmpdir(), 'elsewhere'), true), false)
+})
+
+test('each worktree owns one warm stack with stable credentials', () => {
+  const one = warmStackIdentity('/work/one')
+  assert.deepEqual(warmStackIdentity('/work/one'), one)
+  assert.match(one.project, /^cronos-test-warm-[0-9a-f]{12}$/)
+  assert.notEqual(warmStackIdentity('/work/two').project, one.project)
+  assert.equal(new Set([one.postgresPassword, one.migratorPassword, one.appPassword]).size, 3)
+})
+
+test('a warm stack serves one run at a time', async () => {
+  const project = `cronos-test-warm-${process.pid}`
+  const release = await acquireWarmStack(project)
+  assert.equal(typeof release, 'function')
+  assert.equal(await acquireWarmStack(project), null)
+  await release()
+  const again = await acquireWarmStack(project)
+  assert.equal(typeof again, 'function')
+  await again()
+})
+
+test('warm stacks without a recent run or without a worktree are stale', () => {
+  const hour = 60 * 60 * 1000
+  const now = 10 * hour
+  const lastRuns = { '/work/current': 0, '/work/recent': now - hour, '/work/idle': now - 4 * hour }
+  const running = [
+    { project: 'cronos-test-warm-current', root: '/work/current' },
+    { project: 'cronos-test-warm-recent', root: '/work/recent' },
+    { project: 'cronos-test-warm-idle', root: '/work/idle' },
+    { project: 'cronos-test-warm-deleted', root: '/work/deleted' },
+    { project: 'cronos-test-1234-owned', root: '/work/idle' },
+  ]
+  assert.deepEqual(
+    staleWarmProjects(running, { current: 'cronos-test-warm-current', now, lastRunAt: (root) => lastRuns[root] ?? null }),
+    ['cronos-test-warm-idle', 'cronos-test-warm-deleted'],
+  )
+})
+
+test('cleanup releases a warm stack without removing it', async () => {
+  let released = 0
+  const project = 'cronos-test-warm-cleanup'
+  const context = {
+    stack: { project, started: true, ownedResourceIds: new Set([project]), release: async () => { released += 1 } },
+  }
+  assert.deepEqual(await cleanupOwnedResources(context), { code: 0, failures: [] })
+  assert.equal(released, 1)
+})
+
+test('the warm test service runs on a container-local copy of the backend', () => {
+  const compose = readFileSync(join(ROOT, 'docker-compose.test.yml'), 'utf8').replace(/\r\n/g, '\n')
+  const service = compose.split(/^  (?=\S)/m).find((block) => block.startsWith('tests:'))
+  assert.match(service, /profiles: \[warm\]/)
+  assert.match(service, /- \.:\/workspace$/m)
+  assert.match(service, /tmpfs:\n\s+- \/workspace\/backend:/)
 })
 
 test('the e2e run forwards a scenario selection to Playwright', () => {

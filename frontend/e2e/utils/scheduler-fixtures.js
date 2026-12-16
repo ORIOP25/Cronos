@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { expect } from '@playwright/test'
 import {
+  allowApiFailure,
   expectRouteReady,
   goTo,
 } from './clerk-helpers.js'
@@ -445,6 +446,8 @@ export async function generateAndApproveThroughUi(page) {
     candidate.url().includes('/api/v1/scheduler/drafts/') &&
     candidate.url().endsWith('/approve') && candidate.request().method() === 'POST'
   ))
+  // The approval consumes the draft: a refetch of the current one answers 404.
+  allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
   await page.getByRole('button', { name: /^Aprovar$/i }).click()
   const approval = await approvalResponse
   expect(approval.ok(), `draft approval failed: ${approval.status()} ${await approval.text()}`).toBeTruthy()

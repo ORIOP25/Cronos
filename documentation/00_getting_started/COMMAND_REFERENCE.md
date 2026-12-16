@@ -48,7 +48,7 @@ One reference prevents agents from following stale procedures.
 | Check Docker and E2E inputs | `node scripts/test.mjs doctor --profile all` | None | None | Also Docker 29, Compose 5, and the E2E environment variables. |
 | Prepare | `node scripts/test.mjs setup --scope all` | Docker on Windows | Builds `cronos-backend-test:local` on Windows, or creates `backend/.venv` elsewhere. Runs `npm ci --ignore-scripts` and installs Playwright Chromium. | Locked dependencies install. |
 | TDD loop | `node scripts/test.mjs fast --scope backend\|frontend\|all [-- args]` | `setup` | None | `backend/tests/unit/` with sockets disabled, and the Vitest `node`, `dom`, and `dom-network` projects. |
-| Backend database tests | `node scripts/test.mjs integration [-- args]` | Docker | Starts a unique test stack on random loopback ports, then removes it. | `backend/tests/integration/` with four workers, then `backend/tests/contracts/`. |
+| Backend database tests | `node scripts/test.mjs integration [-- args]` | Docker | Starts a unique test stack on random loopback ports, then removes it. A filtered run on Windows reuses the [warm test stack](#warm-test-stack). | `backend/tests/integration/` with four workers, then `backend/tests/contracts/`. |
 | Backend CI gate | `node scripts/test.mjs critical --scope backend` | PostgreSQL and Redis at the URLs in `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` | Writes `.coverage.*` files in `backend/` | The `unit` and `db` groups of `backend/tests/critical_manifest.json` and their coverage thresholds. |
 | Browser journeys | `node scripts/test.mjs e2e [--project <name>]` | Clerk test keys and reserved test emails (see below); free port `5174` | Builds images, starts a full test stack on `127.0.0.1:5174`, prepares Clerk test state, then removes the stack. | Playwright projects `public`, `auth`, `app`, `isolated`, `readonly`, `provider`. |
 | Browser journeys of the local changes | `node scripts/test.mjs e2e --changed` | Same as `e2e` | Same as `e2e`; does nothing when the changes need no browser journey | The browser specs that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects for the changes since the branch point of `origin/main`, the same selection that CI runs. |
@@ -61,6 +61,7 @@ One reference prevents agents from following stale procedures.
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
 A filtered `integration` run (any argument after `--`) skips `backend/tests/contracts/`. The unfiltered run and CI run them.
 `e2e` forwards the arguments to Playwright, for example `-g <test title>` to run one scenario.
+For `fast --scope backend` and `integration`, a path that starts with `tests/` as the first argument replaces the whole suite. It is the fastest form: pytest loads only that file.
 With `--scope all`, `fast` forwards the same arguments to pytest and Vitest. Use one scope when you forward arguments.
 
 Examples:
@@ -68,9 +69,22 @@ Examples:
 ```bash
 node scripts/test.mjs fast --scope backend -- -k lesson_approval
 node scripts/test.mjs fast --scope frontend -- src/test/lessonApprovals.test.js
+node scripts/test.mjs fast --scope backend -- tests/unit/test_provision_database.py
+node scripts/test.mjs integration -- tests/integration/committed/test_rooms_crud.py
 node scripts/test.mjs integration -- -k occurrences
 node scripts/test.mjs e2e -- -g "availability matrix"
 ```
+
+#### Warm test stack
+
+On Windows, a filtered `fast --scope backend` or `integration` run (any argument after `--`) reuses one Docker stack per worktree instead of a new one.
+The stack keeps PostgreSQL and Redis running, and every run copies the current `backend/` into it, so edits and deletions always count.
+Each run still rebuilds the schema with Alembic and empties Redis.
+
+- The stack serves one run at a time. A second run in the same worktree uses a disposable environment, as before.
+- The next filtered run removes the stacks of worktrees that had no run for three hours or that no longer exist. A Docker restart also stops them.
+- To remove them now: `docker rm -f $(docker ps -aq --filter name=cronos-test-warm-)`. The next run creates a new one.
+- Unfiltered runs, `all`, `e2e`, and CI always use a disposable environment.
 
 `critical` is designed for CI, where services and credentials come from the workflow.
 On Windows the runner starts pytest inside the test image without the test-stack network.

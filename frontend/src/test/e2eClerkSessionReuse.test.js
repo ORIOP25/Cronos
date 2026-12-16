@@ -132,4 +132,30 @@ describe('E2E Clerk login helper', () => {
     expect(window.Clerk.setActive).toHaveBeenCalledWith({ organization: ORG_ID })
     expect(window.Clerk.__sessionWhenActivated).toBeTruthy()
   })
+
+  describe('when the organization choice fails in the old page', () => {
+    function pageWhoseChoiceFails(message) {
+      window.Clerk = fakeClerk({ email: ADMIN_EMAIL, organizationId: null })
+      window.Clerk.session = {}
+      window.Clerk.setActive.mockImplementation(async ({ organization }) => {
+        window.Clerk.organization = { id: organization }
+        throw new Error(message)
+      })
+      return makePage()
+    }
+
+    it('continues after the reload that ends the pending Clerk task', async () => {
+      const page = pageWhoseChoiceFails('page.evaluate: Execution context was destroyed, most likely because of a navigation.')
+
+      await loginAsAdminReal(page)
+
+      expect(page.goto.mock.calls.at(-1)[0]).toMatch(/\/dashboard$/)
+    })
+
+    it('reports any other error', async () => {
+      const page = pageWhoseChoiceFails('Organization not found')
+
+      await expect(loginAsAdminReal(page)).rejects.toThrow('Organization not found')
+    })
+  })
 })
