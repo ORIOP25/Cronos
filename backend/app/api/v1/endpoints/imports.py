@@ -89,4 +89,6 @@ async def commit_workbook(
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ) -> schemas.SchoolWorkbookCommitResponse:
-    return await school_plan_service.commit(db, request, current_user.organization_id, current_user)
+    return await school_plan_service.commit_import(
+        db, request, current_user.organization_id, current_user
+    )
