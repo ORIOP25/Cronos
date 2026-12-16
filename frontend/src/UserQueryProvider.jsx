@@ -4,7 +4,8 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { createQueryClient } from './queryClient'
 
 export function UserQueryProvider({ children }) {
-  const { userId } = useAuth({ treatPendingAsSignedOut: false })
+  // Clerk reports undefined while it loads, then null for a visitor: both share the signed-out cache.
+  const userId = useAuth({ treatPendingAsSignedOut: false }).userId ?? null
   const queryClient = useMemo(() => createQueryClient(userId), [userId])
 
   useEffect(() => () => queryClient.clear(), [queryClient])

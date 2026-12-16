@@ -110,6 +110,26 @@ describe('UserQueryProvider', () => {
     expect(loadMember).toHaveBeenCalledOnce()
   })
 
+  it('keeps a visitor cache when Clerk finishes loading without a user', async () => {
+    const loadTimetable = vi.fn().mockResolvedValue({ name: 'Public timetable' })
+
+    function PublicData() {
+      const { data } = useQuery({ queryKey: ['public-timetable'], queryFn: loadTimetable })
+      return <div>{data?.name ?? 'Loading timetable'}</div>
+    }
+
+    const ui = () => <UserQueryProvider><PublicData /></UserQueryProvider>
+    setClerkState({ isLoaded: false, isSignedIn: false, userId: undefined })
+    const { rerender } = render(ui())
+    expect(await screen.findByText('Public timetable')).toBeInTheDocument()
+
+    setClerkState({ isLoaded: true, isSignedIn: false, userId: null })
+    rerender(ui())
+
+    expect(screen.getByText('Public timetable')).toBeInTheDocument()
+    expect(loadTimetable).toHaveBeenCalledOnce()
+  })
+
   it('replaces the authenticated query client when signing out', async () => {
     const clearSpy = vi.spyOn(QueryClient.prototype, 'clear')
     const loadMember = vi.fn().mockResolvedValue({ name: 'User A' })

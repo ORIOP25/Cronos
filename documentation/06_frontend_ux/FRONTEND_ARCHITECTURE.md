@@ -42,7 +42,7 @@ React Query manages server state while component state handles form and view sta
 
 ## Data or Request Flow
 
-1. `main.jsx` mounts `ClerkProvider`, `ErrorBoundary`, `UserQueryProvider`, and one `AppToaster`.
+1. `main.jsx` mounts `ClerkProvider`, `ErrorBoundary`, `UserQueryProvider`, and one `AppToaster`. `UserQueryProvider` replaces the query cache only when the user changes, not when Clerk finishes loading for a visitor.
 2. `App.jsx` selects public, signed-in, admin, or teacher routes.
 3. Clerk provides an organization-scoped token getter.
 4. `apiClient` attaches the token to authenticated Axios requests.
