@@ -25,6 +25,7 @@ from tests._support.scheduler_v1 import (
 pytestmark = pytest.mark.postgresql
 
 PREVIOUS_REVISION = "0012_teacher_process_switches"
+NULLABLE_REVISION = "0013_class_module_values"
 
 
 def _constraint(connection, name: str):
@@ -48,7 +49,7 @@ def test_the_new_columns_are_optional_and_the_constraints_follow_the_spec(clean_
         inspector = inspect(connection)
         lesson = {c["name"]: c for c in inspector.get_columns("scheduler_lesson_v1")}
         module = {c["name"]: c for c in inspector.get_columns("class_subject_module")}
-        assert lesson["teacher_id"]["nullable"] is True
+        assert lesson["teacher_id"]["nullable"] is False
         for name in ("teacher_id", "required_minutes", "order"):
             assert module[name]["nullable"] is True
 
@@ -79,7 +80,6 @@ async def test_upgrade_records_the_assignment_teacher_on_existing_lessons(db_ses
         school_date=week,
         start=start,
         end=end,
-        record_teacher=False,
     )
     teacher_id = seed.assignment.teacher_id
     await db_session.commit()
@@ -87,7 +87,9 @@ async def test_upgrade_records_the_assignment_teacher_on_existing_lessons(db_ses
 
     config = _alembic_config()
     try:
-        command.downgrade(config, PREVIOUS_REVISION)
+        command.downgrade(config, NULLABLE_REVISION)
+        with sync_test_engine.begin() as connection:
+            connection.execute(text("UPDATE public.scheduler_lesson_v1 SET teacher_id = NULL"))
         command.upgrade(config, "head")
         with sync_test_engine.connect() as connection:
             recorded = (

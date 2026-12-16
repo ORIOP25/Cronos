@@ -166,3 +166,26 @@ describe('SubjectForm', () => {
     expect(screen.getByRole('button', { name: /criar disciplina/i })).toBeDisabled()
   })
 })
+
+describe('SubjectForm external code', () => {
+  beforeEach(() => {
+    useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+  })
+
+  it('sends the eSchooling code, null when cleared', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit, initialData: { name: 'Matemática', room_type: roomTypes[0], external_code: 'MAT', modules: [] } })
+    expect(screen.getByLabelText('Código do eSchooling')).toHaveValue('MAT')
+    fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /guardar alterações/i }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: null }))
+  })
+
+  it('does not send the code when it did not change', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit })
+    fireEvent.change(screen.getByLabelText(/nome da disciplina/i), { target: { value: 'Física' } })
+    fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('external_code')
+  })
+})

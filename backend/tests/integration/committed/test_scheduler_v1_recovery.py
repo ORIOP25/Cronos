@@ -244,6 +244,7 @@ async def test_physical_minutes_must_match_the_interval(db_session):
                     school_year_id=seed.year.id,
                     version_id=version.id,
                     assignment_id=seed.assignment.id,
+                    teacher_id=seed.assignment.teacher_id,
                     stable_key="lesson:bad",
                     school_date=LESSON_DATE,
                     starts_at=start,

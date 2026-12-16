@@ -23,7 +23,7 @@ from app.scheduler.infrastructure.operations import (
     lock_school_year_state,
 )
 from app.scheduler.infrastructure.progress import load_given_by_module
-from app.services import joint_lesson_policy, joint_lesson_service, resource_removal
+from app.services import external_codes, joint_lesson_policy, joint_lesson_service, resource_removal
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 OwnValues = tuple[int | None, int | None, int | None]  # teacher, minutes, order
@@ -386,6 +386,7 @@ async def create_class_in_course(
             detail=f"Course {course_id} is archived and cannot receive new classes.",
         )
 
+    await external_codes.ensure_code_free(db, models.Class, organization_id, item.external_code)
     db_item = models.Class(
         **item.model_dump(), course_id=course_id, organization_id=organization_id
     )
@@ -429,6 +430,10 @@ async def update_class_in_course(
             detail=f"Class {class_id} is archived and cannot be edited.",
         )
     update_data = class_in.model_dump(exclude_unset=True)
+    if "external_code" in update_data:
+        await external_codes.ensure_code_free(
+            db, models.Class, organization_id, update_data["external_code"], own_id=db_class.id
+        )
     next_start_year = update_data.get("start_year", db_class.start_year)
     next_end_year = update_data.get("end_year", db_class.end_year)
 
@@ -460,17 +465,18 @@ async def update_class_in_course(
         setattr(db_class, field, value)
 
     db.add(db_class)
-    await record_scheduler_change(
-        db,
-        organization_id,
-        entity_type="CLASS_DEMAND",
-        entity_id=db_class.id,
-        operation=models.SchedulerStateChangeOperation.UPDATE,
-        before=before,
-        after=_class_demand_snapshot(db_class),
-        changed_by_membership_id=changed_by_membership_id,
-        active_resource=not db_class.is_archived,
-    )
+    if not external_codes.only_a_code_changes(update_data):
+        await record_scheduler_change(
+            db,
+            organization_id,
+            entity_type="CLASS_DEMAND",
+            entity_id=db_class.id,
+            operation=models.SchedulerStateChangeOperation.UPDATE,
+            before=before,
+            after=_class_demand_snapshot(db_class),
+            changed_by_membership_id=changed_by_membership_id,
+            active_resource=not db_class.is_archived,
+        )
     await db.flush()
     await db.refresh(db_class)
     return db_class
@@ -708,6 +714,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "grade_level": db_class.grade_level,
         "start_year": db_class.start_year,
         "end_year": db_class.end_year,
+        "external_code": db_class.external_code,
         "organization_id": db_class.organization_id,
         "course_id": db_class.course_id,
         "course": db_class.course,
@@ -957,6 +964,8 @@ async def get_class_subjects(db: AsyncSession, class_id: int, organization_id: i
                 "grade_level": link.grade_level,
                 "teacher_id": link.teacher_id,
                 "teacher_name": teachers[link.teacher_id].name if link.teacher_id else None,
+                "external_code": link.external_code,
+                "subject_external_code": link.subject.external_code if link.subject else None,
                 "modules": _subject_modules_payload(
                     catalogue.get(link.subject_id, []),
                     own_by_link.get(link.id, {}),
@@ -1496,6 +1505,11 @@ async def update_class_subject(
             code="resource_not_found",
             detail=f"Subject {subject_id} is not assigned to class {class_id}.",
         )
+    if external_codes.only_a_code_changes(update_data):
+        link.external_code = update_data["external_code"]
+        await db.flush()
+        return link
+
     # Lock order of every writer: school year, then the school-year state.
     state_service = SchedulerStateService(db)
     year = await state_service.get_active_school_year(organization_id, for_update=True)
@@ -1627,6 +1641,8 @@ async def update_class_subject(
     # 6. Aplicar alterações ao professor
     if "teacher_id" in update_data:
         link.teacher_id = update_data["teacher_id"]
+    if "external_code" in update_data:
+        link.external_code = update_data["external_code"]
 
     # 5b. Numa junção, o professor muda em todas as ligações membro (J06).
     if joint is not None and "teacher_id" in update_data:

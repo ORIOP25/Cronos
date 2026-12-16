@@ -90,6 +90,18 @@ describe('tutorial v3 local API adapter', () => {
     expect((await runtime.request('/rooms/')).data[0]).toMatchObject({ name: 'Laboratório atualizado', room_type: { id: 2, name: 'Laboratório', is_normal: false }, capacity: 30 })
   })
 
+  it.each([
+    ['rooms', '/rooms/1', '/rooms/', { external_code: ' SALA1 ' }, 'SALA1'],
+    ['curriculum', '/subjects/1', '/subjects/', { external_code: 'PRG' }, 'PRG'],
+    ['courses_classes', '/courses/1/classes/1', '/classes/', { name: '10.º TIS', size: 20, grade_level: 10, start_year: 2025, end_year: 2028, external_code: '10TIS' }, '10TIS'],
+  ])('keeps the external code it edits in step %s', async (step, url, listUrl, body, code) => {
+    const runtime = makeRuntime(step)
+    const saved = await runtime.request(url, { method: 'patch', data: JSON.stringify(body) })
+
+    expect(saved.data.external_code).toBe(code)
+    expect((await runtime.request(listUrl)).data[0].external_code).toBe(code)
+  })
+
   it('serves the school room types through the room type collection route', async () => {
     const runtime = makeRuntime('rooms')
     const response = await runtime.request('/room-types/')

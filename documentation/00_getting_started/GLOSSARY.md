@@ -30,6 +30,7 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Aprovação de aulas** | Lesson approval switch | School switch in `/config`. Off means a teacher's "Aula dada" counts at once, without administrator approval. |
 | **Falta** | Absence | Record of teacher absence for a scheduled lesson block. |
 | **Substituição** | Cover / Substitution | Arrangement assigning a replacement teacher or subject to an absence block. |
+| **Código do eSchooling** | External code | Optional code of a class, subject, room or class subject in the school's other system. A class or room code is unique in the school; the code of a class subject overrides the subject code for that class. |
 | **Bloco** | Schedule Block | A dated timeslot assigned to a class, subject, teacher, and room. |
 | **Horário** | Schedule / Timetable | The weekly distribution of schedule blocks across classes and teachers. |
 | **Fundação (Foundation)** | Foundation | Required ten-step organization setup that validates the calendar and generates the initial timeslot grid. |
