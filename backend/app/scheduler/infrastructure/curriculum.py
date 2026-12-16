@@ -189,17 +189,20 @@ async def _drop_unused(
 async def _assignment_has_history(
     db: AsyncSession, organization_id: int, assignment_id: int
 ) -> bool:
-    for model in (
-        SchedulerLessonV1,
-        CurricularExecution,
-        CurricularDebt,
-        SchedulerRecoveryReservationV1,
+    """Any row that still points at the assignment, so deleting it would break a foreign key."""
+    for model, column in (
+        (SchedulerLessonV1, SchedulerLessonV1.assignment_id),
+        (CurricularExecution, CurricularExecution.assignment_id),
+        (CurricularDebt, CurricularDebt.assignment_id),
+        (SchedulerRecoveryReservationV1, SchedulerRecoveryReservationV1.assignment_id),
+        (
+            models.OperationalScheduleBlock,
+            models.OperationalScheduleBlock.substitute_curricular_assignment_id,
+        ),
     ):
         found = await db.scalar(
             select(
-                exists().where(
-                    model.organization_id == organization_id, model.assignment_id == assignment_id
-                )
+                exists().where(model.organization_id == organization_id, column == assignment_id)
             )
         )
         if found:

@@ -8,22 +8,25 @@ from test_module_teacher_change import (
     _change,
     _decide,
     _ledger,
+    _lesson_in,
     _log_lesson,
     _open_debt,
     _qualify_owner,
     _teacher,
     _two_module_school,
 )
-from test_module_teachers import MOMENT, _link_id, _own, _second_module, _select
+from test_module_teachers import MOMENT, _link_id, _own, _second_module, _select, _sync
 
 from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.debt import DebtSettlement
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
+from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
-from app.scheduler.infrastructure.models import SchedulerLessonSliceV1
+from app.scheduler.infrastructure.models import SchedulerLessonLogV1, SchedulerLessonSliceV1
+from app.scheduler.infrastructure.operations import local_times
 from app.scheduler.infrastructure.progress import load_open_debt, record_execution
-from app.services import joint_lesson_service
+from app.services import class_service, joint_lesson_service
 from tests._support.scheduler_v1 import add_lesson, add_version, lesson_interval
 
 pytestmark = pytest.mark.postgresql
@@ -214,3 +217,91 @@ async def test_a_joint_group_over_classes_with_a_different_module_order_is_refus
     await joint_lesson_service.update_joint_group(
         db_session, group.id, write, seed.organization.id, seed.membership.id
     )
+
+
+async def test_a_module_moves_back_from_a_teacher_planned_as_substitute_in_the_class(db_session):
+    """B4: the assignment of the substitute is kept while a block points at it."""
+    seed, _ = await _two_module_school(db_session)
+    subject = models.Subject(
+        name="Inglês", organization_id=seed.organization.id, room_type_id=seed.room.room_type_id
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    first = await _teacher(db_session, seed, "Prof. Um", subject_ids=[subject.id])
+    last = await _teacher(db_session, seed, "Prof. Dois", subject_ids=[subject.id])
+    modules = []
+    for order in (0, 1):
+        module = models.Module(
+            organization_id=seed.organization.id,
+            subject_id=subject.id,
+            name=f"Inglês {order}",
+            required_minutes=1500,
+            order=order,
+        )
+        db_session.add(module)
+        modules.append(module)
+    link = models.ClassSubjectLink(
+        organization_id=seed.organization.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        grade_level=seed.class_.grade_level,
+        teacher_id=first.id,
+    )
+    db_session.add(link)
+    await db_session.flush()
+    for module in modules:
+        await _select(db_session, seed, link.id, module.id)
+    await _sync(db_session, seed)
+
+    async def english(teacher_id: int) -> None:
+        await class_service.update_class_subject(
+            db_session,
+            seed.class_.id,
+            subject.id,
+            schemas.ClassSubjectUpdate(
+                modules=[
+                    schemas.ClassModuleValuesUpdate(module_id=modules[1].id, teacher_id=teacher_id)
+                ]
+            ),
+            seed.organization.id,
+            seed.membership.id,
+        )
+
+    await english(last.id)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="m1", hour=9)
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+    log = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson.id)
+    )
+    _, _, zone = await occurrences_v1._active_context(db_session, seed.organization.id)
+    start, end = local_times(lesson, zone)
+    db_session.add(
+        models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=lesson.school_date.weekday(),
+            start_time=start,
+            end_time=end,
+        )
+    )
+    await db_session.flush()
+    await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        log.id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=log.revision,
+            substitute_teacher_id=last.id,
+            substitute_subject_id=subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+
+    await english(first.id)
+
+    blocks = (await db_session.scalars(select(models.OperationalScheduleBlock))).all()
+    assert [block.substitute_curricular_assignment_id for block in blocks] == [
+        await _assignment_id(db_session, seed, last.id)
+    ]
