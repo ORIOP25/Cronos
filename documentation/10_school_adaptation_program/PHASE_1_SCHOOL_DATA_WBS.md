@@ -118,6 +118,7 @@ Migrações: `class_subject_module` só tem `SELECT,INSERT,DELETE`; falta `UPDAT
 
 Caminhos relativos a `backend/app/`, `backend/tests/` e `frontend/src/`. Os testes novos de base de dados ficam em `integration/committed/`.
 Cada slice atualiza o guia que muda. Tamanho: S até 30 minutos, M até 90.
+Nos grupos 1 e 2, a coluna PR é o pull request. A partir do grupo 3, é o grupo, e cada slice é um pull request.
 
 | ID | PR | Comportamento | Write set | Teste primeiro | Prova | Depende | Tam. |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -135,28 +136,28 @@ Cada slice atualiza o guia que muda. Tamanho: S até 30 minutos, M até 90.
 | S10a | 2 | `[MOTOR]` Unidades de ensino com vários professores e junções divididas por professor | `domain/teaching_units.py`, `snapshot.py`, `joint_lesson_policy.py`, `joint_lesson_service.py`, `occurrences.py` | R01, R19, R25, R33 em `test_module_teacher_engine.py` | `integration -- -k "module_teacher_engine or joint_lesson"` | S9b | M |
 | S10b | 2 | `[MOTOR]` Atualizar um horário publicado depois da troca | `snapshot.py`, `proposals.py`, `domain/candidate.py` | R34, R36, R43, R17 | `integration -- -k "module_teacher_engine or recovery"`; `fast --scope backend -- -k scheduler` | S10a | M |
 | S11 | 2 | "Disciplinas e Professores": professor, horas e ordem por módulo | `endpoints/classes.py`, `pages/ClassSubjects.jsx`, `ClassDetails.jsx`, `features/catalog/`, tutorial | `ClassSubjects.test.jsx` | `fast --scope frontend -- ClassSubjects.test.jsx` | S10b | M |
-| S12 | 3 | Códigos do eSchooling guardados e editáveis; registo de importações | `models.py`, `schemas.py`, migração `0014`, `scripts/privacy.py`, serviços e formulários de turma, disciplina, sala | R14 em `test_external_codes.py` | `integration -- -k external_codes` | PR 2 | M |
-| S13 | 3 | Ler `.xlsx` com limites e reconhecer a DSD; gerador de ficheiros inventados | `services/workbook_reader.py`, `school_plan_policy.py`, `tests/_support/school_workbooks.py`, `requirements` | R18, cabeçalho trocado com a célula exata | `fast --scope backend -- -k "workbook or school_plan"` | S12 | M |
-| S14 | 3 | Pré-visualização: o que muda, pares conjuntos, cargas, avisos e perguntas | `school_plan_policy.py`, `school_plan_service.py`, `endpoints/imports.py` | R11 (dedução), R12, F1-D22, F1-I06 | `integration -- -k school_plan` | S13 | M |
+| S12 | 3 | Códigos do eSchooling guardados e editáveis; registo de importações; contrato de `/imports/workbook/validate` e `/commit` em `schemas.py` | `models.py`, `schemas.py`, migração `0014`, `scripts/privacy.py`, serviços e formulários de turma, disciplina, sala | R14 em `test_external_codes.py` | `integration -- -k external_codes` | Grupo 2 | M |
+| S13 | 3 | Ler `.xlsx` com limites e reconhecer a DSD; gerador de ficheiros inventados | `services/workbook_reader.py`, `school_plan_policy.py`, `tests/_support/school_workbooks.py`, `requirements` | R18, cabeçalho trocado com a célula exata | `fast --scope backend -- -k "workbook or school_plan"` | — | M |
+| S14 | 3 | Pré-visualização: o que muda, pares conjuntos, cargas, avisos e perguntas | `school_plan_policy.py`, `school_plan_service.py`, `endpoints/imports.py` | R11 (dedução), R12, F1-D22, F1-I06 | `integration -- -k school_plan` | S12, S13 | M |
 | S15 | 3 | Gravar tudo ou nada; importar outra vez | `school_plan_service.py`, `joint_lesson_service.py` | R05, R13, R30; segunda importação = zero alterações | `integration -- -k school_plan` | S14 | M |
-| S16 | 3 | `/imports` aceita a DSD: resumo, alunos das turmas novas, perguntas | `pages/BulkImport.jsx`, `features/imports/` | `SchoolPlanImport.test.jsx` | `fast --scope frontend -- SchoolPlanImport.test.jsx` | S14 | M |
-| S17 | 4 | `[MOTOR]` Contar as aulas passadas de uma escola sem sumários, em lote | `models.py`, `schemas.py`, `scheduler/infrastructure/models.py`, migração `0015`, `domain/planned_credit.py`, `infrastructure/planned_credit.py`, `progress.py` | R07, R08, R10, R11, R22, R47 em `unit/test_planned_credit.py` e `test_planned_credit.py` | `integration -- -k planned_credit` | PR 3 | M |
+| S16 | 3 | `/imports` aceita a DSD: resumo, alunos das turmas novas, perguntas | `pages/BulkImport.jsx`, `features/imports/` | `SchoolPlanImport.test.jsx` | `fast --scope frontend -- SchoolPlanImport.test.jsx` | S12 | M |
+| S17 | 4 | `[MOTOR]` Contar as aulas passadas de uma escola sem sumários, em lote | `models.py`, `schemas.py` (também o `409` de W13), `scheduler/infrastructure/models.py`, migração `0015`, `domain/planned_credit.py`, `infrastructure/planned_credit.py`, `progress.py` | R07, R08, R10, R11, R22, R47 em `unit/test_planned_credit.py` e `test_planned_credit.py` | `integration -- -k planned_credit` | Grupo 3 | M |
 | S18a | 4 | `[MOTOR]` Faltas tardias, faltas anuladas e substituições passadas | `infrastructure/planned_credit.py`, `operations.py`, `occurrences.py` | R09, R20, R27, F1-D28 em `test_planned_credit_absences.py` | `integration -- -k "planned_credit or occurrence"` | S17 | M |
 | S18b | 4 | `[MOTOR]` Quando corre: de hora a hora, gerar, aprovar, grelha, acertos, troca de professor, estágio, interruptores | `scheduler_recovery_worker.py`, `celery_worker.py`, `jobs.py`, `proposals.py`, `operations.py`, `settings_service.py`, `class_service.py`, `grid_change_service.py`, `internship_flow_service.py` | R37, R41, R44, R45, R40 (contagem) em `test_planned_credit_triggers.py` | `integration -- -k "planned_credit or lesson_switches or proposal"` | S18a | M |
 | S19 | 4 | `[MOTOR]` O gerador, a turma e o painel leem o mesmo número | `snapshot.py`, `domain/candidate.py`, `operations.py` (`class_progress_map`), `dashboard_service.py` | R21, R32, R43, R46 em `test_planned_credit_engine.py` | `integration -- -k planned_credit_engine`; `fast --scope backend -- -k scheduler` | S18b, S20a | M |
 | S20a | 4 | Horas antes do Cronos: modelo preenchido, validar, gravar, corrigir, repor o ano | `bulk_import_policy.py`, `bulk_import_service.py`, `services/opening_hours_service.py` | R28, R31, R40 (horas), R48, F1-I01, F1-I06 em `test_opening_hours.py` | `integration -- -k "opening_hours or bulk_import"` | S17 | M |
-| S20b | 4 | Ecrã: novo modelo em `/imports`, confirmar ao desligar, "contada automaticamente", horas antes do Cronos na turma | `features/imports/`, `features/schoolConfig/`, `ClassDetails.jsx`, `MySchedules.jsx`, `features/operations/`, `Dashboard.jsx`, tutorial | `PlannedCredit.test.jsx`, `OpeningHoursImport.test.jsx` | `fast --scope frontend -- PlannedCredit.test.jsx OpeningHoursImport.test.jsx` | S18b, S20a | M |
+| S20b | 4 | Ecrã: novo modelo em `/imports`, confirmar ao desligar, "contada automaticamente", horas antes do Cronos na turma | `features/imports/`, `features/schoolConfig/`, `ClassDetails.jsx`, `MySchedules.jsx`, `features/operations/`, `Dashboard.jsx`, tutorial | `PlannedCredit.test.jsx`, `OpeningHoursImport.test.jsx` | `fast --scope frontend -- PlannedCredit.test.jsx OpeningHoursImport.test.jsx` | S17, S20a | M |
 
 ## Lanes
 
-| PR | Lanes | Ficheiros quentes |
+| Grupo | Lanes | Ficheiros quentes |
 | :--- | :--- | :--- |
 | 1 | 0: S1. Depois, em paralelo, A: S2a → S2b → S4 e B: S3 → S5 | `models.py`, `schemas.py`, migração |
 | 2 | Uma só: S6 → S7 → S8 → S9a → S9b → S10a → S10b → S11 | Todos os do motor |
-| 3 | 0: S12. Depois A: S13 → S14 → S15. B: S16, a partir do commit de S14 | `models.py`, `schemas.py`, migração, `endpoints/imports.py` |
-| 4 | 0: S17. Depois, em paralelo, A: S18a → S18b e B: S20a. Por fim, em paralelo, S19 e S20b | `models.py`, `schemas.py`, migração, `progress.py` |
+| 3 | Em paralelo, A: S12 → S16 e B: S13 → S14 → S15. S14 espera por S12. S16 entra em `main` depois de S15 | `models.py`, `schemas.py`, migração: só S12. `endpoints/imports.py`: só a lane B |
+| 4 | 0: S17. Depois, em paralelo, A: S18a → S18b → S19 e B: S20a → S20b. O pull request de S18b com S19 entra em último | `models.py`, `schemas.py`, migração, `progress.py`: só S17 |
 
-Os slices `[MOTOR]` usam Sonnet 5.5 high. Os outros usam Sonnet 5.5 medium. Cada pull request tem um revisor novo, Opus 5.5 high.
+Os slices `[MOTOR]` usam Sonnet 5.5 high. Os outros usam Sonnet 5.5 medium. Cada pull request tem um revisor novo: Opus 5.5 high num slice `[MOTOR]`, medium nos outros.
 
 ## Pull requests
 
@@ -164,8 +165,16 @@ Os slices `[MOTOR]` usam Sonnet 5.5 high. Os outros usam Sonnet 5.5 medium. Cada
 | :--- | :--- | :--- | :--- |
 | 1 | Campos opcionais; interruptores ligados | `integration` completo (migração) | `members/`: criar professor sem email; `operations/`: desligar os sumários |
 | 2 | Valores vazios herdam; R17 prova o mesmo horário | `integration` completo; `fast --scope backend -- -k scheduler` | `readiness/class-module-selection.spec.js`: professor por módulo |
-| 3 | Ficheiro novo em `/imports`; os CSV ficam iguais | `integration` completo | `readiness/school-plan-import.spec.js` |
-| 4 | Com os sumários ligados e sem o modelo carregado, nada muda | `integration` completo; `fast --scope backend -- -k scheduler` | `operations/planned-credit.spec.js`: desligar, confirmar, ver as horas e comunicar uma falta |
+| S12 | Campos opcionais; o contrato ainda não tem endpoint | `integration` completo (migração) | — |
+| S13 | Código que nenhum endpoint chama | A do slice | — |
+| S14 | Endpoint só de leitura, que nenhum ecrã chama | A do slice | — |
+| S15 | Endpoint que nenhum ecrã chama | `integration` completo | — |
+| S16 | Os dois endpoints já estão em produção; os CSV ficam iguais | A do slice | `readiness/school-plan-import.spec.js` |
+| S17 | Função que ninguém chama; coluna nova com `false` | `integration` completo (migração); `fast --scope backend -- -k scheduler` | — |
+| S18a | Só trata de aulas contadas automaticamente, que ainda não existem | A do slice | — |
+| S20a | Modelo novo, que nenhum ecrã mostra | A do slice | — |
+| S20b | O modelo das horas já funciona; o ecrã sabe confirmar antes de o servidor o pedir | A do slice | `readiness/`: carregar o modelo das horas |
+| S18b e S19, juntos | Com os sumários ligados, nada muda. Separados, a contagem e o gerador podiam mostrar dois números | `integration` completo; `fast --scope backend -- -k scheduler` | `operations/planned-credit.spec.js`: desligar, confirmar, ver as horas e comunicar uma falta |
 
 Cada spec nova de `readiness/` entra na área `catalogo` de `scripts/test-plan.mjs`; a de `operations/` entra em `operacoes`. Os ficheiros novos de serviços também.
 

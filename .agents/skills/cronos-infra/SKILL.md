@@ -40,6 +40,7 @@ Load `cronos-base` and `ponytail` first.
 - `e2e-browser` is skipped for Dependabot and fork pull requests; that skip is not proof. The `Nightly` run covers it after the merge.
 - A draft pull request runs no CI job. Mark it ready for review to run the plan.
 - Weekly the owner gets the `node scripts/ci-minutes.mjs` numbers: minutes used, forecast, and merged pull requests.
+- On Windows, filtered backend runs reuse the [warm test stack](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#warm-test-stack), in the containers `cronos-test-warm-*`. They are not the owner's local app.
 - `e2e-browser` uses the real Clerk development instance and shared test identities. If a provider test fails with a Clerk FAPI error (for example an HTML body instead of JSON) on a change that cannot affect it, rerun the failed job once with `gh run rerun <run-id> --failed`. Investigate if it fails again.
 - SonarCloud is not a required check. Follow the Sonar rule in [AGENTS.md](../../../AGENTS.md#git-ci-and-delivery).
 - Every merge to `main` redeploys the API, worker, and supervisor, including frontend-only and documentation merges.

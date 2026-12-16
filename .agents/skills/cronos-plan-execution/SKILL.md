@@ -22,10 +22,12 @@ Do not add rules that are stricter than [AGENTS.md](../../../AGENTS.md) or this 
 
 A lane is a chain of slices that one implementer runs from start to end without stopping.
 
-- The implementer of a lane writes the tests, implements, runs the slice proof, and commits each slice. It does not wait for approval between slices.
+- Each slice has its own branch and becomes its own pull request. Name the branch with the slice id.
+- The implementer of a lane writes the tests, implements, runs the slice proof, and commits each slice. It does not wait for approval, review, CI, or merge between slices.
+- The next slice of a lane starts from the branch of the slice before it, while that one is in review or CI.
 - A slice that depends on another lane starts from that lane's branch, or waits until that branch is on `main`. Never copy files between worktrees by hand.
 - Run the hot-file slice of the WBS first, alone. Start the parallel lanes from its commit.
-- You stay the coordinator. Review only at two points: when a lane ends, and before a pull request.
+- You stay the coordinator. Review each slice once, before its pull request.
 
 ## 3. Slice loop
 
@@ -57,11 +59,12 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Moment | Proof |
 | :--- | :--- |
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
-| End of a lane with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
+| End of a slice with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
 | Before the first push | Format and lint, the `-k <area>` proofs, and each new or changed browser scenario. No broad proof. |
 | While CI runs | Each broad proof that the WBS names for the pull request, once, on the pushed commit. Add the unfiltered `integration` run only for a migration or RLS change. |
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
+- For one backend test file, give its path as the first argument. Use `-k` only for a filter across files: pytest then loads the whole suite first.
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
 - The broad proofs stay mandatory: CI on the pull request runs only the critical core and the planned browser journeys. They run beside CI, not before it, so nobody waits for them.
@@ -71,12 +74,13 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - Never rerun a passing proof on the same commit. Rerun only after the tested files or the environment change.
 - When a broad run fails, rerun only the failing tests until they pass, then rerun the broad command once.
 - Never run tests while any agent edits the same worktree. The results are not valid.
+- While a test runs, write the next test or the next unit in another file. Do not wait for a result that does not decide the next step.
 - Run long commands in the background. While they run, review or plan. Do not edit files that the run imports.
 
 ## 5. Parallel agents
 
 - One writer per worktree. Start each implementer with worktree isolation.
-- Run at most three implementers at a time, one per lane.
+- Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
 - Give each implementer one closed brief for its whole lane:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the skills to load.
   - The slices, spec sections, write set, and the files it must not change.
@@ -90,7 +94,8 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 
 Every answer reads the whole conversation again, so a long conversation costs more than the model or the effort.
 
-- Use one conversation per pull request. The WBS and the pull request description carry the state to the next one.
+- Use one conversation per group of the WBS, with at most five small pull requests. The WBS and the pull request descriptions carry the state to the next one.
+- Start a group in a fresh usage window of the owner's plan. A window that ends in the middle of a group stops every lane.
 - The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Haiku.
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent.
 - A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
@@ -100,23 +105,28 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 
 ## 6. Review
 
-- Review once per pull request, as soon as the lanes are merged and before any broad proof. A broad proof that runs first locks the files and delays the fixes. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
-- Fix every confirmed finding with a failing test first.
+- Review once per pull request, as soon as its slice is committed and before any broad proof. The implementer goes on with the next slice meanwhile. A broad proof that runs first locks the files and delays the fixes. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
+- Fix every confirmed finding with a failing test first. Make the fix in the branch of its slice, then rebase the next slice onto it.
 
 ## 7. Delivery
 
+One slice is one pull request. It must be safe in production without the next one. Join two slices only when the WBS says so.
 Push a pull request only when it is complete: code, tests, the E2E proof that the WBS names, the documentation, and the review fixes.
-One complete push gives one CI cycle. Each later push repeats the planned CI. Keep partial work in a draft pull request, which runs no job, and mark it ready once.
+One complete push gives one CI cycle. Each later push repeats the planned CI.
 
 - Follow the delivery loop in `cronos-infra` for each pull request.
+- Do not wait idle for CI. While one pull request is in CI, review the next slice.
+- After a squash merge, move the next slice onto `main` without the old commits: `git rebase --onto origin/main <previous-branch> <next-branch>`. Then open its pull request.
+- Open a pull request only from a branch on the current `main`. A pull request on top of an unmerged one repeats its CI.
+- Before the second pull request of a day, read the forecast of `node scripts/ci-minutes.mjs`. Above 2 700 minutes, join the next slices.
 - Put status notes in the pull request description or comments, not in repository files.
-- Merge each pull request when its checks are green and its broad proofs passed. After a later fix commit, repeat only the proofs of the area that the fix touches. Start the next pull request from the updated `main`.
-- Rebase onto `main` at each pull request boundary, not in the middle of a lane.
+- Merge each pull request when its checks are green and its broad proofs passed. After a later fix commit, repeat only the proofs of the area that the fix touches.
+- Rebase onto `main` at each pull request boundary, not in the middle of a slice.
 - For manual checks, rebuild the local stack from the worktree that holds the change. Tell the owner which branch and commit it serves.
 
 ## 8. Report
 
-Send the owner a plain-language report at each pull request boundary and at the end:
+Send the owner one line when a pull request is in production, and a plain-language report at the end of the group:
 
 - What changed for users.
 - What was proven, with the exact commands or CI jobs.
@@ -127,7 +137,8 @@ Send the owner a plain-language report at each pull request boundary and at the 
 
 These caused past features to take three to nine hours:
 
-- A stop, review, and approval between every slice.
+- An implementer that stops and waits for the review, the approval, or the CI of a slice before it starts the next one.
+- One pull request with eight slices in one queue: the first user value arrived after four hours, and one late defect held all of it.
 - A ban on commits in worktrees, then files copied by hand between worktrees that went stale.
 - Weak first proofs: a test that accepts an impossible outcome, an assertion that never reaches the new path, a raised query budget.
 - `slow_solver` and unfiltered `integration` runs repeated locally, although CI runs them.
