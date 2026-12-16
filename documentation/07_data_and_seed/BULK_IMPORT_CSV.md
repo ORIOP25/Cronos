@@ -200,6 +200,24 @@ Usa ponto e vírgula e BOM para compatibilidade com Excel.
 Os cabeçalhos são `Tipo`, `Secção`, `Linha`, `Campo` e `Mensagem`.
 Os valores de tipo são `Erro` e `Aviso`.
 
+## Plano da escola (.xlsx)
+
+Além dos CSV, o servidor lê o ficheiro do plano da escola com as folhas `DSD`, `Matrizes` e `Abreviaturas` (as outras folhas são ignoradas).
+As colunas leem-se pelas posições que constam de `HEADERS` em `school_plan_policy.py`, e um cabeçalho diferente é um erro com a célula e o valor esperado.
+A turma é `Ano` + `Curso` sem separador, e a ordem dos módulos é a ordem das linhas.
+O leitor (`workbook_reader.py`) recusa ficheiros acima dos limites que as constantes do módulo definem, antes de ler qualquer XML, e nunca devolve um erro 500: um ficheiro ilegível ou que não é o plano devolve `kind` nulo e uma explicação.
+
+`POST /api/v1/imports/workbook/validate` devolve a pré-visualização e não grava nada.
+Compara o ficheiro com a escola: professor pelo número de processo, turma pelo código e depois pelo nome, disciplina pelo nome e módulo pela disciplina e código.
+Um valor herdado e o mesmo valor explícito contam como iguais.
+Só mudam turmas que o ficheiro lista, e professores, turmas e disciplinas que o ficheiro não traz ficam como estão.
+Os detalhes listam professores e turmas que já existem; as turmas novas vêm resumidas, e a pré-visualização pergunta o número de alunos de cada uma.
+
+Um módulo com zero horas é conjunto com a única turma do mesmo ano que tem todos esses módulos com horas e o mesmo professor.
+Com duas candidatas, um grupo conjunto já existente decide; sem grupo, a pré-visualização pergunta e `can_commit` fica falso.
+Sem candidata, ou com uma resposta que não é candidata, é erro.
+Sem ano letivo ativo, `can_commit` é falso. O corpo tem o limite de 8 MiB, como nos CSV.
+
 ## Source map
 
 - Política e parser: `backend/app/services/bulk_import_policy.py`
@@ -207,3 +225,4 @@ Os valores de tipo são `Erro` e `Aviso`.
 - API: `backend/app/api/v1/endpoints/imports.py`
 - Cliente e relatório: `frontend/src/features/imports/data.js`
 - Interface: `frontend/src/pages/BulkImport.jsx`
+- Plano da escola: `backend/app/services/workbook_reader.py`, `school_plan_policy.py`, `school_plan_diff_policy.py`, `school_plan_service.py`

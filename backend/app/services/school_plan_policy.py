@@ -39,7 +39,7 @@ MIN_GRADE = 10
 MAX_GRADE = 12
 MAX_HOURS = 10_000
 # Database column sizes.
-MAX_CLASS_CODE = 100
+MAX_CLASS_CODE = 50  # the class external code column
 MAX_COURSE = 10
 MAX_SUBJECT = 100
 MAX_MODULE_CODE = 50

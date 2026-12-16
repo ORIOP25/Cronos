@@ -195,6 +195,8 @@ app.add_middleware(
         ("POST", "/api/v1/client-errors"): 4 * 1024,
         ("POST", "/api/v1/imports/validate"): 8 * 1024 * 1024,
         ("POST", "/api/v1/imports/commit"): 8 * 1024 * 1024,
+        ("POST", "/api/v1/imports/workbook/validate"): 8 * 1024 * 1024,
+        ("POST", "/api/v1/imports/workbook/commit"): 8 * 1024 * 1024,
     },
 )
 

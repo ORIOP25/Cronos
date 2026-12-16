@@ -150,6 +150,7 @@ A room or a subject takes the school type it needs as `room_type_id`. `POST /api
 | `GET` | `/api/v1/imports/templates/{resource}` | Admin |
 | `POST` | `/api/v1/imports/validate` | Admin; body limit 8 MiB |
 | `POST` | `/api/v1/imports/commit` | Admin; body limit 8 MiB; returns `201` |
+| `POST` | `/api/v1/imports/workbook/validate` | Admin; school plan `.xlsx` in base64; body limit 8 MiB; `200` with `can_commit` and `kind` (null when not recognised); writes nothing |
 
 See [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md) for the exact templates, limits, issues and atomicity rules.
 The `class_availability`, `teacher_availability` and `teacher_presence` resources accept `files.class_availability`, `files.teacher_availability` and `files.teacher_presence`.
@@ -432,6 +433,8 @@ storage fails. Endpoint-specific limits are:
 | `POST /api/v1/client-errors` | `4 KiB` |
 | `POST /api/v1/imports/validate` | `8 MiB` |
 | `POST /api/v1/imports/commit` | `8 MiB` |
+| `POST /api/v1/imports/workbook/validate` | `8 MiB` |
+| `POST /api/v1/imports/workbook/commit` | `8 MiB` |
 
 A body over its limit returns `413 request_body_too_large`.
 
