@@ -10,7 +10,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.scheduler.domain.class_curriculum import own_orders_are_valid
+from app.scheduler.domain.class_curriculum import orders_for_added_modules, own_orders_are_valid
 from app.scheduler.infrastructure.class_modules import effective_module
 from app.scheduler.infrastructure.curriculum import project_with_moved_debt
 from app.scheduler.infrastructure.occurrences import (
@@ -1284,6 +1284,25 @@ async def _check_hours_not_below_given(
                 )
 
 
+def _order_added_modules(
+    current_module_ids: list[int],
+    next_module_ids: list[int],
+    own: dict[int, OwnValues],
+    edits: dict[int, dict],
+) -> None:
+    """A module ticked in a class with its own order goes last, so the order stays complete (W18)."""
+    added = [module_id for module_id in next_module_ids if module_id not in current_module_ids]
+    if not added or any("order" in edits.get(module_id, {}) for module_id in added):
+        return
+    kept = [module_id for module_id in next_module_ids if module_id in current_module_ids]
+    kept_orders = [
+        edits.get(module_id, {}).get("order", own.get(module_id, (None, None, None))[2])
+        for module_id in kept
+    ]
+    for module_id, order in orders_for_added_modules(kept_orders, added).items():
+        edits.setdefault(module_id, {})["order"] = order
+
+
 def _check_own_orders(
     next_module_ids: list[int], own: dict[int, OwnValues], edits: dict[int, dict]
 ) -> None:
@@ -1542,6 +1561,8 @@ async def update_class_subject(
                 detail=f"Module {module_id} is not selected in class {class_id}.",
             )
     await _check_module_owners(db, organization_id, subject_id, edits, own_before)
+    if replace_modules:
+        _order_added_modules(current_module_ids, next_module_ids, own_before, edits)
     if edits or replace_modules:
         _check_own_orders(next_module_ids, own_before, edits)
     member_classes: dict[int, int] = {link.id: class_id}

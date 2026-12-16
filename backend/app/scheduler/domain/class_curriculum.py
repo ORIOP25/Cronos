@@ -50,6 +50,20 @@ def own_orders_are_valid(orders: Sequence[int | None]) -> bool:
     return not given or (len(given) == len(orders) and len(set(given)) == len(given))
 
 
+def orders_for_added_modules(
+    kept_orders: Sequence[int | None], added_module_ids: Sequence[int]
+) -> dict[int, int]:
+    """The own order of modules ticked in a class that already has its own order.
+
+    The class keeps the order of the modules it had, and the new ones go after them.
+    A class without a complete own order keeps the catalogue order for the new modules.
+    """
+    if not kept_orders or any(order is None for order in kept_orders):
+        return {}
+    first = max(kept_orders) + 1
+    return {module_id: first + offset for offset, module_id in enumerate(added_module_ids)}
+
+
 def replacement_teacher(
     modules: Sequence[ClassModule], assignment_teachers: Collection[int]
 ) -> int | None:

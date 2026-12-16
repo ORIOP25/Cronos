@@ -3,6 +3,7 @@
 from app.scheduler.domain.class_curriculum import (
     ClassModule,
     ClassRequirement,
+    orders_for_added_modules,
     own_orders_are_valid,
     replacement_teacher,
     requirements_by_teacher,
@@ -121,3 +122,15 @@ def test_own_orders_are_all_or_none_and_unique():
     assert own_orders_are_valid([1, 0, 5])
     assert not own_orders_are_valid([0, None])
     assert not own_orders_are_valid([2, 2])
+
+
+def test_added_modules_go_after_the_own_order_of_the_class():
+    assert orders_for_added_modules([1, 0], [7, 8]) == {7: 2, 8: 3}
+    assert orders_for_added_modules([4], [7]) == {7: 5}
+
+
+def test_added_modules_get_no_order_when_the_class_has_no_complete_own_order():
+    assert orders_for_added_modules([], [7]) == {}
+    assert orders_for_added_modules([None, None], [7]) == {}
+    assert orders_for_added_modules([1, None], [7]) == {}
+    assert orders_for_added_modules([1, 0], []) == {}

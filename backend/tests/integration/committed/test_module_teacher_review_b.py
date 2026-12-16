@@ -15,7 +15,16 @@ from test_module_teacher_change import (
     _teacher,
     _two_module_school,
 )
-from test_module_teachers import MOMENT, _credit, _link_id, _own, _second_module, _select, _sync
+from test_module_teachers import (
+    CSM,
+    MOMENT,
+    _credit,
+    _link_id,
+    _own,
+    _second_module,
+    _select,
+    _sync,
+)
 
 from app import models, schemas
 from app.core.exceptions import AppError
@@ -350,3 +359,51 @@ async def test_the_hours_check_ignores_the_debt_of_the_other_modules(db_session)
     )
 
     assert await _open_debt(db_session, seed) == {seed.assignment.teacher_id: 0, other.id: 60}
+
+
+async def _own_orders(db_session, seed) -> dict[int, int | None]:
+    link = await _link_id(db_session, seed)
+    rows = await db_session.execute(
+        select(CSM.c.module_id, CSM.c.order).where(CSM.c.class_subject_link_id == link)
+    )
+    return dict(rows.all())
+
+
+async def _three_modules_with_own_order(db_session):
+    """Modules 1, 2 and 3 of the class; module 3 is not selected; modules 1 and 2 have an own order."""
+    seed, second = await _two_module_school(db_session)
+    third = await _second_module(db_session, seed, minutes=100, order=2)
+    link = await _link_id(db_session, seed)
+    await _own(db_session, seed, link, seed.module.id, order=1)
+    await _own(db_session, seed, link, second.id, order=0)
+    return seed, second, third
+
+
+async def test_a_module_ticked_in_a_class_with_its_own_order_goes_last(db_session):
+    """B7: the class keeps its order for the others and the new module takes the next position."""
+    seed, second, third = await _three_modules_with_own_order(db_session)
+
+    await _change(db_session, seed, module_ids=[seed.module.id, second.id, third.id])
+
+    assert await _own_orders(db_session, seed) == {seed.module.id: 1, second.id: 0, third.id: 2}
+
+
+async def test_a_module_unticked_in_a_class_with_its_own_order_is_accepted(db_session):
+    seed, second, third = await _three_modules_with_own_order(db_session)
+
+    await _change(db_session, seed, module_ids=[second.id])
+
+    assert await _own_orders(db_session, seed) == {second.id: 0}
+
+
+async def test_a_module_ticked_in_a_class_without_own_order_stays_without_one(db_session):
+    seed, second = await _two_module_school(db_session)
+    third = await _second_module(db_session, seed, minutes=100, order=2)
+
+    await _change(db_session, seed, module_ids=[seed.module.id, second.id, third.id])
+
+    assert await _own_orders(db_session, seed) == {
+        seed.module.id: None,
+        second.id: None,
+        third.id: None,
+    }
