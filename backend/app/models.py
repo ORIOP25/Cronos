@@ -327,9 +327,6 @@ class_subject_module = Table(
 )
 
 
-# Tabela Relacional: Disciplinas de uma Turma (com professor opcional)
-# Esta tabela define que disciplinas uma turma tem num determinado grade_level
-# e quem é o professor atribuído a cada uma.
 def _external_code_not_blank(table: str) -> CheckConstraint:
     return CheckConstraint(
         "external_code IS NULL OR btrim(external_code) <> ''",
@@ -348,6 +345,9 @@ def _external_code_unique(table: str) -> Index:
     )
 
 
+# Tabela Relacional: Disciplinas de uma Turma (com professor opcional)
+# Esta tabela define que disciplinas uma turma tem num determinado grade_level
+# e quem é o professor atribuído a cada uma.
 class ClassSubjectLink(Base):
     __tablename__ = "class_subject_link"
 

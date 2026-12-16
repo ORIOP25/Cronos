@@ -714,6 +714,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "grade_level": db_class.grade_level,
         "start_year": db_class.start_year,
         "end_year": db_class.end_year,
+        "external_code": db_class.external_code,
         "organization_id": db_class.organization_id,
         "course_id": db_class.course_id,
         "course": db_class.course,

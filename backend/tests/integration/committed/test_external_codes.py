@@ -56,6 +56,30 @@ async def test_a_class_room_and_subject_keep_their_code_and_blank_saves_null(
     assert subject.json()["external_code"] == "PRG"
 
 
+async def test_the_class_detail_and_progress_responses_carry_the_class_code(
+    async_client: AsyncClient, clerk_admin_headers: dict
+):
+    ctx = await _setup_course_class_subject(async_client, clerk_admin_headers)
+    url = f"{API}/classes/{ctx['class_id']}"
+    await async_client.patch(
+        f"{API}/courses/{ctx['course_id']}/classes/{ctx['class_id']}",
+        json={"external_code": "10ABC-G01"},
+        headers=clerk_admin_headers,
+    )
+
+    detail = await async_client.get(url, headers=clerk_admin_headers)
+    listed = await async_client.get(f"{url}/subjects", headers=clerk_admin_headers)
+    module_id = listed.json()["subjects"][0]["modules"][0]["id"]
+    progress = await async_client.patch(
+        f"{url}/progress",
+        json={"progress": [{"module_id": module_id, "hours_completed": 0}]},
+        headers=clerk_admin_headers,
+    )
+
+    assert detail.json()["external_code"] == "10ABC-G01"
+    assert progress.json()["external_code"] == "10ABC-G01"
+
+
 async def test_a_duplicate_class_code_in_one_school_is_a_conflict(
     async_client: AsyncClient, clerk_admin_headers: dict
 ):

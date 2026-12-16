@@ -65,6 +65,7 @@ const SubjectRow = ({
   onModulesChange,
   onModuleValuesSave,
   onCodeSave,
+  isSavingCode,
   onOpenJoint,
   onUndoJoint,
   isUpdating,
@@ -208,7 +209,7 @@ const SubjectRow = ({
             maxLength={EXTERNAL_CODE_MAX_LENGTH}
             placeholder={subject.subject_external_code ?? ''}
             aria-describedby={codeHelpId}
-            disabled={isUpdating || !canEditModules}
+            disabled={isSavingCode || !canEditModules}
             onChange={(event) => setCode(event.target.value)}
             onBlur={saveCode}
           />
@@ -651,6 +652,8 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   // Mutation hooks
   const addSubject = useAddClassSubject()
   const updateClassSubject = useUpdateClassSubject()
+  // Its own instance: saving a code on blur must not disable the control that caused the blur.
+  const updateCode = useUpdateClassSubject()
   const removeSubject = useRemoveClassSubject()
   const createJointGroup = useCreateJointGroup()
   const updateJointGroup = useUpdateJointGroup()
@@ -768,7 +771,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   }
 
   const handleCodeSave = (subjectId, externalCode) => {
-    updateClassSubject.mutate(
+    updateCode.mutate(
       { classId: numClassId, subjectId, externalCode },
       attemptScope.guard({
         onSuccess: () => toast.success('Código atualizado.', { id: 'class-subject-code-updated' }),
@@ -1007,6 +1010,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 onModulesChange={handleModulesChange}
                 onModuleValuesSave={handleModuleValuesSave}
                 onCodeSave={handleCodeSave}
+                isSavingCode={updateCode.isPending}
                 onOpenJoint={openJoint}
                 onUndoJoint={requestUndoJoint}
                 isUpdating={isUpdating}

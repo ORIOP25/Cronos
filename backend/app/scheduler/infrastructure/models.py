@@ -16,7 +16,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
-    func,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -475,9 +474,8 @@ class SchedulerLessonV1(Base):
     )
 
 
-# The teacher of a lesson: the one recorded on it, else the assignment's (old code, deploy window).
-# Every reader joins CurricularAssignment already, so this needs no extra join.
-LESSON_TEACHER_ID = func.coalesce(SchedulerLessonV1.teacher_id, CurricularAssignment.teacher_id)
+# The teacher of a lesson: the one recorded on it (migration 0014 made the column required).
+LESSON_TEACHER_ID = SchedulerLessonV1.teacher_id
 
 
 @event.listens_for(SchedulerLessonV1, "before_insert")

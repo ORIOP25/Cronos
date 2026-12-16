@@ -174,6 +174,17 @@ describe('ClassSubjects', () => {
     expect(within(rows[0]).getByRole('button', { name: 'Dar em conjunto com…' })).toBeEnabled()
   })
 
+  it('disables only the code field while its own save runs', () => {
+    const instances = [mutationMock(), { ...mutationMock(), isPending: true }]
+    let call = 0
+    updateClassSubjectMock.mockImplementation(() => instances[call++ % 2])
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+    expect(screen.getByRole('textbox', { name: /Código .* de Português/ })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Professor de Português' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Remover Português' })).toBeEnabled()
+  })
+
   it('keeps a competency block beside the assignment without a toast', async () => {
     const error = {
       response: { status: 422, data: { detail: { code: 'teacher_competency_missing' } } },
