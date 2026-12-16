@@ -722,3 +722,54 @@ def test_a_module_or_subject_that_comes_back_below_what_was_given_is_refused():
         result = _compare(plan, held)
         assert "module_hours_below_given" in _codes(result)
         assert not result.can_commit
+
+
+def _with_outside_member():
+    """A school group {G00, G01, outside}: the outside class holds the same joint modules."""
+    plan = _plan(classes=2, joint_pairs=1)
+    state = state_from(plan)
+    [group] = state.joint_groups
+    source = next(
+        c for c in state.classes if group.subject_id in {s.subject_id for s in c.subjects}
+    )
+    link = next(s for s in source.subjects if s.subject_id == group.subject_id)
+    outside = StateClass(99, "Fora do ficheiro", None, 10, 20, (link,))
+    wider = replace(group, class_ids=group.class_ids | {99})
+    return plan, replace(state, classes=(*state.classes, outside), joint_groups=(wider,)), group
+
+
+def _edit_joint_rows(plan, group_subject, edit):
+    joint = {m.subject for m in plan.modules if not m.minutes}
+    rows = [edit(m) if m.subject in joint and m.code == group_subject else m for m in plan.modules]
+    return replace(plan, modules=tuple(rows))
+
+
+def test_a_kept_group_with_a_class_outside_the_file_is_refused_when_values_would_diverge():
+    plan, state, _ = _with_outside_member()
+    assert _compare(plan, state).change_counts == {}
+    code = next(m.code for m in plan.modules if not m.minutes)
+    teacher = next(t.process_number for t in plan.teachers if t.process_number)
+    hours = _edit_joint_rows(
+        plan, code, lambda m: replace(m, minutes=m.minutes + 60 if m.minutes else 0)
+    )
+    other = next(
+        t.process_number
+        for t in plan.teachers
+        if t.process_number != next(m.teacher_process for m in plan.modules if m.code == code)
+    )
+    moved = _edit_joint_rows(plan, code, lambda m: replace(m, teacher_process=other))
+    assert teacher
+    rows = list(plan.modules)
+    joint_rows = [
+        i
+        for i, m in enumerate(rows)
+        if m.subject == plan.modules[next(i for i, m in enumerate(rows) if not m.minutes)].subject
+    ]
+    by_class: dict[str, list[int]] = {}
+    for i in joint_rows:
+        by_class.setdefault(rows[i].class_code, []).append(i)
+    for indexes in by_class.values():
+        rows[indexes[0]], rows[indexes[1]] = rows[indexes[1]], rows[indexes[0]]
+    reordered = replace(plan, modules=tuple(rows))
+    for changed in (hours, moved, reordered):
+        assert "joint_group_outside_file" in _codes(_compare(changed, state)), changed

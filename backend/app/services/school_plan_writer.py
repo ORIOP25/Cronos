@@ -64,6 +64,7 @@ async def _write_subjects(
 ) -> dict[str, _Catalogue]:
     """Create missing subjects and modules; existing catalogue hours and order never change."""
     room_type = await resolve_active_room_type(db, organization_id, None)
+    orders = {s.id: {m.order for m in s.modules} for s in state.subjects}  # duplicates included
     catalogue: dict[str, _Catalogue] = {}
     new_modules: list[tuple[_Catalogue, str, dict]] = []
     for file_class in comparison.classes:
@@ -72,7 +73,7 @@ async def _write_subjects(
             entry = catalogue.get(key)
             if entry is None:
                 entry = catalogue[key] = await _open_subject(
-                    db, organization_id, subject, chosen.get(key), room_type.id
+                    db, organization_id, subject, chosen.get(key), room_type.id, orders
                 )
             new_modules += _add_modules(organization_id, subject, entry)
     modules = models.Module.__table__
@@ -100,6 +101,7 @@ async def _open_subject(
     subject: diff.ResolvedSubject,
     current: diff.StateSubject | None,
     room_type_id: int,
+    orders: dict[int, set[int]],
 ) -> _Catalogue:
     if current is None:
         row = models.Subject(
@@ -122,7 +124,7 @@ async def _open_subject(
     return _Catalogue(
         current.id,
         {_key(m.code or ""): _CatalogueModule(m.id, m.minutes, m.order) for m in current.modules},
-        {m.order for m in current.modules},
+        set(orders[current.id]),
     )
 
 
@@ -502,10 +504,14 @@ async def _write_links(
         await _remove_link(db, organization_id, state, link_ids[key], key, admin_id)
         keys.add(key)
     created_ids = await _insert_all(
-        db, link_table.__table__, [head for _, head, _ in created], link_table.__table__.c.id
+        db,
+        link_table.__table__,
+        [head for _, head, _ in created],
+        link_table.__table__.c.id,
+        link_table.__table__.c.class_id,
+        link_table.__table__.c.subject_id,
     )
-    for (key, _, _), row in zip(created, created_ids, strict=True):
-        link_ids[key] = row.id
+    link_ids.update({(row.class_id, row.subject_id): row.id for row in created_ids})
     for link_id, default, _ in rewritten:
         await db.execute(
             update(link_table)

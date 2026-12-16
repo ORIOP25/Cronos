@@ -1033,10 +1033,21 @@ async def test_a_new_module_takes_a_free_order_when_the_catalogue_has_uncoded_mo
                 organization_id=org_id,
                 subject_id=subject.id,
                 name=f"Antigo {order}",
+                code="090" if order else None,  # an uncoded module and a coded one
                 required_minutes=300,
                 order=order,
             )
         )
+    db_session.add(
+        models.Module(
+            organization_id=org_id,
+            subject_id=subject.id,
+            name="Duplicado",
+            code="090",  # the same code twice, neither used by the file
+            required_minutes=300,
+            order=2,
+        )
+    )
     await db_session.commit()
     sheets = school_plan_sheets(classes=2, teachers=3, subjects_per_class=1)
     response = await commit(async_client, clerk_admin_headers, sheets, class_sizes=sizes(sheets))
@@ -1046,7 +1057,7 @@ async def test_a_new_module_takes_a_free_order_when_the_catalogue_has_uncoded_mo
             select(models.Module.order).where(models.Module.subject_id == subject.id)
         )
     ).all()
-    assert len(orders) == 4 and len(set(orders)) == 4
+    assert len(orders) == 5 and len(set(orders)) == 5  # three old, two new
 
 
 async def test_a_class_that_moved_up_a_grade_keeps_its_old_links_and_gets_links_at_its_grade(

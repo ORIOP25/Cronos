@@ -853,11 +853,44 @@ def joint_writes(
     return writes, ended
 
 
+def _differs_outside(
+    group: FileGroup,
+    classes: Mapping[str, ResolvedClass],
+    state: SchoolState,
+    subject: StateSubject,
+    teacher_ids: Mapping[str, StateTeacher | None],
+    outside: set[int],
+) -> bool:
+    """Would the file give a joint module other hours, teacher or order than a class it omits?"""
+    in_file = _positions(classes[min(group.classes)], group.subject)
+    ordered = sorted(group.modules, key=lambda key: in_file[key].position)
+    catalogue = {_key(m.code or ""): m.id for m in subject.modules}
+    for other in (c for c in state.classes if c.id in outside):
+        link = next((s for s in other.subjects if s.subject_id == subject.id), None)
+        if link is None:
+            continue
+        held = {m.module_id: m for m in link.modules}
+        rows = [held.get(catalogue.get(key)) for key in ordered]
+        if None in rows or [m.module_id for m in sorted(rows, key=lambda m: m.order)] != [
+            m.module_id for m in rows
+        ]:
+            return True
+        for key, row in zip(ordered, rows, strict=True):
+            wanted = teacher_ids.get(in_file[key].teacher_process or "")
+            if (in_file[key].minutes, wanted.id if wanted else None) != (
+                row.minutes,
+                row.teacher_id,
+            ):
+                return True
+    return False
+
+
 def _joint_changes(
     file_groups: Sequence[FileGroup],
     classes: Mapping[str, ResolvedClass],
     state: SchoolState,
     chosen: Mapping[str, StateSubject],
+    teacher_ids: Mapping[str, StateTeacher | None],
     issues: list[BulkImportIssue],
 ) -> list[PlanChange]:
     """Compare every file group with what the school has, and every school group the file ends (item 4)."""
@@ -881,6 +914,9 @@ def _joint_changes(
         covered.update(id(g) for g in existing)
         here = {c for g in existing for c in g.class_ids}
         if _group_is_same(group, existing, ids, in_file, subject):
+            outside = here - in_file
+            if outside and _differs_outside(group, classes, state, subject, teacher_ids, outside):
+                issues.append(_outside_issue(classes, group, outside, names))
             continue
         before = ", ".join(sorted(names[c] for c in here))
         if here - in_file:
@@ -1152,7 +1188,7 @@ def compare_school_plan(
     )
     by_code = {c.code: c for c in resolved}
     file_groups = _file_groups(by_code, pairing, issues)
-    changes += _joint_changes(file_groups, by_code, state, chosen, issues)
+    changes += _joint_changes(file_groups, by_code, state, chosen, prepared.teachers, issues)
     questions, new_classes = _questions_and_new_classes(resolved, answers)
     questions += pairing.questions
     issues += pairing.issues
