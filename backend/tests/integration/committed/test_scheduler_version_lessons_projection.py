@@ -104,6 +104,7 @@ async def _add_lesson(
         school_year_id=seed.year.id,
         version_id=scenario.version.id,
         assignment_id=assignment_id,
+        teacher_id=seed.assignment.teacher_id,
         stable_key=stable_key,
         school_date=SCHOOL_DATE,
         starts_at=start,
@@ -276,6 +277,8 @@ async def test_version_lessons_are_loaded_exactly(db_session):
             ScheduledLesson(
                 lesson_id=7004,
                 assignment_id=assign_a,
+                # no unit holds this lesson, so it carries its recorded teacher (F1-W06)
+                teacher_id=seed.assignment.teacher_id,
                 period=_period(scenario.zone, 15, 30),
                 room_id=seed.room.id,
                 credit_minutes=30,

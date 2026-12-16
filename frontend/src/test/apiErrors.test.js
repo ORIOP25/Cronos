@@ -234,6 +234,13 @@ describe('api error contract', () => {
   })
 })
 
+describe('external code error message', () => {
+  it('explains a code that another class or room already uses', () => {
+    const error = { response: { status: 409, data: { detail: { code: 'external_code_in_use' } } } }
+    expect(getApiErrorMessage(error)).toBe('Este código do eSchooling já está a ser usado por outra turma ou sala.')
+  })
+})
+
 describe('room type error messages', () => {
   it('maps room type failures to their own copy', () => {
     const roomTypeError = (status, detail) => ({ response: { status, data: { detail } } })

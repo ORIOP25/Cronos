@@ -174,6 +174,17 @@ describe('ClassSubjects', () => {
     expect(within(rows[0]).getByRole('button', { name: 'Dar em conjunto com…' })).toBeEnabled()
   })
 
+  it('disables only the code field while its own save runs', () => {
+    const instances = [mutationMock(), { ...mutationMock(), isPending: true }]
+    let call = 0
+    updateClassSubjectMock.mockImplementation(() => instances[call++ % 2])
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+    expect(screen.getByRole('textbox', { name: /Código .* de Português/ })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Professor de Português' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Remover Português' })).toBeEnabled()
+  })
+
   it('keeps a competency block beside the assignment without a toast', async () => {
     const error = {
       response: { status: 422, data: { detail: { code: 'teacher_competency_missing' } } },
@@ -1051,5 +1062,43 @@ describe('ClassSubjects', () => {
       expect(first).toHaveTextContent('Aula conjunta: vale para 10.º MAS.')
       expect(second).not.toHaveTextContent('Aula conjunta')
     })
+  })
+})
+
+describe('ClassSubjects external code', () => {
+  const withCodes = {
+    data: {
+      ...baseSubjects.data,
+      subjects: [{ ...baseSubjects.data.subjects[0], external_code: null, subject_external_code: 'PORT' }],
+    },
+    error: null,
+    isLoading: false,
+  }
+
+  beforeEach(() => {
+    useClassSubjectsMock.mockReturnValue(withCodes)
+    eligibleTeachersMock.mockReturnValue({ data: [], isLoading: false })
+  })
+
+  it('shows the subject code as the inherited value and saves an override on leaving the field', () => {
+    const mutate = vi.fn()
+    updateClassSubjectMock.mockReturnValue({ ...mutationMock(), mutate })
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+    const field = screen.getByLabelText('Código do eSchooling de Português')
+    expect(field).toHaveAttribute('placeholder', 'PORT')
+    expect(screen.getByText(/vazio usa o código da disciplina/i)).toBeInTheDocument()
+    fireEvent.change(field, { target: { value: ' PORT-X ' } })
+    fireEvent.blur(field)
+
+    expect(mutate).toHaveBeenCalledWith({ classId: 11, subjectId: 1, externalCode: 'PORT-X' }, expect.anything())
+  })
+
+  it('does not save when the code did not change', () => {
+    const mutate = vi.fn()
+    updateClassSubjectMock.mockReturnValue({ ...mutationMock(), mutate })
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+    fireEvent.blur(screen.getByLabelText('Código do eSchooling de Português'))
+    expect(mutate).not.toHaveBeenCalled()
   })
 })

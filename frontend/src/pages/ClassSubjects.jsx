@@ -33,6 +33,7 @@ import RoomTypeBadge from '../components/RoomTypeBadge'
 import { getApiErrorMessage, getApiErrorCode, getClassModuleErrorMessage, isApiErrorBlock, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatGradeLevel } from '../utils/presentation'
+import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH } from '../utils/externalCode'
 
 // ==========================================
 //  HELPERS
@@ -63,6 +64,8 @@ const SubjectRow = ({
   onTeacherChange,
   onModulesChange,
   onModuleValuesSave,
+  onCodeSave,
+  isSavingCode,
   onOpenJoint,
   onUndoJoint,
   isUpdating,
@@ -76,8 +79,11 @@ const SubjectRow = ({
 }) => {
   const { data: eligibleTeachers, isLoading: teachersLoading } = useEligibleTeachers(subject.subject_id)
   const [modulesOpen, setModulesOpen] = useState(false)
+  const [code, setCode] = useState(subject.external_code ?? '')
   const teacherSelectId = `class-subject-teacher-${subject.subject_id}`
   const teacherErrorId = `class-subject-teacher-error-${subject.subject_id}`
+  const codeInputId = `class-subject-code-${subject.subject_id}`
+  const codeHelpId = `class-subject-code-help-${subject.subject_id}`
   const modulesPanelId = `class-subject-modules-${subject.subject_id}`
   const modulesErrorId = `class-subject-modules-error-${subject.subject_id}`
 
@@ -102,6 +108,12 @@ const SubjectRow = ({
   const handleTeacherChange = (e) => {
     const teacherId = e.target.value ? Number.parseInt(e.target.value, 10) : null
     onTeacherChange(subject.subject_id, teacherId)
+  }
+
+  const saveCode = () => {
+    const next = code.trim()
+    if (next === (subject.external_code ?? '')) return
+    onCodeSave(subject.subject_id, next || null)
   }
 
   const handleModuleToggle = (moduleId, checked) => {
@@ -183,6 +195,29 @@ const SubjectRow = ({
               <CIcon icon={cilTrash} />
             </CButton>
           </div>}
+        </div>
+
+        {/* Código do eSchooling desta disciplina nesta turma */}
+        <div className="mt-2 pt-2 border-top">
+          <label className="form-label small mb-1" htmlFor={codeInputId}>{`${EXTERNAL_CODE_LABEL} de ${subject.subject_name}`}</label>
+          <input
+            id={codeInputId}
+            type="text"
+            className="form-control form-control-sm"
+            style={{ maxWidth: '16rem' }}
+            value={code}
+            maxLength={EXTERNAL_CODE_MAX_LENGTH}
+            placeholder={subject.subject_external_code ?? ''}
+            aria-describedby={codeHelpId}
+            disabled={isSavingCode || !canEditModules}
+            onChange={(event) => setCode(event.target.value)}
+            onBlur={saveCode}
+          />
+          <div id={codeHelpId} className="form-text">
+            {subject.subject_external_code
+              ? `Vazio usa o código da disciplina: ${subject.subject_external_code}.`
+              : 'Vazio usa o código da disciplina (sem código).'}
+          </div>
         </div>
 
         {/* Seleção de módulos */}
@@ -617,6 +652,8 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   // Mutation hooks
   const addSubject = useAddClassSubject()
   const updateClassSubject = useUpdateClassSubject()
+  // Its own instance: saving a code on blur must not disable the control that caused the blur.
+  const updateCode = useUpdateClassSubject()
   const removeSubject = useRemoveClassSubject()
   const createJointGroup = useCreateJointGroup()
   const updateJointGroup = useUpdateJointGroup()
@@ -729,6 +766,16 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
           if (isApiErrorTransient(error)) toast.error(message)
           else setModuleBlock({ subjectId, message })
         },
+      })
+    )
+  }
+
+  const handleCodeSave = (subjectId, externalCode) => {
+    updateCode.mutate(
+      { classId: numClassId, subjectId, externalCode },
+      attemptScope.guard({
+        onSuccess: () => toast.success('Código atualizado.', { id: 'class-subject-code-updated' }),
+        onError: (error) => toast.error(getApiErrorMessage(error, 'Não foi possível guardar o código. Tente novamente.')),
       })
     )
   }
@@ -962,6 +1009,8 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 onTeacherChange={handleTeacherChange}
                 onModulesChange={handleModulesChange}
                 onModuleValuesSave={handleModuleValuesSave}
+                onCodeSave={handleCodeSave}
+                isSavingCode={updateCode.isPending}
                 onOpenJoint={openJoint}
                 onUndoJoint={requestUndoJoint}
                 isUpdating={isUpdating}

@@ -29,7 +29,7 @@ FUTURE_WEEK = date(2026, 9, 21)
 TODAY = date(2026, 9, 17)
 
 
-async def _published_school(db_session, *, record_teacher: bool = True):
+async def _published_school(db_session):
     seed = await seed_generatable_school(db_session)
     version = await add_version(db_session, seed)
     for week in (PAST_WEEK, FUTURE_WEEK):
@@ -42,7 +42,6 @@ async def _published_school(db_session, *, record_teacher: bool = True):
             school_date=week,
             start=start,
             end=end,
-            record_teacher=record_teacher,
         )
     teacher_b = await create_teacher_profile(
         db_session, organization_id=seed.organization.id, name="Prof. B"
@@ -89,17 +88,6 @@ async def test_past_and_published_future_lessons_keep_the_recorded_teacher(db_se
     assert await _week_teachers(db_session, seed, FUTURE_WEEK, teacher_id=teacher_a_id) == [
         teacher_a_id
     ]
-
-
-async def test_a_lesson_written_by_old_code_without_teacher_uses_the_assignment_teacher(
-    db_session,
-):
-    seed, _teacher_b = await _published_school(db_session, record_teacher=False)
-
-    assert await _week_teachers(db_session, seed, FUTURE_WEEK) == [seed.assignment.teacher_id]
-    assert await _week_teachers(
-        db_session, seed, FUTURE_WEEK, teacher_id=seed.assignment.teacher_id
-    ) == [seed.assignment.teacher_id]
 
 
 async def test_an_approved_timetable_records_the_teacher_of_every_lesson(db_session, monkeypatch):

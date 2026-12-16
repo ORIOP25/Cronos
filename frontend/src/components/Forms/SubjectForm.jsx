@@ -12,6 +12,7 @@ import {
 import { EMPTY_MODULE, normalizeModule } from '../../utils/subjectModules'
 import { useRoomTypes } from '../../features/catalog/data'
 import { TXT } from '../../utils/terminology'
+import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
 
 const SUBJECT_FEEDBACK_ID = 'subjectNameFeedback'
 const MODULES_FEEDBACK_ID = 'subjectModulesFeedback'
@@ -20,6 +21,7 @@ function createInitialSubject(initialData) {
   return {
     name: initialData?.name ?? '',
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
+    external_code: initialData?.external_code ?? '',
     modules: (initialData?.modules ?? []).map((module) => normalizeModule(module)).filter(Boolean),
   }
 }
@@ -98,6 +100,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
     }
     onSubmit({
       name,
+      ...externalCodeChange(subject.external_code, initialData?.external_code),
       room_type_id: Number(subject.room_type_id || normalRoomType.id),
       modules: subject.modules.map((module, order) => ({ ...module, order })),
     })
@@ -134,7 +137,18 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
               <CFormFeedback id={SUBJECT_FEEDBACK_ID} invalid className="d-block" role="alert">{validation.message}</CFormFeedback>
             )}
           </CCol>
-          <CCol md={4}>
+          <CCol md={6}>
+            <CFormInput
+              id="subject-external-code"
+              label={EXTERNAL_CODE_LABEL}
+              value={subject.external_code}
+              onChange={(event) => updateSubject('external_code', event.target.value)}
+              disabled={readOnly}
+              maxLength={EXTERNAL_CODE_MAX_LENGTH}
+              text="Opcional. Uma turma pode ter um código próprio."
+            />
+          </CCol>
+          <CCol md={6}>
             <CFormSelect
               id="subject-room-type"
               label="Tipo de sala"

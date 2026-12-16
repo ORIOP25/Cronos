@@ -147,3 +147,26 @@ describe('RoomForm', () => {
     expect(screen.getByRole('button', { name: 'Criar sala' })).toBeDisabled()
   })
 })
+
+describe('RoomForm external code', () => {
+  beforeEach(() => {
+    useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+  })
+
+  it('sends the eSchooling code only when it is filled or changed', () => {
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} onSubmit={onSubmit} />)
+    fireEvent.change(screen.getByLabelText(/nome da sala/i), { target: { value: 'Sala 1' } })
+    fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: 'S1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Criar sala' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: 'S1' }))
+  })
+
+  it('clears the saved code with null', () => {
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} initialData={{ name: 'Sala X', room_type: roomTypes[0], capacity: 25, external_code: 'OLD' }} onSubmit={onSubmit} />)
+    fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: null }))
+  })
+})

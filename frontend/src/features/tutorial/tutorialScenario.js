@@ -319,6 +319,11 @@ function normalizeSubjectModules(modules) {
   }))
 }
 
+// A blank code clears it, like the real API.
+function applyExternalCode(entity, data) {
+  if ('external_code' in data) entity.externalCode = String(data.external_code ?? '').trim() || null
+}
+
 function applySubjectUpdate(next, action) {
   const subject = requireEntity(next.subjects, action.subjectId ?? action.id, 'A disciplina')
   const data = action.data ?? action
@@ -331,6 +336,7 @@ function applySubjectUpdate(next, action) {
     const roomType = requireEntity(next.roomTypes, data.room_type_id, 'O tipo de sala')
     subject.roomType = scenarioRoomTypeValue(roomType.name)
   }
+  applyExternalCode(subject, data)
   if (data.modules != null) {
     const modules = normalizeSubjectModules(data.modules)
     next.modules = next.modules.filter((module) => module.subjectId !== subject.id)
@@ -352,6 +358,7 @@ function applyClassUpdate(next, action) {
     startYear: validation.value.start_year,
     endYear: validation.value.end_year,
   })
+  applyExternalCode(cls, action.data ?? action)
 }
 
 function applyMemberUpdate(next, action) {
@@ -377,6 +384,7 @@ function applyRoomUpdate(next, action) {
   }
   if (!name || !Number.isInteger(capacity) || capacity < 1) throw new TutorialScenarioError('Os dados da sala são inválidos.')
   Object.assign(room, { name, capacity, type })
+  applyExternalCode(room, data)
 }
 
 function applyClassSubjectTeacherUpdate(next, action) {
@@ -479,6 +487,7 @@ function subjectApi(scenario, subject) {
   return {
     id: numericId(scenario.subjects, subject.id),
     name: subject.name,
+    external_code: subject.externalCode ?? null,
     room_type: roomTypeReference(scenario, subject.roomType),
     modules: scenario.modules.filter((module) => module.subjectId === subject.id).map((module, index) => ({
       id: numericId(scenario.modules, module.id),
@@ -503,6 +512,7 @@ export function createTutorialApiSnapshot(scenario) {
       size: item.size,
       start_year: item.startYear,
       end_year: item.endYear,
+      external_code: item.externalCode ?? null,
       course_id: numericId(scenario.courses, item.courseId),
     })),
     subjects,
@@ -521,6 +531,7 @@ export function createTutorialApiSnapshot(scenario) {
     size: item.size,
     start_year: item.startYear,
     end_year: item.endYear,
+    external_code: item.externalCode ?? null,
     course_id: numericId(scenario.courses, item.courseId),
   }))
   const members = scenario.teachers.map((teacher, index) => ({
@@ -536,7 +547,7 @@ export function createTutorialApiSnapshot(scenario) {
     lock_version: 1,
     actions: { can_edit: true, can_remove: false, can_resend_invite: false, can_retry_sync: false, can_restore: false },
   }))
-  const rooms = scenario.rooms.map((room) => ({ id: numericId(scenario.rooms, room.id), name: room.name, room_type: roomTypeReference(scenario, room.type), capacity: room.capacity }))
+  const rooms = scenario.rooms.map((room) => ({ id: numericId(scenario.rooms, room.id), name: room.name, external_code: room.externalCode ?? null, room_type: roomTypeReference(scenario, room.type), capacity: room.capacity }))
   const roomTypes = scenario.roomTypes.map((roomType) => ({
     ...roomTypeReference(scenario, roomType.name),
     room_count: scenario.rooms.filter((room) => roomTypeReference(scenario, room.type).id === numericId(scenario.roomTypes, roomType.id)).length,

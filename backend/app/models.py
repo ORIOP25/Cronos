@@ -327,6 +327,24 @@ class_subject_module = Table(
 )
 
 
+def _external_code_not_blank(table: str) -> CheckConstraint:
+    return CheckConstraint(
+        "external_code IS NULL OR btrim(external_code) <> ''",
+        name=f"ck_{table}_external_code_not_blank",
+    )
+
+
+def _external_code_unique(table: str) -> Index:
+    """One live row per code in a school; an archived row does not hold its code."""
+    return Index(
+        f"uq_{table}_external_code",
+        "organization_id",
+        "external_code",
+        unique=True,
+        postgresql_where=text("external_code IS NOT NULL AND NOT is_archived"),
+    )
+
+
 # Tabela Relacional: Disciplinas de uma Turma (com professor opcional)
 # Esta tabela define que disciplinas uma turma tem num determinado grade_level
 # e quem é o professor atribuído a cada uma.
@@ -345,6 +363,8 @@ class ClassSubjectLink(Base):
     teacher_id: Mapped[int | None] = mapped_column(
         ForeignKey(FK_TEACHER_ID, ondelete=ON_DELETE_SET_NULL), nullable=True, index=True
     )
+    # Overrides the subject code for this class only (eSchooling).
+    external_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     # Relacionamentos
     class_: Mapped["Class"] = relationship()
@@ -359,6 +379,7 @@ class ClassSubjectLink(Base):
             "grade_level",
             name="uq_class_subject_grade",
         ),
+        _external_code_not_blank("class_subject_link"),
     )
 
 
@@ -1077,6 +1098,9 @@ class Class(Base):
     projected_end_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # Code of the school's other system (eSchooling); optional, never blank.
+    external_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
     # Associação a um Curso
     course_id: Mapped[int] = mapped_column(ForeignKey("course.id"), nullable=False)
     course: Mapped["Course"] = relationship(back_populates="classes")
@@ -1107,6 +1131,8 @@ class Class(Base):
             ["room.organization_id", FK_ROOM_ID],
             name="fk_class_home_room_org",
         ),
+        _external_code_not_blank("class"),
+        _external_code_unique("class"),
     )
 
     def __repr__(self) -> str:
@@ -1162,6 +1188,9 @@ class Room(Base):
     # Removida da gestão atual mas preservada para referências históricas.
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # Code of the school's other system (eSchooling); optional, never blank.
+    external_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
     room_type_id: Mapped[int] = mapped_column(Integer, nullable=False)
 
     # Só de leitura; quem escreve é room_type_id e os leitores carregam-no em bloco.
@@ -1190,6 +1219,8 @@ class Room(Base):
             ["room_type.organization_id", "room_type.id"],
             name="fk_room_room_type_org",
         ),
+        _external_code_not_blank("room"),
+        _external_code_unique("room"),
     )
 
     def __repr__(self) -> str:
@@ -1205,6 +1236,9 @@ class Subject(Base):
 
     # Removida da gestão atual mas preservada para referências históricas.
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # Code of the school's other system (eSchooling); optional, never blank.
+    external_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     room_type_id: Mapped[int] = mapped_column(Integer, nullable=False)
 
@@ -1236,6 +1270,7 @@ class Subject(Base):
             ["room_type.organization_id", "room_type.id"],
             name="fk_subject_room_type_org",
         ),
+        _external_code_not_blank("subject"),
     )
 
     def __repr__(self) -> str:
@@ -2188,6 +2223,28 @@ class ProgressLedgerEntry(Base):
             "completed_minutes_delta <> 0 OR debt_minutes_delta <> 0",
             name="ck_progress_ledger_nonzero_delta",
         ),
+    )
+
+
+class SchoolImport(Base):
+    """Record of one school plan workbook that was loaded (kept for audit, never edited)."""
+
+    __tablename__ = "school_import"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    totals: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    school_year_start_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_membership_id: Mapped[int | None] = mapped_column(
+        ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
 
 

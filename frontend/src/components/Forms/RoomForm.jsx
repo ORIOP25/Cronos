@@ -9,6 +9,7 @@ import { useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
 import RoomTypesModal from '../RoomTypesModal'
 import { getRoomTypeErrorMessage, ROOM_TYPE_NAME_MESSAGE } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
+import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
 
 const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
   const { data: roomTypes = [], isLoading: roomTypesLoading, isError: roomTypesError, refetch } = useRoomTypes()
@@ -54,6 +55,7 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     name: initialData?.name || '',
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     capacity: initialData?.capacity || 30,
+    external_code: initialData?.external_code ?? '',
   }))
   const [error, setError] = useState('')
   const selectedRoomTypeId = availableTypes.find((type) => type.id === Number(formData.room_type_id))?.id ?? normalRoomType?.id ?? ''
@@ -76,8 +78,10 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       document.getElementById('room-name')?.focus()
       return
     }
+    const { external_code: externalCode, ...fields } = formData
     onSubmit({
-      ...formData,
+      ...fields,
+      ...externalCodeChange(externalCode, initialData?.external_code),
       name,
       room_type_id: Number(selectedRoomTypeId),
       capacity: Number(formData.capacity),
@@ -121,6 +125,19 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
             min="1"
             required
             {...portugueseValidityProps}
+          />
+        </CCol>
+
+        <CCol md={12}>
+          <CFormInput
+            id="room-external-code"
+            type="text"
+            label={EXTERNAL_CODE_LABEL}
+            name="external_code"
+            value={formData.external_code}
+            onChange={handleChange}
+            maxLength={EXTERNAL_CODE_MAX_LENGTH}
+            text="Opcional. O código desta sala no eSchooling."
           />
         </CCol>
 

@@ -160,6 +160,9 @@ def _seed_lesson(
         ":organization_id, :year_id, :version_id, :assignment_id, 'lesson:1', "
         "'2026-09-21', '2026-09-21 09:00+00', '2026-09-21 09:50+00', :room_id, 50, 50"
     )
+    if room_type_schema == "school":  # the current schema requires the lesson teacher
+        columns += ", teacher_id"
+        values += f", {teacher_id}"
 
     def _insert_lesson(assignment_id: int, key: str | None) -> None:
         params = {
