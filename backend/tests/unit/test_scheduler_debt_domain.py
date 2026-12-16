@@ -216,3 +216,8 @@ def test_debt_that_its_own_owner_keeps_does_not_move():
 def test_debt_never_moves_more_than_is_still_open():
     assert debt_to_move_to_owners(30, 1, {2: 60}) == {2: 30}
     assert debt_to_move_to_owners(30, 1, {2: 20, 3: 40}) == {2: 20, 3: 10}
+
+
+def test_debt_that_its_own_owner_still_covers_does_not_move_again():
+    assert debt_to_move_to_owners(30, 1, {1: 30, 2: 30}) == {}
+    assert debt_to_move_to_owners(40, 1, {1: 30, 2: 30}) == {2: 10}

@@ -159,7 +159,7 @@ def debt_to_move_to_owners(
     gives away more than it still owes.
     """
     moves: dict[int, int] = {}
-    left = open_minutes
+    left = max(0, open_minutes - minutes_by_owner.get(claim_assignment, 0))
     for owner, minutes in sorted(minutes_by_owner.items()):
         moved = min(left, minutes) if owner != claim_assignment else 0
         if moved > 0:
