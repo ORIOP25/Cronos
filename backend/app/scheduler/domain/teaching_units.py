@@ -4,6 +4,10 @@ The builder turns per-class assignment plans and joint-group plans into the
 units the scheduler plans. It owns no database, framework or solver: the same
 input always produces the same units, keys, identifiers and precedences.
 
+A joint group splits by teacher: the members of one teacher form their own joint
+units over the modules they share, so two teachers of one group plan side by side
+(W01). Module order binds only the modules of one teacher (F1-D09).
+
 A unit replaces the role of an ``Assignment``: it carries one or more classes,
 the subject, the teacher, the modules still open and the minutes already
 executed. Joint modules credit every member class with the joint progress, the
@@ -13,17 +17,12 @@ unit whose requirement is that joint progress.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from types import MappingProxyType
 
 from app.scheduler.domain.projection import ModuleRequirement
-
-
-class JointTeacherMismatch(ValueError):
-    """Joint member classes do not share one teacher (JOINT_TEACHER_MISMATCH)."""
-
-    code = "JOINT_TEACHER_MISMATCH"
 
 
 def _positive(value: object, name: str) -> None:
@@ -231,35 +230,43 @@ def _index_groups(
     return by_assignment
 
 
-def _shared_teacher(members: Sequence[AssignmentPlan]) -> int:
-    teachers = {member.teacher_id for member in members}
-    if len(teachers) != 1:
-        raise JointTeacherMismatch(
-            "JOINT_TEACHER_MISMATCH: joint member classes must share one teacher."
-        )
-    return members[0].teacher_id
+def _joint_module_ids(group: JointGroupPlan, members: Sequence[AssignmentPlan]) -> set[int]:
+    """The group modules these members teach; a module only some of them select is an error."""
+    selected = [{module.module_id: module for module in member.modules} for member in members]
+    joint_ids = {
+        module_id
+        for module_id in group.module_ids
+        if any(module_id in modules for modules in selected)
+    }
+    for module_id in joint_ids:
+        hours = {
+            modules[module_id].required_minutes for modules in selected if module_id in modules
+        }
+        if len(hours) != 1 or any(module_id not in modules for modules in selected):
+            raise ValueError("A joint module differs across member classes.")
+    return joint_ids
 
 
 def _joint_segments(
     members: Sequence[AssignmentPlan], joint_ids: Set[int]
 ) -> list[list[ModuleRequirement]]:
-    """Split the joint modules into segments at any member's separate module."""
-    reference = _ordered_modules(members[0])
-    joint_modules = [module for module in reference if module.module_id in joint_ids]
-    if len(joint_modules) != len(joint_ids):
-        raise ValueError("A joint module is not selected by every member class.")
-    for member in members:
-        selected = {module.module_id: module for module in member.modules}
-        for module in joint_modules:
-            other = selected.get(module.module_id)
-            if other is None:
-                raise ValueError("A joint module is not selected by every member class.")
-            if other != module:
-                raise ValueError("A joint module differs across member classes.")
+    """Split the joint modules into segments at any member's separate module.
 
-    segments: list[list[ModuleRequirement]] = [[joint_modules[0]]]
-    for previous, following in zip(joint_modules, joint_modules[1:], strict=False):
-        if _has_separate_between(members, joint_ids, previous.sequence, following.sequence):
+    Members agree on the joint modules, their hours and their relative order. Their
+    sequence numbers may differ, because each class orders its own modules.
+    """
+    orders = {
+        tuple(
+            module.module_id for module in _ordered_modules(member) if module.module_id in joint_ids
+        )
+        for member in members
+    }
+    if len(orders) != 1:
+        raise ValueError("A joint module differs across member classes.")
+    reference = [module for module in _ordered_modules(members[0]) if module.module_id in joint_ids]
+    segments: list[list[ModuleRequirement]] = [[reference[0]]]
+    for previous, following in zip(reference, reference[1:], strict=False):
+        if _has_separate_between(members, joint_ids, previous.module_id, following.module_id):
             segments.append([following])
         else:
             segments[-1].append(following)
@@ -267,13 +274,17 @@ def _joint_segments(
 
 
 def _has_separate_between(
-    members: Sequence[AssignmentPlan], joint_ids: Set[int], low: int, high: int
+    members: Sequence[AssignmentPlan], joint_ids: Set[int], previous_id: int, following_id: int
 ) -> bool:
-    return any(
-        module.module_id not in joint_ids and low < module.sequence < high
-        for member in members
-        for module in member.modules
-    )
+    for member in members:
+        sequence = {module.module_id: module.sequence for module in member.modules}
+        low, high = sequence[previous_id], sequence[following_id]
+        if any(
+            module.module_id not in joint_ids and low < module.sequence < high
+            for module in member.modules
+        ):
+            return True
+    return False
 
 
 def _separate_segments(
@@ -331,17 +342,54 @@ def _deficit_seed(
     )
 
 
+def _plain_seed(assignment: AssignmentPlan) -> _UnitSeed:
+    modules = _ordered_modules(assignment)
+    return _UnitSeed(
+        f"A:{assignment.assignment_id}",
+        (assignment.class_id,),
+        assignment.subject_id,
+        assignment.teacher_id,
+        modules,
+        _executed_map(assignment, modules),
+        assignment.assignment_id,
+    )
+
+
 def _build_group(
     group: JointGroupPlan,
     by_id: Mapping[int, AssignmentPlan],
     published_unit_keys: Set[str],
 ) -> _GroupBuild:
-    members = sorted(
-        (by_id[assignment_id] for assignment_id in group.member_assignment_ids),
-        key=lambda member: member.assignment_id,
-    )
-    teacher_id = _shared_teacher(members)
-    joint_ids = set(group.module_ids)
+    """One joint build per teacher of the group; a teacher alone in the group plans plainly."""
+    by_teacher: dict[int, list[AssignmentPlan]] = defaultdict(list)
+    for assignment_id in sorted(group.member_assignment_ids):
+        member = by_id[assignment_id]
+        by_teacher[member.teacher_id].append(member)
+    seeds: list[_UnitSeed] = []
+    stage_keys: dict[int, tuple[tuple[str, ...], ...]] = {}
+    accounting: dict[str, tuple[int, ...]] = {}
+    for members in by_teacher.values():
+        joint_ids = _joint_module_ids(group, members)
+        if len(members) < 2 or not joint_ids:
+            for member in members:
+                seed = _plain_seed(member)
+                seeds.append(seed)
+                accounting[seed.key] = (member.assignment_id,)
+            continue
+        build = _build_teacher_group(group, members, joint_ids, published_unit_keys)
+        seeds.extend(build.seeds)
+        stage_keys.update(build.stage_keys)
+        accounting.update(build.accounting)
+    return _GroupBuild(tuple(seeds), stage_keys, accounting)
+
+
+def _build_teacher_group(
+    group: JointGroupPlan,
+    members: Sequence[AssignmentPlan],
+    joint_ids: Set[int],
+    published_unit_keys: Set[str],
+) -> _GroupBuild:
+    teacher_id = members[0].teacher_id
     segments = _joint_segments(members, joint_ids)
     joint_progress = _joint_progress(segments, members)
     class_ids = tuple(sorted(member.class_id for member in members))
@@ -463,20 +511,9 @@ def build_teaching_units(
     for assignment in sorted(by_id.values(), key=lambda member: member.assignment_id):
         if assignment.assignment_id in group_by_assignment:
             continue
-        modules = _ordered_modules(assignment)
-        key = f"A:{assignment.assignment_id}"
-        seeds.append(
-            _UnitSeed(
-                key,
-                (assignment.class_id,),
-                assignment.subject_id,
-                assignment.teacher_id,
-                modules,
-                _executed_map(assignment, modules),
-                assignment.assignment_id,
-            )
-        )
-        accounting[key] = (assignment.assignment_id,)
+        seed = _plain_seed(assignment)
+        seeds.append(seed)
+        accounting[seed.key] = (assignment.assignment_id,)
 
     groups_by_id = {group.group_id: group for group in group_by_assignment.values()}
     for group in sorted(groups_by_id.values(), key=lambda item: item.group_id):
@@ -485,6 +522,8 @@ def build_teaching_units(
         stage_keys.update(build.stage_keys)
         accounting.update(build.accounting)
 
+    if len({seed.key for seed in seeds}) != len(seeds):
+        raise ValueError("Two teachers of a joint group plan the same joint module.")
     unit_ids = _assign_ids(seeds, max(by_id))
     units = tuple(
         sorted(

@@ -15,17 +15,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.scheduler.infrastructure.curriculum import project_with_moved_debt
 from app.scheduler.infrastructure.models import CurricularAssignment
 from app.scheduler.infrastructure.progress import load_executed_minutes
 from app.services import joint_lesson_policy as policy
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 JOINT_ENTITY_TYPE = "JOINT_LESSON_GROUP"
-_STARTED_CODES = (policy.JOINT_MODULE_STARTED, policy.JOINT_CLASS_STARTED)
+_CONFLICT_CODES = (
+    policy.JOINT_MODULE_STARTED,
+    policy.JOINT_CLASS_STARTED,
+    policy.JOINT_MODULE_VALUES_DIFFER,
+)
 
 
 def _raise_violation(violation: policy.JointRuleViolation) -> None:
-    kind = "conflict" if violation.code in _STARTED_CODES else "bad_request"
+    kind = "conflict" if violation.code in _CONFLICT_CODES else "bad_request"
     raise AppError(kind=kind, code=violation.code, detail=violation.message)
 
 
@@ -131,6 +136,103 @@ async def _selected_modules_by_link(
     for link_id, module_id in rows.all():
         selected[link_id].add(module_id)
     return selected
+
+
+async def _module_values_by_link(
+    db: AsyncSession, organization_id: int, link_ids: list[int]
+) -> dict[int, list[schemas.JointCandidateModuleRead]]:
+    """Effective teacher and minutes of every selected module of each link, in one statement."""
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.class_subject_link_id,
+            selection.c.module_id,
+            func.coalesce(selection.c.teacher_id, models.ClassSubjectLink.teacher_id),
+            selection.c.teacher_id,
+            func.coalesce(selection.c.required_minutes, models.Module.required_minutes),
+        )
+        .join(
+            models.ClassSubjectLink,
+            models.ClassSubjectLink.id == selection.c.class_subject_link_id,
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            models.ClassSubjectLink.organization_id == organization_id,
+            models.Module.organization_id == organization_id,
+        )
+        .order_by(selection.c.class_subject_link_id, selection.c.module_id)
+    )
+    values: dict[int, list[schemas.JointCandidateModuleRead]] = defaultdict(list)
+    for link_id, module_id, teacher_id, own_teacher_id, minutes in rows.all():
+        values[link_id].append(
+            schemas.JointCandidateModuleRead(
+                module_id=module_id,
+                teacher_id=teacher_id,
+                own_teacher_id=own_teacher_id,
+                required_minutes=minutes,
+            )
+        )
+    return values
+
+
+async def _joint_module_values(
+    db: AsyncSession,
+    organization_id: int,
+    link_ids: list[int],
+    module_ids: list[int],
+    group_teacher_id: int,
+) -> dict[int, list[tuple[int | None, int]]]:
+    """Effective ``(teacher, minutes)`` of each joint module in each member class (W01).
+
+    A module without its own teacher takes the group teacher, which the write puts on
+    the link; a module without its own hours takes the catalogue hours.
+    """
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.module_id,
+            selection.c.teacher_id,
+            func.coalesce(selection.c.required_minutes, models.Module.required_minutes),
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            selection.c.module_id.in_(module_ids),
+            models.Module.organization_id == organization_id,
+        )
+    )
+    values: dict[int, list[tuple[int | None, int]]] = defaultdict(list)
+    for module_id, teacher_id, minutes in rows.all():
+        values[module_id].append((teacher_id or group_teacher_id, minutes))
+    return values
+
+
+async def _joint_module_orders(
+    db: AsyncSession, organization_id: int, link_ids: list[int], module_ids: list[int]
+) -> list[dict[int, int]]:
+    """Effective order of each joint module in each member class: own order, else catalogue."""
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.class_subject_link_id,
+            selection.c.module_id,
+            func.coalesce(selection.c.order, models.Module.order),
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            selection.c.module_id.in_(module_ids),
+            models.Module.organization_id == organization_id,
+        )
+    )
+    orders: dict[int, dict[int, int]] = defaultdict(dict)
+    for link_id, module_id, order in rows.all():
+        orders[link_id][module_id] = order
+    return list(orders.values())
 
 
 async def _joined_group_by_link(
@@ -259,7 +361,9 @@ async def _validate_teacher(db: AsyncSession, organization_id: int, teacher_id: 
         raise _not_found(f"Teacher {teacher_id} was not found in organization {organization_id}.")
 
 
-async def _lock_scheduler_state(db: AsyncSession, organization_id: int) -> None:
+async def _lock_scheduler_state(
+    db: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear | None:
     """Take the same lock order as record_scheduler_change before link locks.
 
     ``record_scheduler_change`` locks the active school year and its state.
@@ -271,15 +375,38 @@ async def _lock_scheduler_state(db: AsyncSession, organization_id: int) -> None:
         organization_id, for_update=True
     )
     if school_year is None:
-        return
+        return None
     service = SchedulerStateService(db)
     await service.get_or_create_state(organization_id, school_year.id)
     await service.get_state(organization_id, school_year.id, for_update=True)
+    return school_year
 
 
-async def _lock_joint_facts(db: AsyncSession, organization_id: int, link_ids: list[int]) -> None:
-    await _lock_scheduler_state(db, organization_id)
+async def _lock_joint_facts(
+    db: AsyncSession, organization_id: int, link_ids: list[int]
+) -> models.SchedulerSchoolYear | None:
+    year = await _lock_scheduler_state(db, organization_id)
     await _lock_links(db, organization_id, link_ids)
+    return year
+
+
+async def _project_members(
+    db: AsyncSession,
+    organization_id: int,
+    year: models.SchedulerSchoolYear | None,
+    class_ids: list[int],
+    subject_id: int,
+    membership_id: int | None,
+) -> None:
+    """The group teacher owns the modules now: the open debt follows them (W05, W24)."""
+    if year is not None:
+        await project_with_moved_debt(
+            db,
+            organization_id,
+            year,
+            {(class_id, subject_id) for class_id in class_ids},
+            membership_id=membership_id,
+        )
 
 
 async def _load_facts(
@@ -450,6 +577,26 @@ async def _replace_modules(
         )
 
 
+async def _check_module_values(
+    db: AsyncSession,
+    organization_id: int,
+    link_ids: list[int],
+    module_ids: list[int],
+    module_names: dict[int, str],
+    group_teacher_id: int,
+) -> None:
+    values = await _joint_module_values(db, organization_id, link_ids, module_ids, group_teacher_id)
+    violation = policy.validate_module_values_agree(module_ids, module_names, values)
+    if violation is None:
+        violation = policy.validate_module_order_agrees(
+            module_ids,
+            module_names,
+            await _joint_module_orders(db, organization_id, link_ids, module_ids),
+        )
+    if violation is not None:
+        _raise_violation(violation)
+
+
 async def _propagate_teacher(
     db: AsyncSession, organization_id: int, link_ids: list[int], teacher_id: int | None
 ) -> None:
@@ -488,7 +635,7 @@ async def create_joint_group(
     # Lock before reading the joined/started facts so a concurrent writer cannot
     # join the same member between validation and insert.
     link_ids = await _link_ids_for_classes(db, organization_id, subject.id, class_ids)
-    await _lock_joint_facts(db, organization_id, link_ids)
+    year = await _lock_joint_facts(db, organization_id, link_ids)
     try:
         facts, links = await _load_facts(db, organization_id, subject, class_ids)
         violation = policy.validate_joint_configuration(
@@ -504,12 +651,18 @@ async def create_joint_group(
             _raise_violation(violation)
 
         link_ids = [link.id for link in links]
+        await _check_module_values(
+            db, organization_id, link_ids, module_ids, module_names, payload.teacher_id
+        )
         group = models.JointLessonGroup(organization_id=organization_id, subject_id=subject.id)
         db.add(group)
         await db.flush()
         await _replace_members(db, organization_id, group.id, link_ids)
         await _replace_modules(db, organization_id, group.id, module_ids)
         await _propagate_teacher(db, organization_id, link_ids, payload.teacher_id)
+        await _project_members(
+            db, organization_id, year, class_ids, subject.id, changed_by_membership_id
+        )
         await record_scheduler_change(
             db,
             organization_id,
@@ -547,7 +700,7 @@ async def update_joint_group(
     eligible_teacher_ids = await _eligible_teacher_ids(db, organization_id, subject.id)
 
     next_link_ids = await _link_ids_for_classes(db, organization_id, subject.id, class_ids)
-    await _lock_joint_facts(db, organization_id, previous_link_ids + next_link_ids)
+    year = await _lock_joint_facts(db, organization_id, previous_link_ids + next_link_ids)
     try:
         facts, links = await _load_facts(db, organization_id, subject, class_ids)
         started = await _started_modules_by_class(
@@ -577,6 +730,9 @@ async def update_joint_group(
             _raise_violation(violation)
 
         next_link_ids = [link.id for link in links]
+        await _check_module_values(
+            db, organization_id, next_link_ids, module_ids, module_names, payload.teacher_id
+        )
         before = _snapshot(
             group.subject_id,
             previous_class_ids,
@@ -586,6 +742,14 @@ async def update_joint_group(
         await _replace_members(db, organization_id, group_id, next_link_ids)
         await _replace_modules(db, organization_id, group_id, module_ids)
         await _propagate_teacher(db, organization_id, next_link_ids, payload.teacher_id)
+        await _project_members(
+            db,
+            organization_id,
+            year,
+            sorted(set(previous_class_ids) | set(class_ids)),
+            group.subject_id,
+            changed_by_membership_id,
+        )
         await record_scheduler_change(
             db,
             organization_id,
@@ -721,6 +885,7 @@ async def get_joint_candidates(
     ).all()
     link_ids = [row.link_id for row in rows]
     selected = await _selected_modules_by_link(db, organization_id, link_ids)
+    module_values = await _module_values_by_link(db, organization_id, link_ids)
     joined = await _joined_group_by_link(db, organization_id, link_ids)
     class_ids = [row.class_id for row in rows]
     started = await _started_modules_by_class(db, organization_id, class_ids, subject.id)
@@ -754,6 +919,7 @@ async def get_joint_candidates(
                 teacher_id=row.teacher_id,
                 selected_module_ids=sorted(selected.get(row.link_id, set())),
                 started_module_ids=sorted(started.get(row.class_id, set())),
+                modules=module_values.get(row.link_id, []),
             )
         )
     return result

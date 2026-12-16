@@ -250,7 +250,7 @@ Ramo: `feat/class-module-selection`. Este PR não muda o que o utilizador vê.
 - **Teste D12:** alterar a seleção com aulas futuras dentro da janela de estabilidade. As futuras excedentárias saem; as passadas e o histórico registado ficam.
 - **Concluído quando:** o cenário passa e o histórico fica intacto.
 - **Depende de:** 2.6.1
-- **Risco D12:** a remoção dentro da janela aplica-se só à atribuição cuja seleção mudou; as atribuições inalteradas mantêm a janela. Uma aula passada que não caiba no currículo selecionado falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`.
+- **Risco D12:** a remoção dentro da janela aplica-se só à atribuição cuja seleção mudou; as atribuições inalteradas mantêm a janela. Uma aula passada sem registo que não caiba no currículo selecionado, ou cujo módulo saiu da atribuição, fica no histórico sem crédito, com a mesma duração e os mesmos módulos, e a proposta mostra um aviso por aula (W11, W22). Só uma aula protegida dentro da janela de estabilidade que não caiba falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`.
 
 ##### 2.6.3 Crédito dos sumários — M
 

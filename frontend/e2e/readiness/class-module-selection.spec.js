@@ -198,4 +198,55 @@ test.describe('Readiness — per-class module selection', () => {
       })
     }
   })
+
+  test('keeps the own teacher of one module after saving and reloading', async ({ page }) => {
+    test.setTimeout(120_000)
+
+    attachRuntimeGuards(page)
+    allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
+    await loginAsAdminReal(page)
+    await goTo(page, '/dashboard')
+
+    const baseClass = await seedMinimalSchedulerInputs(page)
+    const subject = await ensureTwoModuleSubject(page)
+    const selectionClass = await ensureSelectionClass(page, baseClass.course_id, baseClass)
+    const teacher = await grantTeacherCompetency(page, subject.id)
+    const link = await linkSubjectWithTeacher(page, selectionClass.id, subject.id, teacher.teacher_id)
+    const subjectsPath = `/courses/${selectionClass.course_id}/classes/${selectionClass.id}/subjects`
+    const moduleA = link.modules.find((module) => module.name === MODULE_NAMES[0])
+    const classSubjectPath = `/classes/${selectionClass.id}/subjects/${subject.id}`
+    const openValues = async () => {
+      await goTo(page, subjectsPath)
+      await page.getByRole('button', { name: /^Módulos: 2 de 2/ }).click()
+      await page.getByRole('button', { name: 'Professor, horas e ordem por módulo' }).click()
+    }
+
+    try {
+      // The subject has no teacher of its own, so the module teacher is the value that differs.
+      await apiRequest(page, 'PATCH', classSubjectPath, {
+        teacher_id: null,
+        module_ids: link.modules.map((module) => module.id),
+      })
+      await openValues()
+      await page.getByRole('combobox', { name: `Professor de ${MODULE_NAMES[0]}` })
+        .selectOption(String(teacher.teacher_id))
+      const save = page.waitForResponse((response) => (
+        response.url().includes(`/api/v1${classSubjectPath}`) && response.request().method() === 'PATCH'
+      ))
+      await page.getByRole('button', { name: 'Guardar módulos' }).click()
+      expect((await save).ok()).toBeTruthy()
+
+      await openValues()
+      await expect(page.getByRole('combobox', { name: `Professor de ${MODULE_NAMES[0]}` }))
+        .toHaveValue(String(teacher.teacher_id))
+      await expect(page.getByRole('combobox', { name: `Professor de ${MODULE_NAMES[1]}` })).toHaveValue('')
+      await expect(page.getByText('Valores próprios')).toHaveCount(1)
+    } finally {
+      await apiRequest(page, 'PATCH', classSubjectPath, {
+        teacher_id: teacher.teacher_id,
+        module_ids: link.modules.map((module) => module.id),
+        modules: [{ module_id: moduleA.id, teacher_id: null }],
+      })
+    }
+  })
 })

@@ -1,7 +1,7 @@
 from datetime import date
 
 import structlog
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -24,12 +24,26 @@ def _availability_snapshot(rows) -> list[dict]:
     )
 
 
+def _teaches_link(organization_id: int, teacher_id: int):
+    """The teacher of the link, or the owner of one of its selected modules."""
+    owns_a_module = (
+        select(1)
+        .where(
+            models.class_subject_module.c.organization_id == organization_id,
+            models.class_subject_module.c.class_subject_link_id == models.ClassSubjectLink.id,
+            models.class_subject_module.c.teacher_id == teacher_id,
+        )
+        .exists()
+    )
+    return or_(models.ClassSubjectLink.teacher_id == teacher_id, owns_a_module)
+
+
 async def _teacher_is_scheduled(db: AsyncSession, organization_id: int, teacher_id: int) -> bool:
     assignment_id = await db.scalar(
         select(models.ClassSubjectLink.id)
         .where(
             models.ClassSubjectLink.organization_id == organization_id,
-            models.ClassSubjectLink.teacher_id == teacher_id,
+            _teaches_link(organization_id, teacher_id),
         )
         .limit(1)
     )
@@ -313,7 +327,11 @@ async def get_teacher_progress(
     Fonte de verdade: ClassSubjectLink (disciplinas atribuídas à turma
     com professor assignado).
     """
-    from app.services.class_service import _build_subject_with_progress, _selected_module_map
+    from app.services.class_service import (
+        _build_subject_with_progress,
+        _selected_module_map,
+        selected_class_modules,
+    )
 
     teacher_query = select(models.Teacher.id).where(
         models.Teacher.id == teacher_id,
@@ -329,7 +347,7 @@ async def get_teacher_progress(
         .join(models.Class, models.ClassSubjectLink.class_id == models.Class.id)
         .where(
             models.ClassSubjectLink.organization_id == organization_id,
-            models.ClassSubjectLink.teacher_id == teacher_id,
+            _teaches_link(organization_id, teacher_id),
             models.Class.organization_id == organization_id,
         )
         .options(
@@ -400,8 +418,9 @@ async def get_teacher_progress(
         progress_map_for_class = {
             module_id: p for (c_id, module_id), p in progress_map.items() if c_id == link.class_id
         }
-        selected_ids = selected_map.get(link.id, set())
-        selected_modules = [module for module in link.subject.modules if module.id in selected_ids]
+        selected_modules = selected_class_modules(
+            link.subject, selected_map.get(link.id, {}), link.teacher_id
+        )
         subject_data = _build_subject_with_progress(
             link.subject, selected_modules, progress_map_for_class
         )

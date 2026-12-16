@@ -8,7 +8,6 @@ from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
     JointGroupPlan,
-    JointTeacherMismatch,
     build_teaching_units,
 )
 
@@ -253,16 +252,91 @@ def test_units_are_immutable():
         plan.units[0].executed_minutes[1] = 10  # type: ignore[index]
 
 
-def test_teacher_mismatch_raises_a_named_domain_error():
-    assignments = (
-        assignment(1, 10, MKT_MODULES),
-        assignment(2, 20, MAS_MODULES, teacher_id=99),
+OTHER_TEACHER = 99
+
+
+def two_teacher_group():
+    """Class 10 and 20 each have module 1 with one teacher and module 2 with another (W01)."""
+    first, second = (ModuleRequirement(1, 1, REQUIRED),), (ModuleRequirement(2, 2, REQUIRED),)
+    return (
+        (
+            assignment(1, 10, first),
+            assignment(2, 10, second, teacher_id=OTHER_TEACHER),
+            assignment(3, 20, first),
+            assignment(4, 20, second, teacher_id=OTHER_TEACHER),
+        ),
+        (group(1, (1, 2), (1, 2, 3, 4)),),
     )
 
-    with pytest.raises(JointTeacherMismatch) as failure:
+
+def test_two_teachers_of_a_group_plan_one_joint_unit_each_in_parallel():
+    plan = build_teaching_units(*two_teacher_group(), frozenset())
+
+    assert {unit.key for unit in plan.units} == {"J:1:1", "J:1:2"}
+    assert [(unit.teacher_id, unit.class_ids) for unit in plan.units] == [
+        (TEACHER, (10, 20)),
+        (OTHER_TEACHER, (10, 20)),
+    ]
+    assert plan.precedences == ()
+    assert plan.accounting_assignments[plan.unit_ids["J:1:1"]] == (1, 3)
+    assert plan.accounting_assignments[plan.unit_ids["J:1:2"]] == (2, 4)
+
+
+def test_joint_modules_compare_by_hours_and_order_not_by_sequence_number():
+    first = (ModuleRequirement(1, 1, REQUIRED), ModuleRequirement(2, 2, REQUIRED))
+    other_order_numbers = (ModuleRequirement(1, 5, REQUIRED), ModuleRequirement(2, 9, REQUIRED))
+    assignments = (assignment(1, 10, first), assignment(2, 20, other_order_numbers))
+
+    plan = build_teaching_units(assignments, (group(1, (1, 2), (1, 2)),), frozenset())
+
+    assert {unit.key for unit in plan.units} == {"J:1:1"}
+    assert [module.module_id for module in plan.units[0].modules] == [1, 2]
+
+
+def test_joint_modules_in_a_different_order_are_rejected():
+    first = (ModuleRequirement(1, 1, REQUIRED), ModuleRequirement(2, 2, REQUIRED))
+    swapped = (ModuleRequirement(1, 2, REQUIRED), ModuleRequirement(2, 1, REQUIRED))
+    assignments = (assignment(1, 10, first), assignment(2, 20, swapped))
+
+    with pytest.raises(ValueError):
         build_teaching_units(assignments, (group(1, (1, 2), (1, 2)),), frozenset())
 
-    assert failure.value.code == "JOINT_TEACHER_MISMATCH"
+
+def test_joint_module_with_different_hours_in_two_classes_is_rejected():
+    assignments = (
+        assignment(1, 10, (ModuleRequirement(1, 1, REQUIRED),)),
+        assignment(2, 20, (ModuleRequirement(1, 1, REQUIRED - 60),)),
+    )
+
+    with pytest.raises(ValueError):
+        build_teaching_units(assignments, (group(1, (1,), (1, 2)),), frozenset())
+
+
+def test_a_teacher_in_one_class_of_the_group_plans_plainly():
+    assignments = (
+        assignment(1, 10, (ModuleRequirement(1, 1, REQUIRED),)),
+        assignment(2, 20, (ModuleRequirement(1, 1, REQUIRED),), teacher_id=OTHER_TEACHER),
+    )
+
+    plan = build_teaching_units(assignments, (group(1, (1,), (1, 2)),), frozenset())
+
+    assert {unit.key for unit in plan.units} == {"A:1", "A:2"}
+    assert plan.unit_ids == {"A:1": 1, "A:2": 2}
+
+
+def test_lagging_class_of_one_teacher_gets_its_own_deficit_unit():
+    """R33: one teacher took over the module; the classes had given 10 h and 8 h."""
+    module = (ModuleRequirement(1, 1, 1500),)
+    assignments = (
+        assignment(1, 10, module, executed={1: 600}),
+        assignment(2, 20, module, executed={1: 480}),
+    )
+
+    plan = build_teaching_units(assignments, (group(1, (1,), (1, 2)),), frozenset())
+
+    assert unit_by_key(plan, "J:1:1").residual_minutes == 900
+    deficit = unit_by_key(plan, "D:2:1")
+    assert (deficit.class_ids, deficit.residual_minutes) == ((20,), 120)
 
 
 def test_unknown_member_assignment_is_rejected_not_dropped():

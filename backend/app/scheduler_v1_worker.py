@@ -280,6 +280,7 @@ def _build_payload(claim: JobClaim, bundle, result):
             report=result.report,
             evidence=result.evidence,
             diagnoses=result.diagnoses,
+            warnings=bundle.warnings,
         )
     return initial_proposal_payload(
         bundle.snapshot,

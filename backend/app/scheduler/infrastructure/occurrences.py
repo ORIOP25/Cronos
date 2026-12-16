@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -19,11 +20,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.scheduler.domain.debt import DebtOrigin, debt_to_annul_for_retired_modules
+from app.scheduler.domain.debt import (
+    DebtOrigin,
+    debt_to_annul_for_retired_modules,
+    debt_to_move_to_owners,
+)
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     CurricularDebt,
     CurricularDebtRevision,
@@ -46,7 +52,9 @@ from app.scheduler.infrastructure.operations import (
     reverse_lesson_execution,
 )
 from app.scheduler.infrastructure.progress import (
+    ModuleOwners,
     load_active_version_id,
+    load_module_owners,
     load_open_debt,
     load_planning_requirements,
     record_debt,
@@ -63,6 +71,8 @@ DEBT_ORIGIN = "occurrence-debt:{occurrence_id}"
 DEBT_LIKE = "occurrence-debt:%"
 RETIRED_MODULE_ORIGIN = "module-retired:{module_ids}"
 RETIRED_MODULE_REASON = "Módulo retirado da turma: dívida anulada."
+MOVED_MODULE_ORIGIN = "module-moved:{claim_id}"
+MOVED_MODULE_REASON = "Módulo passou para outro professor: dívida acompanha o módulo."
 
 OP_STATE_OPEN = "OPEN_PENDING"
 OP_STATE_GAP = "DECIDED_GAP"
@@ -157,7 +167,7 @@ async def _log_rows(
             models.Teacher,
             and_(
                 models.Teacher.organization_id == organization_id,
-                models.Teacher.id == CurricularAssignment.teacher_id,
+                models.Teacher.id == LESSON_TEACHER_ID,
             ),
         )
         .join(
@@ -1088,15 +1098,21 @@ async def _next_residual_is_joint(
     year_id: int,
     subject_id: int,
     class_id: int,
+    teacher_id: int,
     joint_module_ids: set[int],
 ) -> bool:
-    """True when the class's next unit with missing minutes is a joint module."""
+    """True when the next module with missing minutes of this teacher in the class is joint.
+
+    A class subject has one assignment per teacher, and a substitute takes the
+    minutes of its own assignment only.
+    """
     assignment = await db.scalar(
         select(CurricularAssignment).where(
             CurricularAssignment.organization_id == organization_id,
             CurricularAssignment.school_year_id == year_id,
             CurricularAssignment.class_id == class_id,
             CurricularAssignment.subject_id == subject_id,
+            CurricularAssignment.teacher_id == teacher_id,
         )
     )
     if assignment is None:
@@ -1121,9 +1137,13 @@ async def _joint_residual_minutes(
     year_id: int,
     subject_id: int,
     class_ids: Sequence[int],
+    teacher_id: int,
     joint_module_ids: set[int],
 ) -> int:
-    """Joint residual of the group: requirement minus the joint progress (J14)."""
+    """Joint residual of the group: requirement minus the joint progress (J14).
+
+    Only the assignments of the substitute teacher count, one per member class.
+    """
     assignments = (
         await db.scalars(
             select(CurricularAssignment).where(
@@ -1131,6 +1151,7 @@ async def _joint_residual_minutes(
                 CurricularAssignment.school_year_id == year_id,
                 CurricularAssignment.class_id.in_(sorted(set(class_ids))),
                 CurricularAssignment.subject_id == subject_id,
+                CurricularAssignment.teacher_id == teacher_id,
             )
         )
     ).all()
@@ -1207,9 +1228,10 @@ async def _substitute_exclusions(
                 CurricularAssignment.school_year_id == year.id,
                 CurricularAssignment.class_id == item["class_id"],
                 CurricularAssignment.subject_id == subject_id,
+                CurricularAssignment.teacher_id == teacher_id,
             )
         )
-        if assignment is None or assignment.teacher_id != teacher_id:
+        if assignment is None:
             return [
                 _substitution_exclusion(
                     "not_assigned",
@@ -1225,13 +1247,12 @@ async def _substitute_exclusions(
                     CurricularAssignment.school_year_id == year.id,
                     CurricularAssignment.class_id.in_(class_ids),
                     CurricularAssignment.subject_id == subject_id,
+                    CurricularAssignment.teacher_id == teacher_id,
                 )
             )
         ).all()
         by_class = {row.class_id: row for row in member_assignments}
-        if len(by_class) != len(class_ids) or any(
-            row.teacher_id != teacher_id for row in by_class.values()
-        ):
+        if len(by_class) != len(class_ids):
             return [
                 _substitution_exclusion(
                     "not_assigned",
@@ -1268,7 +1289,7 @@ async def _substitute_exclusions(
             SchedulerLessonV1.organization_id == organization_id,
             SchedulerLessonV1.school_year_id == year.id,
             SchedulerLessonV1.version_id == version.id,
-            CurricularAssignment.teacher_id == teacher_id,
+            LESSON_TEACHER_ID == teacher_id,
             SchedulerLessonV1.school_date == lesson.school_date,
             SchedulerLessonV1.starts_at < lesson.ends_at,
             lesson.starts_at < SchedulerLessonV1.ends_at,
@@ -1354,7 +1375,13 @@ async def _substitute_exclusions(
         if joint_group_id is not None:
             joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
             if await _next_residual_is_joint(
-                db, organization_id, year.id, subject_id, item["class_id"], joint_modules
+                db,
+                organization_id,
+                year.id,
+                subject_id,
+                item["class_id"],
+                teacher_id,
+                joint_modules,
             ):
                 exclusions.append(
                     _substitution_exclusion(
@@ -1405,7 +1432,7 @@ async def _substitute_exclusions(
     joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
     next_flags = [
         await _next_residual_is_joint(
-            db, organization_id, year.id, subject_id, class_id, joint_modules
+            db, organization_id, year.id, subject_id, class_id, teacher_id, joint_modules
         )
         for class_id in class_ids
     ]
@@ -1419,7 +1446,7 @@ async def _substitute_exclusions(
         )
         return exclusions
     residual = await _joint_residual_minutes(
-        db, organization_id, year.id, subject_id, class_ids, joint_modules
+        db, organization_id, year.id, subject_id, class_ids, teacher_id, joint_modules
     )
     if residual < lesson.credit_minutes:
         exclusions.append(
@@ -1481,21 +1508,65 @@ async def _ensure_debt_claim(
     lesson = await db.get(SchedulerLessonV1, log.lesson_id)
     if lesson is None:
         raise _error(404, OCCURRENCE_WITHOUT_LESSON)
-    await record_debt(
-        db,
-        organization_id,
-        school_year_id,
-        item["assignment_db_id"],
-        DebtOrigin(
-            origin=DEBT_ORIGIN.format(occurrence_id=log.id),
-            revision=log.revision,
-            origin_date=lesson.school_date,
-            minutes=lesson.credit_minutes,
-            author_id=membership_id,
-            reason=reason,
-            recorded_at=now_utc,
-        ),
+    origin = DEBT_ORIGIN.format(occurrence_id=log.id)
+    revision = max(log.revision, 1 + await _latest_origin_revision(db, organization_id, origin))
+    owners = await load_module_owners(db, organization_id, item["assignment_db_id"])
+    by_teacher = await _slice_minutes_by_owner(db, organization_id, lesson, owners)
+    for teacher_id, minutes in by_teacher.items():
+        assignment_id = owners.assignment_by_teacher.get(teacher_id, item["assignment_db_id"])
+        await record_debt(
+            db,
+            organization_id,
+            school_year_id,
+            assignment_id,
+            DebtOrigin(
+                origin=origin,
+                revision=revision,
+                origin_date=lesson.school_date,
+                minutes=minutes,
+                author_id=membership_id,
+                reason=reason,
+                recorded_at=now_utc,
+            ),
+        )
+
+
+async def _latest_origin_revision(db: AsyncSession, organization_id: int, origin: str) -> int:
+    """Highest revision any claim of this origin has, in the whole school; 0 without claims."""
+    return (
+        await db.scalar(
+            select(func.coalesce(func.max(CurricularDebt.origin_revision), 0)).where(
+                CurricularDebt.organization_id == organization_id,
+                CurricularDebt.origin == origin,
+            )
+        )
+    ) or 0
+
+
+async def _slice_minutes_by_owner(
+    db: AsyncSession, organization_id: int, lesson: SchedulerLessonV1, owners: ModuleOwners
+) -> dict[int | None, int]:
+    """Minutes of one lesson per teacher that owns its modules now (W05, W07).
+
+    A lesson planned for a former owner owes its debt to whoever owns the module
+    today. One owner takes the whole credit of the lesson; a lesson whose modules
+    have several owners splits by slice minutes. A lesson without slices, or whose
+    module nobody owns, stays under ``None``: the caller keeps its own assignment.
+    """
+    rows = await db.execute(
+        select(SchedulerLessonSliceV1.module_id, func.sum(SchedulerLessonSliceV1.minutes))
+        .where(
+            SchedulerLessonSliceV1.organization_id == organization_id,
+            SchedulerLessonSliceV1.lesson_id == lesson.id,
+        )
+        .group_by(SchedulerLessonSliceV1.module_id)
     )
+    by_owner: dict[int | None, int] = defaultdict(int)
+    for module_id, minutes in rows.all():
+        by_owner[owners.teacher_by_module.get(module_id)] += int(minutes)
+    if len(by_owner) <= 1:
+        return {next(iter(by_owner), None): lesson.credit_minutes}
+    return dict(by_owner)
 
 
 async def _cancel_debt_claim(
@@ -1570,6 +1641,89 @@ async def _retired_minutes_by_lesson(
     return {lesson_id: int(minutes) for lesson_id, minutes in rows.all()}
 
 
+@dataclass(frozen=True)
+class _OpenClaims:
+    """The open debt of one class and subject, with the lesson each claim was raised on."""
+
+    year: models.SchedulerSchoolYear
+    open_by_claim: dict[int, int]
+    claim_assignments: dict[int, int]
+    lesson_by_claim: dict[int, int]
+
+
+async def _load_open_claims(
+    db: AsyncSession, organization_id: int, class_id: int, subject_id: int
+) -> _OpenClaims | None:
+    """None when there is no school year or no open debt."""
+    context = await _active_context(db, organization_id)
+    if context is None:
+        return None
+    year, _, _ = context
+    assignment_ids = (
+        await db.scalars(
+            select(CurricularAssignment.id).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == year.id,
+                CurricularAssignment.class_id == class_id,
+                CurricularAssignment.subject_id == subject_id,
+            )
+        )
+    ).all()
+    if not assignment_ids:
+        return None
+    open_by_claim, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
+    if not open_by_claim:
+        return None
+    debts = (
+        await db.scalars(
+            select(CurricularDebt).where(
+                CurricularDebt.organization_id == organization_id,
+                CurricularDebt.id.in_(list(open_by_claim)),
+            )
+        )
+    ).all()
+    origin_lessons = await _lesson_by_debt_origin(db, organization_id, assignment_ids)
+    lesson_by_claim = {
+        debt.id: origin_lessons[debt.origin] for debt in debts if debt.origin in origin_lessons
+    }
+    return _OpenClaims(year, open_by_claim, claim_assignments, lesson_by_claim)
+
+
+async def _open_debt_in_modules(
+    db: AsyncSession, organization_id: int, claims: _OpenClaims, module_ids: Sequence[int]
+) -> dict[int, int]:
+    """Open minutes per claim that lie in the given modules, claims with none omitted."""
+    in_modules_by_lesson = await _retired_minutes_by_lesson(
+        db, organization_id, list(claims.lesson_by_claim.values()), module_ids
+    )
+    return debt_to_annul_for_retired_modules(
+        claims.open_by_claim,
+        {
+            claim_id: in_modules_by_lesson.get(lesson_id, 0)
+            for claim_id, lesson_id in claims.lesson_by_claim.items()
+        },
+    )
+
+
+async def load_open_debt_by_module(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+    subject_id: int,
+    module_ids: Sequence[int],
+) -> dict[int, int]:
+    """Open debt minutes of one class and subject that lie in each of the given modules."""
+    claims = await _load_open_claims(db, organization_id, class_id, subject_id)
+    if claims is None:
+        return dict.fromkeys(module_ids, 0)
+    return {
+        module_id: sum(
+            (await _open_debt_in_modules(db, organization_id, claims, [module_id])).values()
+        )
+        for module_id in module_ids
+    }
+
+
 async def annul_retired_module_debt(
     db: AsyncSession,
     organization_id: int,
@@ -1585,9 +1739,86 @@ async def annul_retired_module_debt(
     modules, and never more than it still owes. The annulment is an audited
     negative revision, so re-marking the module later cannot bring the debt back.
     """
+    claims = await _load_open_claims(db, organization_id, class_id, subject_id)
+    if claims is None:
+        return
+    annulled = await _open_debt_in_modules(db, organization_id, claims, retired_module_ids)
+    if not annulled:
+        return
+
+    origin = RETIRED_MODULE_ORIGIN.format(
+        module_ids="+".join(str(module_id) for module_id in sorted(retired_module_ids))
+    )
+    now_utc = datetime.now(UTC)
+    for claim_id, minutes in annulled.items():
+        revision = await _next_revision(db, claim_id, origin)
+        await revise_debt(
+            db,
+            organization_id,
+            claims.year.id,
+            claim_id,
+            origin=origin,
+            revision=revision,
+            delta_minutes=-minutes,
+            author_id=membership_id,
+            reason=RETIRED_MODULE_REASON,
+            recorded_at=now_utc,
+        )
+
+    open_after = {
+        claim_id: minutes - annulled.get(claim_id, 0)
+        for claim_id, minutes in claims.open_by_claim.items()
+    }
+    active_version_id = await load_active_version_id(db, organization_id, claims.year.id)
+    for assignment_id in set(claims.claim_assignments.values()):
+        await release_excess_reservations(
+            db, organization_id, claims.year.id, assignment_id, active_version_id, open_after
+        )
+
+
+async def _next_revision(db: AsyncSession, debt_id: int, origin: str) -> int:
+    """Revision number for the next revision of one claim under ``origin``."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(CurricularDebtRevision)
+        .where(
+            CurricularDebtRevision.debt_id == debt_id,
+            CurricularDebtRevision.origin == origin,
+        )
+    )
+    return 1 + count
+
+
+@dataclass(frozen=True)
+class MovedDebt:
+    """Open debt released from a former module owner, to raise again on the new owner."""
+
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    origin: str
+    origin_date: date
+    minutes: int
+
+
+async def release_moved_debt(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+    subject_id: int,
+    *,
+    membership_id: int | None,
+) -> list[MovedDebt]:
+    """Cancel the open debt of one class subject that lies in modules whose owner changed (W05).
+
+    Call it after the new values are written and before the next sync rewrites the
+    requirement rows. Each claim keeps the minutes of its lesson that its own teacher
+    still owns; the rest is cancelled with an audited negative revision, validated
+    against the rows as stored. ``raise_moved_debt`` raises it again after the sync.
+    """
     context = await _active_context(db, organization_id)
     if context is None:
-        return
+        return []
     year, _, _ = context
     assignment_ids = (
         await db.scalars(
@@ -1599,68 +1830,103 @@ async def annul_retired_module_debt(
             )
         )
     ).all()
-    if not assignment_ids:
-        return
     open_by_claim, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
     if not open_by_claim:
-        return
-
+        return []
+    owners = await load_module_owners(db, organization_id, assignment_ids[0])
+    teacher_by_assignment = {aid: teacher for teacher, aid in owners.assignment_by_teacher.items()}
     debts = (
         await db.scalars(
-            select(CurricularDebt).where(
+            select(CurricularDebt)
+            .where(
                 CurricularDebt.organization_id == organization_id,
                 CurricularDebt.id.in_(list(open_by_claim)),
             )
+            .order_by(CurricularDebt.id)
         )
     ).all()
     origin_lessons = await _lesson_by_debt_origin(db, organization_id, assignment_ids)
-    lesson_by_claim = {
-        debt.id: origin_lessons[debt.origin] for debt in debts if debt.origin in origin_lessons
-    }
-    retired_by_lesson = await _retired_minutes_by_lesson(
-        db, organization_id, list(lesson_by_claim.values()), retired_module_ids
-    )
-    retired_by_claim = {
-        claim_id: retired_by_lesson.get(lesson_id, 0)
-        for claim_id, lesson_id in lesson_by_claim.items()
-    }
-    annulled = debt_to_annul_for_retired_modules(open_by_claim, retired_by_claim)
-    if not annulled:
-        return
-
-    origin = RETIRED_MODULE_ORIGIN.format(
-        module_ids="+".join(str(module_id) for module_id in sorted(retired_module_ids))
-    )
     now_utc = datetime.now(UTC)
-    for claim_id, minutes in annulled.items():
-        revision = 1 + await db.scalar(
-            select(func.count())
-            .select_from(CurricularDebtRevision)
-            .where(
-                CurricularDebtRevision.debt_id == claim_id,
-                CurricularDebtRevision.origin == origin,
+    open_after = dict(open_by_claim)
+    moved: list[MovedDebt] = []
+    for debt in debts:
+        lesson = await db.get(SchedulerLessonV1, origin_lessons.get(debt.origin, 0))
+        claim_teacher = teacher_by_assignment.get(claim_assignments[debt.id])
+        if lesson is None or claim_teacher is None:
+            continue
+        by_teacher = await _slice_minutes_by_owner(db, organization_id, lesson, owners)
+        moves = debt_to_move_to_owners(
+            open_by_claim[debt.id],
+            claim_teacher,
+            {teacher: minutes for teacher, minutes in by_teacher.items() if teacher is not None},
+        )
+        moved_origin = MOVED_MODULE_ORIGIN.format(claim_id=debt.id)
+        for teacher_id, minutes in moves.items():
+            await revise_debt(
+                db,
+                organization_id,
+                year.id,
+                debt.id,
+                origin=moved_origin,
+                revision=await _next_revision(db, debt.id, moved_origin),
+                delta_minutes=-minutes,
+                author_id=membership_id,
+                reason=MOVED_MODULE_REASON,
+                recorded_at=now_utc,
+                reconcile=False,
+            )
+            open_after[debt.id] -= minutes
+            moved.append(
+                MovedDebt(class_id, subject_id, teacher_id, debt.origin, debt.origin_date, minutes)
+            )
+    if moved:
+        active_version_id = await load_active_version_id(db, organization_id, year.id)
+        for assignment_id in set(claim_assignments.values()):
+            await release_excess_reservations(
+                db, organization_id, year.id, assignment_id, active_version_id, open_after
+            )
+    return moved
+
+
+async def raise_moved_debt(
+    db: AsyncSession,
+    organization_id: int,
+    moved: Sequence[MovedDebt],
+    *,
+    membership_id: int | None,
+) -> None:
+    """Raise the released debt on the assignment of the new module owner, same origin and date."""
+    context = await _active_context(db, organization_id)
+    if context is None:
+        return
+    year, _, _ = context
+    now_utc = datetime.now(UTC)
+    for debt in moved:
+        assignment_id = await db.scalar(
+            select(CurricularAssignment.id).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == year.id,
+                CurricularAssignment.class_id == debt.class_id,
+                CurricularAssignment.subject_id == debt.subject_id,
+                CurricularAssignment.teacher_id == debt.teacher_id,
             )
         )
-        await revise_debt(
+        if assignment_id is None:
+            raise ValueError("The new owner of a module with open debt has no assignment.")
+        await record_debt(
             db,
             organization_id,
             year.id,
-            claim_id,
-            origin=origin,
-            revision=revision,
-            delta_minutes=-minutes,
-            author_id=membership_id,
-            reason=RETIRED_MODULE_REASON,
-            recorded_at=now_utc,
-        )
-
-    open_after = {
-        claim_id: minutes - annulled.get(claim_id, 0) for claim_id, minutes in open_by_claim.items()
-    }
-    active_version_id = await load_active_version_id(db, organization_id, year.id)
-    for assignment_id in set(claim_assignments.values()):
-        await release_excess_reservations(
-            db, organization_id, year.id, assignment_id, active_version_id, open_after
+            assignment_id,
+            DebtOrigin(
+                origin=debt.origin,
+                revision=1 + await _latest_origin_revision(db, organization_id, debt.origin),
+                origin_date=debt.origin_date,
+                minutes=debt.minutes,
+                author_id=membership_id,
+                reason=MOVED_MODULE_REASON,
+                recorded_at=now_utc,
+            ),
         )
 
 
@@ -1745,6 +2011,7 @@ async def _plan_substitution(
             CurricularAssignment.organization_id == organization_id,
             CurricularAssignment.class_id == item["class_id"],
             CurricularAssignment.subject_id == payload.substitute_subject_id,
+            CurricularAssignment.teacher_id == payload.substitute_teacher_id,
         )
     )
     if assignment is None:

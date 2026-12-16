@@ -456,6 +456,15 @@ class TestClassProgressV1SelectionGuard:
             teacher_id=teacher.id,
         )
         db_session.add(assignment)
+        # A class subject saves its projection at once (W24), so its link has the teacher
+        # of the assignment, as a planned class subject always does.
+        link = await db_session.scalar(
+            select(models.ClassSubjectLink).where(
+                models.ClassSubjectLink.class_id == ctx["class_id"],
+                models.ClassSubjectLink.subject_id == ctx["subject_id"],
+            )
+        )
+        link.teacher_id = teacher.id
         await db_session.flush()
         modules = {
             module.id: module

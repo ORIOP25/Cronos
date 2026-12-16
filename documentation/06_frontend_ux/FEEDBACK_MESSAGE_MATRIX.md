@@ -67,6 +67,9 @@ Other client responses stay in context.
 | Update a class subject's modules | Success | — | Toast, 4 s, one fixed `id` | `ClassSubjects` | — |
 | Update a class subject's modules | Transient failure | Network, 429, 5xx | Toast, 6 s | `ClassSubjects` | Retry |
 | Update a class subject's modules | Server block | `bad_request` and others | Feedback near the checklist | `ClassSubjects` | Fix the selection |
+| Save the teacher, hours and order of modules | Success | — | Toast, 4 s, one fixed `id` | `ClassSubjects` | — |
+| Save the teacher, hours and order of modules | Transient failure | Network, 429, 5xx | Toast, 6 s | `ClassSubjects` | Retry |
+| Save the teacher, hours and order of modules | Server block | `module_hours_below_given`, `module_hours_below_debt`, `joint_module_values_differ`, `teacher_competency_missing`, `teacher_inactive`, `module_order_invalid` | Alert under the module editing | `ClassSubjects` | Change the value |
 | Create or edit a joint group | Success | — | Toast, 4 s | `ClassSubjects` | — |
 | Create or edit a joint group | Transient failure | Network, 429, 5xx | Toast, 6 s | `ClassSubjects` | Retry |
 | Create or edit a joint group | Configuration block | `JOINT_TOO_FEW_CLASSES` and others | Feedback in the modal | `ClassSubjects` | Fix the class or module choice |

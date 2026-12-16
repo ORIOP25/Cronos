@@ -1,14 +1,21 @@
 """Persist audited curricular execution under the school-year state lock."""
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app import models
+from app.scheduler.domain.class_curriculum import (
+    ClassRequirement,
+    replacement_teacher,
+    requirements_by_teacher,
+)
 from app.scheduler.domain.debt import (
     DebtBalance,
     DebtClaim,
@@ -28,6 +35,11 @@ from app.scheduler.domain.demand import (
     remaining_minutes,
 )
 from app.scheduler.domain.projection import ModuleRequirement
+from app.scheduler.infrastructure.class_modules import (
+    ClassSubjectKey,
+    ClassSubjectModules,
+    load_class_modules,
+)
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -477,7 +489,12 @@ async def record_execution(
     """Append one execution and bump revisions in the caller's transaction."""
     state, assignment = await _locked_assignment(db, organization_id, school_year_id, assignment_id)
 
-    await reconcile_assignment_requirements(db, organization_id, assignment.id)
+    await reconcile_assignment_requirements(
+        db,
+        organization_id,
+        assignment.id,
+        crediting={credit.module_id for credit in entry.credits if credit.minutes > 0},
+    )
     modules = await _requirements(db, organization_id, assignment)
 
     stored, credits_by_execution, earlier = await _execution_history(
@@ -865,8 +882,14 @@ async def revise_debt(
     author_id: int,
     reason: str,
     recorded_at,
+    reconcile: bool = True,
 ) -> int:
-    """Append one audited debt revision under the school-year state lock."""
+    """Append one audited debt revision under the school-year state lock.
+
+    ``reconcile=False`` validates against the requirement rows as stored. A caller that
+    already changed the live class values uses it to settle debt before the next sync
+    rewrites those rows (W05).
+    """
     state = await db.scalar(
         select(models.SchedulerSchoolYearState)
         .where(
@@ -933,7 +956,8 @@ async def revise_debt(
     )
     if assignment is None:
         raise ValueError("Debt does not belong to this school year.")
-    await reconcile_assignment_requirements(db, organization_id, assignment.id)
+    if reconcile:
+        await reconcile_assignment_requirements(db, organization_id, assignment.id)
     modules = await _requirements(db, organization_id, assignment)
     stored, _, entries = await _execution_history(db, organization_id, assignment.id)
     debts, revisions, _, settlements = await _debt_history(
@@ -1032,6 +1056,97 @@ async def load_executed_minutes(
     return executed
 
 
+async def load_given_by_module(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    class_id: int,
+    subject_id: int,
+) -> dict[int, int]:
+    """Minutes given in one class and subject per module, over every teacher's assignment."""
+    identifiers = (
+        await db.scalars(
+            select(CurricularAssignment.id).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == school_year_id,
+                CurricularAssignment.class_id == class_id,
+                CurricularAssignment.subject_id == subject_id,
+            )
+        )
+    ).all()
+    given: dict[int, int] = defaultdict(int)
+    for by_module in (await load_executed_minutes(db, organization_id, identifiers)).values():
+        for module_id, minutes in by_module.items():
+            given[module_id] += minutes
+    return dict(given)
+
+
+async def load_late_room(
+    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
+) -> dict[int, dict[int, int]]:
+    """Minutes a lesson can still credit in a module another teacher now owns (W07).
+
+    A lesson planned for the former owner and approved after the module moved still
+    counts in its own module, while the class has hours left in it. Per assignment:
+    module -> required minutes of the class minus the minutes given by every teacher.
+    """
+    identifiers = sorted(set(assignment_ids))
+    teachers, keys, siblings = await _class_subject_assignments(db, organization_id, identifiers)
+    live = await load_class_modules(db, organization_id, keys=set(keys.values()))
+    _apply_replacements(live, teachers, siblings)
+    every_assignment = sorted(
+        {aid for by_teacher in siblings.values() for aid in by_teacher.values()}
+    )
+    executed = await load_executed_minutes(db, organization_id, every_assignment)
+    room: dict[int, dict[int, int]] = {}
+    for assignment_id in identifiers:
+        key = keys.get(assignment_id)
+        if key not in live:
+            continue
+        given: dict[int, int] = defaultdict(int)
+        for aid in siblings[key].values():
+            for module_id, minutes in executed.get(aid, {}).items():
+                given[module_id] += minutes
+        room[assignment_id] = {
+            module.module_id: module.required_minutes - given[module.module_id]
+            for module in live[key].modules
+            if module.selected
+            and module.teacher_id != teachers[assignment_id]
+            and module.required_minutes > given[module.module_id]
+        }
+    return room
+
+
+@dataclass(frozen=True)
+class ModuleOwners:
+    """Who owns each selected module of one class subject, as the next sync leaves it."""
+
+    teacher_by_module: Mapping[int, int]
+    assignment_by_teacher: Mapping[int, int]
+
+
+async def load_module_owners(
+    db: AsyncSession, organization_id: int, assignment_id: int
+) -> ModuleOwners:
+    """Owner teacher of each selected module of this assignment's class subject (W05, W07)."""
+    teachers, keys, siblings = await _class_subject_assignments(
+        db, organization_id, [assignment_id]
+    )
+    key = keys.get(assignment_id)
+    live = await load_class_modules(db, organization_id, keys={key}) if key else {}
+    if key not in live:
+        return ModuleOwners({}, {teachers[assignment_id]: assignment_id} if key else {})
+    _apply_replacements(live, teachers, siblings)
+    return ModuleOwners(
+        {
+            module.module_id: module.teacher_id
+            for module in live[key].modules
+            if module.selected and module.teacher_id is not None
+        },
+        siblings[key],
+    )
+
+
 async def _load_retired_modules(
     db: AsyncSession, organization_id: int, identifiers: Sequence[int]
 ) -> dict[int, frozenset[int]]:
@@ -1050,105 +1165,83 @@ async def _load_retired_modules(
     return {key: frozenset(value) for key, value in retired.items()}
 
 
-async def _planning_targets(
+async def _class_subject_assignments(
     db: AsyncSession, organization_id: int, identifiers: Sequence[int]
-) -> dict[int, tuple[int, int]]:
-    """Class and subject of each assignment, tenant scoped."""
+) -> tuple[dict[int, int], dict[int, ClassSubjectKey], dict[ClassSubjectKey, dict[int, int]]]:
+    """Teacher and class subject of each assignment, with every sibling of that class subject.
+
+    Several teachers can share a class subject, one assignment each. Returns the teacher
+    of every assignment asked for, its class subject, and the assignment of each teacher
+    of that class subject. Tenant scoped.
+    """
+    anchor = aliased(CurricularAssignment)
     rows = (
         await db.execute(
             select(
-                CurricularAssignment.id,
+                anchor.id,
                 CurricularAssignment.class_id,
                 CurricularAssignment.subject_id,
-            ).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.id.in_(identifiers),
-            )
-        )
-    ).all()
-    return {assignment_id: (class_id, subject_id) for assignment_id, class_id, subject_id in rows}
-
-
-async def _live_module_selection(
-    db: AsyncSession,
-    organization_id: int,
-    targets: Mapping[int, tuple[int, int]],
-) -> dict[tuple[int, int], frozenset[int]]:
-    """Selected module ids per live class/subject link at the current grade.
-
-    A key is present exactly when a live link exists, so an empty selection is
-    distinct from an absent link. The selection is authoritative between
-    generations: the projection flag is stale until the next sync.
-    """
-    class_ids = {class_id for class_id, _ in targets.values()}
-    subject_ids = {subject_id for _, subject_id in targets.values()}
-    if not class_ids or not subject_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(
-                models.ClassSubjectLink.class_id,
-                models.ClassSubjectLink.subject_id,
-                models.class_subject_module.c.module_id,
+                CurricularAssignment.id,
+                CurricularAssignment.teacher_id,
             )
             .join(
-                models.Class,
-                (models.Class.organization_id == models.ClassSubjectLink.organization_id)
-                & (models.Class.id == models.ClassSubjectLink.class_id),
-            )
-            .outerjoin(
-                models.class_subject_module,
-                (models.class_subject_module.c.organization_id == organization_id)
-                & (
-                    models.class_subject_module.c.class_subject_link_id
-                    == models.ClassSubjectLink.id
+                CurricularAssignment,
+                and_(
+                    CurricularAssignment.organization_id == anchor.organization_id,
+                    CurricularAssignment.school_year_id == anchor.school_year_id,
+                    CurricularAssignment.class_id == anchor.class_id,
+                    CurricularAssignment.subject_id == anchor.subject_id,
                 ),
             )
-            .where(
-                models.ClassSubjectLink.organization_id == organization_id,
-                models.ClassSubjectLink.class_id.in_(class_ids),
-                models.ClassSubjectLink.subject_id.in_(subject_ids),
-                models.ClassSubjectLink.grade_level == models.Class.grade_level,
-                models.Class.is_archived.is_(False),
-            )
+            .where(anchor.organization_id == organization_id, anchor.id.in_(identifiers))
         )
     ).all()
-    selection: dict[tuple[int, int], set[int]] = {}
-    for class_id, subject_id, module_id in rows:
-        selected = selection.setdefault((class_id, subject_id), set())
-        if module_id is not None:
-            selected.add(module_id)
-    return {key: frozenset(value) for key, value in selection.items()}
+    teachers: dict[int, int] = {}
+    keys: dict[int, ClassSubjectKey] = {}
+    siblings: dict[ClassSubjectKey, dict[int, int]] = defaultdict(dict)
+    for anchor_id, class_id, subject_id, assignment_id, teacher_id in rows:
+        key = (class_id, subject_id)
+        siblings[key][teacher_id] = assignment_id
+        if anchor_id == assignment_id:
+            teachers[anchor_id] = teacher_id
+            keys[anchor_id] = key
+    return teachers, keys, dict(siblings)
 
 
-async def _catalogue_modules(
-    db: AsyncSession, organization_id: int, subject_ids: Sequence[int]
-) -> dict[int, tuple[models.Module, ...]]:
-    if not subject_ids:
-        return {}
-    modules = (
-        await db.scalars(
-            select(models.Module)
-            .where(
-                models.Module.organization_id == organization_id,
-                models.Module.subject_id.in_(subject_ids),
+def _apply_replacements(
+    live: dict[ClassSubjectKey, ClassSubjectModules],
+    teachers: dict[int, int],
+    siblings: dict[ClassSubjectKey, dict[int, int]],
+) -> None:
+    """Read the only assignment of a class subject as the next sync will leave it.
+
+    A new owner of every selected module takes the assignment. A module nobody owns stays
+    with the assignment that exists, so a class subject without a teacher keeps its plan.
+    """
+    for key, by_teacher in siblings.items():
+        if key not in live:
+            continue
+        owner = replacement_teacher(live[key].modules, by_teacher)
+        if owner is not None:
+            (assignment_id,) = by_teacher.values()
+            siblings[key] = {owner: assignment_id}
+            teachers[assignment_id] = owner
+        elif len(by_teacher) == 1:
+            (teacher_id,) = by_teacher
+            modules = tuple(
+                replace(module, teacher_id=teacher_id) if module.teacher_id is None else module
+                for module in live[key].modules
             )
-            .order_by(models.Module.subject_id, models.Module.order, models.Module.id)
-        )
-    ).all()
-    catalogue: dict[int, list[models.Module]] = defaultdict(list)
-    for module in modules:
-        catalogue[module.subject_id].append(module)
-    return {key: tuple(value) for key, value in catalogue.items()}
+            live[key] = replace(live[key], modules=modules)
 
 
-def _catalogue_requirements(
-    catalogue: Mapping[int, Sequence[models.Module]], subject_id: int
-) -> tuple[ModuleRequirement, ...]:
-    return tuple(
-        ModuleRequirement(module.id, module.order + 1, module.required_minutes)
-        for module in catalogue.get(subject_id, ())
-    )
+def _given_by_teacher(
+    siblings: Mapping[int, int], executed: Mapping[int, Mapping[int, int]]
+) -> dict[int, Mapping[int, int]]:
+    return {
+        teacher_id: executed.get(assignment_id, {})
+        for teacher_id, assignment_id in siblings.items()
+    }
 
 
 async def load_planning_requirements(
@@ -1156,157 +1249,183 @@ async def load_planning_requirements(
 ) -> tuple[dict[int, tuple[ModuleRequirement, ...]], dict[int, dict[int, int]]]:
     """Planning view of the requirements plus the executed minutes.
 
-    For a live class/subject link the current selection is authoritative: a
-    catalogue module that is not selected is retired and a reselected module
-    overrides a stale projection flag. An assignment without a live link keeps
-    the projection flag, so removed-assignment and year-reset semantics stay.
-    Every row is replayed with the catalogue minutes, then each retired module
-    is closed at its executed minutes. A retired module without execution leaves
-    the planning view; its history stays in the ledger for the callers that
-    reproduce it.
+    For a live class/subject link the current selection, teachers, hours and order of
+    the class are authoritative: a catalogue module that is not selected is retired,
+    a module owned by another teacher is closed for this one, and a reselected module
+    overrides a stale projection flag. An assignment without a live link keeps the
+    projection flag, so removed-assignment and year-reset semantics stay. Each retired
+    module is closed at its executed minutes and leaves the view when it has none. Its
+    history stays in the ledger for the callers that reproduce it.
     """
     identifiers = sorted(set(assignment_ids))
     if not identifiers:
         return {}, {}
-    requirements = await _load_assignment_requirements(db, organization_id, identifiers)
+    teachers, keys, siblings = await _class_subject_assignments(db, organization_id, identifiers)
+    every_assignment = sorted(
+        {aid for by_teacher in siblings.values() for aid in by_teacher.values()}
+    )
+    requirements = await _load_assignment_requirements(
+        db, organization_id, sorted({*identifiers, *every_assignment})
+    )
     executed = await load_executed_minutes(
-        db, organization_id, identifiers, requirements=requirements
+        db, organization_id, sorted({*identifiers, *every_assignment}), requirements=requirements
     )
-    targets = await _planning_targets(db, organization_id, identifiers)
-    selection = await _live_module_selection(db, organization_id, targets)
-    catalogue = await _catalogue_modules(
-        db, organization_id, [subject_id for _, subject_id in targets.values()]
-    )
-    fallback = [
-        assignment_id
-        for assignment_id in identifiers
-        if targets.get(assignment_id) not in selection
-    ]
+    live = await load_class_modules(db, organization_id, keys=set(keys.values()))
+    _apply_replacements(live, teachers, siblings)
+    fallback = [aid for aid in identifiers if keys.get(aid) not in live]
     retired = await _load_retired_modules(db, organization_id, fallback) if fallback else {}
+    owned: dict[ClassSubjectKey, dict[int, tuple[ClassRequirement, ...]]] = {}
     planning: dict[int, tuple[ModuleRequirement, ...]] = {}
+    minutes_by_assignment: dict[int, dict[int, int]] = {}
     for assignment_id in identifiers:
         completed = executed.get(assignment_id, {})
-        target = targets.get(assignment_id)
-        if target is not None and target in selection:
-            modules = _catalogue_requirements(catalogue, target[1])
-            selected = selection[target]
-            retired_ids = frozenset(
-                module.module_id for module in modules if module.module_id not in selected
+        key = keys.get(assignment_id)
+        if key in live:
+            if key not in owned:
+                given = _given_by_teacher(siblings[key], executed)
+                owned[key] = requirements_by_teacher(
+                    live[key].modules,
+                    given,
+                    {
+                        teacher: {m for m, minutes in by_module.items() if minutes > 0}
+                        for teacher, by_module in given.items()
+                    },
+                )
+            rows = owned[key].get(teachers[assignment_id], ())
+            modules = tuple(
+                ModuleRequirement(row.module_id, row.sequence, row.required_minutes) for row in rows
             )
+            retired_ids = frozenset(row.module_id for row in rows if not row.planned)
         else:
             modules = tuple(requirements.get(assignment_id, ()))
             retired_ids = retired.get(assignment_id, frozenset())
         closed, minutes = close_retired_modules(modules, retired_ids, completed)
         planning[assignment_id] = closed
-        executed[assignment_id] = minutes
-    return planning, executed
+        minutes_by_assignment[assignment_id] = minutes
+    return planning, minutes_by_assignment
 
 
-async def _credited_module_ids(
-    db: AsyncSession, organization_id: int, assignment_id: int
-) -> frozenset[int]:
+async def load_credited_modules(
+    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
+) -> dict[int, set[int]]:
+    """Module IDs with at least one execution credit, per assignment."""
+    credited: dict[int, set[int]] = defaultdict(set)
+    if not assignment_ids:
+        return credited
     rows = (
         await db.execute(
-            select(CurricularExecutionCredit.module_id)
+            select(CurricularExecution.assignment_id, CurricularExecutionCredit.module_id)
             .join(
-                CurricularExecution,
+                CurricularExecutionCredit,
                 CurricularExecutionCredit.execution_id == CurricularExecution.id,
             )
             .where(
                 CurricularExecution.organization_id == organization_id,
-                CurricularExecution.assignment_id == assignment_id,
+                CurricularExecution.assignment_id.in_(assignment_ids),
                 CurricularExecutionCredit.organization_id == organization_id,
             )
             .distinct()
         )
     ).all()
-    return frozenset(module_id for (module_id,) in rows)
+    for assignment_id, module_id in rows:
+        credited[assignment_id].add(module_id)
+    return credited
 
 
-async def _requirement_rows_by_module(
-    db: AsyncSession, organization_id: int, assignment_id: int
-) -> dict[int, CurricularRequirement]:
-    rows = (
-        await db.scalars(
-            select(CurricularRequirement).where(
-                CurricularRequirement.organization_id == organization_id,
-                CurricularRequirement.assignment_id == assignment_id,
+async def store_requirements(
+    db: AsyncSession,
+    organization_id: int,
+    assignment_id: int,
+    desired: Sequence[ClassRequirement],
+) -> bool:
+    """Make the requirement rows of one assignment equal ``desired``. True when it changed."""
+    stored = {
+        row.module_id: row
+        for row in (
+            await db.scalars(
+                select(CurricularRequirement).where(
+                    CurricularRequirement.organization_id == organization_id,
+                    CurricularRequirement.assignment_id == assignment_id,
+                )
             )
-        )
-    ).all()
-    return {row.module_id: row for row in rows}
+        ).all()
+    }
+    changed = False
+    for requirement in desired:
+        row = stored.pop(requirement.module_id, None)
+        if row is None:
+            db.add(
+                CurricularRequirement(
+                    organization_id=organization_id,
+                    assignment_id=assignment_id,
+                    module_id=requirement.module_id,
+                    sequence=requirement.sequence,
+                    required_minutes=requirement.required_minutes,
+                    planned=requirement.planned,
+                )
+            )
+            changed = True
+        elif (row.sequence, row.required_minutes, row.planned) != (
+            requirement.sequence,
+            requirement.required_minutes,
+            requirement.planned,
+        ):
+            row.sequence = requirement.sequence
+            row.required_minutes = requirement.required_minutes
+            row.planned = requirement.planned
+            changed = True
+    for row in stored.values():
+        await db.delete(row)
+        changed = True
+    if changed:
+        await db.flush()
+    return changed
 
 
 async def reconcile_assignment_requirements(
-    db: AsyncSession, organization_id: int, assignment_id: int
+    db: AsyncSession,
+    organization_id: int,
+    assignment_id: int,
+    *,
+    crediting: Collection[int] = (),
 ) -> None:
-    """Persist the current selection as canonical requirement rows for one assignment.
+    """Persist the current class values as canonical requirement rows for one assignment.
 
-    The write path validates credits against persisted rows, but the live
-    selection can be newer than the last projection: a newly selected catalogue
-    module or a reselected module whose uncredited row a prior sync deleted. This
-    applies the projection rules to that one assignment (selected modules become
-    planned catalogue requirements; unselected modules keep execution credit and
-    are dropped otherwise) without a whole-school sync, so an empty link
-    elsewhere never blocks a summary. Assignments without a live link keep their
-    persisted rows untouched.
+    The write path validates credits against persisted rows, but the live selection,
+    teachers, hours and order can be newer than the last projection: a newly selected
+    catalogue module or a reselected module whose uncredited row a prior sync deleted.
+    This applies the projection rules to that one assignment (the modules it owns
+    become planned requirements; modules it gave credit for stay closed; the rest are
+    dropped) without a whole-school sync, so an empty link elsewhere never blocks a
+    summary. Assignments without a live link keep their persisted rows untouched.
     """
     # Sessions run with autoflush off, so pending rows must reach the database
     # before the reads below or they are invisible and inserted twice.
     await db.flush()
-    targets = await _planning_targets(db, organization_id, [assignment_id])
-    target = targets.get(assignment_id)
-    if target is None:
-        return
-    selection = await _live_module_selection(db, organization_id, {assignment_id: target})
-    if target not in selection:
-        return
-    modules = _catalogue_requirements(
-        await _catalogue_modules(db, organization_id, [target[1]]), target[1]
+    teachers, keys, siblings = await _class_subject_assignments(
+        db, organization_id, [assignment_id]
     )
-    selected = selection[target]
-    credited = await _credited_module_ids(db, organization_id, assignment_id)
-    rows = await _requirement_rows_by_module(db, organization_id, assignment_id)
-    changed = False
-    for module in modules:
-        row = rows.pop(module.module_id, None)
-        if module.module_id in selected:
-            if row is None:
-                db.add(
-                    CurricularRequirement(
-                        organization_id=organization_id,
-                        assignment_id=assignment_id,
-                        module_id=module.module_id,
-                        sequence=module.sequence,
-                        required_minutes=module.required_minutes,
-                        planned=True,
-                    )
-                )
-                changed = True
-            elif (
-                row.sequence != module.sequence
-                or row.required_minutes != module.required_minutes
-                or not row.planned
-            ):
-                row.sequence = module.sequence
-                row.required_minutes = module.required_minutes
-                row.planned = True
-                changed = True
-        elif row is not None and module.module_id in credited:
-            if (
-                row.sequence != module.sequence
-                or row.required_minutes != module.required_minutes
-                or row.planned
-            ):
-                row.sequence = module.sequence
-                row.required_minutes = module.required_minutes
-                row.planned = False
-                changed = True
-        elif row is not None:
-            await db.delete(row)
-            changed = True
-    if changed:
-        await db.flush()
+    key = keys.get(assignment_id)
+    if key is None:
+        return
+    live = await load_class_modules(db, organization_id, keys={key})
+    if key not in live:
+        return
+    _apply_replacements(live, teachers, siblings)
+    executed = await load_executed_minutes(db, organization_id, list(siblings[key].values()))
+    credited = await load_credited_modules(db, organization_id, [assignment_id])
+    teacher_id = teachers[assignment_id]
+    late = {
+        module.module_id
+        for module in live[key].modules
+        if module.selected and module.module_id in crediting and module.teacher_id != teacher_id
+    }
+    owned = requirements_by_teacher(
+        live[key].modules,
+        _given_by_teacher(siblings[key], executed),
+        {teacher_id: credited[assignment_id] | late},
+    )
+    await store_requirements(db, organization_id, assignment_id, owned.get(teacher_id, ()))
 
 
 async def load_open_debt(

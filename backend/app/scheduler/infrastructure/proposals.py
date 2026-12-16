@@ -24,6 +24,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
     CurricularDebt,
     SchedulerJobV1,
     SchedulerLessonLogV1,
@@ -165,6 +166,49 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
     return fresh
 
 
+async def _assignment_teachers(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[int, int]:
+    """Current teacher of every assignment, the one a new lesson records."""
+    rows = await db.execute(
+        select(CurricularAssignment.id, CurricularAssignment.teacher_id).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.school_year_id == school_year_id,
+        )
+    )
+    return dict(rows.all())
+
+
+async def _sibling_assignments(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[tuple[int, int], int]:
+    """``(assignment, teacher)`` -> the assignment of that teacher in the same class subject.
+
+    A started lesson keeps its recorded teacher, so it stays on that teacher's assignment
+    and a late log credits the teacher who gave it (F1-W07).
+    """
+    rows = await db.execute(
+        select(
+            CurricularAssignment.id,
+            CurricularAssignment.class_id,
+            CurricularAssignment.subject_id,
+            CurricularAssignment.teacher_id,
+        ).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.school_year_id == school_year_id,
+        )
+    )
+    by_class_subject: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    for assignment_id, class_id, subject_id, teacher_id in rows.all():
+        by_class_subject[(class_id, subject_id)].append((assignment_id, teacher_id))
+    return {
+        (assignment_id, teacher_id): sibling_id
+        for members in by_class_subject.values()
+        for assignment_id, _ in members
+        for sibling_id, teacher_id in members
+    }
+
+
 async def persist_proposal(
     db: AsyncSession,
     *,
@@ -235,6 +279,8 @@ async def persist_proposal(
     db.add(version)
     await db.flush()
     unit_key_by_id = {unit_id: key for key, unit_id in bundle.unit_keys.items()}
+    teacher_by_assignment = await _assignment_teachers(db, organization_id, state.school_year_id)
+    sibling_of = await _sibling_assignments(db, organization_id, state.school_year_id)
     accounting_by_unit_class = {
         (unit_id, bundle.accounting_classes[payer]): payer
         for unit_id, payers in bundle.unit_accounting.items()
@@ -254,13 +300,20 @@ async def persist_proposal(
         source_identity = (
             lesson.source_lesson_id if lesson.source_lesson_id is not None else lesson.lesson_id
         )
-        for accounting_id in accounting_ids:
+        for unit_accounting_id in accounting_ids:
+            accounting_id = (
+                sibling_of.get((unit_accounting_id, lesson.teacher_id), unit_accounting_id)
+                if lesson.teacher_id is not None
+                else unit_accounting_id
+            )
             class_id = bundle.accounting_classes.get(accounting_id)
             row = SchedulerLessonV1(
                 organization_id=organization_id,
                 school_year_id=state.school_year_id,
                 version_id=version.id,
                 assignment_id=accounting_id,
+                # A protected lesson keeps the teacher recorded when it was published (F1-W06).
+                teacher_id=lesson.teacher_id or teacher_by_assignment[accounting_id],
                 stable_key=str(lesson.lesson_id),
                 school_date=lesson.period.school_date,
                 starts_at=lesson.period.start_utc,
@@ -457,6 +510,7 @@ def _unit_context(bundle: SnapshotBundle) -> dict:
             row.assignment_id: row.class_ids for row in bundle.snapshot.assignments
         },
         "accounting_classes": bundle.accounting_classes,
+        "units": {row.assignment_id: row for row in bundle.snapshot.assignments},
     }
 
 
@@ -499,6 +553,7 @@ async def _validate_approval_candidate(
             {row.assignment_id: row for row in bundle.snapshot.assignments},
             bundle.snapshot.executed_minutes,
             now_utc=now_utc,
+            retired_ids=version_lessons.unresolved_identities,
         )
     except ValueError as exc:
         await _mark_stale(
@@ -732,6 +787,7 @@ async def _carry_consumed_lessons(
         {row.assignment_id: row for row in bundle.snapshot.assignments},
         bundle.snapshot.executed_minutes,
         now_utc=now_utc,
+        retired_ids=version_lessons.unresolved_identities,
     )
     consumed_identities = {
         lesson.lesson_id for lesson in consumed if lesson.lesson_id not in candidate_identities
@@ -750,6 +806,7 @@ async def _carry_consumed_lessons(
         )
     ).all()
     previous_ids = [row.id for row in previous_rows]
+    teacher_by_assignment = await _assignment_teachers(db, organization_id, school_year_id)
     slices_by_db_id: dict[int, list[SchedulerLessonSliceV1]] = defaultdict(list)
     if previous_ids:
         for slice_row in (
@@ -773,6 +830,8 @@ async def _carry_consumed_lessons(
             school_year_id=school_year_id,
             version_id=new_version_id,
             assignment_id=row.assignment_id,
+            # History keeps the recorded teacher (F1-I04); old code left it empty.
+            teacher_id=row.teacher_id or teacher_by_assignment[row.assignment_id],
             stable_key=row.stable_key,
             school_date=row.school_date,
             starts_at=row.starts_at,
@@ -810,6 +869,7 @@ async def _check_consumed_history(
     unit_keys=None,
     class_ids_by_unit=None,
     accounting_classes=None,
+    units=None,
 ) -> None:
     """Operational history must match the previous version exactly.
 
@@ -847,6 +907,7 @@ async def _check_consumed_history(
             unit_keys=unit_keys,
             class_ids_by_unit=class_ids_by_unit,
             accounting_classes=accounting_classes,
+            units=units,
         )
     ).lessons
     previous_by_identity = {lesson.lesson_id: lesson for lesson in previous_lessons}

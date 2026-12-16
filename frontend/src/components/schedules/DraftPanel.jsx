@@ -24,6 +24,22 @@ const WARNING_LABELS = {
     'A pesquisa foi interrompida pelo limite de segurança. A proposta é válida, mas pode ser possível melhorá-la.',
 }
 
+const pastLessonsWithoutCreditLabel = (count) => (count === 1
+  ? 'Uma aula passada sem registo ficou no histórico e não conta horas.'
+  : `${count} aulas passadas sem registo ficaram no histórico e não contam horas.`)
+
+// The engine reports PAST_LESSON_WITHOUT_CREDIT once per lesson: show it once, with the count.
+function warningLines(warnings) {
+  const counts = new Map()
+  for (const warning of warnings || []) counts.set(warning, (counts.get(warning) || 0) + 1)
+  return [...counts].map(([warning, count]) => ({
+    warning,
+    text: warning === 'PAST_LESSON_WITHOUT_CREDIT'
+      ? pastLessonsWithoutCreditLabel(count)
+      : WARNING_LABELS[warning] || 'Existem avisos sobre esta proposta.',
+  }))
+}
+
 const avoidableRoomChangesLabel = (count) => (count === 1 ? 'mudança de sala evitável' : 'mudanças de sala evitáveis')
 const homeRoomMissesLabel = (count) => (count === 1 ? 'aula fora da sala da turma' : 'aulas fora da sala da turma')
 const preferenceHoursFormatter = new Intl.NumberFormat('pt-PT', { maximumFractionDigits: 1 })
@@ -165,10 +181,8 @@ const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allo
             </div>
           )}
 
-          {(draft.warnings || []).map((warning) => (
-            <div key={warning} className="small text-warning-emphasis mb-1">
-              {WARNING_LABELS[warning] || 'Existem avisos sobre esta proposta.'}
-            </div>
+          {warningLines(draft.warnings).map(({ warning, text }) => (
+            <div key={warning} className="small text-warning-emphasis mb-1">{text}</div>
           ))}
 
           <CButton

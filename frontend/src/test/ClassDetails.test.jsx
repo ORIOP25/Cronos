@@ -157,6 +157,27 @@ describe('ClassDetails composition', () => {
     expect(mutation.mutate).toHaveBeenCalledWith({ classId: 11, progress: [{ module_id: 21, hours_completed: 10 }] }, expect.any(Object))
   })
 
+  it('shows the teacher of each module, and flags an archived or missing one', () => {
+    const classData = createClassData()
+    const subjects = classData.subjects.map((subject) => (subject.name === 'Zeta'
+      ? {
+        ...subject,
+        modules: [
+          { ...subject.modules[0], teacher_id: 6, teacher_name: 'Rui Costa', teacher_is_active: true },
+          { ...subject.modules[1], teacher_id: 9, teacher_name: 'Eva Dias', teacher_is_active: false },
+        ],
+      }
+      : subject))
+    hooks.classDetails.mockReturnValue({ data: { ...classData, subjects }, isLoading: false, error: null })
+    renderClassDetails()
+    const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const zeta = within(progressCard).getByText('Zeta').closest('details')
+    fireEvent.click(zeta.querySelector('summary'))
+
+    expect(within(zeta).getByText('Rui Costa')).toBeInTheDocument()
+    expect(within(zeta).getByText('Sem professor ativo')).toBeInTheDocument()
+  })
+
   it('saves the header with the course and class from the route', () => {
     const mutation = createMutationState()
     hooks.updateClass.mockReturnValue(mutation)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation, getRoomTypeErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
+import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation, getClassModuleErrorMessage, getRoomTypeErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 
 describe('api error contract', () => {
   it('names teachers with impossible presence using only validated business context', () => {
@@ -250,5 +250,31 @@ describe('room type error messages', () => {
     expect(getApiErrorMessage(inUse)).toBe('Este item está a ser utilizado no horário atual. Remova ou republique o horário primeiro.')
     expect(getApiErrorMessage({ response: { status: 404, data: { detail: { code: 'resource_not_found' } } } }))
       .toBe('O item pedido já não existe ou não está disponível.')
+  })
+})
+
+describe('class module error messages', () => {
+  const moduleError = (detail) => ({ response: { status: 409, data: { detail } } })
+
+  it('names both values when the hours fall below the hours given', () => {
+    const error = moduleError({ code: 'module_hours_below_given', context: { module_id: 4, given_minutes: 750, required_minutes: 600 } })
+
+    expect(getClassModuleErrorMessage(error)).toBe('O módulo já tem 12,5 h dadas e não pode ficar com 10 h.')
+  })
+
+  it('names the hours given, in debt and asked when the hours leave no room for the debt', () => {
+    const error = moduleError({ code: 'module_hours_below_debt', context: { module_id: 4, given_minutes: 600, debt_minutes: 90, required_minutes: 630 } })
+
+    expect(getClassModuleErrorMessage(error)).toBe('O módulo já tem 10 h dadas e 1,5 h em dívida e não pode ficar com 10,5 h.')
+  })
+
+  it('explains joint, inactive and order refusals', () => {
+    expect(getClassModuleErrorMessage(moduleError({ code: 'joint_module_values_differ' }))).toContain('iguais em todas as turmas')
+    expect(getClassModuleErrorMessage(moduleError({ code: 'teacher_inactive' }))).toBe('O professor já não leciona na escola.')
+    expect(getClassModuleErrorMessage(moduleError({ code: 'module_order_invalid' }))).toContain('sem repetir posições')
+  })
+
+  it('falls back to the generic message', () => {
+    expect(getClassModuleErrorMessage(moduleError({ code: 'resource_not_found' }))).toBe(getApiErrorMessage(moduleError({ code: 'resource_not_found' })))
   })
 })

@@ -326,7 +326,7 @@ A remoção dentro da janela aplica-se só à atribuição cuja seleção mudou.
 A mudança existe quando uma slice referencia um módulo que saiu ou deixa de caber no módulo.
 Uma atribuição inalterada mantém a janela completa; o excedente fora da janela é sempre libertado.
 As aulas passadas e o histórico registado (sumários, faltas e créditos) são preservados.
-Uma aula passada que não caiba no currículo selecionado falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`.
+Uma aula passada sem registo que não caiba no currículo selecionado, ou cujo módulo saiu da atribuição, fica no histórico sem crédito, com a mesma duração e os mesmos módulos, e a proposta mostra um aviso por aula (W11, W22). Só uma aula protegida dentro da janela de estabilidade que não caiba falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`.
 
 Confirme que nenhuma validação compara os slices das aulas registadas com os requisitos fechados.
 Uma falta registada num módulo retirado pode ter slices além dos minutos executados.
@@ -470,7 +470,7 @@ Em `backend/tests/unit/test_scheduler_progress_domain.py` ou num ficheiro novo d
 | Retirar um módulo liberta as reservas de recuperação da dívida anulada (D13). | `test_scheduler_v1_class_module_selection.py` |
 | Voltar a marcar um módulo retirado não repõe a dívida anulada (D13). | `test_scheduler_v1_class_module_selection.py` |
 | Retirar um módulo não altera a dívida aberta de outro módulo (D13). | `test_scheduler_v1_class_module_selection.py` |
-| Uma aula passada que não caiba no currículo selecionado falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. | `test_scheduler_v1_class_module_selection.py` |
+| Uma aula passada sem registo que não caiba no currículo selecionado, ou cujo módulo saiu da atribuição, fica no histórico sem crédito, com a mesma duração e os mesmos módulos, e a proposta mostra um aviso por aula (W11, W22). Só uma aula protegida dentro da janela de estabilidade que não caiba falha com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. | `test_scheduler_v1_class_module_selection.py` |
 | As atribuições inalteradas mantêm a janela de estabilidade. | `test_scheduler_lunch_stability_snapshot.py` |
 
 ### Frontend

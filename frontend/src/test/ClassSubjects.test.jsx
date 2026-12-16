@@ -1,6 +1,7 @@
 import { renderWithRouter } from './testUtils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import ClassSubjects from '../pages/ClassSubjects'
 
 const {
@@ -691,5 +692,364 @@ describe('ClassSubjects', () => {
     expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Desfazer' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Dar em conjunto com/ })).not.toBeInTheDocument()
+  })
+
+  describe('per-module teacher, hours and order', () => {
+    const module = (id, order, extra = {}) => ({
+      id,
+      name: `Módulo ${id}`,
+      code: `M${id}`,
+      hours_total: 25,
+      order,
+      selected: true,
+      catalogue_hours_total: 25,
+      catalogue_order: order,
+      teacher_id: 5,
+      teacher_name: 'Ana Silva',
+      teacher_is_active: true,
+      own_teacher_id: null,
+      own_required_minutes: null,
+      own_order: null,
+      ...extra,
+    })
+    const withModules = (modules, subjectExtra = {}) => ({
+      data: {
+        class_name: 'TEE 26/29',
+        course_name: 'Técnico de Eletrónica',
+        grade_level: 10,
+        subjects: [{
+          id: 1, subject_id: 1, subject_name: 'Português', room_type: { id: 1, name: 'Normal', is_normal: true },
+          teacher_id: 5, teacher_name: 'Ana Silva', modules, ...subjectExtra,
+        }],
+      },
+      error: null,
+      isLoading: false,
+    })
+    const teachers = [
+      { id: 5, name: 'Ana Silva', current_classes_count: 0 },
+      { id: 6, name: 'Rui Costa', current_classes_count: 1 },
+    ]
+    const openPanel = () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Módulos: / }))
+      return document.getElementById('class-subject-modules-1')
+    }
+    const openEditor = () => {
+      const panel = openPanel()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Professor, horas e ordem por módulo' }))
+      return panel
+    }
+
+    beforeEach(() => {
+      eligibleTeachersMock.mockReturnValue({ data: teachers, isLoading: false })
+    })
+
+    it('adds nothing to the common case until the editing is opened', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openPanel()
+
+      expect(within(panel).queryByText('Valores próprios')).not.toBeInTheDocument()
+      expect(within(panel).queryByRole('combobox')).not.toBeInTheDocument()
+      expect(within(panel).queryByRole('spinbutton')).not.toBeInTheDocument()
+      expect(within(panel).getByRole('button', { name: 'Professor, horas e ordem por módulo' }))
+        .toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('marks a module with own values without opening the editing', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0),
+        module(12, 1, { own_required_minutes: 600, hours_total: 10 }),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openPanel()
+
+      expect(within(panel).getAllByText('Valores próprios')).toHaveLength(1)
+    })
+
+    it('says that an empty value inherits and offers only the teachers of the subject', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+
+      expect(within(panel).getByText(/vazio usa o professor da disciplina e as horas do catálogo/i)).toBeInTheDocument()
+      const select = within(panel).getByRole('combobox', { name: 'Professor de Módulo 11' })
+      expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual([
+        'Professor da disciplina (Ana Silva)',
+        'Ana Silva',
+        'Rui Costa',
+      ])
+      expect(select).toHaveValue('')
+      const hours = within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 11' })
+      expect(hours).toHaveValue(null)
+      expect(hours).toHaveAttribute('placeholder', '25')
+    })
+
+    it('shows the own teacher and hours of a module', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0, {
+          own_teacher_id: 6, teacher_id: 6, teacher_name: 'Rui Costa',
+          own_required_minutes: 750, hours_total: 12.5,
+        }),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+
+      expect(within(panel).getByRole('combobox', { name: 'Professor de Módulo 11' })).toHaveValue('6')
+      expect(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 11' })).toHaveValue(12.5)
+    })
+
+    it('saves only the fields that changed, in minutes', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+      fireEvent.change(within(panel).getByRole('combobox', { name: 'Professor de Módulo 12' }), { target: { value: '6' } })
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 12' }), { target: { value: '12.5' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 12, teacher_id: 6, required_minutes: 750 }] },
+        expect.any(Object),
+      )
+    })
+
+    it('returns a module to the inherited values with null', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0, {
+          own_teacher_id: 6, teacher_id: 6, teacher_name: 'Rui Costa',
+          own_required_minutes: 600, hours_total: 10,
+        }),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Repor valores herdados de Módulo 11' }))
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 11, teacher_id: null, required_minutes: null }] },
+        expect.any(Object),
+      )
+    })
+
+    it('does not offer to save when nothing changed', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+
+      expect(within(panel).getByRole('button', { name: 'Guardar módulos' })).toBeDisabled()
+    })
+
+    it('blocks hours that are not above zero', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 11' }), { target: { value: '0' } })
+
+      expect(within(panel).getByRole('button', { name: 'Guardar módulos' })).toBeDisabled()
+      expect(within(panel).getByText('Indique horas acima de zero.')).toBeInTheDocument()
+    })
+
+    it('saves an own order for every selected module with the move buttons', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1), module(13, 2, { selected: false })]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Definir a ordem nesta turma' }))
+      fireEvent.click(within(panel).getByRole('button', { name: 'Subir Módulo 12' }))
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        {
+          classId: 11,
+          subjectId: 1,
+          modules: [{ module_id: 11, order: 1 }, { module_id: 12, order: 0 }],
+        },
+        expect.any(Object),
+      )
+    })
+
+    it('returns every module to the catalogue order with null', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 1, { own_order: 1 }),
+        module(12, 0, { own_order: 0 }),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Voltar à ordem do catálogo' }))
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 12, order: null }, { module_id: 11, order: null }] },
+        expect.any(Object),
+      )
+    })
+
+    it('shows Sem professor ativo for an archived teacher and Sem professor for none', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0, { teacher_is_active: false, own_teacher_id: 9, teacher_id: 9, teacher_name: 'Eva Dias' }),
+        module(12, 1, { teacher_id: null, teacher_name: null, teacher_is_active: null }),
+      ], { teacher_id: null, teacher_name: null }))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+
+      const first = within(panel).getByText('Módulo 11').closest('[data-module-row]')
+      const second = within(panel).getByText('Módulo 12').closest('[data-module-row]')
+      expect(within(first).getByText('Sem professor ativo')).toBeInTheDocument()
+      expect(within(second).getByText('Sem professor')).toBeInTheDocument()
+      expect(within(first).getByRole('combobox', { name: 'Professor de Módulo 11' })).toHaveValue('9')
+    })
+
+    it('warns about an archived teacher in the checklist as well', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0, { teacher_is_active: false, own_teacher_id: 9, teacher_id: 9, teacher_name: 'Eva Dias' }),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openPanel()
+
+      expect(within(panel).getByText('Sem professor ativo')).toBeInTheDocument()
+    })
+
+    it.each([
+      [
+        { code: 'module_hours_below_given', context: { module_id: 11, given_minutes: 750, required_minutes: 600 } },
+        'O módulo já tem 12,5 h dadas e não pode ficar com 10 h.',
+      ],
+      [{ code: 'joint_module_values_differ', context: { module_id: 11 } }, /têm de ser iguais em todas as turmas/],
+      [{ code: 'teacher_competency_missing' }, /não tem competência/],
+      [{ code: 'teacher_inactive' }, /já não leciona na escola/],
+      [{ code: 'module_order_invalid' }, /ordem de todos os módulos, sem repetir/],
+    ])('shows the refusal %o in Portuguese beside the editing', async (detail, expected) => {
+      const error = { response: { status: 400, data: { detail } } }
+      updateClassSubjectMock.mockReturnValue({
+        ...mutationMock(),
+        mutate: (_payload, options) => options.onError(error),
+      })
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />, { withToaster: true })
+
+      const panel = openEditor()
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 11' }), { target: { value: '10' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(await within(panel).findByRole('alert')).toHaveTextContent(expected)
+      expect(document.querySelector('[data-rht-toaster]')).toBeEmptyDOMElement()
+    })
+
+    it('closes the editing and confirms after a successful save', async () => {
+      updateClassSubjectMock.mockReturnValue({
+        ...mutationMock(),
+        mutate: (_payload, options) => options.onSuccess(),
+      })
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0)]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />, { withToaster: true })
+
+      const panel = openEditor()
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 11' }), { target: { value: '10' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+
+      expect(await within(document.querySelector('[data-rht-toaster]')).findByText('Módulos atualizados.')).toBeInTheDocument()
+      expect(within(panel).getByRole('button', { name: 'Professor, horas e ordem por módulo' }))
+        .toHaveAttribute('aria-expanded', 'false')
+    })
+
+    const reloadWith = (view, modules) => {
+      useClassSubjectsMock.mockReturnValue(withModules(modules))
+      view.rerender(<MemoryRouter><ClassSubjects courseIdOverride="9" classIdOverride="11" /></MemoryRouter>)
+    }
+
+    it('keeps the editor working when another module is ticked while it is open', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1, { selected: false })]))
+      const view = renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+      const panel = openEditor()
+
+      reloadWith(view, [module(11, 0), module(12, 1)])
+
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 12' }), { target: { value: '12.5' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 12, required_minutes: 750 }] },
+        expect.any(Object),
+      )
+    })
+
+    it('puts a module ticked while the order is open last, and drops an unticked one', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 1, { own_order: 1 }),
+        module(12, 0, { own_order: 0 }),
+        module(13, 2, { selected: false }),
+      ]))
+      const view = renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+      const panel = openEditor()
+
+      reloadWith(view, [
+        module(11, 1, { own_order: 1 }),
+        module(12, 0, { own_order: 0, selected: false }),
+        module(13, 2),
+      ])
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 11, order: 0 }, { module_id: 13, order: 1 }] },
+        expect.any(Object),
+      )
+    })
+
+    it('shows the values as text without edit permission', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 0, { own_required_minutes: 600, hours_total: 10 }),
+        module(12, 1),
+      ]))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" readOnly />)
+
+      const panel = openEditor()
+
+      expect(within(panel).queryByRole('combobox')).not.toBeInTheDocument()
+      expect(within(panel).queryByRole('spinbutton')).not.toBeInTheDocument()
+      expect(within(panel).queryByRole('button', { name: 'Guardar módulos' })).not.toBeInTheDocument()
+      const first = within(panel).getByText('Módulo 11').closest('[data-module-row]')
+      expect(first).toHaveTextContent('Ana Silva · 10 h')
+    })
+
+    it('tells that the change of a joint module reaches every class', () => {
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1)], {
+        joint_group: {
+          id: 3, subject_id: 1, subject_name: 'Português', teacher_id: 5, module_ids: [11],
+          classes: [
+            { class_id: 11, class_name: '10.º MKT', course_abbreviation: 'MKT', grade_level: 10 },
+            { class_id: 12, class_name: '10.º MAS', course_abbreviation: 'MAS', grade_level: 10 },
+          ],
+        },
+      }))
+      renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+
+      const panel = openEditor()
+
+      const first = within(panel).getByText('Módulo 11').closest('[data-module-row]')
+      const second = within(panel).getByText('Módulo 12').closest('[data-module-row]')
+      expect(first).toHaveTextContent('Aula conjunta: vale para 10.º MAS.')
+      expect(second).not.toHaveTextContent('Aula conjunta')
+    })
   })
 })

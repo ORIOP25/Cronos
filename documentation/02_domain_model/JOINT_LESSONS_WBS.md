@@ -415,7 +415,7 @@ Spec: [Snapshot](JOINT_LESSONS_TECH_SPEC.md#snapshot).
 ##### 3.2.3 Aulas irmãs e associação à unidade — G
 
 - **Entregável:** o carregamento agrupa as linhas por `(version_id, stable_key)` e associa cada grupo pela chave.
-- **Teste primeiro:** uma aula protegida com uma chave que já não existe levanta `JOINT_PUBLISHED_LESSONS_CONFLICT`.
+- **Teste primeiro:** uma aula protegida com uma chave que já não existe levanta `JOINT_PUBLISHED_LESSONS_CONFLICT` só quando não há unidade com as mesmas turmas e módulos (S10b, W23).
 - **Concluído quando:** aulas irmãs diferentes ou retiradas em parte levantam `JOINT_LESSON_INCONSISTENT`. Uma aula editável sem unidade só emparelha identidades.
 - **Depende de:** 3.2.1
 

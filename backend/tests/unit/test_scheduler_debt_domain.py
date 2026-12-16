@@ -10,6 +10,7 @@ from app.scheduler.domain.debt import (
     DebtSettlement,
     RecoveryAllocation,
     debt_to_annul_for_retired_modules,
+    debt_to_move_to_owners,
     reconcile_debt,
     settlements_for_positive_credit,
 )
@@ -202,3 +203,21 @@ def test_settled_debt_on_a_retired_lesson_annuls_only_what_is_still_open():
 
 def test_debt_without_retired_minutes_is_not_annulled():
     assert debt_to_annul_for_retired_modules({1: 50}, {}) == {}
+
+
+def test_debt_moves_only_the_minutes_of_modules_other_owners_have_now():
+    assert debt_to_move_to_owners(60, 1, {1: 20, 2: 40}) == {2: 40}
+
+
+def test_debt_that_its_own_owner_keeps_does_not_move():
+    assert debt_to_move_to_owners(60, 1, {1: 60}) == {}
+
+
+def test_debt_never_moves_more_than_is_still_open():
+    assert debt_to_move_to_owners(30, 1, {2: 60}) == {2: 30}
+    assert debt_to_move_to_owners(30, 1, {2: 20, 3: 40}) == {2: 20, 3: 10}
+
+
+def test_debt_that_its_own_owner_still_covers_does_not_move_again():
+    assert debt_to_move_to_owners(30, 1, {1: 30, 2: 30}) == {}
+    assert debt_to_move_to_owners(40, 1, {1: 30, 2: 30}) == {2: 10}

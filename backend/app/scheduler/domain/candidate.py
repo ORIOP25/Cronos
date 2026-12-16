@@ -8,7 +8,7 @@ philosophy-free data only; no clock, database, solver or environment access.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -278,6 +278,86 @@ def split_consumed_lessons(
             for slice_ in lesson.slices:
                 cursor[slice_.module_id] = cursor.get(slice_.module_id, 0) + slice_.credit_minutes
     return tuple(consumed), tuple(active)
+
+
+def split_uncredited_lessons(
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+    executed: Mapping[int, Mapping[int, int]],
+) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
+    """Split past unlogged lessons into ``(credited, uncredited)``.
+
+    A past lesson earns credit while the curriculum of its assignment still has
+    room for it, oldest first. A lesson beyond that room (the assignment closed
+    or shrank) is history without credit: it is kept, it never counts. So is a
+    lesson with a slice of a module the assignment no longer holds: it keeps its
+    slices, because a started lesson is never re-projected onto another module.
+    """
+    by_assignment: dict[int, list[ScheduledLesson]] = {}
+    for lesson in lessons:
+        by_assignment.setdefault(lesson.assignment_id, []).append(lesson)
+    credited: list[ScheduledLesson] = []
+    uncredited: list[ScheduledLesson] = []
+    for assignment_id, rows in by_assignment.items():
+        assignment = assignments.get(assignment_id)
+        if assignment is None:
+            credited.extend(rows)
+            continue
+        room = sum(module.required_minutes for module in assignment.modules) - sum(
+            executed.get(assignment_id, {}).values()
+        )
+        held = {module.module_id for module in assignment.modules}
+        for lesson in sorted(
+            rows, key=lambda row: (row.period.school_date, row.period.start_utc, row.lesson_id)
+        ):
+            if lesson.credit_minutes > room or any(
+                piece.module_id not in held for piece in lesson.slices
+            ):
+                uncredited.append(lesson)
+                continue
+            room -= lesson.credit_minutes
+            credited.append(lesson)
+    return tuple(credited), tuple(uncredited)
+
+
+def hand_over_future_lessons(
+    lessons: Sequence[ScheduledLesson],
+    unit_teachers: Mapping[int, int],
+    *,
+    now_utc: datetime,
+) -> tuple[ScheduledLesson, ...]:
+    """Future lessons recorded with a former teacher pass to the current teacher of their unit.
+
+    A lesson that starts after ``now_utc`` keeps its slot and loses the recorded
+    teacher, so the unit's current teacher gives it (F1-W06). That teacher may
+    already have another lesson at the same time: the lesson is then released.
+    Of two handed-over lessons that collide, the earlier one stays.
+    """
+    handed = {
+        lesson.lesson_id: lesson
+        for lesson in lessons
+        if lesson.teacher_id is not None and lesson.period.start_utc > now_utc
+    }
+    busy: dict[int, list[Period]] = {}
+    for lesson in lessons:
+        teacher_id = lesson.teacher_id or unit_teachers.get(lesson.assignment_id)
+        if lesson.lesson_id not in handed and teacher_id is not None:
+            busy.setdefault(teacher_id, []).append(lesson.period)
+    released: set[int] = set()
+    for lesson in sorted(handed.values(), key=lambda row: (row.period.start_utc, row.lesson_id)):
+        periods = busy.setdefault(unit_teachers[lesson.assignment_id], [])
+        if any(
+            lesson.period.start_utc < other.end_utc and other.start_utc < lesson.period.end_utc
+            for other in periods
+        ):
+            released.add(lesson.lesson_id)
+        else:
+            periods.append(lesson.period)
+    return tuple(
+        replace(lesson, teacher_id=None) if lesson.lesson_id in handed else lesson
+        for lesson in lessons
+        if lesson.lesson_id not in released
+    )
 
 
 def _validate_protected_lessons(

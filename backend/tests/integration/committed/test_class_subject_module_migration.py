@@ -147,10 +147,15 @@ def test_selection_table_matches_the_tenant_contract(clean_database):
                 ("organization_id", "id"),
             ),
             (("organization_id", "module_id"), "module", ("organization_id", "id")),
+            (("organization_id", "teacher_id"), "teacher", ("organization_id", "id")),
         }
         assert {
             tuple(index["column_names"]) for index in inspector.get_indexes(SELECTION_TABLE)
-        } == {("organization_id",), ("organization_id", "module_id")}
+        } == {
+            ("organization_id",),
+            ("organization_id", "module_id"),
+            ("organization_id", "teacher_id"),
+        }
 
         rowsecurity = connection.execute(
             text(
@@ -179,7 +184,7 @@ def test_selection_table_matches_the_tenant_contract(clean_database):
                 "has_table_privilege('cronos_app', 'public.class_subject_module', 'UPDATE')"
             )
         ).one()
-        assert grants == (True, True, True, False)
+        assert grants == (True, True, True, True)
 
         planned = {
             column["name"]: column for column in inspector.get_columns("curricular_requirement")

@@ -10,19 +10,31 @@ transaction.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection, Iterable
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.scheduler.domain.class_curriculum import replacement_teacher, requirements_by_teacher
+from app.scheduler.infrastructure.class_modules import (
+    ClassSubjectKey,
+    ClassSubjectModules,
+    load_class_modules,
+)
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
     CurricularExecution,
-    CurricularExecutionCredit,
     CurricularRequirement,
     SchedulerLessonV1,
     SchedulerRecoveryReservationV1,
+)
+from app.scheduler.infrastructure.occurrences import raise_moved_debt, release_moved_debt
+from app.scheduler.infrastructure.progress import (
+    load_credited_modules,
+    load_executed_minutes,
+    store_requirements,
 )
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 
@@ -31,165 +43,138 @@ async def sync_curricular_projection(
     db: AsyncSession,
     organization_id: int,
     school_year: models.SchedulerSchoolYear,
+    *,
+    keys: Collection[ClassSubjectKey] | None = None,
 ) -> int:
     """Upsert live class/subject links and drop projections that no longer apply.
 
-    Each link projects only its selected modules. A retired module (left the
-    selection) is closed in place when it keeps execution credit, so the ledger
+    ``keys`` limits the work to those class and subject pairs (W24). A pair whose
+    selection is empty is then left out of the plan instead of failing, because the
+    edit that is saving it may be the one that selects the first module.
+
+    Each module of a link has its own teacher, hours and order (read through
+    ``class_modules``), so a link projects one assignment per teacher that owns a
+    selected module. A retired module (left the selection) or one that moved to
+    another teacher is closed in place when it keeps execution credit, so the ledger
     stays replayable; without credit its requirement is dropped. A link with a
     teacher and no selected module cannot reach the solver and fails here.
     """
-    link_rows = (
-        await db.execute(
-            select(models.ClassSubjectLink, models.Class.name)
-            .join(
-                models.Class,
-                (models.Class.organization_id == models.ClassSubjectLink.organization_id)
-                & (models.Class.id == models.ClassSubjectLink.class_id),
-            )
-            .where(
-                models.ClassSubjectLink.organization_id == organization_id,
-                models.ClassSubjectLink.teacher_id.is_not(None),
-                models.ClassSubjectLink.grade_level == models.Class.grade_level,
-                models.Class.is_archived.is_(False),
-                models.Class.start_year <= school_year.start_date.year,
-                models.Class.end_year >= school_year.start_date.year,
-            )
-            .order_by(models.ClassSubjectLink.class_id, models.ClassSubjectLink.subject_id)
-        )
-    ).all()
-    modules_by_subject: dict[int, list[models.Module]] = defaultdict(list)
-    selected_by_link: dict[int, set[int]] = defaultdict(set)
-    subject_names: dict[int, str] = {}
-    if link_rows:
-        link_ids = [link.id for link, _ in link_rows]
-        subject_ids = {link.subject_id for link, _ in link_rows}
-        modules = (
-            await db.scalars(
-                select(models.Module)
-                .where(
-                    models.Module.organization_id == organization_id,
-                    models.Module.subject_id.in_(subject_ids),
-                )
-                .order_by(models.Module.subject_id, models.Module.order, models.Module.id)
-            )
-        ).all()
-        for module in modules:
-            modules_by_subject[module.subject_id].append(module)
-        subject_names = dict(
-            (
-                await db.execute(
-                    select(models.Subject.id, models.Subject.name).where(
-                        models.Subject.organization_id == organization_id,
-                        models.Subject.id.in_(subject_ids),
-                    )
-                )
-            ).all()
-        )
-        for link_id, module_id in (
-            await db.execute(
-                select(
-                    models.class_subject_module.c.class_subject_link_id,
-                    models.class_subject_module.c.module_id,
-                ).where(
-                    models.class_subject_module.c.organization_id == organization_id,
-                    models.class_subject_module.c.class_subject_link_id.in_(link_ids),
-                )
-            )
-        ).all():
-            selected_by_link[link_id].add(module_id)
-
-    link_by_key = {(link.class_id, link.subject_id): link for link, _ in link_rows}
-    live: dict[tuple[int, int], tuple[list[models.Module], set[int]]] = {}
-    for link, class_name in link_rows:
-        subject_modules = modules_by_subject.get(link.subject_id) or []
-        selected_ids = selected_by_link.get(link.id, set())
-        if not any(module.id in selected_ids for module in subject_modules):
+    # Sessions run with autoflush off: pending link and selection changes must reach the
+    # database before the reader selects columns from it.
+    await db.flush()
+    if keys is not None and not keys:
+        return 0
+    class_subjects = await load_class_modules(
+        db, organization_id, keys=keys, year_start=school_year.start_date.year
+    )
+    live: dict[ClassSubjectKey, ClassSubjectModules] = {}
+    for key, class_subject in class_subjects.items():
+        if not class_subject.has_teacher:
+            continue
+        if not class_subject.selected:
+            if keys is not None:
+                continue
             raise SnapshotConfigurationError(
                 "CLASS_SUBJECT_WITHOUT_MODULES",
-                f"A turma {class_name} tem a disciplina "
-                f"{subject_names.get(link.subject_id, link.subject_id)} sem módulos "
+                f"A turma {class_subject.class_name} tem a disciplina "
+                f"{class_subject.subject_name} sem módulos "
                 "selecionados. Remova a disciplina ou selecione pelo menos um módulo.",
-                public_context={"class_id": link.class_id, "subject_id": link.subject_id},
+                public_context={"class_id": key[0], "subject_id": key[1]},
             )
-        live[(link.class_id, link.subject_id)] = (subject_modules, selected_ids)
+        live[key] = class_subject
 
-    assignments = {
-        (row.class_id, row.subject_id): row
-        for row in (
-            await db.scalars(
-                select(CurricularAssignment).where(
-                    CurricularAssignment.organization_id == organization_id,
-                    CurricularAssignment.school_year_id == school_year.id,
-                )
-            )
-        ).all()
-    }
-    for key, link in link_by_key.items():
+    assignment_query = select(CurricularAssignment).where(
+        CurricularAssignment.organization_id == organization_id,
+        CurricularAssignment.school_year_id == school_year.id,
+    )
+    if keys is not None:
+        assignment_query = assignment_query.where(
+            tuple_(CurricularAssignment.class_id, CurricularAssignment.subject_id).in_(list(keys))
+        )
+    by_key: dict[ClassSubjectKey, dict[int, CurricularAssignment]] = defaultdict(dict)
+    for row in (await db.scalars(assignment_query)).all():
+        by_key[(row.class_id, row.subject_id)][row.teacher_id] = row
+    for key, class_subject in live.items():
+        _move_the_only_assignment(by_key[key], class_subject)
+
+    every_assignment = [row.id for rows in by_key.values() for row in rows.values()]
+    executed = await load_executed_minutes(db, organization_id, every_assignment)
+    credited = await load_credited_modules(db, organization_id, every_assignment)
+    for key, assignments in by_key.items():
         if key not in live:
+            await _drop_unused(db, organization_id, assignments.values())
             continue
-        assignment = assignments.get(key)
-        if assignment is None:
+        owned = requirements_by_teacher(
+            live[key].modules,
+            {teacher_id: executed.get(row.id, {}) for teacher_id, row in assignments.items()},
+            {teacher_id: credited.get(row.id, set()) for teacher_id, row in assignments.items()},
+        )
+        for teacher_id in owned.keys() - assignments.keys():
             assignment = CurricularAssignment(
                 organization_id=organization_id,
                 school_year_id=school_year.id,
                 class_id=key[0],
                 subject_id=key[1],
-                teacher_id=link.teacher_id,
+                teacher_id=teacher_id,
             )
             db.add(assignment)
-            await db.flush()
-            assignments[key] = assignment
-        elif assignment.teacher_id != link.teacher_id:
-            assignment.teacher_id = link.teacher_id
-
-    assignment_by_id = {row.id: row for row in assignments.values()}
-    requirement_rows = (
-        await db.scalars(
-            select(CurricularRequirement).where(
-                CurricularRequirement.organization_id == organization_id,
-                CurricularRequirement.assignment_id.in_(list(assignment_by_id)),
-            )
+            assignments[teacher_id] = assignment
+        await db.flush()
+        for teacher_id, assignment in assignments.items():
+            await store_requirements(db, organization_id, assignment.id, owned.get(teacher_id, ()))
+        await _drop_unused(
+            db,
+            organization_id,
+            [row for teacher_id, row in assignments.items() if teacher_id not in owned],
         )
-    ).all()
-    requirements: dict[int, dict[int, CurricularRequirement]] = defaultdict(dict)
-    for requirement in requirement_rows:
-        requirements[requirement.assignment_id][requirement.module_id] = requirement
-    credited = await _credited_modules(db, organization_id, list(assignment_by_id))
+    await db.flush()
+    return len(live)
 
-    for (class_id, subject_id), (subject_modules, selected_ids) in live.items():
-        assignment = assignments[(class_id, subject_id)]
-        stored = requirements[assignment.id]
-        has_credit = credited.get(assignment.id, set())
-        for module in subject_modules:
-            requirement = stored.get(module.id)
-            sequence = module.order + 1
-            if module.id in selected_ids:
-                if requirement is None:
-                    db.add(
-                        CurricularRequirement(
-                            organization_id=organization_id,
-                            assignment_id=assignment.id,
-                            module_id=module.id,
-                            sequence=sequence,
-                            required_minutes=module.required_minutes,
-                            planned=True,
-                        )
-                    )
-                else:
-                    requirement.sequence = sequence
-                    requirement.required_minutes = module.required_minutes
-                    requirement.planned = True
-            elif requirement is not None and module.id in has_credit:
-                requirement.sequence = sequence
-                requirement.required_minutes = module.required_minutes
-                requirement.planned = False
-            elif requirement is not None:
-                await db.delete(requirement)
 
-    for key, assignment in assignments.items():
-        if key in live:
-            continue
+async def project_with_moved_debt(
+    db: AsyncSession,
+    organization_id: int,
+    school_year: models.SchedulerSchoolYear,
+    keys: Collection[ClassSubjectKey],
+    *,
+    membership_id: int | None,
+    release_debt: bool = True,
+) -> None:
+    """Project the class subjects right after a write; open debt follows a moved module (W05, W24).
+
+    Call it after the new teacher, hours and order are written, with the caller's locks
+    held: the school year, then its state. The debt is released before the projection
+    rewrites the requirements and raised again on the new owner after it.
+    """
+    moved = []
+    if release_debt:
+        for class_id, subject_id in sorted(keys):
+            moved += await release_moved_debt(
+                db, organization_id, class_id, subject_id, membership_id=membership_id
+            )
+    await sync_curricular_projection(db, organization_id, school_year, keys=keys)
+    await raise_moved_debt(db, organization_id, moved, membership_id=membership_id)
+
+
+def _move_the_only_assignment(
+    assignments: dict[int, CurricularAssignment], class_subject: ClassSubjectModules
+) -> None:
+    """When one teacher replaces the one assignment of a class subject, the assignment moves.
+
+    The assignment keeps its history and debts; the ledger replays under the new teacher.
+    """
+    owner = replacement_teacher(class_subject.modules, assignments.keys())
+    if owner is not None:
+        (teacher_id,) = assignments
+        assignments[owner] = assignments.pop(teacher_id)
+        assignments[owner].teacher_id = owner
+
+
+async def _drop_unused(
+    db: AsyncSession, organization_id: int, assignments: Iterable[CurricularAssignment]
+) -> None:
+    """Delete assignments that left the plan and never had lessons, credit or debt."""
+    for assignment in assignments:
         if await _assignment_has_history(db, organization_id, assignment.id):
             continue
         await db.execute(
@@ -199,51 +184,25 @@ async def sync_curricular_projection(
             )
         )
         await db.delete(assignment)
-    await db.flush()
-    return len(live)
-
-
-async def _credited_modules(
-    db: AsyncSession, organization_id: int, assignment_ids: list[int]
-) -> dict[int, set[int]]:
-    """Module IDs with at least one execution credit, per assignment."""
-    credited: dict[int, set[int]] = defaultdict(set)
-    if not assignment_ids:
-        return credited
-    rows = (
-        await db.execute(
-            select(CurricularExecution.assignment_id, CurricularExecutionCredit.module_id)
-            .join(
-                CurricularExecutionCredit,
-                CurricularExecutionCredit.execution_id == CurricularExecution.id,
-            )
-            .where(
-                CurricularExecution.organization_id == organization_id,
-                CurricularExecution.assignment_id.in_(assignment_ids),
-                CurricularExecutionCredit.organization_id == organization_id,
-            )
-            .distinct()
-        )
-    ).all()
-    for assignment_id, module_id in rows:
-        credited[assignment_id].add(module_id)
-    return credited
 
 
 async def _assignment_has_history(
     db: AsyncSession, organization_id: int, assignment_id: int
 ) -> bool:
-    for model in (
-        SchedulerLessonV1,
-        CurricularExecution,
-        CurricularDebt,
-        SchedulerRecoveryReservationV1,
+    """Any row that still points at the assignment, so deleting it would break a foreign key."""
+    for model, column in (
+        (SchedulerLessonV1, SchedulerLessonV1.assignment_id),
+        (CurricularExecution, CurricularExecution.assignment_id),
+        (CurricularDebt, CurricularDebt.assignment_id),
+        (SchedulerRecoveryReservationV1, SchedulerRecoveryReservationV1.assignment_id),
+        (
+            models.OperationalScheduleBlock,
+            models.OperationalScheduleBlock.substitute_curricular_assignment_id,
+        ),
     ):
         found = await db.scalar(
             select(
-                exists().where(
-                    model.organization_id == organization_id, model.assignment_id == assignment_id
-                )
+                exists().where(model.organization_id == organization_id, column == assignment_id)
             )
         )
         if found:

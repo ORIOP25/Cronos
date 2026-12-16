@@ -9,7 +9,7 @@ of overwriting history.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
@@ -28,6 +28,7 @@ from app.scheduler.domain.demand import (
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     CurricularRequirement,
     SchedulerLessonLogV1,
@@ -39,6 +40,7 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.progress import (
     load_executed_minutes,
     load_execution_entries,
+    load_late_room,
     load_open_debt,
     load_planning_requirements,
     reconcile_assignment_requirements,
@@ -264,7 +266,7 @@ async def week_schedule(
         .join(
             models.Teacher,
             (models.Teacher.organization_id == SchedulerLessonV1.organization_id)
-            & (models.Teacher.id == CurricularAssignment.teacher_id),
+            & (models.Teacher.id == LESSON_TEACHER_ID),
         )
         .join(
             models.Class,
@@ -291,7 +293,7 @@ async def week_schedule(
     if class_id is not None:
         lessons_query = lessons_query.where(CurricularAssignment.class_id == class_id)
     if teacher_id is not None:
-        lessons_query = lessons_query.where(CurricularAssignment.teacher_id == teacher_id)
+        lessons_query = lessons_query.where(LESSON_TEACHER_ID == teacher_id)
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),
@@ -761,6 +763,11 @@ class LessonContext:
     slices: tuple[SchedulerLessonSliceV1, ...]
     modules: dict[int, models.Module]
 
+    @property
+    def teacher_id(self) -> int:
+        """The teacher recorded on the lesson, else the assignment's (old code)."""
+        return self.lesson.teacher_id or self.assignment.teacher_id
+
 
 async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int) -> LessonContext:
     year, version = await active_year_and_version(db, organization_id)
@@ -832,23 +839,51 @@ async def _planning_slice_credits(
     The lesson keeps its stored slices while every referenced module is still
     planned with capacity. When a slice points to a retired module, closed at
     its executed minutes, or to a module that left the selection, its minutes
-    move to the planning frontier so the next selected module earns them.
+    move to the planning frontier so the next selected module earns them. A module
+    that moved to another teacher after publication still takes the lesson while the
+    class has hours left in it (W07).
     """
     planning, executed = await load_planning_requirements(db, organization_id, [assignment_id])
     modules = planning.get(assignment_id, ())
     completed = executed.get(assignment_id, {})
-    by_module = {module.module_id: module for module in modules}
-    stored_fit = True
+    planned = {module.module_id: module.required_minutes for module in modules}
+    if not _slices_fit(slices, planned, completed, {}):
+        late = await load_late_room(db, organization_id, [assignment_id])
+        if not _slices_fit(slices, planned, completed, late.get(assignment_id, {})):
+            return _frontier_credits(modules, completed, slices)
+    return tuple(ModuleCredit(row.module_id, row.minutes) for row in slices)
+
+
+def _slices_fit(
+    slices: Sequence[SchedulerLessonSliceV1],
+    planned: Mapping[int, int],
+    completed: Mapping[int, int],
+    late_room: Mapping[int, int],
+) -> bool:
+    """Whether every stored slice still has room in the module it was published for.
+
+    A module the lesson's teacher no longer owns has room while the class has hours
+    left in it (``late_room``, W07); any other module has room up to its requirement.
+    """
+    used: dict[int, int] = defaultdict(int)
     for row in slices:
-        module = by_module.get(row.module_id)
-        if (
-            module is None
-            or completed.get(row.module_id, 0) + row.minutes > module.required_minutes
+        used[row.module_id] += row.minutes
+        if row.module_id in late_room:
+            if used[row.module_id] > late_room[row.module_id]:
+                return False
+        elif (
+            row.module_id not in planned
+            or completed.get(row.module_id, 0) + row.minutes > planned[row.module_id]
         ):
-            stored_fit = False
-            break
-    if stored_fit:
-        return tuple(ModuleCredit(row.module_id, row.minutes) for row in slices)
+            return False
+    return True
+
+
+def _frontier_credits(
+    modules: Sequence[ModuleRequirement],
+    completed: Mapping[int, int],
+    slices: Sequence[SchedulerLessonSliceV1],
+) -> tuple[ModuleCredit, ...]:
     try:
         return frontier_credit(modules, completed, sum(row.minutes for row in slices))
     except ValueError as exc:
@@ -987,26 +1022,18 @@ async def _completion_credits(
     follows the planning frontier instead: a joint lesson credits the joint
     progress once, identically for every present class, while a deficit (``D``)
     lesson keeps its per-class frontier. Already logged credits are untouched.
+    A module that moved to another teacher after publication still takes its slice
+    while the class has hours left in it (W07).
     """
     present_rows = [row for row in siblings if class_by_lesson[row.id] in present_classes]
     if not present_rows:
         return {}
     assignment_ids = [sibling_contexts[row.id].assignment.id for row in present_rows]
     planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
-    outdated = False
-    for row in present_rows:
-        context = sibling_contexts[row.id]
-        required = {
-            module.module_id: module.required_minutes
-            for module in planning.get(context.assignment.id, ())
-        }
-        if any(
-            slice_.module_id not in required
-            or slice_.offset_minutes + slice_.minutes > required[slice_.module_id]
-            for slice_ in context.slices
-        ):
-            outdated = True
-            break
+    outdated = _outdated_slices(present_rows, sibling_contexts, planning, {})
+    if outdated:
+        late = await load_late_room(db, organization_id, assignment_ids)
+        outdated = _outdated_slices(present_rows, sibling_contexts, planning, late)
     if not outdated:
         return {
             row.id: tuple(
@@ -1048,6 +1075,33 @@ async def _completion_credits(
             "A aula não tem minutos curriculares disponíveis para creditar.",
         ) from exc
     return credits
+
+
+def _outdated_slices(
+    rows: Sequence[SchedulerLessonV1],
+    contexts: Mapping[int, LessonContext],
+    planning: Mapping[int, Sequence[ModuleRequirement]],
+    late_room: Mapping[int, Mapping[int, int]],
+) -> bool:
+    """Whether a stored slice no longer fits its module in the planning view."""
+    for row in rows:
+        context = contexts[row.id]
+        assignment_id = context.assignment.id
+        required = {
+            module.module_id: module.required_minutes for module in planning.get(assignment_id, ())
+        }
+        room = late_room.get(assignment_id, {})
+        if any(
+            slice_.minutes > room[slice_.module_id]
+            if slice_.module_id in room
+            else (
+                slice_.module_id not in required
+                or slice_.offset_minutes + slice_.minutes > required[slice_.module_id]
+            )
+            for slice_ in context.slices
+        ):
+            return True
+    return False
 
 
 def _clear_review(log: SchedulerLessonLogV1 | models.LessonLog) -> None:
@@ -2177,12 +2231,14 @@ async def class_progress_map(
         )
         if target is not None:
             debt_by_module[target.module_id] += minutes
-    progress: dict[int, tuple[int, int]] = {}
+    # A module can sit in several assignments (the teacher who gave part of it and the
+    # one who owns the rest), so what each gave is summed.
+    given_by_module: dict[int, int] = defaultdict(int)
     for assignment_id, modules in requirements.items():
         completed = executed.get(assignment_id, {})
         for module in modules:
-            progress[module.module_id] = (
-                int(completed.get(module.module_id, 0)),
-                int(debt_by_module.get(module.module_id, 0)),
-            )
-    return progress
+            given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
+    return {
+        module_id: (given, int(debt_by_module.get(module_id, 0)))
+        for module_id, given in given_by_module.items()
+    }

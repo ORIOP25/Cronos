@@ -371,6 +371,82 @@ async def test_readiness_counts_scheduler_only_teacher_assignment(db_session):
 
 
 @pytest.mark.asyncio
+async def test_a_link_without_teacher_is_assigned_when_every_module_has_its_own_teacher(
+    db_session,
+):
+    organization, _ = await create_org_and_user(
+        db_session,
+        clerk_user_id="readiness-module-owner-user",
+        clerk_org_id="readiness-module-owner-org",
+    )
+    course = models.Course(organization_id=organization.id, name="Curso", abbreviation="CO")
+    subject = models.Subject(
+        organization_id=organization.id,
+        name="Disciplina",
+        room_type_id=await get_school_room_type_id(db_session, organization.id, "Normal"),
+    )
+    db_session.add_all([course, subject])
+    await db_session.flush()
+    school_class = models.Class(
+        organization_id=organization.id,
+        course_id=course.id,
+        name="Turma",
+        size=20,
+        grade_level=10,
+        start_year=2025,
+        end_year=2028,
+    )
+    modules = [
+        models.Module(
+            organization_id=organization.id,
+            subject_id=subject.id,
+            name=f"Modulo {order}",
+            required_minutes=60,
+            order=order,
+        )
+        for order in (0, 1)
+    ]
+    db_session.add_all([school_class, *modules])
+    await db_session.flush()
+    teacher = await create_teacher_profile(
+        db_session, organization_id=organization.id, subject_ids=[subject.id]
+    )
+    link = models.ClassSubjectLink(
+        organization_id=organization.id,
+        class_id=school_class.id,
+        subject_id=subject.id,
+        grade_level=school_class.grade_level,
+        teacher_id=None,
+    )
+    db_session.add(link)
+    await db_session.flush()
+    for module, owner in zip(modules, (teacher.id, None), strict=True):
+        await db_session.execute(
+            models.class_subject_module.insert().values(
+                organization_id=organization.id,
+                class_subject_link_id=link.id,
+                module_id=module.id,
+                teacher_id=owner,
+            )
+        )
+    await db_session.flush()
+    service = SchoolReadinessService(db_session)
+
+    one_module_without_teacher = await service.evaluate_bases(organization.id)
+
+    await db_session.execute(
+        models.class_subject_module.update()
+        .where(models.class_subject_module.c.class_subject_link_id == link.id)
+        .values(teacher_id=teacher.id)
+    )
+    await db_session.flush()
+    every_module_owned = await service.evaluate_bases(organization.id)
+
+    assert one_module_without_teacher.depth == 3
+    assert every_module_owned.depth == 4
+
+
+@pytest.mark.asyncio
 async def test_readiness_mixed_and_fully_impossible_availability(db_session):
     organization, _ = await create_org_and_user(
         db_session,

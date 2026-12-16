@@ -116,6 +116,18 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "teacher_competency_missing": {
         "message": "O professor não tem competência para lecionar esta disciplina.",
     },
+    "teacher_inactive": {
+        "message": "O professor não está ativo na escola e não pode ficar com este módulo.",
+    },
+    "module_hours_below_given": {
+        "message": "As horas do módulo não podem ser inferiores às horas já dadas na turma.",
+    },
+    "module_order_invalid": {
+        "message": "A ordem dos módulos da turma tem de ser indicada em todos ou em nenhum, sem repetições.",
+    },
+    "joint_module_values_differ": {
+        "message": "Um módulo em aula conjunta tem de ter o mesmo professor e as mesmas horas em todas as turmas.",
+    },
     "duplicate_timeslot": {
         "message": "A disponibilidade contém um horário duplicado.",
     },

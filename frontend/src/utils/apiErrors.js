@@ -215,3 +215,26 @@ export function getClassHomeRoomErrorMessage(error) {
   }
   return null
 }
+
+const hoursOf = (minutes) => new Intl.NumberFormat('pt-PT', { maximumFractionDigits: 2 }).format(minutes / 60)
+
+// Refusals of the teacher, hours and order of a module of a class, in plain Portuguese.
+export function getClassModuleErrorMessage(error, fallbackMessage) {
+  const code = getApiErrorCode(error)
+  const { given_minutes: given, required_minutes: required } = detailOf(error)?.context ?? {}
+  if (code === 'module_hours_below_given' && isPositiveInt(given) && isPositiveInt(required)) {
+    return `O módulo já tem ${hoursOf(given)} h dadas e não pode ficar com ${hoursOf(required)} h.`
+  }
+  const { debt_minutes: debt } = detailOf(error)?.context ?? {}
+  if (code === 'module_hours_below_debt' && isPositiveInt(given) && isPositiveInt(debt) && isPositiveInt(required)) {
+    return `O módulo já tem ${hoursOf(given)} h dadas e ${hoursOf(debt)} h em dívida e não pode ficar com ${hoursOf(required)} h.`
+  }
+  if (code === 'joint_module_values_differ') {
+    return 'Este módulo é dado em conjunto: o professor, as horas e a ordem dos módulos conjuntos têm de ser iguais em todas as turmas.'
+  }
+  if (code === 'teacher_inactive') return 'O professor já não leciona na escola.'
+  if (code === 'module_order_invalid') {
+    return 'Indique a ordem de todos os módulos, sem repetir posições, ou de nenhum.'
+  }
+  return getApiErrorMessage(error, fallbackMessage)
+}

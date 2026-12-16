@@ -128,3 +128,35 @@ def test_valid_configuration_returns_none():
         eligible_teacher_ids=frozenset({5}),
     )
     assert violation is None
+
+
+def test_a_joint_module_with_one_teacher_and_hours_in_every_class_is_accepted():
+    values = {1: [(7, 1500), (7, 1500)], 2: [(8, 600), (8, 600)]}
+
+    assert policy.validate_module_values_agree([1, 2], MODULE_NAMES, values) is None
+
+
+def test_a_joint_module_with_another_teacher_or_hours_in_one_class_is_rejected():
+    for values in ({1: [(7, 1500), (8, 1500)]}, {1: [(7, 1500), (7, 900)]}):
+        violation = policy.validate_module_values_agree([1], MODULE_NAMES, values)
+
+        assert violation is not None
+        assert violation.code == policy.JOINT_MODULE_VALUES_DIFFER
+        assert "M1" in violation.message
+
+
+def test_joint_modules_in_the_same_relative_order_in_every_class_are_accepted():
+    orders = [{1: 0, 2: 1}, {1: 5, 2: 9}]
+
+    assert policy.validate_module_order_agrees([1, 2], MODULE_NAMES, orders) is None
+
+
+def test_joint_modules_swapped_in_one_class_are_rejected_naming_both_orders():
+    violation = policy.validate_module_order_agrees(
+        [1, 2], MODULE_NAMES, [{1: 0, 2: 1}, {1: 1, 2: 0}]
+    )
+
+    assert violation is not None
+    assert violation.code == policy.JOINT_MODULE_VALUES_DIFFER
+    assert "M1 antes de M2" in violation.message
+    assert "M2 antes de M1" in violation.message

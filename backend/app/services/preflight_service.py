@@ -85,11 +85,43 @@ async def _get_generation_workload_counts(
     return count, count
 
 
+def _module_teacher():
+    """Teacher of a selected module: its own, or the one of the class subject link."""
+    return func.coalesce(
+        models.class_subject_module.c.teacher_id, models.ClassSubjectLink.teacher_id
+    )
+
+
+def _link_has_teacher(organization_id: int):
+    """True when planning has a teacher: on the link or on a selected module of it."""
+    own_teacher = (
+        sa_select(models.class_subject_module.c.module_id)
+        .where(
+            models.class_subject_module.c.organization_id == organization_id,
+            models.class_subject_module.c.class_subject_link_id == models.ClassSubjectLink.id,
+            models.class_subject_module.c.teacher_id.is_not(None),
+        )
+        .exists()
+    )
+    return or_(models.ClassSubjectLink.teacher_id.is_not(None), own_teacher)
+
+
+def _link_modules(organization_id: int):
+    """Join of a link to its selected modules; a link without any keeps one empty row."""
+    return and_(
+        models.class_subject_module.c.organization_id == organization_id,
+        models.class_subject_module.c.class_subject_link_id == models.ClassSubjectLink.id,
+    )
+
+
 async def _collect_generation_teacher_ids(db: AsyncSession, organization_id: int) -> set[int]:
+    teacher_id = _module_teacher()
     class_subject_teacher_rows = await db.execute(
-        sa_select(models.ClassSubjectLink.teacher_id)
+        sa_select(teacher_id)
+        .select_from(models.ClassSubjectLink)
         .join(models.Class, models.ClassSubjectLink.class_id == models.Class.id)
-        .join(models.Teacher, models.Teacher.id == models.ClassSubjectLink.teacher_id)
+        .outerjoin(models.class_subject_module, _link_modules(organization_id))
+        .join(models.Teacher, models.Teacher.id == teacher_id)
         .join(
             models.OrganizationMembership,
             models.OrganizationMembership.id == models.Teacher.organization_membership_id,
@@ -98,7 +130,6 @@ async def _collect_generation_teacher_ids(db: AsyncSession, organization_id: int
             models.Class.organization_id == organization_id,
             models.ClassSubjectLink.organization_id == organization_id,
             models.Class.is_archived == False,  # noqa: E712
-            models.ClassSubjectLink.teacher_id.isnot(None),
             models.ClassSubjectLink.grade_level == models.Class.grade_level,
             models.OrganizationMembership.organization_id == organization_id,
             models.OrganizationMembership.lifecycle_status
@@ -118,7 +149,7 @@ async def _collect_generation_subject_ids(db: AsyncSession, organization_id: int
             models.Class.organization_id == organization_id,
             models.ClassSubjectLink.organization_id == organization_id,
             models.Class.is_archived == False,  # noqa: E712
-            models.ClassSubjectLink.teacher_id.isnot(None),
+            _link_has_teacher(organization_id),
             models.ClassSubjectLink.grade_level == models.Class.grade_level,
         )
         .distinct()
@@ -200,7 +231,7 @@ async def _validate_class_availability(
                 models.Class.organization_id == organization_id,
                 models.ClassSubjectLink.organization_id == organization_id,
                 models.Class.is_archived.is_(False),
-                models.ClassSubjectLink.teacher_id.isnot(None),
+                _link_has_teacher(organization_id),
                 models.ClassSubjectLink.grade_level == models.Class.grade_level,
                 impossible_blocks == len(timeslot_ids),
             )
@@ -464,7 +495,7 @@ async def _validate_room_requirements(
                 models.Class.organization_id == organization_id,
                 models.Subject.organization_id == organization_id,
                 models.Class.is_archived.is_(False),
-                models.ClassSubjectLink.teacher_id.is_not(None),
+                _link_has_teacher(organization_id),
                 models.ClassSubjectLink.grade_level == models.Class.grade_level,
             )
             .order_by(
@@ -765,11 +796,13 @@ class PreflightService:
 
             issues.extend(await _validate_room_requirements(self.db, organization_id))
 
-            # One row per live link drives both assignment blockers: an invalid
-            # teacher and a class/subject link with no selected module. Keeping
-            # both in a single statement preserves the dashboard query budget.
+            # One row per live link and selected module drives both assignment blockers:
+            # an invalid teacher (the module's own or the link's) and a class/subject link
+            # with no selected module. Keeping both in a single statement preserves the
+            # dashboard query budget.
+            module_teacher = _module_teacher()
             teacher_invalid = or_(
-                models.ClassSubjectLink.teacher_id.is_(None),
+                module_teacher.is_(None),
                 models.Teacher.id.is_(None),
                 models.OrganizationMembership.id.is_(None),
                 models.Teacher.organization_id != organization_id,
@@ -781,20 +814,10 @@ class PreflightService:
                 .select_from(models.teacher_subject_link)
                 .where(
                     models.teacher_subject_link.c.organization_id == organization_id,
-                    models.teacher_subject_link.c.teacher_id == models.ClassSubjectLink.teacher_id,
+                    models.teacher_subject_link.c.teacher_id == module_teacher,
                     models.teacher_subject_link.c.subject_id == models.ClassSubjectLink.subject_id,
                 )
                 .exists(),
-            )
-            has_selected_module = (
-                sa_select(1)
-                .select_from(models.class_subject_module)
-                .where(
-                    models.class_subject_module.c.organization_id == organization_id,
-                    models.class_subject_module.c.class_subject_link_id
-                    == models.ClassSubjectLink.id,
-                )
-                .exists()
             )
             assignment_rows = (
                 await self.db.execute(
@@ -802,18 +825,29 @@ class PreflightService:
                         models.Class.course_id,
                         models.Class.id.label("class_id"),
                         models.Class.name.label("class_name"),
+                        models.Subject.id.label("subject_id"),
                         models.Subject.name.label("subject_name"),
                         models.Teacher.name.label("teacher_name"),
+                        models.class_subject_module.c.module_id.label("module_id"),
+                        models.class_subject_module.c.teacher_id.label("own_teacher_id"),
+                        models.Module.name.label("module_name"),
                         teacher_invalid.label("teacher_invalid"),
-                        has_selected_module.label("has_selected_module"),
                     )
                     .select_from(models.ClassSubjectLink)
                     .join(models.Class, models.Class.id == models.ClassSubjectLink.class_id)
                     .join(models.Subject, models.Subject.id == models.ClassSubjectLink.subject_id)
+                    .outerjoin(models.class_subject_module, _link_modules(organization_id))
+                    .outerjoin(
+                        models.Module,
+                        and_(
+                            models.Module.organization_id == organization_id,
+                            models.Module.id == models.class_subject_module.c.module_id,
+                        ),
+                    )
                     .outerjoin(
                         models.Teacher,
                         and_(
-                            models.Teacher.id == models.ClassSubjectLink.teacher_id,
+                            models.Teacher.id == module_teacher,
                             models.Teacher.organization_id == organization_id,
                         ),
                     )
@@ -832,13 +866,22 @@ class PreflightService:
                         models.Class.is_archived.is_(False),
                         models.ClassSubjectLink.grade_level == models.Class.grade_level,
                     )
-                    .order_by(models.Class.name, models.Subject.name)
+                    .order_by(models.Class.name, models.Subject.name, models.Module.order)
                 )
             ).all()
 
+            reported: set[tuple[int, int, int | None]] = set()
             for row in assignment_rows:
                 route = f"/courses/{row.course_id}/classes/{row.class_id}/subjects"
-                if row.teacher_invalid:
+                # A teacher inherited from the link is reported once for the link; a
+                # teacher chosen for one module is reported with that module.
+                owned_module = row.own_teacher_id is not None
+                report_key = (row.class_id, row.subject_id, row.module_id if owned_module else None)
+                if row.teacher_invalid and report_key not in reported:
+                    reported.add(report_key)
+                    where = f"na turma {row.class_name} ({row.subject_name})"
+                    if owned_module:
+                        where += f", módulo {row.module_name},"
                     if row.teacher_name is None:
                         message = (
                             f"Atribuição inválida: a turma {row.class_name} "
@@ -846,9 +889,8 @@ class PreflightService:
                         )
                     else:
                         message = (
-                            f"Atribuição inválida: o professor {row.teacher_name} na turma "
-                            f"{row.class_name} ({row.subject_name}) não está ativo ou não "
-                            "tem qualificação na disciplina."
+                            f"Atribuição inválida: o professor {row.teacher_name} {where} "
+                            "não está ativo ou não tem qualificação na disciplina."
                         )
                     issues.append(
                         schemas.PreflightIssue(
@@ -858,7 +900,7 @@ class PreflightService:
                             route=route,
                         )
                     )
-                if not row.has_selected_module:
+                if row.module_id is None:
                     issues.append(
                         schemas.PreflightIssue(
                             code="CLASS_SUBJECT_WITHOUT_MODULES",
