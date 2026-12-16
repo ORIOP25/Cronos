@@ -364,7 +364,7 @@ async def validate(
     return _preview(await analyse(db, request, organization_id))
 
 
-async def commit(
+async def commit_import(
     db: AsyncSession,
     request: schemas.SchoolWorkbookRequest,
     organization_id: int,
