@@ -109,7 +109,8 @@ vi.mock('@clerk/react', () => ({
     return {
       isSignedIn,
       isLoaded: _clerkState.isLoaded,
-      userId: isSignedIn ? _clerkState.userId : null,
+      // Clerk reports undefined until it loads, then null for a visitor.
+      userId: isSignedIn ? _clerkState.userId : (_clerkState.isLoaded ? null : undefined),
       getToken: async () => isSignedIn ? 'test_token_123' : null,
     }
   },
