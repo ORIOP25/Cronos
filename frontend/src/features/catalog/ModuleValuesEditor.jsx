@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { CButton, CFormFeedback, CFormInput, CFormSelect } from '@coreui/react'
 import {
   buildModuleEdits,
+  draftOf,
   draftsOf,
   hoursAreValid,
   initialOrderIds,
+  orderedIds,
   selectedModulesInOrder,
 } from './moduleValues'
 
@@ -122,20 +124,24 @@ const ModuleValuesEditor = ({
     setOrderIds(initialOrderIds(selected))
     setOpen(true)
   }
-  const rows = orderIds ? orderIds.map((id) => selected.find((module) => module.id === id)).filter(Boolean) : selected
-  const edits = open ? buildModuleEdits(selected, drafts, orderIds) : []
-  const hoursOk = Object.values(drafts).every((draft) => hoursAreValid(draft.hours))
-  const hasOwnOrder = orderIds !== null
-  const changeDraft = (moduleId, change) => setDrafts((current) => ({ ...current, [moduleId]: { ...current[moduleId], ...change } }))
-  const moveModule = (moduleId, step) => setOrderIds((current) => {
-    const from = current.indexOf(moduleId)
+  const currentIds = orderedIds(orderIds, selected)
+  const rows = currentIds ? currentIds.map((id) => selected.find((module) => module.id === id)) : selected
+  const edits = open ? buildModuleEdits(selected, drafts, currentIds) : []
+  const hoursOk = selected.every((module) => hoursAreValid(draftOf(drafts, module).hours))
+  const hasOwnOrder = currentIds !== null
+  const changeDraft = (moduleId, change) => setDrafts((current) => ({
+    ...current,
+    [moduleId]: { ...draftOf(current, selected.find((module) => module.id === moduleId)), ...change },
+  }))
+  const moveModule = (moduleId, step) => {
+    const from = currentIds.indexOf(moduleId)
     const to = from + step
-    if (to < 0 || to >= current.length) return current
-    const next = [...current]
-    next[from] = current[to]
+    if (to < 0 || to >= currentIds.length) return
+    const next = [...currentIds]
+    next[from] = currentIds[to]
     next[to] = moduleId
-    return next
-  })
+    setOrderIds(next)
+  }
 
   return (
     <div className="mt-2">
@@ -161,7 +167,7 @@ const ModuleValuesEditor = ({
             <ModuleRow
               key={module.id}
               module={module}
-              draft={drafts[module.id] ?? { teacher: '', hours: '' }}
+              draft={draftOf(drafts, module)}
               subject={subject}
               eligibleTeachers={eligibleTeachers}
               canEdit={canEdit}

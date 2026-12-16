@@ -19,6 +19,20 @@ export const draftsOf = (selected) => Object.fromEntries(selected.map((module) =
   { teacher: module.own_teacher_id == null ? '' : String(module.own_teacher_id), hours: hoursFromMinutes(module.own_required_minutes) },
 ]))
 
+/** The draft of a module, or its own values when it was ticked after the editor opened. */
+export const draftOf = (drafts, module) => drafts[module.id] ?? draftsOf([module])[module.id]
+
+/**
+ * The own order of the editor against the modules selected now: a module unticked since
+ * the editor opened leaves it and a module ticked since then goes last. Null keeps the
+ * catalogue order.
+ */
+export const orderedIds = (orderIds, selected) => {
+  if (orderIds === null) return null
+  const ids = selected.map((module) => module.id)
+  return [...orderIds.filter((id) => ids.includes(id)), ...ids.filter((id) => !orderIds.includes(id))]
+}
+
 /** The ids in the own order of the class, or null when the class keeps the catalogue order. */
 export const initialOrderIds = (selected) => (
   selected.some((module) => module.own_order != null) ? selected.map((module) => module.id) : null
@@ -31,7 +45,7 @@ export const initialOrderIds = (selected) => (
  */
 export function buildModuleEdits(selected, drafts, orderIds) {
   return selected.flatMap((module) => {
-    const draft = drafts[module.id]
+    const draft = draftOf(drafts, module)
     const fields = {}
     const teacherId = draft.teacher === '' ? null : Number(draft.teacher)
     if (teacherId !== (module.own_teacher_id ?? null)) fields.teacher_id = teacherId

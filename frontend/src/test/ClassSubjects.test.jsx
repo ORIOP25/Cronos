@@ -1,6 +1,7 @@
 import { renderWithRouter } from './testUtils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import ClassSubjects from '../pages/ClassSubjects'
 
 const {
@@ -967,6 +968,52 @@ describe('ClassSubjects', () => {
       expect(await within(document.querySelector('[data-rht-toaster]')).findByText('Módulos atualizados.')).toBeInTheDocument()
       expect(within(panel).getByRole('button', { name: 'Professor, horas e ordem por módulo' }))
         .toHaveAttribute('aria-expanded', 'false')
+    })
+
+    const reloadWith = (view, modules) => {
+      useClassSubjectsMock.mockReturnValue(withModules(modules))
+      view.rerender(<MemoryRouter><ClassSubjects courseIdOverride="9" classIdOverride="11" /></MemoryRouter>)
+    }
+
+    it('keeps the editor working when another module is ticked while it is open', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([module(11, 0), module(12, 1, { selected: false })]))
+      const view = renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+      const panel = openEditor()
+
+      reloadWith(view, [module(11, 0), module(12, 1)])
+
+      fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Horas de Módulo 12' }), { target: { value: '12.5' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 12, required_minutes: 750 }] },
+        expect.any(Object),
+      )
+    })
+
+    it('puts a module ticked while the order is open last, and drops an unticked one', () => {
+      const mutation = mutationMock()
+      updateClassSubjectMock.mockReturnValue(mutation)
+      useClassSubjectsMock.mockReturnValue(withModules([
+        module(11, 1, { own_order: 1 }),
+        module(12, 0, { own_order: 0 }),
+        module(13, 2, { selected: false }),
+      ]))
+      const view = renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+      const panel = openEditor()
+
+      reloadWith(view, [
+        module(11, 1, { own_order: 1 }),
+        module(12, 0, { own_order: 0, selected: false }),
+        module(13, 2),
+      ])
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Guardar módulos' }))
+      expect(mutation.mutate).toHaveBeenCalledWith(
+        { classId: 11, subjectId: 1, modules: [{ module_id: 11, order: 0 }, { module_id: 13, order: 1 }] },
+        expect.any(Object),
+      )
     })
 
     it('shows the values as text without edit permission', () => {
