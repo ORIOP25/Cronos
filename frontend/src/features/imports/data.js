@@ -378,3 +378,39 @@ export function useCommitBulkImport() {
     onSuccess: () => invalidateImports(queryClient, orgId),
   })
 }
+
+// School plan workbook (.xlsx): the server reads it, the browser only sends it.
+export const SCHOOL_WORKBOOK_MAX_BYTES = 5 * 1024 * 1024
+
+const WORKBOOK_INVALIDATIONS = [
+  ...IMPORT_INVALIDATIONS, 'joint-candidates', 'weekSchedule', 'teacherScheduleHorizon',
+  'scheduler-current-draft', 'schedule-diff', 'debts', 'lessonApprovals',
+]
+
+export function isSchoolWorkbook(file) {
+  return file.name.toLowerCase().endsWith('.xlsx')
+}
+
+export async function schoolWorkbookBody(file, answers) {
+  return { file: { filename: file.name, content_base64: await fileToBase64(file) }, answers }
+}
+
+export function useValidateSchoolWorkbook() {
+  const apiClient = useApiClient()
+  return useMutation({
+    mutationFn: async ({ file, answers }) => apiClient.post('/imports/workbook/validate', await schoolWorkbookBody(file, answers)),
+  })
+}
+
+export function useCommitSchoolWorkbook() {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ file, answers }) => apiClient.post('/imports/workbook/commit', await schoolWorkbookBody(file, answers)),
+    onSuccess: () => Promise.all([
+      invalidateOrgQueries(queryClient, orgId, WORKBOOK_INVALIDATIONS),
+      invalidatePreparationQueries(queryClient, orgId),
+    ]),
+  })
+}

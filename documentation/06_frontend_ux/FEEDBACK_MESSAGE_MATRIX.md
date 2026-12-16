@@ -117,6 +117,8 @@ Other client responses stay in context.
 | Validate or commit an import | Success | — | Toast, 4 s | `BulkImport` | — |
 | Validate or commit an import | Transient failure | Network, 429, 5xx | Toast, 6 s | `BulkImport` | Retry |
 | Import issues | Structured list | — | List panel | `BulkImport` | Consult each issue |
+| School plan workbook issue | Cell error or warning | `school_year_required` and others | List panel with sheet, row and cell; `school_year_required` links to `/config` | `SchoolPlanImport` | Fix the cell or configure the school year |
+| School plan workbook with no change | Information | — | Panel "Nada mudou", no confirmation | `SchoolPlanImport` | None |
 | Class availability import issue | Cell error | `level_invalid` and others | List panel; the field is the hour column title | `BulkImport` | Fix the cell |
 | Teacher availability import issue | Row or cell error | `level_invalid`, `teacher_reference_missing`, `teacher_inactive`, `duplicate_teacher_day` | List panel; the field is the teacher email or the hour column title | `BulkImport` | Fix the row or cell |
 | Invite, sync, or restore a member | Success | — | Toast, 4 s | `Members` | — |

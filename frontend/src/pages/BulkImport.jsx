@@ -8,6 +8,7 @@ import {
   CFormInput,
   CSpinner,
 } from '@coreui/react'
+import SchoolPlanImport from '../features/imports/SchoolPlanImport'
 import FeedbackBanner from '../components/FeedbackBanner'
 import PageHeader from '../components/PageHeader'
 import { useApiClient } from '../ApiClientContext'
@@ -23,6 +24,8 @@ import {
   getImportCountLabel,
   IMPORT_RESOURCES,
   IMPORT_STEPS,
+  isSchoolWorkbook,
+  SCHOOL_WORKBOOK_MAX_BYTES,
   useCommitBulkImport,
   useValidateBulkImport,
 } from '../features/imports/data'
@@ -66,6 +69,7 @@ const BulkImport = () => {
   const initialInput = useRef(null)
   const validationVersion = useRef(0)
   const [files, setFiles] = useState({})
+  const [workbook, setWorkbook] = useState(null)
   const [validation, setValidation] = useState(null)
   const [validationError, setValidationError] = useState(null)
   const [localError, setLocalError] = useState('')
@@ -104,9 +108,29 @@ const BulkImport = () => {
     setValidationError(null)
   }
 
+  const addWorkbook = (selected) => {
+    const [file] = selected.filter(isSchoolWorkbook)
+    const csvFiles = selected.filter((item) => !isSchoolWorkbook(item))
+    resetValidation()
+    setFiles({})
+    if (file.size > SCHOOL_WORKBOOK_MAX_BYTES) {
+      setWorkbook(null)
+      setFileNotices([`${file.name}: o ficheiro tem mais de 5 MB. Guarde só as folhas DSD, Matrizes e Abreviaturas.`])
+      return
+    }
+    setWorkbook(file)
+    setFileNotices(csvFiles.length ? ['O livro do plano é carregado sozinho: os ficheiros CSV desta seleção foram ignorados.'] : [])
+  }
+
   const addFiles = async (selected) => {
+    selected = Array.from(selected)
+    if (selected.some(isSchoolWorkbook)) {
+      addWorkbook(selected)
+      return
+    }
+    if (workbook) setWorkbook(null)
     const detected = await Promise.all(
-      Array.from(selected).map(async (file) => [file, await detectImportResource(file)]),
+      selected.map(async (file) => [file, await detectImportResource(file)]),
     )
     if (!detected.length) return
     resetValidation()
@@ -216,13 +240,17 @@ const BulkImport = () => {
           void addFiles(event.dataTransfer.files)
         }}
       >
-        <p className="mb-2">Arraste os ficheiros CSV para aqui ou escolha-os. O Cronos coloca cada ficheiro na sua secção.</p>
+        <p className="mb-2" id="import-files-help">
+          Arraste os ficheiros CSV para aqui ou escolha-os. O Cronos coloca cada ficheiro na sua secção.
+          Para carregar o plano da escola, escolha um único livro Excel (.xlsx).
+        </p>
         <label className="visually-hidden" htmlFor="import-files">Selecionar ficheiros CSV</label>
         <CFormInput
           ref={initialInput}
           id="import-files"
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          aria-describedby="import-files-help"
           multiple
           onChange={(event) => {
             const selected = Array.from(event.target.files)
@@ -240,7 +268,9 @@ const BulkImport = () => {
         </div>
       )}
 
-      {IMPORT_STEPS.map((step, index) => {
+      {workbook && <SchoolPlanImport key={`${workbook.name}-${workbook.size}-${workbook.lastModified}`} file={workbook} onRemove={() => { setWorkbook(null); setFileNotices([]) }} />}
+
+      {!workbook && IMPORT_STEPS.map((step, index) => {
         const stepKey = `step-${index}`
         return (
           <section className="import-step" key={step.title} aria-labelledby={`import-${stepKey}`}>
@@ -310,7 +340,7 @@ const BulkImport = () => {
         )
       })}
 
-      <div className="d-flex flex-wrap gap-2 align-items-center mt-4">
+      {!workbook && <div className="d-flex flex-wrap gap-2 align-items-center mt-4">
         <CButton
           color="primary"
           disabled={!Object.keys(files).length || validateMutation.isPending || commitMutation.isPending}
@@ -330,9 +360,9 @@ const BulkImport = () => {
             Descarregar relatório
           </CButton>
         )}
-      </div>
+      </div>}
 
-      {validation && (
+      {!workbook && validation && (
         <section className="mt-4" aria-live="polite" aria-labelledby="import-result-title">
           <h2 id="import-result-title" className="h5">Resultado da verificação</h2>
           <div className="d-flex flex-wrap gap-2 mb-3">
