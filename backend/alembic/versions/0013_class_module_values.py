@@ -27,6 +27,7 @@ depends_on = None
 
 LESSON_TEACHER_FK = "fk_scheduler_lesson_v1_teacher"
 MODULE_TEACHER_FK = "fk_class_subject_module_teacher_org"
+MODULE_TEACHER_INDEX = "ix_class_subject_module_organization_id_teacher_id"
 ASSIGNMENT_BY_CLASS_SUBJECT = "uq_curricular_assignment_class_subject"
 ASSIGNMENT_BY_CLASS_SUBJECT_TEACHER = "uq_curricular_assignment_class_subject_teacher"
 SEQUENCE_UNIQUE = "uq_curricular_requirement_sequence"
@@ -60,6 +61,7 @@ def upgrade() -> None:
         ["organization_id", "teacher_id"],
         ["organization_id", "id"],
     )
+    op.create_index(MODULE_TEACHER_INDEX, "class_subject_module", ["organization_id", "teacher_id"])
     op.create_check_constraint(
         "ck_class_subject_module_required_minutes",
         "class_subject_module",
@@ -130,6 +132,7 @@ def downgrade() -> None:
     op.execute("REVOKE UPDATE ON TABLE public.class_subject_module FROM cronos_app")
     op.drop_constraint("ck_class_subject_module_order_nonnegative", "class_subject_module")
     op.drop_constraint("ck_class_subject_module_required_minutes", "class_subject_module")
+    op.drop_index(MODULE_TEACHER_INDEX, table_name="class_subject_module")
     op.drop_constraint(MODULE_TEACHER_FK, "class_subject_module", type_="foreignkey")
     op.drop_column("class_subject_module", "order")
     op.drop_column("class_subject_module", "required_minutes")

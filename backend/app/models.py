@@ -315,6 +315,11 @@ class_subject_module = Table(
     ),
     Index("ix_class_subject_module_organization_id", "organization_id"),
     Index(
+        "ix_class_subject_module_organization_id_teacher_id",
+        "organization_id",
+        "teacher_id",
+    ),
+    Index(
         "ix_class_subject_module_organization_id_module_id",
         "organization_id",
         "module_id",

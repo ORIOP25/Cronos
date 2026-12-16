@@ -151,7 +151,11 @@ def test_selection_table_matches_the_tenant_contract(clean_database):
         }
         assert {
             tuple(index["column_names"]) for index in inspector.get_indexes(SELECTION_TABLE)
-        } == {("organization_id",), ("organization_id", "module_id")}
+        } == {
+            ("organization_id",),
+            ("organization_id", "module_id"),
+            ("organization_id", "teacher_id"),
+        }
 
         rowsecurity = connection.execute(
             text(
