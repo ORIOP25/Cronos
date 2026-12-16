@@ -418,7 +418,9 @@ async def get_teacher_progress(
         progress_map_for_class = {
             module_id: p for (c_id, module_id), p in progress_map.items() if c_id == link.class_id
         }
-        selected_modules = selected_class_modules(link.subject, selected_map.get(link.id, {}))
+        selected_modules = selected_class_modules(
+            link.subject, selected_map.get(link.id, {}), link.teacher_id
+        )
         subject_data = _build_subject_with_progress(
             link.subject, selected_modules, progress_map_for_class
         )

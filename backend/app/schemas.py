@@ -1105,6 +1105,9 @@ class ModuleProgressRead(BaseModel):
     code: str | None = None
     hours_total: float
     order: int
+    teacher_id: int | None = None
+    teacher_name: str | None = None
+    teacher_is_active: bool | None = None
     hours_completed: float = 0.0
     hours_debt: float = 0.0
     is_completed: bool = False
@@ -1698,6 +1701,15 @@ class JointLessonGroupWrite(BaseModel):
     teacher_id: int = Field(..., gt=0, description="Professor competente na disciplina")
 
 
+class JointCandidateModuleRead(BaseModel):
+    """Professor e horas que uma turma tem num módulo selecionado"""
+
+    module_id: int
+    teacher_id: int | None = Field(None, description="Professor efetivo do módulo")
+    own_teacher_id: int | None = Field(None, description="Professor próprio; null herda")
+    required_minutes: int = Field(description="Minutos efetivos do módulo na turma")
+
+
 class JointCandidateRead(BaseModel):
     """Turma candidata a entrar numa aula conjunta"""
 
@@ -1708,6 +1720,7 @@ class JointCandidateRead(BaseModel):
     teacher_id: int | None = None
     selected_module_ids: list[int] = []
     started_module_ids: list[int] = []
+    modules: list[JointCandidateModuleRead] = []
 
 
 class ClassSubjectCreate(BaseModel):
@@ -1749,9 +1762,19 @@ class ClassSubjectModuleRead(BaseModel):
     id: int
     name: str
     code: str | None = None
-    hours_total: float
-    order: int
+    hours_total: float = Field(description="Horas do módulo nesta turma")
+    order: int = Field(description="Posição do módulo nesta turma")
     selected: bool
+    catalogue_hours_total: float = Field(0, description="Horas do catálogo")
+    catalogue_order: int = Field(0, description="Posição no catálogo")
+    teacher_id: int | None = Field(None, description="Professor do módulo nesta turma")
+    teacher_name: str | None = None
+    teacher_is_active: bool | None = Field(
+        None, description="False quando o professor do módulo já não leciona na escola"
+    )
+    own_teacher_id: int | None = Field(None, description="Professor próprio; null herda")
+    own_required_minutes: int | None = Field(None, description="Minutos próprios; null herda")
+    own_order: int | None = Field(None, description="Posição própria; null herda")
 
 
 class ClassSubjectRead(BaseModel):

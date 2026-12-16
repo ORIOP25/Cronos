@@ -89,6 +89,12 @@ const homeRoomOptionLabel = (room, classId) => {
 // ==========================================
 //  SUB-COMPONENT: Linha de módulo com progresso editável
 // ==========================================
+const moduleTeacherText = (module) => {
+  if (module.teacher_is_active === false) return 'Sem professor ativo'
+  if (module.teacher_id === null) return 'Sem professor'
+  return module.teacher_name || ''
+}
+
 const ModuleRow = ({ module, isEditing, editValue, onChangeHours }) => {
   // Quando editValue é 0, mostramos string vazia para UX limpa
   const rawEditValue = editValue === 0 ? '' : editValue
@@ -124,6 +130,11 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours }) => {
             {module.code && <span className="text-muted me-1">{module.code}</span>}
             {module.name}
           </span>
+          {moduleTeacherText(module) && (
+            <span className="text-muted text-truncate" style={{ fontSize: 'var(--cronos-text-small)' }}>
+              {moduleTeacherText(module)}
+            </span>
+          )}
         </div>
         <div className="d-flex align-items-center gap-2 flex-shrink-0 ms-2">
           {isEditing ? (

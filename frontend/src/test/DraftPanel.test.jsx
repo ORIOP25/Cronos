@@ -66,6 +66,20 @@ describe('DraftPanel', () => {
     expect(summary.closest('details')).not.toHaveAttribute('open')
   })
 
+  it('shows the warning about past lessons without credit once, with the count', () => {
+    const warnings = ['PAST_LESSON_WITHOUT_CREDIT', 'PAST_LESSON_WITHOUT_CREDIT', 'PAST_LESSON_WITHOUT_CREDIT']
+    render(<DraftPanel draft={{ ...proposal, warnings }} onApprove={vi.fn()} onReject={vi.fn()} />)
+
+    expect(screen.getAllByText(/aulas passadas sem registo/i)).toHaveLength(1)
+    expect(screen.getByText('3 aulas passadas sem registo ficaram no histórico e não contam horas.')).toBeInTheDocument()
+  })
+
+  it('uses the singular for a single past lesson without credit', () => {
+    render(<DraftPanel draft={{ ...proposal, warnings: ['PAST_LESSON_WITHOUT_CREDIT'] }} onApprove={vi.fn()} onReject={vi.fn()} />)
+
+    expect(screen.getByText('Uma aula passada sem registo ficou no histórico e não conta horas.')).toBeInTheDocument()
+  })
+
   it('renders the proposal summary without fetching the diff detail', () => {
     const onApprove = vi.fn()
     render(

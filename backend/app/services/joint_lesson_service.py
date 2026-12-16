@@ -137,6 +137,45 @@ async def _selected_modules_by_link(
     return selected
 
 
+async def _module_values_by_link(
+    db: AsyncSession, organization_id: int, link_ids: list[int]
+) -> dict[int, list[schemas.JointCandidateModuleRead]]:
+    """Effective teacher and minutes of every selected module of each link, in one statement."""
+    selection = models.class_subject_module
+    rows = await db.execute(
+        select(
+            selection.c.class_subject_link_id,
+            selection.c.module_id,
+            func.coalesce(selection.c.teacher_id, models.ClassSubjectLink.teacher_id),
+            selection.c.teacher_id,
+            func.coalesce(selection.c.required_minutes, models.Module.required_minutes),
+        )
+        .join(
+            models.ClassSubjectLink,
+            models.ClassSubjectLink.id == selection.c.class_subject_link_id,
+        )
+        .join(models.Module, models.Module.id == selection.c.module_id)
+        .where(
+            selection.c.organization_id == organization_id,
+            selection.c.class_subject_link_id.in_(link_ids),
+            models.ClassSubjectLink.organization_id == organization_id,
+            models.Module.organization_id == organization_id,
+        )
+        .order_by(selection.c.class_subject_link_id, selection.c.module_id)
+    )
+    values: dict[int, list[schemas.JointCandidateModuleRead]] = defaultdict(list)
+    for link_id, module_id, teacher_id, own_teacher_id, minutes in rows.all():
+        values[link_id].append(
+            schemas.JointCandidateModuleRead(
+                module_id=module_id,
+                teacher_id=teacher_id,
+                own_teacher_id=own_teacher_id,
+                required_minutes=minutes,
+            )
+        )
+    return values
+
+
 async def _joint_module_values(
     db: AsyncSession,
     organization_id: int,
@@ -778,6 +817,7 @@ async def get_joint_candidates(
     ).all()
     link_ids = [row.link_id for row in rows]
     selected = await _selected_modules_by_link(db, organization_id, link_ids)
+    module_values = await _module_values_by_link(db, organization_id, link_ids)
     joined = await _joined_group_by_link(db, organization_id, link_ids)
     class_ids = [row.class_id for row in rows]
     started = await _started_modules_by_class(db, organization_id, class_ids, subject.id)
@@ -811,6 +851,7 @@ async def get_joint_candidates(
                 teacher_id=row.teacher_id,
                 selected_module_ids=sorted(selected.get(row.link_id, set())),
                 started_module_ids=sorted(started.get(row.class_id, set())),
+                modules=module_values.get(row.link_id, []),
             )
         )
     return result

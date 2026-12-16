@@ -24,11 +24,13 @@ import {
   useUpdateJointGroup,
   useDeleteJointGroup,
 } from '../features/catalog/data'
+import ModuleValuesEditor from '../features/catalog/ModuleValuesEditor'
+import { hasOwnValues } from '../features/catalog/moduleValues'
 import Breadcrumbs from '../components/Breadcrumbs'
 import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
 import RoomTypeBadge from '../components/RoomTypeBadge'
-import { getApiErrorMessage, getApiErrorCode, isApiErrorBlock, isApiErrorTransient } from '../utils/apiErrors'
+import { getApiErrorMessage, getApiErrorCode, getClassModuleErrorMessage, isApiErrorBlock, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatGradeLevel } from '../utils/presentation'
 
@@ -60,6 +62,7 @@ const SubjectRow = ({
   onRemove,
   onTeacherChange,
   onModulesChange,
+  onModuleValuesSave,
   onOpenJoint,
   onUndoJoint,
   isUpdating,
@@ -69,6 +72,7 @@ const SubjectRow = ({
   canRemove = true,
   teacherError = '',
   modulesError = '',
+  moduleValuesError = '',
 }) => {
   const { data: eligibleTeachers, isLoading: teachersLoading } = useEligibleTeachers(subject.subject_id)
   const [modulesOpen, setModulesOpen] = useState(false)
@@ -225,6 +229,12 @@ const SubjectRow = ({
                       onChange={(e) => handleModuleToggle(module.id, e.target.checked)}
                       data-tutorial-target="class-subject-module"
                     />
+                    {module.selected && (hasOwnValues(module) || module.teacher_is_active === false) && (
+                      <div className="ms-4 d-flex flex-wrap gap-2" style={{ fontSize: '0.8rem' }}>
+                        {hasOwnValues(module) && <span className="text-muted">Valores próprios</span>}
+                        {module.teacher_is_active === false && <span className="text-warning">Sem professor ativo</span>}
+                      </div>
+                    )}
                     {isJoint && (
                       <div className="text-muted ms-4" style={{ fontSize: '0.8rem' }}>
                         <CIcon icon={cilLink} size="sm" className="me-1" />
@@ -234,6 +244,17 @@ const SubjectRow = ({
                   </div>
                 )
               })}
+              <ModuleValuesEditor
+                subject={subject}
+                modules={modules}
+                eligibleTeachers={eligibleTeachers || []}
+                jointModuleIds={jointModuleIds}
+                jointOtherNames={jointOtherNames}
+                canEdit={canEditModules}
+                isSaving={isUpdating}
+                error={moduleValuesError}
+                onSave={(edits, onSaved) => onModuleValuesSave(subject.subject_id, edits, onSaved)}
+              />
             </div>
           )}
         </div>
@@ -583,6 +604,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   const [blockedMessage, setBlockedMessage] = useState('')
   const [teacherBlock, setTeacherBlock] = useState(null)
   const [moduleBlock, setModuleBlock] = useState(null)
+  const [moduleValuesBlock, setModuleValuesBlock] = useState(null)
   const [jointSubject, setJointSubject] = useState(null)
   const [jointToUndo, setJointToUndo] = useState(null)
   const [jointError, setJointError] = useState(null)
@@ -706,6 +728,25 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
           const message = getApiErrorMessage(error, 'Não foi possível atualizar os módulos. Tente novamente.')
           if (isApiErrorTransient(error)) toast.error(message)
           else setModuleBlock({ subjectId, message })
+        },
+      })
+    )
+  }
+
+  const handleModuleValuesSave = (subjectId, modules, onSaved) => {
+    if (!canEditModules) return
+    updateClassSubject.mutate(
+      { classId: numClassId, subjectId, modules },
+      attemptScope.guard({
+        onSuccess: () => {
+          setModuleValuesBlock(null)
+          toast.success('Módulos atualizados.', { id: 'class-subject-modules-updated' })
+          onSaved()
+        },
+        onError: (error) => {
+          const message = getClassModuleErrorMessage(error, 'Não foi possível guardar os módulos. Tente novamente.')
+          if (isApiErrorTransient(error)) toast.error(message)
+          else setModuleValuesBlock({ subjectId, message })
         },
       })
     )
@@ -920,6 +961,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 onRemove={handleRemoveSubject}
                 onTeacherChange={handleTeacherChange}
                 onModulesChange={handleModulesChange}
+                onModuleValuesSave={handleModuleValuesSave}
                 onOpenJoint={openJoint}
                 onUndoJoint={requestUndoJoint}
                 isUpdating={isUpdating}
@@ -929,6 +971,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 canRemove={canRemove}
                 teacherError={teacherBlock?.subjectId === subject.subject_id ? teacherBlock.message : ''}
                 modulesError={moduleBlock?.subjectId === subject.subject_id ? moduleBlock.message : ''}
+                moduleValuesError={moduleValuesBlock?.subjectId === subject.subject_id ? moduleValuesBlock.message : ''}
               />
             ))}
             </ul>

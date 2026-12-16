@@ -36,7 +36,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/courses` | `Courses.jsx` | Admin | Course catalog management |
 | `/courses/:id` | `CourseDetails.jsx` | Admin | Course details and classes list |
 | `/courses/:courseId/classes/:classId` | `ClassDetails.jsx` | Admin | Class details view |
-| `/courses/:courseId/classes/:classId/subjects` | `ClassSubjects.jsx` | Admin | Class subject assignments |
+| `/courses/:courseId/classes/:classId/subjects` | `ClassSubjects.jsx` | Admin | Class subject assignments, selected modules, and the own teacher, hours and order of each module (`features/catalog/ModuleValuesEditor.jsx`) |
 | `/subjects` | `Subjects.jsx` | Admin | Subject catalog management |
 | `/members` | `Members.jsx` | Admin | Team member management (`Equipa`) |
 | `/rooms` | `Rooms.jsx` | Admin | Room catalog management |

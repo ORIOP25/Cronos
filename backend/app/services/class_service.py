@@ -11,6 +11,7 @@ from sqlalchemy.orm import joinedload, selectinload
 from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.class_curriculum import own_orders_are_valid
+from app.scheduler.infrastructure.class_modules import effective_module
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
 from app.scheduler.infrastructure.occurrences import (
     MovedDebt,
@@ -26,6 +27,8 @@ from app.scheduler.infrastructure.operations import (
 from app.scheduler.infrastructure.progress import load_given_by_module
 from app.services import joint_lesson_service, resource_removal
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
+
+OwnValues = tuple[int | None, int | None, int | None]  # teacher, minutes, order
 
 # A disciplina de uma ligação com os módulos e o tipo da escola, em bloco.
 _LINK_SUBJECT_OPTIONS = (
@@ -205,14 +208,15 @@ class _ClassModule:
     code: str | None
     hours_total: float
     order: int
+    teacher_id: int | None = None
 
 
 async def _selected_module_map(
     db: AsyncSession, organization_id: int, link_ids: list[int]
-) -> dict[int, dict[int, tuple[int | None, int | None]]]:
+) -> dict[int, dict[int, tuple[int | None, int | None, int | None]]]:
     """Módulos marcados por ligação turma-disciplina, numa só consulta.
 
-    Cada módulo traz as horas (minutos) e a ordem próprias da turma, ou ``None``.
+    Cada módulo traz as horas (minutos), a ordem e o professor próprios da turma, ou ``None``.
     """
     if not link_ids:
         return {}
@@ -222,26 +226,29 @@ async def _selected_module_map(
             models.class_subject_module.c.module_id,
             models.class_subject_module.c.required_minutes,
             models.class_subject_module.c.order,
+            models.class_subject_module.c.teacher_id,
         ).where(
             models.class_subject_module.c.organization_id == organization_id,
             models.class_subject_module.c.class_subject_link_id.in_(link_ids),
         )
     )
-    selected: dict[int, dict[int, tuple[int | None, int | None]]] = {}
-    for link_id, module_id, minutes, order in result.all():
-        selected.setdefault(link_id, {})[module_id] = (minutes, order)
+    selected: dict[int, dict[int, tuple[int | None, int | None, int | None]]] = {}
+    for link_id, module_id, minutes, order, teacher_id in result.all():
+        selected.setdefault(link_id, {})[module_id] = (minutes, order, teacher_id)
     return selected
 
 
 def selected_class_modules(
-    subject: models.Subject, selection: dict[int, tuple[int | None, int | None]]
+    subject: models.Subject,
+    selection: dict[int, tuple[int | None, int | None, int | None]],
+    link_teacher_id: int | None = None,
 ) -> list[_ClassModule]:
-    """The selected modules of a subject with the hours and order of the class."""
+    """The selected modules of a subject with the hours, order and teacher of the class."""
     modules = []
     for module in subject.modules:
         if module.id not in selection:
             continue
-        minutes, order = selection[module.id]
+        minutes, order, teacher_id = selection[module.id]
         modules.append(
             _ClassModule(
                 id=module.id,
@@ -249,6 +256,7 @@ def selected_class_modules(
                 code=module.code,
                 hours_total=(module.required_minutes if minutes is None else minutes) / 60,
                 order=module.order if order is None else order,
+                teacher_id=link_teacher_id if teacher_id is None else teacher_id,
             )
         )
     return modules
@@ -256,24 +264,32 @@ def selected_class_modules(
 
 async def _subject_catalogue_with_selection(
     db: AsyncSession, organization_id: int, links: list[models.ClassSubjectLink]
-) -> tuple[dict[int, list[models.Module]], dict[int, set[int]]]:
-    """Módulos de cada disciplina e seleção por ligação, numa só consulta.
+) -> tuple[dict[int, list[models.Module]], dict[int, dict[int, OwnValues]]]:
+    """Módulos de cada disciplina e valores próprios por ligação, numa só consulta.
 
     O ``outerjoin`` devolve o catálogo e as linhas marcadas juntos, para que a
-    contagem de consultas não cresça com o número de disciplinas.
+    contagem de consultas não cresça com o número de disciplinas. Um módulo marcado
+    traz o professor, as horas e a ordem próprios (``None`` quando herda).
     """
     if not links:
         return {}, {}
     subject_ids = [link.subject_id for link in links]
     link_ids = [link.id for link in links]
+    selection = models.class_subject_module
     rows = await db.execute(
-        select(models.Module, models.class_subject_module.c.class_subject_link_id)
+        select(
+            models.Module,
+            selection.c.class_subject_link_id,
+            selection.c.teacher_id,
+            selection.c.required_minutes,
+            selection.c.order,
+        )
         .outerjoin(
-            models.class_subject_module,
+            selection,
             and_(
-                models.class_subject_module.c.organization_id == models.Module.organization_id,
-                models.class_subject_module.c.module_id == models.Module.id,
-                models.class_subject_module.c.class_subject_link_id.in_(link_ids),
+                selection.c.organization_id == models.Module.organization_id,
+                selection.c.module_id == models.Module.id,
+                selection.c.class_subject_link_id.in_(link_ids),
             ),
         )
         .where(
@@ -283,12 +299,44 @@ async def _subject_catalogue_with_selection(
         .order_by(models.Module.subject_id, models.Module.order)
     )
     modules_by_subject: dict[int, list[models.Module]] = {}
-    selected_by_link: dict[int, set[int]] = {}
-    for module, selected_link_id in rows.all():
+    own_by_link: dict[int, dict[int, OwnValues]] = {}
+    for module, selected_link_id, teacher_id, minutes, order in rows.all():
         modules_by_subject.setdefault(module.subject_id, []).append(module)
         if selected_link_id is not None:
-            selected_by_link.setdefault(selected_link_id, set()).add(module.id)
-    return modules_by_subject, selected_by_link
+            own_by_link.setdefault(selected_link_id, {})[module.id] = (teacher_id, minutes, order)
+    return modules_by_subject, own_by_link
+
+
+async def _teachers_by_id(
+    db: AsyncSession, organization_id: int, teacher_ids: set[int]
+) -> dict[int, models.Teacher]:
+    """The teachers of the school with these ids, in one statement (membership is joined)."""
+    if not teacher_ids:
+        return {}
+    teachers = await db.scalars(
+        select(models.Teacher).where(
+            models.Teacher.organization_id == organization_id,
+            models.Teacher.id.in_(teacher_ids),
+        )
+    )
+    return {teacher.id: teacher for teacher in teachers}
+
+
+def _teacher_is_active(teacher: models.Teacher) -> bool:
+    """W02: the same test the module owner gets when it is set."""
+    membership = teacher.organization_membership
+    return (
+        membership.lifecycle_status == models.MembershipLifecycleStatus.active
+        and membership.can_teach
+    )
+
+
+def _teacher_fields(teacher: models.Teacher | None) -> dict:
+    """Name and active flag of the teacher of a module, or ``None`` for a module without one."""
+    return {
+        "teacher_name": teacher.name if teacher else None,
+        "teacher_is_active": _teacher_is_active(teacher) if teacher else None,
+    }
 
 
 # --- ASYNC (API) ---
@@ -550,6 +598,7 @@ def _build_module_data(module, progress_map: dict) -> dict:
         "code": module.code,
         "hours_total": float(module.hours_total),
         "order": module.order,
+        "teacher_id": module.teacher_id,
         "hours_completed": round(hours_done, 1),
         "hours_debt": round(hours_debt, 1),
         "is_completed": completed,
@@ -557,19 +606,39 @@ def _build_module_data(module, progress_map: dict) -> dict:
     }
 
 
-def _subject_modules_payload(modules, selected_ids: set[int]) -> list[dict]:
-    """Lista os módulos da disciplina por ordem, marcando os selecionados."""
-    return [
-        {
-            "id": module.id,
-            "name": module.name,
-            "code": module.code,
-            "hours_total": float(module.hours_total),
-            "order": module.order,
-            "selected": module.id in selected_ids,
-        }
-        for module in sorted(modules, key=lambda m: m.order)
-    ]
+def _subject_modules_payload(
+    modules,
+    own: dict[int, OwnValues],
+    link_teacher_id: int | None,
+    teachers: dict[int, models.Teacher],
+) -> list[dict]:
+    """Lista os módulos da disciplina por ordem, com os valores da turma.
+
+    ``hours_total``, ``order`` e o professor são os efetivos; ``own_*`` são os valores
+    próprios da turma, ou ``None`` quando o módulo herda.
+    """
+    payload = []
+    for module in sorted(modules, key=lambda m: m.order):
+        own_teacher, own_minutes, own_order = own.get(module.id, (None, None, None))
+        effective = effective_module(module, link_teacher_id, own.get(module.id))
+        payload.append(
+            {
+                "id": module.id,
+                "name": module.name,
+                "code": module.code,
+                "hours_total": effective.required_minutes / 60,
+                "order": effective.order,
+                "selected": module.id in own,
+                "catalogue_hours_total": float(module.hours_total),
+                "catalogue_order": module.order,
+                "teacher_id": effective.teacher_id,
+                **_teacher_fields(teachers.get(effective.teacher_id)),
+                "own_teacher_id": own_teacher,
+                "own_required_minutes": own_minutes,
+                "own_order": own_order,
+            }
+        )
+    return payload
 
 
 def _build_subject_with_progress(subject, selected_modules, progress_map: dict) -> dict:
@@ -686,14 +755,24 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
 
     # 5. Construir árvore de disciplinas com progresso dos módulos marcados
     selected_map = await _selected_module_map(db, organization_id, [link.id for link in links])
+    subjects = []
     for link in sorted(links, key=lambda item: item.subject.name if item.subject else ""):
         subject = link.subject
         if not subject:
             continue
-        selected_modules = selected_class_modules(subject, selected_map.get(link.id, {}))
-        response["subjects"].append(
-            _build_subject_with_progress(subject, selected_modules, progress_map)
+        selected_modules = selected_class_modules(
+            subject, selected_map.get(link.id, {}), link.teacher_id
         )
+        subjects.append(_build_subject_with_progress(subject, selected_modules, progress_map))
+    teachers = await _teachers_by_id(
+        db,
+        organization_id,
+        {m["teacher_id"] for item in subjects for m in item["modules"] if m["teacher_id"]},
+    )
+    for item in subjects:
+        for module in item["modules"]:
+            module.update(_teacher_fields(teachers.get(module["teacher_id"])))
+    response["subjects"] = subjects
 
     return response
 
@@ -849,17 +928,18 @@ async def get_class_subjects(db: AsyncSession, class_id: int, organization_id: i
         )
         .options(
             selectinload(models.ClassSubjectLink.subject).joinedload(models.Subject.room_type),
-            selectinload(models.ClassSubjectLink.teacher),
         )
     )
 
     links_result = await db.execute(links_query)
     links = links_result.scalars().all()
 
-    # 3. Catálogo e seleção numa só consulta; construir a resposta
-    catalogue, selected_by_link = await _subject_catalogue_with_selection(
-        db, organization_id, links
-    )
+    # 3. Catálogo e valores próprios numa só consulta; professores numa só consulta
+    catalogue, own_by_link = await _subject_catalogue_with_selection(db, organization_id, links)
+    teacher_ids = {link.teacher_id for link in links if link.teacher_id}
+    for own in own_by_link.values():
+        teacher_ids |= {values[0] for values in own.values() if values[0]}
+    teachers = await _teachers_by_id(db, organization_id, teacher_ids)
 
     # 3b. Junção de cada ligação, numa única consulta em lote (J02).
     link_ids = [link.id for link in links]
@@ -878,9 +958,12 @@ async def get_class_subjects(db: AsyncSession, class_id: int, organization_id: i
                 "room_type": link.subject.room_type if link.subject else None,
                 "grade_level": link.grade_level,
                 "teacher_id": link.teacher_id,
-                "teacher_name": link.teacher.name if link.teacher else None,
+                "teacher_name": teachers[link.teacher_id].name if link.teacher_id else None,
                 "modules": _subject_modules_payload(
-                    catalogue.get(link.subject_id, []), selected_by_link.get(link.id, set())
+                    catalogue.get(link.subject_id, []),
+                    own_by_link.get(link.id, {}),
+                    link.teacher_id,
+                    teachers,
                 ),
                 "joint_group": joint_by_link.get(link.id),
             }
@@ -1027,9 +1110,6 @@ async def add_class_subject(
     await db.refresh(link)
 
     return link
-
-
-OwnValues = tuple[int | None, int | None, int | None]  # teacher, minutes, order
 
 
 @dataclass(frozen=True)

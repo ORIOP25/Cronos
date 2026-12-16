@@ -90,7 +90,18 @@ function getClassSubjects(snapshot, scenario, classId) {
           teacher_id: snapshot.teachers.find((item) => item.name === teacher?.name)?.id ?? null,
           teacher_name: teacher?.name ?? null,
           // O guia mostra a seleção de módulos apenas para leitura, com tudo marcado.
-          modules: (snapshotSubject?.modules || []).map((module) => ({ ...module, selected: true })),
+          modules: (snapshotSubject?.modules || []).map((module) => ({
+            ...module,
+            selected: true,
+            catalogue_hours_total: module.hours_total,
+            catalogue_order: module.order,
+            teacher_id: snapshot.teachers.find((item) => item.name === teacher?.name)?.id ?? null,
+            teacher_name: teacher?.name ?? null,
+            teacher_is_active: teacher ? true : null,
+            own_teacher_id: null,
+            own_required_minutes: null,
+            own_order: null,
+          })),
         }
       }),
   }
@@ -385,10 +396,12 @@ function handleEligibleTeachersRoute(context) {
 }
 
 function handleClassSubjectTeacherRoute(context) {
-  const { method, path, body, write } = context
+  const { method, path, body, write, read, scenario, snapshot } = context
   const match = /^\/classes\/(\d+)\/subjects\/(\d+)$/.exec(path)
   if (!match) return null
   const [, classId, subjectId] = match
+  // O guia não edita valores próprios de módulos: devolve a turma como está.
+  if (method === 'patch' && body.teacher_id === undefined) return read(getClassSubjects(snapshot, scenario, scenario.classes[Number(classId) - 1].id))
   if (method === 'patch') return write(TUTORIAL_ACTIONS.UPDATE_CLASS_SUBJECT_TEACHER, { classId: Number(classId), subjectId: Number(subjectId), teacherId: body.teacher_id }, (_next, nextSnapshot) => getClassSubjects(nextSnapshot, _next, _next.classes[Number(classId) - 1].id))
   return methodNotAllowed(context)
 }

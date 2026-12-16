@@ -384,6 +384,13 @@ A field that is left out stays as it is; a field sent as `null` inherits the sub
 The route returns `400` with `teacher_inactive`, `teacher_competency_missing`, `module_hours_below_given` (the context has `given_minutes` and `required_minutes`) or `module_order_invalid`, and `409` with `joint_module_values_differ`.
 With a school year, the route projects the class and the subject in the same transaction.
 
+Each module of `GET /api/v1/classes/{class_id}/subjects` also carries the values the class uses: `teacher_id`, `teacher_name` and `teacher_is_active` (the own teacher, else the subject teacher), and `hours_total` and `order` (own, else catalogue).
+`own_teacher_id`, `own_required_minutes` and `own_order` are `null` when the module inherits, and `catalogue_hours_total` and `catalogue_order` give the inherited values.
+`teacher_is_active` is `false` for an archived teacher and `null` when the module has no teacher.
+The read uses the class module rules in `backend/app/scheduler/infrastructure/class_modules.py` (`effective_module`) and one extra query for all teachers, so the number of queries does not grow with the modules.
+Each module of `GET /api/v1/classes/{class_id}` carries the same effective `teacher_id`, `teacher_name` and `teacher_is_active`.
+Each candidate of `GET /api/v1/subjects/{subject_id}/joint-candidates` lists `modules` with `module_id`, the effective `teacher_id`, `own_teacher_id` and the effective `required_minutes`.
+
 The `PATCH` route validates the whole list before it writes.
 Duplicate IDs and modules from another subject return `400`.
 A module from another organization returns `404`.

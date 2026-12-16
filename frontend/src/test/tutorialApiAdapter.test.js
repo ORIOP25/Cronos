@@ -47,7 +47,16 @@ describe('tutorial v3 local API adapter', () => {
       hours_total: expect.any(Number),
       order: expect.any(Number),
       selected: true,
+      catalogue_hours_total: expect.any(Number),
+      catalogue_order: expect.any(Number),
+      teacher_id: 1,
+      teacher_is_active: true,
+      own_teacher_id: null,
+      own_required_minutes: null,
+      own_order: null,
     })
+    const unchanged = await runtime.request('/classes/1/subjects/1', { method: 'patch', data: { modules: [{ module_id: 1, required_minutes: 60 }] } })
+    expect(unchanged.data.subjects.find((subject) => subject.subject_id === 1).teacher_id).toBe(1)
     expect((await runtime.request('/classes/1/available-subjects')).data).toEqual([])
     expect((await runtime.request('/classes/subjects/1/eligible-teachers')).data).toEqual([
       expect.objectContaining({ id: 1, subject_ids: [1] }),

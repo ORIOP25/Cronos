@@ -134,7 +134,7 @@ async def load_class_modules(
             subject_name=subject_name,
             link_teacher_id=link_teacher_id,
             modules=tuple(
-                _effective(module, link_teacher_id, own[key].get(module.id))
+                effective_module(module, link_teacher_id, own[key].get(module.id))
                 for module in catalogue.get(key[1], ())
             ),
         )
@@ -142,11 +142,12 @@ async def load_class_modules(
     }
 
 
-def _effective(
+def effective_module(
     module: models.Module,
     link_teacher_id: int | None,
     own: tuple[int | None, int | None, int | None] | None,
 ) -> ClassModule:
+    """The values of a catalogue module in a class: ``own`` is teacher, minutes, order."""
     teacher_id, required_minutes, order = own or (None, None, None)
     return ClassModule(
         module_id=module.id,

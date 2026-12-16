@@ -537,7 +537,8 @@ export const useAddClassSubject = () => {
 }
 
 /**
- * Atualiza o professor e/ou a seleção de módulos de uma disciplina da turma.
+ * Atualiza o professor, a seleção de módulos e/ou os valores próprios de módulos
+ * (`modules`: professor, minutos e ordem) de uma disciplina da turma.
  * Envia apenas os campos definidos; `teacherId: null` limpa a atribuição.
  */
 export const useUpdateClassSubject = () => {
@@ -546,10 +547,11 @@ export const useUpdateClassSubject = () => {
   const orgId = useOrganization().organization?.id
 
   return useMutation({
-    mutationFn: async ({ classId, subjectId, teacherId, moduleIds }) => {
+    mutationFn: async ({ classId, subjectId, teacherId, moduleIds, modules }) => {
       const payload = {}
       if (teacherId !== undefined) payload.teacher_id = teacherId
       if (moduleIds !== undefined) payload.module_ids = moduleIds
+      if (modules !== undefined) payload.modules = modules
       return apiClient.patch(`/classes/${classId}/subjects/${subjectId}`, payload)
     },
     onSuccess: (data, variables) => {
