@@ -84,6 +84,7 @@ The runner supplies `http://localhost:5173` for an external stack.
 After sign-in, the E2E helper waits for the loaded Clerk session and expected identity before activating the organization.
 The helper selects the organization on `/privacidade`, which stays public for signed-in users, before opening an authenticated route.
 This prevents organization activation during a sign-in navigation while the browser reloads Clerk.
+A user without an active organization has a pending Clerk task. The choice ends it and can reload the page, so the helper accepts that reload and then waits for the chosen organization.
 
 ## CI gates
 

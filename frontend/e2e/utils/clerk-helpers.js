@@ -120,7 +120,11 @@ async function loginReal(page, emailEnvironmentVariable) {
       if (organizationId && (active.email !== emailAddress || active.organizationId !== organizationId)) {
         await page.evaluate(async (id) => {
           await window.Clerk.setActive({ organization: id })
-        }, organizationId)
+        }, organizationId).catch((error) => {
+          // The choice ends the pending Clerk task, which can reload the page before the call returns.
+          // The wait below proves that Clerk kept the choice.
+          if (!error.message.includes('Execution context was destroyed')) throw error
+        })
         await page.waitForFunction(
           (id) => window.Clerk?.organization?.id === id,
           organizationId,
