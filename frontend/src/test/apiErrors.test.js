@@ -262,6 +262,12 @@ describe('class module error messages', () => {
     expect(getClassModuleErrorMessage(error)).toBe('O módulo já tem 12,5 h dadas e não pode ficar com 10 h.')
   })
 
+  it('names the hours given, in debt and asked when the hours leave no room for the debt', () => {
+    const error = moduleError({ code: 'module_hours_below_debt', context: { module_id: 4, given_minutes: 600, debt_minutes: 90, required_minutes: 630 } })
+
+    expect(getClassModuleErrorMessage(error)).toBe('O módulo já tem 10 h dadas e 1,5 h em dívida e não pode ficar com 10,5 h.')
+  })
+
   it('explains joint, inactive and order refusals', () => {
     expect(getClassModuleErrorMessage(moduleError({ code: 'joint_module_values_differ' }))).toContain('iguais em todas as turmas')
     expect(getClassModuleErrorMessage(moduleError({ code: 'teacher_inactive' }))).toBe('O professor já não leciona na escola.')

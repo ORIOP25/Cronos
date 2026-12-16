@@ -1641,6 +1641,89 @@ async def _retired_minutes_by_lesson(
     return {lesson_id: int(minutes) for lesson_id, minutes in rows.all()}
 
 
+@dataclass(frozen=True)
+class _OpenClaims:
+    """The open debt of one class and subject, with the lesson each claim was raised on."""
+
+    year: models.SchedulerSchoolYear
+    open_by_claim: dict[int, int]
+    claim_assignments: dict[int, int]
+    lesson_by_claim: dict[int, int]
+
+
+async def _load_open_claims(
+    db: AsyncSession, organization_id: int, class_id: int, subject_id: int
+) -> _OpenClaims | None:
+    """None when there is no school year or no open debt."""
+    context = await _active_context(db, organization_id)
+    if context is None:
+        return None
+    year, _, _ = context
+    assignment_ids = (
+        await db.scalars(
+            select(CurricularAssignment.id).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == year.id,
+                CurricularAssignment.class_id == class_id,
+                CurricularAssignment.subject_id == subject_id,
+            )
+        )
+    ).all()
+    if not assignment_ids:
+        return None
+    open_by_claim, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
+    if not open_by_claim:
+        return None
+    debts = (
+        await db.scalars(
+            select(CurricularDebt).where(
+                CurricularDebt.organization_id == organization_id,
+                CurricularDebt.id.in_(list(open_by_claim)),
+            )
+        )
+    ).all()
+    origin_lessons = await _lesson_by_debt_origin(db, organization_id, assignment_ids)
+    lesson_by_claim = {
+        debt.id: origin_lessons[debt.origin] for debt in debts if debt.origin in origin_lessons
+    }
+    return _OpenClaims(year, open_by_claim, claim_assignments, lesson_by_claim)
+
+
+async def _open_debt_in_modules(
+    db: AsyncSession, organization_id: int, claims: _OpenClaims, module_ids: Sequence[int]
+) -> dict[int, int]:
+    """Open minutes per claim that lie in the given modules, claims with none omitted."""
+    in_modules_by_lesson = await _retired_minutes_by_lesson(
+        db, organization_id, list(claims.lesson_by_claim.values()), module_ids
+    )
+    return debt_to_annul_for_retired_modules(
+        claims.open_by_claim,
+        {
+            claim_id: in_modules_by_lesson.get(lesson_id, 0)
+            for claim_id, lesson_id in claims.lesson_by_claim.items()
+        },
+    )
+
+
+async def load_open_debt_by_module(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+    subject_id: int,
+    module_ids: Sequence[int],
+) -> dict[int, int]:
+    """Open debt minutes of one class and subject that lie in each of the given modules."""
+    claims = await _load_open_claims(db, organization_id, class_id, subject_id)
+    if claims is None:
+        return dict.fromkeys(module_ids, 0)
+    return {
+        module_id: sum(
+            (await _open_debt_in_modules(db, organization_id, claims, [module_id])).values()
+        )
+        for module_id in module_ids
+    }
+
+
 async def annul_retired_module_debt(
     db: AsyncSession,
     organization_id: int,
@@ -1656,46 +1739,10 @@ async def annul_retired_module_debt(
     modules, and never more than it still owes. The annulment is an audited
     negative revision, so re-marking the module later cannot bring the debt back.
     """
-    context = await _active_context(db, organization_id)
-    if context is None:
+    claims = await _load_open_claims(db, organization_id, class_id, subject_id)
+    if claims is None:
         return
-    year, _, _ = context
-    assignment_ids = (
-        await db.scalars(
-            select(CurricularAssignment.id).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == class_id,
-                CurricularAssignment.subject_id == subject_id,
-            )
-        )
-    ).all()
-    if not assignment_ids:
-        return
-    open_by_claim, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
-    if not open_by_claim:
-        return
-
-    debts = (
-        await db.scalars(
-            select(CurricularDebt).where(
-                CurricularDebt.organization_id == organization_id,
-                CurricularDebt.id.in_(list(open_by_claim)),
-            )
-        )
-    ).all()
-    origin_lessons = await _lesson_by_debt_origin(db, organization_id, assignment_ids)
-    lesson_by_claim = {
-        debt.id: origin_lessons[debt.origin] for debt in debts if debt.origin in origin_lessons
-    }
-    retired_by_lesson = await _retired_minutes_by_lesson(
-        db, organization_id, list(lesson_by_claim.values()), retired_module_ids
-    )
-    retired_by_claim = {
-        claim_id: retired_by_lesson.get(lesson_id, 0)
-        for claim_id, lesson_id in lesson_by_claim.items()
-    }
-    annulled = debt_to_annul_for_retired_modules(open_by_claim, retired_by_claim)
+    annulled = await _open_debt_in_modules(db, organization_id, claims, retired_module_ids)
     if not annulled:
         return
 
@@ -1708,7 +1755,7 @@ async def annul_retired_module_debt(
         await revise_debt(
             db,
             organization_id,
-            year.id,
+            claims.year.id,
             claim_id,
             origin=origin,
             revision=revision,
@@ -1719,12 +1766,13 @@ async def annul_retired_module_debt(
         )
 
     open_after = {
-        claim_id: minutes - annulled.get(claim_id, 0) for claim_id, minutes in open_by_claim.items()
+        claim_id: minutes - annulled.get(claim_id, 0)
+        for claim_id, minutes in claims.open_by_claim.items()
     }
-    active_version_id = await load_active_version_id(db, organization_id, year.id)
-    for assignment_id in set(claim_assignments.values()):
+    active_version_id = await load_active_version_id(db, organization_id, claims.year.id)
+    for assignment_id in set(claims.claim_assignments.values()):
         await release_excess_reservations(
-            db, organization_id, year.id, assignment_id, active_version_id, open_after
+            db, organization_id, claims.year.id, assignment_id, active_version_id, open_after
         )
 
 

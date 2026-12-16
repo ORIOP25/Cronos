@@ -15,7 +15,7 @@ from test_module_teacher_change import (
     _teacher,
     _two_module_school,
 )
-from test_module_teachers import MOMENT, _link_id, _own, _second_module, _select, _sync
+from test_module_teachers import MOMENT, _credit, _link_id, _own, _second_module, _select, _sync
 
 from app import models, schemas
 from app.core.exceptions import AppError
@@ -305,3 +305,48 @@ async def test_a_module_moves_back_from_a_teacher_planned_as_substitute_in_the_c
     assert [block.substitute_curricular_assignment_id for block in blocks] == [
         await _assignment_id(db_session, seed, last.id)
     ]
+
+
+async def _module_with_debt(db_session):
+    """Modules 1 and 2 gave 10 h each; module 2 has one furo of 60 minutes still open."""
+    seed, second = await _two_module_school(db_session)
+    await _credit(db_session, seed, seed.assignment.id, seed.module.id, 10 * 60, "lesson:b")
+    await _credit(db_session, seed, seed.assignment.id, second.id, 10 * 60, "lesson:a")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson = await _lesson_in(db_session, seed, version, second.id, key="m2", hour=9)
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+    await _decide(db_session, seed, lesson, models.LessonOccurrenceStatus.GAP)
+    return seed, second
+
+
+async def test_hours_cannot_fall_below_the_hours_given_plus_the_hours_in_debt(db_session):
+    """B5: 600 given and 60 owed need 660; the refusal names the three values."""
+    seed, second = await _module_with_debt(db_session)
+
+    with pytest.raises(AppError) as refused:
+        await _change(db_session, seed, {"module_id": second.id, "required_minutes": 600})
+
+    assert refused.value.code == "module_hours_below_debt"
+    assert refused.value.public_context == {
+        "module_id": second.id,
+        "given_minutes": 600,
+        "debt_minutes": 60,
+        "required_minutes": 600,
+    }
+    assert "600 minutos dados e 60 minutos em dívida" in refused.value.detail
+    await _change(db_session, seed, {"module_id": second.id, "required_minutes": 660})
+
+
+async def test_the_hours_check_ignores_the_debt_of_the_other_modules(db_session):
+    """R35: a module fully given has no debt; module 2 moves with its debt in the same edit."""
+    seed, second = await _module_with_debt(db_session)
+    other = await _teacher(db_session, seed)
+
+    await _change(
+        db_session,
+        seed,
+        {"module_id": seed.module.id, "required_minutes": 600},
+        {"module_id": second.id, "teacher_id": other.id},
+    )
+
+    assert await _open_debt(db_session, seed) == {seed.assignment.teacher_id: 0, other.id: 60}

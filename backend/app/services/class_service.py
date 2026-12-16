@@ -13,7 +13,10 @@ from app.core.exceptions import AppError
 from app.scheduler.domain.class_curriculum import own_orders_are_valid
 from app.scheduler.infrastructure.class_modules import effective_module
 from app.scheduler.infrastructure.curriculum import project_with_moved_debt
-from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
+from app.scheduler.infrastructure.occurrences import (
+    annul_retired_module_debt,
+    load_open_debt_by_module,
+)
 from app.scheduler.infrastructure.operations import (
     adjust_class_progress,
     class_progress_map,
@@ -1223,7 +1226,7 @@ async def _check_hours_not_below_given(
     edits: dict[int, dict],
     classes_of_module: dict[int, list[int]],
 ) -> None:
-    """F1-I05: the hours of a module cannot fall below what the class has given of it."""
+    """F1-I05: the hours of a module cannot fall below what the class gave, plus what it still owes."""
     wanted = {m: f["required_minutes"] for m, f in edits.items() if "required_minutes" in f}
     if not wanted or school_year_id is None:
         return
@@ -1237,14 +1240,19 @@ async def _check_hours_not_below_given(
             )
         ).all()
     )
-    for module_id, minutes in wanted.items():
-        required = catalogue[module_id] if minutes is None else minutes
-        for class_id in classes_of_module[module_id]:
-            given = (
-                await load_given_by_module(
-                    db, organization_id, school_year_id, class_id, subject_id
-                )
-            ).get(module_id, 0)
+    for class_id in sorted({c for module_id in wanted for c in classes_of_module[module_id]}):
+        given_by_module = await load_given_by_module(
+            db, organization_id, school_year_id, class_id, subject_id
+        )
+        debt_by_module = await load_open_debt_by_module(
+            db, organization_id, class_id, subject_id, list(wanted)
+        )
+        for module_id, minutes in wanted.items():
+            if class_id not in classes_of_module[module_id]:
+                continue
+            required = catalogue[module_id] if minutes is None else minutes
+            given = given_by_module.get(module_id, 0)
+            debt = debt_by_module[module_id]
             if given > required:
                 raise AppError(
                     kind="bad_request",
@@ -1256,6 +1264,21 @@ async def _check_hours_not_below_given(
                     public_context={
                         "module_id": module_id,
                         "given_minutes": given,
+                        "required_minutes": required,
+                    },
+                )
+            if given + debt > required:
+                raise AppError(
+                    kind="bad_request",
+                    code="module_hours_below_debt",
+                    detail=(
+                        f"O módulo já tem {given} minutos dados e {debt} minutos em dívida "
+                        f"na turma e não pode ficar com {required} minutos."
+                    ),
+                    public_context={
+                        "module_id": module_id,
+                        "given_minutes": given,
+                        "debt_minutes": debt,
                         "required_minutes": required,
                     },
                 )

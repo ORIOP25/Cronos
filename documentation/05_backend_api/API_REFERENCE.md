@@ -381,7 +381,7 @@ An empty list clears the selection.
 An omitted or `null` `module_ids` leaves the selection unchanged.
 `modules` is an optional list of `{module_id, teacher_id, required_minutes, order}` for modules that are selected in the class.
 A field that is left out stays as it is; a field sent as `null` inherits the subject teacher, the catalogue hours or the catalogue order.
-The route returns `400` with `teacher_inactive`, `teacher_competency_missing`, `module_hours_below_given` (the context has `given_minutes` and `required_minutes`) or `module_order_invalid`, and `409` with `joint_module_values_differ` (also when the own order puts the joint modules of the class in another relative order than in the other classes of the group; the joint group routes check the same).
+The route returns `400` with `teacher_inactive`, `teacher_competency_missing`, `module_hours_below_given` (the context has `given_minutes` and `required_minutes`), `module_hours_below_debt` (the hours given plus the open debt of the module are more than the new hours; the context adds `debt_minutes`) or `module_order_invalid`, and `409` with `joint_module_values_differ` (also when the own order puts the joint modules of the class in another relative order than in the other classes of the group; the joint group routes check the same).
 With a school year, the route projects the class and the subject in the same transaction.
 
 Each module of `GET /api/v1/classes/{class_id}/subjects` also carries the values the class uses: `teacher_id`, `teacher_name` and `teacher_is_active` (the own teacher, else the subject teacher), and `hours_total` and `order` (own, else catalogue).
