@@ -11,15 +11,15 @@ import asyncio
 import base64
 import binascii
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.infrastructure.class_modules import load_class_modules
-from app.scheduler.infrastructure.models import CurricularAssignment
-from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.infrastructure.occurrences import load_open_debt_by_module
+from app.scheduler.infrastructure.progress import load_given_by_module
 from app.services import school_plan_diff_policy as diff
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.scheduler_state_service import SchedulerStateService
@@ -68,10 +68,12 @@ async def load_state(
                 models.Class.external_code,
                 models.Class.grade_level,
                 models.Class.size,
-            ).where(
+            )
+            .where(
                 models.Class.organization_id == organization_id,
                 models.Class.is_archived.is_(False),
             )
+            .order_by(models.Class.id)
         )
     ).all()
     links_by_class: dict[int, list[diff.StateClassSubject]] = defaultdict(list)
@@ -103,7 +105,7 @@ async def load_state(
         subjects,
         state_classes,
         await _load_joint_groups(db, organization_id),
-        await _load_given_minutes(db, organization_id),
+        {},
         {},
     )
 
@@ -154,10 +156,12 @@ async def _load_subjects(db: AsyncSession, organization_id: int) -> tuple[diff.S
         )
     rows = (
         await db.execute(
-            select(models.Subject.id, models.Subject.name, models.Subject.external_code).where(
+            select(models.Subject.id, models.Subject.name, models.Subject.external_code)
+            .where(
                 models.Subject.organization_id == organization_id,
                 models.Subject.is_archived.is_(False),
             )
+            .order_by(models.Subject.id)
         )
     ).all()
     return tuple(
@@ -205,21 +209,29 @@ async def _load_joint_groups(
     )
 
 
-async def _load_given_minutes(db: AsyncSession, organization_id: int) -> dict[tuple[int, int], int]:
-    """Minutes already credited per class and module, summed over the teachers' assignments."""
-    assignments = (
-        await db.execute(
-            select(CurricularAssignment.id, CurricularAssignment.class_id).where(
-                CurricularAssignment.organization_id == organization_id
-            )
+async def _load_floor(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    candidates: list[tuple[int, int, int]],
+) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
+    """Given and owed minutes, only for the class subjects whose hours go down (F1-I05)."""
+    given: dict[tuple[int, int], int] = {}
+    debt: dict[tuple[int, int], int] = {}
+    by_class_subject: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for class_id, subject_id, module_id in candidates:
+        by_class_subject[(class_id, subject_id)].append(module_id)
+    for (class_id, subject_id), module_ids in sorted(by_class_subject.items()):
+        given_by_module = await load_given_by_module(
+            db, organization_id, school_year_id, class_id, subject_id
         )
-    ).all()
-    executed = await load_executed_minutes(db, organization_id, [a.id for a in assignments])
-    given: dict[tuple[int, int], int] = defaultdict(int)
-    for assignment_id, class_id in assignments:
-        for module_id, minutes in executed.get(assignment_id, {}).items():
-            given[(class_id, module_id)] += minutes
-    return {key: minutes for key, minutes in given.items() if minutes}
+        debt_by_module = await load_open_debt_by_module(
+            db, organization_id, class_id, subject_id, module_ids
+        )
+        for module_id in module_ids:
+            given[(class_id, module_id)] = given_by_module.get(module_id, 0)
+            debt[(class_id, module_id)] = debt_by_module.get(module_id, 0)
+    return given, debt
 
 
 def _answers(request: schemas.SchoolWorkbookRequest) -> diff.PlanAnswers:
@@ -251,9 +263,16 @@ async def analyse(
             "O ficheiro não é o plano da escola: faltam as folhas DSD, Matrizes e Abreviaturas."
         )
         return Analysis((_read_issue("workbook_not_recognised", message, filename),), None, parsed)
+    if any(issue.severity == "error" for issue in parsed.issues):
+        return Analysis(parsed.issues, None, parsed, None, raw)
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     state = await load_state(db, organization_id, year.start_date.year if year else None)
-    comparison = diff.compare_school_plan(parsed.plan, state, _answers(request))
+    answers = _answers(request)
+    if year is not None:
+        candidates = diff.floor_candidates(parsed.plan, state, answers)
+        given, debt = await _load_floor(db, organization_id, year.id, candidates)
+        state = replace(state, given_minutes=given, debt_minutes=debt)
+    comparison = diff.compare_school_plan(parsed.plan, state, answers)
     return Analysis(parsed.issues, comparison, parsed)
 
 
@@ -264,6 +283,16 @@ def _merged_issues(analysis: Analysis) -> list[BulkImportIssue]:
 def _preview(analysis: Analysis) -> schemas.SchoolWorkbookPreview:
     comparison = analysis.comparison
     issues = [schemas.BulkImportIssue(**issue.as_dict()) for issue in _merged_issues(analysis)]
+    parsed = analysis.parse
+    if comparison is None and parsed is not None and parsed.recognised and parsed.plan is not None:
+        # The file has errors: only its own issues and totals, nothing compared (item 11).
+        differences = sum(1 for i in analysis.issues if i.code == "annual_load_differs")
+        return schemas.SchoolWorkbookPreview(
+            kind=WORKBOOK_KIND,
+            can_commit=False,
+            counts={**diff.plan_counts(parsed.plan), "load_differences": differences},
+            issues=issues,
+        )
     if comparison is None:
         return schemas.SchoolWorkbookPreview(kind=None, can_commit=False, issues=issues)
     load_differences = sum(1 for issue in analysis.issues if issue.code == "annual_load_differs")

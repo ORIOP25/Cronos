@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.school_plan_policy import (
@@ -145,6 +145,7 @@ class ResolvedModule:
     position: int  # order in the class and subject
     teacher_process: str | None
     joint_with: str | None  # class code of the partner when the file gave 0 hours
+    unresolved: bool = False  # 0 hours and no partner yet: hours are not compared
 
 
 @dataclass(frozen=True)
@@ -296,24 +297,28 @@ def _resolve_classes(
     for code, rows in classes.items():
         existing = by_external.get(code) or by_name.get(code)
         partner = pairing.partners.get(code, (None, ""))[0]
-        subjects: dict[str, list[ResolvedModule]] = defaultdict(list)
+        subjects: dict[str, tuple[str, list[ResolvedModule]]] = {}
         for module in rows:
-            minutes, joint_with = module.minutes, None
+            minutes, joint_with, unresolved = module.minutes, None, False
             if module.minutes == 0 and partner:
                 joint_with = partner
                 minutes = next(
                     (m.minutes for m in classes[partner] if _module_key(m) == _module_key(module)),
                     0,
                 )
-            subjects[module.subject].append(
+            elif module.minutes == 0:
+                unresolved = True
+            _, modules = subjects.setdefault(_key(module.subject), (module.subject, []))
+            modules.append(
                 ResolvedModule(
                     module.row,
                     module.code,
                     module.name,
                     minutes,
-                    len(subjects[module.subject]),
+                    len(modules),
                     module.teacher_process,
                     joint_with,
+                    unresolved,
                 )
             )
         resolved.append(
@@ -324,32 +329,149 @@ def _resolve_classes(
                 existing.id if existing else None,
                 existing.size if existing else answers.class_sizes.get(code),
                 tuple(
-                    ResolvedSubject(n, abbreviations.get(_key(n)), tuple(ms))
-                    for n, ms in subjects.items()
+                    ResolvedSubject(name, abbreviations.get(_key(name)), tuple(ms))
+                    for name, ms in subjects.values()
                 ),
             )
         )
     return tuple(resolved)
 
 
-def _teacher_changes(
-    plan: SchoolPlan, state: SchoolState, issues: list[BulkImportIssue]
-) -> list[PlanChange]:
-    existing = {t.process_number: t for t in state.teachers if t.process_number}
-    changes = []
-    for teacher in plan.teachers:
-        found = existing.get(teacher.process_number)
-        if found is None:
-            changes.append(PlanChange("teacher_added", teacher=teacher.name))
-            continue
-        if found.name != teacher.name:
-            changes.append(
-                PlanChange(
-                    "teacher_updated", teacher=teacher.name, before=found.name, after=teacher.name
+def resolve_teachers(
+    plan: SchoolPlan, state: SchoolState
+) -> tuple[dict[str, StateTeacher | None], list[BulkImportIssue]]:
+    """The school teacher of each person in the file: by process number, else by a unique name.
+
+    A school teacher without a process number whose name is the same (folded) is the same
+    person (the number gets filled in); two such names cannot be told apart and are refused.
+    """
+    by_process = {t.process_number: t for t in state.teachers if t.process_number}
+    unnumbered: dict[str, list[StateTeacher]] = defaultdict(list)
+    for teacher in state.teachers:
+        if not teacher.process_number:
+            unnumbered[_key(teacher.name)].append(teacher)
+    found: dict[str, StateTeacher | None] = {}
+    issues: list[BulkImportIssue] = []
+    for person in plan.teachers:
+        match = by_process.get(person.process_number)
+        if match is None:
+            same = unnumbered.get(_key(person.name), [])
+            if len(same) == 1:
+                match = same[0]
+            elif len(same) > 1:
+                issues.append(
+                    _issue(
+                        "error",
+                        "teacher_name_ambiguous",
+                        DSD,
+                        person.row,
+                        "B",
+                        f"Há {len(same)} professores chamados {person.name} sem número de processo. "
+                        "Preencha o número de processo em Equipa.",
+                    )
+                )
+        found[person.process_number] = match
+    return found, issues
+
+
+def choose_subjects(
+    state: SchoolState, resolved: Sequence[ResolvedClass]
+) -> tuple[dict[str, StateSubject], list[BulkImportIssue]]:
+    """One school subject per folded name, and one module per folded code (item 9).
+
+    Duplicates are resolved by what the classes of the file already use; if that does not
+    settle it, the file cannot be committed and the issue names the duplicate.
+    """
+    classes = {c.id: c for c in state.classes}
+    used_subjects: set[int] = set()
+    used_modules: set[int] = set()
+    first_row: dict[str, int] = {}
+    for file_class in resolved:
+        for subject in file_class.subjects:
+            first_row.setdefault(_key(subject.name), subject.modules[0].row)
+        current = classes.get(file_class.class_id)
+        for link in current.subjects if current else ():
+            used_subjects.add(link.subject_id)
+            used_modules.update(m.module_id for m in link.modules)
+    by_key: dict[str, list[StateSubject]] = defaultdict(list)
+    for subject in state.subjects:
+        by_key[_key(subject.name)].append(subject)
+    chosen: dict[str, StateSubject] = {}
+    issues: list[BulkImportIssue] = []
+    for key, candidates in by_key.items():
+        pool = candidates
+        if len(pool) > 1:
+            pool = [c for c in candidates if c.id in used_subjects] or candidates
+        if len(pool) > 1 and key in first_row:
+            issues.append(
+                _issue(
+                    "error",
+                    "subject_ambiguous",
+                    MATRIX,
+                    first_row[key],
+                    "D",
+                    f"A escola tem {len(pool)} disciplinas chamadas {pool[0].name}. "
+                    "Arquive ou junte as repetidas antes de importar.",
                 )
             )
-        if not teacher.active and found.active:
-            if found.has_access:
+        chosen[key] = _single_modules(pool[0], used_modules, first_row.get(key), issues)
+    return chosen, issues
+
+
+def _single_modules(
+    subject: StateSubject, used: set[int], row: int | None, issues: list[BulkImportIssue]
+) -> StateSubject:
+    by_code: dict[str, list[StateModule]] = defaultdict(list)
+    for module in subject.modules:
+        by_code[_key(module.code or "")].append(module)
+    kept = []
+    for code, modules in by_code.items():
+        pool = modules
+        if len(pool) > 1:
+            pool = [m for m in modules if m.id in used] or modules
+        if len(pool) > 1 and row is not None:
+            issues.append(
+                _issue(
+                    "error",
+                    "module_code_ambiguous",
+                    MATRIX,
+                    row,
+                    "F",
+                    f"A disciplina {subject.name} tem {len(pool)} módulos com o código {code}.",
+                )
+            )
+        kept.append(pool[0])
+    return replace(subject, modules=tuple(m for m in subject.modules if m in kept))
+
+
+def _teacher_changes(
+    plan: SchoolPlan,
+    found: Mapping[str, StateTeacher | None],
+    issues: list[BulkImportIssue],
+) -> list[PlanChange]:
+    changes = []
+    for teacher in plan.teachers:
+        match = found.get(teacher.process_number)
+        if match is None:
+            changes.append(PlanChange("teacher_added", teacher=teacher.name))
+            continue
+        if not match.process_number:
+            changes.append(
+                PlanChange(
+                    "teacher_updated",
+                    teacher=teacher.name,
+                    before=f"{match.name} (sem número)",
+                    after=f"{teacher.name} ({teacher.process_number})",
+                )
+            )
+        elif match.name != teacher.name:
+            changes.append(
+                PlanChange(
+                    "teacher_updated", teacher=teacher.name, before=match.name, after=teacher.name
+                )
+            )
+        if not teacher.active and match.active:
+            if match.has_access:
                 issues.append(
                     _issue(
                         "warning",
@@ -362,6 +484,17 @@ def _teacher_changes(
                 )
             else:
                 changes.append(PlanChange("teacher_archived", teacher=teacher.name))
+        elif teacher.active and not match.active:
+            issues.append(
+                _issue(
+                    "warning",
+                    "teacher_archived_in_school",
+                    DSD,
+                    teacher.row,
+                    "V",
+                    f"{teacher.name} está ativo no ficheiro mas arquivado na escola: fica como está.",
+                )
+            )
     return changes
 
 
@@ -371,7 +504,8 @@ def _compare_class_subject(
     state: SchoolState,
     state_subject: StateSubject,
     link: StateClassSubject,
-    teacher_names: Mapping[int, str],
+    teacher_ids: Mapping[str, StateTeacher | None],
+    names: Mapping[int, str],
     process_names: Mapping[str, str],
     issues: list[BulkImportIssue],
 ) -> list[PlanChange]:
@@ -394,7 +528,7 @@ def _compare_class_subject(
             continue
         seen_ids.add(current.module_id)
         common.append((module, current))
-        if module.minutes != current.minutes:
+        if not module.unresolved and module.minutes != current.minutes:
             changes.append(
                 at(
                     "hours_changed",
@@ -403,11 +537,20 @@ def _compare_class_subject(
                     after=_hours(module.minutes),
                 )
             )
-        _check_given(file_class, module, current, state, issues)
-        wanted = process_names.get(module.teacher_process or "")
-        has = teacher_names.get(current.teacher_id) if current.teacher_id is not None else None
-        if wanted != has:
-            changes.append(at("teacher_changed", module, teacher=wanted, before=has, after=wanted))
+            if module.minutes < current.minutes:
+                _check_given(file_class, module, current, state, issues)
+        wanted = teacher_ids.get(module.teacher_process) if module.teacher_process else None
+        wanted_id = wanted.id if wanted else None
+        if wanted_id != current.teacher_id or (module.teacher_process and wanted is None):
+            changes.append(
+                at(
+                    "teacher_changed",
+                    module,
+                    teacher=process_names.get(module.teacher_process or ""),
+                    before=names.get(current.teacher_id) if current.teacher_id else None,
+                    after=process_names.get(module.teacher_process or ""),
+                )
+            )
     for module in link.modules:
         if module.module_id not in seen_ids:
             name = next((m for m in state_subject.modules if m.id == module.module_id), None)
@@ -425,6 +568,7 @@ def _compare_class_subject(
 
 
 def _check_given(file_class, module, current, state, issues) -> None:
+    """F1-I05: the hours cannot fall below what was given, plus what is still owed."""
     given = state.given_minutes.get((file_class.class_id, current.module_id), 0)
     debt = state.debt_minutes.get((file_class.class_id, current.module_id), 0)
     if module.minutes < given:
@@ -465,60 +609,205 @@ def _order_changes(file_class, file_subject, common) -> list[PlanChange]:
     ]
 
 
-def _joint_changes(
-    classes: Mapping[str, ResolvedClass],
-    pairing: _Pairing,
-    state: SchoolState,
-    subjects: Mapping[str, StateSubject],
-) -> list[PlanChange]:
-    changes = []
+@dataclass(frozen=True)
+class _FileGroup:
+    subject: str  # folded subject name
+    subject_name: str
+    classes: frozenset[str]
+    modules: frozenset[str]  # folded module codes
+
+
+def _components(pairs: Sequence[tuple[str, str]]) -> list[set[str]]:
+    groups: list[set[str]] = []
+    for left, right in pairs:
+        joined = {left, right}
+        for group in [g for g in groups if g & joined]:
+            joined |= group
+            groups.remove(group)
+        groups.append(joined)
+    return groups
+
+
+def _file_groups(
+    classes: Mapping[str, ResolvedClass], pairing: _Pairing, issues: list[BulkImportIssue]
+) -> list[_FileGroup]:
+    """Pairs are per direction and groups per subject: merge them into connected class sets (item 5)."""
+    pairs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    zero: dict[tuple[str, str], set[str]] = defaultdict(set)
+    names: dict[str, str] = {}
     for code, (partner, _source) in sorted(pairing.partners.items()):
-        file_class, other = classes[code], classes[partner]
-        for subject in file_class.subjects:
-            zero = [m for m in subject.modules if m.joint_with]
-            if not zero:
-                continue
-            state_subject = subjects.get(_key(subject.name))
-            if file_class.class_id is None or other.class_id is None or state_subject is None:
-                changes.append(
-                    PlanChange("joint_added", code, subject.name, before=None, after=partner)
+        for subject in classes[code].subjects:
+            joint = [m for m in subject.modules if m.joint_with]
+            if joint:
+                key = _key(subject.name)
+                names[key] = subject.name
+                pairs[key].append((code, partner))
+                zero[(key, code)] |= {_key(m.code) for m in joint}
+    groups = []
+    for key, edges in pairs.items():
+        for members in _components(edges):
+            modules = set().union(*(zero[(key, c)] for c in members if (key, c) in zero))
+            group = _FileGroup(key, names[key], frozenset(members), frozenset(modules))
+            if _joint_group_is_valid(group, classes, issues):
+                groups.append(group)
+    return groups
+
+
+def _positions(file_class: ResolvedClass, key: str) -> dict[str, ResolvedModule]:
+    subject = next(s for s in file_class.subjects if _key(s.name) == key)
+    return {_key(m.code): m for m in subject.modules}
+
+
+def _joint_group_is_valid(
+    group: _FileGroup, classes: Mapping[str, ResolvedClass], issues: list[BulkImportIssue]
+) -> bool:
+    """Every joint module exists in every class (item 5) and in the same relative order (W01, item 6)."""
+    valid = True
+    sequences: dict[str, list[str]] = {}
+    for code in sorted(group.classes):
+        modules = _positions(classes[code], group.subject)
+        missing = sorted(group.modules - modules.keys())
+        if missing:
+            row = next(m.row for m in modules.values())
+            issues.append(
+                _issue(
+                    "error",
+                    "joint_module_not_shared",
+                    MATRIX,
+                    row,
+                    "F",
+                    f"O módulo {missing[0]} é conjunto, mas a turma {code} não o tem em {group.subject_name}.",
                 )
-                continue
-            wanted = {
-                m.id
-                for m in state_subject.modules
-                if _key(m.code or "") in {_key(z.code) for z in zero}
-            }
-            group = next(
-                (
-                    g
-                    for g in state.joint_groups
-                    if g.subject_id == state_subject.id
-                    and {file_class.class_id, other.class_id} <= g.class_ids
-                ),
-                None,
             )
-            if group is None:
-                changes.append(
-                    PlanChange("joint_added", code, subject.name, before=None, after=partner)
+            valid = False
+            continue
+        sequences[code] = sorted(group.modules, key=lambda key, m=modules: m[key].position)
+    reference = next(iter(sequences.values()), [])
+    for code, sequence in sequences.items():
+        if sequence != reference:
+            modules = _positions(classes[code], group.subject)
+            index = next(i for i, key in enumerate(sequence) if key != reference[i])
+            issues.append(
+                _issue(
+                    "error",
+                    "joint_module_order",
+                    MATRIX,
+                    modules[sequence[index]].row,
+                    "F",
+                    f"Os módulos conjuntos de {group.subject_name} têm ordens diferentes nas turmas "
+                    f"{', '.join(sorted(group.classes))}.",
                 )
-            elif group.module_ids != wanted:
-                changes.append(
-                    PlanChange("joint_changed", code, subject.name, before=partner, after=partner)
+            )
+            valid = False
+            break
+    return valid
+
+
+def _group_modules(group: StateJointGroup, subject: StateSubject) -> frozenset[str]:
+    return frozenset(_key(m.code or "") for m in subject.modules if m.id in group.module_ids)
+
+
+def _joint_changes(
+    file_groups: Sequence[_FileGroup],
+    classes: Mapping[str, ResolvedClass],
+    state: SchoolState,
+    chosen: Mapping[str, StateSubject],
+    issues: list[BulkImportIssue],
+) -> list[PlanChange]:
+    """Compare every file group with what the school has, and every school group the file ends (item 4)."""
+    changes: list[PlanChange] = []
+    in_file = {c.class_id for c in classes.values() if c.class_id is not None}
+    names = {c.id: c.name for c in state.classes}
+    by_id_subject = {s.id: s for s in chosen.values()}
+    covered: set[int] = set()
+    for group in file_groups:
+        subject = chosen.get(group.subject)
+        ids = {classes[c].class_id for c in group.classes}
+        existing = [
+            g
+            for g in state.joint_groups
+            if subject and g.subject_id == subject.id and g.class_ids & ids
+        ]
+        first = sorted(group.classes)[0]
+        listing = ", ".join(sorted(group.classes))
+        if not existing:
+            changes.append(PlanChange("joint_added", first, group.subject_name, after=listing))
+            continue
+        covered.update(id(g) for g in existing)
+        here = {c for g in existing for c in g.class_ids}
+        modules = frozenset().union(*(_group_modules(g, subject) for g in existing))
+        same = (
+            len(existing) == 1
+            and None not in ids
+            and here & in_file == ids
+            and modules == group.modules
+        )
+        if same:
+            continue
+        before = ", ".join(sorted(names[c] for c in here))
+        if here - in_file:
+            issues.append(_outside_issue(classes, group, here - in_file, names))
+        else:
+            changes.append(
+                PlanChange("joint_changed", first, group.subject_name, before=before, after=listing)
+            )
+    for existing_group in state.joint_groups:
+        if id(existing_group) in covered or not existing_group.class_ids & in_file:
+            continue
+        subject = by_id_subject.get(existing_group.subject_id)
+        key = _key(subject.name) if subject else None
+        stays = [
+            c
+            for c in classes.values()
+            if c.class_id in existing_group.class_ids
+            and any(_key(s.name) == key for s in c.subjects)
+        ]
+        if not stays:
+            continue
+        first = stays[0]
+        if existing_group.class_ids - in_file:
+            issues.append(
+                _outside_issue(classes, None, existing_group.class_ids - in_file, names, first)
+            )
+        else:
+            changes.append(
+                PlanChange(
+                    "joint_changed",
+                    first.code,
+                    subject.name,
+                    before=", ".join(sorted(names[c] for c in existing_group.class_ids)),
+                    after=None,
                 )
+            )
     return changes
+
+
+def _outside_issue(classes, group, outside, names, first=None) -> BulkImportIssue:
+    shown = ", ".join(sorted(names[c] for c in outside))
+    code = sorted(group.classes)[0] if group else first.code
+    row = next(iter(classes[code].subjects)).modules[0].row
+    return _issue(
+        "error",
+        "joint_group_outside_file",
+        MATRIX,
+        row,
+        "G",
+        f"A aula conjunta da turma {code} inclui turmas que não estão no ficheiro ({shown}) "
+        "e o ficheiro pede valores diferentes. Inclua essas turmas ou altere a aula conjunta na aplicação.",
+    )
 
 
 def _changes_for_classes(
     resolved: Sequence[ResolvedClass],
     state: SchoolState,
     issues: list[BulkImportIssue],
-    new_subjects: set[str],
+    chosen: Mapping[str, StateSubject],
+    teacher_ids: Mapping[str, StateTeacher | None],
+    process_names: Mapping[str, str],
 ) -> list[PlanChange]:
-    subjects = {_key(s.name): s for s in state.subjects}
     classes_by_id = {c.id: c for c in state.classes}
     names = {t.id: t.name for t in state.teachers}
-    process_names = {t.process_number: t.name for t in state.teachers if t.process_number}
+    by_id = {s.id: s for s in state.subjects}
     changes: list[PlanChange] = []
     for file_class in resolved:
         existing = classes_by_id.get(file_class.class_id)
@@ -527,6 +816,18 @@ def _changes_for_classes(
             existing_links: dict[int, StateClassSubject] = {}
         else:
             existing_links = {link.subject_id: link for link in existing.subjects}
+            if existing.grade != file_class.grade:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "class_grade_differs",
+                        MATRIX,
+                        file_class.subjects[0].modules[0].row,
+                        "B",
+                        f"A turma {file_class.code} está no {existing.grade}.º ano na escola "
+                        f"e no {file_class.grade}.º ano no ficheiro: fica como está.",
+                    )
+                )
             if existing.external_code != file_class.code:
                 changes.append(
                     PlanChange(
@@ -538,9 +839,7 @@ def _changes_for_classes(
                 )
         listed: set[int] = set()
         for file_subject in file_class.subjects:
-            state_subject = subjects.get(_key(file_subject.name))
-            if state_subject is None:
-                new_subjects.add(_key(file_subject.name))
+            state_subject = chosen.get(_key(file_subject.name))
             link = existing_links.get(state_subject.id) if state_subject else None
             if link is not None:
                 listed.add(link.subject_id)
@@ -550,6 +849,7 @@ def _changes_for_classes(
                     state,
                     state_subject,
                     link,
+                    teacher_ids,
                     names,
                     process_names,
                     issues,
@@ -560,7 +860,6 @@ def _changes_for_classes(
                 PlanChange("module_added", file_class.code, file_subject.name, m.code, m.name)
                 for m in file_subject.modules
             ]
-        by_id = {s.id: s for s in state.subjects}
         changes += [
             PlanChange("class_subject_removed", file_class.code, by_id[link.subject_id].name)
             for link in existing_links.values()
@@ -569,8 +868,9 @@ def _changes_for_classes(
     return changes
 
 
-def _subject_changes(resolved: Sequence[ResolvedClass], state: SchoolState) -> list[PlanChange]:
-    subjects = {_key(s.name): s for s in state.subjects}
+def _subject_changes(
+    resolved: Sequence[ResolvedClass], chosen: Mapping[str, StateSubject]
+) -> list[PlanChange]:
     changes, seen = [], set()
     for file_class in resolved:
         for subject in file_class.subjects:
@@ -578,7 +878,7 @@ def _subject_changes(resolved: Sequence[ResolvedClass], state: SchoolState) -> l
             if key in seen:
                 continue
             seen.add(key)
-            known = subjects.get(key)
+            known = chosen.get(key)
             if known is None:
                 changes.append(
                     PlanChange("subject_added", subject=subject.name, after=subject.abbreviation)
@@ -625,6 +925,66 @@ def _questions_and_new_classes(
     return questions, new_classes
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    classes: dict[str, list[PlanModule]]
+    pairing: _Pairing
+    resolved: tuple[ResolvedClass, ...]
+    chosen: dict[str, StateSubject]
+    teachers: dict[str, StateTeacher | None]
+    issues: list[BulkImportIssue]
+
+
+def _prepare(plan: SchoolPlan, state: SchoolState, answers: PlanAnswers) -> _Prepared:
+    classes = _group_by_class(plan)
+    pairing = _find_partners(classes, state, answers)
+    abbreviations = {_key(a.subject): a.abbreviation for a in plan.abbreviations}
+    resolved = _resolve_classes(classes, pairing, state, answers, abbreviations)
+    chosen, issues = choose_subjects(state, resolved)
+    teachers, teacher_issues = resolve_teachers(plan, state)
+    return _Prepared(classes, pairing, resolved, chosen, teachers, [*issues, *teacher_issues])
+
+
+def floor_candidates(
+    plan: SchoolPlan, state: SchoolState, answers: PlanAnswers
+) -> list[tuple[int, int, int]]:
+    """(class, subject, module) where the file gives fewer minutes than the school has (F1-I05).
+
+    Only these need the given and owed minutes, so the service reads them for these alone.
+    """
+    prepared = _prepare(plan, state, answers)
+    classes = {c.id: c for c in state.classes}
+    found = []
+    for file_class in prepared.resolved:
+        current = classes.get(file_class.class_id)
+        links = {link.subject_id: link for link in current.subjects} if current else {}
+        for file_subject in file_class.subjects:
+            subject = prepared.chosen.get(_key(file_subject.name))
+            link = links.get(subject.id) if subject else None
+            if link is None:
+                continue
+            catalogue = {_key(m.code or ""): m.id for m in subject.modules}
+            selected = {m.module_id: m for m in link.modules}
+            for module in file_subject.modules:
+                row = selected.get(catalogue.get(_key(module.code)))
+                if row and not module.unresolved and module.minutes < row.minutes:
+                    found.append((file_class.class_id, subject.id, row.module_id))
+    return found
+
+
+def plan_counts(plan: SchoolPlan) -> dict[str, int]:
+    """Totals that come from the file alone (used when the file has errors)."""
+    return {
+        "teachers": len(plan.teachers),
+        "active_teachers": sum(t.active for t in plan.teachers),
+        "classes": len({m.class_code for m in plan.modules}),
+        "class_modules": len(plan.modules),
+        "joint_pairs": 0,
+        "teacher_minutes": sum(m.minutes for m in plan.modules if m.teacher_process),
+        "class_minutes": sum(m.minutes for m in plan.modules),
+    }
+
+
 def compare_school_plan(
     plan: SchoolPlan, state: SchoolState, answers: PlanAnswers
 ) -> PlanComparison:
@@ -640,16 +1000,19 @@ def compare_school_plan(
                 "Configure o ano letivo em /config antes de importar o plano da escola.",
             )
         )
-    classes = _group_by_class(plan)
-    pairing = _find_partners(classes, state, answers)
-    abbreviations = {_key(a.subject): a.abbreviation for a in plan.abbreviations}
-    resolved = _resolve_classes(classes, pairing, state, answers, abbreviations)
-    new_subjects: set[str] = set()
-    changes = _teacher_changes(plan, state, issues)
-    changes += _subject_changes(resolved, state)
-    changes += _changes_for_classes(resolved, state, issues, new_subjects)
+    prepared = _prepare(plan, state, answers)
+    pairing, resolved, chosen = prepared.pairing, prepared.resolved, prepared.chosen
+    issues += prepared.issues
+    process_names = {t.process_number: t.name for t in plan.teachers}
+    changes = _teacher_changes(plan, prepared.teachers, issues)
+    changes += _subject_changes(resolved, chosen)
+    changes += _changes_for_classes(
+        resolved, state, issues, chosen, prepared.teachers, process_names
+    )
     by_code = {c.code: c for c in resolved}
-    changes += _joint_changes(by_code, pairing, state, {_key(s.name): s for s in state.subjects})
+    changes += _joint_changes(
+        _file_groups(by_code, pairing, issues), by_code, state, chosen, issues
+    )
     questions, new_classes = _questions_and_new_classes(resolved, answers)
     questions += pairing.questions
     issues += pairing.issues
@@ -664,12 +1027,9 @@ def compare_school_plan(
         for code, (partner, source) in sorted(pairing.partners.items())
     )
     counts = {
-        "teachers": len(plan.teachers),
-        "active_teachers": sum(t.active for t in plan.teachers),
+        **plan_counts(plan),
         "classes": len(resolved),
-        "class_modules": len(plan.modules),
         "joint_pairs": len(pairs),
-        "teacher_minutes": sum(m.minutes for m in plan.modules if m.teacher_process),
         "class_minutes": sum(m.minutes for c in resolved for s in c.subjects for m in s.modules),
     }
     has_errors = any(i.severity == "error" for i in issues)

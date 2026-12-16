@@ -11,8 +11,9 @@ from app.services.school_plan_diff_policy import (
     StateSubject,
     StateTeacher,
     compare_school_plan,
+    floor_candidates,
 )
-from app.services.school_plan_policy import parse_school_plan
+from app.services.school_plan_policy import PlanTeacher, parse_school_plan
 from tests._support.school_workbooks import school_plan_sheets
 
 NO_ANSWERS = PlanAnswers({}, {})
@@ -149,18 +150,6 @@ def test_an_inherited_value_equals_the_same_explicit_value():
     plan = _plan()
     state = state_from(plan)
     assert _compare(plan, state).change_counts == {}
-
-
-def test_hours_below_the_hours_already_given_are_refused_with_both_values():
-    plan = _plan()
-    state = state_from(plan)
-    module = state.classes[0].subjects[0].modules[0]
-    state = replace(state, given_minutes={(state.classes[0].id, module.module_id): 400})
-    result = _compare(plan, state)
-    assert "module_hours_below_given" in _codes(result)
-    assert not result.can_commit
-    [issue] = [i for i in result.issues if i.code == "module_hours_below_given"]
-    assert "6" in issue.message and "400" not in issue.message and issue.field == "G2"
 
 
 def test_changed_teacher_is_listed():
@@ -339,3 +328,221 @@ def test_new_subject_and_codes_are_counted():
     )
     renamed = replace(state, subjects=state.subjects[1:], classes=classes, joint_groups=())
     assert _compare(plan, renamed).change_counts["subject_added"] == 1
+
+
+def _with_given(state, given=0, debt=0):
+    module = state.classes[0].subjects[0].modules[0]
+    key = (state.classes[0].id, module.module_id)
+    return replace(state, given_minutes={key: given}, debt_minutes={key: debt})
+
+
+def _reduced(plan, minutes):
+    return replace(plan, modules=(replace(plan.modules[0], minutes=minutes), *plan.modules[1:]))
+
+
+def test_the_floor_is_only_checked_when_the_hours_go_down():
+    plan = _plan()
+    state = _with_given(state_from(plan), given=400)  # more than the 6 h of the module
+    assert _compare(plan, state).issues == ()  # unchanged hours: F1-I05 is about reductions
+    assert floor_candidates(plan, state, NO_ANSWERS) == []
+    reduced = _reduced(plan, 300)
+    module = state.classes[0].subjects[0].modules[0]
+    assert floor_candidates(reduced, state, NO_ANSWERS) == [
+        (state.classes[0].id, state.classes[0].subjects[0].subject_id, module.module_id)
+    ]
+    result = _compare(reduced, state)
+    [issue] = [i for i in result.issues if i.code == "module_hours_below_given"]
+    assert issue.field == "G2" and "5 h" in issue.message and "6.66667 h" in issue.message
+    assert not result.can_commit
+
+
+def test_a_reduction_below_given_plus_debt_is_refused_with_both_values():
+    plan = _plan()
+    state = _with_given(state_from(plan), given=100, debt=300)
+    result = _compare(_reduced(plan, 300), state)
+    assert _codes(result) == ["module_hours_below_debt"]
+    assert _codes(_compare(_reduced(plan, 400), state)) == []
+
+
+def test_a_zero_module_without_a_partner_is_not_compared_as_zero_hours():
+    plan = _plan(classes=1)
+    state = state_from(plan)
+    zero = _reduced(plan, 0)
+    state = _with_given(state, given=400)
+    result = _compare(zero, state)
+    assert "hours_changed" not in result.change_counts
+    assert _codes(result) == ["joint_partner_not_found"]
+    assert floor_candidates(zero, state, NO_ANSWERS) == []
+
+
+def test_teachers_are_compared_by_identity_and_a_new_teacher_is_named():
+    plan = _plan(teachers=3)
+    state = state_from(plan)
+    renamed = replace(
+        plan, teachers=(replace(plan.teachers[0], name="Outro Nome"), *plan.teachers[1:])
+    )
+    assert _compare(renamed, state).change_counts == {"teacher_updated": 1}
+    newcomer = PlanTeacher(900, "99999", "Professor Novo", 0, True)
+    moved = replace(
+        plan,
+        teachers=(*plan.teachers, newcomer),
+        modules=(replace(plan.modules[0], teacher_process="99999"), *plan.modules[1:]),
+    )
+    result = _compare(moved, state)
+    [change] = [c for c in result.listed if c.kind == "teacher_changed"]
+    assert change.after == "Professor Novo" and result.change_counts["teacher_added"] == 1
+
+
+def test_a_teacher_without_a_process_number_is_matched_by_a_unique_name():
+    plan = _plan(teachers=3)
+    state = state_from(plan)
+    nameless = replace(state.teachers[0], process_number=None)
+    result = _compare(plan, replace(state, teachers=(nameless, *state.teachers[1:])))
+    assert result.change_counts == {"teacher_updated": 1}
+    twin = replace(state.teachers[1], id=77, process_number=None, name=nameless.name.upper())
+    both = replace(state, teachers=(nameless, twin, *state.teachers[2:]))
+    ambiguous = _compare(plan, both)
+    assert "teacher_name_ambiguous" in _codes(ambiguous) and not ambiguous.can_commit
+
+
+def test_an_active_teacher_in_the_file_who_is_archived_in_the_school_is_a_warning():
+    plan = _plan(teachers=3)
+    state = state_from(plan)
+    archived = replace(
+        state, teachers=(replace(state.teachers[0], active=False), *state.teachers[1:])
+    )
+    result = _compare(plan, archived)
+    assert result.change_counts == {} and _codes(result, "warning") == [
+        "teacher_archived_in_school"
+    ]
+
+
+def test_a_class_in_another_grade_is_a_warning():
+    plan = _plan()
+    state = state_from(plan)
+    moved = replace(state, classes=(replace(state.classes[0], grade=11), *state.classes[1:]))
+    assert _codes(_compare(plan, moved), "warning") == ["class_grade_differs"]
+
+
+def test_subjects_that_differ_only_in_case_are_one_subject():
+    plan = _plan(classes=1)
+    renamed = replace(
+        plan,
+        modules=(
+            replace(plan.modules[0], subject=plan.modules[0].subject.upper()),
+            *plan.modules[1:],
+        ),
+    )
+    result = _compare(renamed, state_from(plan))
+    assert len(result.classes[0].subjects) == len({m.subject.casefold() for m in plan.modules})
+    assert result.change_counts == {}
+
+
+def test_duplicate_subjects_are_settled_by_what_the_class_uses_or_refused():
+    plan = _plan(classes=1)
+    state = state_from(plan)
+    twin = replace(state.subjects[0], id=999)
+    settled = _compare(
+        plan, replace(state, subjects=(state.subjects[0], twin, *state.subjects[1:]))
+    )
+    assert settled.change_counts == {} and settled.can_commit
+    unused = replace(state, classes=())
+    refused = _compare(
+        plan, replace(unused, subjects=(state.subjects[0], twin, *state.subjects[1:]))
+    )
+    assert "subject_ambiguous" in _codes(refused)
+
+
+def test_duplicate_module_codes_are_settled_by_the_selection_or_refused():
+    plan = _plan(classes=1)
+    state = state_from(plan)
+    subject = state.subjects[0]
+    copy = replace(subject.modules[0], id=9999)
+    doubled = replace(subject, modules=(*subject.modules, copy))
+    subjects = (doubled, *state.subjects[1:])
+    assert _compare(plan, replace(state, subjects=subjects)).change_counts == {}
+    refused = _compare(plan, replace(state, classes=(), subjects=subjects))
+    assert "module_code_ambiguous" in _codes(refused)
+
+
+def _without_pair(plan):
+    partners = {(m.subject, m.code): m.minutes for m in plan.modules if m.minutes}
+    return replace(
+        plan,
+        modules=tuple(
+            replace(m, minutes=partners[(m.subject, m.code)]) if not m.minutes else m
+            for m in plan.modules
+        ),
+    )
+
+
+def test_a_joint_group_the_file_no_longer_has_ends_with_an_empty_after():
+    plan = _plan(classes=2, joint_pairs=1)
+    result = _compare(_without_pair(plan), state_from(plan))
+    [change] = [c for c in result.changes if c.kind == "joint_changed"]
+    assert change.after is None and change.before
+
+
+def test_a_group_with_a_class_outside_the_file_that_would_diverge_is_refused():
+    plan = _plan(classes=2, joint_pairs=1)
+    state = state_from(plan)
+    outside = StateClass(99, "Fora do ficheiro", None, 10, 20, ())
+    [group] = state.joint_groups
+    wider = replace(group, class_ids=group.class_ids | {99})
+    result = _compare(
+        _without_pair(plan),
+        replace(state, classes=(*state.classes, outside), joint_groups=(wider,)),
+    )
+    assert "joint_group_outside_file" in _codes(result)
+    kept = _compare(plan, replace(state, classes=(*state.classes, outside), joint_groups=(wider,)))
+    assert _codes(kept) == [] and kept.change_counts == {}
+
+
+def test_pairs_in_both_directions_are_one_group_per_subject():
+    plan = _plan(classes=2, joint_pairs=1)
+    state = state_from(plan)
+    first, second = plan.modules[0], plan.modules[1]  # G00 holds the hours of both
+    mirrored = []
+    for module in plan.modules:
+        if (
+            module.class_code == "10ABC-G00"
+            and module.code == second.code
+            and module.subject == second.subject
+        ):
+            module = replace(module, minutes=0)
+        elif (
+            module.class_code == "10ABC-G01"
+            and module.code == second.code
+            and module.subject == second.subject
+        ):
+            module = replace(module, minutes=second.minutes)
+        mirrored.append(module)
+    result = _compare(replace(plan, modules=tuple(mirrored)), state)
+    assert result.change_counts == {}
+    assert first.minutes > 0
+
+
+def test_joint_modules_in_a_different_order_are_refused_on_the_first_different_row():
+    plan = _plan(classes=2, joint_pairs=1)
+    rows = list(plan.modules)
+    zero = [i for i, m in enumerate(rows) if m.class_code == "10ABC-G01" and not m.minutes]
+    rows[zero[0]], rows[zero[1]] = rows[zero[1]], rows[zero[0]]
+    result = _compare(replace(plan, modules=tuple(rows)), state_from(plan))
+    [issue] = [i for i in result.issues if i.code == "joint_module_order"]
+    assert issue.line == rows[zero[0]].row and not result.can_commit
+
+
+def test_a_new_joint_module_missing_from_the_catalogue_changes_the_group():
+    plan = _plan(classes=2, joint_pairs=1)
+    holder = next(m for m in plan.modules if m.class_code == "10ABC-G00" and m.minutes)
+    copy = next(m for m in plan.modules if m.class_code == "10ABC-G01" and not m.minutes)
+    extra = (
+        replace(holder, code="909", name="Novo", row=900),
+        replace(copy, code="909", name="Novo", row=901),
+    )
+    ordered = [
+        m for m in plan.modules if m.class_code == "10ABC-G00" and m.subject == holder.subject
+    ]
+    result = _compare(replace(plan, modules=(*plan.modules, *extra)), state_from(plan))
+    assert result.change_counts.get("joint_changed") == 1
+    assert ordered
