@@ -151,6 +151,7 @@ A room or a subject takes the school type it needs as `room_type_id`. `POST /api
 | `POST` | `/api/v1/imports/validate` | Admin; body limit 8 MiB |
 | `POST` | `/api/v1/imports/commit` | Admin; body limit 8 MiB; returns `201` |
 | `POST` | `/api/v1/imports/workbook/validate` | Admin; school plan `.xlsx` in base64; body limit 8 MiB; `200` with `can_commit` and `kind` (null when not recognised); writes nothing |
+| `POST` | `/api/v1/imports/workbook/commit` | Admin; same body as validate; revalidates under the school-year locks and writes all or nothing; `201` with `import_id`, `change_counts`, `warnings`; `422` `bulk_import_validation_failed` with the preview in `detail.context` when it cannot commit |
 
 See [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md) for the exact templates, limits, issues and atomicity rules.
 The `class_availability`, `teacher_availability` and `teacher_presence` resources accept `files.class_availability`, `files.teacher_availability` and `files.teacher_presence`.

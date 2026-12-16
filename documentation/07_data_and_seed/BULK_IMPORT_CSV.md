@@ -218,6 +218,17 @@ Com duas candidatas, um grupo conjunto já existente decide; sem grupo, a pré-v
 Sem candidata, ou com uma resposta que não é candidata, é erro.
 Sem ano letivo ativo, `can_commit` é falso. O corpo tem o limite de 8 MiB, como nos CSV.
 
+`POST /api/v1/imports/workbook/commit` (só administradores, `201`) volta a validar dentro da transação e grava tudo ou nada.
+Bloqueia primeiro o ano letivo e o seu estado e só depois lê a escola; se `can_commit` for falso, devolve `422` com a pré-visualização em `detail.context`, como o commit dos CSV.
+`school_plan_writer.py` aplica a comparação com escritas em lote e projeta as disciplinas de cada turma tocadas uma só vez, no fim (`project_with_moved_debt`).
+
+- Professores novos são `scheduler_only`, sem conta nem convite e sem chamadas ao Clerk. Um marcado inativo entra arquivado. Um existente sem acesso é arquivado; com acesso fica ativo e o commit devolve o aviso `teacher_access_kept`. Um professor sem número de processo com o mesmo nome (único) recebe o número do ficheiro.
+- Disciplinas e módulos novos entram no catálogo com as horas e a ordem da primeira turma que os traz. Uma importação nunca muda as horas nem a ordem de um módulo que já existe no catálogo; a turma guarda valores próprios só onde diferem do catálogo, e a ordem própria é de todos os módulos da disciplina nessa turma ou de nenhum.
+- Um módulo retirado da turma deixa a seleção, anula a dívida aberta nele e fecha nas horas já dadas, que ficam no registo; um módulo que muda de professor mantém as horas dadas com o professor antigo.
+- Cada conjunto de turmas ligadas por módulos a zero horas numa disciplina é um grupo conjunto, criado ou reescrito por `joint_lesson_service.write_import_group` (que não passa pela regra J19 dos ecrãs) ou desfeito por `delete_joint_group`, que mantém a regra J19.
+- Turmas novas criam o curso em falta, usam o número de alunos das respostas e recebem os códigos externos; um código escrito à mão nunca é apagado por uma célula vazia.
+- Cada commit escreve uma linha em `school_import` (ficheiro, SHA-256, totais, autor), também o segundo do mesmo ficheiro. `record_scheduler_change` (`BULK_IMPORT`) só corre quando algo mudou, por isso importar duas vezes o mesmo ficheiro dá zero alterações e nenhuma projeção nova.
+
 ## Source map
 
 - Política e parser: `backend/app/services/bulk_import_policy.py`
@@ -225,4 +236,4 @@ Sem ano letivo ativo, `can_commit` é falso. O corpo tem o limite de 8 MiB, como
 - API: `backend/app/api/v1/endpoints/imports.py`
 - Cliente e relatório: `frontend/src/features/imports/data.js`
 - Interface: `frontend/src/pages/BulkImport.jsx`
-- Plano da escola: `backend/app/services/workbook_reader.py`, `school_plan_policy.py`, `school_plan_diff_policy.py`, `school_plan_service.py`
+- Plano da escola: `backend/app/services/workbook_reader.py`, `school_plan_policy.py`, `school_plan_diff_policy.py`, `school_plan_service.py`, `school_plan_writer.py`

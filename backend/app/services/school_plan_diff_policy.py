@@ -79,6 +79,7 @@ class StateJointGroup:
     subject_id: int
     class_ids: frozenset[int]
     module_ids: frozenset[int]
+    id: int = 0
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,14 @@ class ResolvedClass:
 
 
 @dataclass(frozen=True)
+class FileGroup:
+    subject: str  # folded subject name
+    subject_name: str
+    classes: frozenset[str]
+    modules: frozenset[str]  # folded module codes
+
+
+@dataclass(frozen=True)
 class PlanComparison:
     classes: tuple[ResolvedClass, ...] = ()
     changes: tuple[PlanChange, ...] = ()  # every change, for the counts and the commit
@@ -177,6 +186,7 @@ class PlanComparison:
     counts: Mapping[str, int] = field(default_factory=dict)
     change_counts: Mapping[str, int] = field(default_factory=dict)
     can_commit: bool = False
+    joint_groups: tuple[FileGroup, ...] = ()
 
 
 def _hours(minutes: int) -> str:
@@ -635,14 +645,6 @@ def _order_changes(file_class, file_subject, common) -> list[PlanChange]:
     ]
 
 
-@dataclass(frozen=True)
-class _FileGroup:
-    subject: str  # folded subject name
-    subject_name: str
-    classes: frozenset[str]
-    modules: frozenset[str]  # folded module codes
-
-
 def _components(pairs: Sequence[tuple[str, str]]) -> list[set[str]]:
     groups: list[set[str]] = []
     for left, right in pairs:
@@ -656,7 +658,7 @@ def _components(pairs: Sequence[tuple[str, str]]) -> list[set[str]]:
 
 def _file_groups(
     classes: Mapping[str, ResolvedClass], pairing: _Pairing, issues: list[BulkImportIssue]
-) -> list[_FileGroup]:
+) -> list[FileGroup]:
     """Pairs are per direction and groups per subject: merge them into connected class sets (item 5)."""
     pairs: dict[str, list[tuple[str, str]]] = defaultdict(list)
     zero: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -673,7 +675,7 @@ def _file_groups(
     for key, edges in pairs.items():
         for members in _components(edges):
             modules = set().union(*(zero[(key, c)] for c in members if (key, c) in zero))
-            group = _FileGroup(key, names[key], frozenset(members), frozenset(modules))
+            group = FileGroup(key, names[key], frozenset(members), frozenset(modules))
             if _joint_group_is_valid(group, classes, issues):
                 groups.append(group)
     return groups
@@ -685,7 +687,7 @@ def _positions(file_class: ResolvedClass, key: str) -> dict[str, ResolvedModule]
 
 
 def _joint_group_is_valid(
-    group: _FileGroup, classes: Mapping[str, ResolvedClass], issues: list[BulkImportIssue]
+    group: FileGroup, classes: Mapping[str, ResolvedClass], issues: list[BulkImportIssue]
 ) -> bool:
     """Every joint module exists in every class (item 5) and in the same relative order (W01, item 6)."""
     valid = True
@@ -733,8 +735,80 @@ def _group_modules(group: StateJointGroup, subject: StateSubject) -> frozenset[s
     return frozenset(_key(m.code or "") for m in subject.modules if m.id in group.module_ids)
 
 
+def _group_is_same(
+    group: FileGroup,
+    existing: Sequence[StateJointGroup],
+    ids: set[int | None],
+    in_file: set[int],
+    subject: StateSubject | None,
+) -> bool:
+    """The school already has exactly this group: one group, no new class, the same modules."""
+    here = {c for g in existing for c in g.class_ids}
+    modules = frozenset().union(*(_group_modules(g, subject) for g in existing))
+    return (
+        len(existing) == 1
+        and None not in ids
+        and here & in_file == ids
+        and modules == group.modules
+    )
+
+
+def _classes_keeping(
+    group: StateJointGroup, subject: StateSubject | None, classes: Mapping[str, ResolvedClass]
+) -> list[ResolvedClass]:
+    """The file classes of a school group that still carry its subject."""
+    key = _key(subject.name) if subject else None
+    return [
+        c
+        for c in classes.values()
+        if c.class_id in group.class_ids and any(_key(s.name) == key for s in c.subjects)
+    ]
+
+
+@dataclass(frozen=True)
+class JointWrite:
+    group: FileGroup
+    reuse_id: int | None  # the school group to keep and rewrite
+    drop_ids: tuple[int, ...]  # other school groups the file merges into it
+
+
+def joint_writes(
+    comparison: PlanComparison, state: SchoolState, chosen: Mapping[str, StateSubject]
+) -> tuple[list[JointWrite], list[int]]:
+    """What the writer does to joint groups: groups to write, and school groups the file ends."""
+    classes = {c.code: c for c in comparison.classes}
+    in_file = {c.class_id for c in classes.values() if c.class_id is not None}
+    by_id_subject = {s.id: s for s in chosen.values()}
+    covered: set[int] = set()
+    writes: list[JointWrite] = []
+    for group in comparison.joint_groups:
+        subject = chosen.get(group.subject)
+        ids = {classes[c].class_id for c in group.classes}
+        existing = sorted(
+            (
+                g
+                for g in state.joint_groups
+                if subject and g.subject_id == subject.id and g.class_ids & ids
+            ),
+            key=lambda g: g.id,
+        )
+        covered.update(g.id for g in existing)
+        if _group_is_same(group, existing, ids, in_file, subject):
+            continue
+        reuse = existing[0].id if existing else None
+        writes.append(JointWrite(group, reuse, tuple(g.id for g in existing[1:])))
+    ended = [
+        g.id
+        for g in state.joint_groups
+        if g.id not in covered
+        and g.class_ids & in_file
+        and _classes_keeping(g, by_id_subject.get(g.subject_id), classes)
+    ]
+    return writes, ended
+
+
 def _joint_changes(
-    file_groups: Sequence[_FileGroup],
+    file_groups: Sequence[FileGroup],
     classes: Mapping[str, ResolvedClass],
     state: SchoolState,
     chosen: Mapping[str, StateSubject],
@@ -761,14 +835,7 @@ def _joint_changes(
             continue
         covered.update(id(g) for g in existing)
         here = {c for g in existing for c in g.class_ids}
-        modules = frozenset().union(*(_group_modules(g, subject) for g in existing))
-        same = (
-            len(existing) == 1
-            and None not in ids
-            and here & in_file == ids
-            and modules == group.modules
-        )
-        if same:
+        if _group_is_same(group, existing, ids, in_file, subject):
             continue
         before = ", ".join(sorted(names[c] for c in here))
         if here - in_file:
@@ -781,13 +848,7 @@ def _joint_changes(
         if id(existing_group) in covered or not existing_group.class_ids & in_file:
             continue
         subject = by_id_subject.get(existing_group.subject_id)
-        key = _key(subject.name) if subject else None
-        stays = [
-            c
-            for c in classes.values()
-            if c.class_id in existing_group.class_ids
-            and any(_key(s.name) == key for s in c.subjects)
-        ]
+        stays = _classes_keeping(existing_group, subject, classes)
         if not stays:
             continue
         first = stays[0]
@@ -1036,9 +1097,8 @@ def compare_school_plan(
         resolved, state, issues, chosen, prepared.teachers, process_names
     )
     by_code = {c.code: c for c in resolved}
-    changes += _joint_changes(
-        _file_groups(by_code, pairing, issues), by_code, state, chosen, issues
-    )
+    file_groups = _file_groups(by_code, pairing, issues)
+    changes += _joint_changes(file_groups, by_code, state, chosen, issues)
     questions, new_classes = _questions_and_new_classes(resolved, answers)
     questions += pairing.questions
     issues += pairing.issues
@@ -1076,4 +1136,5 @@ def compare_school_plan(
         counts,
         _count(changes),
         not has_errors and not questions,
+        tuple(file_groups),
     )

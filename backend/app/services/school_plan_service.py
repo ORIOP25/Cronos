@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 
@@ -17,13 +18,18 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.core.auth import Actor
+from app.core.exceptions import AppError
 from app.scheduler.infrastructure.class_modules import load_class_modules
+from app.scheduler.infrastructure.curriculum import project_with_moved_debt
 from app.scheduler.infrastructure.models import CurricularAssignment
 from app.scheduler.infrastructure.occurrences import load_open_debt_by_module
 from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.services import school_plan_diff_policy as diff
+from app.services import school_plan_writer
 from app.services.bulk_import_policy import BulkImportIssue
-from app.services.scheduler_state_service import SchedulerStateService
+from app.services.joint_lesson_service import _lock_scheduler_state
+from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 from app.services.school_plan_policy import (
     ABBREVIATIONS,
     DSD,
@@ -44,6 +50,8 @@ class Analysis:
     issues: tuple[BulkImportIssue, ...]
     comparison: diff.PlanComparison | None
     parse: SchoolPlanParse | None
+    state: diff.SchoolState | None = None
+    raw: bytes = b""
 
 
 def _parse_workbook(raw: bytes) -> SchoolPlanParse:
@@ -201,11 +209,15 @@ async def _load_joint_groups(
         modules_of[group_id].add(module_id)
     rows = (
         await db.execute(
-            select(group.id, group.subject_id).where(group.organization_id == organization_id)
+            select(group.id, group.subject_id)
+            .where(group.organization_id == organization_id)
+            .order_by(group.id)
         )
     ).all()
     return tuple(
-        diff.StateJointGroup(r.subject_id, frozenset(classes_of[r.id]), frozenset(modules_of[r.id]))
+        diff.StateJointGroup(
+            r.subject_id, frozenset(classes_of[r.id]), frozenset(modules_of[r.id]), r.id
+        )
         for r in rows
     )
 
@@ -309,7 +321,7 @@ async def analyse(
         given, debt = await _load_floor(db, organization_id, year.id, candidates)
         state = replace(state, given_minutes=given, debt_minutes=debt)
     comparison = diff.compare_school_plan(parsed.plan, state, answers)
-    return Analysis(parsed.issues, comparison, parsed)
+    return Analysis(parsed.issues, comparison, parsed, state, raw)
 
 
 def _merged_issues(analysis: Analysis) -> list[BulkImportIssue]:
@@ -350,3 +362,60 @@ async def validate(
     db: AsyncSession, request: schemas.SchoolWorkbookRequest, organization_id: int
 ) -> schemas.SchoolWorkbookPreview:
     return _preview(await analyse(db, request, organization_id))
+
+
+async def commit(
+    db: AsyncSession,
+    request: schemas.SchoolWorkbookRequest,
+    organization_id: int,
+    admin: Actor,
+) -> schemas.SchoolWorkbookCommitResponse:
+    """Revalidate under the school-year locks, then write everything or nothing (F1-I03, W24)."""
+    # Lock order: school year, then its state, before reading what is validated.
+    year = await _lock_scheduler_state(db, organization_id)
+    analysis = await analyse(db, request, organization_id)
+    preview = _preview(analysis)
+    if not preview.can_commit or year is None:
+        raise AppError(
+            kind="validation",
+            code="bulk_import_validation_failed",
+            detail="O plano da escola contém erros.",
+            public_context=preview.model_dump(mode="json"),
+        )
+    comparison, state = analysis.comparison, analysis.state
+    keys = await school_plan_writer.apply_plan(
+        db, organization_id, admin, analysis.parse.plan, comparison, state
+    )
+    if keys:
+        await project_with_moved_debt(
+            db, organization_id, year, keys, membership_id=admin.membership_id
+        )
+    totals = {"counts": preview.counts, "change_counts": preview.change_counts}
+    record = models.SchoolImport(
+        organization_id=organization_id,
+        kind=WORKBOOK_KIND,
+        filename=request.file.filename,
+        sha256=hashlib.sha256(analysis.raw).hexdigest(),
+        totals=totals,
+        school_year_start_year=year.start_date.year,
+        created_by_membership_id=admin.membership_id,
+    )
+    db.add(record)
+    if preview.change_counts:
+        await record_scheduler_change(
+            db,
+            organization_id,
+            entity_type="SCHOOL_PLAN",
+            entity_id=None,
+            operation=models.SchedulerStateChangeOperation.BULK_IMPORT,
+            before=None,
+            after=totals,
+            changed_by_membership_id=admin.membership_id,
+        )
+    await db.flush()
+    return schemas.SchoolWorkbookCommitResponse(
+        import_id=record.id,
+        change_counts=preview.change_counts,
+        warnings=[i for i in preview.issues if i.severity == "warning"],
+        message="Plano da escola carregado." if preview.change_counts else "Nada mudou.",
+    )

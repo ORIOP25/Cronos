@@ -679,6 +679,30 @@ async def create_joint_group(
         raise _member_conflict() from exc
 
 
+async def write_import_group(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    subject_id: int,
+    link_ids: list[int],
+    module_ids: list[int],
+    group_id: int | None = None,
+) -> int:
+    """Create a group, or replace the members and modules of one, for the school plan import (F1-D19).
+
+    The import may join classes whose modules already started (J19 stays on the normal
+    endpoints). The caller holds the locks and projects the class subjects once at the end.
+    """
+    if group_id is None:
+        group = models.JointLessonGroup(organization_id=organization_id, subject_id=subject_id)
+        db.add(group)
+        await db.flush()
+        group_id = group.id
+    await _replace_members(db, organization_id, group_id, link_ids)
+    await _replace_modules(db, organization_id, group_id, module_ids)
+    return group_id
+
+
 async def update_joint_group(
     db: AsyncSession,
     group_id: int,
