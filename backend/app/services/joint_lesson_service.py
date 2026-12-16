@@ -691,7 +691,7 @@ async def write_import_group(
     """Create a group, or replace the members and modules of one, for the school plan import (F1-D19).
 
     The import may join classes whose modules already started (J19 stays on the normal
-    endpoints). The caller holds the locks and projects the class subjects once at the end.
+    endpoints, and `release_import_groups` frees the old members first). The caller holds the locks and projects the class subjects once at the end.
     """
     if group_id is None:
         group = models.JointLessonGroup(organization_id=organization_id, subject_id=subject_id)
@@ -701,6 +701,37 @@ async def write_import_group(
     await _replace_members(db, organization_id, group_id, link_ids)
     await _replace_modules(db, organization_id, group_id, module_ids)
     return group_id
+
+
+async def release_import_groups(
+    db: AsyncSession, organization_id: int, *, delete_ids: list[int], reuse_ids: list[int]
+) -> None:
+    """Free the members of the groups the school plan import rewrites, and delete some of them.
+
+    The file is the truth, so J19 does not apply; the lessons given stay with each class.
+    """
+    members = models.joint_lesson_group_member
+    modules = models.joint_lesson_group_module
+    everything = [*delete_ids, *reuse_ids]
+    if not everything:
+        return
+    await db.execute(
+        delete(members).where(
+            members.c.organization_id == organization_id, members.c.group_id.in_(everything)
+        )
+    )
+    if delete_ids:
+        await db.execute(
+            delete(modules).where(
+                modules.c.organization_id == organization_id, modules.c.group_id.in_(delete_ids)
+            )
+        )
+        await db.execute(
+            delete(models.JointLessonGroup).where(
+                models.JointLessonGroup.organization_id == organization_id,
+                models.JointLessonGroup.id.in_(delete_ids),
+            )
+        )
 
 
 async def update_joint_group(

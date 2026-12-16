@@ -16,6 +16,7 @@ from app.services.school_plan_policy import (
     DSD,
     MATRIX,
     PlanModule,
+    PlanTeacher,
     SchoolPlan,
     _key,
 )
@@ -480,6 +481,17 @@ def _single_modules(
     return replace(subject, modules=tuple(m for m in subject.modules if m.id not in dropped))
 
 
+def access_kept_issue(teacher: PlanTeacher) -> BulkImportIssue:
+    return _issue(
+        "warning",
+        "teacher_access_kept",
+        DSD,
+        teacher.row,
+        "V",
+        f"{teacher.name} está inativo no ficheiro mas tem acesso à aplicação: fica como está.",
+    )
+
+
 def _teacher_changes(
     plan: SchoolPlan,
     found: Mapping[str, StateTeacher | None],
@@ -508,16 +520,7 @@ def _teacher_changes(
             )
         if not teacher.active and match.active:
             if match.has_access:
-                issues.append(
-                    _issue(
-                        "warning",
-                        "teacher_access_kept",
-                        DSD,
-                        teacher.row,
-                        "V",
-                        f"{teacher.name} está inativo no ficheiro mas tem acesso à aplicação: fica como está.",
-                    )
-                )
+                issues.append(access_kept_issue(teacher))
             else:
                 changes.append(PlanChange("teacher_archived", teacher=teacher.name))
         elif teacher.active and not match.active:
@@ -561,6 +564,8 @@ def _compare_class_subject(
         current = selected.get(catalogue_module.id) if catalogue_module else None
         if current is None:
             changes.append(at("module_added", module))
+            if catalogue_module and not module.unresolved:
+                _check_given(file_class, module, catalogue_module.id, state, issues)
             continue
         seen_ids.add(current.module_id)
         common.append((module, current))
@@ -574,7 +579,7 @@ def _compare_class_subject(
                 )
             )
             if module.minutes < current.minutes:
-                _check_given(file_class, module, current, state, issues)
+                _check_given(file_class, module, current.module_id, state, issues)
         wanted = teacher_ids.get(module.teacher_process) if module.teacher_process else None
         wanted_id = wanted.id if wanted else None
         if wanted_id != current.teacher_id or (module.teacher_process and wanted is None):
@@ -603,10 +608,16 @@ def _compare_class_subject(
     return changes
 
 
-def _check_given(file_class, module, current, state, issues) -> None:
+def _catalogue_module(subject: StateSubject | None, module: ResolvedModule) -> StateModule | None:
+    if subject is None:
+        return None
+    return next((m for m in subject.modules if _key(m.code or "") == _key(module.code)), None)
+
+
+def _check_given(file_class, module, module_id, state, issues) -> None:
     """F1-I05: the hours cannot fall below what was given, plus what is still owed."""
-    given = state.given_minutes.get((file_class.class_id, current.module_id), 0)
-    debt = state.debt_minutes.get((file_class.class_id, current.module_id), 0)
+    given = state.given_minutes.get((file_class.class_id, module_id), 0)
+    debt = state.debt_minutes.get((file_class.class_id, module_id), 0)
     if module.minutes < given:
         code, floor, what = "module_hours_below_given", given, "dadas"
     elif module.minutes < given + debt:
@@ -728,7 +739,37 @@ def _joint_group_is_valid(
             )
             valid = False
             break
-    return valid
+    return valid and _joint_values_agree(group, classes, sequences, issues)
+
+
+def _joint_values_agree(
+    group: FileGroup,
+    classes: Mapping[str, ResolvedClass],
+    present: Mapping[str, object],
+    issues: list[BulkImportIssue],
+) -> bool:
+    """One joint module has one duration and one teacher in every class of its group."""
+    reference_code = next(iter(present), None)
+    reference = _positions(classes[reference_code], group.subject) if reference_code else {}
+    for code in present:
+        modules = _positions(classes[code], group.subject)
+        for key in sorted(group.modules, key=lambda k: modules[k].position):
+            module, first = modules[key], reference[key]
+            if (module.minutes, module.teacher_process) != (first.minutes, first.teacher_process):
+                column = "G" if module.minutes != first.minutes else "H"
+                issues.append(
+                    _issue(
+                        "error",
+                        "joint_module_differs",
+                        MATRIX,
+                        module.row,
+                        column,
+                        f"O módulo conjunto {module.code} de {group.subject_name} tem horas ou "
+                        f"docente diferentes nas turmas {', '.join(sorted(group.classes))}.",
+                    )
+                )
+                return False
+    return True
 
 
 def _group_modules(group: StateJointGroup, subject: StateSubject) -> frozenset[str]:
@@ -775,12 +816,16 @@ class JointWrite:
 def joint_writes(
     comparison: PlanComparison, state: SchoolState, chosen: Mapping[str, StateSubject]
 ) -> tuple[list[JointWrite], list[int]]:
-    """What the writer does to joint groups: groups to write, and school groups the file ends."""
+    """What the writer does to joint groups: groups to write, and school groups the file ends.
+
+    A school group is reused by at most one write; the others the file touches are dropped,
+    unless another write reuses them.
+    """
     classes = {c.code: c for c in comparison.classes}
     in_file = {c.class_id for c in classes.values() if c.class_id is not None}
-    by_id_subject = {s.id: s for s in chosen.values()}
     covered: set[int] = set()
-    writes: list[JointWrite] = []
+    used: set[int] = set()
+    pending: list[tuple[FileGroup, int | None, list[int]]] = []
     for group in comparison.joint_groups:
         subject = chosen.get(group.subject)
         ids = {classes[c].class_id for c in group.classes}
@@ -794,16 +839,17 @@ def joint_writes(
         )
         covered.update(g.id for g in existing)
         if _group_is_same(group, existing, ids, in_file, subject):
+            used.update(g.id for g in existing)
             continue
-        reuse = existing[0].id if existing else None
-        writes.append(JointWrite(group, reuse, tuple(g.id for g in existing[1:])))
-    ended = [
-        g.id
-        for g in state.joint_groups
-        if g.id not in covered
-        and g.class_ids & in_file
-        and _classes_keeping(g, by_id_subject.get(g.subject_id), classes)
+        reuse = next((g.id for g in existing if g.id not in used), None)
+        if reuse is not None:
+            used.add(reuse)
+        pending.append((group, reuse, [g.id for g in existing if g.id != reuse]))
+    writes = [
+        JointWrite(group, reuse, tuple(i for i in others if i not in used))
+        for group, reuse, others in pending
     ]
+    ended = [g.id for g in state.joint_groups if g.id not in covered and g.class_ids & in_file]
     return writes, ended
 
 
@@ -818,7 +864,6 @@ def _joint_changes(
     changes: list[PlanChange] = []
     in_file = {c.class_id for c in classes.values() if c.class_id is not None}
     names = {c.id: c.name for c in state.classes}
-    by_id_subject = {s.id: s for s in chosen.values()}
     covered: set[int] = set()
     for group in file_groups:
         subject = chosen.get(group.subject)
@@ -844,14 +889,16 @@ def _joint_changes(
             changes.append(
                 PlanChange("joint_changed", first, group.subject_name, before=before, after=listing)
             )
+    subjects = {s.id: s for s in state.subjects}
     for existing_group in state.joint_groups:
         if id(existing_group) in covered or not existing_group.class_ids & in_file:
             continue
-        subject = by_id_subject.get(existing_group.subject_id)
-        stays = _classes_keeping(existing_group, subject, classes)
-        if not stays:
-            continue
-        first = stays[0]
+        subject = subjects[existing_group.subject_id]
+        first = min(
+            _classes_keeping(existing_group, subject, classes)
+            or [c for c in classes.values() if c.class_id in existing_group.class_ids],
+            key=lambda c: c.code,
+        )
         if existing_group.class_ids - in_file:
             issues.append(
                 _outside_issue(classes, None, existing_group.class_ids - in_file, names, first)
@@ -943,6 +990,10 @@ def _changes_for_classes(
                 )
                 continue
             changes.append(PlanChange("class_subject_added", file_class.code, file_subject.name))
+            for module in file_subject.modules:
+                kept = _catalogue_module(state_subject, module)
+                if kept and not module.unresolved:
+                    _check_given(file_class, module, kept.id, state, issues)
             changes += [
                 PlanChange("module_added", file_class.code, file_subject.name, m.code, m.name)
                 for m in file_subject.modules
@@ -1035,7 +1086,8 @@ def _prepare(plan: SchoolPlan, state: SchoolState, answers: PlanAnswers) -> _Pre
 def floor_candidates(
     plan: SchoolPlan, state: SchoolState, answers: PlanAnswers
 ) -> list[tuple[int, int, int]]:
-    """(class, subject, module) where the file gives fewer minutes than the school has (F1-I05).
+    """(class, subject, module) where the file gives fewer minutes than the school has, or adds a
+    catalogue module the class may already have given (F1-I05).
 
     Only these need the given and owed minutes, so the service reads them for these alone.
     """
@@ -1048,14 +1100,16 @@ def floor_candidates(
         for file_subject in file_class.subjects:
             subject = prepared.chosen.get(_key(file_subject.name))
             link = links.get(subject.id) if subject else None
-            if link is None:
+            if subject is None or current is None:
                 continue
-            catalogue = {_key(m.code or ""): m.id for m in subject.modules}
-            selected = {m.module_id: m for m in link.modules}
+            selected = {m.module_id: m for m in link.modules} if link else {}
             for module in file_subject.modules:
-                row = selected.get(catalogue.get(_key(module.code)))
-                if row and not module.unresolved and module.minutes < row.minutes:
-                    found.append((file_class.class_id, subject.id, row.module_id))
+                kept = _catalogue_module(subject, module)
+                if kept is None or module.unresolved:
+                    continue
+                row = selected.get(kept.id)
+                if row is None or module.minutes < row.minutes:
+                    found.append((file_class.class_id, subject.id, kept.id))
     return found
 
 

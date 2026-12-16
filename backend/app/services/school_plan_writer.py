@@ -16,12 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.auth import Actor
-from app.core.exceptions import AppError
 from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
 from app.services import external_codes, joint_lesson_service, member_service
 from app.services import school_plan_diff_policy as diff
+from app.services.bulk_import_policy import BulkImportIssue
 from app.services.room_type_service import resolve_active_room_type
-from app.services.school_plan_policy import SchoolPlan, _key
+from app.services.school_plan_policy import PlanTeacher, SchoolPlan, _key
 
 ClassSubjectKey = tuple[int, int]
 
@@ -33,10 +33,26 @@ class _CatalogueModule:
     order: int
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Catalogue:
     subject_id: int
     modules: dict[str, _CatalogueModule]  # by folded module code
+    orders: set[int]  # every order the subject uses, coded or not
+
+
+BATCH = 2000  # rows per INSERT: far below the 32 767 bind values of one statement
+
+
+async def _insert_all(db: AsyncSession, table, rows: list[dict], *returning):
+    """Insert many rows in a few statements; returns the ``returning`` columns of every row."""
+    found = []
+    for start in range(0, len(rows), BATCH):
+        statement = table.insert().values(rows[start : start + BATCH])
+        if returning:
+            found += (await db.execute(statement.returning(*returning))).all()
+        else:
+            await db.execute(statement)
+    return found
 
 
 async def _write_subjects(
@@ -48,17 +64,33 @@ async def _write_subjects(
 ) -> dict[str, _Catalogue]:
     """Create missing subjects and modules; existing catalogue hours and order never change."""
     room_type = await resolve_active_room_type(db, organization_id, None)
-    top_order = {s.id: max((m.order for m in s.modules), default=-1) for s in state.subjects}
     catalogue: dict[str, _Catalogue] = {}
+    new_modules: list[tuple[_Catalogue, str, dict]] = []
     for file_class in comparison.classes:
         for subject in file_class.subjects:
             key = _key(subject.name)
             entry = catalogue.get(key)
             if entry is None:
                 entry = catalogue[key] = await _open_subject(
-                    db, organization_id, subject, chosen.get(key), room_type.id, top_order
+                    db, organization_id, subject, chosen.get(key), room_type.id
                 )
-            await _add_modules(db, organization_id, subject, entry, top_order)
+            new_modules += _add_modules(organization_id, subject, entry)
+    modules = models.Module.__table__
+    ids = {
+        (r.subject_id, r.order): r.id
+        for r in await _insert_all(
+            db,
+            modules,
+            [row for _, _, row in new_modules],
+            modules.c.id,
+            modules.c.subject_id,
+            modules.c.order,
+        )
+    }
+    for entry, key, row in new_modules:
+        entry.modules[key] = _CatalogueModule(
+            ids[(row["subject_id"], row["order"])], row["required_minutes"], row["order"]
+        )
     return catalogue
 
 
@@ -68,7 +100,6 @@ async def _open_subject(
     subject: diff.ResolvedSubject,
     current: diff.StateSubject | None,
     room_type_id: int,
-    top_order: dict[int, int],
 ) -> _Catalogue:
     if current is None:
         row = models.Subject(
@@ -79,8 +110,7 @@ async def _open_subject(
         )
         db.add(row)
         await db.flush()
-        top_order[row.id] = -1
-        return _Catalogue(row.id, {})
+        return _Catalogue(row.id, {}, set())
     if subject.abbreviation and current.external_code != subject.abbreviation:
         await db.execute(
             update(models.Subject)
@@ -92,35 +122,37 @@ async def _open_subject(
     return _Catalogue(
         current.id,
         {_key(m.code or ""): _CatalogueModule(m.id, m.minutes, m.order) for m in current.modules},
+        {m.order for m in current.modules},
     )
 
 
-async def _add_modules(
-    db: AsyncSession,
-    organization_id: int,
-    subject: diff.ResolvedSubject,
-    entry: _Catalogue,
-    top_order: dict[int, int],
-) -> None:
+def _add_modules(
+    organization_id: int, subject: diff.ResolvedSubject, entry: _Catalogue
+) -> list[tuple[_Catalogue, str, dict]]:
     """A new module takes the hours and order of the first class that has it (W18)."""
-    taken = {m.order for m in entry.modules.values()}
+    rows = []
     for module in subject.modules:
-        if _key(module.code) in entry.modules:
+        key = _key(module.code)
+        if key in entry.modules:
             continue
-        order = module.position if module.position not in taken else top_order[entry.subject_id] + 1
-        taken.add(order)
-        top_order[entry.subject_id] = max(top_order[entry.subject_id], order)
-        row = models.Module(
-            organization_id=organization_id,
-            subject_id=entry.subject_id,
-            code=module.code,
-            name=module.name,
-            required_minutes=module.minutes,
-            order=order,
+        order = module.position if module.position not in entry.orders else max(entry.orders) + 1
+        entry.orders.add(order)
+        entry.modules[key] = _CatalogueModule(0, module.minutes, order)  # id set once inserted
+        rows.append(
+            (
+                entry,
+                key,
+                {
+                    "organization_id": organization_id,
+                    "subject_id": entry.subject_id,
+                    "code": module.code,
+                    "name": module.name,
+                    "required_minutes": module.minutes,
+                    "order": order,
+                },
+            )
         )
-        db.add(row)
-        await db.flush()
-        entry.modules[_key(module.code)] = _CatalogueModule(row.id, module.minutes, order)
+    return rows
 
 
 def _teaching(
@@ -145,6 +177,7 @@ async def _write_teachers(
     plan: SchoolPlan,
     found: dict[str, diff.StateTeacher | None],
     teaches: dict[str, set[int]],
+    warnings: list[BulkImportIssue],
 ) -> dict[str, int]:
     """Create, rename and archive teachers; returns the teacher id of every process number."""
     ids: dict[str, int] = {}
@@ -166,7 +199,7 @@ async def _write_teachers(
             )
             ids[person.process_number] = created.teacher_id
             if not person.active:
-                await _set_membership(db, organization_id, created.teacher_id, archived=True)
+                await _archive(db, organization_id, created.teacher_id, person, warnings)
             continue
         ids[person.process_number] = match.id
         if match.process_number != person.process_number:
@@ -182,27 +215,48 @@ async def _write_teachers(
                 db, organization_id, match.id, organization_display_name=person.name
             )
         if not person.active and match.active and not match.has_access:
-            await _set_membership(db, organization_id, match.id, archived=True)
+            await _archive(db, organization_id, match.id, person, warnings)
         await _link_subjects(db, organization_id, match.id, subject_ids)
     return ids
 
 
 async def _set_membership(
-    db: AsyncSession, organization_id: int, teacher_id: int, *, archived: bool = False, **values
-) -> None:
-    if archived:
-        values["lifecycle_status"] = models.MembershipLifecycleStatus.archived
+    db: AsyncSession, organization_id: int, teacher_id: int, *guards, **values
+) -> int:
+    """Update the membership of a teacher; returns the rows changed (0 when a guard refuses)."""
     membership = models.OrganizationMembership
     owner = (
         select(models.Teacher.organization_membership_id)
         .where(models.Teacher.organization_id == organization_id, models.Teacher.id == teacher_id)
         .scalar_subquery()
     )
-    await db.execute(
+    result = await db.execute(
         update(membership)
-        .where(membership.organization_id == organization_id, membership.id == owner)
+        .where(membership.organization_id == organization_id, membership.id == owner, *guards)
         .values(lock_version=membership.lock_version + 1, **values)
     )
+    return result.rowcount
+
+
+async def _archive(
+    db: AsyncSession,
+    organization_id: int,
+    teacher_id: int,
+    person: PlanTeacher,
+    warnings: list[BulkImportIssue],
+) -> None:
+    """Archive a teacher without an account; the update refuses one who gained access (F1-R30)."""
+    membership = models.OrganizationMembership
+    archived = await _set_membership(
+        db,
+        organization_id,
+        teacher_id,
+        membership.account_id.is_(None),
+        membership.access_status == models.MembershipAccessStatus.none,
+        lifecycle_status=models.MembershipLifecycleStatus.archived,
+    )
+    if not archived:
+        warnings.append(diff.access_kept_issue(person))
 
 
 async def _link_subjects(
@@ -229,9 +283,13 @@ async def _write_classes(
     comparison: diff.PlanComparison,
     state: diff.SchoolState,
     catalogue: dict[str, _Catalogue],
-) -> dict[str, int]:
-    """Create the new classes (and their course) and set the external code of the others."""
+) -> tuple[dict[str, int], dict[int, int]]:
+    """Create the new classes and their course, set the codes of the others, link the courses.
+
+    Returns the class id of every file class and the grade each class is stored at.
+    """
     class_ids: dict[str, int] = {}
+    grades: dict[int, int] = {}
     courses = {
         c.abbreviation.casefold(): c.id
         for c in (
@@ -244,62 +302,77 @@ async def _write_classes(
         ).all()
     }
     by_id = {c.id: c for c in state.classes}
+    course_of = dict(
+        (
+            await db.execute(
+                select(models.Class.id, models.Class.course_id).where(
+                    models.Class.organization_id == organization_id,
+                    models.Class.id.in_(by_id),
+                )
+            )
+        ).all()
+    )
+    course_subjects: set[tuple[int, int]] = set()
     for file_class in comparison.classes:
         if file_class.class_id is not None:
-            class_ids[file_class.code] = file_class.class_id
-            if by_id[file_class.class_id].external_code != file_class.code:
+            class_id = class_ids[file_class.code] = file_class.class_id
+            grades[class_id] = by_id[class_id].grade
+            course_id = course_of[class_id]
+            if by_id[class_id].external_code != file_class.code:
                 await external_codes.ensure_code_free(
-                    db, models.Class, organization_id, file_class.code, file_class.class_id
+                    db, models.Class, organization_id, file_class.code, class_id
                 )
                 await db.execute(
                     update(models.Class)
                     .where(
-                        models.Class.organization_id == organization_id,
-                        models.Class.id == file_class.class_id,
+                        models.Class.organization_id == organization_id, models.Class.id == class_id
                     )
                     .values(external_code=file_class.code)
                 )
-            continue
-        course_id = courses.get(file_class.course.casefold())
-        if course_id is None:
-            course = models.Course(
-                organization_id=organization_id,
-                name=file_class.course,
-                abbreviation=file_class.course,
+        else:
+            course_id = courses.get(file_class.course.casefold())
+            if course_id is None:
+                course = models.Course(
+                    organization_id=organization_id,
+                    name=file_class.course,
+                    abbreviation=file_class.course,
+                )
+                db.add(course)
+                await db.flush()
+                course_id = courses[file_class.course.casefold()] = course.id
+            start = state.school_year_start - (file_class.grade - 10)
+            await external_codes.ensure_code_free(
+                db, models.Class, organization_id, file_class.code
             )
-            db.add(course)
+            row = models.Class(
+                organization_id=organization_id,
+                course_id=course_id,
+                name=file_class.code,
+                external_code=file_class.code,
+                grade_level=file_class.grade,
+                size=file_class.size,
+                start_year=start,
+                end_year=start + 3,
+            )
+            db.add(row)
             await db.flush()
-            course_id = courses[file_class.course.casefold()] = course.id
-        start = state.school_year_start - (file_class.grade - 10)
-        await external_codes.ensure_code_free(db, models.Class, organization_id, file_class.code)
-        row = models.Class(
-            organization_id=organization_id,
-            course_id=course_id,
-            name=file_class.code,
-            external_code=file_class.code,
-            grade_level=file_class.grade,
-            size=file_class.size,
-            start_year=start,
-            end_year=start + 3,
+            class_ids[file_class.code] = row.id
+            grades[row.id] = file_class.grade
+        course_subjects.update(
+            (course_id, catalogue[_key(s.name)].subject_id) for s in file_class.subjects
         )
-        db.add(row)
-        await db.flush()
-        class_ids[file_class.code] = row.id
+    if course_subjects:
         await db.execute(
             pg_insert(models.course_subject_link)
             .values(
                 [
-                    {
-                        "organization_id": organization_id,
-                        "course_id": course_id,
-                        "subject_id": catalogue[_key(s.name)].subject_id,
-                    }
-                    for s in file_class.subjects
+                    {"organization_id": organization_id, "course_id": c, "subject_id": s}
+                    for c, s in sorted(course_subjects)
                 ]
             )
             .on_conflict_do_nothing()
         )
-    return class_ids
+    return class_ids, grades
 
 
 @dataclass(frozen=True)
@@ -364,26 +437,36 @@ async def _write_links(
     state: diff.SchoolState,
     catalogue: dict[str, _Catalogue],
     class_ids: dict[str, int],
+    grades: dict[int, int],
     teachers: dict[str, int],
     admin_id: int | None,
-    dropped_groups: set[int],
 ) -> tuple[set[ClassSubjectKey], dict[ClassSubjectKey, int]]:
+    """Write the links of the file classes: new ones in one INSERT, the rest rewritten."""
     link_table = models.ClassSubjectLink
-    module_table = models.class_subject_module
     by_catalogue_id = {m.id: m for entry in catalogue.values() for m in entry.modules.values()}
     current = {c.id: {s.subject_id: s for s in c.subjects} for c in state.classes}
     link_ids = {
         (r.class_id, r.subject_id): r.id
         for r in (
             await db.execute(
-                select(link_table.id, link_table.class_id, link_table.subject_id).where(
+                select(link_table.id, link_table.class_id, link_table.subject_id)
+                .join(
+                    models.Class,
+                    (models.Class.organization_id == link_table.organization_id)
+                    & (models.Class.id == link_table.class_id),
+                )
+                .where(
                     link_table.organization_id == organization_id,
                     link_table.class_id.in_(class_ids.values()),
+                    link_table.grade_level == models.Class.grade_level,
                 )
             )
         ).all()
     }
     keys: set[ClassSubjectKey] = set()
+    created: list[tuple[ClassSubjectKey, dict, list[dict]]] = []
+    rewritten: list[tuple[int, int | None, list[dict]]] = []
+    removed: list[ClassSubjectKey] = []
     for file_class in comparison.classes:
         class_id = class_ids[file_class.code]
         wanted = set()
@@ -392,68 +475,61 @@ async def _write_links(
             key = (class_id, entry.subject_id)
             wanted.add(entry.subject_id)
             targets = _targets(subject, entry, teachers)
-            if _same_as_school(current.get(class_id, {}).get(entry.subject_id), targets):
+            before = current.get(class_id, {}).get(entry.subject_id)
+            if _same_as_school(before, targets):
                 continue
             default = _link_teacher(targets)
-            if key not in link_ids:
-                row = link_table(
-                    organization_id=organization_id,
-                    class_id=class_id,
-                    subject_id=entry.subject_id,
-                    grade_level=file_class.grade,
-                    teacher_id=default,
-                )
-                db.add(row)
-                await db.flush()
-                link_ids[key] = row.id
-            else:
+            rows = _own_rows(targets, by_catalogue_id, default)
+            if key in link_ids:
                 await _annul_retired(
-                    db,
-                    organization_id,
-                    admin_id,
-                    class_id,
-                    entry.subject_id,
-                    current.get(class_id, {}).get(entry.subject_id),
-                    targets,
+                    db, organization_id, admin_id, class_id, entry.subject_id, before, targets
                 )
-                await db.execute(
-                    update(link_table)
-                    .where(
-                        link_table.organization_id == organization_id,
-                        link_table.id == link_ids[key],
-                    )
-                    .values(teacher_id=default)
-                )
-                await db.execute(
-                    delete(module_table).where(
-                        module_table.c.organization_id == organization_id,
-                        module_table.c.class_subject_link_id == link_ids[key],
-                    )
-                )
-            await db.execute(
-                module_table.insert().values(
-                    [
-                        {
-                            "organization_id": organization_id,
-                            "class_subject_link_id": link_ids[key],
-                            **row,
-                        }
-                        for row in _own_rows(targets, by_catalogue_id, default)
-                    ]
-                )
-            )
+                rewritten.append((link_ids[key], default, rows))
+            else:
+                head = {
+                    "organization_id": organization_id,
+                    "class_id": class_id,
+                    "subject_id": entry.subject_id,
+                    "grade_level": grades[class_id],
+                    "teacher_id": default,
+                }
+                created.append((key, head, rows))
             keys.add(key)
-        for subject_id in current.get(class_id, {}).keys() - wanted:
-            await _remove_link(
-                db,
-                organization_id,
-                state,
-                link_ids[(class_id, subject_id)],
-                (class_id, subject_id),
-                dropped_groups,
-                admin_id,
+        removed += [
+            (class_id, subject_id) for subject_id in current.get(class_id, {}).keys() - wanted
+        ]
+    for key in removed:
+        await _remove_link(db, organization_id, state, link_ids[key], key, admin_id)
+        keys.add(key)
+    created_ids = await _insert_all(
+        db, link_table.__table__, [head for _, head, _ in created], link_table.__table__.c.id
+    )
+    for (key, _, _), row in zip(created, created_ids, strict=True):
+        link_ids[key] = row.id
+    for link_id, default, _ in rewritten:
+        await db.execute(
+            update(link_table)
+            .where(link_table.organization_id == organization_id, link_table.id == link_id)
+            .values(teacher_id=default)
+        )
+    if rewritten:
+        await db.execute(
+            delete(models.class_subject_module).where(
+                models.class_subject_module.c.organization_id == organization_id,
+                models.class_subject_module.c.class_subject_link_id.in_(
+                    [link_id for link_id, _, _ in rewritten]
+                ),
             )
-            keys.add((class_id, subject_id))
+        )
+    selections = [
+        {"organization_id": organization_id, "class_subject_link_id": link_id, **row}
+        for link_id, rows in [
+            *((link_ids[key], rows) for key, _, rows in created),
+            *((link_id, rows) for link_id, _, rows in rewritten),
+        ]
+        for row in rows
+    ]
+    await _insert_all(db, models.class_subject_module, selections)
     return keys, link_ids
 
 
@@ -483,19 +559,10 @@ async def _remove_link(
     state: diff.SchoolState,
     link_id: int,
     key: ClassSubjectKey,
-    dropped_groups: set[int],
     admin_id: int | None,
 ) -> None:
+    """Remove a class subject the file no longer has; its joint membership is already gone."""
     class_id, subject_id = key
-    if any(
-        g.subject_id == subject_id and class_id in g.class_ids and g.id not in dropped_groups
-        for g in state.joint_groups
-    ):
-        raise AppError(
-            kind="conflict",
-            code="resource_in_use",
-            detail="A ligação pertence a uma aula conjunta.",
-        )
     current = next(c for c in state.classes if c.id == class_id)
     link = next(s for s in current.subjects if s.subject_id == subject_id)
     await annul_retired_module_debt(
@@ -546,24 +613,28 @@ async def apply_plan(
     plan: SchoolPlan,
     comparison: diff.PlanComparison,
     state: diff.SchoolState,
+    warnings: list[BulkImportIssue] | None = None,
 ) -> set[ClassSubjectKey]:
-    """Write everything; returns the class subjects whose curriculum changed."""
+    """Write everything; returns the class subjects whose curriculum changed.
+
+    ``warnings`` receives what the write itself refused to change (a teacher with access).
+    """
+    warnings = [] if warnings is None else warnings
     chosen, _ = diff.choose_subjects(state, comparison.classes)
     found, _ = diff.resolve_teachers(plan, state)
     catalogue = await _write_subjects(db, organization_id, comparison, state, chosen)
     teachers = await _write_teachers(
-        db, organization_id, admin, plan, found, _teaching(comparison, catalogue)
+        db, organization_id, admin, plan, found, _teaching(comparison, catalogue), warnings
     )
-    class_ids = await _write_classes(db, organization_id, comparison, state, catalogue)
+    class_ids, grades = await _write_classes(db, organization_id, comparison, state, catalogue)
     writes, ended = diff.joint_writes(comparison, state, chosen)
-    dropped = {*ended, *(i for w in writes for i in w.drop_ids)}
-    keys: set[ClassSubjectKey] = set()
+    reused = sorted({w.reuse_id for w in writes if w.reuse_id is not None})
+    dropped = sorted({*ended, *(i for w in writes for i in w.drop_ids)})
     by_id = {g.id: g for g in state.joint_groups}
-    for group_id in sorted(dropped):
-        await joint_lesson_service.delete_joint_group(
-            db, group_id, organization_id, admin.membership_id
-        )
-        keys.update((c, by_id[group_id].subject_id) for c in by_id[group_id].class_ids)
+    await joint_lesson_service.release_import_groups(
+        db, organization_id, delete_ids=dropped, reuse_ids=reused
+    )
+    keys = {(c, by_id[i].subject_id) for i in [*dropped, *reused] for c in by_id[i].class_ids}
     written, link_ids = await _write_links(
         db,
         organization_id,
@@ -571,9 +642,9 @@ async def apply_plan(
         state,
         catalogue,
         class_ids,
+        grades,
         teachers,
         admin.membership_id,
-        dropped,
     )
     keys |= written
     keys |= await _write_joint(db, organization_id, writes, catalogue, class_ids, link_ids)

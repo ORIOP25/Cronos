@@ -1,7 +1,12 @@
 from dataclasses import replace
 
 from app.services.school_plan_diff_policy import (
+    FileGroup,
     PlanAnswers,
+    PlanComparison,
+    ResolvedClass,
+    ResolvedModule,
+    ResolvedSubject,
     SchoolState,
     StateClass,
     StateClassModule,
@@ -10,8 +15,10 @@ from app.services.school_plan_diff_policy import (
     StateModule,
     StateSubject,
     StateTeacher,
+    _joint_group_is_valid,
     compare_school_plan,
     floor_candidates,
+    joint_writes,
 )
 from app.services.school_plan_policy import PlanTeacher, parse_school_plan
 from tests._support.school_workbooks import school_plan_sheets
@@ -595,3 +602,123 @@ def test_two_file_rows_with_one_name_and_one_unnumbered_school_teacher_are_ambig
     nameless = replace(state.teachers[0], process_number=None)
     result = _compare(doubled, replace(state, teachers=(nameless, *state.teachers[1:])))
     assert "teacher_name_ambiguous" in _codes(result) and not result.can_commit
+
+
+def _joint_case(school_groups, file_groups):
+    """Classes 1..4 with one subject; school groups and file groups given as id/code sets."""
+    subject = StateSubject(1, "Matemática", None, (StateModule(10, "M1", "M1", 600, 0),))
+    chosen = {_key("Matemática"): subject}
+    codes = {1: "A", 2: "B", 3: "C", 4: "D"}
+    classes = tuple(
+        ResolvedClass(code, "ABC", 10, class_id, 20, ()) for class_id, code in codes.items()
+    )
+    state = SchoolState(
+        2026,
+        (),
+        (subject,),
+        (),
+        tuple(
+            StateJointGroup(1, frozenset(ids), frozenset({10}), id=index)
+            for index, ids in enumerate(school_groups, start=1)
+        ),
+        {},
+        {},
+    )
+    groups = tuple(
+        FileGroup(_key("Matemática"), "Matemática", frozenset(g), frozenset({"m1"}))
+        for g in file_groups
+    )
+    return PlanComparison(classes, joint_groups=groups), state, chosen
+
+
+def test_a_school_group_is_reused_by_one_write_only_and_never_dropped_when_reused():
+    comparison, state, chosen = _joint_case([{1, 2}, {3, 4}], [{"A", "C"}, {"B", "D"}])
+    writes, ended = joint_writes(comparison, state, chosen)
+    assert sorted(w.reuse_id for w in writes) == [1, 2]
+    assert not {i for w in writes for i in w.drop_ids}
+    assert ended == []
+
+
+def test_a_merge_reuses_one_school_group_and_drops_the_others():
+    comparison, state, chosen = _joint_case([{1, 2}, {3, 4}], [{"A", "B", "C", "D"}])
+    [write], ended = joint_writes(comparison, state, chosen)
+    assert (write.reuse_id, write.drop_ids) == (1, (2,)) and ended == []
+
+
+def test_a_split_reuses_the_group_once_and_creates_the_other():
+    comparison, state, chosen = _joint_case([{1, 2, 3, 4}], [{"A", "B"}, {"C", "D"}])
+    writes, ended = joint_writes(comparison, state, chosen)
+    assert sorted(w.reuse_id or 0 for w in writes) == [0, 1]
+    assert not {i for w in writes for i in w.drop_ids} and ended == []
+
+
+def test_a_joint_group_whose_classes_all_drop_the_subject_ends_and_is_listed():
+    plan = _plan(classes=2, joint_pairs=1)
+    state = state_from(plan)
+    subject = next(m.subject for m in plan.modules if not m.minutes)
+    dropped = replace(plan, modules=tuple(m for m in plan.modules if m.subject != subject))
+    result = _compare(dropped, state)
+    [change] = [c for c in result.changes if c.kind == "joint_changed"]
+    assert change.subject == subject and change.after is None and change.before
+    assert result.can_commit
+    [group] = state.joint_groups
+    ended = joint_writes(result, state, {_key(s.name): s for s in state.subjects})[1]
+    assert ended == [group.id]
+
+
+def _joint_classes(values):
+    """Three classes with one subject and one joint module; values: code -> (minutes, teacher)."""
+    return {
+        code: ResolvedClass(
+            code,
+            "ABC",
+            10,
+            None,
+            20,
+            (
+                ResolvedSubject(
+                    "Matemática",
+                    None,
+                    (ResolvedModule(index + 2, "M1", "M1", minutes, 0, teacher, None),),
+                ),
+            ),
+        )
+        for index, (code, (minutes, teacher)) in enumerate(values.items())
+    }
+
+
+def test_classes_joined_through_another_module_need_the_same_hours_and_teacher():
+    group = FileGroup(
+        _key("Matemática"), "Matemática", frozenset({"A", "B", "C"}), frozenset({"m1"})
+    )
+    same, hours, teacher = [], [], []
+    ok = _joint_classes({"A": (600, "1"), "B": (600, "1"), "C": (600, "1")})
+    assert _joint_group_is_valid(group, ok, same) and not same
+    other_hours = _joint_classes({"A": (600, "1"), "B": (600, "1"), "C": (900, "1")})
+    assert not _joint_group_is_valid(group, other_hours, hours)
+    other_teacher = _joint_classes({"A": (600, "1"), "B": (600, "1"), "C": (600, "2")})
+    assert not _joint_group_is_valid(group, other_teacher, teacher)
+    assert [i.code for i in hours + teacher] == ["joint_module_differs"] * 2
+    assert hours[0].line == 4 and teacher[0].line == 4
+
+
+def test_a_module_or_subject_that_comes_back_below_what_was_given_is_refused():
+    plan = _plan()
+    state = state_from(plan)
+    first = state.classes[0]
+    link = first.subjects[0]
+    module = link.modules[0]
+    given = {(first.id, module.module_id): module.minutes + 60}
+    without_module = replace(link, modules=link.modules[1:])
+    without_link = replace(first, subjects=first.subjects[1:])
+    for classes in (
+        (replace(first, subjects=(without_module, *first.subjects[1:])), *state.classes[1:]),
+        (without_link, *state.classes[1:]),
+    ):
+        held = replace(state, classes=classes, given_minutes=given)
+        assert (first.id, link.subject_id, module.module_id) in floor_candidates(
+            plan, held, NO_ANSWERS
+        )
+        result = _compare(plan, held)
+        assert "module_hours_below_given" in _codes(result)
+        assert not result.can_commit

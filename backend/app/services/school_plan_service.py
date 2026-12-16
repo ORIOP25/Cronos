@@ -383,8 +383,9 @@ async def commit(
             public_context=preview.model_dump(mode="json"),
         )
     comparison, state = analysis.comparison, analysis.state
+    refused: list[BulkImportIssue] = []
     keys = await school_plan_writer.apply_plan(
-        db, organization_id, admin, analysis.parse.plan, comparison, state
+        db, organization_id, admin, analysis.parse.plan, comparison, state, refused
     )
     if keys:
         await project_with_moved_debt(
@@ -401,7 +402,7 @@ async def commit(
         created_by_membership_id=admin.membership_id,
     )
     db.add(record)
-    if preview.change_counts:
+    if set(preview.change_counts) - {"code_changed"}:  # a code never changes the planning
         await record_scheduler_change(
             db,
             organization_id,
@@ -416,6 +417,9 @@ async def commit(
     return schemas.SchoolWorkbookCommitResponse(
         import_id=record.id,
         change_counts=preview.change_counts,
-        warnings=[i for i in preview.issues if i.severity == "warning"],
+        warnings=[
+            *(i for i in preview.issues if i.severity == "warning"),
+            *(schemas.BulkImportIssue(**i.as_dict()) for i in refused),
+        ],
         message="Plano da escola carregado." if preview.change_counts else "Nada mudou.",
     )
