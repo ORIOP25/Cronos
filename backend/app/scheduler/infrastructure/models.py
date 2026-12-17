@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    false,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -586,6 +587,10 @@ class SchedulerLessonLogV1(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     logged_by_membership_id: Mapped[int] = mapped_column(Integer, nullable=False)
     logged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The lesson was counted by the school's timetable, not recorded by a teacher.
+    counted_automatically: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reviewed_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)

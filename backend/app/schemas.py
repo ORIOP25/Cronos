@@ -1354,6 +1354,9 @@ class OrganizationSettingsUpsert(BaseModel):
     )
     lesson_logs_enabled: bool | None = Field(None, description="Sumários no Cronos")
     lesson_approval_enabled: bool | None = Field(None, description="Aprovação de aulas")
+    confirm_lesson_credit: bool = Field(
+        False, description="Confirma contar as aulas passadas ao desligar os sumários"
+    )
 
     @staticmethod
     def _validate_school_dates(
@@ -1376,6 +1379,13 @@ class OrganizationSettingsUpsert(BaseModel):
             self.preferred_end_date,
         )
         return self
+
+
+class LessonCreditConfirmation(BaseModel):
+    """Detail of the 409 ``lesson_credit_confirmation_required``: what turning logs off would count."""
+
+    lessons: int
+    minutes: int
 
 
 class OrganizationSettingsRead(BaseModel):
@@ -2248,6 +2258,7 @@ class WeekSlotRead(BaseModel):
     lesson_log_summary: str | None = None
     lesson_log_notes: str | None = None
     lesson_log_logged_at: datetime | None = None
+    counted_automatically: bool = False
     rejection_reason: str | None = None
     is_substituted_block: bool = False
     # Scheduler v1: aula com identidade estável e várias parcelas modulares

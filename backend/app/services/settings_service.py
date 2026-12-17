@@ -36,7 +36,9 @@ PUBLIC_TIMETABLE_TOKEN_BYTES = 16
 logger = structlog.get_logger(__name__)
 
 
-LESSON_SWITCH_FIELDS = frozenset({"lesson_logs_enabled", "lesson_approval_enabled"})
+LESSON_SWITCH_FIELDS = frozenset(
+    {"lesson_logs_enabled", "lesson_approval_enabled", "confirm_lesson_credit"}
+)
 APPROVALS_PENDING_DETAIL = "Há aulas à espera de aprovação."
 APPROVAL_NEEDS_LOGS_DETAIL = "A aprovação de aulas exige os sumários ligados."
 

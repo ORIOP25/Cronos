@@ -63,7 +63,7 @@ Migration `0014_school_import` gives `class`, `room`, `subject` and `class_subje
 
 `organization_settings.public_timetable_enabled` (default `false`) and the unique `public_timetable_token` hold the public class timetable link (migration `0010_public_class_timetable`). The `app_security.resolve_public_timetable_organization` function resolves a token to its organization without a tenant context. See the [Public Class Timetable Tech Spec](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
 
-`lesson_log` and `scheduler_lesson_log_v1` carry `reviewed_at`, `reviewed_by_membership_id` and `rejection_reason` (migration `0009_lesson_approval`). The migration dropped `teacher_weekly_timesheet`. See [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
+`lesson_log` and `scheduler_lesson_log_v1` carry `reviewed_at`, `reviewed_by_membership_id` and `rejection_reason` (migration `0009_lesson_approval`). The migration dropped `teacher_weekly_timesheet`. Both tables also carry `counted_automatically` (`NOT NULL`, default `false`, migration `0015_counted_automatically`): the lesson was counted by the timetable of a school without lesson logs, not recorded by a teacher. See [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
 
 ## Data or Request Flow
 

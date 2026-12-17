@@ -487,31 +487,62 @@ async def record_execution(
     settlements: Sequence[DebtSettlement] | None = None,
 ) -> int:
     """Append one execution and bump revisions in the caller's transaction."""
+    (execution_id,) = await record_executions(
+        db,
+        organization_id,
+        school_year_id,
+        assignment_id,
+        (entry,),
+        planning_relevant=planning_relevant,
+        settlements=settlements,
+    )
+    return execution_id
+
+
+async def record_executions(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    assignment_id: int,
+    entries: Sequence[ExecutionEntry],
+    *,
+    planning_relevant: bool,
+    settlements: Sequence[DebtSettlement] | None = None,
+    bump_revisions: bool = True,
+) -> list[int]:
+    """Append executions of one assignment, reading its history once.
+
+    Entries apply in order, each over the history the earlier ones left. A replay of
+    a stored entry writes nothing. Every new entry raises ``input_revision`` (and
+    ``planning_revision`` when ``planning_relevant``) unless ``bump_revisions`` is off,
+    which the automatic count uses (W09). Returns the execution ids in entry order.
+    """
     state, assignment = await _locked_assignment(db, organization_id, school_year_id, assignment_id)
 
     await reconcile_assignment_requirements(
         db,
         organization_id,
         assignment.id,
-        crediting={credit.module_id for credit in entry.credits if credit.minutes > 0},
+        crediting={
+            credit.module_id for entry in entries for credit in entry.credits if credit.minutes > 0
+        },
     )
     modules = await _requirements(db, organization_id, assignment)
 
     stored, credits_by_execution, earlier = await _execution_history(
         db, organization_id, assignment_id
     )
+    stored = list(stored)
     required_by_module = {module.module_id: module.required_minutes for module in modules}
-    updated = append_execution(earlier, entry, modules)
     debts, revisions, recorded_settlements, prior_settlements = await _debt_history(
         db, organization_id, assignment_id, stored
     )
+    recorded_settlements = list(recorded_settlements)
     active_version_id = await load_active_version_id(db, organization_id, school_year_id)
-    reservations = await _active_reservations(
-        db, organization_id, school_year_id, assignment_id, active_version_id
-    )
-    allocations = tuple(
-        RecoveryAllocation(row.version_id, row.lesson_id, row.debt_id, row.minutes)
-        for row in reservations
+    allocations = _allocations(
+        await _active_reservations(
+            db, organization_id, school_year_id, assignment_id, active_version_id
+        )
     )
     future_credits = (
         await _future_lesson_credits(
@@ -520,84 +551,62 @@ async def record_execution(
         if active_version_id is not None
         else {}
     )
-    if updated == earlier:
-        _validate_debt_state(
-            modules,
-            earlier,
-            debts,
-            revisions,
-            prior_settlements,
-            allocations=allocations,
-            active_version_id=active_version_id,
-            future_lesson_credits=future_credits,
-        )
-        previous = next(row for row in stored if (row.origin, row.revision) == entry.key)
-        if previous.planning_relevant != planning_relevant:
-            raise ValueError("Conflicting replay of execution planning relevance.")
-        previous_settlements = tuple(
-            settlement
-            for row, settlement in zip(recorded_settlements, prior_settlements, strict=True)
-            if row.execution_id == previous.id
-        )
-        if settlements is not None and (
-            len(previous_settlements) != len(settlements)
-            or set(previous_settlements) != set(settlements)
-        ):
-            raise ValueError("Conflicting replay of execution debt settlements.")
-        return previous.id
+    execution_ids: list[int] = []
+    balances_after: tuple[DebtBalance, ...] | None = None
+    for entry in entries:
+        updated = append_execution(earlier, entry, modules)
+        if updated == earlier:
+            _validate_debt_state(
+                modules,
+                earlier,
+                debts,
+                revisions,
+                prior_settlements,
+                allocations=allocations,
+                active_version_id=active_version_id,
+                future_lesson_credits=future_credits,
+            )
+            previous = next(row for row in stored if (row.origin, row.revision) == entry.key)
+            if previous.planning_relevant != planning_relevant:
+                raise ValueError("Conflicting replay of execution planning relevance.")
+            previous_settlements = tuple(
+                settlement
+                for row, settlement in zip(recorded_settlements, prior_settlements, strict=True)
+                if row.execution_id == previous.id
+            )
+            if settlements is not None and (
+                len(previous_settlements) != len(settlements)
+                or set(previous_settlements) != set(settlements)
+            ):
+                raise ValueError("Conflicting replay of execution debt settlements.")
+            execution_ids.append(previous.id)
+            continue
 
-    settlements = _execution_settlements(
-        modules, earlier, debts, revisions, prior_settlements, entry, settlements
-    )
-    if any(settlement.execution_key != entry.key for settlement in settlements):
-        raise ValueError("New debt settlements must belong to this execution event.")
-    balances_after = _validate_debt_state(
-        modules, updated, debts, revisions, (*prior_settlements, *settlements)
-    )
-    await release_excess_reservations(
-        db,
-        organization_id,
-        school_year_id,
-        assignment_id,
-        active_version_id,
-        {balance.claim_id: balance.open_minutes for balance in balances_after},
-    )
-    reservations = await _active_reservations(
-        db, organization_id, school_year_id, assignment_id, active_version_id
-    )
-    allocations = tuple(
-        RecoveryAllocation(row.version_id, row.lesson_id, row.debt_id, row.minutes)
-        for row in reservations
-    )
-    _validate_debt_state(
-        modules,
-        updated,
-        debts,
-        revisions,
-        (*prior_settlements, *settlements),
-        allocations=allocations,
-        active_version_id=active_version_id,
-        future_lesson_credits=future_credits,
-    )
-
-    reversal_id = next(
-        (row.id for row in stored if (row.origin, row.revision) == entry.reversal_of), None
-    )
-    record = CurricularExecution(
-        organization_id=organization_id,
-        assignment_id=assignment_id,
-        origin=entry.origin,
-        revision=entry.revision,
-        author_membership_id=entry.author_id,
-        reason=entry.reason,
-        recorded_at=entry.recorded_at,
-        planning_relevant=planning_relevant,
-        reversal_of_id=reversal_id,
-    )
-    db.add(record)
-    await db.flush()
-    for credit in entry.credits:
-        db.add(
+        entry_settlements = _execution_settlements(
+            modules, earlier, debts, revisions, prior_settlements, entry, settlements
+        )
+        if any(settlement.execution_key != entry.key for settlement in entry_settlements):
+            raise ValueError("New debt settlements must belong to this execution event.")
+        balances_after = _validate_debt_state(
+            modules, updated, debts, revisions, (*prior_settlements, *entry_settlements)
+        )
+        reversal_id = next(
+            (row.id for row in stored if (row.origin, row.revision) == entry.reversal_of), None
+        )
+        record = CurricularExecution(
+            organization_id=organization_id,
+            assignment_id=assignment_id,
+            origin=entry.origin,
+            revision=entry.revision,
+            author_membership_id=entry.author_id,
+            reason=entry.reason,
+            recorded_at=entry.recorded_at,
+            planning_relevant=planning_relevant,
+            reversal_of_id=reversal_id,
+        )
+        db.add(record)
+        await db.flush()
+        credit_rows = [
             CurricularExecutionCredit(
                 organization_id=organization_id,
                 execution_id=record.id,
@@ -611,31 +620,77 @@ async def record_execution(
                 ),
                 delta_minutes=credit.minutes,
             )
+            for credit in entry.credits
+        ]
+        db.add_all(credit_rows)
+        settlement_rows = []
+        for settlement in entry_settlements:
+            original_settlement_id = next(
+                (
+                    row.id
+                    for row, prior in zip(recorded_settlements, prior_settlements, strict=True)
+                    if prior.claim_id == settlement.claim_id
+                    and prior.execution_key == settlement.reversal_of
+                ),
+                None,
+            )
+            settlement_rows.append(
+                CurricularDebtSettlement(
+                    organization_id=organization_id,
+                    debt_id=settlement.claim_id,
+                    execution_id=record.id,
+                    minutes=settlement.minutes,
+                    reversal_of_id=original_settlement_id,
+                )
+            )
+        db.add_all(settlement_rows)
+        await db.flush()
+        stored.append(record)
+        credits_by_execution[record.id] = credit_rows
+        recorded_settlements.extend(settlement_rows)
+        earlier = updated
+        prior_settlements = (*prior_settlements, *entry_settlements)
+        execution_ids.append(record.id)
+        if bump_revisions:
+            state.input_revision += 1
+            if planning_relevant:
+                state.planning_revision += 1
+
+    if balances_after is not None:
+        await release_excess_reservations(
+            db,
+            organization_id,
+            school_year_id,
+            assignment_id,
+            active_version_id,
+            {balance.claim_id: balance.open_minutes for balance in balances_after},
         )
-    for settlement in settlements:
-        original_settlement_id = next(
-            (
-                row.id
-                for row, prior in zip(recorded_settlements, prior_settlements, strict=True)
-                if prior.claim_id == settlement.claim_id
-                and prior.execution_key == settlement.reversal_of
-            ),
-            None,
-        )
-        db.add(
-            CurricularDebtSettlement(
-                organization_id=organization_id,
-                debt_id=settlement.claim_id,
-                execution_id=record.id,
-                minutes=settlement.minutes,
-                reversal_of_id=original_settlement_id,
+        allocations = _allocations(
+            await _active_reservations(
+                db, organization_id, school_year_id, assignment_id, active_version_id
             )
         )
-    state.input_revision += 1
-    if planning_relevant:
-        state.planning_revision += 1
-    await db.flush()
-    return record.id
+        _validate_debt_state(
+            modules,
+            earlier,
+            debts,
+            revisions,
+            prior_settlements,
+            allocations=allocations,
+            active_version_id=active_version_id,
+            future_lesson_credits=future_credits,
+        )
+        await db.flush()
+    return execution_ids
+
+
+def _allocations(
+    reservations: Sequence[SchedulerRecoveryReservationV1],
+) -> tuple[RecoveryAllocation, ...]:
+    return tuple(
+        RecoveryAllocation(row.version_id, row.lesson_id, row.debt_id, row.minutes)
+        for row in reservations
+    )
 
 
 async def reverse_outstanding_credits(
