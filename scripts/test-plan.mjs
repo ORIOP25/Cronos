@@ -78,6 +78,7 @@ export const AREAS = {
       `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
       ...['classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
         'imports', 'joint_lesson_groups'].map((name) => `${ENDPOINTS}${name}.py`),
+      'frontend/e2e/fixtures/school-plan-',
     ],
     specs: [
       'e2e/foundation/teacher-self-service-availability.spec.js', 'e2e/readiness/class-availability.spec.js',

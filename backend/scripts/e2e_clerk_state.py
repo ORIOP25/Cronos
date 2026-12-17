@@ -307,6 +307,9 @@ class SdkClerkDirectory:
         try:
             await asyncio.to_thread(self._sdk.users.delete, user_id=user_id)
         except Exception as exc:
+            # Browser runs of two branches purge the same leftovers at the same time.
+            if getattr(exc, "status_code", None) == 404:
+                return
             raise E2EClerkPreflightError(
                 f"Could not delete the stale Clerk test user {user_id}."
             ) from exc

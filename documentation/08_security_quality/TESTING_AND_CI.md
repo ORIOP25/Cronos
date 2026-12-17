@@ -88,7 +88,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 
 ## CI gates
 
-`.github/workflows/ci.yml` runs on pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, manual `workflow_dispatch`, and `workflow_call` from `nightly.yml`. Concurrent runs of the same ref cancel the older one. Permissions are `contents: read`. Python is 3.14 and Node is 24.
+`.github/workflows/ci.yml` runs on pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, manual `workflow_dispatch`, and `workflow_call` from `nightly.yml`. Concurrent runs of the same ref cancel the older one. Runs of different branches never wait for each other: browser jobs share the two fixed CI users, but each job creates and deletes its own Clerk organization. Permissions are `contents: read`. Python is 3.14 and Node is 24.
 
 | Job | Timeout | Runs when | What it enforces |
 | :--- | ---: | :--- | :--- |

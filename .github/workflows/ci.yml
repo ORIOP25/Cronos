@@ -341,7 +341,6 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency: cronos-e2e
     env:
       COMPOSE_PROJECT_NAME: cronos-ci-${{ github.run_id }}-${{ github.run_attempt }}
       POSTGRES_DB: cronos_ci_db
@@ -350,6 +349,7 @@ jobs:
       E2E_CLERK_ADMIN_EMAIL: "cronos-ci-admin+clerk_test@example.com"
       E2E_CLERK_TEACHER_EMAIL: "cronos-ci-teacher+clerk_test@example.com"
       E2E_CLERK_AUTO_PROVISION: "true"
+      # Runs of different branches work at the same time with the same two users.
       # Each run owns a disposable organization: preparation creates a fresh one
       # instead of adopting a shared organization a concurrent run could delete.
       # The cleanup step below then deletes only this run's organization.

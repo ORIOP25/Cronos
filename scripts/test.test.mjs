@@ -340,6 +340,13 @@ test('the e2e-browser job prepares a disposable own Clerk organization and passe
   assert.match(job, /E2E_CLERK_DELETE_ORG=true/)
 })
 
+test('browser runs of different branches neither wait for nor cancel each other', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')
+  // The only queue is per branch: a new push replaces the older run of the same pull request.
+  assert.equal(workflow.match(/^\s*concurrency:/gm).length, 1)
+  assert.match(workflow, /^ {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}$/m)
+})
+
 test('the frontend fast macro stays narrow and the frontend job owns the whole-source checks', () => {
   const scripts = JSON.parse(readFileSync(join(ROOT, 'frontend/package.json'), 'utf8')).scripts
   const fast = scripts['verify:critical:fast']
