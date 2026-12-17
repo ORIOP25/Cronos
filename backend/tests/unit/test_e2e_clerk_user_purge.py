@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 
 from scripts.e2e_clerk_state import (
     ClerkTestUser,
+    E2EClerkPreflightError,
+    SdkClerkDirectory,
     purge_stale_disposable_users,
     stale_disposable_user_ids,
 )
@@ -59,3 +63,27 @@ async def test_purge_deletes_the_stale_users_and_reports_the_count():
 
     assert removed == 2
     assert directory.deleted == ["old-1", "old-2"]
+
+
+class ProviderError(Exception):
+    def __init__(self, status_code):
+        super().__init__(f"provider status {status_code}")
+        self.status_code = status_code
+
+
+def directory_whose_delete_fails_with(status_code):
+    def delete(*, user_id):
+        raise ProviderError(status_code)
+
+    return SdkClerkDirectory(sdk=SimpleNamespace(users=SimpleNamespace(delete=delete)))
+
+
+@pytest.mark.asyncio
+async def test_a_user_that_a_parallel_run_already_deleted_does_not_stop_the_purge():
+    await directory_whose_delete_fails_with(404).delete_user("gone")
+
+
+@pytest.mark.asyncio
+async def test_any_other_delete_failure_stops_the_purge():
+    with pytest.raises(E2EClerkPreflightError):
+        await directory_whose_delete_fails_with(500).delete_user("user")

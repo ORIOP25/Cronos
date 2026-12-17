@@ -91,6 +91,13 @@ test('every browser spec belongs to an area, the smoke journey or the nightly-on
   assert.deepEqual(specs.filter((spec) => !owned.has(spec)), [])
 })
 
+test('every browser fixture belongs to an area', () => {
+  const fixtures = globSync('e2e/fixtures/*', { cwd: new URL('../frontend/', import.meta.url) })
+    .map((path) => `frontend/${path.replaceAll('\\', '/')}`)
+  assert.ok(fixtures.length > 0)
+  assert.deepEqual(fixtures.filter((path) => planFor({ changedPaths: [path] }).browserSpecs === 'all'), [])
+})
+
 test('every area spec exists', () => {
   const specs = new Set(globSync('e2e/**/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/')))
