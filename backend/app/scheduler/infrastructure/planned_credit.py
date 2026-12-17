@@ -13,14 +13,17 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.planned_credit import counts_automatically, credits_that_fit
+from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
+    CurricularAssignment,
     SchedulerJobV1,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
@@ -41,6 +44,10 @@ from app.scheduler.infrastructure.progress import (
 
 AUTOMATIC_COUNT_REASON = "Aula contada automaticamente"
 NO_ROOM_WARNING = "Aula contada sem horas: a disciplina já não tem horas por dar."
+CREDIT_FAILED_WARNING = "Aula não contada: as horas da turma não puderam ser registadas."
+
+logger = structlog.get_logger(__name__)
+CREDIT_FAILED_WARNING = "Aula não contada: as horas da turma não puderam ser registadas."
 
 
 @dataclass(frozen=True)
@@ -87,73 +94,163 @@ async def settle_past_lessons(
     for lesson, log in candidates:
         by_assignment[lesson.assignment_id].append((lesson, log))
     assignment_ids = sorted(by_assignment)
-    slices = await _slices_by_lesson(db, organization_id, version_id, now_utc)
-    memberships = await _membership_by_teacher(db, organization_id)
     planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
-    late = await load_late_room(db, organization_id, assignment_ids)
-    siblings = await _lesson_copies(db, organization_id, year.id, assignment_ids)
+    batch = _Batch(
+        organization_id,
+        year.id,
+        now_utc,
+        slices=await _slices_by_lesson(db, organization_id, version_id, now_utc),
+        memberships=await _membership_by_teacher(db, organization_id),
+        copies=await _lesson_copies(db, organization_id, year.id, assignment_ids, now_utc),
+        planning=planning,
+        executed=executed,
+        late=await load_late_room(db, organization_id, assignment_ids),
+    )
+    class_subject = await _class_subject_of(db, organization_id, assignment_ids)
 
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
-    for assignment_id in assignment_ids:
-        history = await load_execution_entries(db, organization_id, assignment_id)
-        net, last_revision = _origin_totals(history)
-        completed = dict(executed.get(assignment_id, {}))
-        room = dict(late.get(assignment_id, {}))
-        entries: list[ExecutionEntry] = []
-        for lesson, log in sorted(
-            by_assignment[assignment_id], key=lambda row: (row[0].ends_at, row[0].id)
-        ):
-            origins = [
-                LESSON_LOG_ORIGIN.format(lesson_id=copy)
-                for copy in siblings.get(lesson.id, (lesson.id,))
-            ]
-            if any(net.get(origin, 0) > 0 for origin in origins):
-                continue
-            lesson_slices = tuple(slices.get(lesson.id, ()))
-            credits = credits_that_fit(
-                planning.get(assignment_id, ()), completed, lesson_slices, room
+    for position, assignment_id in enumerate(assignment_ids):
+        rows = sorted(by_assignment[assignment_id], key=lambda row: (row[0].ends_at, row[0].id))
+        lesson_ids = [lesson.id for lesson, _ in rows]
+        try:
+            async with db.begin_nested():
+                outcome = await _settle_assignment(db, batch, assignment_id, rows)
+        except ValueError:
+            logger.warning(
+                "planned_credit_failed",
+                organization_id=organization_id,
+                assignment_id=assignment_id,
             )
-            author_id = memberships[lesson.teacher_id]
-            revision = max(
-                log.revision if log is not None else 0,
-                *(last_revision.get(origin, 0) for origin in origins),
+            warnings.extend(
+                CreditWarning(lesson_id, CREDIT_FAILED_WARNING) for lesson_id in lesson_ids
             )
-            revision += 1
-            if credits:
-                entries.append(
-                    ExecutionEntry(
-                        origins[0],
-                        revision,
-                        author_id,
-                        AUTOMATIC_COUNT_REASON,
-                        credits,
-                        recorded_at=now_utc,
-                    )
-                )
-                for credit in credits:
-                    completed[credit.module_id] = (
-                        completed.get(credit.module_id, 0) + credit.minutes
-                    )
-                    if credit.module_id in room:
-                        room[credit.module_id] -= credit.minutes
-                lessons += 1
-                minutes += sum(credit.minutes for credit in credits)
-            else:
-                warnings.append(CreditWarning(lesson.id, NO_ROOM_WARNING))
-            _complete_log(db, organization_id, lesson, log, author_id, revision, now_utc)
-        if entries:
-            await record_executions(
-                db,
-                organization_id,
-                year.id,
-                assignment_id,
-                entries,
-                planning_relevant=False,
-                bump_revisions=False,
-            )
+            continue
+        lessons += outcome.lessons
+        minutes += outcome.minutes
+        warnings.extend(outcome.warnings)
+        later = [
+            other
+            for other in assignment_ids[position + 1 :]
+            if class_subject[other] == class_subject[assignment_id]
+        ]
+        if later and outcome.minutes:
+            await batch.reload(db, later)
     await db.flush()
     return SettleResult(lessons, minutes, tuple(warnings))
+
+
+@dataclass
+class _Batch:
+    """What one settlement reads once and its assignments share."""
+
+    organization_id: int
+    year_id: int
+    now_utc: datetime
+    slices: dict[int, list[ModuleCredit]]
+    memberships: dict[int, int]
+    copies: dict[int, tuple[int, ...]]
+    planning: dict[int, tuple[ModuleRequirement, ...]]
+    executed: dict[int, dict[int, int]]
+    late: dict[int, dict[int, int]]
+
+    async def reload(self, db: AsyncSession, assignment_ids: list[int]) -> None:
+        """Assignments of one class subject share module room, so it is read again."""
+        planning, executed = await load_planning_requirements(
+            db, self.organization_id, assignment_ids
+        )
+        late = await load_late_room(db, self.organization_id, assignment_ids)
+        for assignment_id in assignment_ids:
+            self.planning.pop(assignment_id, None)
+            self.executed.pop(assignment_id, None)
+            self.late.pop(assignment_id, None)
+        self.planning.update(planning)
+        self.executed.update(executed)
+        self.late.update(late)
+
+
+async def _settle_assignment(
+    db: AsyncSession,
+    batch: _Batch,
+    assignment_id: int,
+    rows: list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]],
+) -> SettleResult:
+    """Credit and log the candidate lessons of one assignment, oldest first."""
+    organization_id = batch.organization_id
+    history = await load_execution_entries(db, organization_id, assignment_id)
+    net, last_revision = _origin_totals(history)
+    completed = dict(batch.executed.get(assignment_id, {}))
+    room = dict(batch.late.get(assignment_id, {}))
+    entries: list[ExecutionEntry] = []
+    lessons = minutes = 0
+    warnings: list[CreditWarning] = []
+    for lesson, log in rows:
+        origins = [
+            LESSON_LOG_ORIGIN.format(lesson_id=copy)
+            for copy in batch.copies.get(lesson.id, (lesson.id,))
+        ]
+        author_id = batch.memberships[lesson.teacher_id]
+        revision = max(
+            log.revision if log is not None else 0,
+            *(last_revision.get(origin, 0) for origin in origins),
+        )
+        revision += 1
+        if any(net.get(origin, 0) > 0 for origin in origins):
+            # An earlier copy of this lesson is already credited: close it, count nothing.
+            _complete_log(db, organization_id, lesson, log, author_id, revision, batch.now_utc)
+            continue
+        credits = credits_that_fit(
+            batch.planning.get(assignment_id, ()),
+            completed,
+            tuple(batch.slices.get(lesson.id, ())),
+            room,
+        )
+        if credits:
+            entries.append(
+                ExecutionEntry(
+                    origins[0],
+                    revision,
+                    author_id,
+                    AUTOMATIC_COUNT_REASON,
+                    credits,
+                    recorded_at=batch.now_utc,
+                )
+            )
+            for credit in credits:
+                completed[credit.module_id] = completed.get(credit.module_id, 0) + credit.minutes
+                if credit.module_id in room:
+                    room[credit.module_id] -= credit.minutes
+            lessons += 1
+            minutes += sum(credit.minutes for credit in credits)
+        else:
+            warnings.append(CreditWarning(lesson.id, NO_ROOM_WARNING))
+        _complete_log(db, organization_id, lesson, log, author_id, revision, batch.now_utc)
+    if entries:
+        await record_executions(
+            db,
+            organization_id,
+            batch.year_id,
+            assignment_id,
+            entries,
+            planning_relevant=False,
+            bump_revisions=False,
+        )
+    await db.flush()
+    return SettleResult(lessons, minutes, tuple(warnings))
+
+
+async def _class_subject_of(
+    db: AsyncSession, organization_id: int, assignment_ids: list[int]
+) -> dict[int, tuple[int, int]]:
+    rows = await db.execute(
+        select(
+            CurricularAssignment.id, CurricularAssignment.class_id, CurricularAssignment.subject_id
+        ).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.id.in_(assignment_ids),
+        )
+    )
+    return {assignment_id: (class_id, subject_id) for assignment_id, class_id, subject_id in rows}
 
 
 async def _generation_active(db: AsyncSession, organization_id: int, school_year_id: int) -> bool:
@@ -187,6 +284,7 @@ async def _past_lessons(
                 & SchedulerLessonLogV1.withdrawn_at.is_(None)
             ),
         )
+        .execution_options(populate_existing=True)
     )
     return [(lesson, log) for lesson, log in rows.all()]
 
@@ -224,47 +322,37 @@ async def _membership_by_teacher(db: AsyncSession, organization_id: int) -> dict
 
 
 async def _lesson_copies(
-    db: AsyncSession, organization_id: int, school_year_id: int, assignment_ids: list[int]
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    assignment_ids: list[int],
+    now_utc: datetime,
 ) -> dict[int, tuple[int, ...]]:
     """Every copy of a lesson across versions, the lesson itself first.
 
     Publication copies a lesson and its log; the ledger keeps the first copy's id.
-    Copies share assignment, stable key and instants, or link through ``source_lesson_id``
-    (the same rule as ``lesson_lineage_ids``, for all lessons at once).
+    Consumed lessons keep assignment and instants, so those identify a copy. A lesson
+    moved by an update takes any leftover lesson as ``source_lesson_id``, so that link
+    says nothing about identity.
     """
     rows = (
         await db.execute(
             select(
                 SchedulerLessonV1.id,
-                SchedulerLessonV1.source_lesson_id,
                 SchedulerLessonV1.assignment_id,
-                SchedulerLessonV1.stable_key,
                 SchedulerLessonV1.starts_at,
                 SchedulerLessonV1.ends_at,
             ).where(
                 SchedulerLessonV1.organization_id == organization_id,
                 SchedulerLessonV1.school_year_id == school_year_id,
                 SchedulerLessonV1.assignment_id.in_(assignment_ids),
+                SchedulerLessonV1.ends_at <= now_utc,
             )
         )
     ).all()
-    parent = {row.id: row.id for row in rows}
-
-    def root(lesson_id: int) -> int:
-        while parent[lesson_id] != lesson_id:
-            parent[lesson_id] = parent[parent[lesson_id]]
-            lesson_id = parent[lesson_id]
-        return lesson_id
-
-    first_by_identity: dict[tuple, int] = {}
-    for row in rows:
-        identity = (row.assignment_id, row.stable_key, row.starts_at, row.ends_at)
-        parent[root(row.id)] = root(first_by_identity.setdefault(identity, row.id))
-        if row.source_lesson_id in parent:
-            parent[root(row.id)] = root(row.source_lesson_id)
-    groups: dict[int, list[int]] = defaultdict(list)
-    for row in rows:
-        groups[root(row.id)].append(row.id)
+    groups: dict[tuple, list[int]] = defaultdict(list)
+    for lesson_id, assignment_id, starts_at, ends_at in rows:
+        groups[(assignment_id, starts_at, ends_at)].append(lesson_id)
     return {
         lesson_id: (lesson_id, *(other for other in group if other != lesson_id))
         for group in groups.values()
@@ -311,7 +399,7 @@ def _complete_log(
         )
         return
     log.status = "COMPLETED"
-    log.summary = AUTOMATIC_COUNT_REASON
+    log.summary = log.summary or AUTOMATIC_COUNT_REASON
     log.revision = revision
     log.logged_by_membership_id = author_id
     log.logged_at = now_utc

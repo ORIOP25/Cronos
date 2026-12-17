@@ -88,4 +88,13 @@ def test_the_credit_is_split_over_the_modules_that_have_room():
 
 def test_a_module_the_teacher_no_longer_owns_still_takes_the_lesson_while_the_class_has_room():
     assert _fit([], {}, [(M1, 60)], late_room={M1: 90}) == (ModuleCredit(M1, 60),)
-    assert _fit([], {}, [(M1, 60)], late_room={M1: 40}) == ()
+    assert _fit([], {}, [(M1, 60)], late_room={M1: 40}) == (ModuleCredit(M1, 40),)
+
+
+def test_what_a_former_module_cannot_take_goes_to_the_modules_the_teacher_owns():
+    modules = [(M2, 1, 100)]
+
+    assert _fit(modules, {M2: 0}, [(M1, 60)], late_room={M1: 40}) == (
+        ModuleCredit(M1, 40),
+        ModuleCredit(M2, 20),
+    )

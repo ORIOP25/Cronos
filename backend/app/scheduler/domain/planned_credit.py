@@ -60,13 +60,33 @@ def credits_that_fit(
     """The credit of one lesson: its slices while they fit, else what the modules can still take.
 
     ``late_room`` is the room a module still has for a lesson planned for its former
-    owner (W07). A lesson that no module can take earns nothing (empty tuple).
+    owner (W07). Each slice takes what its own module (late or owned) still holds; the
+    rest goes to the owned modules in sequence. A lesson nothing can take earns nothing.
     """
     required = {module.module_id: module.required_minutes for module in modules}
     if _slices_fit(required, completed, slices, late_room):
         return tuple(slices)
-    free = sum(
-        max(0, minutes - completed.get(module_id, 0)) for module_id, minutes in required.items()
+    room = {
+        **{
+            module_id: max(0, minutes - completed.get(module_id, 0))
+            for module_id, minutes in required.items()
+        },
+        **late_room,
+    }
+    taken: dict[int, int] = defaultdict(int)
+    remainder = 0
+    for row in slices:
+        fit = min(row.minutes, room.get(row.module_id, 0))
+        if fit:
+            taken[row.module_id] += fit
+            room[row.module_id] -= fit
+        remainder += row.minutes - fit
+    owned_after = {
+        module_id: completed.get(module_id, 0) + taken.get(module_id, 0) for module_id in required
+    }
+    free = sum(max(0, minutes - owned_after[module_id]) for module_id, minutes in required.items())
+    remainder = min(remainder, free)
+    return (
+        *(ModuleCredit(module_id, minutes) for module_id, minutes in taken.items()),
+        *(frontier_credit(modules, owned_after, remainder) if remainder > 0 else ()),
     )
-    minutes = min(sum(row.minutes for row in slices), free)
-    return frontier_credit(modules, completed, minutes) if minutes > 0 else ()

@@ -11,11 +11,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from joint_lesson_support import add_joint_lesson, seed_joint_pair
 from sqlalchemy import event, func, select, text
+from test_module_teacher_change import _change, _decide, _teacher, _two_module_school
+from test_module_teachers import _assignment_id
 
 from app import models, schemas
 from app.db.tenant import set_async_tenant_context
+from app.scheduler.infrastructure import planned_credit as planned_credit_module
 from app.scheduler.infrastructure.models import (
     CurricularExecution,
+    CurricularExecutionCredit,
     SchedulerJobV1,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
@@ -23,13 +27,19 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.operations import record_lesson_log, week_schedule
 from app.scheduler.infrastructure.planned_credit import (
+    CREDIT_FAILED_WARNING,
     NO_ROOM_WARNING,
     CreditWarning,
     SettleResult,
     settle_past_lessons,
 )
 from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
-from tests._support.scheduler_v1 import add_lesson, add_version, seed_v1_assignment
+from tests._support.scheduler_v1 import (
+    add_lesson,
+    add_version,
+    lesson_interval,
+    seed_v1_assignment,
+)
 
 pytestmark = pytest.mark.postgresql
 
@@ -57,14 +67,14 @@ async def _school(db_session, *, prefix: str, logs_enabled: bool = False, module
 
 
 async def _past_lesson(
-    db_session, seed, version, *, index: int, minutes: int = 60, assignment_id=None
+    db_session, seed, version, *, index: int, minutes: int = 60, assignment_id=None, stable_key=None
 ) -> SchedulerLessonV1:
     start = FIRST_DAY + timedelta(days=index)
     lesson = await add_lesson(
         db_session,
         seed,
         version,
-        stable_key=f"k{index}",
+        stable_key=stable_key or f"k{index}",
         school_date=start.date(),
         start=start,
         end=start + timedelta(minutes=minutes),
@@ -485,3 +495,236 @@ def test_the_confirmation_detail_names_lessons_and_minutes():
     detail = schemas.LessonCreditConfirmation(lessons=3, minutes=180)
 
     assert detail.model_dump() == {"lessons": 3, "minutes": 180}
+
+
+async def test_a_counted_credit_keeps_the_slice_module_minutes_and_a_growing_offset(db_session):
+    seed, version = await _school(db_session, prefix="offs")
+    await _lessons(db_session, seed, version, 2)
+
+    await _settle(db_session, seed)
+
+    rows = (
+        await db_session.execute(
+            select(
+                CurricularExecutionCredit.module_id,
+                CurricularExecutionCredit.delta_minutes,
+                CurricularExecutionCredit.offset_minutes,
+            ).order_by(CurricularExecutionCredit.id)
+        )
+    ).all()
+    assert [tuple(row) for row in rows] == [(seed.module.id, 60, 0), (seed.module.id, 60, 60)]
+
+
+async def test_counted_lessons_settle_the_oldest_open_debt_first(db_session):
+    seed, version = await _school(db_session, prefix="debt")
+    first, second = (
+        await _past_lesson(db_session, seed, version, index=0, minutes=60),
+        await _past_lesson(db_session, seed, version, index=1, minutes=30),
+    )
+    for lesson in (first, second):
+        await record_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            summary="Falta.",
+            notes=None,
+            now_utc=lesson.ends_at,
+            planning_relevant=True,
+        )
+        await _decide(db_session, seed, lesson, models.LessonOccurrenceStatus.GAP)
+    await db_session.commit()
+    await _past_lesson(db_session, seed, version, index=2, minutes=50)
+    await _past_lesson(db_session, seed, version, index=3, minutes=20)
+
+    before, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    older, newer = sorted(before)
+    assert (before[older], before[newer]) == (60, 30)
+
+    result = await _settle(db_session, seed)
+
+    assert result == SettleResult(lessons=2, minutes=70, warnings=())
+    after, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert after == {newer: 20}
+
+
+async def _two_owners_of_one_module(db_session, past_lessons: tuple[int, int]):
+    """Module 2 (120 min) moved from the first teacher to a second: both have past lessons."""
+    seed, second = await _two_module_school(db_session, first=120, second=120)
+    other = await _teacher(db_session, seed)
+    await _change(db_session, seed, {"module_id": second.id, "teacher_id": other.id})
+    version = await add_version(db_session, seed, status="ACTIVE")
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            lesson_logs_enabled=False,
+            lesson_approval_enabled=False,
+        )
+    )
+    old_owner = seed.assignment.id
+    new_owner = await _assignment_id(db_session, seed, other.id)
+    hour = 8
+    for assignment_id, count in zip((old_owner, new_owner), past_lessons, strict=True):
+        for _ in range(count):
+            start, end = lesson_interval(seed.year.start_date, hour, 60)
+            lesson = await add_lesson(
+                db_session,
+                seed,
+                version,
+                stable_key=f"h{hour}",
+                school_date=seed.year.start_date,
+                start=start,
+                end=end,
+                assignment_id=assignment_id,
+            )
+            db_session.add(
+                SchedulerLessonSliceV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=lesson.id,
+                    module_id=second.id,
+                    offset_minutes=0,
+                    minutes=60,
+                )
+            )
+            hour += 1
+    await db_session.commit()
+    return seed, second, (old_owner, new_owner)
+
+
+@pytest.mark.parametrize("past_lessons", [(1, 2), (2, 1)])
+async def test_two_teachers_of_one_module_never_spend_the_same_hours_twice(
+    db_session, past_lessons
+):
+    seed, second, assignments = await _two_owners_of_one_module(db_session, past_lessons)
+
+    result = await _settle(db_session, seed)
+
+    given = await load_executed_minutes(db_session, seed.organization.id, list(assignments))
+    assert sum(by_module.get(second.id, 0) for by_module in given.values()) == 120
+    assert (result.lessons, result.minutes, len(result.warnings)) == (2, 120, 1)
+
+
+async def test_a_credit_that_fails_leaves_the_other_classes_counted(db_session, monkeypatch):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="fail_admin", clerk_org_id="fail_org", module_minutes=600
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            lesson_logs_enabled=False,
+            lesson_approval_enabled=False,
+        )
+    )
+    lesson_a, lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="f1", start=FIRST_DAY, minutes=60
+    )
+    await db_session.commit()
+    real = planned_credit_module.record_executions
+
+    async def fails_for_b(db, organization_id, year_id, assignment_id, entries, **kwargs):
+        written = await real(db, organization_id, year_id, assignment_id, entries, **kwargs)
+        if assignment_id == assignment_b.id:
+            raise ValueError("No free curricular interval can hold the new credit.")
+        return written
+
+    monkeypatch.setattr(planned_credit_module, "record_executions", fails_for_b)
+
+    result = await _settle(db_session, seed)
+
+    assert result == SettleResult(
+        lessons=1, minutes=60, warnings=(CreditWarning(lesson_b.id, CREDIT_FAILED_WARNING),)
+    )
+    assert await _given(db_session, seed, seed.assignment.id) == 60
+    assert await _given(db_session, seed, assignment_b.id) == 0
+    assert await _execution_count(db_session) == 1
+    assert await _log(db_session, lesson_b.id) is None
+    assert (await _log(db_session, lesson_a.id)).status == "COMPLETED"
+
+
+async def test_a_rejected_log_keeps_the_text_the_teacher_wrote(db_session):
+    seed, version = await _school(db_session, prefix="text")
+    (lesson,) = await _lessons(db_session, seed, version, 1)
+    await _add_log(db_session, seed, lesson, status="REJECTED", revision=2)
+    log = await _log(db_session, lesson.id)
+    log.summary = "Resolvemos exercícios de funções."
+    await db_session.commit()
+
+    await _settle(db_session, seed)
+
+    assert (await _log(db_session, lesson.id)).summary == "Resolvemos exercícios de funções."
+
+
+async def test_the_candidates_are_read_fresh_from_the_database(db_session):
+    seed, version = await _school(db_session, prefix="fresh")
+    (lesson,) = await _lessons(db_session, seed, version, 1)
+    await _add_log(db_session, seed, lesson, status="OCCURRENCE")
+    stale = await _log(db_session, lesson.id)
+    assert stale.status == "OCCURRENCE"
+    await db_session.execute(
+        text("UPDATE scheduler_lesson_log_v1 SET status = 'REJECTED' WHERE lesson_id = :id"),
+        {"id": lesson.id},
+    )
+
+    result = await _settle(db_session, seed)
+
+    assert result == SettleResult(lessons=1, minutes=60, warnings=())
+
+
+async def test_copies_of_other_lessons_of_a_weekly_slot_are_not_the_same_lesson(db_session):
+    """V1 w1, w2, w3; V2 w2, w3, w4 (w4 sourced from V1.w1); V3 all four (w4 from V2.w4)."""
+    seed, v1 = await _school(db_session, prefix="weekly", logs_enabled=True)
+    week = [7 * number for number in range(4)]
+    v1_lessons = [
+        await _past_lesson(db_session, seed, v1, index=day, stable_key=f"slot-{day}")
+        for day in week[:3]
+    ]
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=v1_lessons[0].id,
+        status="COMPLETED",
+        summary="Dada.",
+        notes=None,
+        now_utc=v1_lessons[0].ends_at,
+    )
+    v2 = await add_version(db_session, seed, status="SUPERSEDED", digest="b" * 64)
+    v2_lessons = [
+        await _past_lesson(db_session, seed, v2, index=day, stable_key=f"slot-{day}")
+        for day in week[1:]
+    ]
+    v2_lessons[-1].source_lesson_id = v1_lessons[0].id
+    v3 = await add_version(db_session, seed, status="SUPERSEDED", digest="c" * 64)
+    v3_lessons = [
+        await _past_lesson(db_session, seed, v3, index=day, stable_key=f"slot-{day}")
+        for day in week
+    ]
+    v3_lessons[-1].source_lesson_id = v2_lessons[-1].id
+    await db_session.execute(
+        text("UPDATE scheduler_version_v1 SET status = 'SUPERSEDED' WHERE id = :id"),
+        {"id": v1.id},
+    )
+    await db_session.execute(
+        text(
+            "UPDATE scheduler_version_v1 SET status = 'ACTIVE', approved_at = created_at WHERE id = :id"
+        ),
+        {"id": v3.id},
+    )
+    await db_session.execute(
+        text(
+            "UPDATE organization_settings SET lesson_logs_enabled = false, "
+            "lesson_approval_enabled = false"
+        )
+    )
+    await db_session.commit()
+
+    result = await _settle(db_session, seed)
+
+    assert result == SettleResult(lessons=3, minutes=180, warnings=())
+    assert await _given(db_session, seed) == 240
+    first = await _log(db_session, v3_lessons[0].id)
+    assert (first.status, first.counted_automatically) == ("COMPLETED", True)
+    assert await _execution_count(db_session) == 4

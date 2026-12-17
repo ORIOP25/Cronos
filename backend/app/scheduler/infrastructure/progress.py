@@ -551,11 +551,71 @@ async def record_executions(
         if active_version_id is not None
         else {}
     )
-    execution_ids: list[int] = []
+    records: list[CurricularExecution] = []
+    pending: list[tuple[CurricularExecution, ExecutionEntry, tuple[DebtSettlement, ...]]] = []
+    written_settlements = list(prior_settlements)
     balances_after: tuple[DebtBalance, ...] | None = None
+
+    async def write_pending() -> None:
+        """Flush the new executions once, then their credits and settlements."""
+        if not pending:
+            return
+        await db.flush()
+        for record, _entry, _settlements in pending:
+            credits_by_execution[record.id] = []
+        for record, entry, entry_settlements in pending:
+            credit_rows = [
+                CurricularExecutionCredit(
+                    organization_id=organization_id,
+                    execution_id=record.id,
+                    module_id=credit.module_id,
+                    offset_minutes=_credit_offset(
+                        credit,
+                        record.reversal_of_id,
+                        required_by_module[credit.module_id],
+                        stored,
+                        credits_by_execution,
+                    ),
+                    delta_minutes=credit.minutes,
+                )
+                for credit in entry.credits
+            ]
+            db.add_all(credit_rows)
+            settlement_rows = []
+            for settlement in entry_settlements:
+                original = next(
+                    (
+                        row
+                        for row, prior in zip(
+                            recorded_settlements, written_settlements, strict=True
+                        )
+                        if prior.claim_id == settlement.claim_id
+                        and prior.execution_key == settlement.reversal_of
+                    ),
+                    None,
+                )
+                if original is not None and original.id is None:
+                    await db.flush()
+                settlement_rows.append(
+                    CurricularDebtSettlement(
+                        organization_id=organization_id,
+                        debt_id=settlement.claim_id,
+                        execution_id=record.id,
+                        minutes=settlement.minutes,
+                        reversal_of_id=original.id if original is not None else None,
+                    )
+                )
+                db.add(settlement_rows[-1])
+                recorded_settlements.append(settlement_rows[-1])
+                written_settlements.append(settlement)
+            credits_by_execution[record.id] = credit_rows
+        pending.clear()
+        await db.flush()
+
     for entry in entries:
         updated = append_execution(earlier, entry, modules)
         if updated == earlier:
+            await write_pending()
             _validate_debt_state(
                 modules,
                 earlier,
@@ -579,7 +639,7 @@ async def record_executions(
                 or set(previous_settlements) != set(settlements)
             ):
                 raise ValueError("Conflicting replay of execution debt settlements.")
-            execution_ids.append(previous.id)
+            records.append(previous)
             continue
 
         entry_settlements = _execution_settlements(
@@ -590,6 +650,8 @@ async def record_executions(
         balances_after = _validate_debt_state(
             modules, updated, debts, revisions, (*prior_settlements, *entry_settlements)
         )
+        if entry.reversal_of is not None:
+            await write_pending()
         reversal_id = next(
             (row.id for row in stored if (row.origin, row.revision) == entry.reversal_of), None
         )
@@ -605,56 +667,16 @@ async def record_executions(
             reversal_of_id=reversal_id,
         )
         db.add(record)
-        await db.flush()
-        credit_rows = [
-            CurricularExecutionCredit(
-                organization_id=organization_id,
-                execution_id=record.id,
-                module_id=credit.module_id,
-                offset_minutes=_credit_offset(
-                    credit,
-                    reversal_id,
-                    required_by_module[credit.module_id],
-                    stored,
-                    credits_by_execution,
-                ),
-                delta_minutes=credit.minutes,
-            )
-            for credit in entry.credits
-        ]
-        db.add_all(credit_rows)
-        settlement_rows = []
-        for settlement in entry_settlements:
-            original_settlement_id = next(
-                (
-                    row.id
-                    for row, prior in zip(recorded_settlements, prior_settlements, strict=True)
-                    if prior.claim_id == settlement.claim_id
-                    and prior.execution_key == settlement.reversal_of
-                ),
-                None,
-            )
-            settlement_rows.append(
-                CurricularDebtSettlement(
-                    organization_id=organization_id,
-                    debt_id=settlement.claim_id,
-                    execution_id=record.id,
-                    minutes=settlement.minutes,
-                    reversal_of_id=original_settlement_id,
-                )
-            )
-        db.add_all(settlement_rows)
-        await db.flush()
         stored.append(record)
-        credits_by_execution[record.id] = credit_rows
-        recorded_settlements.extend(settlement_rows)
+        pending.append((record, entry, tuple(entry_settlements)))
+        records.append(record)
         earlier = updated
         prior_settlements = (*prior_settlements, *entry_settlements)
-        execution_ids.append(record.id)
         if bump_revisions:
             state.input_revision += 1
             if planning_relevant:
                 state.planning_revision += 1
+    await write_pending()
 
     if balances_after is not None:
         await release_excess_reservations(
@@ -681,7 +703,7 @@ async def record_executions(
             future_lesson_credits=future_credits,
         )
         await db.flush()
-    return execution_ids
+    return [record.id for record in records]
 
 
 def _allocations(
