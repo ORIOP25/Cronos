@@ -167,7 +167,7 @@ Servem para provar cada fase com os dados reais. Foram medidos nos ficheiros do 
 | Planeador (1 por fase, conversa própria) | Opus 5.5, high | Escreve o WBS e mostra-o ao responsável | Escrever código |
 | Orquestrador (1 por grupo, conversa própria) | Opus 5.5, medium | Distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
 | Leitor (subagente, 1 por pergunta) | Haiku 5.5, medium | Procura ficheiros, leitores e escritores. Corre testes. Devolve um resumo | Decidir, programar, rever |
-| Implementador (subagente, 1 por lane) | Sonnet 5.5, medium | Testes, código e prova da sua lane | Mudar decisões, limites ou asserções |
+| Implementador (subagente novo, 1 por slice) | Sonnet 5.5, medium | Testes, código, prova e correções do seu slice | Mudar decisões, limites ou asserções |
 | Implementador de motor (slices `[MOTOR]`) | Sonnet 5.5, high | O mesmo, em `backend/app/scheduler/` | O mesmo |
 | Revisor do plano (subagente novo, 1 por fase) | Opus 5.5, high | Procura falhas no WBS antes de haver código | Corrigir |
 | Revisor do pull request (subagente novo, 1 por pull request) | Opus 5.5, high num slice `[MOTOR]`; medium nos outros | Revê o diff completo contra os riscos `R` | Corrigir |
@@ -180,6 +180,7 @@ Esta tabela prevalece sobre um WBS que diga outra coisa.
 
 Cada resposta volta a ler a conversa inteira. Por isso, uma conversa longa gasta mais do que o modelo ou o esforço.
 Medição da fase 1, a 15 de dezembro de 2026: a conversa principal chegou a 436 mil tokens antes de distribuir as lanes, e gastou metade da fase até aí.
+Medição do grupo 3, a 16 de dezembro de 2026: cinco slices gastaram um pouco mais do que uma janela de uso. O grupo parou a meio até à reposição do limite.
 
 As regras estão em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
 
@@ -229,15 +230,16 @@ Uma mudança em `backend/railway/*.json` não tem efeito na Railway. Qualquer es
 Uma fase usa uma conversa para planear (passos 1 a 4) e uma conversa nova para cada grupo (passo 5).
 O último grupo inclui os passos 6 e 7.
 
-Um **grupo** é um conjunto de até cinco slices. Cada slice é um pull request pequeno, que entra sozinho em produção.
-Cada linha da secção "Divisão proposta" de uma fase é um grupo, mesmo onde o documento diz PR.
+Um **grupo** é um conjunto de até quatro slices, para caber numa janela de uso do plano. Cada slice é um pull request pequeno, que entra sozinho em produção.
+Cada linha da secção "Divisão proposta" de uma fase é um grupo, mesmo onde o documento diz PR. Quando uma linha passa de quatro slices, o WBS divide-a em dois grupos.
+O responsável abre cada grupo numa conversa própria. Um grupo não arranca a partir de outra conversa.
 As regras estão em [Delivery](../../.agents/skills/cronos-plan-execution/SKILL.md#7-delivery).
 
 1. **Ler.** Este documento, o da fase, as secções do handover indicadas e o estado real de `main`.
 2. **Confirmar a passagem.** Verificar que os contratos que a fase anterior promete existem mesmo no código.
 3. **Escrever o WBS.** Criar `PHASE_<n>_<NOME>_WBS.md` nesta pasta, com o modelo da skill `cronos-planning`. Atualizar o inventário de ficheiros, porque as fases anteriores mudaram o código.
 4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim. Depois, juntar o WBS a `main`, num pull request só de documentação, e acabar a conversa.
-5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. A revisão vem antes das provas completas, e estas correm ao mesmo tempo que o CI. Na descrição do último pull request do grupo, escrever o que a conversa seguinte precisa de saber.
+5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. A revisão e as provas completas começam ao mesmo tempo, logo que o slice tem a primeira versão. O pull request só abre quando as duas acabam. Na descrição do último pull request do grupo, escrever o que a conversa seguinte precisa de saber.
 6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local.
 7. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
 
@@ -408,8 +410,8 @@ Parte de origin/main atualizado. Pasta do handover: <caminho>
 Segue a skill cronos-plan-execution, com as regras de "Context budget".
 Para ler código e correr testes, usa subagentes Haiku 5.5 com esforço medium.
 Implementa através de subagentes Sonnet 5.5 com esforço medium. Nos slices [MOTOR], usa esforço high.
-Os implementadores não param entre slices. Quando um slice acaba, pede logo a revisão a um subagente novo Opus 5.5: esforço high num slice [MOTOR], medium nos outros.
-Corrige, corre a formatação, os testes da área e os cenários de browser novos, e envia. Enquanto o CI corre, trata do slice seguinte e das provas completas que o WBS pede. Só junta a main com tudo verde.
+Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e a revisão, por um subagente novo Opus 5.5: esforço high num slice [MOTOR], medium nos outros.
+Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois abre o pull request. Só junta a main com tudo verde.
 
 Diz-me numa linha cada parte que entra em produção. No fim, diz-me em português simples o que mudou e o que posso experimentar.
 Acaba com a mensagem de arranque da conversa seguinte já preenchida. Não comeces o grupo seguinte.

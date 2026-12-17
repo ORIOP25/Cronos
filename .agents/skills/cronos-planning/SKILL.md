@@ -29,7 +29,7 @@ Link to code and the [Command Reference](../../../documentation/00_getting_start
 7. **Make each slice a pull request.** Each pull request merges alone and is safe in production without the next one. Write why in the WBS.
    Order the slices so that new behavior stays unreachable until the last one: contracts, then rules, then endpoints, then the screen.
    Join two slices in one pull request only when the first one alone would break a screen or show two different numbers.
-   Collect the slices in groups of at most five. One coordinator conversation delivers one group.
+   Collect the slices in groups of at most four. One coordinator conversation delivers one group, and the group must fit in one usage window of the owner's plan.
 8. **Assign write sets.** For each slice, list the files it creates or changes. Mark files that more than one slice changes as hot files. Only slices with disjoint write sets can run in parallel lanes.
    Put every change to a hot file, such as `schemas.py`, `models.py`, or a migration, in one first slice. The parallel lanes start from that slice and do not touch the hot files again.
    When a screen and its endpoint run in parallel, the contract goes to `main` first, in an earlier slice.

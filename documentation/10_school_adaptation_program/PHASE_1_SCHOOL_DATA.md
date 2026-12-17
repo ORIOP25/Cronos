@@ -233,7 +233,7 @@ Quatro pull requests, por esta ordem. O WBS fecha os slices e os ficheiros.
 | 4 | `[MOTOR]` Contar as aulas passadas e carregar as horas antes do Cronos (D26–D35) | Com os sumários ligados e sem modelo carregado, nada muda | Mexe no registo de horas: testar com horário publicado e 1 050 horas por turma |
 
 Dentro de cada PR, a lane 0 trata de `models.py`, `schemas.py` e da migração.
-A partir do 3, cada linha é um grupo de pull requests pequenos. Ver [Trabalho de uma fase](README.md#trabalho-de-uma-fase).
+A partir do 3, cada linha é um grupo de pull requests pequenos. A linha 4 divide-se nos grupos 4 e 5 do WBS. Ver [Trabalho de uma fase](README.md#trabalho-de-uma-fase).
 
 ## Coexistência
 
