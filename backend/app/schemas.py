@@ -1019,6 +1019,7 @@ class BulkImportFiles(BaseModel):
     class_availability: BulkImportFilePayload | None = None
     teacher_availability: BulkImportFilePayload | None = None
     teacher_presence: BulkImportFilePayload | None = None
+    opening_hours: BulkImportFilePayload | None = None
 
     @model_validator(mode="after")
     def require_a_file(self):
@@ -1033,6 +1034,7 @@ class BulkImportFiles(BaseModel):
                 "class_availability",
                 "teacher_availability",
                 "teacher_presence",
+                "opening_hours",
             )
         ):
             raise ValueError("Selecione pelo menos um ficheiro de importação.")
@@ -1247,6 +1249,8 @@ class ModuleProgressRead(BaseModel):
     teacher_is_active: bool | None = None
     hours_completed: float = 0.0
     hours_debt: float = 0.0
+    # Hours recorded before Cronos for this module (already inside hours_completed).
+    hours_before_cronos: float = 0.0
     is_completed: bool = False
     percentage: float = 0.0
 
@@ -1277,6 +1281,8 @@ class ClassFullDetailRead(ClassRead):
     course: CourseBasic | None = None
     home_room: HomeRoomRef | None = None
     subjects: list[SubjectProgressRead] = []
+    # Last day "before Cronos" covers: the day before the first published lesson.
+    before_cronos_until: date | None = None
     model_config = ConfigDict(from_attributes=True)
 
 

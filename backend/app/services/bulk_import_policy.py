@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import time
+from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from typing import Literal
 
@@ -38,6 +39,30 @@ TEACHER_PRESENCE_HEADERS = (
     "Furo máximo (horas)",
 )
 TEACHER_PRESENCE_FIELDS = ("name", "email", "lunch", "minimum_hours", "max_gap_hours")
+OPENING_HOURS = "opening_hours"
+OPENING_HOURS_FILENAME = "Cronos_HorasJaDadas_Template.csv"
+OPENING_HOURS_HEADERS = (
+    COURSE_ABBREVIATION_HEADER,
+    CLASS_NAME_HEADER,
+    SUBJECT_NAME_HEADER,
+    "Ordem do módulo",
+    "Código do módulo",
+    "Nome do módulo",
+    TEACHER_NAME_HEADER,
+    "Horas do módulo",
+    "Horas já dadas",
+)
+OPENING_HOURS_FIELDS = (
+    "course_abbreviation",
+    "class_name",
+    "subject_name",
+    "module_order",
+    "module_code",
+    "module_name",
+    "teacher_name",
+    "module_hours",
+    "hours_given",
+)
 IMPORT_RESOURCES = (
     "rooms",
     "subjects",
@@ -47,6 +72,7 @@ IMPORT_RESOURCES = (
     CLASS_AVAILABILITY,
     TEACHER_AVAILABILITY,
     TEACHER_PRESENCE,
+    OPENING_HOURS,
 )
 IssueSeverity = Literal["error", "warning"]
 
@@ -149,6 +175,21 @@ TEACHER_PRESENCE_GAP_ERROR_MESSAGE = "Escreva um número inteiro de horas entre 
 TEACHER_PRESENCE_GAP_WITHOUT_MINIMUM_MESSAGE = "O furo máximo só se aplica com um mínimo de horas."
 TEACHER_PRESENCE_UNKNOWN_TEACHER_MESSAGE = "Professor não encontrado."
 TEACHER_PRESENCE_DUPLICATE_EMAIL_MESSAGE = "Este email aparece em mais de uma linha."
+OPENING_YEAR_MISSING_MESSAGE = (
+    "Falta configurar o ano letivo: indique as datas de início e de fim em Configurações "
+    "antes de carregar as horas já dadas."
+)
+OPENING_CLASS_MESSAGE = "A turma não existe nesse curso ou não decorre neste ano letivo."
+OPENING_SUBJECT_MESSAGE = "A disciplina não está atribuída a esta turma."
+OPENING_MODULE_MESSAGE = "O módulo não existe nesta disciplina."
+OPENING_DUPLICATE_MESSAGE = "Este módulo aparece em mais de uma linha."
+OPENING_HOURS_INVALID_MESSAGE = (
+    "Escreva as horas como número, por exemplo 10 ou 12,5, em minutos inteiros."
+)
+OPENING_HOURS_NEGATIVE_MESSAGE = "Escreva zero ou mais horas."
+OPENING_NO_TEACHER_MESSAGE = (
+    "Este módulo não tem professor. Atribua um professor ao módulo antes de carregar horas."
+)
 
 MAX_ROOM_TYPE_NAME_LENGTH = 60
 NEUTRAL_SCORE = 1
@@ -362,6 +403,43 @@ class TeacherPresenceImport:
     line: int
 
 
+@dataclass(frozen=True)
+class ExistingOpeningModule:
+    """One selected module of a class, with the values of that class (F1-D33)."""
+
+    class_id: int
+    subject_id: int
+    module_id: int
+    course_abbreviation: str
+    class_name: str
+    subject_name: str
+    module_order: int
+    module_code: str
+    module_name: str
+    required_minutes: int
+    teacher_name: str = ""
+    has_teacher: bool = False
+    # Net minutes recorded before Cronos, and minutes every other origin counted.
+    recorded_minutes: int = 0
+    other_minutes: int = 0
+    assignment_id: int | None = None
+    # Minutes of the holder's assignment not yet taken by open debt; None without debt.
+    debt_room_minutes: int | None = None
+    joint_group_id: int | None = None
+
+
+@dataclass(frozen=True)
+class OpeningHoursImport:
+    """A line with hours, resolved to its class module. ``minutes`` replaces the recorded value."""
+
+    class_id: int
+    subject_id: int
+    module_id: int
+    minutes: int
+    current_minutes: int
+    line: int
+
+
 @dataclass
 class ImportSnapshot:
     rooms: list[ExistingRoom] = field(default_factory=list)
@@ -375,6 +453,9 @@ class ImportSnapshot:
     # Current stored levels per class and teacher, loaded only for availability files.
     class_availability: dict[int, dict[int, int]] = field(default_factory=dict)
     teacher_availability: dict[int, dict[int, int]] = field(default_factory=dict)
+    # Loaded only for the hours-before-Cronos file; no year means it is not configured.
+    opening_year_id: int | None = None
+    opening_modules: list[ExistingOpeningModule] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -392,6 +473,7 @@ class ValidationResult:
     inferred_competencies: dict[str, tuple[str, ...]] = field(default_factory=dict)
     teacher_presence: tuple[TeacherPresenceImport, ...] = ()
     room_types: tuple[RoomTypeImport, ...] = ()
+    opening_hours: tuple[OpeningHoursImport, ...] = ()
 
     @property
     def can_commit(self) -> bool:
@@ -545,6 +627,8 @@ def template_filename(resource: str) -> str:
         return AVAILABILITY_RESOURCES[resource].filename
     if resource == TEACHER_PRESENCE:
         return TEACHER_PRESENCE_FILENAME
+    if resource == OPENING_HOURS:
+        return OPENING_HOURS_FILENAME
     return TEMPLATE_DEFINITIONS[resource].filename
 
 
@@ -608,11 +692,49 @@ def render_teacher_presence_template(
     return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
 
 
+def format_hours(minutes: int) -> str:
+    """Minutes as hours the way the school writes them: ``10`` or ``12,5``."""
+    hours = Decimal(minutes) / 60
+    text = f"{hours:.4f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def render_opening_hours_template(modules: Iterable[ExistingOpeningModule]) -> bytes:
+    """Render the opening-hours model: every class module, with what is recorded now."""
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+    writer.writerow(OPENING_HOURS_HEADERS)
+    for item in sorted(modules, key=_opening_sort_key):
+        writer.writerow(
+            [
+                item.course_abbreviation,
+                item.class_name,
+                item.subject_name,
+                str(item.module_order),
+                item.module_code,
+                item.module_name,
+                item.teacher_name,
+                format_hours(item.required_minutes),
+                format_hours(item.recorded_minutes) if item.recorded_minutes > 0 else "",
+            ]
+        )
+    return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
+
+
+def _opening_sort_key(item: ExistingOpeningModule) -> tuple:
+    return (
+        _key(item.course_abbreviation),
+        _key(item.class_name),
+        _key(item.subject_name),
+        item.module_order,
+    )
+
+
 def parse_resource_file(resource: str, filename: str, content_base64: str) -> ParsedResourceFile:
     if (
         resource not in TEMPLATE_DEFINITIONS
         and resource not in AVAILABILITY_RESOURCES
-        and resource != TEACHER_PRESENCE
+        and resource not in (TEACHER_PRESENCE, OPENING_HOURS)
     ):
         return ParsedResourceFile(
             resource,
@@ -668,7 +790,13 @@ def parse_resource_file(resource: str, filename: str, content_base64: str) -> Pa
             resource, AVAILABILITY_RESOURCES[resource], filename, text, len(raw)
         )
     if resource == TEACHER_PRESENCE:
-        return _parse_teacher_presence_file(resource, filename, text, len(raw))
+        return _parse_fixed_columns_file(
+            resource, filename, text, len(raw), TEACHER_PRESENCE_HEADERS, TEACHER_PRESENCE_FIELDS
+        )
+    if resource == OPENING_HOURS:
+        return _parse_fixed_columns_file(
+            resource, filename, text, len(raw), OPENING_HOURS_HEADERS, OPENING_HOURS_FIELDS
+        )
 
     definition = TEMPLATE_DEFINITIONS[resource]
     delimiter = None
@@ -831,10 +959,15 @@ def _parse_availability_file(
     )
 
 
-def _parse_teacher_presence_file(
-    resource: str, filename: str, text: str, decoded_bytes: int
+def _parse_fixed_columns_file(
+    resource: str,
+    filename: str,
+    text: str,
+    decoded_bytes: int,
+    expected_headers: tuple[str, ...],
+    fields: tuple[str, ...],
 ) -> ParsedResourceFile:
-    """Parse the teacher-presence model: five fixed columns, no example row."""
+    """Parse a model with fixed columns and no example row (teacher presence, opening hours)."""
     delimiter = None
     resource_mismatch = False
     for candidate in (",", ";"):
@@ -843,7 +976,7 @@ def _parse_teacher_presence_file(
             headers = next(reader)
         except StopIteration:
             headers = []
-        if tuple(headers) == TEACHER_PRESENCE_HEADERS:
+        if tuple(headers) == expected_headers:
             delimiter = candidate
             break
         if any(headers == list(definition.headers) for definition in TEMPLATE_DEFINITIONS.values()):
@@ -871,15 +1004,12 @@ def _parse_teacher_presence_file(
         line = reader.line_num
         if not any(_clean(value) for value in values):
             continue
-        if len(values) != len(TEACHER_PRESENCE_FIELDS):
+        if len(values) != len(fields):
             issues.append(
                 _issue(resource, "column_count_invalid", FILE_READ_ERROR_MESSAGE, line=line)
             )
             continue
-        row = {
-            field: _clean(value)
-            for field, value in zip(TEACHER_PRESENCE_FIELDS, values, strict=True)
-        }
+        row = {field: _clean(value) for field, value in zip(fields, values, strict=True)}
         row["line"] = line
         rows.append(row)
     if not rows:
@@ -1840,6 +1970,232 @@ def _validate_teacher_presence(
     return tuple(result)
 
 
+def _hours_to_minutes(raw: str) -> int | None:
+    """Whole minutes of a typed number of hours; 10,333 is the 10,3333 the model prints."""
+    try:
+        hours = Decimal(raw.replace(",", "."))
+    except InvalidOperation:
+        return None
+    if not hours.is_finite():
+        return None
+    minutes = hours * 60
+    rounded = int(minutes.to_integral_value())
+    return rounded if abs(minutes - rounded) <= Decimal("0.05") else None
+
+
+def _opening_label(item: ExistingOpeningModule) -> str:
+    return f"{item.course_abbreviation} {item.class_name}"
+
+
+def _opening_issue(code: str, message: str, line: int | None, field: str | None = None):
+    return _issue(OPENING_HOURS, code, message, line=line, field=field)
+
+
+def _opening_reference(
+    row: dict,
+    modules: dict[tuple[str, str, str, int], ExistingOpeningModule],
+    snapshot: ImportSnapshot,
+    issues: list[BulkImportIssue],
+) -> ExistingOpeningModule | None:
+    """Find the class module a line names; report the first part that does not exist."""
+    line = int(row["line"])
+    course = _value(row, "course_abbreviation").upper()
+    class_name = _key(_value(row, "class_name"))
+    subject = _key(_value(row, "subject_name"))
+    if not any((c, k) == (course, class_name) for c, k, _, _ in modules):
+        issues.append(
+            _opening_issue("class_reference_missing", OPENING_CLASS_MESSAGE, line, "class_name")
+        )
+        return None
+    if not any((c, k, s) == (course, class_name, subject) for c, k, s, _ in modules):
+        issues.append(
+            _opening_issue(
+                "subject_reference_missing", OPENING_SUBJECT_MESSAGE, line, "subject_name"
+            )
+        )
+        return None
+    order = _strict_hour(_value(row, "module_order"))
+    module = modules.get((course, class_name, subject, order)) if order is not None else None
+    typed_name = _value(row, "module_name")
+    if module is None or (typed_name and _key(typed_name) != _key(module.module_name)):
+        issues.append(
+            _opening_issue("module_reference_missing", OPENING_MODULE_MESSAGE, line, "module_order")
+        )
+        return None
+    return module
+
+
+def _opening_checks(
+    module: ExistingOpeningModule, minutes: int, line: int
+) -> BulkImportIssue | None:
+    """The first rule the hours of one line break: teacher, module hours, hours already counted."""
+    required = format_hours(module.required_minutes)
+    if minutes > 0 and not module.has_teacher:
+        return _opening_issue(
+            "module_without_teacher", OPENING_NO_TEACHER_MESSAGE, line, "hours_given"
+        )
+    if minutes > module.required_minutes:
+        return _opening_issue(
+            "hours_above_module",
+            f"{format_hours(minutes)} h passam as {required} h que o módulo tem nesta turma.",
+            line,
+            "hours_given",
+        )
+    if minutes + module.other_minutes > module.required_minutes:
+        return _opening_issue(
+            "hours_above_counted",
+            f"{format_hours(minutes)} h mais as {format_hours(module.other_minutes)} h que o "
+            f"Cronos já contou passam as {required} h que o módulo tem nesta turma.",
+            line,
+            "hours_given",
+        )
+    return None
+
+
+def _joint_warnings(
+    snapshot: ImportSnapshot,
+    final: dict[tuple[int, int], int],
+    lines: dict[tuple[int, int], int],
+) -> list[BulkImportIssue]:
+    """W12: a joint module whose classes end with different hours given; the late class catches up."""
+    groups: dict[tuple[int, int], list[ExistingOpeningModule]] = defaultdict(list)
+    for module in snapshot.opening_modules:
+        if module.joint_group_id is not None:
+            groups[(module.joint_group_id, module.module_id)].append(module)
+    warnings = []
+    for members in groups.values():
+        totals = {
+            (item.class_id, item.module_id): final.get(
+                (item.class_id, item.module_id), item.recorded_minutes
+            )
+            + item.other_minutes
+            for item in members
+        }
+        if len(set(totals.values())) < 2:
+            continue
+        detail = "; ".join(
+            f"{_opening_label(item)}: {format_hours(totals[(item.class_id, item.module_id)])} h"
+            for item in sorted(members, key=_opening_sort_key)
+        )
+        warnings.extend(
+            _issue(
+                OPENING_HOURS,
+                "joint_hours_differ",
+                f"Aula conjunta com horas dadas diferentes ({detail}). "
+                "A turma atrasada recupera sozinha.",
+                line=lines[(item.class_id, item.module_id)],
+                field="hours_given",
+                severity="warning",
+            )
+            for item in sorted(members, key=_opening_sort_key)
+            if (item.class_id, item.module_id) in lines
+        )
+    return warnings
+
+
+def _validate_opening_hours(
+    parsed: ParsedResourceFile, snapshot: ImportSnapshot, issues: list[BulkImportIssue]
+) -> tuple[OpeningHoursImport, ...]:
+    if snapshot.opening_year_id is None:
+        issues.append(_opening_issue("school_year_missing", OPENING_YEAR_MISSING_MESSAGE, None))
+        return ()
+    modules = {
+        (
+            item.course_abbreviation.upper(),
+            _key(item.class_name),
+            _key(item.subject_name),
+            item.module_order,
+        ): item
+        for item in snapshot.opening_modules
+    }
+    result: list[OpeningHoursImport] = []
+    seen: set[tuple[int, int]] = set()
+    lines: dict[tuple[int, int], int] = {}
+    final: dict[tuple[int, int], int] = {}
+    used_room: dict[int, int] = defaultdict(int)
+    for row in parsed.rows:
+        line = int(row["line"])
+        before = len(issues)
+        module = _opening_reference(row, modules, snapshot, issues)
+        if module is None:
+            continue
+        identity = (module.class_id, module.module_id)
+        if identity in seen:
+            issues.append(
+                _opening_issue(
+                    "duplicate_in_batch", OPENING_DUPLICATE_MESSAGE, line, "module_order"
+                )
+            )
+            continue
+        seen.add(identity)
+        lines[identity] = line
+        raw = _value(row, "hours_given")
+        if not raw:
+            continue
+        minutes = _hours_to_minutes(raw)
+        if minutes is None:
+            issues.append(
+                _opening_issue("hours_invalid", OPENING_HOURS_INVALID_MESSAGE, line, "hours_given")
+            )
+            continue
+        if minutes < 0:
+            issues.append(
+                _opening_issue(
+                    "hours_negative", OPENING_HOURS_NEGATIVE_MESSAGE, line, "hours_given"
+                )
+            )
+            continue
+        problem = _opening_checks(module, minutes, line)
+        if problem is None and module.debt_room_minutes is not None and module.assignment_id:
+            used_room[module.assignment_id] += max(0, minutes - module.recorded_minutes)
+            if used_room[module.assignment_id] > module.debt_room_minutes:
+                problem = _opening_issue(
+                    "hours_above_open_debt",
+                    "Há horas por recuperar nesta disciplina: só cabem mais "
+                    f"{format_hours(module.debt_room_minutes)} h antes de as saldar.",
+                    line,
+                    "hours_given",
+                )
+        if problem is not None:
+            issues.append(problem)
+            continue
+        final[identity] = minutes
+        if len(issues) == before:
+            result.append(
+                OpeningHoursImport(
+                    module.class_id,
+                    module.subject_id,
+                    module.module_id,
+                    minutes,
+                    module.recorded_minutes,
+                    line,
+                )
+            )
+    issues.extend(_joint_warnings(snapshot, final, lines))
+    return tuple(result)
+
+
+def _opening_preview(changed: list[OpeningHoursImport], snapshot: ImportSnapshot) -> list[dict]:
+    """Every changed line, outside the generic 100-item cut: the screen lists them all."""
+    by_identity = {(item.class_id, item.module_id): item for item in snapshot.opening_modules}
+    items = []
+    for change in changed:
+        module = by_identity[(change.class_id, change.module_id)]
+        items.append(
+            {
+                "resource": OPENING_HOURS,
+                "course_abbreviation": module.course_abbreviation,
+                "class_name": module.class_name,
+                "subject_name": module.subject_name,
+                "module_name": module.module_name,
+                "minutes_before": change.current_minutes,
+                "minutes_after": change.minutes,
+                "line": change.line,
+            }
+        )
+    return items
+
+
 def validate_import(
     files: dict[str, ParsedResourceFile], snapshot: ImportSnapshot
 ) -> ValidationResult:
@@ -1968,6 +2324,13 @@ def validate_import(
         else ()
     )
 
+    opening_hours = (
+        _validate_opening_hours(files[OPENING_HOURS], snapshot, issues)
+        if OPENING_HOURS in files
+        else ()
+    )
+    opening_changed = [item for item in opening_hours if item.minutes != item.current_minutes]
+
     new_room_types = [item for item in room_types if item.is_new]
     counts = {
         "room_types": len(new_room_types),
@@ -1982,6 +2345,8 @@ def validate_import(
         CLASS_AVAILABILITY: len(class_availability),
         TEACHER_AVAILABILITY: len(teacher_availability),
         TEACHER_PRESENCE: len(teacher_presence),
+        OPENING_HOURS: len(opening_hours),
+        f"{OPENING_HOURS}_changed": len(opening_changed),
     }
     # Availability rows sit outside the generic 100-item cut (D15); the interface
     # tables show every class and teacher row they receive.
@@ -2047,7 +2412,9 @@ def validate_import(
             ),
         )
     ]
-    preview = tuple(generic_preview[:100] + availability_preview)
+    preview = tuple(
+        generic_preview[:100] + availability_preview + _opening_preview(opening_changed, snapshot)
+    )
     return ValidationResult(
         tuple(issues),
         rooms,
@@ -2062,4 +2429,5 @@ def validate_import(
         {email: tuple(sorted(values, key=_key)) for email, values in inferred.items()},
         teacher_presence,
         room_types=room_types,
+        opening_hours=opening_hours,
     )

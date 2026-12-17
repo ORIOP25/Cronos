@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,7 @@ from app.services import (
     course_service,
     grid_version_service,
     member_service,
+    opening_hours_service,
     room_service,
     room_type_service,
     subject_service,
@@ -26,6 +28,7 @@ from app.services.bulk_import_policy import (
     CLASS_AVAILABILITY,
     IMPORT_RESOURCES,
     MAX_TOTAL_BYTES,
+    OPENING_HOURS,
     TEACHER_AVAILABILITY,
     TEACHER_PRESENCE,
     BulkImportIssue,
@@ -44,6 +47,7 @@ from app.services.bulk_import_policy import (
     fold_text,
     parse_resource_file,
     render_availability_template,
+    render_opening_hours_template,
     render_teacher_presence_template,
     render_template,
     template_filename,
@@ -207,7 +211,21 @@ async def _teacher_presence_template(db: AsyncSession, organization_id: int) -> 
     )
 
 
+async def _opening_hours_template(db: AsyncSession, organization_id: int) -> bytes:
+    year_id, modules = await opening_hours_service.load_opening_modules(db, organization_id)
+    if year_id is None:
+        raise AppError(
+            kind="bad_request",
+            code="school_year_missing",
+            detail="Falta configurar o ano letivo antes de descarregar este modelo.",
+            public_context={"reason": "no_school_year"},
+        )
+    return render_opening_hours_template(modules)
+
+
 async def template_bytes(db: AsyncSession, organization_id: int, resource: str) -> bytes:
+    if resource == OPENING_HOURS:
+        return await _opening_hours_template(db, organization_id)
     if resource == CLASS_AVAILABILITY:
         return await _class_availability_template(db, organization_id)
     if resource == TEACHER_AVAILABILITY:
@@ -265,7 +283,11 @@ def _parsed_files(request: schemas.BulkImportFilesRequest) -> dict[str, ParsedRe
 
 
 async def load_snapshot(
-    db: AsyncSession, organization_id: int, *, include_availability: bool = False
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    include_availability: bool = False,
+    include_opening_hours: bool = False,
 ) -> ImportSnapshot:
     rooms = (
         await db.scalars(
@@ -345,6 +367,11 @@ async def load_snapshot(
         teacher_availability = await _availability_scores(
             db, organization_id, models.Availability.teacher_id, models.Availability
         )
+    opening_year_id, opening_modules = (
+        await opening_hours_service.load_opening_modules(db, organization_id)
+        if include_opening_hours
+        else (None, [])
+    )
     return ImportSnapshot(
         rooms=[ExistingRoom(item.id, item.name, item.capacity) for item in rooms],
         subjects=[ExistingSubject(item.id, item.name) for item in subjects],
@@ -376,6 +403,8 @@ async def load_snapshot(
         ],
         class_availability=class_availability,
         teacher_availability=teacher_availability,
+        opening_year_id=opening_year_id,
+        opening_modules=opening_modules,
     )
 
 
@@ -403,6 +432,7 @@ async def validate(
         db,
         organization_id,
         include_availability=any(resource in files for resource in WEEKLY_AVAILABILITY_RESOURCES),
+        include_opening_hours=OPENING_HOURS in files,
     )
     return _response(validate_import(files, snapshot))
 
@@ -424,10 +454,17 @@ async def commit_import(
     current_admin: Actor,
 ) -> schemas.BulkImportCommitResponse:
     files = _parsed_files(request)
+    # Same lock order as every school-year writer, before anything is read for validation.
+    locked = (
+        await opening_hours_service.lock_year(db, organization_id)
+        if OPENING_HOURS in files
+        else None
+    )
     snapshot = await load_snapshot(
         db,
         organization_id,
         include_availability=any(resource in files for resource in WEEKLY_AVAILABILITY_RESOURCES),
+        include_opening_hours=OPENING_HOURS in files,
     )
     result = validate_import(files, snapshot)
     if not result.can_commit:
@@ -642,6 +679,21 @@ async def commit_import(
         )
         if before != after:
             created_counts[TEACHER_PRESENCE] += 1
+
+    if result.opening_hours and locked is not None:
+        year, state = locked
+        try:
+            created_counts[OPENING_HOURS] = await opening_hours_service.commit_opening_hours(
+                db,
+                organization_id,
+                year,
+                state,
+                result.opening_hours,
+                membership_id=current_admin.membership_id,
+                now_utc=datetime.now(UTC),
+            )
+        except opening_hours_service.OpeningHoursWriteError as exc:
+            _raise_validation(replace(result, issues=(*result.issues, exc.issue)))
 
     await db.flush()
     return schemas.BulkImportCommitResponse(

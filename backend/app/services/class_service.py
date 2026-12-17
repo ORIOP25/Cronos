@@ -23,7 +23,13 @@ from app.scheduler.infrastructure.operations import (
     lock_school_year_state,
 )
 from app.scheduler.infrastructure.progress import load_given_by_module
-from app.services import external_codes, joint_lesson_policy, joint_lesson_service, resource_removal
+from app.services import (
+    external_codes,
+    joint_lesson_policy,
+    joint_lesson_service,
+    opening_hours_service,
+    resource_removal,
+)
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 OwnValues = tuple[int | None, int | None, int | None]  # teacher, minutes, order
@@ -721,6 +727,9 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "home_room_id": db_class.home_room_id,
         "home_room": db_class.home_room,
         "subjects": [],
+        "before_cronos_until": await opening_hours_service.first_published_day_before(
+            db, organization_id
+        ),
     }
 
     # 3. Buscar disciplinas da turma via ClassSubjectLink (fonte de verdade)
@@ -774,9 +783,11 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         organization_id,
         {m["teacher_id"] for item in subjects for m in item["modules"] if m["teacher_id"]},
     )
+    opening = await opening_hours_service.opening_minutes_by_module(db, organization_id, class_id)
     for item in subjects:
         for module in item["modules"]:
             module.update(_teacher_fields(teachers.get(module["teacher_id"])))
+            module["hours_before_cronos"] = round(opening.get(module["id"], 0) / 60, 1)
     response["subjects"] = subjects
 
     return response
