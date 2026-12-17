@@ -1220,6 +1220,7 @@ async def _apply_lesson_log(
         log.logged_by_membership_id = membership_id
         log.logged_at = now_utc
         log.updated_at = now_utc
+        log.counted_automatically = False
         if status == "SUBMITTED":
             _clear_review(log)
     return credited, revision
@@ -1347,7 +1348,12 @@ async def record_lesson_log(
         raise OperationsError(
             "lesson_withdrawn", "A aula foi retirada por fluxo de estágio.", status_code=409
         )
-    if requires_approval and any(row.status == "COMPLETED" for row in logs):
+    # A lesson the timetable counted on its own is nobody's record: a teacher may still
+    # report its absence (F1-D31). One a person recorded or decided stays the direction's.
+    if requires_approval and any(
+        row.status == "COMPLETED" and not (status == "OCCURRENCE" and row.counted_automatically)
+        for row in logs
+    ):
         raise _lesson_already_counts(submit_for_review)
     if status == "COMPLETED":
         for row in siblings:
@@ -1653,6 +1659,7 @@ async def _upsert_block_log(
         log.notes = payload.notes
         log.logged_by_membership_id = membership_id
         log.logged_at = now_utc
+        log.counted_automatically = False
         if current == models.LessonLogStatus.SUBMITTED:
             _clear_review(log)
     return log
@@ -1726,27 +1733,13 @@ async def _submit_block_lesson(
     return result_log
 
 
-async def _complete_joint_substitution(
+async def joint_substitution_credits(
     db: AsyncSession,
     organization_id: int,
-    *,
-    block: models.OperationalScheduleBlock,
-    joint_blocks: list[models.OperationalScheduleBlock],
-    payload: schemas.LessonLogCreate,
-    membership_id: int,
-    now_utc: datetime,
+    assignment_ids: Sequence[int],
     lesson: SchedulerLessonV1,
-) -> models.LessonLog:
-    """Conclude a joint substitution: every present class shares the credit (J14).
-
-    Completing any block concludes the whole joint substitution. An absent
-    member class keeps its block cancelled and receives no credit. Every present
-    class receives the same credit over the joint progress, never duplicated.
-    """
-    absent = _joint_absent_classes(payload, block, joint_blocks)
-    present = [row for row in joint_blocks if row.class_id not in absent]
-    absent_blocks = [row for row in joint_blocks if row.class_id in absent]
-    assignment_ids = [row.substitute_curricular_assignment_id for row in present]
+) -> tuple[ModuleCredit, ...]:
+    """The one credit every present class of a joint substitution receives (J14)."""
     requirements, executed_by_assignment = await load_planning_requirements(
         db, organization_id, assignment_ids
     )
@@ -1768,14 +1761,61 @@ async def _complete_joint_substitution(
         for assignment_id in assignment_ids
     }
     try:
-        execution_credits = joint_frontier_credit(
-            modules, completed_by_class, lesson.credit_minutes
-        )
+        return joint_frontier_credit(modules, completed_by_class, lesson.credit_minutes)
     except ValueError as exc:
         raise OperationsError(
             "substitute_without_capacity",
             "A disciplina substituta não tem minutos curriculares disponíveis.",
         ) from exc
+
+
+async def single_substitution_credits(
+    db: AsyncSession,
+    organization_id: int,
+    assignment_id: int,
+    lesson: SchedulerLessonV1,
+) -> tuple[ModuleCredit, ...]:
+    """The credit of a substitute lesson given to one class."""
+    planning, executed = await load_planning_requirements(db, organization_id, [assignment_id])
+    requirements = planning.get(assignment_id, ())
+    if not requirements:
+        raise OperationsError(
+            "substitute_without_requirements",
+            "A disciplina substituta não tem módulos configurados.",
+        )
+    try:
+        return frontier_credit(requirements, executed.get(assignment_id, {}), lesson.credit_minutes)
+    except ValueError as exc:
+        raise OperationsError(
+            "substitute_without_capacity",
+            "A disciplina substituta não tem minutos curriculares disponíveis.",
+        ) from exc
+
+
+async def _complete_joint_substitution(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    block: models.OperationalScheduleBlock,
+    joint_blocks: list[models.OperationalScheduleBlock],
+    payload: schemas.LessonLogCreate,
+    membership_id: int,
+    now_utc: datetime,
+    lesson: SchedulerLessonV1,
+) -> models.LessonLog:
+    """Conclude a joint substitution: every present class shares the credit (J14).
+
+    Completing any block concludes the whole joint substitution. An absent
+    member class keeps its block cancelled and receives no credit. Every present
+    class receives the same credit over the joint progress, never duplicated.
+    """
+    absent = _joint_absent_classes(payload, block, joint_blocks)
+    present = [row for row in joint_blocks if row.class_id not in absent]
+    absent_blocks = [row for row in joint_blocks if row.class_id in absent]
+    assignment_ids = [row.substitute_curricular_assignment_id for row in present]
+    execution_credits = await joint_substitution_credits(
+        db, organization_id, assignment_ids, lesson
+    )
     year_id = await db.scalar(
         select(CurricularAssignment.school_year_id).where(
             CurricularAssignment.id == assignment_ids[0],
@@ -1970,6 +2010,7 @@ async def record_operational_lesson_log(
         log.notes = payload.notes
         log.logged_by_membership_id = membership_id
         log.logged_at = now_utc
+        log.counted_automatically = False
     await db.flush()
     if previous != current:
         assignment_id = block.substitute_curricular_assignment_id
@@ -1988,24 +2029,9 @@ async def record_operational_lesson_log(
             occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
         )
         if current == models.LessonLogStatus.COMPLETED:
-            planning, executed = await load_planning_requirements(
-                db, organization_id, [assignment_id]
+            execution_credits = await single_substitution_credits(
+                db, organization_id, assignment_id, lesson
             )
-            requirements = planning.get(assignment_id, ())
-            if not requirements:
-                raise OperationsError(
-                    "substitute_without_requirements",
-                    "A disciplina substituta não tem módulos configurados.",
-                )
-            try:
-                execution_credits = frontier_credit(
-                    requirements, executed.get(assignment_id, {}), lesson.credit_minutes
-                )
-            except ValueError as exc:
-                raise OperationsError(
-                    "substitute_without_capacity",
-                    "A disciplina substituta não tem minutos curriculares disponíveis.",
-                ) from exc
             entries = await load_execution_entries(db, organization_id, assignment_id)
             revision = (
                 max((entry.revision for entry in entries if entry.origin == origin), default=0) + 1

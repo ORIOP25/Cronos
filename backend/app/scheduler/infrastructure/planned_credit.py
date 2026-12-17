@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
-from app.scheduler.domain.planned_credit import counts_automatically, credits_that_fit
+from app.scheduler.domain.planned_credit import (
+    counts_automatically,
+    credits_that_fit,
+    substitution_counts_automatically,
+)
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
@@ -31,8 +35,13 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.operations import (
     LESSON_LOG_ORIGIN,
+    SUBSTITUTION_ORIGIN,
+    OperationsError,
+    joint_substitute_blocks,
+    joint_substitution_credits,
     lesson_switches,
     lock_school_year_state,
+    single_substitution_credits,
 )
 from app.scheduler.infrastructure.progress import (
     load_active_version_id,
@@ -47,7 +56,10 @@ NO_ROOM_WARNING = "Aula contada sem horas: a disciplina já não tem horas por d
 CREDIT_FAILED_WARNING = "Aula não contada: as horas da turma não puderam ser registadas."
 
 logger = structlog.get_logger(__name__)
-CREDIT_FAILED_WARNING = "Aula não contada: as horas da turma não puderam ser registadas."
+NO_ROOM_SUBSTITUTION_WARNING = (
+    "Substituição contada sem horas: a disciplina substituta já não tem horas por dar."
+)
+SUBSTITUTION_FAILED_WARNING = "Substituição não contada: não foi possível registar as horas."
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ async def settle_past_lessons(
         )
     ]
     if not candidates:
-        return SettleResult()
+        return await settle_past_substitutions(db, organization_id, year, now_utc)
     by_assignment: dict[int, list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]]] = (
         defaultdict(list)
     )
@@ -136,6 +148,145 @@ async def settle_past_lessons(
         ]
         if later and outcome.minutes:
             await batch.reload(db, later)
+    await db.flush()
+    substitutions = await settle_past_substitutions(db, organization_id, year, now_utc)
+    return SettleResult(
+        lessons + substitutions.lessons,
+        minutes + substitutions.minutes,
+        (*warnings, *substitutions.warnings),
+    )
+
+
+async def settle_past_substitutions(
+    db: AsyncSession, organization_id: int, year: models.SchedulerSchoolYear, now_utc: datetime
+) -> SettleResult:
+    """Credit the substitute subject of every planned substitution whose hour has passed (F1-R27).
+
+    The caller holds the school-year lock and has checked that logs are off. Each
+    lesson settles in a savepoint, one after the other, so a failure skips only that
+    lesson and no room is spent twice.
+    """
+    pending = await _past_substitution_lessons(db, organization_id, year.id, now_utc)
+    memberships = await _membership_by_teacher(db, organization_id)
+    result = SettleResult()
+    for lesson in pending:
+        try:
+            async with db.begin_nested():
+                counted = await _settle_substitution(
+                    db, organization_id, year.id, lesson, memberships, now_utc
+                )
+        except ValueError:
+            counted = SettleResult(
+                warnings=(CreditWarning(lesson.id, SUBSTITUTION_FAILED_WARNING),)
+            )
+        result = SettleResult(
+            result.lessons + counted.lessons,
+            result.minutes + counted.minutes,
+            (*result.warnings, *counted.warnings),
+        )
+    await db.flush()
+    return result
+
+
+async def _past_substitution_lessons(
+    db: AsyncSession, organization_id: int, school_year_id: int, now_utc: datetime
+) -> list[SchedulerLessonV1]:
+    """One lesson per planned substitution that is still waiting for its log, oldest first."""
+    rows = await db.execute(
+        select(SchedulerLessonV1)
+        .join(SchedulerLessonLogV1, SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id)
+        .join(
+            models.OperationalScheduleBlock,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == SchedulerLessonLogV1.id,
+        )
+        .where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.school_year_id == school_year_id,
+            SchedulerLessonV1.ends_at <= now_utc,
+            SchedulerLessonLogV1.withdrawn_at.is_(None),
+            SchedulerLessonLogV1.decision == "SUBSTITUTED",
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.origin_kind == models.OperationalBlockOrigin.V1,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+            models.OperationalScheduleBlock.execution_status
+            == models.OperationalBlockExecutionStatus.PENDING_LOG,
+            models.OperationalScheduleBlock.substitute_curricular_assignment_id.is_not(None),
+        )
+        .order_by(SchedulerLessonV1.ends_at, SchedulerLessonV1.id)
+    )
+    return list({lesson.id: lesson for lesson in rows.scalars()}.values())
+
+
+async def _settle_substitution(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    lesson: SchedulerLessonV1,
+    memberships: dict[int, int],
+    now_utc: datetime,
+) -> SettleResult:
+    """Count the substitute lesson of one absent lesson, or of its whole joint group."""
+    blocks = await joint_substitute_blocks(db, organization_id, lesson)
+    existing = {
+        row.operational_block_id: row
+        for row in await db.scalars(
+            select(models.LessonLog).where(
+                models.LessonLog.operational_block_id.in_([block.id for block in blocks])
+            )
+        )
+    }
+    if not blocks or not all(
+        block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
+        and substitution_counts_automatically(
+            logs_enabled=False,
+            now_utc=now_utc,
+            ends_at=lesson.ends_at,
+            log_status=existing[block.id].status.value if block.id in existing else None,
+        )
+        for block in blocks
+    ):
+        return SettleResult()
+    lesson_ids = dict(
+        (
+            await db.execute(
+                select(SchedulerLessonLogV1.id, SchedulerLessonLogV1.lesson_id).where(
+                    SchedulerLessonLogV1.id.in_([row.source_v1_lesson_log_id for row in blocks])
+                )
+            )
+        ).all()
+    )
+    try:
+        credits = (
+            await joint_substitution_credits(
+                db,
+                organization_id,
+                [row.substitute_curricular_assignment_id for row in blocks],
+                lesson,
+            )
+            if len(blocks) > 1
+            else await single_substitution_credits(
+                db, organization_id, blocks[0].substitute_curricular_assignment_id, lesson
+            )
+        )
+    except OperationsError:
+        credits = ()
+    lessons = minutes = 0
+    warnings: list[CreditWarning] = []
+    for block in blocks:
+        author_id = memberships.get(block.teacher_id) or block.created_by_membership_id
+        if credits and await _credit_substitution(
+            db, organization_id, school_year_id, block, credits, author_id, now_utc
+        ):
+            lessons += 1
+            minutes += sum(credit.minutes for credit in credits)
+        elif not credits:
+            warnings.append(
+                CreditWarning(
+                    lesson_ids[block.source_v1_lesson_log_id], NO_ROOM_SUBSTITUTION_WARNING
+                )
+            )
+        block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
+        _complete_block_log(db, organization_id, block, existing.get(block.id), author_id, now_utc)
     await db.flush()
     return SettleResult(lessons, minutes, tuple(warnings))
 
@@ -253,6 +404,79 @@ async def _class_subject_of(
     return {assignment_id: (class_id, subject_id) for assignment_id, class_id, subject_id in rows}
 
 
+async def _credit_substitution(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    block: models.OperationalScheduleBlock,
+    credits: tuple[ModuleCredit, ...],
+    author_id: int | None,
+    now_utc: datetime,
+) -> bool:
+    """Write the substitute's credit once; ``False`` when the origin already holds it."""
+    assignment_id = block.substitute_curricular_assignment_id
+    origin = SUBSTITUTION_ORIGIN.format(
+        occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
+    )
+    net, last_revision = _origin_totals(
+        await load_execution_entries(db, organization_id, assignment_id)
+    )
+    if net.get(origin, 0) > 0:
+        return False
+    await record_executions(
+        db,
+        organization_id,
+        school_year_id,
+        assignment_id,
+        [
+            ExecutionEntry(
+                origin,
+                last_revision.get(origin, 0) + 1,
+                author_id,
+                AUTOMATIC_COUNT_REASON,
+                credits,
+                recorded_at=now_utc,
+            )
+        ],
+        planning_relevant=False,
+        bump_revisions=False,
+    )
+    return True
+
+
+def _complete_block_log(
+    db: AsyncSession,
+    organization_id: int,
+    block: models.OperationalScheduleBlock,
+    log: models.LessonLog | None,
+    author_id: int | None,
+    now_utc: datetime,
+) -> None:
+    if log is None:
+        db.add(
+            models.LessonLog(
+                organization_id=organization_id,
+                operational_block_id=block.id,
+                status=models.LessonLogStatus.COMPLETED,
+                summary=AUTOMATIC_COUNT_REASON,
+                logged_by_membership_id=author_id,
+                logged_at=now_utc,
+                version=1,
+                counted_automatically=True,
+            )
+        )
+        return
+    log.version = int(log.version or 1) + 1
+    log.status = models.LessonLogStatus.COMPLETED
+    log.summary = AUTOMATIC_COUNT_REASON
+    log.logged_by_membership_id = author_id
+    log.logged_at = now_utc
+    log.counted_automatically = True
+    log.reviewed_at = None
+    log.reviewed_by_membership_id = None
+    log.rejection_reason = None
+
+
 async def _generation_active(db: AsyncSession, organization_id: int, school_year_id: int) -> bool:
     """W09: a queued or running generation reads a snapshot, so the ledger stays still."""
     return (
@@ -280,7 +504,7 @@ async def _past_lessons(
             SchedulerLessonV1.ends_at <= now_utc,
             SchedulerLessonLogV1.id.is_(None)
             | (
-                (SchedulerLessonLogV1.status == "REJECTED")
+                SchedulerLessonLogV1.status.in_(("REJECTED", "REVOKED"))
                 & SchedulerLessonLogV1.withdrawn_at.is_(None)
             ),
         )
@@ -399,6 +623,9 @@ def _complete_log(
         )
         return
     log.status = "COMPLETED"
+    log.decision = None
+    log.decided_at = None
+    log.decided_by_membership_id = None
     log.summary = log.summary or AUTOMATIC_COUNT_REASON
     log.revision = revision
     log.logged_by_membership_id = author_id

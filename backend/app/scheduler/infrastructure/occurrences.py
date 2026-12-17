@@ -2196,6 +2196,20 @@ async def _decide_joint(
     return await get_occurrence(db, organization_id, occurrence_id, moment)
 
 
+async def _completed_by_hand(
+    db: AsyncSession, block: models.OperationalScheduleBlock | None
+) -> bool:
+    """A completed substitution locks its decision, unless the timetable counted it itself."""
+    if block is None or block.execution_status != models.OperationalBlockExecutionStatus.COMPLETED:
+        return False
+    counted_automatically = await db.scalar(
+        select(models.LessonLog.counted_automatically).where(
+            models.LessonLog.operational_block_id == block.id
+        )
+    )
+    return not counted_automatically
+
+
 async def _decide_line(
     db: AsyncSession,
     organization_id: int,
@@ -2262,11 +2276,7 @@ async def _decide_line(
         # record_lesson_log already advanced the revision.
         log.decision = "GIVEN"
     else:
-        if (
-            log.decision == "SUBSTITUTED"
-            and block is not None
-            and block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
-        ):
+        if log.decision == "SUBSTITUTED" and await _completed_by_hand(db, block):
             raise _error(
                 409,
                 "A substituição já tem execução concluída. "
@@ -2326,6 +2336,7 @@ async def _decide_line(
     log.decided_at = moment
     log.decided_by_membership_id = membership_id
     log.updated_at = moment
+    log.counted_automatically = False
     await db.flush()
     return await get_occurrence(db, organization_id, occurrence_id, moment)
 
@@ -2373,11 +2384,7 @@ async def cancel_occurrence(
         raise _error(409, "OCCURRENCE_STALE_VERSION")
     membership_id = cancelled_by_membership_id or log.logged_by_membership_id
     block = (await _active_blocks_for_logs(db, organization_id, [occurrence_id])).get(occurrence_id)
-    completed = (
-        block is not None
-        and block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
-    )
-    if completed and not cancel_completed_substitute_log:
+    if not cancel_completed_substitute_log and await _completed_by_hand(db, block):
         raise _error(
             409,
             "SUBSTITUTE_LOG_LOCKED",
@@ -2417,6 +2424,7 @@ async def cancel_occurrence(
         now_utc=moment,
     )
     log.status = "REVOKED"
+    log.counted_automatically = False
     log.revoked_at = moment
     log.revoked_by_membership_id = membership_id
     log.revoked_reason = (reason or "Reversão administrativa")[:250]

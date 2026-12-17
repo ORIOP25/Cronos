@@ -15,9 +15,12 @@ from app.scheduler.domain.demand import ModuleCredit, frontier_credit
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 
-# No log yet, or a teacher submission the administrator rejected (F1-D32). Any other
-# log already counts, waits for a decision, or belongs to the late-absence rules.
-COUNTABLE_LOG_STATUSES = (None, "REJECTED")
+# No log yet, a teacher submission the administrator rejected (F1-D32), or an absence
+# the direction cancelled (F1-D28: it no longer exists). Any other log already counts,
+# waits for a decision, or is an absence.
+COUNTABLE_LOG_STATUSES = (None, "REJECTED", "REVOKED")
+# The log of a substitute block has its own states; only these still wait to be counted.
+COUNTABLE_BLOCK_LOG_STATUSES = (None, "PENDING", "REJECTED")
 
 
 def counts_automatically(
@@ -28,6 +31,17 @@ def counts_automatically(
         not logs_enabled
         and execution_allowed(now_utc, ends_at)
         and log_status in COUNTABLE_LOG_STATUSES
+    )
+
+
+def substitution_counts_automatically(
+    *, logs_enabled: bool, now_utc: datetime, ends_at: datetime, log_status: str | None
+) -> bool:
+    """Whether a planned substitute lesson counts on its own once the lesson hour passes (F1-R27)."""
+    return (
+        not logs_enabled
+        and execution_allowed(now_utc, ends_at)
+        and log_status in COUNTABLE_BLOCK_LOG_STATUSES
     )
 
 
