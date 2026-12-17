@@ -7,6 +7,8 @@ import {
   formatImportIssue,
   getImportCountLabel,
   IMPORT_RESOURCES,
+  isSchoolWorkbook,
+  schoolWorkbookBody,
 } from '../features/imports/data'
 
 function csvFile(content, name = 'Cronos_Salas_Template.csv') {
@@ -166,5 +168,17 @@ describe('bulk import file utilities', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:test')
     createObjectURL.mockRestore()
     revokeObjectURL.mockRestore()
+  })
+})
+
+describe('school plan workbook helpers', () => {
+  it('recognises an xlsx by its extension and builds the shared request body', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'plano.XLSX')
+    expect(isSchoolWorkbook(file)).toBe(true)
+    expect(isSchoolWorkbook(new File(['x'], 'salas.csv'))).toBe(false)
+    await expect(schoolWorkbookBody(file, { class_sizes: [], joint_partners: [] })).resolves.toEqual({
+      file: { filename: 'plano.XLSX', content_base64: 'AQID' },
+      answers: { class_sizes: [], joint_partners: [] },
+    })
   })
 })

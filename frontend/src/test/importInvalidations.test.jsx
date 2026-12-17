@@ -14,7 +14,7 @@ vi.mock('../apiClient', () => ({
 }))
 
 import apiClient from '../apiClient'
-import { useCommitBulkImport } from '../features/imports/data'
+import { useCommitBulkImport, useCommitSchoolWorkbook } from '../features/imports/data'
 
 function createHarness() {
   const queryClient = new QueryClient({
@@ -105,5 +105,27 @@ describe('bulk import invalidations', () => {
         ['teacher-availability', 'org-a'],
       ]),
     )
+  })
+})
+
+describe('school plan workbook invalidations', () => {
+  it('refreshes the catalogue, timetable and joint lesson queries after a commit', async () => {
+    resetClerkState()
+    setClerkState({ orgId: 'org-a', isSignedIn: true, isLoaded: true })
+    apiClient.post.mockResolvedValue({ import_id: 1, change_counts: {}, warnings: [], message: 'ok' })
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useCommitSchoolWorkbook(), { wrapper })
+    const file = new File(['x'], 'plano.xlsx')
+
+    await act(() => mutation.result.current.mutateAsync({ file, answers: { class_sizes: [], joint_partners: [] } }))
+
+    expect(apiClient.post).toHaveBeenCalledWith('/imports/workbook/commit', expect.objectContaining({ answers: expect.any(Object) }))
+    await waitFor(() => expect(invalidate).toHaveBeenCalled())
+    const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+    expect(keys).toEqual(expect.arrayContaining([
+      ['classes', 'org-a'], ['teachers', 'org-a'], ['joint-candidates', 'org-a'],
+      ['weekSchedule', 'org-a'], ['scheduler-status', 'org-a'],
+    ]))
   })
 })

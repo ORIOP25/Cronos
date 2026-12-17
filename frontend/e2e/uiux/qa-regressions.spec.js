@@ -20,7 +20,7 @@ test('compact imports and priorities fit mobile, tablet and desktop', async ({ p
     await expect(page.getByRole('heading', { name: 'Importar dados' })).toBeVisible()
     await expect(page.locator('.import-resource')).toHaveCount(8)
     await expect(page.locator('.import-resource details[open]')).toHaveCount(0)
-    await expect(page.getByLabel('Selecionar ficheiros CSV')).toBeVisible()
+    await expect(page.getByLabel('Selecionar ficheiros CSV ou Excel (.xlsx)')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`imports-${width}.png`), fullPage: true })
   }
