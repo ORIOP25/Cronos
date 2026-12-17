@@ -20,11 +20,12 @@ Do not add rules that are stricter than [AGENTS.md](../../../AGENTS.md) or this 
 
 ## 2. Lanes and hand-offs
 
-A lane is a chain of slices that one implementer runs from start to end without stopping.
+A lane is a chain of slices that run one after the other. Each slice gets a new implementer, with a closed brief for that slice only.
 
 - Each slice has its own branch and becomes its own pull request. Name the branch with the slice id.
-- The implementer of a lane writes the tests, implements, runs the slice proof, and commits each slice. It does not wait for approval, review, CI, or merge between slices.
-- The next slice of a lane starts from the branch of the slice before it, while that one is in review or CI.
+- The implementer writes the tests, implements, runs the slice proof, commits, and returns. It does not wait for approval, review, CI, or merge.
+- Start the implementer of the next slice as soon as the slice before it is committed, from its branch, while that one is in review or CI.
+- The implementer of a slice also fixes its review findings. It already knows the code, and its conversation is short.
 - A slice that depends on another lane starts from that lane's branch, or waits until that branch is on `main`. Never copy files between worktrees by hand.
 - Run the hot-file slice of the WBS first, alone. Start the parallel lanes from its commit.
 - You stay the coordinator. Review each slice once, before its pull request.
@@ -60,15 +61,16 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | :--- | :--- |
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
 | End of a slice with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
-| Before the first push | Format and lint, the `-k <area>` proofs, and each new or changed browser scenario. No broad proof. |
-| While CI runs | Each broad proof that the WBS names for the pull request, once, on the pushed commit. Add the unfiltered `integration` run only for a migration or RLS change. |
+| As soon as the slice is committed, beside its review | Each broad proof that the WBS names for the pull request, once, on that commit. Add the unfiltered `integration` run only for a migration or RLS change. |
+| After the review fixes, before the pull request opens | Format and lint, `tests/unit/test_backend_foundation_contracts.py` for a backend change, the `-k <area>` proofs, and each new or changed browser scenario. |
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - For one backend test file, give its path as the first argument. Use `-k` only for a filter across files: pytest then loads the whole suite first.
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
-- The broad proofs stay mandatory: CI on the pull request runs only the critical core and the planned browser journeys. They run beside CI, not before it, so nobody waits for them.
-- Run the broad proofs in an idle lane worktree at the pushed commit. The pull request worktree stays free for a fix.
+- The broad proofs stay mandatory: CI on the pull request runs only the critical core and the planned browser journeys. They pass before the pull request opens, because a failure after the push costs a second CI round.
+- Run the broad proofs in a second, idle worktree at the commit of the slice. The worktree of the slice stays free for the review fixes.
+- Fix a broad proof failure together with the review findings, then open the pull request. After the fixes, repeat only the failed proof and the proofs of the area that the fixes touch.
 - Do not run `e2e --changed` before the push: CI runs the same selection. Run only the scenarios that you added or changed, plus any scenario that failed in CI.
 - Preview the CI plan with `node scripts/test-plan.mjs --base origin/main` before you open the pull request. A plan of "tudo" from a file without an area costs a full run: add the file to its area.
 - Never rerun a passing proof on the same commit. Rerun only after the tested files or the environment change.
@@ -81,20 +83,22 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 
 - One writer per worktree. Start each implementer with worktree isolation.
 - Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
-- Give each implementer one closed brief for its whole lane:
+- Give each implementer one closed brief for its slice:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the skills to load.
-  - The slices, spec sections, write set, and the files it must not change.
+  - The slice, its spec sections, its write set, and the files it must not change.
   - The base branch or commit to start from.
-  - The risk scenarios with the exact expected results, and the proof command for each slice.
-  - "Commit each slice. Do not stop between slices. Finish the lane or return BLOCKED with the cause. Do not run full suites. Do not change a limit, budget, threshold, or assertion."
-  - Return format: status, commits, the proof record of each slice, and deviations from the spec.
+  - What the slice before it in the lane delivered: files, real names, and deviations. Copy it from the return of that implementer.
+  - The risk scenarios with the exact expected results, and the proof command.
+  - "Commit the slice and return, or return BLOCKED with the cause. Do not run full suites. Do not change a limit, budget, threshold, or assertion."
+  - Return format: status, commits, the proof record, the names that the next slice needs, and deviations from the spec.
 - Read the returned diff and proof records. Do not rerun a proof that the record shows on the same commit.
 
 ### Context budget
 
 Every answer reads the whole conversation again, so a long conversation costs more than the model or the effort.
 
-- Use one conversation per group of the WBS, with at most five small pull requests. The WBS and the pull request descriptions carry the state to the next one.
+- Use one conversation per group of the WBS, with at most four slices. The WBS and the pull request descriptions carry the state to the next one.
+- The owner starts each group in a new conversation. Do not start it as a side session of another conversation: every report of a side session makes the older conversation read itself again.
 - Start a group in a fresh usage window of the owner's plan. A window that ends in the middle of a group stops every lane.
 - The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Haiku.
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent.
@@ -105,7 +109,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 
 ## 6. Review
 
-- Review once per pull request, as soon as its slice is committed and before any broad proof. The implementer goes on with the next slice meanwhile. A broad proof that runs first locks the files and delays the fixes. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
+- Review once per pull request, as soon as its slice is committed, at the same time as its broad proofs. The implementer of the next slice starts meanwhile. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
 - Fix every confirmed finding with a failing test first. Make the fix in the branch of its slice, then rebase the next slice onto it.
 
 ## 7. Delivery
@@ -120,7 +124,7 @@ One complete push gives one CI cycle. Each later push repeats the planned CI.
 - Open a pull request only from a branch on the current `main`. A pull request on top of an unmerged one repeats its CI.
 - Before the second pull request of a day, read the forecast of `node scripts/ci-minutes.mjs`. Above 2 700 minutes, join the next slices.
 - Put status notes in the pull request description or comments, not in repository files.
-- Merge each pull request when its checks are green and its broad proofs passed. After a later fix commit, repeat only the proofs of the area that the fix touches.
+- Merge each pull request when its checks are green. After a later fix commit, repeat only the proofs of the area that the fix touches.
 - Rebase onto `main` at each pull request boundary, not in the middle of a slice.
 - For manual checks, rebuild the local stack from the worktree that holds the change. Tell the owner which branch and commit it serves.
 
@@ -137,7 +141,8 @@ Send the owner one line when a pull request is in production, and a plain-langua
 
 These caused past features to take three to nine hours:
 
-- An implementer that stops and waits for the review, the approval, or the CI of a slice before it starts the next one.
+- A lane that stops and waits for the review, the approval, or the CI of a slice before the next one starts.
+- A broad proof that ends after the push: its failure repeats the whole CI round.
 - One pull request with eight slices in one queue: the first user value arrived after four hours, and one late defect held all of it.
 - A ban on commits in worktrees, then files copied by hand between worktrees that went stale.
 - Weak first proofs: a test that accepts an impossible outcome, an assertion that never reaches the new path, a raised query budget.

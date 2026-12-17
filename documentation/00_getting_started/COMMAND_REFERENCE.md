@@ -152,11 +152,11 @@ For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose
 ### Verification by change type
 
 Run the narrowest proof during the TDD cycle. Before the push, run format and lint, the `-k <area>` proofs, and the browser scenarios that you added or changed.
-Run the unfiltered `fast` and `integration` proofs after the push, while CI runs, and merge only when both pass. CI on a pull request runs the critical core, not the full corpora.
-Open the pull request when the change is complete: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
+Start the unfiltered `fast` and `integration` proofs as soon as the first version is committed, beside the review. CI on a pull request runs the critical core, not the full corpora.
+Open the pull request when the change is complete and these proofs passed: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
 `fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs the 48-class cases, and the weekly `slow-solver` job runs all of them. Pass `-m slow_solver` only to diagnose a failure of one of those jobs.
 
-| Change | Local proof before the merge |
+| Change | Local proof before the pull request |
 | :--- | :--- |
 | Documentation or skills only | Link check (see [Verification Procedure](#verification-procedure)) and `git diff --check`. |
 | Backend pure logic | `fast --scope backend -- -k <area>`. |
