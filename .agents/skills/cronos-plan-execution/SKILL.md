@@ -82,6 +82,7 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 ## 5. Parallel agents
 
 - One writer per worktree. Start each implementer with worktree isolation.
+- In Antigravity, isolate writers with `workspace: "share"` / `"branch"` or a dedicated `git worktree`. Under `/swarm`, pin exact models (Helium for readers and implementers, Neon for reviewers); without `/swarm`, `invoke_subagent` uses `Model: "flash"` (or `research`) for readers and implementers and `Model: "pro"` or `"inherit"` for reviewers.
 - Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
 - Give each implementer one closed brief for its slice:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the skills to load.
@@ -100,7 +101,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - Use one conversation per group of the WBS, with at most four slices. The WBS and the pull request descriptions carry the state to the next one.
 - The owner starts each group in a new conversation. Do not start it as a side session of another conversation: every report of a side session makes the older conversation read itself again.
 - Start a group in a fresh usage window of the owner's plan. A window that ends in the middle of a group stops every lane.
-- The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Haiku.
+- The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Helium (or the `flash` / `research` tier).
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent.
 - A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
 - Filter command output at the source: failing tests and the last lines, not the full log.
