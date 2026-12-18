@@ -186,7 +186,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
     statusLabel = slot.status_label
   } else if (isSubstituteBlock) {
     statusLabel = 'Substituição'
-  } else if (slot.counted_automatically) {
+  } else if (slot.counted_automatically && slot.lesson_log_status === 'COMPLETED') {
     statusLabel = 'Contada automaticamente'
   } else if (slot.lesson_log_status === 'COMPLETED') {
     statusLabel = 'Concluído'

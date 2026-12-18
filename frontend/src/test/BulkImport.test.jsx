@@ -24,7 +24,7 @@ vi.mock('../features/imports/data', async () => {
     downloadBulkImportTemplate: mocks.download,
     downloadBulkImportTemplateBundle: mocks.downloadBundle,
     useValidateBulkImport: () => ({ mutateAsync: mocks.validate, isPending: false, isError: false }),
-    useCommitBulkImport: () => ({ mutateAsync: mocks.commit, isPending: false, isError: false }),
+    useCommitBulkImport: () => ({ mutateAsync: mocks.commit, isPending: false, isError: false, reset: vi.fn() }),
   }
 })
 

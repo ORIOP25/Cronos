@@ -161,6 +161,14 @@ describe('a lesson counted automatically', () => {
     expect(screen.queryByRole('button', { name: /criar ocorrência/i })).not.toBeInTheDocument()
   })
 
+  it('shows a late absence in the week grid, not the automatic label', () => {
+    const timeslot = { id: 9, day_of_week: 0, start_time: '08:30', end_time: '09:20' }
+    const slot = { ...baseSlot, date: '2026-04-20', timeslot, lesson_log_status: 'OCCURRENCE', counted_automatically: true }
+    render(<WeekGrid slots={[slot]} isLoading={false} baseTimeslots={[timeslot]} weekStart="2026-04-20" />)
+
+    expect(screen.queryByText('Contada automaticamente')).not.toBeInTheDocument()
+  })
+
   it('is labelled in the week grid instead of Concluído', () => {
     const timeslot = { id: 9, day_of_week: 0, start_time: '08:30', end_time: '09:20' }
     const slot = { ...baseSlot, date: '2026-04-20', timeslot, counted_automatically: true }

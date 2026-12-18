@@ -137,6 +137,10 @@ test('an admin loads the hours given before Cronos and sees them on the class pa
       await expect(table.getByRole('row', { name: new RegExp(MODULE_NAME) })).toContainText('0 min')
       await expect(table.getByRole('row', { name: new RegExp(MODULE_NAME) })).toContainText('12 h 30 min')
       await page.screenshot({ path: test.info().outputPath('imports-preview.png'), fullPage: true })
+      await page.setViewportSize({ width: 375, height: 812 })
+      await table.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: test.info().outputPath('imports-preview-375.png') })
+      await page.setViewportSize({ width: 1280, height: 720 })
     })
 
     await test.step('confirms and shows the hours on the class page', async () => {
@@ -144,8 +148,12 @@ test('an admin loads the hours given before Cronos and sees them on the class pa
       await expect(page.getByText('Importação concluída.')).toBeVisible({ timeout: 60_000 })
       await goTo(page, `/courses/${course.id}/classes/${classroom.id}`)
       await page.locator('summary', { hasText: 'Disciplina das horas dadas' }).click()
-      await expect(page.getByText('12,5 h antes do Cronos')).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByText('12 h 30 min antes do Cronos')).toBeVisible({ timeout: 30_000 })
       await page.screenshot({ path: test.info().outputPath('class-page.png'), fullPage: true })
+      await page.setViewportSize({ width: 375, height: 812 })
+      await page.getByText('12 h 30 min antes do Cronos').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: test.info().outputPath('class-page-375.png') })
+      await page.setViewportSize({ width: 1280, height: 720 })
     })
 
     await test.step('loading the same values again says that nothing changed', async () => {

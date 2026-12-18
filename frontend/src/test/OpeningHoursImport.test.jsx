@@ -28,15 +28,17 @@ vi.mock('../features/catalog/data', () => ({
   useCourses: () => ({ data: [], isLoading: false, error: null }),
 }))
 
-vi.mock('../ApiClientContext', () => ({ useApiClient: () => ({}) }))
+vi.mock('../ApiClientContext', () => ({
+  useApiClient: () => ({
+    post: (url, body) => (url === '/imports/commit' ? mocks.commit(body) : mocks.validate(body)),
+  }),
+}))
 
 vi.mock('../features/imports/data', async () => {
   const actual = await vi.importActual('../features/imports/data')
   return {
     ...actual,
     downloadBulkImportTemplate: mocks.download,
-    useValidateBulkImport: () => ({ mutateAsync: mocks.validate, isPending: false, isError: false }),
-    useCommitBulkImport: () => ({ mutateAsync: mocks.commit, isPending: false, isError: false }),
   }
 })
 
@@ -103,7 +105,7 @@ describe('opening hours import', () => {
     const table = await screen.findByRole('table', { name: 'Horas já dadas por módulo' })
     const row = within(table).getByRole('row', { name: /Bases/ })
     expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
-      'TIS', '10TIS', 'Programação', 'Bases', '0 min', '12 h 30 min',
+      'TIS 10TIS', 'BasesProgramação', '0 min', '12 h 30 min',
     ])
     expect(screen.getByText('Módulos que mudam: 1')).toBeInTheDocument()
   })
@@ -132,6 +134,64 @@ describe('opening hours import', () => {
     await loadAndValidate(userEvent.setup())
 
     expect(await screen.findByText(/Horas já dadas antes do Cronos, linha 7, Horas já dadas: As horas já dadas passam as horas do módulo\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirmar importação' })).not.toBeInTheDocument()
+  })
+
+  it('does not say that nothing changed when no hours file was checked', async () => {
+    mocks.validate.mockResolvedValue(validation({
+      preview: { counts: { rooms: 1, opening_hours: 0, opening_hours_changed: 0 }, items: [] },
+    }))
+    renderWithRouter(<BulkImport />, { initialEntries: ['/imports'], withToaster: true })
+    const user = userEvent.setup()
+    await user.upload(
+      screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'),
+      new File(['Nome da sala;Tipo de sala;Capacidade\r\n'], 'salas.csv', { type: 'text/csv' }),
+    )
+    await screen.findByText('salas.csv ·', { exact: false })
+    await user.click(screen.getByRole('button', { name: 'Verificar ficheiros' }))
+
+    expect(await screen.findByText('Sem erros')).toBeInTheDocument()
+    expect(screen.queryByText('Nada mudou nas horas já dadas.')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['class_ambiguous', 'Há duas turmas com o nome 10TIS.'],
+    ['module_ambiguous', 'Há dois módulos com a ordem 1.'],
+  ])('shows the %s error by its message at check time', async (code, message) => {
+    mocks.validate.mockResolvedValue(validation({
+      can_commit: false,
+      issues: [{ code, severity: 'error', resource: 'opening_hours', line: 3, field: 'class_name', message }],
+    }))
+    await loadAndValidate(userEvent.setup())
+
+    expect(await screen.findByText(new RegExp(`linha 3.*${message}`))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirmar importação' })).not.toBeInTheDocument()
+  })
+
+  it('shows the errors the server finds when confirming and does not treat the import as fine', async () => {
+    mocks.validate.mockResolvedValue(validation())
+    mocks.commit.mockRejectedValue({
+      response: {
+        status: 422,
+        data: {
+          detail: {
+            code: 'bulk_import_validation_failed',
+            context: {
+              issues: [{
+                code: 'hours_refused', severity: 'error', resource: 'opening_hours', line: 2, field: 'hours_given',
+                message: 'As horas foram recusadas ao confirmar.',
+              }],
+            },
+          },
+        },
+      },
+    })
+    const user = userEvent.setup()
+    await loadAndValidate(user)
+    await user.click(await screen.findByRole('button', { name: 'Confirmar importação' }))
+
+    expect(await screen.findByText(/linha 2.*As horas foram recusadas ao confirmar\./)).toBeInTheDocument()
+    expect(screen.queryByText('Sem erros')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Confirmar importação' })).not.toBeInTheDocument()
   })
 
@@ -182,7 +242,7 @@ describe('class page hours before Cronos', () => {
   it('shows the hours and the date only on the module that has them', () => {
     renderClass(classData('2026-10-18', 12.5))
 
-    expect(screen.getByText('12,5 h antes do Cronos, até 18/10/2026')).toBeInTheDocument()
+    expect(screen.getByText('12 h 30 min antes do Cronos, até 18/10/2026')).toBeInTheDocument()
     expect(screen.getAllByText(/antes do Cronos/)).toHaveLength(1)
   })
 
@@ -190,5 +250,11 @@ describe('class page hours before Cronos', () => {
     renderClass(classData(null, 10))
 
     expect(screen.getByText('10 h antes do Cronos')).toBeInTheDocument()
+  })
+
+  it('reads the hours in hours and minutes, like the import preview', () => {
+    renderClass(classData(null, 740 / 60))
+
+    expect(screen.getByText('12 h 20 min antes do Cronos')).toBeInTheDocument()
   })
 })

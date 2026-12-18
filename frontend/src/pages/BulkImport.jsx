@@ -53,12 +53,18 @@ const TEACHER_AVAILABILITY_COLUMNS = [
 ]
 
 const OPENING_HOURS_COLUMNS = [
-  { header: 'Curso', value: (item) => item.course_abbreviation },
-  { header: 'Turma', value: (item) => item.class_name },
-  { header: 'Disciplina', value: (item) => item.subject_name },
-  { header: 'Módulo', value: (item) => item.module_name },
-  { header: 'Antes', value: (item) => formatDurationMinutes(item.minutes_before) },
-  { header: 'Depois', value: (item) => formatDurationMinutes(item.minutes_after) },
+  { header: 'Turma', value: (item) => `${item.course_abbreviation} ${item.class_name}` },
+  {
+    header: 'Módulo',
+    value: (item) => (
+      <>
+        {item.module_name}
+        <span className="d-block small text-muted">{item.subject_name}</span>
+      </>
+    ),
+  },
+  { header: 'Antes', value: (item) => formatDurationMinutes(item.minutes_before), nowrap: true },
+  { header: 'Depois', value: (item) => formatDurationMinutes(item.minutes_after), nowrap: true },
 ]
 
 function resourceLabel(key) {
@@ -116,6 +122,7 @@ const BulkImport = () => {
 
   const resetValidation = () => {
     validationVersion.current += 1
+    commitMutation.reset()
     setLocalError('')
     setValidation(null)
     setValidationError(null)
@@ -191,6 +198,7 @@ const BulkImport = () => {
     setLocalError('')
     const attempt = attemptScope.capture()
     const version = ++validationVersion.current
+    commitMutation.reset()
     setValidation(null)
     setValidationError(null)
     try {
@@ -219,8 +227,11 @@ const BulkImport = () => {
     }
   }
 
-  const serverErrorContext = errorContext(validationError || commitMutation.error)
-  const issues = validation?.issues || serverErrorContext.issues || []
+  // Errors found while confirming come first, then the check, then a failed check.
+  const issues = errorContext(commitMutation.error).issues
+    ?? validation?.issues
+    ?? errorContext(validationError).issues
+    ?? []
   const errors = issues.filter((issue) => issue.severity === 'error')
   const warnings = issues.filter((issue) => issue.severity === 'warning')
   const newRoomTypes = (validation?.preview?.items || [])
@@ -236,8 +247,10 @@ const BulkImport = () => {
   const openingHoursPreview = (validation?.preview?.items || []).filter(
     (item) => item.resource === 'opening_hours',
   )
+  const openingHoursCounts = validation?.preview?.counts
   const openingHoursUnchanged = errors.length === 0
-    && validation?.preview?.counts?.opening_hours_changed === 0
+    && openingHoursCounts?.opening_hours_changed === 0
+    && Boolean(files.opening_hours || openingHoursCounts.opening_hours > 0)
 
   return (
     <div className="p-4">
@@ -382,7 +395,7 @@ const BulkImport = () => {
         >
           {validateMutation.isPending ? <><CSpinner size="sm" className="me-2" />A verificar…</> : 'Verificar ficheiros'}
         </CButton>
-        {validation?.can_commit && <CButton color="primary" disabled={validateMutation.isPending || commitMutation.isPending} onClick={() => void commit()}>
+        {validation?.can_commit && errors.length === 0 && <CButton color="primary" disabled={validateMutation.isPending || commitMutation.isPending} onClick={() => void commit()}>
           {commitMutation.isPending ? <><CSpinner size="sm" className="me-2" />A importar…</> : 'Confirmar importação'}
         </CButton>}
         {issues.length > 0 && (
@@ -468,13 +481,13 @@ function AvailabilityPreviewTable({ caption, columns, items, rowKey }) {
         <caption className="small text-muted">{caption}</caption>
         <thead>
           <tr>
-            {columns.map((column) => <th scope="col" key={column.header}>{column.header}</th>)}
+            {columns.map((column) => <th scope="col" key={column.header} className={column.nowrap ? 'text-nowrap' : undefined}>{column.header}</th>)}
           </tr>
         </thead>
         <tbody>
           {items.map((item) => (
             <tr key={rowKey(item)}>
-              {columns.map((column) => <td key={column.header}>{column.value(item)}</td>)}
+              {columns.map((column) => <td key={column.header} className={column.nowrap ? 'text-nowrap' : undefined}>{column.value(item)}</td>)}
             </tr>
           ))}
         </tbody>

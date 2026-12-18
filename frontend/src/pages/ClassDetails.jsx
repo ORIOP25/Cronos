@@ -26,7 +26,7 @@ import RoomTypeBadge from '../components/RoomTypeBadge'
 import ClassAvailabilityModal from '../components/ClassAvailabilityModal'
 import { getApiErrorMessage, getClassHomeRoomErrorMessage, joinNames } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
-import { formatDate } from '../utils/formatUtils'
+import { formatDate, formatDurationHours } from '../utils/formatUtils'
 import { TXT } from '../utils/terminology'
 import { formatGradeLevel, homeRoomHeading, homeRoomSentenceSubject } from '../utils/presentation'
 
@@ -170,7 +170,7 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours, beforeCronosUn
       </div>
       {module.hours_before_cronos > 0 && (
         <div className="text-muted mt-1" style={{ fontSize: 'var(--cronos-text-small)' }}>
-          {module.hours_before_cronos.toLocaleString('pt-PT', { maximumFractionDigits: 2 })} h antes do Cronos
+          {formatDurationHours(module.hours_before_cronos)} antes do Cronos
           {beforeCronosUntil ? `, até ${formatDate(beforeCronosUntil)}` : ''}
         </div>
       )}
