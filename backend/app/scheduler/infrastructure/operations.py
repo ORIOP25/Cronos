@@ -2275,14 +2275,19 @@ async def class_progress_map(
     class_id: int,
 ) -> dict[int, tuple[int, int]] | None:
     """Completed and open-debt minutes per module for one class, or ``None``."""
-    assignments = (
-        await db.scalars(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.class_id == class_id,
-            )
+    active_year_id = await db.scalar(
+        select(models.SchedulerSchoolYear.id).where(
+            models.SchedulerSchoolYear.organization_id == organization_id,
+            models.SchedulerSchoolYear.is_active.is_(True),
         )
-    ).all()
+    )
+    filters = [
+        CurricularAssignment.organization_id == organization_id,
+        CurricularAssignment.class_id == class_id,
+    ]
+    if active_year_id is not None:
+        filters.append(CurricularAssignment.school_year_id == active_year_id)
+    assignments = (await db.scalars(select(CurricularAssignment).where(*filters))).all()
     if not assignments:
         return None
     assignment_ids = [row.id for row in assignments]

@@ -46,7 +46,7 @@ from app.scheduler.infrastructure.operations import (
 )
 from app.scheduler.infrastructure.progress import (
     load_active_version_id,
-    load_execution_entries,
+    load_execution_entries_by_assignment,
     load_late_room,
     load_planning_requirements,
     record_executions,
@@ -151,7 +151,7 @@ async def count_unsettled_past_lessons(
         )
         for position, assignment_id in enumerate(assignment_ids):
             rows = sorted(by_assignment[assignment_id], key=lambda row: (row[0].ends_at, row[0].id))
-            history = await load_execution_entries(db, organization_id, assignment_id)
+            history = batch.histories.get(assignment_id, ())
             plan = _plan_assignment(batch, assignment_id, rows, history)
             lessons += plan.lessons
             minutes += plan.minutes
@@ -216,6 +216,7 @@ async def _load_settlement_batch(
         planning=planning,
         executed=executed,
         late=await load_late_room(db, organization_id, assignment_ids),
+        histories=await load_execution_entries_by_assignment(db, organization_id, assignment_ids),
     )
     class_subject = await _class_subject_of(db, organization_id, assignment_ids)
     return by_assignment, assignment_ids, batch, class_subject
@@ -482,6 +483,7 @@ class _Batch:
     planning: dict[int, tuple[ModuleRequirement, ...]]
     executed: dict[int, dict[int, int]]
     late: dict[int, dict[int, int]]
+    histories: dict[int, tuple[ExecutionEntry, ...]]
 
     async def reload(self, db: AsyncSession, assignment_ids: list[int]) -> None:
         """Assignments of one class subject share module room, so it is read again."""
@@ -489,13 +491,18 @@ class _Batch:
             db, self.organization_id, assignment_ids
         )
         late = await load_late_room(db, self.organization_id, assignment_ids)
+        histories = await load_execution_entries_by_assignment(
+            db, self.organization_id, assignment_ids
+        )
         for assignment_id in assignment_ids:
             self.planning.pop(assignment_id, None)
             self.executed.pop(assignment_id, None)
             self.late.pop(assignment_id, None)
+            self.histories.pop(assignment_id, None)
         self.planning.update(planning)
         self.executed.update(executed)
         self.late.update(late)
+        self.histories.update(histories)
 
 
     def consume_in_memory(
@@ -610,7 +617,7 @@ async def _settle_assignment(
 ) -> SettleResult:
     """Credit and log the candidate lessons of one assignment, oldest first."""
     organization_id = batch.organization_id
-    history = await load_execution_entries(db, organization_id, assignment_id)
+    history = batch.histories.get(assignment_id, ())
     plan = _plan_assignment(batch, assignment_id, rows, history)
     for lesson, log, author_id, revision, _credits in plan.log_updates:
         _complete_log(db, organization_id, lesson, log, author_id, revision, batch.now_utc)
