@@ -19,10 +19,14 @@ const addDays = (isoDate, days) => new Date(Date.parse(`${isoDate}T00:00:00Z`) +
 const isApi = (response, path, method) => new URL(response.url()).pathname === `/api/v1/${path}`
   && response.request().method() === method
 
-// The engine publishes only into periods that have not started, so every lesson is still ahead.
+// Keep only lessons that end well after now: with lesson logs off, a lesson that has ended counts
+// automatically and leaves the planned state, and the published period can start today.
+const LESSON_MARGIN_MS = 30 * 60 * 1000
 async function firstPublishedWeek(page, horizon) {
+  const after = Date.now() + LESSON_MARGIN_MS
   for (let weekStart = horizon.min_week_start; weekStart <= horizon.hard_end_date; weekStart = addDays(weekStart, 7)) {
-    const rows = (await apiRequest(page, 'GET', `/schedule/week?week_start=${weekStart}`)).filter((row) => row.scheduler_lesson_id)
+    const rows = (await apiRequest(page, 'GET', `/schedule/week?week_start=${weekStart}`))
+      .filter((row) => row.scheduler_lesson_id && Date.parse(row.ends_at) > after)
     if (rows.length) return { weekStart, rows: [...rows].sort((a, b) => Date.parse(a.ends_at) - Date.parse(b.ends_at)) }
   }
   throw new Error('The published CI schedule has no lessons for the teacher')
