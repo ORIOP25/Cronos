@@ -158,7 +158,7 @@ Nos grupos 1 e 2, a coluna PR é o pull request. A partir do grupo 3, é o grupo
 | 4 | 0: S17. Depois, em paralelo, A: S18a e B: S20a → S20b | `models.py`, `schemas.py`, migração, `progress.py`: só S17 |
 | 5 | Uma só: S18b → S19, num só pull request. Depois, a aceitação com dados reais e o fecho da fase | `proposals.py`, `operations.py`, `snapshot.py` |
 
-Os slices `[MOTOR]` usam Sonnet 5.5 high. Os outros usam Sonnet 5.5 medium. Cada pull request tem um revisor novo: Opus 5.5 high num slice `[MOTOR]`, medium nos outros.
+Os slices `[MOTOR]` usam Helium (High) e os outros Helium (Medium) — ou tier `flash` em `invoke_subagent`. Cada pull request tem um revisor novo: Neon (High num slice `[MOTOR]`, Medium nos outros — ou tier `pro`/`inherit`).
 
 ## Pull requests
 

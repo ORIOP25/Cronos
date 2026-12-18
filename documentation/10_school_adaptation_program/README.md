@@ -164,15 +164,17 @@ Servem para provar cada fase com os dados reais. Foram medidos nos ficheiros do 
 | Papel | Modelo e esforço | Faz | Não faz |
 | :--- | :--- | :--- | :--- |
 | Responsável | — | Decide o comportamento, experimenta o resultado | Ler código |
-| Planeador (1 por fase, conversa própria) | Opus 5.5, high | Escreve o WBS e mostra-o ao responsável | Escrever código |
-| Orquestrador (1 por grupo, conversa própria) | Opus 5.5, medium | Distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
-| Leitor (subagente, 1 por pergunta) | Haiku 5.5, medium | Procura ficheiros, leitores e escritores. Corre testes. Devolve um resumo | Decidir, programar, rever |
-| Implementador (subagente novo, 1 por slice) | Sonnet 5.5, medium | Testes, código, prova e correções do seu slice | Mudar decisões, limites ou asserções |
-| Implementador de motor (slices `[MOTOR]`) | Sonnet 5.5, high | O mesmo, em `backend/app/scheduler/` | O mesmo |
-| Revisor do plano (subagente novo, 1 por fase) | Opus 5.5, high | Procura falhas no WBS antes de haver código | Corrigir |
-| Revisor do pull request (subagente novo, 1 por pull request) | Opus 5.5, high num slice `[MOTOR]`; medium nos outros | Revê o diff completo contra os riscos `R` | Corrigir |
+| Planeador (1 por fase, conversa própria) | Neon, High | Escreve o WBS e mostra-o ao responsável | Escrever código |
+| Orquestrador (1 por grupo, conversa própria) | Neon, Medium (High em grupos só `[MOTOR]`) | Distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
+| Leitor (subagente, 1 por pergunta) | Helium, Medium (ou tier `flash` / `research`) | Procura ficheiros, leitores e escritores. Corre testes. Devolve um resumo | Decidir, programar, rever |
+| Implementador (subagente novo, 1 por slice) | Helium, Medium (ou tier `flash`) | Testes, código, prova e correções do seu slice | Mudar decisões, limites ou asserções |
+| Implementador de motor (slices `[MOTOR]`) | Helium, High (ou tier `flash`) | O mesmo, em `backend/app/scheduler/` | O mesmo |
+| Revisor do plano (subagente novo, 1 por fase) | Neon, High (ou tier `pro` / `inherit`) | Procura falhas no WBS antes de haver código | Corrigir |
+| Revisor do pull request (subagente novo, 1 por pull request) | Neon, High num slice `[MOTOR]`; Medium nos outros (ou tier `pro` / `inherit`) | Revê o diff completo contra os riscos `R` | Corrigir |
 
-Quem cria um subagente passa `model` e `effort` de forma explícita. O pedido do responsável na mensagem de arranque autoriza-o.
+Em Antigravity, abrir a conversa principal diretamente com **Neon** (sem modo `Orchestrator`, para o coordenador não passar para o executor durante o grupo).
+Quando a conversa arranca com `/swarm`, o coordenador consulta os modelos disponíveis e fixa `Helium` nos leitores e implementadores e `Neon` nos revisores, com `workspace: "share"` (ou `"branch"`) para isolar cada escritor.
+Sem `/swarm`, usa `invoke_subagent` com `Model: "flash"` (ou subagente `research`) para leitores e implementadores e `Model: "pro"` (ou `"inherit"`) para revisores, com `Workspace: "share"` (ou uma `git worktree` dedicada) para cada escritor; `invoke_subagent` não tem parâmetro separado de esforço.
 O revisor é sempre um agente novo. Quem escreveu o plano ou distribuiu o trabalho não chega como única revisão.
 Esta tabela prevalece sobre um WBS que diga outra coisa.
 
@@ -371,7 +373,7 @@ Seis por dia útil cabem no mês. Acima de 2 700 minutos previstos, juntar slice
 
 Cada conversa acaba com a mensagem da conversa seguinte já preenchida. O responsável só a copia.
 
-**Para planear a fase**, o responsável abre uma conversa nova, com Opus 5.5 em esforço high:
+**Para planear a fase**, o responsável abre uma conversa nova diretamente com **Neon High** (sem modo `Orchestrator`):
 
 ```text
 És o planeador da fase <N> do programa de adaptação às escolas. Não escrevas código.
@@ -384,17 +386,16 @@ Lê, por esta ordem:
 
 Trabalha numa worktree nova a partir de origin/main atualizado.
 Segue as regras de "Context budget" da skill cronos-plan-execution.
-Para ler código, usa subagentes Haiku 5.5 com esforço medium. Abre tu só as linhas que decidem alguma coisa.
+Para ler código, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, subagente research ou invoke_subagent com Model "flash"). Abre tu só as linhas que decidem alguma coisa.
 
 Confirma a passagem da fase anterior e escreve o WBS.
-Pede a revisão do WBS a um subagente novo Opus 5.5 com esforço high.
+Pede a revisão do WBS a um subagente novo em Neon (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
 Depois explica-me em português simples o que muda em cada ecrã e espera pelo meu sim.
 Com o meu sim, junta o WBS a main num pull request só de documentação.
 Acaba com a mensagem de arranque do grupo 1 já preenchida.
 ```
 
-**Para cada grupo**, o responsável abre outra conversa nova, com Opus 5.5 em esforço medium.
-Deve começá-la no início de uma janela de uso do plano:
+**Para cada grupo**, o responsável abre outra conversa nova diretamente com **Neon Medium** (ou **Neon High** num grupo só `[MOTOR]`, sem modo `Orchestrator`). Para fixar `Neon` e `Helium` por nome e isolar lanes paralelas automaticamente, pode iniciar a mensagem com `/swarm`. Deve começá-la no início de uma janela de uso do plano:
 
 ```text
 És o orquestrador do grupo <G> da fase <N> do programa de adaptação às escolas.
@@ -408,9 +409,9 @@ Lê, por esta ordem:
 Parte de origin/main atualizado. Pasta do handover: <caminho>
 
 Segue a skill cronos-plan-execution, com as regras de "Context budget".
-Para ler código e correr testes, usa subagentes Haiku 5.5 com esforço medium.
-Implementa através de subagentes Sonnet 5.5 com esforço medium. Nos slices [MOTOR], usa esforço high.
-Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e a revisão, por um subagente novo Opus 5.5: esforço high num slice [MOTOR], medium nos outros.
+Para ler código e correr testes, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, research ou invoke_subagent com Model "flash").
+Implementa através de subagentes em Helium (com /swarm, modelo Helium; sem /swarm, invoke_subagent com Model "flash" e Workspace "share" ou worktree própria). Nos slices [MOTOR], usa esforço High quando disponível.
+Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e a revisão, por um subagente novo em Neon (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
 Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois abre o pull request. Só junta a main com tudo verde.
 
 Diz-me numa linha cada parte que entra em produção. No fim, diz-me em português simples o que mudou e o que posso experimentar.
