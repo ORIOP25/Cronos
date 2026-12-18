@@ -41,6 +41,7 @@ Use-o para testar a importação num ambiente descartável.
 | Disponibilidade das turmas | `Cronos_DisponibilidadeTurmas_Template.csv` | `Sigla do curso;Nome da turma;Dia` e uma coluna por hora de início |
 | Disponibilidade dos professores | `Cronos_DisponibilidadeProfessores_Template.csv` | `Nome do professor;Email do professor;Dia` e uma coluna por hora de início |
 | Presença dos professores | `Cronos_PresencaProfessores_Template.csv` | `Nome do professor;Email do professor;Hora de almoço;Mínimo de horas por presença;Furo máximo (horas)` |
+| Horas já dadas antes do Cronos | `Cronos_HorasJaDadas_Template.csv` | `Sigla do curso;Nome da turma;Nome da disciplina;Ordem do módulo;Código do módulo;Nome do módulo;Nome do professor;Horas do módulo;Horas já dadas` |
 
 Os cabeçalhos devem manter nomes, ordem e quantidade.
 Os modelos antigos, com cabeçalhos em inglês, deixam de ser aceites.
@@ -146,6 +147,31 @@ O campo do erro é `email`, `lunch`, `minimum_hours` ou `max_gap_hours`.
 O `commit` aplica a presença depois de criar os professores.
 Cada professor alterado regista uma alteração do motor.
 `created_counts["teacher_presence"]` conta os professores alterados.
+
+## Horas já dadas antes do Cronos
+
+A secção `opening_hours` regista as horas que cada módulo de cada turma já tinha dadas antes de a escola usar o Cronos.
+O modelo é dinâmico: `render_opening_hours_template` monta-o com um módulo selecionado por linha, só das turmas do ano letivo ativo.
+Sem ano letivo configurado, o `GET /templates/opening_hours` responde `bad_request` com `public_context.reason = "no_school_year"`.
+
+- A linha é identificada por curso, turma, disciplina e `Ordem do módulo` (a ordem da turma, a partir de 1). O nome do módulo, se preenchido, tem de coincidir.
+- `Nome do professor` e `Horas do módulo` são só de leitura. As horas do módulo são as da turma, não as do catálogo.
+- `Horas já dadas` vem vazia sem registo, ou com o valor registado agora; carregar o modelo sem o mudar não altera nada.
+- A célula vazia não altera, `0` apaga, e uma linha ausente deixa a turma igual. Aceita decimais com vírgula ou ponto (`12,5`), em minutos inteiros.
+
+As regras e as mensagens estão em `bulk_import_policy.py` (`_validate_opening_hours`). Os erros levam linha e `field = hours_given` (ou `module_order`):
+`class_reference_missing`, `subject_reference_missing`, `module_reference_missing`, `duplicate_in_batch`, `hours_invalid`, `hours_negative`,
+`hours_above_module` (mais horas do que o módulo tem na turma), `hours_above_counted` (com as horas já contadas por outras origens, passa o módulo),
+`module_without_teacher`, `hours_above_open_debt` (as horas por recuperar não deixam espaço), `class_ambiguous` e `module_ambiguous` (duas turmas com o mesmo nome no curso, ou dois módulos com a mesma ordem; só com a célula preenchida), `hours_refused` (o registo recusou o valor no `commit`) e `school_year_missing` (sem linha).
+Um valor igual ao já registado não repete as validações. Uma linha sem a última coluna (o Excel apaga-a quando está vazia) lê-se como célula vazia.
+O aviso `joint_hours_differ` marca um módulo conjunto com horas dadas diferentes entre as turmas; não impede o `commit`.
+
+O `commit` bloqueia o ano letivo antes de validar, projeta as disciplinas afetadas e grava tudo ou nada, por `opening_hours_service.commit_opening_hours`.
+A origem é `opening:{ano}:{turma}:{módulo}`, no professor atual do módulo. Uma correção anula o líquido registado, mesmo com outro professor, e grava o valor novo com revisão seguinte.
+Estas horas nunca saldam dívida de faltas. O `reset` do ano letivo anula-as com as restantes.
+A pré-visualização traz `counts["opening_hours"]` (linhas com valor) e `counts["opening_hours_changed"]`, e um item por linha alterada fora do limite de 100.
+`created_counts["opening_hours"]` conta os módulos alterados.
+A página da turma mostra `hours_before_cronos` em cada módulo e `before_cronos_until`, o dia anterior à primeira aula do primeiro horário publicado (depois de um reset, só contam publicações posteriores a ele). Uma redução manual do progresso conta contra estas horas.
 
 ## Comparação e pré-visualização
 

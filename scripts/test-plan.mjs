@@ -73,7 +73,7 @@ export const AREAS = {
       `${COMPONENTS}RoomType`, `${COMPONENTS}BulkRemoval.jsx`, `${FRONTEND}hooks/useBulkRemoval.js`,
       `${FRONTEND}hooks/useAvailabilityDraft.js`, `${FRONTEND}styles/availability-`,
       ...['class', 'course', 'subject', 'room', 'room_type', 'teacher', 'timeslot', 'settings',
-        'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan']
+        'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours']
         .map((name) => `${SERVICES}${name}_`),
       `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
       ...['classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
