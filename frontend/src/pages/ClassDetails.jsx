@@ -26,6 +26,7 @@ import RoomTypeBadge from '../components/RoomTypeBadge'
 import ClassAvailabilityModal from '../components/ClassAvailabilityModal'
 import { getApiErrorMessage, getClassHomeRoomErrorMessage, joinNames } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
+import { formatDate } from '../utils/formatUtils'
 import { TXT } from '../utils/terminology'
 import { formatGradeLevel, homeRoomHeading, homeRoomSentenceSubject } from '../utils/presentation'
 
@@ -95,7 +96,7 @@ const moduleTeacherText = (module) => {
   return module.teacher_name || ''
 }
 
-const ModuleRow = ({ module, isEditing, editValue, onChangeHours }) => {
+const ModuleRow = ({ module, isEditing, editValue, onChangeHours, beforeCronosUntil }) => {
   // Quando editValue é 0, mostramos string vazia para UX limpa
   const rawEditValue = editValue === 0 ? '' : editValue
   const numericValue = editValue || 0
@@ -167,6 +168,12 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours }) => {
           </CBadge>
         </div>
       </div>
+      {module.hours_before_cronos > 0 && (
+        <div className="text-muted mt-1" style={{ fontSize: 'var(--cronos-text-small)' }}>
+          {module.hours_before_cronos.toLocaleString('pt-PT', { maximumFractionDigits: 2 })} h antes do Cronos
+          {beforeCronosUntil ? `, até ${formatDate(beforeCronosUntil)}` : ''}
+        </div>
+      )}
       <CProgress thin className="mt-1">
         <CProgressBar value={displayPct} style={{ width: `${displayPct}%`, backgroundColor: getProgressColor(displayPct) }} />
       </CProgress>
@@ -177,7 +184,7 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours }) => {
 // ==========================================
 //  SUB-COMPONENT: Card de disciplina com accordion
 // ==========================================
-const SubjectCard = ({ subject, isEditing, editMap, onChangeHours }) => {
+const SubjectCard = ({ subject, isEditing, editMap, onChangeHours, beforeCronosUntil }) => {
   const pct = Math.round(subject.overall_percentage)
 
   return (
@@ -218,6 +225,7 @@ const SubjectCard = ({ subject, isEditing, editMap, onChangeHours }) => {
               isEditing={isEditing}
               editValue={editMap[mod.id] ?? mod.hours_completed}
               onChangeHours={onChangeHours}
+              beforeCronosUntil={beforeCronosUntil}
             />
           ))}
         {subject.modules.length === 0 && (
@@ -734,6 +742,7 @@ const ClassDetails = () => {
                     isEditing={editingProgress}
                     editMap={progressEdit}
                     onChangeHours={handleChangeHours}
+                    beforeCronosUntil={classData.before_cronos_until}
                   />
                 ))}
               </div>

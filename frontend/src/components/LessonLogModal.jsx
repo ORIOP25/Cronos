@@ -135,7 +135,9 @@ const LessonLogModal = ({
   const canResubmitLesson = lessonLogsEnabled && isSubmitted && !isAdmin && canCreateOccurrence
   const canMarkLessonGiven = lessonLogsEnabled && !isTutorial && isLessonLogOpen && canCreateOccurrence && (isAdmin || !isSubmitted)
 
-  const canReportAbsence = isLessonLogOpen && canCreateOccurrence && !isOperationalBlock
+  // A lesson the timetable counted by itself can still turn out to be an absence (F1-R09).
+  const canReportCountedLesson = isCompleted && slot.counted_automatically === true && slot.can_create_occurrence === true
+  const canReportAbsence = (isLessonLogOpen || canReportCountedLesson) && canCreateOccurrence && !isOperationalBlock
   const showLogForm = lessonLogsEnabled || Boolean(slot.lesson_log_summary || slot.lesson_log_notes)
 
   const statusInfo = getLessonLogStatus(currentStatus)
@@ -219,13 +221,19 @@ const LessonLogModal = ({
           </div>
         )}
 
-        {isCompleted && !isAdmin && (
+        {isCompleted && slot.counted_automatically && (
+          <div className="mb-3">
+            <FeedbackBanner tone="info"><strong>Contada automaticamente</strong>. Nenhum professor registou esta aula.</FeedbackBanner>
+          </div>
+        )}
+
+        {isCompleted && !isAdmin && !slot.counted_automatically && (
           <div className="mb-3">
             <FeedbackBanner tone="success">{lessonApprovalEnabled ? 'Aula aprovada.' : 'Aula registada.'}</FeedbackBanner>
           </div>
         )}
 
-        {canCorrectApprovedLog && (
+        {canCorrectApprovedLog && !slot.counted_automatically && (
           <div className="mb-3">
             <FeedbackBanner tone="success">Aula registada. Pode editar o sumário e notas.</FeedbackBanner>
           </div>
@@ -333,7 +341,7 @@ const LessonLogModal = ({
         <div className="d-flex gap-2">
           {upsertLogMutation.isPending && <CSpinner size="sm" className="align-self-center" />}
 
-          {isLessonLogOpen && canCreateOccurrence && (
+          {(isLessonLogOpen || canReportCountedLesson) && canCreateOccurrence && (
             <CButton
               style={{ backgroundColor: 'var(--color-state-gap)', borderColor: 'var(--color-state-gap)', color: '#fff' }}
               onClick={() => setShowOccurrenceConfirm(true)}

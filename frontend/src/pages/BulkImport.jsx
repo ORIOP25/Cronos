@@ -14,6 +14,7 @@ import PageHeader from '../components/PageHeader'
 import { useApiClient } from '../ApiClientContext'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { getApiErrorMessage } from '../utils/apiErrors'
+import { formatDurationMinutes } from '../utils/formatUtils'
 import {
   createBulkImportReport,
   downloadBlob,
@@ -49,6 +50,15 @@ const TEACHER_AVAILABILITY_COLUMNS = [
   { header: 'Nome do professor', value: (item) => item.teacher_name },
   { header: 'Email do professor', value: (item) => item.teacher_email },
   { header: 'Blocos que mudam', value: (item) => changedBlocksLabel(item.changed_blocks) },
+]
+
+const OPENING_HOURS_COLUMNS = [
+  { header: 'Curso', value: (item) => item.course_abbreviation },
+  { header: 'Turma', value: (item) => item.class_name },
+  { header: 'Disciplina', value: (item) => item.subject_name },
+  { header: 'Módulo', value: (item) => item.module_name },
+  { header: 'Antes', value: (item) => formatDurationMinutes(item.minutes_before) },
+  { header: 'Depois', value: (item) => formatDurationMinutes(item.minutes_after) },
 ]
 
 function resourceLabel(key) {
@@ -223,6 +233,12 @@ const BulkImport = () => {
     (item) => item.resource === 'teacher_availability',
   )
 
+  const openingHoursPreview = (validation?.preview?.items || []).filter(
+    (item) => item.resource === 'opening_hours',
+  )
+  const openingHoursUnchanged = errors.length === 0
+    && validation?.preview?.counts?.opening_hours_changed === 0
+
   return (
     <div className="p-4">
       <PageHeader
@@ -295,19 +311,21 @@ const BulkImport = () => {
                 <h2 className="h5 mb-1" id={`import-${stepKey}`}>{index + 1}. {step.title}</h2>
                 <p className="small text-muted mb-0">{step.description}</p>
               </div>
-              <CButton
-                color="secondary"
-                variant="outline"
-                size="sm"
-                disabled={Boolean(downloadingResource)}
-                onClick={() => void startDownload(stepKey, () => downloadBulkImportTemplateBundle(apiClient, step))}
-              >
-                {downloadingResource === stepKey ? (
-                  <><CSpinner size="sm" className="me-1" />A preparar…</>
-                ) : (
-                  'Descarregar os modelos deste passo'
-                )}
-              </CButton>
+              {step.bundleFilename && (
+                <CButton
+                  color="secondary"
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(downloadingResource)}
+                  onClick={() => void startDownload(stepKey, () => downloadBulkImportTemplateBundle(apiClient, step))}
+                >
+                  {downloadingResource === stepKey ? (
+                    <><CSpinner size="sm" className="me-1" />A preparar…</>
+                  ) : (
+                    'Descarregar os modelos deste passo'
+                  )}
+                </CButton>
+              )}
             </div>
             <div className="import-resources">
               {step.resources.map((key) => {
@@ -416,6 +434,17 @@ const BulkImport = () => {
               columns={CLASS_AVAILABILITY_COLUMNS}
               items={classAvailabilityPreview}
               rowKey={(item) => `${item.course_abbreviation}-${item.class_name}`}
+            />
+          )}
+          {openingHoursUnchanged && (
+            <CAlert color="info" className="mt-3"><strong>Nada mudou nas horas já dadas.</strong> O ficheiro tem os mesmos valores que o Cronos já tem.</CAlert>
+          )}
+          {openingHoursPreview.length > 0 && (
+            <AvailabilityPreviewTable
+              caption="Horas já dadas por módulo"
+              columns={OPENING_HOURS_COLUMNS}
+              items={openingHoursPreview}
+              rowKey={(item) => item.line}
             />
           )}
           {teacherAvailabilityPreview.length > 0 && (

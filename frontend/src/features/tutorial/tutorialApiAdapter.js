@@ -178,6 +178,7 @@ function getScheduleSlots(snapshot, scenario, params = {}) {
         // lesson as an already-created occurrence.
         operational_block_id: block.isOperational ? scenario.blocks.indexOf(block) + 1 : null,
         lesson_log_status: occurrence ? 'OCCURRENCE' : block.lessonLogStatus,
+        counted_automatically: false,
         occurrence_id: occurrence ? scenario.occurrences.indexOf(occurrence) + 1 : null,
         occurrence_status: occurrence?.status ?? null,
         occurrence_decided_at: occurrence?.decidedAt ?? null,
@@ -365,8 +366,8 @@ function handleClassDetailRoute(context) {
   if (method !== 'get') return methodNotAllowed(context)
   const course = snapshot.courses.find((item) => item.id === snapshot.classes[id - 1].course_id)
   const classSubjects = getClassSubjects(snapshot, scenario, cls.id)
-  const subjects = classSubjects.subjects.map((item) => ({ ...snapshot.subjects[item.subject_id - 1], total_hours: snapshot.subjects[item.subject_id - 1].modules.reduce((total, module) => total + module.hours_total, 0), completed_hours: 0, overall_percentage: 0 }))
-  return read({ ...snapshot.classes[id - 1], course, subjects })
+  const subjects = classSubjects.subjects.map((item) => ({ ...snapshot.subjects[item.subject_id - 1], total_hours: snapshot.subjects[item.subject_id - 1].modules.reduce((total, module) => total + module.hours_total, 0), completed_hours: 0, overall_percentage: 0, modules: snapshot.subjects[item.subject_id - 1].modules.map((module) => ({ ...module, hours_completed: 0, hours_before_cronos: 0 })) }))
+  return read({ ...snapshot.classes[id - 1], course, subjects, before_cronos_until: null })
 }
 
 function handleClassSubjectsRoute(context) {

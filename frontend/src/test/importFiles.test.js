@@ -82,6 +82,7 @@ describe('bulk import file utilities', () => {
       'Cronos_DisponibilidadeTurmas_Template.csv',
       'Cronos_DisponibilidadeProfessores_Template.csv',
       'Cronos_PresencaProfessores_Template.csv',
+      'Cronos_HorasJaDadas_Template.csv',
     ])
     expect(IMPORT_RESOURCES.every((item) => item.instructions.length > 0)).toBe(true)
     expect(IMPORT_RESOURCES[0].instructions.join(' ')).toContain('cria um tipo novo')
