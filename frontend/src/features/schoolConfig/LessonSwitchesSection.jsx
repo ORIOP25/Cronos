@@ -1,12 +1,19 @@
+import { useState } from 'react'
 import { CFormSwitch } from '@coreui/react'
 import { Link } from 'react-router-dom'
 import { useCurrentMember } from '../members/data'
-import { lessonSwitchesOf, waitingLessonsOf } from '../operations/lessonApprovals'
+import ConfirmationModal from '../../components/ConfirmationModal'
+import { lessonCreditOf, lessonSwitchesOf, waitingLessonsOf } from '../operations/lessonApprovals'
 import { getApiErrorMessage } from '../../utils/apiErrors'
-import { formatDate } from '../../utils/formatUtils'
+import { formatDate, formatDurationMinutes } from '../../utils/formatUtils'
 import { useSaveLessonSwitches } from './data'
 
 const APPROVAL_NEEDS_LOGS = 'Ligue primeiro os sumários para poder ligar a aprovação de aulas.'
+
+function creditMessage({ lessons, minutes }) {
+  const subject = lessons === 1 ? '1 aula passada vai contar como dada' : `${lessons} aulas passadas vão contar como dadas`
+  return `${subject}, num total de ${formatDurationMinutes(minutes)}.`
+}
 
 function WaitingLessons({ lessons }) {
   return (
@@ -28,6 +35,7 @@ export default function LessonSwitchesSection() {
   const memberQuery = useCurrentMember()
   const saveMutation = useSaveLessonSwitches()
   const { lessonLogsEnabled, lessonApprovalEnabled } = lessonSwitchesOf(memberQuery.data)
+  const [credit, setCredit] = useState(null)
   const waitingLessons = waitingLessonsOf(saveMutation.error)
 
   if (memberQuery.isLoading) {
@@ -36,7 +44,13 @@ export default function LessonSwitchesSection() {
 
   const save = (payload) => {
     saveMutation.reset()
-    saveMutation.mutate(payload)
+    saveMutation.mutate(payload, {
+      onError: (error) => {
+        const lessonCredit = lessonCreditOf(error)
+        setCredit(lessonCredit && { payload, ...lessonCredit })
+      },
+      onSuccess: () => setCredit(null),
+    })
   }
 
   return (
@@ -76,7 +90,23 @@ export default function LessonSwitchesSection() {
 
       {waitingLessons && <WaitingLessons lessons={waitingLessons} />}
 
-      {saveMutation.isError && !waitingLessons && (
+      <ConfirmationModal
+        visible={credit !== null}
+        title="Contar as aulas passadas como dadas?"
+        message={credit && (
+          <>
+            <p>{creditMessage(credit)}</p>
+            <p className="mb-0">Se cancelar, os sumários ficam ligados e nada é guardado.</p>
+          </>
+        )}
+        confirmText="Desligar e contar as aulas"
+        variant="primary"
+        isLoading={saveMutation.isPending}
+        onClose={() => { saveMutation.reset(); setCredit(null) }}
+        onConfirm={() => save({ ...credit.payload, confirm_lesson_credit: true })}
+      />
+
+      {saveMutation.isError && !waitingLessons && !lessonCreditOf(saveMutation.error) && (
         <div className="alert alert-danger mt-4" role="alert">
           {getApiErrorMessage(saveMutation.error, 'Não foi possível guardar. Tente novamente.')}
         </div>

@@ -161,6 +161,30 @@ export const IMPORT_RESOURCES = Object.freeze([
     // The file keeps the original column title; the screen uses the clearer name above.
     headers: ['Nome do professor', 'Email do professor', 'Hora de almoço', 'Mínimo de horas por presença', 'Furo máximo (horas)'],
   },
+  {
+    key: 'opening_hours',
+    label: 'Horas já dadas antes do Cronos',
+    filename: 'Cronos_HorasJaDadas_Template.csv',
+    origin: '/courses',
+    instructions: [
+      'São as horas que cada módulo já tinha dadas antes do primeiro horário feito no Cronos.',
+      'O modelo já traz um módulo por linha, com as turmas, as horas do módulo e o professor. Descarregue-o depois de criar as turmas, as disciplinas e os professores.',
+      'Escreva só na coluna Horas já dadas, por exemplo 10 ou 12,5. Não mude as outras colunas.',
+      'Vazio não muda nada; 0 apaga as horas já registadas.',
+      'Para corrigir, carregue o modelo outra vez com o valor certo.',
+    ],
+    fields: {
+      course_abbreviation: 'Sigla do curso',
+      class_name: 'Nome da turma',
+      subject_name: 'Nome da disciplina',
+      module_order: 'Ordem do módulo',
+      module_code: 'Código do módulo',
+      module_name: 'Nome do módulo',
+      teacher_name: 'Nome do professor',
+      module_hours: 'Horas do módulo',
+      hours_given: 'Horas já dadas',
+    },
+  },
 ])
 
 export const IMPORT_STEPS = Object.freeze([
@@ -175,6 +199,11 @@ export const IMPORT_STEPS = Object.freeze([
     description: 'Disponibilidades e presença. Os modelos já trazem os dados atuais; ajuste-os ao longo do ano.',
     resources: ['class_availability', 'teacher_availability', 'teacher_presence'],
     bundleFilename: 'Cronos_Modelos_RegrasDoHorario.zip',
+  },
+  {
+    title: 'Horas já dadas',
+    description: 'Só para escolas que já tinham aulas dadas quando começaram a usar o Cronos.',
+    resources: ['opening_hours'],
   },
 ])
 
@@ -214,6 +243,8 @@ const IMPORT_COUNT_LABELS = Object.freeze({
   class_availability: 'Disponibilidade das turmas',
   teacher_availability: 'Disponibilidade dos professores',
   teacher_presence: 'Presença dos professores',
+  opening_hours: 'Linhas com horas já dadas',
+  opening_hours_changed: 'Módulos que mudam',
 })
 
 function getImportResource(resource) {

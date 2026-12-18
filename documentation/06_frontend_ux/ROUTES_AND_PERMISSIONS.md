@@ -46,7 +46,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/my-availability` | `MyAvailability.jsx` | Teacher | Teacher availability grid |
 | `/my-progress` | `MyProgress.jsx` | Teacher | Teacher assigned class progress |
 | `/config` | `SchoolConfig.jsx` | Admin | School parameters & shift settings; the post-Foundation settings surface for administrators |
-| `/imports` | `BulkImport.jsx` | Admin | Two-step page with one drop area; additive CSV validation and atomic commit. One `.xlsx` (up to 5 MiB) is the school plan workbook: the page sends it alone to `/imports/workbook/validate`, asks the pupils of new classes and the joint partners, and confirms through `/imports/workbook/commit` only when the last check matches the answers (`features/imports/SchoolPlanImport.jsx`) |
+| `/imports` | `BulkImport.jsx` | Admin | Three-step page with one drop area (the third step, hours given before Cronos, has no bundle; its preview lists the value before and after of each changed module); additive CSV validation and atomic commit. One `.xlsx` (up to 5 MiB) is the school plan workbook: the page sends it alone to `/imports/workbook/validate`, asks the pupils of new classes and the joint partners, and confirms through `/imports/workbook/commit` only when the last check matches the answers (`features/imports/SchoolPlanImport.jsx`) |
 | `*` | `NotFoundPage.jsx` | Public | Not found view (404) |
 
 ## Route Guard Logic

@@ -14,6 +14,7 @@ import PageHeader from '../components/PageHeader'
 import { useApiClient } from '../ApiClientContext'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { getApiErrorMessage } from '../utils/apiErrors'
+import { formatDurationMinutes } from '../utils/formatUtils'
 import {
   createBulkImportReport,
   downloadBlob,
@@ -49,6 +50,21 @@ const TEACHER_AVAILABILITY_COLUMNS = [
   { header: 'Nome do professor', value: (item) => item.teacher_name },
   { header: 'Email do professor', value: (item) => item.teacher_email },
   { header: 'Blocos que mudam', value: (item) => changedBlocksLabel(item.changed_blocks) },
+]
+
+const OPENING_HOURS_COLUMNS = [
+  { header: 'Turma', value: (item) => `${item.course_abbreviation} ${item.class_name}` },
+  {
+    header: 'Módulo',
+    value: (item) => (
+      <>
+        {item.module_name}
+        <span className="d-block small text-muted">{item.subject_name}</span>
+      </>
+    ),
+  },
+  { header: 'Antes', value: (item) => formatDurationMinutes(item.minutes_before), nowrap: true },
+  { header: 'Depois', value: (item) => formatDurationMinutes(item.minutes_after), nowrap: true },
 ]
 
 function resourceLabel(key) {
@@ -106,6 +122,7 @@ const BulkImport = () => {
 
   const resetValidation = () => {
     validationVersion.current += 1
+    commitMutation.reset()
     setLocalError('')
     setValidation(null)
     setValidationError(null)
@@ -181,6 +198,7 @@ const BulkImport = () => {
     setLocalError('')
     const attempt = attemptScope.capture()
     const version = ++validationVersion.current
+    commitMutation.reset()
     setValidation(null)
     setValidationError(null)
     try {
@@ -209,8 +227,11 @@ const BulkImport = () => {
     }
   }
 
-  const serverErrorContext = errorContext(validationError || commitMutation.error)
-  const issues = validation?.issues || serverErrorContext.issues || []
+  // Errors found while confirming come first, then the check, then a failed check.
+  const issues = errorContext(commitMutation.error).issues
+    ?? validation?.issues
+    ?? errorContext(validationError).issues
+    ?? []
   const errors = issues.filter((issue) => issue.severity === 'error')
   const warnings = issues.filter((issue) => issue.severity === 'warning')
   const newRoomTypes = (validation?.preview?.items || [])
@@ -222,6 +243,14 @@ const BulkImport = () => {
   const teacherAvailabilityPreview = (validation?.preview?.items || []).filter(
     (item) => item.resource === 'teacher_availability',
   )
+
+  const openingHoursPreview = (validation?.preview?.items || []).filter(
+    (item) => item.resource === 'opening_hours',
+  )
+  const openingHoursCounts = validation?.preview?.counts
+  const openingHoursUnchanged = errors.length === 0
+    && openingHoursCounts?.opening_hours_changed === 0
+    && Boolean(files.opening_hours || openingHoursCounts.opening_hours > 0)
 
   return (
     <div className="p-4">
@@ -295,19 +324,21 @@ const BulkImport = () => {
                 <h2 className="h5 mb-1" id={`import-${stepKey}`}>{index + 1}. {step.title}</h2>
                 <p className="small text-muted mb-0">{step.description}</p>
               </div>
-              <CButton
-                color="secondary"
-                variant="outline"
-                size="sm"
-                disabled={Boolean(downloadingResource)}
-                onClick={() => void startDownload(stepKey, () => downloadBulkImportTemplateBundle(apiClient, step))}
-              >
-                {downloadingResource === stepKey ? (
-                  <><CSpinner size="sm" className="me-1" />A preparar…</>
-                ) : (
-                  'Descarregar os modelos deste passo'
-                )}
-              </CButton>
+              {step.bundleFilename && (
+                <CButton
+                  color="secondary"
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(downloadingResource)}
+                  onClick={() => void startDownload(stepKey, () => downloadBulkImportTemplateBundle(apiClient, step))}
+                >
+                  {downloadingResource === stepKey ? (
+                    <><CSpinner size="sm" className="me-1" />A preparar…</>
+                  ) : (
+                    'Descarregar os modelos deste passo'
+                  )}
+                </CButton>
+              )}
             </div>
             <div className="import-resources">
               {step.resources.map((key) => {
@@ -364,7 +395,7 @@ const BulkImport = () => {
         >
           {validateMutation.isPending ? <><CSpinner size="sm" className="me-2" />A verificar…</> : 'Verificar ficheiros'}
         </CButton>
-        {validation?.can_commit && <CButton color="primary" disabled={validateMutation.isPending || commitMutation.isPending} onClick={() => void commit()}>
+        {validation?.can_commit && errors.length === 0 && <CButton color="primary" disabled={validateMutation.isPending || commitMutation.isPending} onClick={() => void commit()}>
           {commitMutation.isPending ? <><CSpinner size="sm" className="me-2" />A importar…</> : 'Confirmar importação'}
         </CButton>}
         {issues.length > 0 && (
@@ -418,6 +449,17 @@ const BulkImport = () => {
               rowKey={(item) => `${item.course_abbreviation}-${item.class_name}`}
             />
           )}
+          {openingHoursUnchanged && (
+            <CAlert color="info" className="mt-3"><strong>Nada mudou nas horas já dadas.</strong> O ficheiro tem os mesmos valores que o Cronos já tem.</CAlert>
+          )}
+          {openingHoursPreview.length > 0 && (
+            <AvailabilityPreviewTable
+              caption="Horas já dadas por módulo"
+              columns={OPENING_HOURS_COLUMNS}
+              items={openingHoursPreview}
+              rowKey={(item) => item.line}
+            />
+          )}
           {teacherAvailabilityPreview.length > 0 && (
             <AvailabilityPreviewTable
               caption="Disponibilidade dos professores por professor"
@@ -439,13 +481,13 @@ function AvailabilityPreviewTable({ caption, columns, items, rowKey }) {
         <caption className="small text-muted">{caption}</caption>
         <thead>
           <tr>
-            {columns.map((column) => <th scope="col" key={column.header}>{column.header}</th>)}
+            {columns.map((column) => <th scope="col" key={column.header} className={column.nowrap ? 'text-nowrap' : undefined}>{column.header}</th>)}
           </tr>
         </thead>
         <tbody>
           {items.map((item) => (
             <tr key={rowKey(item)}>
-              {columns.map((column) => <td key={column.header}>{column.value(item)}</td>)}
+              {columns.map((column) => <td key={column.header} className={column.nowrap ? 'text-nowrap' : undefined}>{column.value(item)}</td>)}
             </tr>
           ))}
         </tbody>

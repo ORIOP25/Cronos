@@ -171,6 +171,7 @@ A origem é `opening:{ano}:{turma}:{módulo}`, no professor atual do módulo. Um
 Estas horas nunca saldam dívida de faltas. O `reset` do ano letivo anula-as com as restantes.
 A pré-visualização traz `counts["opening_hours"]` (linhas com valor) e `counts["opening_hours_changed"]`, e um item por linha alterada fora do limite de 100.
 `created_counts["opening_hours"]` conta os módulos alterados.
+A página `/imports` mostra a secção como terceiro passo, sem pasta de modelos, e a pré-visualização como tabela antes/depois por módulo; sem módulos alterados diz "Nada mudou nas horas já dadas.".
 A página da turma mostra `hours_before_cronos` em cada módulo e `before_cronos_until`, o dia anterior à primeira aula do primeiro horário publicado (depois de um reset, só contam publicações posteriores a ele). Uma redução manual do progresso conta contra estas horas.
 
 ## Comparação e pré-visualização

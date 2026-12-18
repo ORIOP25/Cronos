@@ -186,6 +186,8 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
     statusLabel = slot.status_label
   } else if (isSubstituteBlock) {
     statusLabel = 'Substituição'
+  } else if (slot.counted_automatically && slot.lesson_log_status === 'COMPLETED') {
+    statusLabel = 'Contada automaticamente'
   } else if (slot.lesson_log_status === 'COMPLETED') {
     statusLabel = 'Concluído'
   } else if (slot.lesson_log_status === 'OCCURRENCE') {
@@ -263,7 +265,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
     </div>
   )
 
-  const ariaStatus = slot?.lesson_log_status === 'COMPLETED'
+  const ariaStatus = slot?.lesson_log_status === 'COMPLETED' && !slot.counted_automatically
     ? 'Concluída'
     : (statusLabel ?? 'Planeado')
 

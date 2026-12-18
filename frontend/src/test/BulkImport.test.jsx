@@ -24,7 +24,7 @@ vi.mock('../features/imports/data', async () => {
     downloadBulkImportTemplate: mocks.download,
     downloadBulkImportTemplateBundle: mocks.downloadBundle,
     useValidateBulkImport: () => ({ mutateAsync: mocks.validate, isPending: false, isError: false }),
-    useCommitBulkImport: () => ({ mutateAsync: mocks.commit, isPending: false, isError: false }),
+    useCommitBulkImport: () => ({ mutateAsync: mocks.commit, isPending: false, isError: false, reset: vi.fn() }),
   }
 })
 
@@ -195,7 +195,7 @@ describe('BulkImport', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByText('Descarregue os modelos do passo ou só o modelo da secção que precisa.')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Descarregar modelo' })).toHaveLength(8)
+    expect(screen.getAllByRole('button', { name: 'Descarregar modelo' })).toHaveLength(9)
     expect(screen.getAllByRole('button', { name: 'Descarregar os modelos deste passo' })).toHaveLength(2)
     expect(screen.queryByText(/UTF-8|BOM|backend|atómica|Recurso|JSON/i)).not.toBeInTheDocument()
   })

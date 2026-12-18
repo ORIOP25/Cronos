@@ -58,3 +58,10 @@ export function waitingLessonsOf(error) {
   const detail = error?.response?.data?.detail
   return detail?.code === 'lesson_approvals_pending' ? (detail.context?.pending ?? []) : null
 }
+
+/** The past lessons that would count as given when the lesson logs are switched off (409 lesson_credit_confirmation_required). */
+export function lessonCreditOf(error) {
+  const detail = error?.response?.data?.detail
+  if (detail?.code !== 'lesson_credit_confirmation_required') return null
+  return { lessons: detail.context?.lessons ?? 0, minutes: detail.context?.minutes ?? 0 }
+}
