@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
+from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
 from app.scheduler.domain.planned_credit import (
     counts_automatically,
     credits_that_fit,
@@ -28,6 +29,8 @@ from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
     CurricularAssignment,
+    CurricularExecution,
+    CurricularExecutionCredit,
     SchedulerJobV1,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
@@ -36,12 +39,9 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.operations import (
     LESSON_LOG_ORIGIN,
     SUBSTITUTION_ORIGIN,
-    OperationsError,
     joint_substitute_blocks,
-    joint_substitution_credits,
     lesson_switches,
     lock_school_year_state,
-    single_substitution_credits,
 )
 from app.scheduler.infrastructure.progress import (
     load_active_version_id,
@@ -58,6 +58,9 @@ CREDIT_FAILED_WARNING = "Aula não contada: as horas da turma não puderam ser r
 logger = structlog.get_logger(__name__)
 NO_ROOM_SUBSTITUTION_WARNING = (
     "Substituição contada sem horas: a disciplina substituta já não tem horas por dar."
+)
+NO_MODULES_SUBSTITUTION_WARNING = (
+    "Substituição não contada: a disciplina substituta não tem módulos definidos."
 )
 SUBSTITUTION_FAILED_WARNING = "Substituição não contada: não foi possível registar as horas."
 
@@ -128,7 +131,7 @@ async def settle_past_lessons(
         try:
             async with db.begin_nested():
                 outcome = await _settle_assignment(db, batch, assignment_id, rows)
-        except ValueError:
+        except (ValueError, IntegrityError):
             logger.warning(
                 "planned_credit_failed",
                 organization_id=organization_id,
@@ -175,7 +178,12 @@ async def settle_past_substitutions(
                 counted = await _settle_substitution(
                     db, organization_id, year.id, lesson, memberships, now_utc
                 )
-        except ValueError:
+        except (ValueError, IntegrityError):
+            logger.warning(
+                "planned_substitution_failed",
+                organization_id=organization_id,
+                lesson_id=lesson.id,
+            )
             counted = SettleResult(
                 warnings=(CreditWarning(lesson.id, SUBSTITUTION_FAILED_WARNING),)
             )
@@ -230,9 +238,9 @@ async def _settle_substitution(
     existing = {
         row.operational_block_id: row
         for row in await db.scalars(
-            select(models.LessonLog).where(
-                models.LessonLog.operational_block_id.in_([block.id for block in blocks])
-            )
+            select(models.LessonLog)
+            .where(models.LessonLog.operational_block_id.in_([block.id for block in blocks]))
+            .execution_options(populate_existing=True)
         )
     }
     if not blocks or not all(
@@ -255,21 +263,7 @@ async def _settle_substitution(
             )
         ).all()
     )
-    try:
-        credits = (
-            await joint_substitution_credits(
-                db,
-                organization_id,
-                [row.substitute_curricular_assignment_id for row in blocks],
-                lesson,
-            )
-            if len(blocks) > 1
-            else await single_substitution_credits(
-                db, organization_id, blocks[0].substitute_curricular_assignment_id, lesson
-            )
-        )
-    except OperationsError:
-        credits = ()
+    credits, no_credit_warning = await _substitution_credits(db, organization_id, blocks, lesson)
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
     for block in blocks:
@@ -281,14 +275,50 @@ async def _settle_substitution(
             minutes += sum(credit.minutes for credit in credits)
         elif not credits:
             warnings.append(
-                CreditWarning(
-                    lesson_ids[block.source_v1_lesson_log_id], NO_ROOM_SUBSTITUTION_WARNING
-                )
+                CreditWarning(lesson_ids[block.source_v1_lesson_log_id], no_credit_warning)
             )
         block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
         _complete_block_log(db, organization_id, block, existing.get(block.id), author_id, now_utc)
     await db.flush()
     return SettleResult(lessons, minutes, tuple(warnings))
+
+
+async def _substitution_credits(
+    db: AsyncSession,
+    organization_id: int,
+    blocks: list[models.OperationalScheduleBlock],
+    lesson: SchedulerLessonV1,
+) -> tuple[tuple[ModuleCredit, ...], str]:
+    """What the substitute subject can still take of the lesson, and why nothing if empty.
+
+    Only the settlement credits a part: a hand-made substitution still refuses a lesson
+    that does not fit (W11). The module the lesson was planned for counts while its class
+    has hours left, even if the module moved to another teacher since (W07).
+    """
+    ids = [block.substitute_curricular_assignment_id for block in blocks]
+    planning, executed = await load_planning_requirements(db, organization_id, ids)
+    late = await load_late_room(db, organization_id, ids)
+    modules = next((planning[i] for i in ids if planning.get(i)), ())
+    progress = {
+        module.module_id: max(executed.get(i, {}).get(module.module_id, 0) for i in ids)
+        for module in modules
+    }
+    shared_late = set.intersection(*(set(late.get(i, {})) for i in ids))
+    late_room = {module_id: min(late[i][module_id] for i in ids) for module_id in shared_late}
+    module_id = blocks[0].module_id
+    if module_id is not None:
+        credits = credits_that_fit(
+            modules, progress, (ModuleCredit(module_id, lesson.credit_minutes),), late_room
+        )
+    else:
+        free = sum(max(0, m.required_minutes - progress[m.module_id]) for m in modules)
+        minutes = min(lesson.credit_minutes, free)
+        credits = frontier_credit(modules, progress, minutes) if minutes > 0 else ()
+    if credits:
+        return credits, ""
+    if not modules and not late_room:
+        return (), NO_MODULES_SUBSTITUTION_WARNING
+    return (), NO_ROOM_SUBSTITUTION_WARNING
 
 
 @dataclass
@@ -418,10 +448,8 @@ async def _credit_substitution(
     origin = SUBSTITUTION_ORIGIN.format(
         occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
     )
-    net, last_revision = _origin_totals(
-        await load_execution_entries(db, organization_id, assignment_id)
-    )
-    if net.get(origin, 0) > 0:
+    net, last_revision = await _origin_net_and_revision(db, organization_id, origin)
+    if net > 0:
         return False
     await record_executions(
         db,
@@ -431,7 +459,7 @@ async def _credit_substitution(
         [
             ExecutionEntry(
                 origin,
-                last_revision.get(origin, 0) + 1,
+                last_revision + 1,
                 author_id,
                 AUTOMATIC_COUNT_REASON,
                 credits,
@@ -442,6 +470,27 @@ async def _credit_substitution(
         bump_revisions=False,
     )
     return True
+
+
+async def _origin_net_and_revision(
+    db: AsyncSession, organization_id: int, origin: str
+) -> tuple[int, int]:
+    """Net minutes and highest revision of one origin over the whole school (unique per origin)."""
+    revision = await db.scalar(
+        select(func.max(CurricularExecution.revision)).where(
+            CurricularExecution.organization_id == organization_id,
+            CurricularExecution.origin == origin,
+        )
+    )
+    net = await db.scalar(
+        select(func.coalesce(func.sum(CurricularExecutionCredit.delta_minutes), 0))
+        .join(CurricularExecution, CurricularExecution.id == CurricularExecutionCredit.execution_id)
+        .where(
+            CurricularExecution.organization_id == organization_id,
+            CurricularExecution.origin == origin,
+        )
+    )
+    return int(net), int(revision or 0)
 
 
 def _complete_block_log(

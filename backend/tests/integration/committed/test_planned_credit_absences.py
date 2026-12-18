@@ -11,8 +11,10 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from joint_lesson_support import add_joint_lesson, add_joint_subject, seed_joint_pair
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from test_lesson_approval import _joint_substitution
+from test_module_teacher_change import _teacher
 from test_planned_credit import FIRST_DAY, NOW, _given, _lessons, _log, _past_lesson, _school
 
 from app import models, schemas
@@ -21,6 +23,7 @@ from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure import planned_credit
 from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
     CurricularExecution,
     CurricularExecutionCredit,
     CurricularRequirement,
@@ -28,15 +31,29 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonSliceV1,
     SchedulerRecoveryReservationV1,
 )
-from app.scheduler.infrastructure.operations import OperationsError, record_lesson_log
+from app.scheduler.infrastructure.operations import (
+    OperationsError,
+    record_lesson_log,
+    record_operational_lesson_log,
+    week_schedule,
+)
 from app.scheduler.infrastructure.planned_credit import (
+    CREDIT_FAILED_WARNING,
+    NO_MODULES_SUBSTITUTION_WARNING,
     NO_ROOM_SUBSTITUTION_WARNING,
     SUBSTITUTION_FAILED_WARNING,
     CreditWarning,
     SettleResult,
     settle_past_lessons,
 )
-from app.scheduler.infrastructure.progress import load_open_debt, record_debt, record_execution
+from app.scheduler.infrastructure.progress import (
+    load_executed_minutes,
+    load_open_debt,
+    record_debt,
+    record_execution,
+)
+from app.scheduler.infrastructure.proposals import _repoint_lesson_logs
+from app.services import class_service
 from tests._support.db_fixtures import create_teacher_profile, create_teacher_user
 from tests._support.scheduler_v1 import add_lesson, add_version
 
@@ -591,7 +608,6 @@ async def test_a_counted_substitution_changed_to_furo_takes_the_hours_out_once(d
 
 async def test_a_substitution_the_direction_completed_stays_locked(db_session):
     from app.core.exceptions import AppError
-    from app.scheduler.infrastructure.operations import record_operational_lesson_log
 
     seed, _version, (lesson,), _teacher, _module, _substitute = await _substitution_school(
         db_session, prefix="r27l"
@@ -766,3 +782,422 @@ async def test_a_joint_substitution_without_room_counts_with_one_warning_per_cla
     for block in blocks.values():
         await db_session.refresh(block)
         assert block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
+
+
+# Review fixes ---------------------------------------------------------------------
+
+
+async def _second_subject(db_session, seed, teacher, *, name: str, module_minutes: int):
+    """A second subject of the same teacher for the seed class, with one module."""
+    subject = models.Subject(
+        name=name, organization_id=seed.organization.id, room_type_id=seed.room.room_type_id
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=subject.id,
+        name=f"Modulo {name}",
+        required_minutes=module_minutes,
+        order=1,
+    )
+    db_session.add(module)
+    await db_session.flush()
+    link = models.ClassSubjectLink(
+        organization_id=seed.organization.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        grade_level=10,
+        teacher_id=teacher.id,
+    )
+    db_session.add(link)
+    await db_session.flush()
+    await db_session.execute(
+        models.class_subject_module.insert().values(
+            organization_id=seed.organization.id,
+            class_subject_link_id=link.id,
+            module_id=module.id,
+        )
+    )
+    assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(assignment)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=assignment.id,
+            module_id=module.id,
+            sequence=1,
+            required_minutes=module_minutes,
+        )
+    )
+    await db_session.commit()
+    return subject, assignment
+
+
+async def test_the_same_teacher_replanned_with_another_subject_counts_each_once(db_session):
+    seed, _version, (lesson,), teacher, _module, first = await _substitution_school(
+        db_session, prefix="rev1"
+    )
+    log = await _log(db_session, lesson.id)
+    second_subject, second = await _second_subject(
+        db_session, seed, teacher, name="Francês", module_minutes=600
+    )
+    assert await _settle_at(db_session, seed, NOW) == SettleResult(lessons=1, minutes=60)
+
+    await _decide(
+        db_session,
+        seed,
+        lesson,
+        SUBSTITUTED,
+        now=LATER,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=second_subject.id,
+    )
+    result = await _settle_at(db_session, seed, LATER)
+
+    assert result == SettleResult(lessons=1, minutes=60)
+    assert await _given(db_session, seed, first.id) == 0
+    assert await _given(db_session, seed, second.id) == 60
+    assert await _ledger(db_session, _substitution_origin(log, teacher)) == [60, -60, 60]
+    assert await _settle_at(db_session, seed, LATER) == SettleResult()
+
+
+async def test_a_ledger_clash_in_one_lesson_is_a_warning_and_the_others_count(
+    db_session, monkeypatch
+):
+    seed, _version, (first, second), teacher, _module, substitute = await _substitution_school(
+        db_session, prefix="clash", lessons=2
+    )
+    real = planned_credit.record_executions
+    first_log = await _log(db_session, first.id)
+
+    async def clashing(db, organization_id, year_id, assignment_id, entries, **kwargs):
+        if entries[0].origin == _substitution_origin(first_log, teacher):
+            raise IntegrityError("insert", {}, Exception("uq_curricular_execution_origin_revision"))
+        return await real(db, organization_id, year_id, assignment_id, entries, **kwargs)
+
+    monkeypatch.setattr(planned_credit, "record_executions", clashing)
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(
+        lessons=1, minutes=60, warnings=(CreditWarning(first.id, SUBSTITUTION_FAILED_WARNING),)
+    )
+    assert await _given(db_session, seed, substitute.id) == 60
+
+
+async def test_a_ledger_clash_in_one_assignment_is_a_warning_and_the_other_counts(
+    db_session, monkeypatch
+):
+    seed, version = await _school(db_session, prefix="clashl", module_minutes=600)
+    (lesson,) = await _lessons(db_session, seed, version, 1)
+
+    async def clashing(*args, **kwargs):
+        raise IntegrityError("insert", {}, Exception("uq_curricular_execution_origin_revision"))
+
+    monkeypatch.setattr(planned_credit, "record_executions", clashing)
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(warnings=(CreditWarning(lesson.id, CREDIT_FAILED_WARNING),))
+    assert await _given(db_session, seed) == 0
+
+
+async def _fill(db_session, seed, assignment_id: int, module_id: int, minutes: int, origin: str):
+    await record_execution(
+        db_session,
+        seed.organization.id,
+        seed.year.id,
+        assignment_id,
+        ExecutionEntry(
+            origin,
+            1,
+            seed.membership.id,
+            "Horas",
+            (ModuleCredit(module_id, minutes),),
+            recorded_at=FIRST_DAY,
+        ),
+        planning_relevant=False,
+    )
+    await db_session.commit()
+
+
+async def test_w11_a_substitution_with_less_room_than_the_lesson_credits_what_fits(db_session):
+    seed, _version, (lesson,), _teacher, module, substitute = await _substitution_school(
+        db_session, prefix="w11", module_minutes=90
+    )
+    await _fill(db_session, seed, substitute.id, module.id, 60, "manual:part")
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(lessons=1, minutes=30, warnings=())
+    assert await _given(db_session, seed, substitute.id) == 90
+
+
+async def test_w11_a_joint_substitution_with_less_room_credits_every_class_what_fits(db_session):
+    seed, class_b, _lesson, _teacher, assignments, blocks = await _joint_substitution(
+        db_session, prefix="w11j", switches_off=True
+    )
+    for index, assignment in enumerate(assignments.values()):
+        module_id = await db_session.scalar(
+            select(CurricularRequirement.module_id).where(
+                CurricularRequirement.assignment_id == assignment.id
+            )
+        )
+        await _fill(db_session, seed, assignment.id, module_id, 70, f"manual:part:{index}")
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(lessons=2, minutes=60, warnings=())
+    for class_id in (seed.class_.id, class_b.id):
+        assert await _given(db_session, seed, assignments[class_id].id) == 100
+
+
+async def test_a_substitute_subject_without_any_module_says_so(db_session):
+    seed, _version, (lesson,), _teacher, _module, substitute = await _substitution_school(
+        db_session, prefix="nomod"
+    )
+    link_id = await db_session.scalar(
+        select(models.ClassSubjectLink.id).where(
+            models.ClassSubjectLink.class_id == seed.class_.id,
+            models.ClassSubjectLink.subject_id == substitute.subject_id,
+        )
+    )
+    await db_session.execute(
+        delete(models.class_subject_module).where(
+            models.class_subject_module.c.class_subject_link_id == link_id
+        )
+    )
+    await db_session.commit()
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(
+        warnings=(CreditWarning(lesson.id, NO_MODULES_SUBSTITUTION_WARNING),)
+    )
+
+
+async def test_a_counted_joint_substitution_saved_again_by_hand_is_not_credited_twice(db_session):
+    seed, class_b, lesson_a, _teacher, assignments, blocks = await _joint_substitution(
+        db_session, prefix="twice", switches_off=True
+    )
+    await _settle_at(db_session, seed, NOW)
+    await db_session.execute(
+        models.OrganizationSettings.__table__.update().values(lesson_logs_enabled=True)
+    )
+    block = blocks[seed.class_.id]
+    await record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        operational_block_id=block.id,
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED, summary="Sumário.", notes=None
+        ),
+        now_utc=NOW,
+    )
+    await db_session.commit()
+
+    for class_id in (seed.class_.id, class_b.id):
+        assert await _given(db_session, seed, assignments[class_id].id) == 50
+
+
+async def _counted_partially(db_session, prefix: str, module_minutes: int):
+    seed, version = await _school(db_session, prefix=prefix, module_minutes=module_minutes)
+    first, second = await _lessons(db_session, seed, version, 2)
+    result = await _settle_at(db_session, seed, NOW)
+    await _report(db_session, seed, second, now=LATER)
+    return seed, first, second, result
+
+
+async def test_a_furo_over_a_lesson_counted_in_part_owes_only_what_the_module_still_has(db_session):
+    seed, _first, second, result = await _counted_partially(db_session, "part", 90)
+    assert result == SettleResult(lessons=2, minutes=90)
+    assert await _given(db_session, seed) == 60
+
+    await _decide(db_session, seed, second, GAP, now=LATER)
+
+    assert await _debt(db_session, seed) == 30
+    assert await _settle_at(db_session, seed, LATER) == SettleResult()
+
+
+async def test_a_dada_over_a_lesson_counted_in_part_credits_what_fits(db_session):
+    seed, _first, second, _result = await _counted_partially(db_session, "partd", 90)
+
+    await _decide(db_session, seed, second, GIVEN, now=LATER)
+
+    assert (await _given(db_session, seed), await _debt(db_session, seed)) == (90, 0)
+    assert await _settle_at(db_session, seed, LATER) == SettleResult()
+
+
+async def test_a_decision_over_a_lesson_counted_with_no_hours_never_fails(db_session):
+    seed, first, second, result = await _counted_partially(db_session, "zero", 60)
+    assert result == SettleResult(
+        lessons=1, minutes=60, warnings=(CreditWarning(second.id, planned_credit.NO_ROOM_WARNING),)
+    )
+
+    await _decide(db_session, seed, second, GAP, now=LATER)
+
+    assert (await _given(db_session, seed), await _debt(db_session, seed)) == (60, 0)
+
+    await _decide(db_session, seed, second, GIVEN, now=LATER)
+
+    assert (await _given(db_session, seed), await _debt(db_session, seed)) == (60, 0)
+    log = await _log(db_session, second.id)
+    assert (log.status, log.decision, log.counted_automatically) == ("COMPLETED", "GIVEN", False)
+
+
+async def test_the_week_lets_the_direction_report_a_lesson_the_timetable_counted(db_session):
+    seed, version = await _school(db_session, prefix="week")
+    counted, decided = await _lessons(db_session, seed, version, 2)
+    await _settle_at(db_session, seed, NOW)
+    await _report(db_session, seed, decided, now=LATER)
+    await _decide(db_session, seed, decided, GIVEN, now=LATER)
+
+    slots = await week_schedule(
+        db_session,
+        seed.organization.id,
+        week_start=FIRST_DAY.date() - timedelta(days=FIRST_DAY.weekday()),
+        class_id=seed.class_.id,
+        teacher_id=None,
+        now_utc=LATER,
+    )
+
+    assert {slot["scheduler_lesson_id"]: slot["can_create_occurrence"] for slot in slots} == {
+        counted.id: True,
+        decided.id: False,
+    }
+
+
+async def _republish(db_session, seed, old_version, lessons):
+    """The way an approved proposal does it: copy the lessons, then move the logs across."""
+    old_version.status = "SUPERSEDED"
+    await db_session.flush()
+    new_version = await add_version(db_session, seed, status="ACTIVE", digest="b" * 64)
+    copies = []
+    for lesson in lessons:
+        copy = await add_lesson(
+            db_session,
+            seed,
+            new_version,
+            stable_key=lesson.stable_key,
+            school_date=lesson.school_date,
+            start=lesson.starts_at,
+            end=lesson.ends_at,
+            credit_minutes=lesson.credit_minutes,
+            assignment_id=lesson.assignment_id,
+        )
+        copies.append(copy)
+        db_session.add(
+            SchedulerLessonSliceV1(
+                organization_id=seed.organization.id,
+                school_year_id=seed.year.id,
+                lesson_id=copy.id,
+                module_id=seed.module.id,
+                offset_minutes=0,
+                minutes=lesson.credit_minutes,
+            )
+        )
+    await _repoint_lesson_logs(
+        db_session,
+        seed.organization.id,
+        seed.year.id,
+        previous_version_id=old_version.id,
+        new_version_id=new_version.id,
+    )
+    await db_session.commit()
+    return copies
+
+
+async def test_a_new_version_published_after_a_late_absence_counts_the_lesson_once(db_session):
+    seed, version = await _school(db_session, prefix="ver")
+    (lesson,) = await _lessons(db_session, seed, version, 1)
+    await _settle_at(db_session, seed, NOW)
+    await _report(db_session, seed, lesson, now=LATER)
+    log_id = (await _log(db_session, lesson.id)).id
+    (copy,) = await _republish(db_session, seed, version, [lesson])
+    assert (await _log(db_session, copy.id)).id == log_id
+    await _cancel(db_session, seed, copy, now=LATER)
+
+    assert await _settle_at(db_session, seed, LATER) == SettleResult(lessons=1, minutes=60)
+    assert await _given(db_session, seed) == 60
+    assert await _settle_at(db_session, seed, LATER) == SettleResult()
+
+
+async def test_a_new_version_published_after_a_substitution_counts_it_once(db_session):
+    seed, version, (lesson,), teacher, _module, substitute = await _substitution_school(
+        db_session, prefix="verb"
+    )
+    await _republish(db_session, seed, version, [lesson])
+
+    assert await _settle_at(db_session, seed, NOW) == SettleResult(lessons=1, minutes=60)
+    assert await _given(db_session, seed, substitute.id) == 60
+    assert await _settle_at(db_session, seed, NOW) == SettleResult()
+
+
+async def test_w07_a_substitution_planned_for_a_module_that_moved_still_credits_that_module(
+    db_session,
+):
+    seed, _version, (_lesson,), _owner, module, substitute = await _substitution_school(
+        db_session, prefix="w07"
+    )
+    other_module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=substitute.subject_id,
+        name="Modulo seguinte",
+        required_minutes=600,
+        order=2,
+    )
+    db_session.add(other_module)
+    await db_session.flush()
+    link_id = await db_session.scalar(
+        select(models.ClassSubjectLink.id).where(
+            models.ClassSubjectLink.class_id == seed.class_.id,
+            models.ClassSubjectLink.subject_id == substitute.subject_id,
+        )
+    )
+    await db_session.execute(
+        models.class_subject_module.insert().values(
+            organization_id=seed.organization.id,
+            class_subject_link_id=link_id,
+            module_id=other_module.id,
+        )
+    )
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=substitute.id,
+            module_id=other_module.id,
+            sequence=2,
+            required_minutes=600,
+        )
+    )
+    new_owner = await _teacher(
+        db_session, seed, name="Prof. Inglês Novo", subject_ids=[substitute.subject_id]
+    )
+    await db_session.flush()
+    await class_service.update_class_subject(
+        db_session,
+        seed.class_.id,
+        substitute.subject_id,
+        schemas.ClassSubjectUpdate(
+            modules=[schemas.ClassModuleValuesUpdate(module_id=module.id, teacher_id=new_owner.id)]
+        ),
+        seed.organization.id,
+        seed.membership.id,
+    )
+    await db_session.commit()
+
+    result = await _settle_at(db_session, seed, NOW)
+
+    assert result == SettleResult(lessons=1, minutes=60, warnings=())
+    given = await load_executed_minutes(db_session, seed.organization.id, [substitute.id])
+    assert given[substitute.id][module.id] == 60
+    assert sum(given[substitute.id].values()) == 60

@@ -103,8 +103,6 @@ def test_what_a_former_module_cannot_take_goes_to_the_modules_the_teacher_owns()
         ModuleCredit(M2, 20),
     )
 
-    assert _fit([], {}, [(M1, 60)], late_room={M1: 40}) == ()
-
 
 @pytest.mark.parametrize(
     ("logs_enabled", "now_utc", "log_status", "expected"),

@@ -25,7 +25,12 @@ from app.scheduler.domain.debt import (
     debt_to_annul_for_retired_modules,
     debt_to_move_to_owners,
 )
-from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
+from app.scheduler.domain.demand import (
+    ExecutionEntry,
+    ModuleCredit,
+    frontier_credit,
+    remaining_minutes,
+)
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.models import (
@@ -36,6 +41,7 @@ from app.scheduler.infrastructure.models import (
     CurricularDebtSettlement,
     CurricularExecution,
     CurricularExecutionCredit,
+    CurricularRequirement,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
@@ -46,6 +52,7 @@ from app.scheduler.infrastructure.operations import (
     SUBSTITUTION_LIKE,
     lesson_context,
     lesson_lineage_ids,
+    lesson_switches,
     local_times,
     lock_school_year_state,
     record_lesson_log,
@@ -54,6 +61,7 @@ from app.scheduler.infrastructure.operations import (
 from app.scheduler.infrastructure.progress import (
     ModuleOwners,
     load_active_version_id,
+    load_execution_entries,
     load_module_owners,
     load_open_debt,
     load_planning_requirements,
@@ -1514,6 +1522,10 @@ async def _ensure_debt_claim(
     by_teacher = await _slice_minutes_by_owner(db, organization_id, lesson, owners)
     for teacher_id, minutes in by_teacher.items():
         assignment_id = owners.assignment_by_teacher.get(teacher_id, item["assignment_db_id"])
+        # A lesson the timetable counted in part leaves less to owe than the lesson lasts.
+        minutes = min(minutes, await _debt_room(db, organization_id, assignment_id))
+        if minutes <= 0:
+            continue
         await record_debt(
             db,
             organization_id,
@@ -1529,6 +1541,30 @@ async def _ensure_debt_claim(
                 recorded_at=now_utc,
             ),
         )
+
+
+async def _debt_room(db: AsyncSession, organization_id: int, assignment_id: int) -> int:
+    """Minutes of hour debt an assignment can still take: its residual minus its open debt."""
+    modules = tuple(
+        ModuleRequirement(module_id, sequence, required)
+        for module_id, sequence, required in (
+            await db.execute(
+                select(
+                    CurricularRequirement.module_id,
+                    CurricularRequirement.sequence,
+                    CurricularRequirement.required_minutes,
+                )
+                .where(
+                    CurricularRequirement.organization_id == organization_id,
+                    CurricularRequirement.assignment_id == assignment_id,
+                )
+                .order_by(CurricularRequirement.sequence)
+            )
+        ).all()
+    )
+    entries = await load_execution_entries(db, organization_id, assignment_id)
+    open_by_claim, _ = await load_open_debt(db, organization_id, [assignment_id])
+    return max(0, remaining_minutes(modules, entries) - sum(open_by_claim.values()))
 
 
 async def _latest_origin_revision(db: AsyncSession, organization_id: int, origin: str) -> int:
@@ -2272,6 +2308,7 @@ async def _decide_line(
             planning_relevant=True,
             allow_decision_override=True,
             include_siblings=False,
+            credit_what_fits=not (await lesson_switches(db, organization_id))[0],
         )
         # record_lesson_log already advanced the revision.
         log.decision = "GIVEN"
