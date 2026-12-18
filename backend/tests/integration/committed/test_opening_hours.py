@@ -9,11 +9,11 @@ from __future__ import annotations
 import base64
 import csv
 import io
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from joint_lesson_support import seed_joint_pair
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from test_planned_credit import FIRST_DAY, NOW, _given, _lessons, _school, _settle
 
 from app import models, schemas
@@ -23,13 +23,15 @@ from app.scheduler.domain.debt import DebtOrigin
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularExecution,
+    CurricularRequirement,
 )
+from app.scheduler.infrastructure.operations import adjust_class_progress
 from app.scheduler.infrastructure.progress import (
     load_execution_entries,
     load_open_debt,
     record_debt,
 )
-from app.services import bulk_import_service, class_service
+from app.services import bulk_import_service, class_service, opening_hours_service
 from app.services.bulk_import_policy import OpeningHoursImport
 from app.services.opening_hours_service import (
     OpeningHoursWriteError,
@@ -38,7 +40,7 @@ from app.services.opening_hours_service import (
 )
 from app.services.school_year_reset_service import SchoolYearResetService
 from tests._support.db_fixtures import create_completed_organization, create_teacher_profile
-from tests._support.scheduler_v1 import add_class_sharing_subject
+from tests._support.scheduler_v1 import add_class_sharing_subject, add_lesson, add_version
 
 pytestmark = pytest.mark.postgresql
 
@@ -668,3 +670,333 @@ async def test_the_class_page_shows_the_hours_before_cronos_and_the_date_they_en
     assert page["before_cronos_until"] == date(2026, 9, 21)
     assert schemas.ModuleProgressRead.model_validate(module).hours_before_cronos == 10.0
     assert FIRST_DAY.date() == date(2026, 9, 22)
+
+
+# --- S20a review fixes -----------------------------------------------------------------
+
+
+async def _second_module(db_session, seed, *, teacher_id=None, minutes=900, name="Segundo"):
+    """A second selected module of the seed's class subject, optionally with its own teacher."""
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=seed.subject.id,
+        name=name,
+        required_minutes=minutes,
+        order=await db_session.scalar(
+            select(func.count())
+            .select_from(models.Module)
+            .where(models.Module.subject_id == seed.subject.id)
+        ),
+    )
+    db_session.add(module)
+    await db_session.flush()
+    link_id = await db_session.scalar(
+        select(models.ClassSubjectLink.id).where(models.ClassSubjectLink.class_id == seed.class_.id)
+    )
+    await db_session.execute(
+        models.class_subject_module.insert().values(
+            organization_id=seed.organization.id,
+            class_subject_link_id=link_id,
+            module_id=module.id,
+            teacher_id=teacher_id,
+        )
+    )
+    await db_session.commit()
+    return module
+
+
+async def test_a_manual_reduction_of_the_opening_hours_is_what_the_model_and_page_show(db_session):
+    seed, _ = await _school(db_session, prefix="manual")
+    await _load(db_session, seed, {"A": "10"})
+    await adjust_class_progress(
+        db_session,
+        seed.organization.id,
+        seed.class_.id,
+        [schemas.ClassProgressUpdate(module_id=seed.module.id, hours_completed=8)],
+        membership_id=seed.membership.id,
+        now_utc=NOW,
+    )
+    await db_session.commit()
+
+    assert _rows(await _template(db_session, seed))[1][0][-1] == "8"
+    page = await class_service.get_class_full_details(
+        db_session, seed.class_.id, seed.organization.id
+    )
+    assert page["subjects"][0]["modules"][0]["hours_before_cronos"] == 8.0
+    response = await _load(db_session, seed, {"A": "10"})
+    assert response.created_counts["opening_hours"] == 1
+    assert await _given(db_session, seed) == 600
+
+
+async def test_two_classes_with_the_same_name_in_one_course_are_a_line_error(db_session):
+    seed, _ = await _school(db_session, prefix="dupcls")
+    await add_class_sharing_subject(db_session, seed, name="A", module_minutes=1500)
+    await db_session.commit()
+    before = await _executions(db_session)
+
+    response = await _validate(db_session, seed, {"A": "5"})
+
+    assert sorted(_errors(response)) == [("class_ambiguous", 2), ("class_ambiguous", 3)]
+    assert "duas turmas com este nome" in response.issues[0].message
+    error = await _load_error(db_session, seed, {"A": "5"})
+    assert error.code == "bulk_import_validation_failed"
+    assert await _executions(db_session) == before
+    # an untouched template (empty cells) does not trip on the ambiguity
+    assert (await _validate(db_session, seed, {})).can_commit is True
+
+
+async def test_zero_on_a_module_that_lost_its_teacher_erases_without_a_server_error(db_session):
+    seed, _ = await _school(db_session, prefix="lost")
+    await _load(db_session, seed, {"A": "5"})
+    await db_session.execute(models.ClassSubjectLink.__table__.update().values(teacher_id=None))
+    await db_session.commit()
+
+    response = await _load(db_session, seed, {"A": "0"})
+
+    assert response.created_counts["opening_hours"] == 1
+    assert await _given(db_session, seed) == 0
+
+
+async def _requirement_sum(db_session, seed, module_id) -> int:
+    return int(
+        await db_session.scalar(
+            select(func.coalesce(func.sum(CurricularRequirement.required_minutes), 0))
+            .join(
+                CurricularAssignment,
+                CurricularAssignment.id == CurricularRequirement.assignment_id,
+            )
+            .where(
+                CurricularAssignment.class_id == seed.class_.id,
+                CurricularRequirement.module_id == module_id,
+                CurricularRequirement.planned.is_(True),
+            )
+        )
+    )
+
+
+async def test_i02_moving_or_erasing_hours_of_an_old_holder_keeps_the_requirements_whole(
+    db_session,
+):
+    seed, _ = await _school(db_session, prefix="i02", module_minutes=600)
+    second = await _second_module(db_session, seed, teacher_id=None)
+    teacher_two = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    teacher_three = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    selection = models.class_subject_module
+    await db_session.execute(
+        selection.update()
+        .where(selection.c.module_id == second.id)
+        .values(teacher_id=teacher_two.id)
+    )
+    await db_session.commit()
+    await _load(db_session, seed, {"A/Segundo": "5"})
+    assert await _requirement_sum(db_session, seed, second.id) == 900
+
+    await db_session.execute(
+        selection.update()
+        .where(selection.c.module_id == second.id)
+        .values(teacher_id=teacher_three.id)
+    )
+    await db_session.commit()
+    await _load(db_session, seed, {"A/Segundo": "4"})
+    assert await _requirement_sum(db_session, seed, second.id) == 900
+
+    await _load(db_session, seed, {"A/Segundo": "0"})
+    assert await _requirement_sum(db_session, seed, second.id) == 900
+
+
+async def _selects_outside_the_ledger(db_session, monkeypatch, action) -> int:
+    """SELECTs the writer itself issues; the ledger's own per-entry reads are not counted."""
+    statements: list[str] = []
+    paused = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if not paused and statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    real = opening_hours_service.record_executions
+
+    async def inside_the_ledger(*args, **kwargs):
+        paused.append(True)
+        try:
+            return await real(*args, **kwargs)
+        finally:
+            paused.pop()
+
+    monkeypatch.setattr(opening_hours_service, "record_executions", inside_the_ledger)
+    bind = db_session.get_bind()
+    engine = getattr(bind, "sync_engine", bind)
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await action()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return len(statements)
+
+
+async def test_the_writer_reads_each_history_once_however_many_modules_change(
+    db_session, monkeypatch
+):
+    seed, _ = await _school(db_session, prefix="nplus", module_minutes=600)
+    extra = [
+        await _second_module(db_session, seed, teacher_id=None, name=f"Extra {index}", minutes=600)
+        for index in range(3)
+    ]
+    modules = [seed.module.id, *[module.id for module in extra]]
+
+    async def run(count: int, minutes: int, before: int = 0) -> int:
+        year, state = await lock_year(db_session, seed.organization.id)
+        items = tuple(
+            OpeningHoursImport(seed.class_.id, seed.subject.id, module_id, minutes, before, 10 + n)
+            for n, module_id in enumerate(modules[:count])
+        )
+
+        async def action():
+            await commit_opening_hours(
+                db_session,
+                seed.organization.id,
+                year,
+                state,
+                items,
+                membership_id=seed.membership.id,
+                now_utc=NOW,
+            )
+
+        return await _selects_outside_the_ledger(db_session, monkeypatch, action)
+
+    await run(4, 60)  # history first: reading an empty ledger is cheaper
+    await db_session.commit()
+    one = await run(1, 120, before=60)
+    await db_session.commit()
+    four = await run(4, 180, before=60)
+    await db_session.commit()
+    assert four == one
+
+
+async def test_a_row_without_its_last_empty_column_is_read_as_an_empty_cell(db_session):
+    seed, _ = await _school(db_session, prefix="excel")
+    lines = (await _template(db_session, seed)).decode("utf-8-sig").splitlines()
+    trimmed = "\r\n".join([lines[0], lines[1].rstrip(";")]) + "\r\n"
+
+    response = await bulk_import_service.validate(
+        db_session, _request(b"\xef\xbb\xbf" + trimmed.encode()), seed.organization.id
+    )
+
+    assert response.can_commit is True
+    assert response.preview.counts["opening_hours"] == 0
+    assert response.preview.counts["opening_hours_changed"] == 0
+
+
+async def test_the_lock_returns_the_state_with_the_revisions_other_writers_left(db_session):
+    seed, _ = await _school(db_session, prefix="fresh")
+    first = await lock_year(db_session, seed.organization.id)
+    assert first[1].input_revision == 0
+    await db_session.execute(
+        models.SchedulerSchoolYearState.__table__.update()
+        .where(models.SchedulerSchoolYearState.id == first[1].id)
+        .values(input_revision=7, planning_revision=7)
+    )
+
+    _, state = await lock_year(db_session, seed.organization.id)
+
+    assert (state.input_revision, state.planning_revision) == (7, 7)
+
+
+async def test_after_a_reset_before_cronos_ends_only_with_a_newer_publication(db_session):
+    seed, version = await _school(db_session, prefix="rsday")
+    await _lessons(db_session, seed, version, 1)
+    page = await class_service.get_class_full_details(
+        db_session, seed.class_.id, seed.organization.id
+    )
+    assert page["before_cronos_until"] == date(2026, 9, 21)
+
+    await SchoolYearResetService(db_session).reset_year(
+        seed.organization.id, reset_by_membership_id=seed.membership.id
+    )
+    await db_session.commit()
+    page = await class_service.get_class_full_details(
+        db_session, seed.class_.id, seed.organization.id
+    )
+    assert page["before_cronos_until"] is None
+
+    reset_at = await db_session.scalar(
+        select(models.SchedulerSchoolYearState.reset_at).where(
+            models.SchedulerSchoolYearState.organization_id == seed.organization.id
+        )
+    )
+    newer = await add_version(
+        db_session,
+        seed,
+        status="ACTIVE",
+        digest="b" * 64,
+        approved_at=reset_at + timedelta(hours=1),
+    )
+    start = datetime(2027, 1, 12, 9, tzinfo=UTC)
+    await add_lesson(
+        db_session,
+        seed,
+        newer,
+        stable_key="late",
+        school_date=start.date(),
+        start=start,
+        end=start + timedelta(hours=1),
+    )
+    await db_session.commit()
+    page = await class_service.get_class_full_details(
+        db_session, seed.class_.id, seed.organization.id
+    )
+    assert page["before_cronos_until"] == date(2027, 1, 11)
+
+
+async def test_a_ledger_error_that_is_not_debt_shows_neutral_portuguese(db_session, monkeypatch):
+    seed, _ = await _school(db_session, prefix="neutral")
+    year, state = await lock_year(db_session, seed.organization.id)
+    item = OpeningHoursImport(seed.class_.id, seed.subject.id, seed.module.id, 60, 0, 4)
+
+    async def refuse(*args, **kwargs):
+        raise ValueError("Executed minutes are outside the module requirement")
+
+    monkeypatch.setattr("app.services.opening_hours_service.record_executions", refuse)
+    with pytest.raises(OpeningHoursWriteError) as raised:
+        await commit_opening_hours(
+            db_session,
+            seed.organization.id,
+            year,
+            state,
+            (item,),
+            membership_id=seed.membership.id,
+            now_utc=NOW,
+        )
+
+    assert raised.value.issue.code == "hours_refused"
+    assert raised.value.issue.line == 4
+    assert "Executed" not in raised.value.issue.message
+    assert "recuperar" not in raised.value.issue.message
+
+
+async def test_the_value_errors_name_the_class_the_module_and_both_values(db_session):
+    seed, _ = await _school(db_session, prefix="names", module_minutes=1500)
+
+    response = await _validate(db_session, seed, {"A": "30"})
+
+    message = response.issues[0].message
+    assert "A" in message and "Module" in message and "30" in message and "25" in message
+
+
+async def test_a_value_equal_to_the_recorded_one_skips_the_checks(db_session):
+    seed, _ = await _school(db_session, prefix="skip", module_minutes=1500)
+    await _load(db_session, seed, {"A": "10"})
+    await db_session.execute(models.ClassSubjectLink.__table__.update().values(teacher_id=None))
+    await db_session.commit()
+
+    response = await bulk_import_service.validate(
+        db_session, _request(await _template(db_session, seed)), seed.organization.id
+    )
+
+    assert response.can_commit is True
+    assert response.preview.counts["opening_hours_changed"] == 0
+
+
+async def test_a_huge_exponent_is_an_invalid_number_not_a_server_error(db_session):
+    seed, _ = await _school(db_session, prefix="huge")
+
+    assert _errors(await _validate(db_session, seed, {"A": "1E+999999"})) == [("hours_invalid", 2)]

@@ -9,12 +9,14 @@ debt (D35) and the year reset annuls them with every other origin.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app import models
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
@@ -43,11 +45,14 @@ from app.services.bulk_import_policy import (
 )
 from app.services.scheduler_state_service import SchedulerStateService
 
+logger = logging.getLogger(__name__)
+
 OPENING_REASON = "Horas dadas antes do Cronos"
 CORRECTION_REASON = "Correção das horas dadas antes do Cronos"
 DEBT_ROOM_MESSAGE = (
     "O Cronos não aceitou estas horas porque há horas por recuperar nesta disciplina."
 )
+REFUSED_MESSAGE = "O Cronos não aceitou estas horas. Confirme os valores e tente de novo."
 
 
 class OpeningHoursWriteError(Exception):
@@ -78,17 +83,26 @@ async def lock_year(
         return None
     state = await service.get_or_create_state(organization_id, year.id)
     await lock_school_year_state(db, organization_id, year.id)
+    # The state may have been read before the lock; the lock holder must see the latest revisions.
+    await db.refresh(state)
     return year, state
 
 
 async def _opening_nets(
     db: AsyncSession, organization_id: int, year_id: int, *, class_id: int | None = None
 ) -> dict[tuple[int, int], int]:
-    """Net minutes recorded before Cronos per ``(class_id, module_id)`` of the year."""
+    """Net minutes recorded before Cronos per ``(class_id, module_id)`` of the year.
+
+    A reversal written by another origin (a manual reduction) counts against the origin
+    it reverses.
+    """
     prefix = f"opening:{year_id}:" + (f"{class_id}:" if class_id is not None else "")
+    source = aliased(CurricularExecution)
+    origin = func.coalesce(source.origin, CurricularExecution.origin)
     rows = (
         await db.execute(
-            select(CurricularExecution.origin, func.sum(CurricularExecutionCredit.delta_minutes))
+            select(origin, func.sum(CurricularExecutionCredit.delta_minutes))
+            .select_from(CurricularExecution)
             .join(
                 CurricularExecutionCredit,
                 (CurricularExecutionCredit.execution_id == CurricularExecution.id)
@@ -96,14 +110,19 @@ async def _opening_nets(
                     CurricularExecutionCredit.organization_id == CurricularExecution.organization_id
                 ),
             )
+            .outerjoin(
+                source,
+                (source.id == CurricularExecution.reversal_of_id)
+                & (source.organization_id == CurricularExecution.organization_id),
+            )
             .where(
                 CurricularExecution.organization_id == organization_id,
-                CurricularExecution.origin.like(prefix + "%"),
+                origin.like(prefix + "%"),
             )
-            .group_by(CurricularExecution.origin)
+            .group_by(origin)
         )
     ).all()
-    return {_parse_origin(origin): int(net) for origin, net in rows if net}
+    return {_parse_origin(name): int(net) for name, net in rows if net}
 
 
 async def opening_minutes_by_module(
@@ -122,6 +141,14 @@ async def first_published_day_before(db: AsyncSession, organization_id: int) -> 
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     if year is None:
         return None
+    # A reset keeps the year id but starts the school over: only later publications count.
+    reset_at = await db.scalar(
+        select(models.SchedulerSchoolYearState.reset_at).where(
+            models.SchedulerSchoolYearState.organization_id == organization_id,
+            models.SchedulerSchoolYearState.school_year_id == year.id,
+        )
+    )
+    published_after = [SchedulerVersionV1.approved_at > reset_at] if reset_at else []
     first_version = (
         select(SchedulerVersionV1.id)
         .where(
@@ -129,6 +156,7 @@ async def first_published_day_before(db: AsyncSession, organization_id: int) -> 
             SchedulerVersionV1.school_year_id == year.id,
             SchedulerVersionV1.status.in_(("ACTIVE", "SUPERSEDED")),
             SchedulerVersionV1.approved_at.is_not(None),
+            *published_after,
         )
         .order_by(SchedulerVersionV1.approved_at, SchedulerVersionV1.id)
         .limit(1)
@@ -347,22 +375,17 @@ def _reversals(
     return result
 
 
-async def _write_item(
-    db: AsyncSession,
-    organization_id: int,
-    year: models.SchedulerSchoolYear,
+def _plan_item(
     item: OpeningHoursImport,
-    holder_assignment_id: int,
-    pair_assignment_ids: Sequence[int],
+    origin: str,
+    histories: dict[int, tuple[ExecutionEntry, ...]],
+    holder_assignment_id: int | None,
+    planned: dict[int, list[ExecutionEntry]],
     *,
     membership_id: int,
     now_utc: datetime,
 ) -> None:
-    origin = opening_origin(year.id, item.class_id, item.module_id)
-    histories = {
-        assignment_id: await load_execution_entries(db, organization_id, assignment_id)
-        for assignment_id in pair_assignment_ids
-    }
+    """Add to ``planned`` what annuls the origin's net value and writes the new one."""
     revision = (
         max(
             (
@@ -375,7 +398,6 @@ async def _write_item(
         )
         + 1
     )
-    planned: dict[int, list[ExecutionEntry]] = defaultdict(list)
     for assignment_id, entries in histories.items():
         for entry in _reversals(entries, origin, revision, membership_id, now_utc):
             planned[assignment_id].append(entry)
@@ -391,18 +413,89 @@ async def _write_item(
                 recorded_at=now_utc,
             )
         )
-    for assignment_id, entries in planned.items():
-        # D35: no settlements, so these hours never pay absence debt.
-        await record_executions(
-            db,
-            organization_id,
-            year.id,
-            assignment_id,
-            entries,
-            planning_relevant=True,
-            settlements=(),
-            bump_revisions=False,
+
+
+def _write_error(exc: ValueError, line: int) -> OpeningHoursWriteError:
+    """The ledger refused a write: log the technical text, show the cause in Portuguese."""
+    logger.warning("Opening hours refused by the ledger at line %s: %s", line, exc)
+    debt = "Open debt" in str(exc)
+    return OpeningHoursWriteError(
+        BulkImportIssue(
+            "hours_above_open_debt" if debt else "hours_refused",
+            "error",
+            OPENING_HOURS,
+            line,
+            "hours_given",
+            DEBT_ROOM_MESSAGE if debt else REFUSED_MESSAGE,
         )
+    )
+
+
+async def _plan_changes(
+    db: AsyncSession,
+    organization_id: int,
+    year: models.SchedulerSchoolYear,
+    changed: Sequence[OpeningHoursImport],
+    pairs: set[tuple[int, int]],
+    *,
+    membership_id: int,
+    now_utc: datetime,
+) -> tuple[dict[int, list[ExecutionEntry]], dict[int, int]]:
+    """Every entry to write per assignment, and the first line behind each assignment."""
+    holders = await load_class_modules(db, organization_id, keys=pairs)
+    assignments: dict[tuple[int, int], dict[int | None, int]] = defaultdict(dict)
+    for row in (
+        await db.scalars(
+            select(CurricularAssignment).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == year.id,
+                CurricularAssignment.class_id.in_({class_id for class_id, _ in pairs}),
+            )
+        )
+    ).all():
+        if (row.class_id, row.subject_id) in pairs:
+            assignments[(row.class_id, row.subject_id)][row.teacher_id] = row.id
+    # One read of each history, however many modules change.
+    histories = {
+        assignment_id: await load_execution_entries(db, organization_id, assignment_id)
+        for by_teacher in assignments.values()
+        for assignment_id in by_teacher.values()
+    }
+    planned: dict[int, list[ExecutionEntry]] = defaultdict(list)
+    first_line: dict[int, int] = {}
+    for item in changed:
+        pair = (item.class_id, item.subject_id)
+        holder_assignment_id = None
+        if item.minutes > 0:
+            group = holders[pair]
+            module = next(entry for entry in group.selected if entry.module_id == item.module_id)
+            holder_assignment_id = assignments[pair].get(module.teacher_id or group.link_teacher_id)
+            if holder_assignment_id is None:
+                raise OpeningHoursWriteError(
+                    BulkImportIssue(
+                        "module_without_teacher",
+                        "error",
+                        OPENING_HOURS,
+                        item.line,
+                        "hours_given",
+                        REFUSED_MESSAGE,
+                    )
+                )
+        pair_histories = {aid: histories[aid] for aid in assignments[pair].values()}
+        before = {aid: len(entries) for aid, entries in planned.items()}
+        _plan_item(
+            item,
+            opening_origin(year.id, item.class_id, item.module_id),
+            pair_histories,
+            holder_assignment_id,
+            planned,
+            membership_id=membership_id,
+            now_utc=now_utc,
+        )
+        for aid, entries in planned.items():
+            if len(entries) > before.get(aid, 0):
+                first_line.setdefault(aid, item.line)
+    return planned, first_line
 
 
 async def commit_opening_hours(
@@ -428,42 +521,32 @@ async def commit_opening_hours(
             # W24: the pair is projected in this transaction, so it works before any generation.
             await sync_curricular_projection(db, organization_id, year, keys=pairs)
             await db.flush()
-            holders = await load_class_modules(db, organization_id, keys=pairs)
-            assignments = {
-                (row.class_id, row.subject_id, row.teacher_id): row.id
-                for row in (
-                    await db.scalars(
-                        select(CurricularAssignment).where(
-                            CurricularAssignment.organization_id == organization_id,
-                            CurricularAssignment.school_year_id == year.id,
-                            CurricularAssignment.class_id.in_({class_id for class_id, _ in pairs}),
-                        )
-                    )
-                ).all()
-            }
-            for item in changed:
+            planned, first_line = await _plan_changes(
+                db,
+                organization_id,
+                year,
+                changed,
+                pairs,
+                membership_id=membership_id,
+                now_utc=now_utc,
+            )
+            for assignment_id, entries in planned.items():
                 try:
-                    await _write_one(
+                    # D35: no settlements, so these hours never pay absence debt.
+                    await record_executions(
                         db,
                         organization_id,
-                        year,
-                        item,
-                        holders,
-                        assignments,
-                        membership_id=membership_id,
-                        now_utc=now_utc,
+                        year.id,
+                        assignment_id,
+                        entries,
+                        planning_relevant=True,
+                        settlements=(),
+                        bump_revisions=False,
                     )
                 except ValueError as exc:
-                    raise OpeningHoursWriteError(
-                        BulkImportIssue(
-                            "hours_above_open_debt",
-                            "error",
-                            OPENING_HOURS,
-                            item.line,
-                            "hours_given",
-                            f"{DEBT_ROOM_MESSAGE} ({exc})",
-                        )
-                    ) from exc
+                    raise _write_error(exc, first_line[assignment_id]) from exc
+            # I02: a holder that gave up hours must not keep their requirement.
+            await sync_curricular_projection(db, organization_id, year, keys=pairs)
             state.input_revision += 1
             state.planning_revision += 1
             await db.flush()
@@ -471,27 +554,3 @@ async def commit_opening_hours(
         db.expire_all()
         raise
     return len(changed)
-
-
-async def _write_one(
-    db, organization_id, year, item, holders, assignments, *, membership_id, now_utc
-) -> None:
-    group = holders[(item.class_id, item.subject_id)]
-    module = next(entry for entry in group.selected if entry.module_id == item.module_id)
-    holder = module.teacher_id or group.link_teacher_id
-    holder_assignment_id = assignments[(item.class_id, item.subject_id, holder)]
-    pair_ids = [
-        assignment_id
-        for (class_id, subject_id, _), assignment_id in assignments.items()
-        if (class_id, subject_id) == (item.class_id, item.subject_id)
-    ]
-    await _write_item(
-        db,
-        organization_id,
-        year,
-        item,
-        holder_assignment_id,
-        pair_ids,
-        membership_id=membership_id,
-        now_utc=now_utc,
-    )

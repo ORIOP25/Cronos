@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from email.utils import parseaddr
 from typing import Literal
 
@@ -40,6 +40,7 @@ TEACHER_PRESENCE_HEADERS = (
 )
 TEACHER_PRESENCE_FIELDS = ("name", "email", "lunch", "minimum_hours", "max_gap_hours")
 OPENING_HOURS = "opening_hours"
+MAX_OPENING_HOURS = 100_000
 OPENING_HOURS_FILENAME = "Cronos_HorasJaDadas_Template.csv"
 OPENING_HOURS_HEADERS = (
     COURSE_ABBREVIATION_HEADER,
@@ -180,6 +181,10 @@ OPENING_YEAR_MISSING_MESSAGE = (
     "antes de carregar as horas já dadas."
 )
 OPENING_CLASS_MESSAGE = "A turma não existe nesse curso ou não decorre neste ano letivo."
+OPENING_CLASS_AMBIGUOUS_MESSAGE = (
+    "Há duas turmas com este nome neste curso. Mude o nome de uma delas antes de carregar horas."
+)
+OPENING_MODULE_AMBIGUOUS_MESSAGE = "Há dois módulos com esta ordem nesta disciplina."
 OPENING_SUBJECT_MESSAGE = "A disciplina não está atribuída a esta turma."
 OPENING_MODULE_MESSAGE = "O módulo não existe nesta disciplina."
 OPENING_DUPLICATE_MESSAGE = "Este módulo aparece em mais de uma linha."
@@ -1004,6 +1009,8 @@ def _parse_fixed_columns_file(
         line = reader.line_num
         if not any(_clean(value) for value in values):
             continue
+        if resource == OPENING_HOURS and len(values) == len(fields) - 1:
+            values = [*values, ""]  # Excel drops the empty last column
         if len(values) != len(fields):
             issues.append(
                 _issue(resource, "column_count_invalid", FILE_READ_ERROR_MESSAGE, line=line)
@@ -1974,11 +1981,11 @@ def _hours_to_minutes(raw: str) -> int | None:
     """Whole minutes of a typed number of hours; 10,333 is the 10,3333 the model prints."""
     try:
         hours = Decimal(raw.replace(",", "."))
-    except InvalidOperation:
+        minutes = hours * 60
+    except ArithmeticError:  # not a number, or an exponent too large to compute
         return None
-    if not hours.is_finite():
+    if not hours.is_finite() or abs(hours) > MAX_OPENING_HOURS:
         return None
-    minutes = hours * 60
     rounded = int(minutes.to_integral_value())
     return rounded if abs(minutes - rounded) <= Decimal("0.05") else None
 
@@ -1991,38 +1998,60 @@ def _opening_issue(code: str, message: str, line: int | None, field: str | None 
     return _issue(OPENING_HOURS, code, message, line=line, field=field)
 
 
+class _OpeningIndex:
+    """The class modules of the file's school year, keyed by what a line names."""
+
+    def __init__(self, modules: Iterable[ExistingOpeningModule]) -> None:
+        self.class_ids: dict[tuple[str, str], set[int]] = defaultdict(set)
+        self.subjects: set[tuple[str, str, str]] = set()
+        self.modules: dict[tuple[str, str, str, int], list[ExistingOpeningModule]] = defaultdict(
+            list
+        )
+        for item in modules:
+            course, class_name = item.course_abbreviation.upper(), _key(item.class_name)
+            subject = _key(item.subject_name)
+            self.class_ids[(course, class_name)].add(item.class_id)
+            self.subjects.add((course, class_name, subject))
+            self.modules[(course, class_name, subject, item.module_order)].append(item)
+
+
 def _opening_reference(
-    row: dict,
-    modules: dict[tuple[str, str, str, int], ExistingOpeningModule],
-    snapshot: ImportSnapshot,
-    issues: list[BulkImportIssue],
-) -> ExistingOpeningModule | None:
-    """Find the class module a line names; report the first part that does not exist."""
+    row: dict, index: _OpeningIndex
+) -> tuple[ExistingOpeningModule | None, BulkImportIssue | None]:
+    """Find the class module a line names, or the first part of it that is wrong."""
     line = int(row["line"])
     course = _value(row, "course_abbreviation").upper()
     class_name = _key(_value(row, "class_name"))
     subject = _key(_value(row, "subject_name"))
-    if not any((c, k) == (course, class_name) for c, k, _, _ in modules):
-        issues.append(
-            _opening_issue("class_reference_missing", OPENING_CLASS_MESSAGE, line, "class_name")
+    classes = index.class_ids.get((course, class_name), set())
+    if not classes:
+        return None, _opening_issue(
+            "class_reference_missing", OPENING_CLASS_MESSAGE, line, "class_name"
         )
-        return None
-    if not any((c, k, s) == (course, class_name, subject) for c, k, s, _ in modules):
-        issues.append(
-            _opening_issue(
-                "subject_reference_missing", OPENING_SUBJECT_MESSAGE, line, "subject_name"
-            )
+    if len(classes) > 1:
+        return None, _opening_issue(
+            "class_ambiguous", OPENING_CLASS_AMBIGUOUS_MESSAGE, line, "class_name"
         )
-        return None
+    if (course, class_name, subject) not in index.subjects:
+        return None, _opening_issue(
+            "subject_reference_missing", OPENING_SUBJECT_MESSAGE, line, "subject_name"
+        )
     order = _strict_hour(_value(row, "module_order"))
-    module = modules.get((course, class_name, subject, order)) if order is not None else None
-    typed_name = _value(row, "module_name")
-    if module is None or (typed_name and _key(typed_name) != _key(module.module_name)):
-        issues.append(
-            _opening_issue("module_reference_missing", OPENING_MODULE_MESSAGE, line, "module_order")
+    found = index.modules.get((course, class_name, subject, order), []) if order else []
+    if len(found) > 1:
+        return None, _opening_issue(
+            "module_ambiguous", OPENING_MODULE_AMBIGUOUS_MESSAGE, line, "module_order"
         )
-        return None
-    return module
+    typed_name = _value(row, "module_name")
+    if not found or (typed_name and _key(typed_name) != _key(found[0].module_name)):
+        return None, _opening_issue(
+            "module_reference_missing", OPENING_MODULE_MESSAGE, line, "module_order"
+        )
+    return found[0], None
+
+
+def _opening_where(module: ExistingOpeningModule) -> str:
+    return f"{_opening_label(module)}, módulo {module.module_name}: "
 
 
 def _opening_checks(
@@ -2030,21 +2059,22 @@ def _opening_checks(
 ) -> BulkImportIssue | None:
     """The first rule the hours of one line break: teacher, module hours, hours already counted."""
     required = format_hours(module.required_minutes)
+    where = _opening_where(module)
     if minutes > 0 and not module.has_teacher:
         return _opening_issue(
-            "module_without_teacher", OPENING_NO_TEACHER_MESSAGE, line, "hours_given"
+            "module_without_teacher", where + OPENING_NO_TEACHER_MESSAGE, line, "hours_given"
         )
     if minutes > module.required_minutes:
         return _opening_issue(
             "hours_above_module",
-            f"{format_hours(minutes)} h passam as {required} h que o módulo tem nesta turma.",
+            f"{where}{format_hours(minutes)} h passam as {required} h que o módulo tem nesta turma.",
             line,
             "hours_given",
         )
     if minutes + module.other_minutes > module.required_minutes:
         return _opening_issue(
             "hours_above_counted",
-            f"{format_hours(minutes)} h mais as {format_hours(module.other_minutes)} h que o "
+            f"{where}{format_hours(minutes)} h mais as {format_hours(module.other_minutes)} h que o "
             f"Cronos já contou passam as {required} h que o módulo tem nesta turma.",
             line,
             "hours_given",
@@ -2099,15 +2129,7 @@ def _validate_opening_hours(
     if snapshot.opening_year_id is None:
         issues.append(_opening_issue("school_year_missing", OPENING_YEAR_MISSING_MESSAGE, None))
         return ()
-    modules = {
-        (
-            item.course_abbreviation.upper(),
-            _key(item.class_name),
-            _key(item.subject_name),
-            item.module_order,
-        ): item
-        for item in snapshot.opening_modules
-    }
+    index = _OpeningIndex(snapshot.opening_modules)
     result: list[OpeningHoursImport] = []
     seen: set[tuple[int, int]] = set()
     lines: dict[tuple[int, int], int] = {}
@@ -2115,9 +2137,12 @@ def _validate_opening_hours(
     used_room: dict[int, int] = defaultdict(int)
     for row in parsed.rows:
         line = int(row["line"])
-        before = len(issues)
-        module = _opening_reference(row, modules, snapshot, issues)
-        if module is None:
+        raw = _value(row, "hours_given")
+        module, problem = _opening_reference(row, index)
+        if problem is not None:
+            # An ambiguous line with an empty cell changes nothing, so it must not block.
+            if raw or not problem.code.endswith("_ambiguous"):
+                issues.append(problem)
             continue
         identity = (module.class_id, module.module_id)
         if identity in seen:
@@ -2129,7 +2154,6 @@ def _validate_opening_hours(
             continue
         seen.add(identity)
         lines[identity] = line
-        raw = _value(row, "hours_given")
         if not raw:
             continue
         minutes = _hours_to_minutes(raw)
@@ -2145,34 +2169,45 @@ def _validate_opening_hours(
                 )
             )
             continue
-        problem = _opening_checks(module, minutes, line)
-        if problem is None and module.debt_room_minutes is not None and module.assignment_id:
-            used_room[module.assignment_id] += max(0, minutes - module.recorded_minutes)
-            if used_room[module.assignment_id] > module.debt_room_minutes:
-                problem = _opening_issue(
-                    "hours_above_open_debt",
-                    "Há horas por recuperar nesta disciplina: só cabem mais "
-                    f"{format_hours(module.debt_room_minutes)} h antes de as saldar.",
-                    line,
-                    "hours_given",
-                )
-        if problem is not None:
-            issues.append(problem)
-            continue
-        final[identity] = minutes
-        if len(issues) == before:
-            result.append(
-                OpeningHoursImport(
-                    module.class_id,
-                    module.subject_id,
-                    module.module_id,
-                    minutes,
-                    module.recorded_minutes,
-                    line,
-                )
+        # The value already recorded changes nothing, so an untouched model always loads.
+        if minutes != module.recorded_minutes:
+            problem = _opening_checks(module, minutes, line) or _opening_debt_room(
+                module, minutes, line, used_room
             )
+            if problem is not None:
+                issues.append(problem)
+                continue
+        final[identity] = minutes
+        result.append(
+            OpeningHoursImport(
+                module.class_id,
+                module.subject_id,
+                module.module_id,
+                minutes,
+                module.recorded_minutes,
+                line,
+            )
+        )
     issues.extend(_joint_warnings(snapshot, final, lines))
     return tuple(result)
+
+
+def _opening_debt_room(
+    module: ExistingOpeningModule, minutes: int, line: int, used_room: dict[int, int]
+) -> BulkImportIssue | None:
+    """Open debt keeps minutes free: the increases of one assignment must fit in what is left."""
+    if module.debt_room_minutes is None or not module.assignment_id:
+        return None
+    used_room[module.assignment_id] += max(0, minutes - module.recorded_minutes)
+    if used_room[module.assignment_id] <= module.debt_room_minutes:
+        return None
+    return _opening_issue(
+        "hours_above_open_debt",
+        f"{_opening_where(module)}há horas por recuperar nesta disciplina: só cabem mais "
+        f"{format_hours(module.debt_room_minutes)} h antes de as saldar.",
+        line,
+        "hours_given",
+    )
 
 
 def _opening_preview(changed: list[OpeningHoursImport], snapshot: ImportSnapshot) -> list[dict]:
