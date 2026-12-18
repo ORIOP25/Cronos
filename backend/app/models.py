@@ -2060,6 +2060,10 @@ class LessonLog(Base):
         ForeignKey(FK_MEMBERSHIP_ID, ondelete=ON_DELETE_SET_NULL), nullable=True
     )
     logged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Aula contada pelo Cronos, sem registo de professor (escola sem sumários).
+    counted_automatically: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     # Revisão do administrador
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
