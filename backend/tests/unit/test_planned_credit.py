@@ -5,7 +5,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.scheduler.domain.demand import ModuleCredit
-from app.scheduler.domain.planned_credit import counts_automatically, credits_that_fit
+from app.scheduler.domain.planned_credit import (
+    counts_automatically,
+    credits_that_fit,
+    substitution_counts_automatically,
+)
 from app.scheduler.domain.projection import ModuleRequirement
 
 ENDS_AT = datetime(2026, 10, 5, 10, 50, tzinfo=UTC)
@@ -43,10 +47,10 @@ def test_a_lesson_counts_from_its_end_instant(now_utc, expected):
         ("COMPLETED", False),
         ("SUBMITTED", False),
         ("OCCURRENCE", False),
-        ("REVOKED", False),
+        ("REVOKED", True),
     ),
 )
-def test_only_a_lesson_without_log_or_with_a_rejected_log_counts(log_status, expected):
+def test_only_a_lesson_without_log_or_with_a_rejected_or_cancelled_log_counts(log_status, expected):
     assert _counts(log_status=log_status) is expected
 
 
@@ -97,4 +101,27 @@ def test_what_a_former_module_cannot_take_goes_to_the_modules_the_teacher_owns()
     assert _fit(modules, {M2: 0}, [(M1, 60)], late_room={M1: 40}) == (
         ModuleCredit(M1, 40),
         ModuleCredit(M2, 20),
+    )
+
+
+@pytest.mark.parametrize(
+    ("logs_enabled", "now_utc", "log_status", "expected"),
+    (
+        (False, AFTER, None, True),
+        (False, AFTER, "PENDING", True),
+        (False, AFTER, "REJECTED", True),
+        (False, AFTER, "SUBMITTED", False),
+        (False, AFTER, "COMPLETED", False),
+        (False, ENDS_AT - timedelta(seconds=1), None, False),
+        (True, AFTER, None, False),
+    ),
+)
+def test_a_planned_substitution_counts_once_its_hour_passes_in_a_school_without_logs(
+    logs_enabled, now_utc, log_status, expected
+):
+    assert (
+        substitution_counts_automatically(
+            logs_enabled=logs_enabled, now_utc=now_utc, ends_at=ENDS_AT, log_status=log_status
+        )
+        is expected
     )
