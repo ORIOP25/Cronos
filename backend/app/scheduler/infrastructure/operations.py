@@ -1347,11 +1347,11 @@ async def record_lesson_log(
     class_by_lesson = {row.id: assignments[row.assignment_id].class_id for row in siblings}
     class_ids = sorted(set(class_by_lesson.values()))
     absent = _resolve_absent_classes(absent_class_ids, class_ids, joint=len(siblings) > 1)
-    if absent and status != "COMPLETED":
-        raise OperationsError(
-            "absent_classes_require_completed",
-            "As turmas ausentes só se aplicam ao registo da aula dada.",
-        )
+    affected_siblings = (
+        tuple(row for row in siblings if class_by_lesson[row.id] in absent)
+        if status == "OCCURRENCE" and absent
+        else siblings
+    )
     # Lock every sibling log by ``id`` and refresh their facts.
     logs = (
         await db.scalars(
@@ -1366,8 +1366,9 @@ async def record_lesson_log(
         )
     ).all()
     logs_by_lesson = {row.lesson_id: row for row in logs}
-    # Validate every sibling before any ledger write.
-    if any(row.withdrawn_at is not None for row in logs):
+    affected_logs = [logs_by_lesson[row.id] for row in affected_siblings if row.id in logs_by_lesson]
+    # Validate every affected sibling before any ledger write.
+    if any(row.withdrawn_at is not None for row in affected_logs):
         raise OperationsError(
             "lesson_withdrawn", "A aula foi retirada por fluxo de estágio.", status_code=409
         )
@@ -1375,11 +1376,11 @@ async def record_lesson_log(
     # report its absence (F1-D31). One a person recorded or decided stays the direction's.
     if requires_approval and any(
         row.status == "COMPLETED" and not (status == "OCCURRENCE" and row.counted_automatically)
-        for row in logs
+        for row in affected_logs
     ):
         raise _lesson_already_counts(submit_for_review)
     if status == "COMPLETED":
-        for row in siblings:
+        for row in affected_siblings:
             if class_by_lesson[row.id] in absent:
                 continue
             if not execution_allowed(now_utc, row.ends_at):
@@ -1390,17 +1391,19 @@ async def record_lesson_log(
     # The status the present classes receive: a teacher's completion waits for review.
     present_status = "SUBMITTED" if submit_for_review and status == "COMPLETED" else status
     target_by_lesson = {
-        row.id: "OCCURRENCE" if class_by_lesson[row.id] in absent else present_status
-        for row in siblings
+        row.id: "OCCURRENCE"
+        if (status == "OCCURRENCE" or class_by_lesson[row.id] in absent)
+        else present_status
+        for row in affected_siblings
     }
-    for row in siblings:
+    for row in affected_siblings:
         _ensure_log_writable(
             logs_by_lesson.get(row.id),
             target_by_lesson[row.id],
             allow_decision_override=allow_decision_override,
         )
     sibling_contexts: dict[int, LessonContext] = {}
-    for row in siblings:
+    for row in affected_siblings:
         sibling_contexts[row.id] = (
             primary
             if row.id == primary.lesson.id
@@ -1412,13 +1415,13 @@ async def record_lesson_log(
         needs_credit = any(
             class_by_lesson[row.id] in present_classes
             and (logs_by_lesson.get(row.id) is None or logs_by_lesson[row.id].status != "COMPLETED")
-            for row in siblings
+            for row in affected_siblings
         )
         if needs_credit:
             credits_by_lesson = await _completion_credits(
                 db,
                 organization_id,
-                siblings=siblings,
+                siblings=affected_siblings,
                 sibling_contexts=sibling_contexts,
                 class_by_lesson=class_by_lesson,
                 present_classes=present_classes,
@@ -1427,10 +1430,10 @@ async def record_lesson_log(
     classes_payload: list[dict] = []
     revision = 1
     primary_credited = 0
-    for row in siblings:
+    for row in affected_siblings:
         class_id = class_by_lesson[row.id]
         target_status = target_by_lesson[row.id]
-        if class_id in absent:
+        if status == "COMPLETED" and class_id in absent:
             target_summary, target_notes = None, JOINT_ABSENT_NOTE
         else:
             target_summary, target_notes = summary, notes
@@ -1618,7 +1621,7 @@ async def _reverse_origin_executions(
 
 
 async def joint_substitute_blocks(
-    db: AsyncSession, organization_id: int, lesson: SchedulerLessonV1
+    db: AsyncSession, organization_id: int, lesson: SchedulerLessonV1, *, for_update: bool = True
 ) -> list[models.OperationalScheduleBlock]:
     """Active substitute blocks of every sibling of one logical lesson (J14)."""
     sibling_lesson_ids = select(SchedulerLessonV1.id).where(
@@ -1636,7 +1639,7 @@ async def joint_substitute_blocks(
     )
     if not log_ids:
         return []
-    rows = await db.scalars(
+    query = (
         select(models.OperationalScheduleBlock)
         .where(
             models.OperationalScheduleBlock.organization_id == organization_id,
@@ -1644,9 +1647,10 @@ async def joint_substitute_blocks(
             models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
         )
         .order_by(models.OperationalScheduleBlock.class_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
     )
+    if for_update:
+        query = query.with_for_update()
+    rows = await db.scalars(query.execution_options(populate_existing=True))
     return list(rows)
 
 
@@ -2139,6 +2143,10 @@ async def adjust_class_progress(
     )
     if year is None:
         return False
+    await lock_school_year_state(db, organization_id, year.id)
+    from app.scheduler.infrastructure.planned_credit import settle_past_lessons
+
+    await settle_past_lessons(db, organization_id, year, now_utc)
     for assignment in assignments:
         await reconcile_assignment_requirements(db, organization_id, assignment.id)
     # Planning view: a retired module is closed and cannot receive manual

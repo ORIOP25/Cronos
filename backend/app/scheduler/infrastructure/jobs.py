@@ -35,6 +35,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonLogV1,
     SchedulerProposalV1,
 )
+from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.scheduler.infrastructure.progress import load_active_version_id
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
 
@@ -174,6 +175,7 @@ async def enqueue_generation(
     replay = await _replayed_request(db, organization_id, key)
     if replay is not None:
         return replay
+    await settle_past_lessons(db, organization_id, year, now_utc)
     active_job = await db.scalar(
         select(SchedulerJobV1)
         .where(
@@ -300,6 +302,7 @@ async def enqueue_grid_change(
     replay = await _replayed_request(db, organization_id, key)
     if replay is not None:
         return replay
+    await settle_past_lessons(db, organization_id, year, now_utc)
     version = await db.scalar(
         select(models.GridVersion).where(
             models.GridVersion.organization_id == organization_id,

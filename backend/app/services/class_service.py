@@ -1,7 +1,7 @@
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy import update as sql_update
@@ -11,6 +11,7 @@ from sqlalchemy.orm import joinedload, selectinload
 from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.class_curriculum import orders_for_added_modules, own_orders_are_valid
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure.class_modules import effective_module
 from app.scheduler.infrastructure.curriculum import project_with_moved_debt
 from app.scheduler.infrastructure.occurrences import (
@@ -22,6 +23,7 @@ from app.scheduler.infrastructure.operations import (
     class_progress_map,
     lock_school_year_state,
 )
+from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.scheduler.infrastructure.progress import load_given_by_module
 from app.services import (
     external_codes,
@@ -871,7 +873,7 @@ async def update_class_progress(
             class_id,
             progress_updates,
             membership_id=membership_id,
-            now_utc=now_utc or datetime.now(UTC),
+            now_utc=now_utc or scheduler_jobs.scheduler_now(),
         )
         if handled:
             return
@@ -1527,6 +1529,7 @@ async def update_class_subject(
     if year is not None:
         await state_service.get_or_create_state(organization_id, year.id)
         await lock_school_year_state(db, organization_id, year.id)
+        await settle_past_lessons(db, organization_id, year, scheduler_jobs.scheduler_now())
 
     current_module_ids = await _load_link_module_ids(db, organization_id, link.id)
     joint_group_id = await _joint_group_for_link(db, organization_id, link.id)

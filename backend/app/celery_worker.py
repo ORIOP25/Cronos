@@ -33,6 +33,11 @@ celery_app.conf.update(
             "schedule": 60.0,
             "options": {"queue": "scheduler-supervisor"},
         },
+        "scheduler-v1-settle-planned-credit-hourly": {
+            "task": "scheduler.v1.settle_planned_credit",
+            "schedule": 3600.0,
+            "options": {"queue": "scheduler-supervisor"},
+        },
     },
 )
 

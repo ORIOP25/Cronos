@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import date, time
 from typing import NamedTuple
 
 from sqlalchemy import and_, select
@@ -14,6 +14,7 @@ from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window
 from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.serialization import canonical_json_value, payload_digest
 from app.scheduler.domain.timetable import BreakOverride, build_daily_slots
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.jobs import (
     GenerationUnavailable,
@@ -731,7 +732,7 @@ async def propose_grid_change(
             grid_version_id=version.id,
             idempotency_key=idempotency_key,
             requested_by_membership_id=membership_id,
-            now_utc=datetime.now(UTC),
+            now_utc=scheduler_jobs.scheduler_now(),
         )
     except (GenerationUnavailable, SnapshotConfigurationError) as exc:
         raise GridChangeError(exc.code, str(exc)) from exc

@@ -300,8 +300,8 @@ async def test_f1_d38_with_approval_off_a_substitute_lesson_counts_at_once(
 
 async def test_with_logs_off_nobody_records_a_lesson_given(db_session, async_client):
     seed, version = await _seed_school(db_session, prefix="semlog")
-    lesson = await _add_past_lesson(db_session, seed, version, key="9401")
     assert (await _save(async_client, "semlog_admin", **LOGS_OFF)).status_code == 200
+    lesson = await _add_past_lesson(db_session, seed, version, key="9401")
 
     for clerk_user_id in ("semlog_teacher", "semlog_admin"):
         response = await _put_log(async_client, lesson.id, clerk_user_id)
@@ -321,9 +321,6 @@ async def test_with_logs_off_a_joint_lesson_cannot_be_recorded(db_session, async
         db_session, clerk_user_id="semlogj_admin", clerk_org_id="semlogj_org"
     )
     version = await add_version(db_session, seed, status="ACTIVE")
-    lesson_a, lesson_b = await add_joint_lesson(
-        db_session, seed, assignment_b, version, stable_key="9501", start=PAST_START
-    )
     await create_teacher_user(
         db_session,
         clerk_user_id="semlogj_teacher",
@@ -332,6 +329,10 @@ async def test_with_logs_off_a_joint_lesson_cannot_be_recorded(db_session, async
     )
     await db_session.commit()
     assert (await _save(async_client, "semlogj_admin", **LOGS_OFF)).status_code == 200
+    lesson_a, lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="9501", start=PAST_START
+    )
+    await db_session.commit()
 
     response = await _put_log(
         async_client, lesson_a.id, "semlogj_teacher", absent_class_ids=[class_b.id]
@@ -345,7 +346,7 @@ async def test_with_logs_off_a_joint_lesson_cannot_be_recorded(db_session, async
 
 async def test_with_logs_off_a_substitute_lesson_cannot_be_recorded(db_session, async_client):
     seed, class_b, lesson_a, teacher, _assignments, blocks = await _joint_substitution(
-        db_session, prefix="semlogb"
+        db_session, prefix="semlogb", switches_off=True
     )
     await create_teacher_user(
         db_session,
@@ -354,7 +355,6 @@ async def test_with_logs_off_a_substitute_lesson_cannot_be_recorded(db_session, 
         teacher_id=teacher.id,
     )
     await db_session.commit()
-    assert (await _save(async_client, "semlogb_admin", **LOGS_OFF)).status_code == 200
     block = blocks[seed.class_.id]
 
     for clerk_user_id in ("semlogb_sub", "semlogb_admin"):
@@ -372,8 +372,8 @@ async def test_with_logs_off_a_substitute_lesson_cannot_be_recorded(db_session, 
 
 async def test_with_logs_off_absences_and_their_decisions_still_work(db_session, async_client):
     seed, version = await _seed_school(db_session, prefix="falta_off")
-    lesson = await _add_past_lesson(db_session, seed, version, key="9601")
     assert (await _save(async_client, "falta_off_admin", **LOGS_OFF)).status_code == 200
+    lesson = await _add_past_lesson(db_session, seed, version, key="9601")
 
     reported = await _put_log(async_client, lesson.id, "falta_off_teacher", status="OCCURRENCE")
 

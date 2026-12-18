@@ -10,7 +10,8 @@ holds a COMPLETED log and is not a candidate again.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import structlog
@@ -18,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import models
+from app import models, schemas
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
 from app.scheduler.domain.planned_credit import (
     counts_automatically,
@@ -91,37 +92,12 @@ async def settle_past_lessons(
     version_id = await load_active_version_id(db, organization_id, year.id)
     if version_id is None:
         return SettleResult()
-    candidates = [
-        (lesson, log)
-        for lesson, log in await _past_lessons(db, organization_id, version_id, now_utc)
-        if counts_automatically(
-            logs_enabled=logs_enabled,
-            now_utc=now_utc,
-            ends_at=lesson.ends_at,
-            log_status=log.status if log is not None else None,
-        )
-    ]
+    candidates = await _candidate_lessons(db, organization_id, version_id, now_utc)
     if not candidates:
         return await settle_past_substitutions(db, organization_id, year, now_utc)
-    by_assignment: dict[int, list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]]] = (
-        defaultdict(list)
+    by_assignment, assignment_ids, batch, class_subject = await _load_settlement_batch(
+        db, organization_id, year.id, version_id, now_utc, candidates
     )
-    for lesson, log in candidates:
-        by_assignment[lesson.assignment_id].append((lesson, log))
-    assignment_ids = sorted(by_assignment)
-    planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
-    batch = _Batch(
-        organization_id,
-        year.id,
-        now_utc,
-        slices=await _slices_by_lesson(db, organization_id, version_id, now_utc),
-        memberships=await _membership_by_teacher(db, organization_id),
-        copies=await _lesson_copies(db, organization_id, year.id, assignment_ids, now_utc),
-        planning=planning,
-        executed=executed,
-        late=await load_late_room(db, organization_id, assignment_ids),
-    )
-    class_subject = await _class_subject_of(db, organization_id, assignment_ids)
 
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
@@ -160,6 +136,91 @@ async def settle_past_lessons(
     )
 
 
+async def count_unsettled_past_lessons(
+    db: AsyncSession, organization_id: int, year: models.SchedulerSchoolYear, now_utc: datetime
+) -> schemas.LessonCreditConfirmation:
+    """Count past lessons and substitutions that would earn credit if logs were turned off now."""
+    version_id = await load_active_version_id(db, organization_id, year.id)
+    if version_id is None:
+        return schemas.LessonCreditConfirmation(lessons=0, minutes=0)
+    candidates = await _candidate_lessons(db, organization_id, version_id, now_utc)
+    lessons = minutes = 0
+    if candidates:
+        by_assignment, assignment_ids, batch, class_subject = await _load_settlement_batch(
+            db, organization_id, year.id, version_id, now_utc, candidates
+        )
+        for position, assignment_id in enumerate(assignment_ids):
+            rows = sorted(by_assignment[assignment_id], key=lambda row: (row[0].ends_at, row[0].id))
+            history = await load_execution_entries(db, organization_id, assignment_id)
+            plan = _plan_assignment(batch, assignment_id, rows, history)
+            lessons += plan.lessons
+            minutes += plan.minutes
+            later = [
+                other
+                for other in assignment_ids[position + 1 :]
+                if class_subject[other] == class_subject[assignment_id]
+            ]
+            if later and plan.credit_deltas:
+                batch.consume_in_memory(later, plan.credit_deltas)
+    sub_lessons, sub_minutes = await _count_unsettled_substitutions(
+        db, organization_id, year.id, now_utc
+    )
+    return schemas.LessonCreditConfirmation(
+        lessons=lessons + sub_lessons,
+        minutes=minutes + sub_minutes,
+    )
+
+
+async def _candidate_lessons(
+    db: AsyncSession, organization_id: int, version_id: int, now_utc: datetime
+) -> list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]]:
+    return [
+        (lesson, log)
+        for lesson, log in await _past_lessons(db, organization_id, version_id, now_utc)
+        if counts_automatically(
+            logs_enabled=False,
+            now_utc=now_utc,
+            ends_at=lesson.ends_at,
+            log_status=log.status if log is not None else None,
+        )
+    ]
+
+
+async def _load_settlement_batch(
+    db: AsyncSession,
+    organization_id: int,
+    year_id: int,
+    version_id: int,
+    now_utc: datetime,
+    candidates: list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]],
+) -> tuple[
+    dict[int, list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]]],
+    list[int],
+    _Batch,
+    dict[int, tuple[int, int]],
+]:
+    by_assignment: dict[int, list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]]] = (
+        defaultdict(list)
+    )
+    for lesson, log in candidates:
+        by_assignment[lesson.assignment_id].append((lesson, log))
+    assignment_ids = sorted(by_assignment)
+    planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
+    batch = _Batch(
+        organization_id,
+        year_id,
+        now_utc,
+        slices=await _slices_by_lesson(db, organization_id, version_id, now_utc),
+        memberships=await _membership_by_teacher(db, organization_id),
+        copies=await _lesson_copies(db, organization_id, year_id, assignment_ids, now_utc),
+        planning=planning,
+        executed=executed,
+        late=await load_late_room(db, organization_id, assignment_ids),
+    )
+    class_subject = await _class_subject_of(db, organization_id, assignment_ids)
+    return by_assignment, assignment_ids, batch, class_subject
+
+
 async def settle_past_substitutions(
     db: AsyncSession, organization_id: int, year: models.SchedulerSchoolYear, now_utc: datetime
 ) -> SettleResult:
@@ -170,13 +231,16 @@ async def settle_past_substitutions(
     lesson and no room is spent twice.
     """
     pending = await _past_substitution_lessons(db, organization_id, year.id, now_utc)
+    if not pending:
+        return SettleResult()
     memberships = await _membership_by_teacher(db, organization_id)
+    origin_totals = await _substitution_origin_totals(db, organization_id)
     result = SettleResult()
     for lesson in pending:
         try:
             async with db.begin_nested():
-                counted = await _settle_substitution(
-                    db, organization_id, year.id, lesson, memberships, now_utc
+                counted, written = await _settle_substitution(
+                    db, organization_id, year.id, lesson, memberships, now_utc, origin_totals
                 )
         except (ValueError, IntegrityError):
             logger.warning(
@@ -187,6 +251,8 @@ async def settle_past_substitutions(
             counted = SettleResult(
                 warnings=(CreditWarning(lesson.id, SUBSTITUTION_FAILED_WARNING),)
             )
+        else:
+            origin_totals.update(written)
         result = SettleResult(
             result.lessons + counted.lessons,
             result.minutes + counted.minutes,
@@ -194,6 +260,43 @@ async def settle_past_substitutions(
         )
     await db.flush()
     return result
+
+
+async def _count_unsettled_substitutions(
+    db: AsyncSession, organization_id: int, school_year_id: int, now_utc: datetime
+) -> tuple[int, int]:
+    pending = await _past_substitution_lessons(db, organization_id, school_year_id, now_utc)
+    if not pending:
+        return 0, 0
+    origin_totals = await _substitution_origin_totals(db, organization_id)
+    extra_executed: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    lessons = minutes = 0
+    for lesson in pending:
+        blocks = await joint_substitute_blocks(db, organization_id, lesson, for_update=False)
+        existing = await _existing_block_logs(db, blocks)
+        if not _substitution_blocks_countable(blocks, existing, lesson, now_utc):
+            continue
+        credits, _ = await _substitution_credits(
+            db, organization_id, blocks, lesson, extra_executed=extra_executed
+        )
+        if not credits:
+            continue
+        block_minutes = sum(credit.minutes for credit in credits)
+        for block in blocks:
+            origin = SUBSTITUTION_ORIGIN.format(
+                occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
+            )
+            net, last_revision = origin_totals.get(origin, (0, 0))
+            if net > 0:
+                continue
+            lessons += 1
+            minutes += block_minutes
+            origin_totals[origin] = (block_minutes, last_revision + 1)
+            for credit in credits:
+                extra_executed[block.substitute_curricular_assignment_id][credit.module_id] += (
+                    credit.minutes
+                )
+    return lessons, minutes
 
 
 async def _past_substitution_lessons(
@@ -225,17 +328,12 @@ async def _past_substitution_lessons(
     return list({lesson.id: lesson for lesson in rows.scalars()}.values())
 
 
-async def _settle_substitution(
-    db: AsyncSession,
-    organization_id: int,
-    school_year_id: int,
-    lesson: SchedulerLessonV1,
-    memberships: dict[int, int],
-    now_utc: datetime,
-) -> SettleResult:
-    """Count the substitute lesson of one absent lesson, or of its whole joint group."""
-    blocks = await joint_substitute_blocks(db, organization_id, lesson)
-    existing = {
+async def _existing_block_logs(
+    db: AsyncSession, blocks: list[models.OperationalScheduleBlock]
+) -> dict[int, models.LessonLog]:
+    if not blocks:
+        return {}
+    return {
         row.operational_block_id: row
         for row in await db.scalars(
             select(models.LessonLog)
@@ -243,7 +341,15 @@ async def _settle_substitution(
             .execution_options(populate_existing=True)
         )
     }
-    if not blocks or not all(
+
+
+def _substitution_blocks_countable(
+    blocks: list[models.OperationalScheduleBlock],
+    existing: dict[int, models.LessonLog],
+    lesson: SchedulerLessonV1,
+    now_utc: datetime,
+) -> bool:
+    return bool(blocks) and all(
         block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
         and substitution_counts_automatically(
             logs_enabled=False,
@@ -252,8 +358,23 @@ async def _settle_substitution(
             log_status=existing[block.id].status.value if block.id in existing else None,
         )
         for block in blocks
-    ):
-        return SettleResult()
+    )
+
+
+async def _settle_substitution(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    lesson: SchedulerLessonV1,
+    memberships: dict[int, int],
+    now_utc: datetime,
+    origin_totals: dict[str, tuple[int, int]],
+) -> tuple[SettleResult, dict[str, tuple[int, int]]]:
+    """Count the substitute lesson of one absent lesson, or of its whole joint group."""
+    blocks = await joint_substitute_blocks(db, organization_id, lesson)
+    existing = await _existing_block_logs(db, blocks)
+    if not _substitution_blocks_countable(blocks, existing, lesson, now_utc):
+        return SettleResult(), {}
     lesson_ids = dict(
         (
             await db.execute(
@@ -266,21 +387,32 @@ async def _settle_substitution(
     credits, no_credit_warning = await _substitution_credits(db, organization_id, blocks, lesson)
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
+    written: dict[str, tuple[int, int]] = {}
     for block in blocks:
         author_id = memberships.get(block.teacher_id) or block.created_by_membership_id
-        if credits and await _credit_substitution(
-            db, organization_id, school_year_id, block, credits, author_id, now_utc
-        ):
-            lessons += 1
-            minutes += sum(credit.minutes for credit in credits)
-        elif not credits:
+        if credits:
+            wrote = await _credit_substitution(
+                db,
+                organization_id,
+                school_year_id,
+                block,
+                credits,
+                author_id,
+                now_utc,
+                origin_totals,
+                written,
+            )
+            if wrote:
+                lessons += 1
+                minutes += sum(credit.minutes for credit in credits)
+        else:
             warnings.append(
                 CreditWarning(lesson_ids[block.source_v1_lesson_log_id], no_credit_warning)
             )
         block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
         _complete_block_log(db, organization_id, block, existing.get(block.id), author_id, now_utc)
     await db.flush()
-    return SettleResult(lessons, minutes, tuple(warnings))
+    return SettleResult(lessons, minutes, tuple(warnings)), written
 
 
 async def _substitution_credits(
@@ -288,6 +420,8 @@ async def _substitution_credits(
     organization_id: int,
     blocks: list[models.OperationalScheduleBlock],
     lesson: SchedulerLessonV1,
+    *,
+    extra_executed: Mapping[int, Mapping[int, int]] | None = None,
 ) -> tuple[tuple[ModuleCredit, ...], str]:
     """What the substitute subject can still take of the lesson, and why nothing if empty.
 
@@ -298,6 +432,20 @@ async def _substitution_credits(
     ids = [block.substitute_curricular_assignment_id for block in blocks]
     planning, executed = await load_planning_requirements(db, organization_id, ids)
     late = await load_late_room(db, organization_id, ids)
+    if extra_executed:
+        for assignment_id in ids:
+            extras = extra_executed.get(assignment_id, {})
+            if not extras:
+                continue
+            merged = dict(executed.get(assignment_id, {}))
+            for module_id, mins in extras.items():
+                merged[module_id] = merged.get(module_id, 0) + mins
+            executed[assignment_id] = merged
+            if assignment_id in late:
+                late[assignment_id] = {
+                    module_id: max(0, room - extras.get(module_id, 0))
+                    for module_id, room in late[assignment_id].items()
+                }
     modules = next((planning[i] for i in ids if planning.get(i)), ())
     progress = {
         module.module_id: max(executed.get(i, {}).get(module.module_id, 0) for i in ids)
@@ -350,21 +498,59 @@ class _Batch:
         self.late.update(late)
 
 
-async def _settle_assignment(
-    db: AsyncSession,
+    def consume_in_memory(
+        self, later_assignment_ids: list[int], credit_deltas: Mapping[int, int]
+    ) -> None:
+        """Reflect credits computed in dry-run across sibling assignments of one class subject."""
+        for other in later_assignment_ids:
+            if other in self.late:
+                for module_id, mins in credit_deltas.items():
+                    if module_id in self.late[other]:
+                        self.late[other][module_id] = max(0, self.late[other][module_id] - mins)
+            if other in self.planning:
+                done = self.executed.get(other, {})
+                updated_reqs = []
+                for req in self.planning[other]:
+                    mins = credit_deltas.get(req.module_id, 0)
+                    if mins:
+                        floor = done.get(req.module_id, 0)
+                        updated_reqs.append(
+                            replace(req, required_minutes=max(floor, req.required_minutes - mins))
+                        )
+                    else:
+                        updated_reqs.append(req)
+                self.planning[other] = tuple(updated_reqs)
+
+
+@dataclass(frozen=True)
+class _PlannedAssignment:
+    log_updates: tuple[
+        tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None, int, int, tuple[ModuleCredit, ...] | None],
+        ...,
+    ]
+    entries: tuple[ExecutionEntry, ...]
+    lessons: int
+    minutes: int
+    warnings: tuple[CreditWarning, ...]
+    credit_deltas: dict[int, int]
+
+
+def _plan_assignment(
     batch: _Batch,
     assignment_id: int,
     rows: list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]],
-) -> SettleResult:
-    """Credit and log the candidate lessons of one assignment, oldest first."""
-    organization_id = batch.organization_id
-    history = await load_execution_entries(db, organization_id, assignment_id)
+    history: tuple[ExecutionEntry, ...],
+) -> _PlannedAssignment:
     net, last_revision = _origin_totals(history)
     completed = dict(batch.executed.get(assignment_id, {}))
     room = dict(batch.late.get(assignment_id, {}))
     entries: list[ExecutionEntry] = []
+    log_updates: list[
+        tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None, int, int, tuple[ModuleCredit, ...] | None]
+    ] = []
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
+    credit_deltas: dict[int, int] = defaultdict(int)
     for lesson, log in rows:
         origins = [
             LESSON_LOG_ORIGIN.format(lesson_id=copy)
@@ -377,8 +563,7 @@ async def _settle_assignment(
         )
         revision += 1
         if any(net.get(origin, 0) > 0 for origin in origins):
-            # An earlier copy of this lesson is already credited: close it, count nothing.
-            _complete_log(db, organization_id, lesson, log, author_id, revision, batch.now_utc)
+            log_updates.append((lesson, log, author_id, revision, None))
             continue
         credits = credits_that_fit(
             batch.planning.get(assignment_id, ()),
@@ -401,23 +586,46 @@ async def _settle_assignment(
                 completed[credit.module_id] = completed.get(credit.module_id, 0) + credit.minutes
                 if credit.module_id in room:
                     room[credit.module_id] -= credit.minutes
+                credit_deltas[credit.module_id] += credit.minutes
             lessons += 1
             minutes += sum(credit.minutes for credit in credits)
         else:
             warnings.append(CreditWarning(lesson.id, NO_ROOM_WARNING))
+        log_updates.append((lesson, log, author_id, revision, credits or None))
+    return _PlannedAssignment(
+        log_updates=tuple(log_updates),
+        entries=tuple(entries),
+        lessons=lessons,
+        minutes=minutes,
+        warnings=tuple(warnings),
+        credit_deltas=dict(credit_deltas),
+    )
+
+
+async def _settle_assignment(
+    db: AsyncSession,
+    batch: _Batch,
+    assignment_id: int,
+    rows: list[tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None]],
+) -> SettleResult:
+    """Credit and log the candidate lessons of one assignment, oldest first."""
+    organization_id = batch.organization_id
+    history = await load_execution_entries(db, organization_id, assignment_id)
+    plan = _plan_assignment(batch, assignment_id, rows, history)
+    for lesson, log, author_id, revision, _credits in plan.log_updates:
         _complete_log(db, organization_id, lesson, log, author_id, revision, batch.now_utc)
-    if entries:
+    if plan.entries:
         await record_executions(
             db,
             organization_id,
             batch.year_id,
             assignment_id,
-            entries,
+            list(plan.entries),
             planning_relevant=False,
             bump_revisions=False,
         )
     await db.flush()
-    return SettleResult(lessons, minutes, tuple(warnings))
+    return SettleResult(plan.lessons, plan.minutes, plan.warnings)
 
 
 async def _class_subject_of(
@@ -442,13 +650,15 @@ async def _credit_substitution(
     credits: tuple[ModuleCredit, ...],
     author_id: int | None,
     now_utc: datetime,
+    origin_totals: dict[str, tuple[int, int]],
+    written: dict[str, tuple[int, int]],
 ) -> bool:
     """Write the substitute's credit once; ``False`` when the origin already holds it."""
     assignment_id = block.substitute_curricular_assignment_id
     origin = SUBSTITUTION_ORIGIN.format(
         occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
     )
-    net, last_revision = await _origin_net_and_revision(db, organization_id, origin)
+    net, last_revision = written.get(origin) or origin_totals.get(origin, (0, 0))
     if net > 0:
         return False
     await record_executions(
@@ -469,28 +679,33 @@ async def _credit_substitution(
         planning_relevant=False,
         bump_revisions=False,
     )
+    written[origin] = (sum(credit.minutes for credit in credits), last_revision + 1)
     return True
 
 
-async def _origin_net_and_revision(
-    db: AsyncSession, organization_id: int, origin: str
-) -> tuple[int, int]:
-    """Net minutes and highest revision of one origin over the whole school (unique per origin)."""
-    revision = await db.scalar(
-        select(func.max(CurricularExecution.revision)).where(
-            CurricularExecution.organization_id == organization_id,
-            CurricularExecution.origin == origin,
+async def _substitution_origin_totals(
+    db: AsyncSession, organization_id: int
+) -> dict[str, tuple[int, int]]:
+    """Net minutes and highest revision of every substitution origin in the school."""
+    rows = (
+        await db.execute(
+            select(
+                CurricularExecution.origin,
+                func.coalesce(func.sum(CurricularExecutionCredit.delta_minutes), 0),
+                func.max(CurricularExecution.revision),
+            )
+            .outerjoin(
+                CurricularExecutionCredit,
+                CurricularExecutionCredit.execution_id == CurricularExecution.id,
+            )
+            .where(
+                CurricularExecution.organization_id == organization_id,
+                CurricularExecution.origin.like("substitution:%"),
+            )
+            .group_by(CurricularExecution.origin)
         )
-    )
-    net = await db.scalar(
-        select(func.coalesce(func.sum(CurricularExecutionCredit.delta_minutes), 0))
-        .join(CurricularExecution, CurricularExecution.id == CurricularExecutionCredit.execution_id)
-        .where(
-            CurricularExecution.organization_id == organization_id,
-            CurricularExecution.origin == origin,
-        )
-    )
-    return int(net), int(revision or 0)
+    ).all()
+    return {origin: (int(net or 0), int(revision or 0)) for origin, net, revision in rows}
 
 
 def _complete_block_log(

@@ -36,6 +36,12 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "lesson_logs_disabled": {
         "message": "Os sumários estão desligados nesta escola. Esta aula não se regista no Cronos.",
     },
+    "lesson_credit_confirmation_required": {
+        "message": (
+            "Existem aulas passadas sem registo que vão contar automaticamente "
+            "ao desligar os sumários. Confirme para continuar."
+        ),
+    },
     "lesson_approved": {
         "message": "Esta aula já foi aprovada. Peça ao administrador para a corrigir.",
     },
