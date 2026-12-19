@@ -183,18 +183,29 @@ async def _proposal_unplaced_modules(
         for row in metrics.get("unplaced") or ():
             if not isinstance(row, dict):
                 continue
+            assignment_id = row.get("assignment_id")
+            module_id = row.get("module_id")
+            minutes = row.get("minutes")
+            cause_code = row.get("cause_code")
+            if (
+                assignment_id is None
+                or module_id is None
+                or minutes is None
+                or not isinstance(cause_code, str)
+            ):
+                continue
             class_ids = list(row.get("class_ids") or ()) or [None]
             for class_id in class_ids:
                 raw_items.append(
                     {
-                        "assignment_id": row["assignment_id"],
+                        "assignment_id": assignment_id,
                         "teaching_unit_key": None,
                         "class_id": class_id,
                         "subject_id": row.get("subject_id"),
                         "teacher_id": row.get("teacher_id"),
-                        "module_id": row["module_id"],
-                        "unplaced_minutes": row["minutes"],
-                        "cause_code": row["cause_code"],
+                        "module_id": module_id,
+                        "unplaced_minutes": minutes,
+                        "cause_code": cause_code,
                     }
                 )
     if not raw_items:

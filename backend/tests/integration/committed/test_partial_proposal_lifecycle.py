@@ -598,6 +598,7 @@ async def test_partial_proposal_unplaced_respects_tenant_isolation_and_rls(db_se
                 "unplaced_total_minutes": 50,
                 "incomplete_class_ids": [school_a.class_.id],
                 "unplaced": [
+                    {"assignment_id": school_a.assignment.id},
                     {
                         "assignment_id": school_a.assignment.id,
                         "class_ids": [school_a.class_.id],
@@ -606,7 +607,7 @@ async def test_partial_proposal_unplaced_respects_tenant_isolation_and_rls(db_se
                         "module_id": school_a.module.id,
                         "minutes": 50,
                         "cause_code": "INSUFFICIENT_CLASS_TIME",
-                    }
+                    },
                 ],
             },
             diff_json={},

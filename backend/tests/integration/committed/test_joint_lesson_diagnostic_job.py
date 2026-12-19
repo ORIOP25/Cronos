@@ -193,6 +193,21 @@ async def test_protected_class_availability_conflict_releases_the_joint_lesson(
 
 async def test_a_generic_deficit_keeps_the_generic_job_code(db_session, monkeypatch):
     seed = await seed_generatable_school(db_session, module_minutes=100000)
+    timeslots = (
+        await db_session.scalars(
+            select(models.Timeslot).where(models.Timeslot.organization_id == seed.organization.id)
+        )
+    ).all()
+    for slot in timeslots:
+        db_session.add(
+            models.ClassAvailability(
+                organization_id=seed.organization.id,
+                class_id=seed.class_.id,
+                timeslot_id=slot.id,
+                score=models.PreferenceLevel.IMPOSSIBLE.value,
+            )
+        )
+    await db_session.flush()
     queued = await _enqueue(db_session, seed, key="generic-deficit")
 
     await _run_worker(monkeypatch)
