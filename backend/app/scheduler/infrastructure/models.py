@@ -898,7 +898,6 @@ class SchedulerClassDeadlineAuthorization(Base):
         ForeignKeyConstraint(
             ["organization_id", "authorized_by_membership_id"],
             _columns("organization_membership", "organization_id", "id"),
-            ondelete="SET NULL",
             name="fk_scheduler_class_deadline_auth_membership_org",
         ),
         UniqueConstraint(

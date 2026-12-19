@@ -136,7 +136,6 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["organization_id", "authorized_by_membership_id"],
             ["organization_membership.organization_id", "organization_membership.id"],
-            ondelete="SET NULL",
             name="fk_scheduler_class_deadline_auth_membership_org",
         ),
         sa.UniqueConstraint(

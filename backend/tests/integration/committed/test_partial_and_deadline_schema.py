@@ -13,6 +13,7 @@ from alembic import command
 from app import models, schemas
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
+    CurricularRequirement,
     SchedulerClassDeadlineAuthorization,
     SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
@@ -135,7 +136,20 @@ class TestPartialAndDeadlineDatabaseContracts:
                 )
                 await db_session.flush()
 
-        with pytest.raises(IntegrityError):
+        # Clear pre-existing child rows so RESTRICT asserts our new FKs specifically.
+        await db_session.execute(
+            delete(CurricularRequirement).where(
+                CurricularRequirement.assignment_id == seed_a.assignment.id
+            )
+        )
+        await db_session.execute(
+            delete(models.class_subject_module).where(
+                models.class_subject_module.c.module_id == seed_a.module.id
+            )
+        )
+        await db_session.flush()
+
+        with pytest.raises(IntegrityError) as assignment_exc:
             async with db_session.begin_nested():
                 await db_session.execute(
                     delete(CurricularAssignment).where(
@@ -143,13 +157,15 @@ class TestPartialAndDeadlineDatabaseContracts:
                     )
                 )
                 await db_session.flush()
+        assert "fk_scheduler_version_unplaced_v1_assignment" in str(assignment_exc.value)
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError) as module_exc:
             async with db_session.begin_nested():
                 await db_session.execute(
                     delete(models.Module).where(models.Module.id == seed_a.module.id)
                 )
                 await db_session.flush()
+        assert "fk_scheduler_version_unplaced_v1_module" in str(module_exc.value)
 
         await db_session.execute(
             delete(SchedulerVersionV1).where(SchedulerVersionV1.id == version_a.id)
@@ -164,8 +180,15 @@ class TestPartialAndDeadlineDatabaseContracts:
 
     async def test_unplaced_rls_isolation(self, db_session, runtime_db_session):
         seed_a, seed_b, version_a = await _seed_two_tenants(db_session)
-        db_session.add(
-            SchedulerVersionUnplacedV1(
+        version_a2 = await add_version(db_session, seed_a, status="CANDIDATE", digest="b" * 64)
+        await db_session.commit()
+
+        await runtime_db_session.execute(
+            text("SELECT set_config('app.current_organization_id', :org, true)"),
+            {"org": str(seed_a.organization.id)},
+        )
+        await runtime_db_session.execute(
+            insert(SchedulerVersionUnplacedV1).values(
                 organization_id=seed_a.organization.id,
                 school_year_id=seed_a.year.id,
                 version_id=version_a.id,
@@ -176,7 +199,8 @@ class TestPartialAndDeadlineDatabaseContracts:
                 cause_code="INSUFFICIENT_TIME",
             )
         )
-        await db_session.commit()
+        visible_to_a = (await runtime_db_session.scalars(select(SchedulerVersionUnplacedV1))).all()
+        assert len(visible_to_a) == 1
 
         await runtime_db_session.execute(
             text("SELECT set_config('app.current_organization_id', :org, true)"),
@@ -185,12 +209,12 @@ class TestPartialAndDeadlineDatabaseContracts:
         visible_to_b = (await runtime_db_session.scalars(select(SchedulerVersionUnplacedV1))).all()
         assert visible_to_b == []
 
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as exc_info:
             await runtime_db_session.execute(
                 insert(SchedulerVersionUnplacedV1).values(
                     organization_id=seed_a.organization.id,
                     school_year_id=seed_a.year.id,
-                    version_id=version_a.id,
+                    version_id=version_a2.id,
                     assignment_id=seed_a.assignment.id,
                     teaching_unit_key=f"A:{seed_a.assignment.id}",
                     module_id=seed_a.module.id,
@@ -199,6 +223,8 @@ class TestPartialAndDeadlineDatabaseContracts:
                 )
             )
             await runtime_db_session.flush()
+        assert not isinstance(exc_info.value, IntegrityError)
+        assert "row-level security policy" in str(exc_info.value).lower()
 
     async def test_deadline_auth_unique_and_class_cascade(self, db_session):
         seed_a, _, _ = await _seed_two_tenants(db_session)
@@ -247,15 +273,34 @@ class TestPartialAndDeadlineDatabaseContracts:
 
     async def test_deadline_auth_rls_isolation(self, db_session, runtime_db_session):
         seed_a, seed_b, _ = await _seed_two_tenants(db_session)
-        db_session.add(
-            SchedulerClassDeadlineAuthorization(
+        extra_class_a = models.Class(
+            name="10C",
+            size=20,
+            start_year=2026,
+            end_year=2029,
+            grade_level=10,
+            course_id=seed_a.course.id,
+            organization_id=seed_a.organization.id,
+        )
+        db_session.add(extra_class_a)
+        await db_session.commit()
+
+        await runtime_db_session.execute(
+            text("SELECT set_config('app.current_organization_id', :org, true)"),
+            {"org": str(seed_a.organization.id)},
+        )
+        await runtime_db_session.execute(
+            insert(SchedulerClassDeadlineAuthorization).values(
                 organization_id=seed_a.organization.id,
                 school_year_id=seed_a.year.id,
                 class_id=seed_a.class_.id,
                 authorized_by_membership_id=seed_a.membership.id,
             )
         )
-        await db_session.commit()
+        visible_to_a = (
+            await runtime_db_session.scalars(select(SchedulerClassDeadlineAuthorization))
+        ).all()
+        assert len(visible_to_a) == 1
 
         await runtime_db_session.execute(
             text("SELECT set_config('app.current_organization_id', :org, true)"),
@@ -266,16 +311,18 @@ class TestPartialAndDeadlineDatabaseContracts:
         ).all()
         assert visible_to_b == []
 
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as exc_info:
             await runtime_db_session.execute(
                 insert(SchedulerClassDeadlineAuthorization).values(
                     organization_id=seed_a.organization.id,
                     school_year_id=seed_a.year.id,
-                    class_id=seed_a.class_.id,
+                    class_id=extra_class_a.id,
                     authorized_by_membership_id=seed_a.membership.id,
                 )
             )
             await runtime_db_session.flush()
+        assert not isinstance(exc_info.value, IntegrityError)
+        assert "row-level security policy" in str(exc_info.value).lower()
 
 
 def test_privacy_registry_covers_new_tables():
