@@ -159,6 +159,17 @@ class TestDeadlineAuthorizationCrudAndIsolation:
             clerk_org_id="s7_crud_org",
         )
         class_b, _ = await _add_independent_class(db_session, seed, name="10B", module_minutes=60)
+        archived_class = models.Class(
+            name="10Z",
+            size=15,
+            start_year=2026,
+            end_year=2029,
+            grade_level=10,
+            course_id=seed.course.id,
+            organization_id=seed.organization.id,
+            is_archived=True,
+        )
+        db_session.add(archived_class)
         # Rename class A so ordering by class_name is deterministic ("10A" before "10B")
         seed.class_.name = "10A"
         seed.membership.organization_display_name = "Direção Teste"
@@ -188,7 +199,7 @@ class TestDeadlineAuthorizationCrudAndIsolation:
         )
         assert forbidden_delete.status_code == 403
 
-        # Unknown class_id returns 404
+        # Unknown or archived class_id returns 404
         unknown_post = await async_client.post(
             BASE_URL,
             json={"class_ids": [999_999]},
@@ -196,10 +207,17 @@ class TestDeadlineAuthorizationCrudAndIsolation:
         )
         assert unknown_post.status_code == 404
 
-        # Grant for two classes (pass unsorted to verify deterministic ordering)
+        archived_post = await async_client.post(
+            BASE_URL,
+            json={"class_ids": [archived_class.id]},
+            headers=headers,
+        )
+        assert archived_post.status_code == 404
+
+        # Grant for two classes (unsorted + duplicate IDs verify deduplication and ordering)
         created = await async_client.post(
             BASE_URL,
-            json={"class_ids": [class_b.id, seed.class_.id]},
+            json={"class_ids": [class_b.id, seed.class_.id, seed.class_.id]},
             headers=headers,
         )
         assert created.status_code == 200

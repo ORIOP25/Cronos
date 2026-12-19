@@ -117,6 +117,8 @@ async def grant_authorizations(
     """Idempotently authorize active classes to extend past preferred_end_date."""
     year = await _require_active_school_year(db, organization_id)
     requested_ids = sorted(set(class_ids))
+    if not requested_ids:
+        return await _list_for_year(db, organization_id, year.id)
     existing_classes = set(
         (
             await db.scalars(

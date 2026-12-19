@@ -628,11 +628,7 @@ class SchedulerFingerprintService:
             "quality_policy_version": "baseline-v1",
             "timezone": school_year.timezone,
             "start_date": school_year.start_date,
-            "preferred_end_date": (
-                school_year.preferred_end_date.isoformat()
-                if school_year.preferred_end_date is not None
-                else None
-            ),
+            "preferred_end_date": school_year.preferred_end_date,
             "hard_end_date": school_year.hard_end_date,
             "deadline_authorized_class_ids": sorted(authorized_class_ids),
             "scheduler_state_version": state.scheduler_state_version,
