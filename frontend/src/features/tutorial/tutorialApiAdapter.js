@@ -437,6 +437,7 @@ function handleSchedulerStatusRoute(context) {
   const { method, path, snapshot, scenario, read } = context
   if (path === '/scheduler/status') return method === 'get' ? read(schedulerStatus(snapshot, scenario)) : methodNotAllowed(context)
   if (path === '/scheduler/drafts/current') return method === 'get' ? read(snapshot.currentDraft) : methodNotAllowed(context)
+  if (path === '/scheduler/deadline-authorizations') return method === 'get' ? read({ items: [] }) : methodNotAllowed(context)
   return null
 }
 

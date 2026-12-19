@@ -13,7 +13,8 @@ import {
 import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
   useGenerateSchedule, useScheduleTaskStatus, useCancelScheduleTask,
-  useWeekSchedule,
+  useWeekSchedule, useDeadlineAuthorizations, useGrantDeadlineAuthorizations,
+  useRevokeDeadlineAuthorization,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
 import { useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
@@ -24,7 +25,7 @@ import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import LessonLogModal from '../components/LessonLogModal'
 import KPISidebar from '../components/schedules/KPISidebar'
-import DraftPanel from '../components/schedules/DraftPanel'
+import DraftPanel, { DeadlineAuthorizationsList } from '../components/schedules/DraftPanel'
 import GenerationStatusPanel from '../components/schedules/GenerationStatusPanel'
 import ProposalPreviewToggle from '../components/schedules/ProposalPreviewToggle'
 import ConfirmationModal from '../components/ConfirmationModal'
@@ -119,6 +120,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const canGenerate = !readOnly && (!isTutorial || allowedActions.includes('GENERATE_SCHEDULE'))
   const canApprove = !readOnly && (!isTutorial || allowedActions.includes('APPROVE_SCHEDULE') || allowedActions.includes('APPROVE_RECOVERY'))
   const canReject = !readOnly && !isTutorial
+  const canAuthorize = !readOnly && !isTutorial && canApprove
   const jobStorageKey = persistView ? orgStorageKey(ACTIVE_JOB_STORAGE_KEY_PREFIX, orgId) : null
   const viewStorageKey = orgStorageKey(VIEW_STORAGE_KEY_PREFIX, orgId)
 
@@ -171,10 +173,14 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const { data: currentDraft, refetch: refetchCurrentDraft } = useCurrentDraftSummary(
     hasPendingDraft
   )
+  const { data: deadlineAuthResponse } = useDeadlineAuthorizations()
+  const deadlineAuthorizations = Array.isArray(deadlineAuthResponse?.items) ? deadlineAuthResponse.items : []
   const generateMutation = useGenerateSchedule()
   const cancelGenerationMutation = useCancelScheduleTask()
   const approveMutation  = useApproveDraft()
   const rejectMutation   = useRejectDraft()
+  const grantAuthorizationsMutation = useGrantDeadlineAuthorizations()
+  const revokeAuthorizationMutation = useRevokeDeadlineAuthorization()
   const attemptScope = useAttemptScope()
   const serverJobId = schedulerStatus?.active_job?.id ?? null
   const effectiveJobId = activeJobId ?? serverJobId
@@ -365,6 +371,34 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         toast.error('Não foi possível cancelar a geração. Tente novamente.')
       },
     }))
+  }
+
+  const handleAuthorizeClasses = async (classIds) => {
+    if (!canAuthorize || !Array.isArray(classIds) || classIds.length === 0) return
+    const attempt = attemptScope.capture()
+    try {
+      await grantAuthorizationsMutation.mutateAsync(classIds)
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.success(classIds.length === 1
+        ? 'Autorização de mais dias registada.'
+        : 'Autorizações de mais dias registadas.')
+    } catch (err) {
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.error(getApiErrorMessage(err, 'Não foi possível autorizar mais dias.'))
+    }
+  }
+
+  const handleRevokeAuthorization = async (classId) => {
+    if (!canAuthorize || !classId) return
+    const attempt = attemptScope.capture()
+    try {
+      await revokeAuthorizationMutation.mutateAsync(classId)
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.success('Autorização retirada.')
+    } catch (err) {
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.error(getApiErrorMessage(err, 'Não foi possível retirar a autorização.'))
+    }
   }
 
   const isGenerating = ['QUEUED', 'RUNNING', 'VALIDATING'].includes(jobData?.status)
@@ -561,7 +595,24 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
               isRejecting={rejectMutation.isPending}
               allowApprove={canApprove}
               allowReject={canReject}
+              deadlineAuthorizations={deadlineAuthorizations}
+              onAuthorizeClasses={handleAuthorizeClasses}
+              onRevokeAuthorization={handleRevokeAuthorization}
+              isAuthorizing={grantAuthorizationsMutation.isPending}
+              isRevoking={revokeAuthorizationMutation.isPending}
+              allowAuthorize={canAuthorize}
             />
+          )}
+          {!(hasPendingDraft && (currentDraft || schedulerStatus?.pending_proposal)) && deadlineAuthorizations.length > 0 && (
+            <div className="mb-4">
+              <DeadlineAuthorizationsList
+                authorizations={deadlineAuthorizations}
+                onRevokeAuthorization={handleRevokeAuthorization}
+                isRevoking={revokeAuthorizationMutation.isPending}
+                allowRevoke={canAuthorize}
+                hasPendingProposal={false}
+              />
+            </div>
           )}
       </div>
 

@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   currentDraft: null,
   jobData: null,
   classes: [],
+  deadlineAuthorizations: [],
+  grantDeadlineAuthorizations: vi.fn(),
+  revokeDeadlineAuthorization: vi.fn(),
   generate: vi.fn(),
   approve: vi.fn(),
   reject: vi.fn(),
@@ -45,6 +48,9 @@ vi.mock('../features/scheduling/data', () => ({
   useGenerateSchedule: () => ({ mutateAsync: mocks.generate, isPending: false }),
   useScheduleTaskStatus: (jobId) => { mocks.taskStatus(jobId); return { data: mocks.jobData } },
   useCancelScheduleTask: () => ({ mutate: mocks.cancel, isPending: false }),
+  useDeadlineAuthorizations: () => ({ data: { items: mocks.deadlineAuthorizations } }),
+  useGrantDeadlineAuthorizations: () => ({ mutateAsync: mocks.grantDeadlineAuthorizations, isPending: false }),
+  useRevokeDeadlineAuthorization: () => ({ mutateAsync: mocks.revokeDeadlineAuthorization, isPending: false }),
   useWeekSchedule: (...args) => {
     mocks.weekRequest(...args)
     return { data: [], isFetching: false, isError: false, refetch: mocks.weekRefetch }
@@ -63,15 +69,19 @@ vi.mock('../features/catalog/data', () => ({
   useWeekGridVersions: () => ({ data: null }),
 }))
 
-vi.mock('../components/schedules/DraftPanel', () => ({
-  default: ({ draft, onApprove, onReject }) => (
-    <div>
-      Rever proposta {draft.proposal_id}
-      <button type="button" onClick={() => onApprove(draft.proposal_id)}>Aprovar teste</button>
-      <button type="button" onClick={() => onReject(draft.proposal_id)}>Rejeitar teste</button>
-    </div>
-  ),
-}))
+vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    default: ({ draft, onApprove, onReject }) => (
+      <div>
+        Rever proposta {draft.proposal_id}
+        <button type="button" onClick={() => onApprove(draft.proposal_id)}>Aprovar teste</button>
+        <button type="button" onClick={() => onReject(draft.proposal_id)}>Rejeitar teste</button>
+      </div>
+    ),
+  }
+})
 vi.mock('../components/WeekGrid', () => ({
   default: (props) => { mocks.gridProps(props); return <div>Week grid</div> },
 }))
@@ -130,6 +140,9 @@ describe('Schedules scheduler flow', () => {
     mocks.currentDraft = null
     mocks.jobData = null
     mocks.classes = []
+    mocks.deadlineAuthorizations = []
+    mocks.grantDeadlineAuthorizations.mockReset()
+    mocks.revokeDeadlineAuthorization.mockReset()
     mocks.prevalidation = {
       data: { status: 'READY', fingerprint: null, issues: [] },
       isFetching: false,
@@ -570,5 +583,31 @@ describe('Schedules scheduler flow', () => {
 
     const select = await screen.findByLabelText('Turma')
     await waitFor(() => expect(select).toHaveValue(''))
+  })
+
+  it('shows active deadline authorizations and allows revoking even without a pending draft', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.deadlineAuthorizations = [{
+      id: 1,
+      school_year_id: 1,
+      class_id: 10,
+      class_name: '10.º A',
+      authorized_by_membership_id: 2,
+      authorized_by_name: 'Diretor Pedro',
+      authorized_at: '2026-03-10T14:30:00Z',
+    }]
+    mocks.revokeDeadlineAuthorization.mockResolvedValue(undefined)
+
+    renderPage()
+
+    const list = screen.getByTestId('deadline-authorizations-list')
+    expect(list).toHaveTextContent('10.º A')
+    expect(list).toHaveTextContent('Diretor Pedro')
+    expect(list).not.toHaveTextContent(/invalida a proposta pendente/i)
+
+    fireEvent.click(screen.getByTestId('revoke-authorization-10'))
+    await waitFor(() => {
+      expect(mocks.revokeDeadlineAuthorization).toHaveBeenCalledWith(10)
+    })
   })
 })

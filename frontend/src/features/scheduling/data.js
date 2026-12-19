@@ -206,3 +206,51 @@ export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null
     enabled,
   })
 }
+
+export const useDeadlineAuthorizations = (enabled = true) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  const { isLoaded } = useAuth()
+  return useQuery({
+    queryKey: orgQueryKey('scheduler-deadline-authorizations', orgId),
+    queryFn: async () => apiClient.get('/scheduler/deadline-authorizations'),
+    enabled: Boolean(orgId) && isLoaded && enabled,
+    ...DYNAMIC_OPTS,
+  })
+}
+
+export const useGrantDeadlineAuthorizations = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (classIds) => apiClient.post('/scheduler/deadline-authorizations', {
+      class_ids: classIds,
+    }),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, [
+        'scheduler-deadline-authorizations',
+        'scheduler-status',
+        'scheduler-current-draft',
+      ])
+    },
+  })
+}
+
+export const useRevokeDeadlineAuthorization = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (classId) => apiClient.delete(`/scheduler/deadline-authorizations/${classId}`),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, [
+        'scheduler-deadline-authorizations',
+        'scheduler-status',
+        'scheduler-current-draft',
+      ])
+    },
+  })
+}

@@ -11,12 +11,41 @@ vi.mock('../features/scheduling/data', () => ({
 describe('GenerationStatusPanel', () => {
   afterEach(cleanup)
 
-  it('explains that an inconclusive search is not an impossibility', () => {
-    useScheduleTaskStatus.mockReturnValue({ data: { status: 'INCONCLUSIVE' } })
+  it('explains that an inconclusive search stopped early without blaming classes', () => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: {
+        status: 'INCONCLUSIVE',
+        diagnostics: [
+          { code: 'INSUFFICIENT_CLASS_TIME', minimum_missing_minutes: 120, class_id: 5, class_name: 'TGEI 25/28', course_id: 7 },
+          { code: 'INSUFFICIENT_TEACHER_TIME', minimum_missing_minutes: 60, teacher_id: 7, teacher_name: 'Ana Silva' },
+        ],
+      },
+    })
 
-    render(<GenerationStatusPanel jobId={13} />)
+    render(
+      <MemoryRouter>
+        <GenerationStatusPanel jobId={13} />
+      </MemoryRouter>,
+    )
 
+    expect(screen.getByText(/O cálculo parou antes de acabar/i)).toBeInTheDocument()
+    expect(screen.getByText(/Gere outra vez/i)).toBeInTheDocument()
     expect(screen.getByText(/não significa que o horário seja impossível/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Turmas sem tempo suficiente/i)).toBeNull()
+    expect(screen.queryByText(/Professores sem tempo suficiente/i)).toBeNull()
+    expect(screen.queryByText(/TGEI 25\/28/)).toBeNull()
+  })
+
+  it('shows a partial success banner when SUCCEEDED has result_code PARTIAL', () => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'SUCCEEDED', result_code: 'PARTIAL' },
+      isLoading: false,
+    })
+
+    render(<GenerationStatusPanel jobId={130} />)
+
+    expect(screen.getByText(/Horário gerado com horas por colocar/i)).toBeInTheDocument()
+    expect(screen.getByText(/Reveja a proposta abaixo/i)).toBeInTheDocument()
   })
 
   it('explains an availability conflict with protected lessons and links to configuration', () => {
