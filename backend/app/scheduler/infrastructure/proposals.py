@@ -9,6 +9,7 @@ the current data is marked STALE and never approved silently.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -23,6 +24,8 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.diagnostics import unplaced_cause_map
+from app.scheduler.domain.projection import UnplacedModule
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -32,6 +35,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerProposalV1,
     SchedulerRecoveryReservationV1,
+    SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.planned_credit import settle_past_lessons
@@ -208,6 +212,96 @@ async def _sibling_assignments(
         for assignment_id, _ in members
         for sibling_id, teacher_id in members
     }
+
+
+def _persist_unplaced(
+    db: AsyncSession,
+    *,
+    organization_id: int,
+    school_year_id: int,
+    version_id: int,
+    bundle: SnapshotBundle,
+    candidate: CandidateSchedule,
+    payload: ProposalPayload,
+    unit_key_by_id: Mapping[int, str],
+    now_utc: datetime,
+) -> None:
+    """Persist unplaced curricular modules expanded to real per-class assignment FKs (W09)."""
+    if not candidate.unplaced:
+        return
+    cause_by_key = {
+        (row["assignment_id"], row["module_id"]): row["cause_code"]
+        for row in payload.metrics.get("unplaced") or ()
+        if isinstance(row, Mapping)
+        and "assignment_id" in row
+        and "module_id" in row
+        and isinstance(row.get("cause_code"), str)
+    }
+    fallback_causes = None
+    for entry in candidate.unplaced:
+        accounting_ids = bundle.unit_accounting.get(entry.assignment_id) or (entry.assignment_id,)
+        unit_key = unit_key_by_id.get(entry.assignment_id)
+        if unit_key is None:
+            raise ValueError("An unplaced module lost its teaching-unit key during persistence.")
+        cause_code = cause_by_key.get((entry.assignment_id, entry.module_id))
+        if cause_code is None:
+            if fallback_causes is None:
+                fallback_causes = unplaced_cause_map(bundle.snapshot, candidate, bundle.periods)
+            cause_code = fallback_causes[(entry.assignment_id, entry.module_id)].value
+        for accounting_id in accounting_ids:
+            db.add(
+                SchedulerVersionUnplacedV1(
+                    organization_id=organization_id,
+                    school_year_id=school_year_id,
+                    version_id=version_id,
+                    assignment_id=accounting_id,
+                    teaching_unit_key=unit_key,
+                    module_id=entry.module_id,
+                    unplaced_minutes=entry.minutes,
+                    cause_code=cause_code,
+                    created_at=now_utc,
+                )
+            )
+
+
+async def _load_version_unplaced(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    version_id: int,
+    bundle: SnapshotBundle,
+) -> tuple[UnplacedModule, ...]:
+    """Reconstruct unit-level UnplacedModule entries and verify joint sibling consistency (W09)."""
+    rows = (
+        await db.scalars(
+            select(SchedulerVersionUnplacedV1)
+            .where(
+                SchedulerVersionUnplacedV1.organization_id == organization_id,
+                SchedulerVersionUnplacedV1.school_year_id == school_year_id,
+                SchedulerVersionUnplacedV1.version_id == version_id,
+            )
+            .order_by(SchedulerVersionUnplacedV1.id)
+        )
+    ).all()
+    if not rows:
+        return ()
+    grouped: dict[tuple[str, int], list[SchedulerVersionUnplacedV1]] = defaultdict(list)
+    for row in rows:
+        grouped[(row.teaching_unit_key, row.module_id)].append(row)
+    reconstructed: list[UnplacedModule] = []
+    for (unit_key, module_id), group in grouped.items():
+        unit_id = bundle.unit_keys.get(unit_key)
+        if unit_id is None:
+            raise ValueError("An unplaced row references an unknown teaching-unit key.")
+        expected_assignments = set(bundle.unit_accounting.get(unit_id) or (unit_id,))
+        actual_assignments = {row.assignment_id for row in group}
+        if actual_assignments != expected_assignments:
+            raise ValueError("Unplaced sibling rows do not match their teaching-unit members.")
+        minutes_values = {row.unplaced_minutes for row in group}
+        if len(minutes_values) != 1:
+            raise ValueError("Unplaced sibling rows disagree on unplaced minutes.")
+        reconstructed.append(UnplacedModule(unit_id, module_id, group[0].unplaced_minutes))
+    return tuple(reconstructed)
 
 
 async def persist_proposal(
@@ -403,6 +497,17 @@ async def persist_proposal(
                 minutes=allocation.minutes,
             )
         )
+    _persist_unplaced(
+        db,
+        organization_id=organization_id,
+        school_year_id=state.school_year_id,
+        version_id=version.id,
+        bundle=bundle,
+        candidate=candidate,
+        payload=payload,
+        unit_key_by_id=unit_key_by_id,
+        now_utc=now_utc,
+    )
     pending = await db.scalar(
         select(SchedulerProposalV1)
         .where(
@@ -436,8 +541,13 @@ async def persist_proposal(
     state.last_completed_planning_revision = job.planning_revision_used
     state.last_successful_generation_at = now_utc
     stop_reason = payload.metrics.get("stop_reason")
+    result_code = payload.metrics.get("result_code")
     job.status = "SUCCEEDED"
-    job.result_code = "COMPLETE"
+    job.result_code = (
+        result_code
+        if isinstance(result_code, str) and result_code
+        else ("PARTIAL" if candidate.unplaced else "COMPLETE")
+    )
     job.stop_reason = stop_reason if isinstance(stop_reason, str) else None
     job.finished_at = now_utc
     await db.flush()
@@ -575,7 +685,21 @@ async def _validate_approval_candidate(
         zone=ZoneInfo(bundle.snapshot.timezone_name),
         **context,
     )
-    report = validate_candidate(bundle.snapshot, CandidateSchedule(plannable))
+    try:
+        unplaced = await _load_version_unplaced(
+            db, organization_id, proposal.school_year_id, version.id, bundle
+        )
+    except ValueError as exc:
+        await _mark_stale(
+            db, organization_id, proposal, reason="VALIDATION_FAILED", now_utc=now_utc, job=job
+        )
+        await db.commit()
+        raise ProposalConflict(
+            "proposal_stale",
+            "A proposta já não cumpre as condições atuais. Gere uma nova proposta.",
+            context={"proposal_status": "STALE"},
+        ) from exc
+    report = validate_candidate(bundle.snapshot, CandidateSchedule(plannable, unplaced=unplaced))
     if not report.valid:
         await _mark_stale(
             db, organization_id, proposal, reason="VALIDATION_FAILED", now_utc=now_utc, job=job

@@ -23,8 +23,10 @@ from app.scheduler.infrastructure.jobs import count_pending_reviews, queue_posit
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
     JOB_TERMINAL_STATUSES,
+    CurricularAssignment,
     SchedulerJobV1,
     SchedulerProposalV1,
+    SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.progress import load_active_version_id
 
@@ -88,7 +90,11 @@ async def _eligibility(
                 None if last_success is None else last_success.astimezone(zone).date()
             ),
             last_attempt_incomplete=(
-                latest_terminal is not None and latest_terminal.status != "SUCCEEDED"
+                latest_terminal is not None
+                and (
+                    latest_terminal.status != "SUCCEEDED"
+                    or latest_terminal.result_code == "PARTIAL"
+                )
             ),
             active_job=active_job is not None,
             pending_reviews=await count_pending_reviews(db, organization_id, year.id),
@@ -119,7 +125,177 @@ async def _job_summary(db: AsyncSession, job: SchedulerJobV1) -> dict:
     }
 
 
-def _proposal_summary(
+async def _proposal_unplaced_modules(
+    db: AsyncSession,
+    organization_id: int,
+    proposal: SchedulerProposalV1,
+    metrics: dict,
+) -> list[dict]:
+    """Load persisted unplaced items (falling back to metrics_json) and enrich tenant-scoped names."""
+    raw_items: list[dict] = []
+    if proposal.version_id is not None:
+        db_rows = (
+            await db.scalars(
+                select(SchedulerVersionUnplacedV1)
+                .where(
+                    SchedulerVersionUnplacedV1.organization_id == organization_id,
+                    SchedulerVersionUnplacedV1.school_year_id == proposal.school_year_id,
+                    SchedulerVersionUnplacedV1.version_id == proposal.version_id,
+                )
+                .order_by(SchedulerVersionUnplacedV1.id)
+            )
+        ).all()
+        if db_rows:
+            assignment_ids = {row.assignment_id for row in db_rows}
+            assignment_info = {
+                row[0]: (row[1], row[2], row[3])
+                for row in (
+                    await db.execute(
+                        select(
+                            CurricularAssignment.id,
+                            CurricularAssignment.class_id,
+                            CurricularAssignment.subject_id,
+                            CurricularAssignment.teacher_id,
+                        ).where(
+                            CurricularAssignment.organization_id == organization_id,
+                            CurricularAssignment.id.in_(assignment_ids),
+                        )
+                    )
+                ).all()
+            }
+            for row in db_rows:
+                class_id, subject_id, teacher_id = assignment_info.get(
+                    row.assignment_id, (None, None, None)
+                )
+                raw_items.append(
+                    {
+                        "assignment_id": row.assignment_id,
+                        "teaching_unit_key": row.teaching_unit_key,
+                        "class_id": class_id,
+                        "subject_id": subject_id,
+                        "teacher_id": teacher_id,
+                        "module_id": row.module_id,
+                        "unplaced_minutes": row.unplaced_minutes,
+                        "cause_code": row.cause_code,
+                    }
+                )
+    if not raw_items:
+        for row in metrics.get("unplaced") or ():
+            if not isinstance(row, dict):
+                continue
+            assignment_id = row.get("assignment_id")
+            module_id = row.get("module_id")
+            minutes = row.get("minutes")
+            cause_code = row.get("cause_code")
+            if (
+                assignment_id is None
+                or module_id is None
+                or minutes is None
+                or not isinstance(cause_code, str)
+            ):
+                continue
+            class_ids = list(row.get("class_ids") or ()) or [None]
+            for class_id in class_ids:
+                raw_items.append(
+                    {
+                        "assignment_id": assignment_id,
+                        "teaching_unit_key": None,
+                        "class_id": class_id,
+                        "subject_id": row.get("subject_id"),
+                        "teacher_id": row.get("teacher_id"),
+                        "module_id": module_id,
+                        "unplaced_minutes": minutes,
+                        "cause_code": cause_code,
+                    }
+                )
+    if not raw_items:
+        return []
+    class_ids = {item["class_id"] for item in raw_items if item["class_id"] is not None}
+    subject_ids = {item["subject_id"] for item in raw_items if item["subject_id"] is not None}
+    teacher_ids = {item["teacher_id"] for item in raw_items if item["teacher_id"] is not None}
+    module_ids = {item["module_id"] for item in raw_items if item["module_id"] is not None}
+
+    class_info: dict[int, tuple[str | None, int | None]] = {}
+    if class_ids:
+        class_info = {
+            row[0]: (row[1], row[2])
+            for row in (
+                await db.execute(
+                    select(models.Class.id, models.Class.name, models.Class.course_id).where(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id.in_(class_ids),
+                    )
+                )
+            ).all()
+        }
+    subject_names: dict[int, str] = {}
+    if subject_ids:
+        subject_names = {
+            row[0]: row[1]
+            for row in (
+                await db.execute(
+                    select(models.Subject.id, models.Subject.name).where(
+                        models.Subject.organization_id == organization_id,
+                        models.Subject.id.in_(subject_ids),
+                    )
+                )
+            ).all()
+        }
+    teacher_names: dict[int, str] = {}
+    if teacher_ids:
+        teacher_names = {
+            row[0]: row[1]
+            for row in (
+                await db.execute(
+                    select(models.Teacher.id, models.Teacher.name).where(
+                        models.Teacher.organization_id == organization_id,
+                        models.Teacher.id.in_(teacher_ids),
+                    )
+                )
+            ).all()
+        }
+    module_names: dict[int, str] = {}
+    if module_ids:
+        module_names = {
+            row[0]: row[1]
+            for row in (
+                await db.execute(
+                    select(models.Module.id, models.Module.name).where(
+                        models.Module.organization_id == organization_id,
+                        models.Module.id.in_(module_ids),
+                    )
+                )
+            ).all()
+        }
+    enriched: list[dict] = []
+    for item in raw_items:
+        class_id = item["class_id"]
+        class_name, course_id = (
+            class_info.get(class_id, (None, None)) if class_id is not None else (None, None)
+        )
+        enriched.append(
+            {
+                "assignment_id": item["assignment_id"],
+                "teaching_unit_key": item["teaching_unit_key"],
+                "class_id": class_id,
+                "class_name": class_name,
+                "course_id": course_id,
+                "subject_id": item["subject_id"],
+                "subject_name": subject_names.get(item["subject_id"]),
+                "teacher_id": item["teacher_id"],
+                "teacher_name": teacher_names.get(item["teacher_id"]),
+                "module_id": item["module_id"],
+                "module_name": module_names.get(item["module_id"]),
+                "unplaced_minutes": item["unplaced_minutes"],
+                "cause_code": item["cause_code"],
+            }
+        )
+    return enriched
+
+
+async def _proposal_summary(
+    db: AsyncSession,
+    organization_id: int,
     proposal: SchedulerProposalV1,
     *,
     state: models.SchedulerSchoolYearState | None,
@@ -138,6 +314,28 @@ def _proposal_summary(
     evidence = metrics.get("evidence") or {}
     stages = list(evidence.get("stages") or ())
     certified = int(evidence.get("certified_stages") or 0)
+    unplaced_modules = await _proposal_unplaced_modules(db, organization_id, proposal, metrics)
+    result_code = metrics.get("result_code") or ("PARTIAL" if unplaced_modules else "COMPLETE")
+    if metrics.get("unplaced_total_minutes") is not None:
+        unplaced_total_minutes = int(metrics["unplaced_total_minutes"])
+    elif unplaced_modules:
+        seen_units: dict[tuple[object, int], int] = {}
+        for item in unplaced_modules:
+            key = (item["teaching_unit_key"] or item["assignment_id"], item["module_id"])
+            seen_units.setdefault(key, int(item["unplaced_minutes"]))
+        unplaced_total_minutes = sum(seen_units.values())
+    else:
+        unplaced_total_minutes = 0
+    raw_incomplete = metrics.get("incomplete_class_ids")
+    incomplete_class_ids = (
+        [int(class_id) for class_id in raw_incomplete]
+        if raw_incomplete is not None
+        else sorted({item["class_id"] for item in unplaced_modules if item["class_id"] is not None})
+    )
+    extra_school_days_by_class = {
+        int(class_id): int(days)
+        for class_id, days in (metrics.get("extra_school_days_by_class") or {}).items()
+    }
     return {
         "proposal_id": proposal.id,
         "status": proposal.status,
@@ -159,6 +357,11 @@ def _proposal_summary(
             "claims_optimum": bool(stages) and certified == len(stages),
             "policy_version": metrics.get("policy_version") or proposal.policy_version,
         },
+        "result_code": result_code,
+        "unplaced_total_minutes": unplaced_total_minutes,
+        "unplaced_modules": unplaced_modules,
+        "incomplete_class_ids": incomplete_class_ids,
+        "extra_school_days_by_class": extra_school_days_by_class,
     }
 
 
@@ -239,7 +442,13 @@ async def scheduler_status(db: AsyncSession, organization_id: int, *, now_utc: d
         "pending_proposal": (
             None
             if proposal is None
-            else _proposal_summary(proposal, state=state, active_version_id=active_version_id)
+            else await _proposal_summary(
+                db,
+                organization_id,
+                proposal,
+                state=state,
+                active_version_id=active_version_id,
+            )
         ),
     }
 
@@ -402,7 +611,13 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     if proposal is None:
         return None
     active_version_id = await load_active_version_id(db, organization_id, year.id)
-    summary = _proposal_summary(proposal, state=state, active_version_id=active_version_id)
+    summary = await _proposal_summary(
+        db,
+        organization_id,
+        proposal,
+        state=state,
+        active_version_id=active_version_id,
+    )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
     return summary

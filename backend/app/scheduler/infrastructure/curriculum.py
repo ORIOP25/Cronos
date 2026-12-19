@@ -29,6 +29,7 @@ from app.scheduler.infrastructure.models import (
     CurricularRequirement,
     SchedulerLessonV1,
     SchedulerRecoveryReservationV1,
+    SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.occurrences import raise_moved_debt, release_moved_debt
 from app.scheduler.infrastructure.progress import (
@@ -195,6 +196,7 @@ async def _assignment_has_history(
         (CurricularExecution, CurricularExecution.assignment_id),
         (CurricularDebt, CurricularDebt.assignment_id),
         (SchedulerRecoveryReservationV1, SchedulerRecoveryReservationV1.assignment_id),
+        (SchedulerVersionUnplacedV1, SchedulerVersionUnplacedV1.assignment_id),
         (
             models.OperationalScheduleBlock,
             models.OperationalScheduleBlock.substitute_curricular_assignment_id,
