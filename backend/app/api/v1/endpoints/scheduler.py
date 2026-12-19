@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
@@ -22,6 +22,7 @@ from app.scheduler.infrastructure.proposals import (
     reject_proposal,
 )
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
+from app.services import scheduler_deadline_authorization_service
 
 logger = structlog.get_logger(__name__)
 
@@ -284,3 +285,57 @@ async def reject_proposal_endpoint(
         "status": "REJECTED",
         "rejected_at": result.rejected_at,
     }
+
+
+@router.get(
+    "/deadline-authorizations",
+    response_model=schemas.SchedulerDeadlineAuthorizationListRead,
+)
+async def list_deadline_authorizations(
+    db: deps.DbSession,
+    current_user: deps.ActiveActor,
+) -> dict:
+    """List classes authorized to be scheduled past preferred_end_date."""
+    items = await scheduler_deadline_authorization_service.list_authorizations(
+        db, current_user.organization_id
+    )
+    return {"items": items}
+
+
+@router.post(
+    "/deadline-authorizations",
+    response_model=schemas.SchedulerDeadlineAuthorizationListRead,
+    responses={404: {"description": "Class or active school year not found"}},
+)
+async def grant_deadline_authorizations(
+    payload: schemas.SchedulerDeadlineAuthorizationCreate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> dict:
+    """Idempotently authorize classes to be scheduled past preferred_end_date."""
+    items = await scheduler_deadline_authorization_service.grant_authorizations(
+        db,
+        current_user.organization_id,
+        payload.class_ids,
+        authorized_by_membership_id=current_user.membership_id,
+    )
+    return {"items": items}
+
+
+@router.delete(
+    "/deadline-authorizations/{class_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "Deadline authorization not found"}},
+)
+async def revoke_deadline_authorization(
+    class_id: int,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> None:
+    """Revoke a class authorization without altering past/given lessons."""
+    await scheduler_deadline_authorization_service.revoke_authorization(
+        db,
+        current_user.organization_id,
+        class_id,
+        revoked_by_membership_id=current_user.membership_id,
+    )

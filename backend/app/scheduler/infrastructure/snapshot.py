@@ -76,6 +76,7 @@ from app.scheduler.domain.teaching_units import (
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
+    SchedulerClassDeadlineAuthorization,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
@@ -219,6 +220,16 @@ async def load_snapshot(
             "INVALID_TIMEZONE", "O fuso horário da escola é inválido."
         ) from exc
 
+    authorized_ids = frozenset(
+        (
+            await db.scalars(
+                select(SchedulerClassDeadlineAuthorization.class_id).where(
+                    SchedulerClassDeadlineAuthorization.organization_id == organization_id,
+                    SchedulerClassDeadlineAuthorization.school_year_id == year.id,
+                )
+            )
+        ).all()
+    )
     calendar = await _load_calendar(
         db,
         organization_id,
@@ -226,6 +237,7 @@ async def load_snapshot(
         strategy=strategy,
         school_today=now_utc.astimezone(zone).date(),
         grid_version_id=grid_version_id,
+        has_authorized_classes=bool(authorized_ids),
     )
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
     constraints = await _load_constraint_policy(db, organization_id)
@@ -361,6 +373,7 @@ async def load_snapshot(
             teacher_presence=teacher_presence,
             home_rooms=home_rooms,
             priority_weights=school_priority_weights(priority_levels),
+            authorized_after_preferred_class_ids=authorized_ids,
             reserved_lesson_ids=frozenset(base_lesson_ids).difference(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
@@ -651,6 +664,7 @@ async def _load_calendar(
     strategy: SchedulingStrategy,
     school_today: date,
     grid_version_id: int | None = None,
+    has_authorized_classes: bool = False,
 ) -> _CalendarData:
     timeslots = await _resolve_grid_blocks(
         db,
@@ -666,9 +680,9 @@ async def _load_calendar(
     slots = tuple(GridSlot(row.day_of_week, row.start_time, row.end_time) for row in timeslots)
     blocked, class_blocked = await _load_blocked_dates(db, organization_id, year.start_date.year)
     limit = (
-        year.preferred_end_date
-        if strategy is SchedulingStrategy.COMPLETE_GENERATION
-        else year.hard_end_date
+        year.hard_end_date
+        if strategy is SchedulingStrategy.ADAPTIVE_RECOVERY or has_authorized_classes
+        else year.preferred_end_date
     )
     if limit is None:
         raise SnapshotConfigurationError(

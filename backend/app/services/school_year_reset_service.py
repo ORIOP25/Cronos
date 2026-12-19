@@ -4,13 +4,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.infrastructure.models import (
     JOB_ACTIVE_STATUSES,
     CurricularAssignment,
+    SchedulerClassDeadlineAuthorization,
     SchedulerJobV1,
     SchedulerProposalV1,
     SchedulerVersionV1,
@@ -206,6 +207,14 @@ class SchoolYearResetService:
             )
             rejected_grid_versions = rejected.rowcount or 0
         summary["v1_grid_versions_rejected"] = rejected_grid_versions
+
+        deleted_authorizations = await self._db.execute(
+            delete(SchedulerClassDeadlineAuthorization).where(
+                SchedulerClassDeadlineAuthorization.organization_id == organization_id,
+                SchedulerClassDeadlineAuthorization.school_year_id == school_year_id,
+            )
+        )
+        summary["v1_deadline_authorizations_deleted"] = deleted_authorizations.rowcount or 0
 
         reversed_executions, settled_minutes = await self._reverse_v1_progress(
             organization_id,
