@@ -564,7 +564,7 @@ Do not promise that later dates resolve room or teacher conflicts without valida
 
 ### Partial schedules and the per-class deadline
 
-`PARTIAL` is a terminal outcome (`OUTCOME_PARTIAL` in [results](../../backend/app/scheduler/domain/results.py)) next to `COMPLETE`, `INFEASIBLE` and `INCONCLUSIVE`.
+`PARTIAL` is a terminal outcome (`OUTCOME_PARTIAL`; [results](../../backend/app/scheduler/domain/results.py) lists every outcome).
 A partial candidate carries `CandidateSchedule.unplaced`: one `UnplacedModule` (assignment, module, minutes) for each module whose minutes no lesson covers.
 The validator accepts it only when the placed slices plus the unplaced minutes cover every module requirement exactly and every other rule holds for the lessons that exist.
 A candidate whose `unplaced` is empty is `COMPLETE`; the application never returns `PARTIAL` without unplaced minutes.
@@ -575,18 +575,20 @@ With it, the search runs in this order:
 
 1. A complete constructive schedule, then the exact annual and detailed search.
 2. A partial constructive schedule, only when the search proves that no complete schedule exists or the aggregate capacity check proves a deficit. The aggregate route skips the complete search.
-3. A timeout, a cancellation or an exhausted search without that proof stays `INCONCLUSIVE` or `CANCELLED`. Time running out never becomes `PARTIAL`, and no class is blamed for it.
+3. A search that runs out of time or rounds without proving infeasibility stays `INCONCLUSIVE`, and a cancelled one stays `CANCELLED`. Time running out never becomes `PARTIAL`, and no class is blamed for it.
 
-The partial construction shares the available periods between the classes that cannot all finish: it serves first the class with the highest ratio of unplaced to initial minutes, and alternates between classes on ties.
-The fairness rule therefore spreads the deficit by proportion, not by order of the classes or of the modules (`_fairness_key` in [constructive.py](../../backend/app/scheduler/infrastructure/constructive.py)).
+The partial construction shares the available periods between the classes that cannot all finish, by the ratio of unplaced to initial minutes of each class.
+In the period-by-period model, `_fairness_ratios` and `_fairness_levels` rank the ratios densely: equal ratios share a level, the neediest class gets the highest level, and the school value decides within a level.
+The sequential paths use `_fairness_key`: the highest ratio goes first and classes alternate on ties.
+Both spread the deficit by proportion, not by order of the classes or of the modules (see [constructive.py](../../backend/app/scheduler/infrastructure/constructive.py)).
 
 `PlanningSnapshot.authorized_after_preferred_class_ids` sets the last school date of each assignment (`assignment_end_date`).
 `None` keeps the legacy rule: complete generation ends every class at the preferred end date and recovery ends at the hard end date.
 A set, even an empty one, applies the rule per class: an assignment whose classes are all in the set may use the days up to the hard end date, and every other assignment stops at the preferred end date.
 Authorizing the classes that do not fit by the preferred end date turns a `PARTIAL` result into `COMPLETE` when they fit by the hard end date.
 
-[`lab/pilot_shape.py`](../../backend/app/scheduler/lab/pilot_shape.py) builds a school with the shape of the pilot school at any class count from six: joint pairs, several teachers per subject, class-subjects split between two teachers, and classes that need more hours than the grid gives them before the preferred end date.
-[`test_scheduler_partial_scale_v1.py`](../../backend/tests/unit/test_scheduler_partial_scale_v1.py) proves the outcome at six classes in the fast corpus and, under `slow_solver`, at 36 classes against the production time limit (`SCHEDULER_V1_JOB_TIMEOUT_SECONDS`) and the memory ceiling of the server memory audit.
+[`lab/pilot_shape.py`](../../backend/app/scheduler/lab/pilot_shape.py) builds a school with the shape of the pilot school and its real annual load at any class count from six: joint pairs, several teachers per subject, class-subjects split between two teachers, and classes that need more hours than the grid gives them before the preferred end date but fit by the hard end date.
+[`test_scheduler_partial_scale_v1.py`](../../backend/tests/unit/test_scheduler_partial_scale_v1.py) proves the outcome at six classes in the fast corpus and, under `slow_solver`, at 36 classes against the production time limit (`SCHEDULER_V1_JOB_TIMEOUT_SECONDS`) and a memory limit below the OOM peak of the server memory audit. The 36-class run happens in a spawned child process, and its wall time, peak memory, unplaced minutes and route are recorded as junit properties.
 
 ### Global queue and execution
 
