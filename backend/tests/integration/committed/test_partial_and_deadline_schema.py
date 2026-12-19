@@ -112,7 +112,7 @@ class TestPartialAndDeadlineDatabaseContracts:
             school_year_id=seed_a.year.id,
             version_id=version_a.id,
             assignment_id=seed_a.assignment.id,
-            teaching_unit_key=f"A:{seed_a.assignment.id}",
+            teaching_unit_key="J:1:0",
             module_id=seed_a.module.id,
             unplaced_minutes=120,
             cause_code="INSUFFICIENT_TIME",
@@ -120,7 +120,7 @@ class TestPartialAndDeadlineDatabaseContracts:
         db_session.add(row)
         await db_session.flush()
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError) as dup_exc:
             async with db_session.begin_nested():
                 db_session.add(
                     SchedulerVersionUnplacedV1(
@@ -128,13 +128,38 @@ class TestPartialAndDeadlineDatabaseContracts:
                         school_year_id=seed_a.year.id,
                         version_id=version_a.id,
                         assignment_id=seed_a.assignment.id,
-                        teaching_unit_key=f"A:{seed_a.assignment.id}",
+                        teaching_unit_key="J:1:0",
                         module_id=seed_a.module.id,
                         unplaced_minutes=60,
                         cause_code="INSUFFICIENT_TIME",
                     )
                 )
                 await db_session.flush()
+        assert "uq_scheduler_version_unplaced_v1_item" in str(dup_exc.value)
+
+        # Same (org, version, assignment, module) with a distinct teaching_unit_key is allowed
+        # (e.g. joint unit J:1:0 + trailing class unit D:<asg>:0 on the same module).
+        db_session.add(
+            SchedulerVersionUnplacedV1(
+                organization_id=seed_a.organization.id,
+                school_year_id=seed_a.year.id,
+                version_id=version_a.id,
+                assignment_id=seed_a.assignment.id,
+                teaching_unit_key=f"D:{seed_a.assignment.id}:0",
+                module_id=seed_a.module.id,
+                unplaced_minutes=60,
+                cause_code="INSUFFICIENT_TIME",
+            )
+        )
+        await db_session.flush()
+        distinct_units = (
+            await db_session.scalars(
+                select(SchedulerVersionUnplacedV1.teaching_unit_key).where(
+                    SchedulerVersionUnplacedV1.version_id == version_a.id
+                )
+            )
+        ).all()
+        assert set(distinct_units) == {"J:1:0", f"D:{seed_a.assignment.id}:0"}
 
         # Clear pre-existing child rows so RESTRICT asserts our new FKs specifically.
         await db_session.execute(

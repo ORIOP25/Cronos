@@ -854,6 +854,7 @@ class SchedulerVersionUnplacedV1(Base):
             "organization_id",
             "version_id",
             "assignment_id",
+            "teaching_unit_key",
             "module_id",
             name="uq_scheduler_version_unplaced_v1_item",
         ),
