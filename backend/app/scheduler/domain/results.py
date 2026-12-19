@@ -13,6 +13,7 @@ from app.scheduler.domain.candidate import CandidateSchedule
 from app.scheduler.domain.quality import InitialQualityMetrics, SearchEvidence
 
 OUTCOME_COMPLETE = "COMPLETE"
+OUTCOME_PARTIAL = "PARTIAL"
 OUTCOME_INFEASIBLE = "INFEASIBLE"
 OUTCOME_INCONCLUSIVE = "INCONCLUSIVE"
 OUTCOME_CANCELLED = "CANCELLED"

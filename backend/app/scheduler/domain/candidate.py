@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.priorities import PriorityWeights
-from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
 
 
 class SchedulingStrategy(StrEnum):
@@ -666,6 +666,7 @@ class PlanningSnapshot:
     home_rooms: tuple[HomeRoom, ...] = ()
     reserved_lesson_ids: frozenset[int] = frozenset()
     priority_weights: PriorityWeights | None = None
+    authorized_after_preferred_class_ids: frozenset[int] | None = None
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -728,6 +729,16 @@ class PlanningSnapshot:
             raise ValueError("The lunch rule must be a LunchRule when present.")
         if self.priority_weights is not None and type(self.priority_weights) is not PriorityWeights:
             raise ValueError("Priority weights must be PriorityWeights when present.")
+        if self.authorized_after_preferred_class_ids is not None:
+            if type(self.authorized_after_preferred_class_ids) is not frozenset:
+                raise ValueError(
+                    "Authorized after-preferred class IDs must be a frozenset or None."
+                )
+            if any(
+                type(class_id) is not int or class_id <= 0
+                for class_id in self.authorized_after_preferred_class_ids
+            ):
+                raise ValueError("Authorized after-preferred class IDs must be positive integers.")
         if type(self.teacher_presence) is not tuple or any(
             type(row) is not TeacherPresenceRule for row in self.teacher_presence
         ):
@@ -824,11 +835,46 @@ class PlanningSnapshot:
     ) -> tuple[Unavailability, ...]:
         return self._soft_unavailable_days.get((resource_type.value, resource_id, school_date), ())
 
+    def assignment_end_date(self, assignment: Assignment) -> date:
+        """Latest school date allowed for editable lessons of this assignment."""
+        if self.authorized_after_preferred_class_ids is None:
+            return (
+                self.preferred_end_date
+                if self.strategy is SchedulingStrategy.COMPLETE_GENERATION
+                else self.hard_end_date
+            )
+        if all(
+            class_id in self.authorized_after_preferred_class_ids
+            for class_id in assignment.class_ids
+        ):
+            return self.hard_end_date
+        return self.preferred_end_date
+
 
 @dataclass(frozen=True)
 class CandidateSchedule:
     lessons: tuple[ScheduledLesson, ...]
+    unplaced: tuple[UnplacedModule, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.lessons) is not tuple:
             raise ValueError("Candidate lessons must be a tuple.")
+        if type(self.unplaced) is not tuple or any(
+            type(item) is not UnplacedModule for item in self.unplaced
+        ):
+            raise ValueError("Candidate unplaced modules must be a tuple of UnplacedModule values.")
+        keys = [(item.assignment_id, item.module_id) for item in self.unplaced]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Candidate unplaced modules must be unique per assignment and module.")
+
+
+def incomplete_class_ids(
+    snapshot: PlanningSnapshot, candidate: CandidateSchedule
+) -> tuple[int, ...]:
+    """Sorted class IDs belonging to any assignment with unplaced minutes."""
+    classes: set[int] = set()
+    for entry in candidate.unplaced:
+        assignment = snapshot.assignment_for(entry.assignment_id)
+        if assignment is not None:
+            classes.update(assignment.class_ids)
+    return tuple(sorted(classes))

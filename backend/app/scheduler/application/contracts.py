@@ -78,30 +78,41 @@ class RepairSummary:
     """Recovery impact: excess over the preference and real physical changes."""
 
     completion_dates: Mapping[int, date]
-    latest_completion_date: date
+    latest_completion_date: date | None
     preferred_end_date: date
     hard_end_date: date
     classes_after_preferred: tuple[int, ...]
     excess_days: int
     disruption_cost: int
     changed_lessons: int
+    incomplete_class_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.completion_dates or type(self.latest_completion_date) is not date:
-            raise ValueError("A repair summary needs dated completions.")
-        if max(self.completion_dates.values()) != self.latest_completion_date:
-            raise ValueError("The repair latest completion must be the maximum completion.")
         if self.preferred_end_date > self.hard_end_date:
             raise ValueError("The hard limit must not precede the preference.")
-        after = tuple(
-            sorted(
-                class_id
-                for class_id, day in self.completion_dates.items()
-                if day > self.preferred_end_date
+        if set(self.incomplete_class_ids) & set(self.completion_dates):
+            raise ValueError("Incomplete classes cannot have completion dates.")
+        if not self.completion_dates:
+            if self.latest_completion_date is not None:
+                raise ValueError("Empty completion dates must have no latest completion date.")
+            if self.classes_after_preferred:
+                raise ValueError("Empty completion dates cannot have classes after preference.")
+            if self.excess_days != 0:
+                raise ValueError("Empty completion dates must have zero excess days.")
+        else:
+            if type(self.latest_completion_date) is not date:
+                raise ValueError("A repair summary needs dated completions.")
+            if max(self.completion_dates.values()) != self.latest_completion_date:
+                raise ValueError("The repair latest completion must be the maximum completion.")
+            after = tuple(
+                sorted(
+                    class_id
+                    for class_id, day in self.completion_dates.items()
+                    if day > self.preferred_end_date
+                )
             )
-        )
-        if after != self.classes_after_preferred:
-            raise ValueError("Classes after the preference must match the completion dates.")
+            if after != self.classes_after_preferred:
+                raise ValueError("Classes after the preference must match the completion dates.")
         if any(
             type(value) is not int or value < 0
             for value in (self.excess_days, self.disruption_cost, self.changed_lessons)
@@ -114,21 +125,41 @@ class CompletionReport:
     """Collective completion dates, margin and tested recoverability."""
 
     completion_dates: Mapping[int, date]
-    latest_completion_date: date
+    latest_completion_date: date | None
     preferred_end_date: date
-    margin_days: int
+    margin_days: int | None
     classes_after_preferred: tuple[int, ...]
     recovery: RecoveryAssessment
+    incomplete_class_ids: tuple[int, ...] = ()
+    hard_end_date: date | None = None
 
     def __post_init__(self) -> None:
-        if not self.completion_dates or type(self.latest_completion_date) is not date:
+        limit = self.preferred_end_date if self.hard_end_date is None else self.hard_end_date
+        if limit < self.preferred_end_date:
+            raise ValueError("The hard limit must not precede the preference.")
+        if set(self.incomplete_class_ids) & set(self.completion_dates):
+            raise ValueError("Incomplete classes cannot have completion dates.")
+        if not self.completion_dates:
+            if self.latest_completion_date is not None or self.margin_days is not None:
+                raise ValueError("Empty completion dates must have no latest date or margin.")
+            if self.classes_after_preferred:
+                raise ValueError("Empty completion dates cannot have classes after preference.")
+            return
+        if type(self.latest_completion_date) is not date:
             raise ValueError("A completion report needs dated completions.")
         if (
             max(self.completion_dates.values()) != self.latest_completion_date
-            or self.latest_completion_date > self.preferred_end_date
+            or self.latest_completion_date > limit
         ):
-            raise ValueError("The latest completion must be the preferred-limited maximum.")
+            raise ValueError("The latest completion must be the limit-bounded maximum.")
         if (self.preferred_end_date - self.latest_completion_date).days != self.margin_days:
             raise ValueError("The margin must be the distance to the preferred end date.")
-        if self.classes_after_preferred:
-            raise ValueError("An initial completion report cannot exceed the preference.")
+        after = tuple(
+            sorted(
+                class_id
+                for class_id, day in self.completion_dates.items()
+                if day > self.preferred_end_date
+            )
+        )
+        if after != self.classes_after_preferred:
+            raise ValueError("Classes after the preference must match the completion dates.")

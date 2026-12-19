@@ -19,9 +19,10 @@ from app.scheduler.domain.candidate import (
     CandidateSchedule,
     PlanningSnapshot,
     ScheduledLesson,
-    SchedulingStrategy,
     UnavailableResource,
+    UnplacedModule,
     continuous_break_minutes,
+    incomplete_class_ids,
 )
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 
@@ -188,13 +189,27 @@ def _check_curriculum(
     assignment: Assignment,
     lessons: Sequence[ScheduledLesson],
     violations: list[ValidationViolation],
+    *,
+    unplaced: Sequence[UnplacedModule] = (),
 ) -> None:
     modules = sorted(assignment.modules, key=lambda module: module.sequence)
     executed = _executed_or_fail(snapshot, assignment, violations)
     if executed is None:
         return
-    cursor = {module.module_id: executed.get(module.module_id, 0) for module in modules}
     required = {module.module_id: module.required_minutes for module in modules}
+    unplaced_by_module: dict[int, int] = {}
+    for entry in unplaced:
+        if entry.module_id not in required:
+            violations.append(
+                ValidationViolation(
+                    ValidationViolationCode.MODULE_MISMATCH,
+                    "An unplaced module entry references an unknown module.",
+                    assignment_id=assignment.assignment_id,
+                )
+            )
+            continue
+        unplaced_by_module[entry.module_id] = entry.minutes
+    cursor = {module.module_id: executed.get(module.module_id, 0) for module in modules}
     if any(cursor[module_id] > required[module_id] for module_id in required):
         violations.append(
             ValidationViolation(
@@ -258,11 +273,12 @@ def _check_curriculum(
                 return
             advance()
     for module in modules:
-        if cursor[module.module_id] != module.required_minutes:
+        leftover = unplaced_by_module.get(module.module_id, 0)
+        if cursor[module.module_id] + leftover != module.required_minutes:
             violations.append(
                 ValidationViolation(
                     ValidationViolationCode.MODULE_MISMATCH,
-                    "Curricular slices do not cover the module requirement.",
+                    "Curricular slices and unplaced minutes do not cover the module requirement.",
                     assignment_id=assignment.assignment_id,
                 )
             )
@@ -539,9 +555,9 @@ def lesson_violations(
             )
         )
     limit = (
-        snapshot.preferred_end_date
-        if snapshot.strategy is SchedulingStrategy.COMPLETE_GENERATION
-        else snapshot.hard_end_date
+        snapshot.hard_end_date
+        if lesson.lesson_id in protected_ids
+        else snapshot.assignment_end_date(assignment)
     )
     if (
         lesson.period.timezone_name != snapshot.timezone_name
@@ -690,9 +706,23 @@ def validate_candidate(
             )
         )
 
+    unplaced_by_assignment: dict[int, list[UnplacedModule]] = defaultdict(list)
+    for entry in candidate.unplaced:
+        if entry.assignment_id not in assignments:
+            violations.append(
+                ValidationViolation(
+                    ValidationViolationCode.UNKNOWN_ASSIGNMENT,
+                    "An unplaced module references an assignment outside the snapshot.",
+                    assignment_id=entry.assignment_id,
+                )
+            )
+            continue
+        unplaced_by_assignment[entry.assignment_id].append(entry)
+
     for assignment in snapshot.assignments:
         lessons = accountable.get(assignment.assignment_id, [])
-        _check_curriculum(snapshot, assignment, lessons, violations)
+        unplaced_entries = unplaced_by_assignment.get(assignment.assignment_id, ())
+        _check_curriculum(snapshot, assignment, lessons, violations, unplaced=unplaced_entries)
         _check_partial_credit(lessons, protected_ids, violations)
         residual = sum(
             module.required_minutes
@@ -700,11 +730,12 @@ def validate_candidate(
             for module in assignment.modules
         )
         credited = sum(lesson.credit_minutes for lesson in lessons)
-        if credited != residual:
+        unplaced_total = sum(entry.minutes for entry in unplaced_entries)
+        if credited + unplaced_total != residual:
             violations.append(
                 ValidationViolation(
                     ValidationViolationCode.COVERAGE_MISMATCH,
-                    "Candidate credit does not equal the assignment residual demand.",
+                    "Candidate credit plus unplaced minutes does not equal residual demand.",
                     assignment_id=assignment.assignment_id,
                 )
             )
@@ -763,9 +794,12 @@ def validate_candidate(
         )
         for assignment in snapshot.assignments
     }
+    incomplete = set(incomplete_class_ids(snapshot, candidate))
     completion_dates: dict[int, date] = {}
     for assignment_id, lessons in accountable.items():
         for class_id in assignments[assignment_id].class_ids:
+            if class_id in incomplete:
+                continue
             for lesson in lessons:
                 previous = completion_dates.get(class_id)
                 if previous is None or lesson.period.school_date > previous:

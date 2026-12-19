@@ -16,6 +16,7 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     UnavailableResource,
+    incomplete_class_ids,
 )
 
 QUALITY_POLICY_VERSION = "baseline-v1"
@@ -125,13 +126,33 @@ class InitialQualityMetrics:
     class_gap_minutes: int
     preference_cost_minutes: int
     room_change_cost: int
+    incomplete_class_ids: tuple[int, ...] = ()
 
-    def vector(self, *, origin: date, preferred_end_date: date) -> InitialQualityVector:
+    def vector(
+        self,
+        *,
+        origin: date,
+        preferred_end_date: date,
+        hard_end_date: date | None = None,
+    ) -> InitialQualityVector:
+        end_date = preferred_end_date if hard_end_date is None else hard_end_date
+        if not self.completion_dates:
+            if type(origin) is not date or type(end_date) is not date or origin > end_date:
+                raise ValueError("Scheduling dates are invalid.")
+            costs = (
+                self.teacher_gap_minutes,
+                self.class_gap_minutes,
+                self.preference_cost_minutes,
+                self.room_change_cost,
+            )
+            if any(type(cost) is not int or cost < 0 for cost in costs):
+                raise ValueError("Initial quality costs must be nonnegative integer values.")
+            return InitialQualityVector((), *costs)
         return initial_quality_vector(
             self.completion_dates,
             class_ids=tuple(sorted(self.completion_dates)),
             origin=origin,
-            preferred_end_date=preferred_end_date,
+            preferred_end_date=end_date,
             teacher_gap_minutes=self.teacher_gap_minutes,
             class_gap_minutes=self.class_gap_minutes,
             preference_cost=self.preference_cost_minutes,
@@ -258,8 +279,12 @@ def measure_initial_quality(
     if type(snapshot) is not PlanningSnapshot or type(candidate) is not CandidateSchedule:
         raise ValueError("Quality measurement needs a snapshot and a candidate schedule.")
     assignments = {row.assignment_id: row for row in snapshot.assignments}
+    incomplete = set(incomplete_class_ids(snapshot, candidate))
     completion_dates = {
-        class_id: snapshot.origin for row in snapshot.assignments for class_id in row.class_ids
+        class_id: snapshot.origin
+        for row in snapshot.assignments
+        for class_id in row.class_ids
+        if class_id not in incomplete
     }
     teacher_days: dict[tuple[int, date], set[int]] = defaultdict(set)
     class_days: dict[tuple[int, date], set[int]] = defaultdict(set)
@@ -271,8 +296,9 @@ def measure_initial_quality(
             raise ValueError("The candidate references an assignment outside the snapshot.")
         position = _slot_position(snapshot.grid_slots, lesson.period)
         for class_id in assignment.class_ids:
-            previous = completion_dates.get(class_id, lesson.period.school_date)
-            completion_dates[class_id] = max(previous, lesson.period.school_date)
+            if class_id not in incomplete:
+                previous = completion_dates.get(class_id, lesson.period.school_date)
+                completion_dates[class_id] = max(previous, lesson.period.school_date)
             if position is not None:
                 class_days[(class_id, lesson.period.school_date)].add(position)
             rooms[(class_id, assignment.subject_id)].add(lesson.room_id)
@@ -288,6 +314,7 @@ def measure_initial_quality(
         class_gap_minutes=_gap_minutes(snapshot.grid_slots, class_days),
         preference_cost_minutes=preference_cost,
         room_change_cost=sum(max(0, len(room_ids) - 1) for room_ids in rooms.values()),
+        incomplete_class_ids=tuple(sorted(incomplete)),
     )
 
 

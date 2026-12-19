@@ -59,6 +59,20 @@ class ModuleSlice:
         _integer(self.credit_minutes, "credit_minutes", minimum=1)
 
 
+@dataclass(frozen=True)
+class UnplacedModule:
+    """Remaining required minutes of a module left unplaced in a partial schedule."""
+
+    assignment_id: int
+    module_id: int
+    minutes: int
+
+    def __post_init__(self) -> None:
+        _integer(self.assignment_id, "assignment_id", minimum=1)
+        _integer(self.module_id, "module_id", minimum=1)
+        _integer(self.minutes, "minutes", minimum=1)
+
+
 def project_module_slices(
     modules: Sequence[ModuleRequirement],
     *,
@@ -114,3 +128,34 @@ def project_module_slices(
             remaining[module.module_id] -= credit
             unallocated -= credit
     return tuple(slices)
+
+
+def project_unplaced_modules(
+    modules: Sequence[ModuleRequirement],
+    *,
+    completed_minutes: Mapping[int, int],
+    lessons: Sequence[FutureLesson],
+    assignment_id: int,
+) -> tuple[UnplacedModule, ...]:
+    """Return remaining tail modules in chronological module order after placed lessons."""
+    _integer(assignment_id, "assignment_id", minimum=1)
+    slices = project_module_slices(
+        modules,
+        completed_minutes=completed_minutes,
+        lessons=lessons,
+        require_complete=False,
+    )
+    placed: dict[int, int] = {}
+    for slice_ in slices:
+        placed[slice_.module_id] = placed.get(slice_.module_id, 0) + slice_.credit_minutes
+    ordered_modules = sorted(modules, key=lambda module: (module.sequence, module.module_id))
+    unplaced = []
+    for module in ordered_modules:
+        remaining = (
+            module.required_minutes
+            - completed_minutes.get(module.module_id, 0)
+            - placed.get(module.module_id, 0)
+        )
+        if remaining > 0:
+            unplaced.append(UnplacedModule(assignment_id, module.module_id, remaining))
+    return tuple(unplaced)

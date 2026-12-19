@@ -29,6 +29,7 @@ from app.scheduler.domain.candidate import (
     TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
+    UnplacedModule,
 )
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.priorities import PriorityWeights
@@ -149,11 +150,19 @@ def lesson_from_dict(data: list[Any]) -> ScheduledLesson:
 
 
 def candidate_to_dict(candidate: CandidateSchedule) -> dict[str, Any]:
-    return {"lessons": [lesson_to_dict(lesson) for lesson in candidate.lessons]}
+    payload: dict[str, Any] = {"lessons": [lesson_to_dict(lesson) for lesson in candidate.lessons]}
+    if candidate.unplaced:
+        payload["unplaced"] = sorted(
+            [entry.assignment_id, entry.module_id, entry.minutes] for entry in candidate.unplaced
+        )
+    return payload
 
 
 def candidate_from_dict(data: Mapping[str, Any]) -> CandidateSchedule:
-    return CandidateSchedule(tuple(lesson_from_dict(row) for row in data["lessons"]))
+    return CandidateSchedule(
+        tuple(lesson_from_dict(row) for row in data["lessons"]),
+        unplaced=tuple(UnplacedModule(row[0], row[1], row[2]) for row in data.get("unplaced", ())),
+    )
 
 
 def candidate_digest(candidate: CandidateSchedule) -> str:
@@ -269,6 +278,10 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         ]
     if snapshot.home_rooms:
         payload["home_rooms"] = [[row.class_id, row.room_id] for row in snapshot.home_rooms]
+    if snapshot.authorized_after_preferred_class_ids is not None:
+        payload["authorized_after_preferred_class_ids"] = sorted(
+            snapshot.authorized_after_preferred_class_ids
+        )
     return payload
 
 
@@ -329,4 +342,9 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
             int(class_id): frozenset(date.fromisoformat(day) for day in days)
             for class_id, days in data.get("class_blocked_dates", {}).items()
         },
+        authorized_after_preferred_class_ids=(
+            None
+            if data.get("authorized_after_preferred_class_ids") is None
+            else frozenset(data["authorized_after_preferred_class_ids"])
+        ),
     )
