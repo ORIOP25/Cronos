@@ -109,7 +109,8 @@ def assign_rooms_by_period(
         for row in lessons:
             habits.record(context.assignments[row.assignment_id], school_date, rooms[row.lesson_id])
     result = CandidateSchedule(
-        tuple(replace(row, room_id=rooms[row.lesson_id]) for row in candidate.lessons)
+        tuple(replace(row, room_id=rooms[row.lesson_id]) for row in candidate.lessons),
+        unplaced=candidate.unplaced,
     )
     guarded = baseline is None and not _shares_a_room(candidate)
     # ponytail: the guard returns the whole input when one period worsens, so the other

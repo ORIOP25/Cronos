@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from fractions import Fraction
 from time import monotonic
@@ -15,6 +15,8 @@ from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
     PlanningSnapshot,
+    ScheduledLesson,
+    allocate_lesson_identity,
     continuous_break_minutes,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
@@ -36,6 +38,11 @@ from app.scheduler.domain.priority_value import (
     _room_value,
     option_value,
 )
+from app.scheduler.domain.projection import (
+    FutureLesson,
+    UnplacedModule,
+    project_module_slices,
+)
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
     _evitar_kinds,
@@ -52,8 +59,19 @@ from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value,
     class_day_gap_refused,
 )
-from app.scheduler.infrastructure.constructive import _select_period, strict_window_periods
-from app.scheduler.infrastructure.placement_model import _build_candidate
+from app.scheduler.infrastructure.constructive import (
+    _deficit_teachers,
+    _fairness_key,
+    _fairness_ratios,
+    _select_period,
+    strict_window_periods,
+)
+from app.scheduler.infrastructure.placement_model import (
+    _baseline_sources,
+    _build_candidate,
+    _module_completed,
+    _pair_published_identities,
+)
 
 
 class _Booking(NamedTuple):
@@ -63,6 +81,82 @@ class _Booking(NamedTuple):
     period: Period
     room: int
     credit: int
+    previous_turns: tuple[tuple[int, int], ...] = ()
+
+
+def _build_partial_candidate(
+    snapshot: PlanningSnapshot,
+    selections: Mapping[int, list[tuple[Period, int, int]]],
+) -> CandidateSchedule:
+    """Like ``_build_candidate``, but the tail of each module sequence stays ``unplaced``."""
+    lessons: list[ScheduledLesson] = []
+    unplaced: list[UnplacedModule] = []
+    used = {lesson.lesson_id for lesson in snapshot.protected_lessons} | set(
+        snapshot.reserved_lesson_ids
+    )
+    sources = _baseline_sources(snapshot)
+    for assignment in snapshot.assignments:
+        rows = sorted(
+            selections.get(assignment.assignment_id, ()),
+            key=lambda row: (row[0].school_date, row[0].start_local),
+        )
+        completed = _module_completed(snapshot, assignment.assignment_id)
+        identities = [
+            allocate_lesson_identity(assignment.assignment_id, rank, used)
+            for rank in range(1, len(rows) + 1)
+        ]
+        futures = tuple(
+            FutureLesson(
+                identity,
+                period.school_date,
+                period.start_local.hour * 60 + period.start_local.minute,
+                period.duration_minutes,
+                credit,
+            )
+            for identity, (period, _room, credit) in zip(identities, rows, strict=True)
+        )
+        slices = project_module_slices(
+            assignment.modules,
+            completed_minutes=completed,
+            lessons=futures,
+            require_complete=False,
+        )
+        by_lesson: dict[int, list] = defaultdict(list)
+        placed: dict[int, int] = defaultdict(int)
+        for slice_ in slices:
+            by_lesson[slice_.lesson_id].append(slice_)
+            placed[slice_.module_id] += slice_.credit_minutes
+        for module in sorted(assignment.modules, key=lambda row: (row.sequence, row.module_id)):
+            left = module.required_minutes - completed[module.module_id] - placed[module.module_id]
+            if left > 0:
+                unplaced.append(UnplacedModule(assignment.assignment_id, module.module_id, left))
+        for identity, ((period, room_id, credit), future) in zip(
+            identities, zip(rows, futures, strict=True), strict=True
+        ):
+            source = sources.get((assignment.assignment_id, period.start_utc, period.end_utc))
+            lessons.append(
+                ScheduledLesson(
+                    lesson_id=identity,
+                    assignment_id=assignment.assignment_id,
+                    period=period,
+                    room_id=room_id,
+                    credit_minutes=credit,
+                    slices=tuple(by_lesson.get(future.lesson_id, ())),
+                    source_lesson_id=source,
+                )
+            )
+    combined = _pair_published_identities(snapshot, (*snapshot.protected_lessons, *lessons))
+    ordered = tuple(
+        sorted(
+            combined,
+            key=lambda lesson: (
+                lesson.period.school_date,
+                lesson.period.start_local,
+                lesson.lesson_id,
+            ),
+        )
+    )
+    return CandidateSchedule(ordered, unplaced=tuple(unplaced))
 
 
 def construct_recovery(
@@ -72,6 +166,7 @@ def construct_recovery(
     deadline: float,
     should_cancel: Callable[[], bool] | None = None,
     weights: PriorityWeights | None = None,
+    allow_partial: bool = False,
 ) -> CandidateSchedule | None:
     """Retain valid positions, then fill missing credit at the earliest capacity.
 
@@ -79,6 +174,8 @@ def construct_recovery(
     The frozen prefix stays physical; future module slices are reprojected.
     An Evitar option is refused while its resource has spare hours (T08). If that
     leaves no schedule, one relaxed pass repeats the recovery without the refusal (T09).
+    With ``allow_partial=True``, a pass that cannot complete returns a valid partial
+    candidate with ``unplaced`` modules unless interrupted or empty.
     """
     strict_periods = strict_window_periods(snapshot, periods, weights)
     candidate, refused = _construct_recovery(
@@ -112,6 +209,17 @@ def construct_recovery(
             strict=False,
             fill=True,
         )
+    if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
+        candidate, _ = _construct_recovery(
+            snapshot,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            weights=weights,
+            strict=False,
+            fill=weights is not None,
+            allow_partial=True,
+        )
     return candidate
 
 
@@ -132,6 +240,7 @@ class _RecoveryPass:
         weights: PriorityWeights | None,
         strict: bool,
         fill: bool,
+        allow_partial: bool = False,
     ) -> None:
         self.snapshot = snapshot
         self.periods = periods
@@ -140,6 +249,7 @@ class _RecoveryPass:
         self.weights = weights
         self.strict = strict
         self.fill = fill
+        self.allow_partial = allow_partial
         self.initialize_progress()
         self.initialize_reference()
         self.initialize_presence()
@@ -151,6 +261,13 @@ class _RecoveryPass:
         self.remaining = {
             identity: residual_minutes(self.snapshot, identity) for identity in self.assignments
         }
+        self.class_initial: dict[int, int] = defaultdict(int)
+        for identity, assignment in self.assignments.items():
+            for class_id in assignment.class_ids:
+                self.class_initial[class_id] += self.remaining[identity]
+        self.class_remaining: dict[int, int] = dict(self.class_initial)
+        self.class_last_placed: dict[int, int] = defaultdict(int)
+        self._place_turn = 0
         self.canonical = canonical_periods(self.periods)
         self.eligible = {}
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
@@ -193,6 +310,17 @@ class _RecoveryPass:
         self.assignments_by_teacher: dict[int, list[Assignment]] = defaultdict(list)
         for row in self.snapshot.assignments:
             self.assignments_by_teacher[row.teacher_id].append(row)
+        self.deficit_teachers = (
+            _deficit_teachers(
+                self.snapshot,
+                self.periods,
+                self.minimum_teachers,
+                self.longest_presence,
+                {teacher: self.minutes_left(teacher) for teacher in self.assignments_by_teacher},
+            )
+            if self.allow_partial and self.minimum_teachers
+            else frozenset()
+        )
         self.periods_by_date: dict[date, list[Period]] = defaultdict(list)
         for day_period in self.canonical:
             self.periods_by_date[day_period.school_date].append(day_period)
@@ -357,11 +485,18 @@ class _RecoveryPass:
         credit = min(self.remaining[identity], period.duration_minutes)
         self.selections[identity].append((period, room, credit))
         self.remaining[identity] -= credit
+        previous_turns = tuple(
+            (class_id, self.class_last_placed.get(class_id, 0)) for class_id in assignment.class_ids
+        )
+        self._place_turn += 1
+        for class_id in assignment.class_ids:
+            self.class_remaining[class_id] -= credit
+            self.class_last_placed[class_id] = self._place_turn
         current_end = self.last_end.get(identity)
         if current_end is None or period.end_utc > current_end:
             self.last_end[identity] = period.end_utc
         self.occupy(assignment, period, room, assignment.teacher_id)
-        return _Booking(assignment, period, room, credit)
+        return _Booking(assignment, period, room, credit, previous_turns)
 
     def refresh_last_end(self, identity: int) -> None:
         ends = [period.end_utc for period, _room, _credit in self.selections[identity]]
@@ -374,10 +509,14 @@ class _RecoveryPass:
 
     def undo(self, booking: _Booking) -> None:
         """Reverse one retain exactly, so the booking leaves no trace in the pass."""
-        assignment, period, room, credit = booking
+        assignment, period, room, credit, previous_turns = booking
         identity = assignment.assignment_id
         self.selections[identity].remove((period, room, credit))
         self.remaining[identity] += credit
+        for class_id in assignment.class_ids:
+            self.class_remaining[class_id] += credit
+        for class_id, turn in previous_turns:
+            self.class_last_placed[class_id] = turn
         self.release(assignment, period, room, assignment.teacher_id)
         self.refresh_last_end(identity)
 
@@ -410,6 +549,12 @@ class _RecoveryPass:
     def minutes_left(self, teacher_id: int) -> int:
         return sum(
             self.remaining[row.assignment_id] for row in self.assignments_by_teacher[teacher_id]
+        )
+
+    def left_fits(self, teacher_id: int, left: int) -> bool:
+        """Minutes left must still split into valid presences, unless the teacher is in deficit."""
+        return teacher_id in self.deficit_teachers or _presence_left_fits(
+            left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
         )
 
     def next_presence_lesson(
@@ -460,9 +605,7 @@ class _RecoveryPass:
                 continue
             booked.append(self.retain(choice[0], later, choice[1]))
             left = self.minutes_left(teacher_id)
-            if self.complies(teacher_id, period.school_date) and _presence_left_fits(
-                left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
-            ):
+            if self.complies(teacher_id, period.school_date) and self.left_fits(teacher_id, left):
                 return booked
         for booking in reversed(booked):
             self.undo(booking)
@@ -482,9 +625,7 @@ class _RecoveryPass:
         # valid presences could ever teach.
         credit = min(self.remaining[assignment.assignment_id], period.duration_minutes)
         left = self.minutes_left(teacher_id) - credit
-        if not _presence_left_fits(
-            left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
-        ):
+        if not self.left_fits(teacher_id, left):
             return []
         return [self.retain(assignment, period, room)]
 
@@ -493,7 +634,9 @@ class _RecoveryPass:
             return None, 0
         self.initialize_options()
         for period in self.canonical:
-            if self.interrupted() or _gives_up(self._ledger, period, strict=self.strict):
+            if self.interrupted() or (
+                not self.allow_partial and _gives_up(self._ledger, period, strict=self.strict)
+            ):
                 return None, self._ledger.refused
             options, scores = self.period_options(period)
             self.book_period(period, options, scores)
@@ -502,10 +645,16 @@ class _RecoveryPass:
         return self.finish()
 
     def finish(self):
-        if self.interrupted() or any(self.remaining.values()):
+        has_remaining = any(self.remaining.values())
+        if self.interrupted() or (not self.allow_partial and has_remaining):
             return None, self._ledger.refused
         self.normalize_selections()
-        candidate = _build_candidate(self.snapshot, self.selections)
+        if self.allow_partial:
+            candidate = _build_partial_candidate(self.snapshot, self.selections)
+            if not candidate.lessons and has_remaining:
+                return None, self._ledger.refused
+        else:
+            candidate = _build_candidate(self.snapshot, self.selections)
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused
 
@@ -549,20 +698,57 @@ class _RecoveryPass:
         for assignment, rooms in options:
             option = self.weighted_option(assignment, rooms, period, scores)
             if option is not None:
-                weighted.append(option)
+                key, item = option
+                if self.allow_partial:
+                    key = (
+                        *_fairness_key(
+                            assignment,
+                            self.class_remaining,
+                            self.class_initial,
+                            self.class_last_placed,
+                        ),
+                        *key,
+                    )
+                weighted.append((key, item))
         return [item for _key, item in sorted(weighted, key=lambda row: row[0])]
 
     def book_period(self, period, options, scores):
+        # Legacy passes keep the exact legacy call; only partial passes add fairness.
+        fairness = (
+            {"fairness": _fairness_ratios(options, self.class_remaining, self.class_initial)}
+            if self.allow_partial
+            else {}
+        )
         for assignment, room in _select_period(
             options,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
+            **fairness,
         ):
             for booking in self.book(assignment, period, room):
                 self._ledger.place(booking.assignment, booking.credit)
 
     def sort_unweighted_options(self, options, period):
+        if self.allow_partial:
+            options.sort(
+                key=lambda item: (
+                    self._ledger.priority(item[0], period),
+                    self._ledger.unfavorable(item[0], period),
+                    *_fairness_key(
+                        item[0], self.class_remaining, self.class_initial, self.class_last_placed
+                    ),
+                    not _continues_open_presence(
+                        self.slots_by_day,
+                        self.occupancy,
+                        item[0].teacher_id,
+                        period,
+                        self.minimum_teachers,
+                    ),
+                    item[0].assignment_id,
+                )
+            )
+            return
         options.sort(
             key=lambda item: (
                 self._ledger.priority(item[0], period),
@@ -655,6 +841,7 @@ def _construct_recovery(
     weights: PriorityWeights | None,
     strict: bool,
     fill: bool = False,
+    allow_partial: bool = False,
 ) -> tuple[CandidateSchedule | None, int]:
     """One recovery pass. Strict refuses Evitar options (T08) and counts the refusals."""
     return _RecoveryPass(
@@ -665,4 +852,5 @@ def _construct_recovery(
         weights=weights,
         strict=strict,
         fill=fill,
+        allow_partial=allow_partial,
     ).run()
