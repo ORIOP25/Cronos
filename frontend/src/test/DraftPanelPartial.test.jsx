@@ -349,6 +349,51 @@ describe('DraftPanel partial proposals and deadline authorizations', () => {
     expect(summary).toHaveTextContent(/A turma 10\.º A precisa de mais 2 h/)
   })
 
+  it('keeps distinct rows for different module_ids sharing a teaching_unit_key in otherCauses', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...baseProposal,
+          result_code: 'PARTIAL',
+          unplaced_total_minutes: 120,
+          incomplete_class_ids: [10],
+          unplaced_modules: [
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'tu-shared',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Português',
+              teacher_name: 'Carla Mendes',
+              module_id: 201,
+              module_name: 'M1 Oralidade',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_TEACHER_TIME',
+            },
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'tu-shared',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Português',
+              teacher_name: 'Carla Mendes',
+              module_id: 202,
+              module_name: 'M2 Escrita',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_TEACHER_TIME',
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(summary).toHaveTextContent('Português (M1 Oralidade)')
+    expect(summary).toHaveTextContent('Português (M2 Escrita)')
+  })
+
   it('ignores null or non-positive class_id instead of rendering a phantom Turma 0 button', () => {
     render(
       <DraftPanel
@@ -379,6 +424,8 @@ describe('DraftPanel partial proposals and deadline authorizations', () => {
 
     expect(screen.queryByTestId('authorize-class-0')).toBeNull()
     expect(screen.queryByText(/Turma 0/)).toBeNull()
+    expect(screen.queryByTestId('deadline-authorizations-list')).toBeNull()
+    expect(screen.queryByText(/Turma null/)).toBeNull()
   })
 
   it('renders plain Portuguese messages for INSUFFICIENT_INTERSECTION and TEACHER_PRESENCE_RULES', () => {

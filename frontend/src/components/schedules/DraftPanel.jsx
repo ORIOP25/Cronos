@@ -115,7 +115,7 @@ function groupOtherCauses(unplacedModules) {
     } else {
       grouped.push({
         key: item.assignment_id != null && item.module_id != null
-          ? `${item.assignment_id}-${item.module_id}-${item.cause_code ?? 'none'}`
+          ? `${item.assignment_id}-${item.module_id}-${item.class_id ?? index}-${item.cause_code ?? 'none'}`
           : `other-${index}`,
         item,
         classNames: item.class_name ? [item.class_name] : [],
@@ -168,7 +168,10 @@ export const DeadlineAuthorizationsList = ({
   allowRevoke = true,
   hasPendingProposal = false,
 }) => {
-  if (!Array.isArray(authorizations) || authorizations.length === 0) return null
+  const validAuthorizations = Array.isArray(authorizations)
+    ? authorizations.filter((item) => toPositiveClassId(item?.class_id) !== null)
+    : []
+  if (validAuthorizations.length === 0) return null
   return (
     <div className="border rounded p-3 mt-3" data-testid="deadline-authorizations-list">
       <div className="fw-semibold small mb-2">Turmas com autorização de mais dias</div>
@@ -178,31 +181,34 @@ export const DeadlineAuthorizationsList = ({
         </div>
       )}
       <div className="d-flex flex-column gap-2">
-        {authorizations.map((item) => (
-          <div
-            key={item.class_id}
-            className="d-flex justify-content-between align-items-center flex-wrap gap-2 small border-top pt-2"
-          >
-            <div>
-              <strong>{item.class_name || `Turma ${item.class_id}`}</strong>
-              {' · '}
-              Autorizado por {item.authorized_by_name || 'Direção'}
-              {item.authorized_at ? ` em ${formatDateTime(item.authorized_at)}` : ''}
+        {validAuthorizations.map((item) => {
+          const classId = toPositiveClassId(item.class_id)
+          return (
+            <div
+              key={classId}
+              className="d-flex justify-content-between align-items-center flex-wrap gap-2 small border-top pt-2"
+            >
+              <div>
+                <strong>{item.class_name || `Turma ${classId}`}</strong>
+                {' · '}
+                Autorizado por {item.authorized_by_name || 'Direção'}
+                {item.authorized_at ? ` em ${formatDateTime(item.authorized_at)}` : ''}
+              </div>
+              {allowRevoke && onRevokeAuthorization && (
+                <CButton
+                  color="danger"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`revoke-authorization-${classId}`}
+                  disabled={isRevoking}
+                  onClick={() => onRevokeAuthorization(classId)}
+                >
+                  Retirar autorização
+                </CButton>
+              )}
             </div>
-            {allowRevoke && onRevokeAuthorization && (
-              <CButton
-                color="danger"
-                variant="outline"
-                size="sm"
-                data-testid={`revoke-authorization-${item.class_id}`}
-                disabled={isRevoking}
-                onClick={() => onRevokeAuthorization(item.class_id)}
-              >
-                Retirar autorização
-              </CButton>
-            )}
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
