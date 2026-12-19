@@ -562,6 +562,32 @@ Relaxations provide lower bounds, not exact deficits. Conflict sets need not be 
 Only report supported quantities. Reviewing recorded progress means correcting actual recognized work, never inventing execution.
 Do not promise that later dates resolve room or teacher conflicts without validating that hypothesis.
 
+### Partial schedules and the per-class deadline
+
+`PARTIAL` is a terminal outcome (`OUTCOME_PARTIAL` in [results](../../backend/app/scheduler/domain/results.py)) next to `COMPLETE`, `INFEASIBLE` and `INCONCLUSIVE`.
+A partial candidate carries `CandidateSchedule.unplaced`: one `UnplacedModule` (assignment, module, minutes) for each module whose minutes no lesson covers.
+The validator accepts it only when the placed slices plus the unplaced minutes cover every module requirement exactly and every other rule holds for the lessons that exist.
+A candidate whose `unplaced` is empty is `COMPLETE`; the application never returns `PARTIAL` without unplaced minutes.
+
+`allow_partial` defaults to `False` in `generate_complete`, `generate_schedule` and the search entry points.
+Without it nothing changes: a proven deficit stays `INFEASIBLE` and no partial candidate is built.
+With it, the search runs in this order:
+
+1. A complete constructive schedule, then the exact annual and detailed search.
+2. A partial constructive schedule, only when the search proves that no complete schedule exists or the aggregate capacity check proves a deficit. The aggregate route skips the complete search.
+3. A timeout, a cancellation or an exhausted search without that proof stays `INCONCLUSIVE` or `CANCELLED`. Time running out never becomes `PARTIAL`, and no class is blamed for it.
+
+The partial construction shares the available periods between the classes that cannot all finish: it serves first the class with the highest ratio of unplaced to initial minutes, and alternates between classes on ties.
+The fairness rule therefore spreads the deficit by proportion, not by order of the classes or of the modules (`_fairness_key` in [constructive.py](../../backend/app/scheduler/infrastructure/constructive.py)).
+
+`PlanningSnapshot.authorized_after_preferred_class_ids` sets the last school date of each assignment (`assignment_end_date`).
+`None` keeps the legacy rule: complete generation ends every class at the preferred end date and recovery ends at the hard end date.
+A set, even an empty one, applies the rule per class: an assignment whose classes are all in the set may use the days up to the hard end date, and every other assignment stops at the preferred end date.
+Authorizing the classes that do not fit by the preferred end date turns a `PARTIAL` result into `COMPLETE` when they fit by the hard end date.
+
+[`lab/pilot_shape.py`](../../backend/app/scheduler/lab/pilot_shape.py) builds a school with the shape of the pilot school at any class count from six: joint pairs, several teachers per subject, class-subjects split between two teachers, and classes that need more hours than the grid gives them before the preferred end date.
+[`test_scheduler_partial_scale_v1.py`](../../backend/tests/unit/test_scheduler_partial_scale_v1.py) proves the outcome at six classes in the fast corpus and, under `slow_solver`, at 36 classes against the production time limit (`SCHEDULER_V1_JOB_TIMEOUT_SECONDS`) and the memory ceiling of the server memory audit.
+
 ### Global queue and execution
 
 Use one solver service replica, Celery concurrency one, and prefetch one.
@@ -660,7 +686,8 @@ Rejection without changed inputs creates no new reason. Submission revalidates e
 
 - Invalid inputs fail normalization or prevalidation.
 - Proven resource deficits produce scoped infeasibility evidence.
-- Timeout or failed construction without proof produces an inconclusive result.
+- Timeout or failed construction without proof produces an inconclusive result, even when `allow_partial` is set.
+- A proven deficit with `allow_partial` produces a `PARTIAL` schedule with its unplaced minutes; without it, `INFEASIBLE`.
 - Changed inputs invalidate queued work or pending proposals.
 - Lost locks, stalled heartbeats, or killed processes trigger supervised recovery.
 - Migration drift, tenant isolation failures, and invalid accounting block release.
@@ -740,6 +767,7 @@ The implementation is complete only when accounting, quality, operations, and pu
 - [Proposal transactions](../../backend/app/scheduler/infrastructure/proposals.py)
 - [Scheduler API](../../backend/app/api/v1/endpoints/scheduler.py)
 - [48-class and fixture regressions](../../backend/tests/unit/test_scheduler_typology_v1.py)
+- [Pilot-shaped partial schedule at scale](../../backend/tests/unit/test_scheduler_partial_scale_v1.py)
 - [Worker process recovery](../../backend/tests/integration/committed/test_worker_process_recovery.py)
 
 ## Related Documents
