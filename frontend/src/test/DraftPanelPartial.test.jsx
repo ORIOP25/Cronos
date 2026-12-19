@@ -279,6 +279,149 @@ describe('DraftPanel partial proposals and deadline authorizations', () => {
     expect(summary).toHaveTextContent('1 dia letivo extra')
     expect(summary).toHaveTextContent(/aula conjunta de Inglês da turma 10\.º A não tem horas livres em comum/i)
     expect(summary).toHaveTextContent(/10\.º A · Física \(M3\): 30 min por colocar/i)
+    expect(summary.textContent.match(/Física \(M3\)/g)).toHaveLength(1)
     expect(screen.queryByTestId('authorize-class-10')).toBeNull()
+  })
+
+  it('groups joint unplaced rows without duplicating duration and supports multi-module items', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...baseProposal,
+          result_code: 'PARTIAL',
+          unplaced_total_minutes: 180,
+          incomplete_class_ids: [10, 11],
+          extra_school_days_by_class: { 10: 2, 11: 2 },
+          unplaced_modules: [
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'joint-5',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Educação Física',
+              module_name: 'M1 Atletismo',
+              unplaced_minutes: 60,
+              cause_code: 'JOINT_NO_COMMON_TIME',
+            },
+            {
+              assignment_id: 2,
+              teaching_unit_key: 'joint-5',
+              class_id: 11,
+              class_name: '11.º B',
+              subject_name: 'Educação Física',
+              module_name: 'M1 Atletismo',
+              unplaced_minutes: 60,
+              cause_code: 'JOINT_NO_COMMON_TIME',
+            },
+            {
+              assignment_id: 3,
+              teaching_unit_key: '10-2',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Matemática',
+              module_name: 'M2 Geometria',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_CLASS_TIME',
+            },
+            {
+              assignment_id: 4,
+              teaching_unit_key: '10-2',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Matemática',
+              module_name: 'M3 Álgebra',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_CLASS_TIME',
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onAuthorizeClasses={vi.fn()}
+      />,
+    )
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(summary).toHaveTextContent(/10\.º A, 11\.º B/)
+    expect(summary).toHaveTextContent(/não têm horas livres em comum para Educação Física \(1 h por colocar\)/i)
+    expect(summary.textContent.match(/Educação Física \(M1 Atletismo\)/g)).toHaveLength(1)
+    expect(summary).toHaveTextContent(/Matemática \(M2 Geometria\), Matemática \(M3 Álgebra\)/)
+    expect(summary).toHaveTextContent(/A turma 10\.º A precisa de mais 2 h/)
+  })
+
+  it('ignores null or non-positive class_id instead of rendering a phantom Turma 0 button', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...baseProposal,
+          result_code: 'PARTIAL',
+          unplaced_total_minutes: 60,
+          incomplete_class_ids: [],
+          unplaced_modules: [
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'null-class',
+              class_id: null,
+              class_name: null,
+              subject_name: 'Matemática',
+              module_name: 'M1',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_CLASS_TIME',
+            },
+          ],
+        }}
+        deadlineAuthorizations={[{ class_id: null, class_name: null }]}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onAuthorizeClasses={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByTestId('authorize-class-0')).toBeNull()
+    expect(screen.queryByText(/Turma 0/)).toBeNull()
+  })
+
+  it('renders plain Portuguese messages for INSUFFICIENT_INTERSECTION and TEACHER_PRESENCE_RULES', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...baseProposal,
+          result_code: 'PARTIAL',
+          unplaced_total_minutes: 120,
+          incomplete_class_ids: [10],
+          unplaced_modules: [
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'u-1',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Português',
+              module_name: 'M1',
+              teacher_name: 'João Lima',
+              unplaced_minutes: 60,
+              cause_code: 'INSUFFICIENT_INTERSECTION',
+            },
+            {
+              assignment_id: 2,
+              teaching_unit_key: 'u-2',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'História',
+              module_name: 'M2',
+              teacher_name: 'Maria Dias',
+              unplaced_minutes: 60,
+              cause_code: 'TEACHER_PRESENCE_RULES',
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(summary).toHaveTextContent(/João Lima/i)
+    expect(summary).toHaveTextContent(/horas livres em comum/i)
+    expect(summary).toHaveTextContent(/regras de presença.*Maria Dias/i)
   })
 })

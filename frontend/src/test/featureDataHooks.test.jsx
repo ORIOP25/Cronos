@@ -47,7 +47,10 @@ import {
   useApproveDraft,
   useCancelScheduleTask,
   useCurrentDraftSummary,
+  useDeadlineAuthorizations,
+  useGrantDeadlineAuthorizations,
   useRejectDraft,
+  useRevokeDeadlineAuthorization,
   useScheduleDiff,
   useSchedulerStatus,
   useScheduleTaskStatus,
@@ -422,6 +425,7 @@ describe('vertical feature data hooks', () => {
       ['courses', 'org-a'],
       ['classes', 'org-a'],
       ['rooms', 'org-a'],
+      ['scheduler-deadline-authorizations', 'org-a'],
     ]))
   })
 
@@ -999,5 +1003,48 @@ describe('vertical feature data hooks', () => {
 
     expect(invalidate.mock.calls.map(([options]) => options.queryKey))
       .toContainEqual(['my-presence', 'org-a'])
+  })
+
+  it('reads, grants, and revokes deadline authorizations with tenant keys and invalidations', async () => {
+    const authPayload = { items: [{ id: 1, class_id: 10, class_name: '10.º A' }] }
+    apiClient.get.mockResolvedValue(authPayload)
+    apiClient.post.mockResolvedValue(authPayload)
+    const { queryClient, wrapper } = createHarness()
+    queryClient.setQueryData(['scheduler-status', 'org-b'], { owner: 'org-b' })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    const disabledRead = renderHook(() => useDeadlineAuthorizations(false), { wrapper })
+    await waitFor(() => expect(apiClient.get).not.toHaveBeenCalled())
+    disabledRead.unmount()
+
+    const read = renderHook(() => useDeadlineAuthorizations(), { wrapper })
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenCalledWith('/scheduler/deadline-authorizations')
+    expect(queryClient.getQueryData(['scheduler-deadline-authorizations', 'org-a'])).toEqual(authPayload)
+    read.unmount()
+
+    const grant = renderHook(() => useGrantDeadlineAuthorizations(), { wrapper })
+    await act(() => grant.result.current.mutateAsync([10, 11]))
+    expect(apiClient.post).toHaveBeenCalledWith('/scheduler/deadline-authorizations', {
+      class_ids: [10, 11],
+    })
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['scheduler-deadline-authorizations', 'org-a'],
+      ['scheduler-status', 'org-a'],
+      ['scheduler-current-draft', 'org-a'],
+    ]))
+    expect(invalidate).not.toHaveBeenCalledWith(expect.objectContaining({
+      queryKey: ['scheduler-status', 'org-b'],
+    }))
+
+    invalidate.mockClear()
+    const revoke = renderHook(() => useRevokeDeadlineAuthorization(), { wrapper })
+    await act(() => revoke.result.current.mutateAsync(10))
+    expect(apiClient.delete).toHaveBeenCalledWith('/scheduler/deadline-authorizations/10')
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['scheduler-deadline-authorizations', 'org-a'],
+      ['scheduler-status', 'org-a'],
+      ['scheduler-current-draft', 'org-a'],
+    ]))
   })
 })

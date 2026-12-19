@@ -62,12 +62,18 @@ function formatModuleList(items) {
   return labels.join(', ')
 }
 
+function toPositiveClassId(value) {
+  if (value == null || value === '') return null
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
 function groupClassTimeCauses(unplacedModules) {
   const byClass = new Map()
   for (const item of unplacedModules) {
     if (item.cause_code !== 'INSUFFICIENT_CLASS_TIME') continue
-    const classId = Number(item.class_id)
-    if (!Number.isFinite(classId)) continue
+    const classId = toPositiveClassId(item.class_id)
+    if (classId == null) continue
     const existing = byClass.get(classId)
     if (existing) {
       existing.totalMinutes += Number(item.unplaced_minutes ?? 0)
@@ -84,15 +90,75 @@ function groupClassTimeCauses(unplacedModules) {
   return [...byClass.values()]
 }
 
-function otherCauseLine(item) {
+function groupOtherCauses(unplacedModules) {
+  const grouped = []
+  const byJointKey = new Map()
+  for (const [index, item] of unplacedModules.entries()) {
+    if (item.cause_code === 'INSUFFICIENT_CLASS_TIME') continue
+    const unitKey = item.teaching_unit_key
+    if (unitKey) {
+      const groupKey = `${unitKey}::${item.module_id ?? 'none'}::${item.cause_code ?? 'none'}`
+      const existing = byJointKey.get(groupKey)
+      if (existing) {
+        if (item.class_name && !existing.classNames.includes(item.class_name)) {
+          existing.classNames.push(item.class_name)
+        }
+        continue
+      }
+      const entry = {
+        key: `${unitKey}-${item.module_id ?? 'none'}-${item.cause_code ?? 'none'}`,
+        item,
+        classNames: item.class_name ? [item.class_name] : [],
+      }
+      byJointKey.set(groupKey, entry)
+      grouped.push(entry)
+    } else {
+      grouped.push({
+        key: item.assignment_id != null && item.module_id != null
+          ? `${item.assignment_id}-${item.module_id}-${item.cause_code ?? 'none'}`
+          : `other-${index}`,
+        item,
+        classNames: item.class_name ? [item.class_name] : [],
+      })
+    }
+  }
+  return grouped
+}
+
+function otherCauseLine({ item, classNames }) {
   const duration = formatDurationMinutes(item.unplaced_minutes)
+  const classLabel = classNames.length > 0 ? classNames.join(', ') : (item.class_name || 'indicada')
+  const classPhrase = classNames.length > 1 ? `as turmas ${classLabel}` : `a turma ${classLabel}`
   if (item.cause_code === 'INSUFFICIENT_TEACHER_TIME') {
-    return `O professor ${item.teacher_name || 'atribuído'} não tem horas livres suficientes para a turma ${item.class_name || 'indicada'} (${duration} por colocar).`
+    return {
+      text: `O professor ${item.teacher_name || 'atribuído'} não tem horas livres suficientes para ${classPhrase} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
   }
   if (item.cause_code === 'JOINT_NO_COMMON_TIME') {
-    return `A aula conjunta de ${item.subject_name || 'disciplina'} da turma ${item.class_name || 'indicada'} não tem horas livres em comum (${duration} por colocar).`
+    return {
+      text: classNames.length > 1
+        ? `As turmas ${classLabel} não têm horas livres em comum para ${item.subject_name || 'a aula conjunta'} (${duration} por colocar).`
+        : `A aula conjunta de ${item.subject_name || 'disciplina'} da turma ${classLabel} não tem horas livres em comum (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
   }
-  return `${item.class_name || 'Turma'}${item.subject_name ? ` · ${item.subject_name}` : ''}${item.module_name ? ` (${item.module_name})` : ''}: ${duration} por colocar.`
+  if (item.cause_code === 'INSUFFICIENT_INTERSECTION') {
+    return {
+      text: `Não há horas livres em comum entre ${classPhrase} e o professor ${item.teacher_name || 'atribuído'} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'TEACHER_PRESENCE_RULES') {
+    return {
+      text: `As regras de presença do professor ${item.teacher_name || 'atribuído'} impedem colocar aulas para ${classPhrase} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  return {
+    text: `${classNames.length > 0 ? classLabel : 'Turma'}${item.subject_name ? ` · ${item.subject_name}` : ''}${item.module_name ? ` (${item.module_name})` : ''}: ${duration} por colocar.`,
+    showModuleSubtext: false,
+  }
 }
 
 export const DeadlineAuthorizationsList = ({
@@ -153,13 +219,10 @@ const PartialProposalSummary = ({
   allowAuthorize,
 }) => {
   const classTimeGroups = useMemo(() => groupClassTimeCauses(unplacedModules), [unplacedModules])
-  const otherCauses = useMemo(
-    () => unplacedModules.filter((item) => item.cause_code !== 'INSUFFICIENT_CLASS_TIME'),
-    [unplacedModules],
-  )
+  const otherCauses = useMemo(() => groupOtherCauses(unplacedModules), [unplacedModules])
   const affectedClassCount = incompleteClassIds.length > 0
     ? incompleteClassIds.length
-    : new Set(unplacedModules.map((item) => item.class_id).filter(Boolean)).size
+    : new Set(unplacedModules.map((item) => toPositiveClassId(item.class_id)).filter(Boolean)).size
   const unauthorizedClassIds = classTimeGroups
     .map((group) => group.classId)
     .filter((classId) => !authorizedClassIds.has(classId))
@@ -213,14 +276,15 @@ const PartialProposalSummary = ({
             </div>
           )
         })}
-        {otherCauses.map((item, index) => {
-          const moduleText = formatModuleList([item])
+        {otherCauses.map((group) => {
+          const { text, showModuleSubtext } = otherCauseLine(group)
+          const moduleText = showModuleSubtext ? formatModuleList([group.item]) : ''
           return (
             <div
-              key={item.teaching_unit_key || `${item.cause_code}-${item.class_id}-${index}`}
+              key={group.key}
               className="small border-top pt-2"
             >
-              <div>{otherCauseLine(item)}</div>
+              <div>{text}</div>
               {moduleText && <div className="text-muted">{moduleText}</div>}
             </div>
           )
@@ -310,7 +374,11 @@ const DraftPanel = ({
     || unplacedTotalMinutes > 0
     || unplacedModules.length > 0
   const authorizedClassIds = useMemo(
-    () => new Set((deadlineAuthorizations || []).map((item) => Number(item.class_id))),
+    () => new Set(
+      (deadlineAuthorizations || [])
+        .map((item) => toPositiveClassId(item?.class_id))
+        .filter(Boolean),
+    ),
     [deadlineAuthorizations],
   )
   const approveLabel = isPartial

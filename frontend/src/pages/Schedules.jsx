@@ -173,7 +173,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const { data: currentDraft, refetch: refetchCurrentDraft } = useCurrentDraftSummary(
     hasPendingDraft
   )
-  const { data: deadlineAuthResponse } = useDeadlineAuthorizations()
+  const { data: deadlineAuthResponse, isError: deadlineAuthError } = useDeadlineAuthorizations()
   const deadlineAuthorizations = Array.isArray(deadlineAuthResponse?.items) ? deadlineAuthResponse.items : []
   const generateMutation = useGenerateSchedule()
   const cancelGenerationMutation = useCancelScheduleTask()
@@ -602,6 +602,13 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
               isRevoking={revokeAuthorizationMutation.isPending}
               allowAuthorize={canAuthorize}
             />
+          )}
+          {deadlineAuthError && (
+            <div className="mb-4" data-testid="deadline-authorizations-error">
+              <FeedbackBanner tone="warning">
+                Não foi possível carregar as autorizações de prazo.
+              </FeedbackBanner>
+            </div>
           )}
           {!(hasPendingDraft && (currentDraft || schedulerStatus?.pending_proposal)) && deadlineAuthorizations.length > 0 && (
             <div className="mb-4">

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   jobData: null,
   classes: [],
   deadlineAuthorizations: [],
+  deadlineAuthorizationsError: false,
   grantDeadlineAuthorizations: vi.fn(),
   revokeDeadlineAuthorization: vi.fn(),
   generate: vi.fn(),
@@ -48,7 +49,10 @@ vi.mock('../features/scheduling/data', () => ({
   useGenerateSchedule: () => ({ mutateAsync: mocks.generate, isPending: false }),
   useScheduleTaskStatus: (jobId) => { mocks.taskStatus(jobId); return { data: mocks.jobData } },
   useCancelScheduleTask: () => ({ mutate: mocks.cancel, isPending: false }),
-  useDeadlineAuthorizations: () => ({ data: { items: mocks.deadlineAuthorizations } }),
+  useDeadlineAuthorizations: () => ({
+    data: { items: mocks.deadlineAuthorizations },
+    isError: mocks.deadlineAuthorizationsError,
+  }),
   useGrantDeadlineAuthorizations: () => ({ mutateAsync: mocks.grantDeadlineAuthorizations, isPending: false }),
   useRevokeDeadlineAuthorization: () => ({ mutateAsync: mocks.revokeDeadlineAuthorization, isPending: false }),
   useWeekSchedule: (...args) => {
@@ -73,11 +77,17 @@ vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    default: ({ draft, onApprove, onReject }) => (
+    default: ({ draft, onApprove, onReject, onAuthorizeClasses, onRevokeAuthorization, allowAuthorize }) => (
       <div>
         Rever proposta {draft.proposal_id}
         <button type="button" onClick={() => onApprove(draft.proposal_id)}>Aprovar teste</button>
         <button type="button" onClick={() => onReject(draft.proposal_id)}>Rejeitar teste</button>
+        {allowAuthorize && (
+          <>
+            <button type="button" onClick={() => onAuthorizeClasses?.([10])}>Autorizar teste</button>
+            <button type="button" onClick={() => onRevokeAuthorization?.(10)}>Revogar teste</button>
+          </>
+        )}
       </div>
     ),
   }
@@ -141,6 +151,7 @@ describe('Schedules scheduler flow', () => {
     mocks.jobData = null
     mocks.classes = []
     mocks.deadlineAuthorizations = []
+    mocks.deadlineAuthorizationsError = false
     mocks.grantDeadlineAuthorizations.mockReset()
     mocks.revokeDeadlineAuthorization.mockReset()
     mocks.prevalidation = {
@@ -609,5 +620,65 @@ describe('Schedules scheduler flow', () => {
     await waitFor(() => {
       expect(mocks.revokeDeadlineAuthorization).toHaveBeenCalledWith(10)
     })
+  })
+
+  it('surfaces a warning banner when loading deadline authorizations fails', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.deadlineAuthorizationsError = true
+
+    renderPage()
+
+    expect(screen.getByTestId('deadline-authorizations-error')).toHaveTextContent(
+      /Não foi possível carregar as autorizações de prazo/i,
+    )
+  })
+
+  it('invokes grant deadline authorizations and shows error toasts when grant or revoke fails', async () => {
+    mocks.status = proposalStatus()
+    mocks.currentDraft = { proposal_id: 77 }
+    mocks.deadlineAuthorizations = [{
+      id: 1,
+      school_year_id: 1,
+      class_id: 10,
+      class_name: '10.º A',
+      authorized_by_membership_id: 2,
+      authorized_by_name: 'Diretor Pedro',
+      authorized_at: '2026-03-10T14:30:00Z',
+    }]
+    const errorToast = vi.spyOn(toast, 'error')
+    mocks.grantDeadlineAuthorizations.mockRejectedValueOnce(new Error('grant failed'))
+    mocks.revokeDeadlineAuthorization.mockRejectedValueOnce(new Error('revoke failed'))
+
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Autorizar teste' }))
+    await waitFor(() => expect(mocks.grantDeadlineAuthorizations).toHaveBeenCalledWith([10]))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith('Não foi possível autorizar mais dias.'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revogar teste' }))
+    await waitFor(() => expect(mocks.revokeDeadlineAuthorization).toHaveBeenCalledWith(10))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith('Não foi possível retirar a autorização.'))
+  })
+
+  it('hides deadline authorization actions when readOnly or tutorial restricts approval', () => {
+    mocks.status = proposalStatus()
+    mocks.currentDraft = { proposal_id: 77 }
+    mocks.deadlineAuthorizations = [{
+      id: 1,
+      school_year_id: 1,
+      class_id: 10,
+      class_name: '10.º A',
+      authorized_by_membership_id: 2,
+      authorized_by_name: 'Diretor Pedro',
+      authorized_at: '2026-03-10T14:30:00Z',
+    }]
+
+    const view = renderWithRouter(<Schedules readOnly />)
+    expect(screen.queryByRole('button', { name: 'Autorizar teste' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Revogar teste' })).toBeNull()
+
+    view.rerender(<MemoryRouter><Schedules allowedActions={['GENERATE_SCHEDULE']} /></MemoryRouter>)
+    expect(screen.queryByRole('button', { name: 'Autorizar teste' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Revogar teste' })).toBeNull()
   })
 })
