@@ -54,7 +54,7 @@ The lesson route accepts `absent_class_ids` (default empty) for a joint lesson a
 - Teachers can edit only blocks assigned to their linked profile.
 - Administrators can edit tenant blocks.
 - An operational block cannot produce a new occurrence.
-- A teacher cannot change an approved lesson (`409 lesson_approved`).
+- A teacher cannot change an approved lesson (`409 lesson_approved`), except reporting a late `OCCURRENCE` on a lesson with `counted_automatically = True` (allowed under any switch combination; reverses automatic credit and clears `counted_automatically`).
 - Execution is registered only when `now_utc >= ends_at_utc`.
 - A lesson before its end instant returns `422 lesson_not_finished` and persists no effect.
 - The weekly read exposes `ends_at`, `can_complete`, and `blocked_reason` per slot.
@@ -62,7 +62,7 @@ The lesson route accepts `absent_class_ids` (default empty) for a joint lesson a
 - The normal summary route cannot change the state of a lesson with an active occurrence decision.
 - A joint lesson is a group of `scheduler_lesson_v1` siblings that share `(version_id, stable_key)`, date, teacher, room, interval, credit and slices. `lesson_id` may be any sibling.
 - `absent_class_ids` is only valid on a joint lesson and must be a proper subset of its member classes. An unknown class returns `422 absent_class_unknown`; every class absent returns `422 absent_classes_all`.
-- `COMPLETED` with absent classes credits every present class with the same summary and notes and leaves each absent class as a pending occurrence with the note `Turma ausente`. `OCCURRENCE` leaves every sibling as an occurrence.
+- `COMPLETED` with absent classes credits every present class with the same summary and notes and leaves each absent class as a pending occurrence with the note `Turma ausente`. `OCCURRENCE` with empty `absent_class_ids` marks every sibling as an occurrence; `OCCURRENCE` with a strict subset `absent_class_ids` marks or reverses only those classes and leaves present siblings untouched.
 - The service locks every sibling log by `id` and applies all writes in one transaction. A later correction reverses or credits only the class whose state changed.
 - The lesson-route response adds `classes` with `class_id`, `status`, and `credited_minutes` per member class. Its top-level `credited_minutes` counts the physical lesson once; `classes[].credited_minutes` carries the per-class detail.
 - Completing a lesson credits the planning view. A module deselected after publication never receives new credit: the credit follows the next selected module. A joint lesson credits the joint progress identically for every present class; a deficit (`D`) unit keeps its per-class frontier. Already logged credits are untouched.

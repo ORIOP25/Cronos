@@ -236,6 +236,10 @@ A school turns two switches on or off in `/config`, tab "Sumários e aprovação
 
 Turning the lesson logs off turns approval off in the same save. Approval cannot be on while the lesson logs are off (`422 lesson_approval_requires_logs`).
 Turning either off while lessons wait for approval is refused with `409 lesson_approvals_pending` and the list of waiting lessons.
+Toggling `lesson_logs_enabled` while a generation job is active is refused with `409 conflict`.
+Turning lesson logs off while unsettled past lessons or substitutions would count returns `409 lesson_credit_confirmation_required` with `{lessons, minutes}`; repeating the request with `confirm_lesson_credit: true` saves the switch and settles them automatically.
+Turning lesson logs back on runs automatic settlement first so already-past lessons keep their credit and only subsequent lessons require logs.
+While lesson logs are off, past published lessons and substitutions count automatically on an hourly schedule (`scheduler.v1.settle_planned_credit`) and before scheduler or curriculum triggers.
 Saving only these switches is not scheduler state: it records no planning revision. Omitted fields keep their value.
 The rules, error codes and screens are in [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
 

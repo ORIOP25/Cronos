@@ -9,7 +9,7 @@ Pode utilizar Excel ou Google Sheets.
 O sistema aceita vírgula ou ponto e vírgula como separador.
 O sistema aceita UTF-8 com ou sem BOM.
 Cada ficheiro pode ter até 1 MB.
-A página agrupa as secções em dois passos: `Dados da escola` (salas, disciplinas, cursos, professores, atribuições) e `Regras do horário` (disponibilidades e presença).
+A página agrupa as secções CSV em três passos: `Dados da escola` (salas, disciplinas, cursos, professores, atribuições), `Regras do horário` (disponibilidades e presença) e `Horas já dadas` (horas antes do Cronos), além da importação do plano da escola em `.xlsx`.
 `IMPORT_STEPS` em `frontend/src/features/imports/data.js` define os passos.
 Uma única área recebe todos os ficheiros, escolhidos ou arrastados.
 O ecrã lê a primeira linha de cada ficheiro e coloca-o na secção cujos cabeçalhos coincidem (`detectImportResource`).

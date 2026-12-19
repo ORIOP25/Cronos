@@ -21,7 +21,7 @@ A class-subject link binds a class, subject, grade level, and optional teacher.
 A class-subject link also selects which modules of the subject the class takes.
 
 A joint lesson group (*Junção*, "Aula conjunta") joins two or more class-subject links of one subject for a set of joint modules.
-The member links share one teacher, and the scheduler plans the joint modules once for all member classes.
+Every joint module shares the same effective teacher, equal hours, and the same relative order across all member classes; different joint modules in the group may have different teachers.
 A link belongs to at most one group per subject, and a joint module must be selected on every member class.
 Changing a joint group records one scheduler change and requires a new generation.
 The interface configures it in "Disciplinas e Professores"; the glossary defines *Junção* and *Aula conjunta*.
@@ -41,7 +41,9 @@ The selection is stored on the class-subject link, which is keyed by grade level
 | Curriculum API | `backend/app/api/v1/endpoints/courses.py`, `classes.py`, `subjects.py` |
 | Progress ledger | `backend/app/models.py` (`ProgressLedgerEntry`) |
 | Progress services | `backend/app/services/class_service.py`, `teacher_service.py` |
-| Module selection storage | `backend/app/models.py` (`class_subject_module`); `backend/app/scheduler/infrastructure/models.py` (`CurricularRequirement.planned`) |
+| Module selection storage | `backend/app/models.py` (`class_subject_module`: optional `teacher_id`, `required_minutes`, `order`); `backend/app/scheduler/infrastructure/models.py` (`CurricularRequirement.planned`, `CurricularAssignment` keyed by `(organization_id, school_year_id, class_id, subject_id, teacher_id)`) |
+| Per-module rules and resolution | [`class_modules.py`](../../backend/app/scheduler/infrastructure/class_modules.py), [`class_curriculum.py`](../../backend/app/scheduler/domain/class_curriculum.py) |
+| Joint lesson rules and service | [`joint_lesson_policy.py`](../../backend/app/services/joint_lesson_policy.py), [`joint_lesson_service.py`](../../backend/app/services/joint_lesson_service.py) |
 | Module selection read and write | `backend/app/services/class_service.py` |
 | Retired-module rule | `backend/app/scheduler/domain/demand.py` (`close_retired_modules`) |
 | Retired-module debt annulment | `backend/app/scheduler/domain/debt.py` (`debt_to_annul_for_retired_modules`); `backend/app/scheduler/infrastructure/occurrences.py` (`annul_retired_module_debt`) |
@@ -76,7 +78,9 @@ The selection is stored on the class-subject link, which is keyed by grade level
 - Deselecting is always allowed, including the last selected module. Generation then blocks with `CLASS_SUBJECT_WITHOUT_MODULES` until at least one module is selected.
 - Re-selecting a module restores its catalogue minutes and counts its history again.
 - Deselecting a module annuls its open debt, with or without credits. The annulment is an audited negative revision, so re-selecting does not restore it.
-- A joint lesson group has at least two member classes of the same subject, and all member links share one teacher.
+- `class_subject_module` stores optional per-module `teacher_id`, `required_minutes`, and `order` (empty values inherit the class-subject link teacher or the catalogue hours and order), read through [`class_modules.py`](../../backend/app/scheduler/infrastructure/class_modules.py) and split per teacher through [`class_curriculum.py`](../../backend/app/scheduler/domain/class_curriculum.py).
+- `curricular_assignment` is unique per `(organization_id, school_year_id, class_id, subject_id, teacher_id)`, so one class subject can hold multiple teacher assignments.
+- A joint lesson group has at least two member classes of the same subject. Every joint module has the same effective teacher, equal hours, and the same relative order across all member classes; different joint modules may have different teachers ([`joint_lesson_policy.py`](../../backend/app/services/joint_lesson_policy.py), [`joint_lesson_service.py`](../../backend/app/services/joint_lesson_service.py)).
 - A joint module is selected on every member class. Deselecting a joint module returns `409 JOINT_MODULE_LOCKED` until it leaves the group.
 - A module or class with executed minutes cannot enter or leave a joint group (`409 JOINT_MODULE_STARTED` or `JOINT_CLASS_STARTED`).
 - A member link belongs to at most one joint group per subject. A class/subject link, a member class and a joint module in use return `409 resource_in_use`.
@@ -117,7 +121,8 @@ Planning and progress reads use the live selection, so a change applies before t
 - Scheduler v1 models: `backend/app/scheduler/infrastructure/models.py`
 - Schemas: `backend/app/schemas.py`
 - Curriculum endpoints: `backend/app/api/v1/endpoints/classes.py`, `courses.py`, `subjects.py`
-- Curricular projection: `backend/app/scheduler/infrastructure/curriculum.py`
+- Curricular projection: [`curriculum.py`](../../backend/app/scheduler/infrastructure/curriculum.py), [`class_modules.py`](../../backend/app/scheduler/infrastructure/class_modules.py), [`class_curriculum.py`](../../backend/app/scheduler/domain/class_curriculum.py)
+- Joint lessons: [`joint_lesson_policy.py`](../../backend/app/services/joint_lesson_policy.py), [`joint_lesson_service.py`](../../backend/app/services/joint_lesson_service.py)
 - Retired-module rule: `backend/app/scheduler/domain/demand.py`
 - Retired-module debt annulment: `backend/app/scheduler/domain/debt.py`, `backend/app/scheduler/infrastructure/occurrences.py`
 - Tests: `backend/tests/integration/committed/test_module_progress.py`, `backend/tests/integration/committed/test_class_subjects.py`, `backend/tests/integration/committed/test_scheduler_v1_class_module_selection.py`

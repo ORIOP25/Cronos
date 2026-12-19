@@ -59,6 +59,8 @@ Migration `0014_school_import` gives `class`, `room`, `subject` and `class_subje
 
 `teacher` carries the presence rule: `lunch_required`, `minimum_presence_hours` and `maximum_presence_gap_hours` (migration `0005_teacher_presence`). The two hour columns are both null or both set. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
 
+Migration `0012_teacher_process_number_and_lesson_switches` adds `teacher.process_number` (optional text up to 40 characters, non-blank, unique per organization), allows `organization_membership.account_id` to be nullable for `scheduler_only` members (`ck_membership_account_required`), and adds `organization_settings.lesson_logs_enabled` and `organization_settings.lesson_approval_enabled` (both default `true`, with `ck_org_settings_logs_off_approval_off` enforcing that approval cannot be on when logs are off).
+
 `organization_settings.schedule_priorities` is a nullable JSONB column (migration `0008_schedule_priorities`); null means the default priorities. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
 
 `organization_settings.public_timetable_enabled` (default `false`) and the unique `public_timetable_token` hold the public class timetable link (migration `0010_public_class_timetable`). The `app_security.resolve_public_timetable_organization` function resolves a token to its organization without a tenant context. See the [Public Class Timetable Tech Spec](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
