@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import date, datetime
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+from scripts.school_acceptance import (
+    PHASE_RUNNERS,
+    _require,
+    aggregate_given_hours,
+    build_rooms_csv,
+    corrupt_workbook_duplicate,
+    csv_bytes,
+    extract_calendar_spec,
+    fill_opening_hours_template,
+    parse_args,
+    permute_workbook_rows,
+    resolve_sources_dir,
+    validate_acceptance_database_urls,
+    verify_expected_metrics,
+)
+
+
+def _create_calendar_workbook(path: Path) -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Calendário Escolar"
+    ws.append(["Início do ano letivo", date(2025, 9, 1)])
+    ws.append(["Fim preferencial", date(2026, 6, 26)])
+    ws.append(["Fim limite do ano letivo", date(2026, 7, 24)])
+    ws.append([])
+    ws.append(["Interrupções letivas", "Início", "Fim"])
+    ws.append(["Pausa 1", date(2025, 12, 18), date(2026, 1, 2)])
+    ws.append(["Pausa 2", date(2026, 3, 28), date(2026, 4, 10)])
+    ws.append([])
+    ws.append(["Feriados", "Data"])
+    ws.append(["Feriado A", date(2025, 10, 5)])
+    ws.append(["Feriado Dentro Pausa", date(2025, 12, 25)])
+    ws.append(["Feriado Fora Ano", date(2026, 8, 15)])
+    ws.append([])
+    ws.append(["Fluxos FCT", "Início", "Fim", "Ano"])
+    ws.append(["1.º Fluxo", date(2026, 3, 2), date(2026, 5, 8), 12])
+    ws.append(["2.º Fluxo", date(2026, 5, 11), date(2026, 7, 3), 11])
+    wb.save(path)
+
+
+def _create_dsd_workbook(path: Path) -> None:
+    wb = openpyxl.Workbook()
+    ws_dsd = wb.active
+    ws_dsd.title = "DSD"
+    ws_dsd.append(["Processo", "Nome", "Disciplina"])
+    ws_dsd.append(["P001", "Docente 1", "Disciplina 1"])
+    ws_dsd.append(["P002", "Docente 2", "Disciplina 2"])
+    ws_dsd.append(["P003", "Docente 3", "Disciplina 3"])
+
+    ws_mat = wb.create_sheet("Matrizes")
+    ws_mat.append(["Ano", "Turma", "Disciplina", "Curso", "Módulo", "Designação", "Horas"])
+    ws_mat.append([10, "Turma A", "Disciplina 1", "Curso 1", "MOD-1", "Módulo 1", 25])
+    ws_mat.append([10, "Turma A", "Disciplina 1", "Curso 1", "MOD-2", "Módulo 2", 30])
+    ws_mat.append([10, "Turma B", "Disciplina 2", "Curso 1", "MOD-3", "Módulo 3", 20])
+
+    ws_abr = wb.create_sheet("Abreviaturas")
+    ws_abr.append(["Código", "Nome"])
+    ws_abr.append(["D1", "Disciplina 1"])
+    ws_abr.append(["D2", "Disciplina 2"])
+    wb.save(path)
+
+
+def _create_sumarios_workbook(path: Path) -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sumários"
+    ws.append(["Exportação de Sumários"])
+    ws.append(
+        [
+            "Turma",
+            "Disciplina",
+            "Docente",
+            "Data",
+            "Duração",
+            "Início",
+            "Fim",
+            "Módulo",
+            "Aula",
+            "Tipo",
+            "Obs",
+            "Dada",
+        ]
+    )
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 1, 9, 0),
+            60,
+            "09:00",
+            "10:00",
+            "MOD-1",
+            1,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 8, 9, 0),
+            90,
+            "09:00",
+            "10:30",
+            "MOD-1",
+            2,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    # Not given: must be ignored
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 9, 9, 0),
+            60,
+            "09:00",
+            "10:00",
+            "MOD-1",
+            3,
+            "Normal",
+            "",
+            False,
+        ]
+    )
+    # Empty module: must be ignored
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 10, 9, 0),
+            60,
+            "09:00",
+            "10:00",
+            "",
+            4,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    # Later given date for cutoff filtering
+    ws.append(
+        [
+            "Turma B",
+            "Disciplina 2",
+            "Docente 2",
+            datetime(2025, 11, 15, 9, 0),
+            60,
+            "09:00",
+            "10:00",
+            "MOD-3",
+            1,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    wb.save(path)
+
+
+def test_parse_args_accepts_valid_options_and_rejects_unsupported_phase(tmp_path: Path):
+    assert 1 in PHASE_RUNNERS
+    args = parse_args(
+        [
+            "--handover-dir",
+            str(tmp_path),
+            "--phase",
+            "1",
+            "--cutoff-date",
+            "2025-10-31",
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--expected-json",
+            str(tmp_path / "expected.json"),
+        ]
+    )
+    assert args.handover_dir == tmp_path
+    assert args.phase == 1
+    assert args.cutoff_date == date(2025, 10, 31)
+    assert args.output_dir == tmp_path / "out"
+    assert args.expected_json == tmp_path / "expected.json"
+
+    with pytest.raises(SystemExit):
+        parse_args(["--handover-dir", str(tmp_path), "--phase", "99"])
+
+
+def test_resolve_sources_dir_handles_root_and_fontes_subdir(tmp_path: Path):
+    assert resolve_sources_dir(tmp_path) == tmp_path
+
+    fontes = tmp_path / "fontes"
+    fontes.mkdir()
+    assert resolve_sources_dir(tmp_path) == fontes
+    assert resolve_sources_dir(fontes) == fontes
+
+    with pytest.raises(FileNotFoundError):
+        resolve_sources_dir(tmp_path / "missing")
+
+
+def test_build_rooms_csv_formats_bom_semicolon_and_filters_active_only():
+    rooms = [
+        {"codigo": "Sala 1", "tipo": "Normal", "lugares": 28, "ativa": True},
+        {"codigo": "Sala 2", "tipo": "Oficina", "lugares": 0, "ativa": True},
+        {"codigo": "Sala 3", "tipo": "Normal", "lugares": 20, "ativa": False},
+    ]
+
+    all_raw = build_rooms_csv(rooms, active_only=False)
+    assert all_raw.startswith(b"\xef\xbb\xbf")
+    all_rows = list(csv.reader(io.StringIO(all_raw.decode("utf-8-sig")), delimiter=";"))
+    assert all_rows == [
+        ["Nome da sala", "Tipo de sala", "Capacidade"],
+        ["Sala 1", "Normal", "28"],
+        ["Sala 2", "Oficina", "0"],
+        ["Sala 3", "Normal", "20"],
+    ]
+
+    active_raw = build_rooms_csv(rooms, active_only=True)
+    active_rows = list(csv.reader(io.StringIO(active_raw.decode("utf-8-sig")), delimiter=";"))
+    assert active_rows == [
+        ["Nome da sala", "Tipo de sala", "Capacidade"],
+        ["Sala 1", "Normal", "28"],
+    ]
+
+
+def test_extract_calendar_spec_parses_dates_breaks_holidays_and_flows(tmp_path: Path):
+    cal_path = tmp_path / "Calendario.xlsx"
+    _create_calendar_workbook(cal_path)
+
+    spec = extract_calendar_spec(cal_path)
+
+    assert spec.school_start_date == date(2025, 9, 1)
+    assert spec.preferred_end_date == date(2026, 6, 26)
+    assert spec.school_hard_end_date == date(2026, 7, 24)
+    assert spec.breaks == [
+        ("Pausa 1", date(2025, 12, 18), date(2026, 1, 2)),
+        ("Pausa 2", date(2026, 3, 28), date(2026, 4, 10)),
+    ]
+    assert spec.general_holidays == [("Feriado A", date(2025, 10, 5))]
+    assert spec.internship_flows == [
+        ("1.º Fluxo", date(2026, 3, 2), date(2026, 5, 8), 12),
+        ("2.º Fluxo", date(2026, 5, 11), date(2026, 7, 3), 11),
+    ]
+
+
+def test_aggregate_given_hours_respects_cutoff_and_auto_latest_date(tmp_path: Path):
+    sum_path = tmp_path / "Sumarios.xlsx"
+    _create_sumarios_workbook(sum_path)
+
+    hours_all, auto_cutoff = aggregate_given_hours(sum_path)
+    assert auto_cutoff == date(2025, 11, 15)
+    assert hours_all == {
+        ("Turma A", "Disciplina 1", "MOD-1"): 2.5,
+        ("Turma B", "Disciplina 2", "MOD-3"): 1.0,
+    }
+
+    hours_cut, explicit_cutoff = aggregate_given_hours(sum_path, cutoff_date=date(2025, 10, 31))
+    assert explicit_cutoff == date(2025, 10, 31)
+    assert hours_cut == {("Turma A", "Disciplina 1", "MOD-1"): 2.5}
+
+
+def test_fill_opening_hours_template_populates_matching_rows():
+    template_raw = csv_bytes(
+        ["Nome da turma", "Nome da disciplina", "Código do módulo", "Horas já dadas"],
+        [
+            ["Turma A", "Disciplina 1", "MOD-1", "0"],
+            ["Turma A", "Disciplina 1", "MOD-2", "0"],
+            ["Turma B", "Disciplina 2", "MOD-3", "0"],
+        ],
+    )
+    filled_raw, matched_rows, matched_hours = fill_opening_hours_template(
+        template_raw,
+        {
+            ("Turma A", "Disciplina 1", "MOD-1"): 2.5,
+            ("Turma C", "Disciplina 9", "MOD-9"): 5.0,
+        },
+    )
+
+    assert matched_rows == 1
+    assert matched_hours == 2.5
+    rows = list(csv.reader(io.StringIO(filled_raw.decode("utf-8-sig")), delimiter=";"))
+    assert rows == [
+        ["Nome da turma", "Nome da disciplina", "Código do módulo", "Horas já dadas"],
+        ["Turma A", "Disciplina 1", "MOD-1", "2.5"],
+        ["Turma A", "Disciplina 1", "MOD-2", "0"],
+        ["Turma B", "Disciplina 2", "MOD-3", "0"],
+    ]
+
+
+def test_permute_workbook_rows_preserves_module_order_within_class_subject(tmp_path: Path):
+    src = tmp_path / "DSD.xlsx"
+    dst = tmp_path / "DSD_perm.xlsx"
+    _create_dsd_workbook(src)
+
+    permute_workbook_rows(src, dst, seed=7)
+
+    wb = openpyxl.load_workbook(dst, read_only=True, data_only=True)
+    dsd_procs = sorted(r[0] for r in wb["DSD"].iter_rows(min_row=2, values_only=True))
+    assert dsd_procs == ["P001", "P002", "P003"]
+
+    mat_rows = list(wb["Matrizes"].iter_rows(min_row=2, values_only=True))
+    turma_a_mods = [r[4] for r in mat_rows if r[1] == "Turma A" and r[2] == "Disciplina 1"]
+    assert turma_a_mods == ["MOD-1", "MOD-2"]
+
+    abr_codes = sorted(r[0] for r in wb["Abreviaturas"].iter_rows(min_row=2, values_only=True))
+    assert abr_codes == ["D1", "D2"]
+
+
+def test_corrupt_workbook_duplicate_copies_row2_to_row3(tmp_path: Path):
+    src = tmp_path / "DSD.xlsx"
+    dst = tmp_path / "DSD_bad.xlsx"
+    _create_dsd_workbook(src)
+
+    corrupt_workbook_duplicate(src, dst, sheet="DSD", col=1)
+
+    wb = openpyxl.load_workbook(dst, read_only=True, data_only=True)
+    ws = wb["DSD"]
+    rows = list(ws.iter_rows(min_row=2, max_row=3, values_only=True))
+    assert rows[0][0] == "P001"
+    assert rows[1][0] == "P001"
+
+
+def test_verify_expected_metrics_detects_mismatches():
+    measured = {"classes": 10, "credited_hours": 12.5, "ok": True}
+    assert verify_expected_metrics(measured, {"classes": 10, "credited_hours": 12.5}) == []
+
+    mismatches = verify_expected_metrics(
+        measured, {"classes": 11, "credited_hours": 12.5, "missing_key": 1}
+    )
+    assert len(mismatches) == 2
+    assert any("classes" in msg for msg in mismatches)
+    assert any("missing_key" in msg for msg in mismatches)
+
+
+@pytest.mark.parametrize(
+    ("db_url", "bootstrap_url"),
+    [
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_test_db",
+            "postgresql+asyncpg://migrator:pw2@localhost:5432/cronos_test_db",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@127.0.0.1/cronos_acceptance_db",
+            "postgresql://migrator:pw2@127.0.0.1:5432/cronos_acceptance_db",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@db:5432/cronos_acceptance_p1",
+            "postgresql+asyncpg://migrator:pw2@db:5432/cronos_acceptance_p1",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@[::1]:5432/cronos_test",
+            "postgresql+asyncpg://migrator:pw2@[::1]:5432/cronos_test",
+        ),
+    ],
+)
+def test_validate_acceptance_database_urls_accepts_local_test_and_acceptance_dbs(
+    db_url: str, bootstrap_url: str
+):
+    validate_acceptance_database_urls(db_url, bootstrap_url)
+
+
+@pytest.mark.parametrize(
+    ("db_url", "bootstrap_url"),
+    [
+        # Remote host
+        (
+            "postgresql+asyncpg://app:pw@prod.example.com:5432/cronos_acceptance_db",
+            "postgresql+asyncpg://migrator:pw@prod.example.com:5432/cronos_acceptance_db",
+        ),
+        # Disallowed database names
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_db",
+            "postgresql+asyncpg://migrator:pw@localhost:5432/cronos_db",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/production",
+            "postgresql+asyncpg://migrator:pw@localhost:5432/production",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_ci_db",
+            "postgresql+asyncpg://migrator:pw@localhost:5432/cronos_ci_db",
+        ),
+        # Mismatched host / port / database
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_test_db",
+            "postgresql+asyncpg://migrator:pw@127.0.0.1:5432/cronos_test_db",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_test_db",
+            "postgresql+asyncpg://migrator:pw@localhost:5433/cronos_test_db",
+        ),
+        (
+            "postgresql+asyncpg://app:pw@localhost:5432/cronos_test_db",
+            "postgresql+asyncpg://migrator:pw@localhost:5432/cronos_acceptance_db",
+        ),
+        # Non-PostgreSQL or invalid URL
+        (
+            "sqlite:///cronos_test_db.sqlite",
+            "sqlite:///cronos_test_db.sqlite",
+        ),
+        (
+            "not-a-valid-url",
+            "postgresql+asyncpg://migrator:pw@localhost:5432/cronos_test_db",
+        ),
+    ],
+)
+def test_validate_acceptance_database_urls_rejects_unsafe_or_mismatched_urls(
+    db_url: str, bootstrap_url: str
+):
+    with pytest.raises((ValueError, RuntimeError)):
+        validate_acceptance_database_urls(db_url, bootstrap_url)
+
+
+def test_extract_calendar_spec_keeps_holiday_with_fim_keyword_under_feriados(tmp_path: Path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Calendário Escolar"
+    ws.append(["Início do ano letivo", date(2025, 9, 1)])
+    ws.append(["Fim limite do ano letivo", date(2026, 7, 24)])
+    ws.append([])
+    ws.append(["Feriados", "Data"])
+    ws.append(["Fim de Ano", date(2025, 12, 31)])
+    ws.append(["Início do Verão", date(2026, 6, 21)])
+    cal_path = tmp_path / "Calendario_holiday_fim.xlsx"
+    wb.save(cal_path)
+
+    spec = extract_calendar_spec(cal_path)
+
+    assert spec.school_start_date == date(2025, 9, 1)
+    assert spec.school_hard_end_date == date(2026, 7, 24)
+    assert spec.general_holidays == [
+        ("Fim de Ano", date(2025, 12, 31)),
+        ("Início do Verão", date(2026, 6, 21)),
+    ]
+
+
+def test_aggregate_given_hours_skips_none_duration(tmp_path: Path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sumários"
+    ws.append(["Exportação de Sumários"])
+    ws.append(
+        [
+            "Turma",
+            "Disciplina",
+            "Docente",
+            "Data",
+            "Duração",
+            "Início",
+            "Fim",
+            "Módulo",
+            "Aula",
+            "Tipo",
+            "Obs",
+            "Dada",
+        ]
+    )
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 1, 9, 0),
+            None,
+            "09:00",
+            "10:00",
+            "MOD-1",
+            1,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    ws.append(
+        [
+            "Turma A",
+            "Disciplina 1",
+            "Docente 1",
+            datetime(2025, 10, 2, 9, 0),
+            60,
+            "09:00",
+            "10:00",
+            "MOD-1",
+            2,
+            "Normal",
+            "",
+            True,
+        ]
+    )
+    sum_path = tmp_path / "Sumarios_none_dur.xlsx"
+    wb.save(sum_path)
+
+    hours, cutoff = aggregate_given_hours(sum_path)
+    assert cutoff == date(2025, 10, 2)
+    assert hours == {("Turma A", "Disciplina 1", "MOD-1"): 1.0}
+
+
+def test_require_raises_assertion_error_when_false():
+    _require(True, "should not raise")
+    with pytest.raises(AssertionError, match="boom"):
+        _require(False, "boom")

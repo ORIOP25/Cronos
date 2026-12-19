@@ -348,7 +348,7 @@ export async function seedJointAcceptanceInputs(page) {
 
 // The Compose project the runner owns for this run: a generated local project or
 // the one an external (CI) run already exports. Nothing else may reach the seed.
-const RESERVED_E2E_COMPOSE_PROJECT = /^cronos-(?:test|ci)-/
+const RESERVED_E2E_COMPOSE_PROJECT = /^cronos-(?:test|e2e-warm|ci)-/
 
 /**
  * Move the first published joint lesson of the E2E Joint fixture into the past
@@ -409,13 +409,81 @@ export async function deleteJointGroup(page, classId) {
   }
 }
 
+const TERMINAL_FAILURE_STATUSES = new Set([
+  'FAILED', 'STALE', 'CANCELLED', 'CANCELED', 'INFEASIBLE', 'INCONCLUSIVE',
+])
+
+export function describeTerminalJobFailure(job) {
+  const details = []
+  if (job?.error_code) details.push(`error_code=${job.error_code}`)
+  for (const field of ['error_message', 'failure_reason', 'detail']) {
+    const raw = job?.[field]
+    if (!raw) continue
+    const text = typeof raw === 'string' ? raw.trim() : JSON.stringify(raw)
+    if (text && !details.includes(text)) details.push(text)
+  }
+  const suffix = details.length ? `: ${details.join(' | ')}` : ''
+  return `scheduler job ${job?.id ?? '?'} ended with ${job?.status ?? 'UNKNOWN'}${suffix}`
+}
+
+export function describeScheduleGenerationBlocker({ status, alertTexts = [] } = {}) {
+  const reasons = []
+  if (status) {
+    if (status.eligibility?.can_generate === false) {
+      const code = status.eligibility.blocker || 'ELIGIBILITY_BLOCKED'
+      const detail = status.eligibility.message || status.eligibility.reason || ''
+      reasons.push(detail ? `eligibility ${code}: ${detail}` : `eligibility ${code}`)
+    }
+    if (!status.school_year?.preferred_end_date) {
+      reasons.push('school_year.preferred_end_date is missing')
+    }
+  }
+  const cleanedAlerts = [...new Set(
+    (Array.isArray(alertTexts) ? alertTexts : [])
+      .map((text) => String(text || '').trim())
+      .filter(Boolean),
+  )]
+  if (cleanedAlerts.length > 0) {
+    reasons.push(`UI alert: ${cleanedAlerts.join(' | ')}`)
+  }
+  if (reasons.length === 0) return null
+  return `Schedule generation blocked: ${reasons.join('; ')}`
+}
+
+export async function collectBlockingAlerts(page, { includeStaleProposal = false } = {}) {
+  const baseSelectors = [
+    '.alert-danger',
+    '.feedback-banner--danger',
+    '.failure-state',
+    '[role="alert"]:not(.alert-warning)',
+    '[data-testid="generation-terminal"]',
+  ]
+  if (includeStaleProposal) baseSelectors.push('[data-testid="stale-proposal-warning"]')
+  const selectors = baseSelectors.join(', ')
+  const texts = await page.evaluate((selector) => {
+    const nodes = Array.from(document.querySelectorAll(selector))
+    const collected = nodes
+      .filter((node) => !node.closest('[data-testid="deadline-excess-warning"]'))
+      .filter((node) => node.offsetParent !== null || node.getClientRects().length > 0)
+      .map((node) => node.textContent?.trim() || '')
+      .filter(Boolean)
+    const bodyText = document.body?.innerText || ''
+    for (const pattern of [/Geração bloqueada antes de começar[^\n]*/i, /Existem aulas ou faltas por rever[^\n]*/i]) {
+      const match = pattern.exec(bodyText)
+      if (match?.[0]) collected.push(match[0].trim())
+    }
+    return collected
+  }, selectors).catch(() => [])
+  return texts
+}
+
 export async function waitForJobToSucceed(page, jobId) {
   let lastJob = null
   await expect.poll(
     async () => {
       lastJob = await apiRequest(page, 'GET', `/scheduler/jobs/${jobId}`)
-      if (['FAILED', 'STALE', 'CANCELLED', 'INFEASIBLE', 'INCONCLUSIVE'].includes(lastJob.status)) {
-        throw new Error(`scheduler job ${jobId} ended with ${lastJob.status}`)
+      if (TERMINAL_FAILURE_STATUSES.has(lastJob?.status)) {
+        throw new Error(describeTerminalJobFailure({ id: jobId, ...lastJob }))
       }
       return lastJob.status
     },
@@ -428,27 +496,70 @@ export async function waitForJobToSucceed(page, jobId) {
   return lastJob
 }
 
+export async function waitForEnabledOrFail(page, locator, message, { includeStaleProposal = false } = {}) {
+  await expect.poll(async () => {
+    const blocker = describeScheduleGenerationBlocker({
+      alertTexts: await collectBlockingAlerts(page, { includeStaleProposal }),
+    })
+    if (blocker) throw new Error(blocker)
+    const visible = await locator.isVisible().catch(() => false)
+    const enabled = visible ? await locator.isEnabled().catch(() => false) : false
+    return visible && enabled
+  }, {
+    intervals: [100, 250, 500],
+    timeout: REQUEST_TIMEOUT_MS,
+    message,
+  }).toBe(true)
+}
+
 export async function generateAndApproveThroughUi(page) {
   await goTo(page, '/schedules')
   await expectRouteReady(page, '/schedules')
+  const status = await apiRequest(page, 'GET', '/scheduler/status')
+  const initialBlocker = describeScheduleGenerationBlocker({
+    status,
+    alertTexts: await collectBlockingAlerts(page),
+  })
+  if (initialBlocker) throw new Error(initialBlocker)
+
+  const generateButton = page.getByRole('button', { name: /(?:Gerar|Atualizar) Hor.rio/i })
+  await waitForEnabledOrFail(page, generateButton, 'generate schedule button should become enabled')
+
   const generateResponse = page.waitForResponse((response) => (
     response.url().includes('/api/v1/scheduler/generate') &&
     response.request().method() === 'POST'
   ))
-  await page.getByRole('button', { name: /(?:Gerar|Atualizar) Hor.rio/i }).click()
+  await generateButton.click()
   await page.getByRole('button', { name: /Iniciar gera/i }).click()
   const response = await generateResponse
   const responseText = await response.text()
   expect(response.ok(), `scheduler generate failed: ${response.status()} ${responseText}`).toBeTruthy()
   const job = await waitForJobToSucceed(page, JSON.parse(responseText).job.id)
-  await expect(page.getByText(/Proposta pronta para revis/i)).toBeVisible({ timeout: 30_000 })
+
+  const proposalReady = page.getByText(/Proposta pronta para revis/i)
+  await expect.poll(async () => {
+    if (await proposalReady.isVisible().catch(() => false)) return 'ready'
+    const blocker = describeScheduleGenerationBlocker({ alertTexts: await collectBlockingAlerts(page) })
+    if (blocker) throw new Error(blocker)
+    return 'waiting'
+  }, {
+    intervals: [100, 250, 500],
+    timeout: REQUEST_TIMEOUT_MS,
+    message: 'proposal ready banner should appear',
+  }).toBe('ready')
+
+  const approveButton = page.getByRole('button', { name: /^Aprovar$/i })
+  await waitForEnabledOrFail(page, approveButton, 'approve proposal button should become enabled', {
+    includeStaleProposal: true,
+  })
+
   const approvalResponse = page.waitForResponse((candidate) => (
     candidate.url().includes('/api/v1/scheduler/drafts/') &&
     candidate.url().endsWith('/approve') && candidate.request().method() === 'POST'
   ))
   // The approval consumes the draft: a refetch of the current one answers 404.
   allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
-  await page.getByRole('button', { name: /^Aprovar$/i }).click()
+  await approveButton.click()
   const approval = await approvalResponse
   expect(approval.ok(), `draft approval failed: ${approval.status()} ${await approval.text()}`).toBeTruthy()
   return job

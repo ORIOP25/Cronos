@@ -46,22 +46,24 @@ One reference prevents agents from following stale procedures.
 | :--- | :--- | :--- | :--- | :--- |
 | Check tools | `node scripts/test.mjs doctor --profile fast` | None | None | Node 24, npm 11, Python 3.14, and installed dependencies. |
 | Check Docker and E2E inputs | `node scripts/test.mjs doctor --profile all` | None | None | Also Docker 29, Compose 5, and the E2E environment variables. |
-| Prepare | `node scripts/test.mjs setup --scope all` | Docker on Windows | Builds `cronos-backend-test:local` on Windows, or creates `backend/.venv` elsewhere. Runs `npm ci --ignore-scripts` and installs Playwright Chromium. | Locked dependencies install. |
-| TDD loop | `node scripts/test.mjs fast --scope backend\|frontend\|all [-- args]` | `setup` | None | `backend/tests/unit/` with sockets disabled, and the Vitest `node`, `dom`, and `dom-network` projects. |
+| Prepare | `node scripts/test.mjs setup --scope all` | Docker on Windows | Builds `cronos-backend-test:local` on Windows, or creates `backend/.venv` elsewhere. Runs `npm ci --ignore-scripts --prefer-offline --no-audit --no-fund` and skips `playwright install chromium` when the matching binary already exists. | Locked dependencies install. |
+| TDD loop | `node scripts/test.mjs fast --scope backend\|frontend\|all [-- args]` | `setup` | None | `backend/tests/unit/` with sockets disabled (`-n 4 --dist=worksteal` for multi-file or `-k` runs; `-n 0` on a single `tests/...` file unless `-n` is passed), and the Vitest `node`, `dom`, and `dom-network` projects. |
 | Backend database tests | `node scripts/test.mjs integration [-- args]` | Docker | Starts a unique test stack on random loopback ports, then removes it. A filtered run on Windows reuses the [warm test stack](#warm-test-stack). | `backend/tests/integration/` with four workers, then `backend/tests/contracts/`. |
 | Backend CI gate | `node scripts/test.mjs critical --scope backend` | PostgreSQL and Redis at the URLs in `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` | Writes `.coverage.*` files in `backend/` | The `unit` and `db` groups of `backend/tests/critical_manifest.json` and their coverage thresholds. |
-| Browser journeys | `node scripts/test.mjs e2e [--project <name>]` | Clerk test keys and reserved test emails (see below); free port `5174` | Builds images, starts a full test stack on `127.0.0.1:5174`, prepares Clerk test state, then removes the stack. | Playwright projects `public`, `auth`, `app`, `isolated`, `readonly`, `provider`. |
+| Browser journeys | `node scripts/test.mjs e2e [--project <name>] [--warm]` | Clerk test keys and reserved test emails (see below); free port `5174` | Builds images, starts a full test stack on `127.0.0.1:5174`, prepares Clerk test state, then removes the stack. `--warm` (`--reuse-stack`) reuses a local warm stack when the app hash matches. | Playwright projects `public`, `auth`, `app`, `isolated`, `readonly`, `provider`. |
 | Browser journeys of the local changes | `node scripts/test.mjs e2e --changed` | Same as `e2e` | Same as `e2e`; does nothing when the changes need no browser journey | The browser specs that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects for the changes since the branch point of `origin/main`, the same selection that CI runs. |
 | Capacity smoke | `node scripts/test.mjs capacity-smoke` | Same as `e2e` | Same as `e2e` | A 30-second bounded capacity profile. |
 | Full corpus | `node scripts/test.mjs all --scope all` | Docker | Starts and removes a test stack | See [What each profile proves](#what-each-profile-proves). |
 | Timing baseline | `node scripts/test.mjs benchmark --profile fast` | `setup` | Repeats a profile | Median durations only. |
+| Clean warm stacks | `node scripts/test.mjs clean` | Docker | Removes idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks. Keeps the local `cronos` stack and its volumes intact. | No orphan warm containers or networks remain. |
 | Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
 | CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
+Pass `--compact` to `fast`, `integration`, `e2e`, `setup`, `all`, or `critical` for concise terminal output (pytest `-q --tb=short --no-header` and summary lines only); full raw logs remain under `.test-artifacts/<runId>/`.
 A filtered `integration` run (any argument after `--`) skips `backend/tests/contracts/`. The unfiltered run and CI run them.
 `e2e` forwards the arguments to Playwright, for example `-g <test title>` to run one scenario.
-For `fast --scope backend` and `integration`, a path that starts with `tests/` as the first argument replaces the whole suite. It is the fastest form: pytest loads only that file.
+For `fast --scope backend` and `integration`, a path that starts with `tests/` as the first argument replaces the whole suite: pytest loads only that file (with `-n 0` in `fast`, while multi-file or `-k` runs use `-n 4 --dist=worksteal` unless `-n` or `--numprocesses` is passed).
 With `--scope all`, `fast` forwards the same arguments to pytest and Vitest. Use one scope when you forward arguments.
 
 Examples:
@@ -77,14 +79,16 @@ node scripts/test.mjs e2e -- -g "availability matrix"
 
 #### Warm test stack
 
-On Windows, a filtered `fast --scope backend` or `integration` run (any argument after `--`) reuses one Docker stack per worktree instead of a new one.
+On Windows, a filtered `fast --scope backend` or `integration` run (any argument after `--`) reuses one Docker stack per worktree (`cronos-test-warm-*`) instead of a new one.
 The stack keeps PostgreSQL and Redis running, and every run copies the current `backend/` into it, so edits and deletions always count.
 Each run still rebuilds the schema with Alembic and empties Redis.
 
-- The stack serves one run at a time. A second run in the same worktree uses a disposable environment, as before.
-- The next filtered run removes the stacks of worktrees that had no run for three hours or that no longer exist. A Docker restart also stops them.
-- To remove them now: `docker rm -f $(docker ps -aq --filter name=cronos-test-warm-)`. The next run creates a new one.
-- Unfiltered runs, `all`, `e2e`, and CI always use a disposable environment.
+Locally (never in CI), `node scripts/test.mjs e2e --warm` (alias `--reuse-stack`) reuses a warm E2E stack (`cronos-e2e-warm-<hash>`) guarded by a SHA-256 hash over `backend/` (excluding tests), `frontend/src/` (excluding tests), and Docker and build configs (excluding `frontend/e2e/`). It reuses containers only on an identical hash and rebuilds automatically on any application change.
+
+- Each warm stack serves one run at a time. A second concurrent run in the same worktree uses a disposable environment.
+- Automatic stale cleanup removes idle or orphan warm containers and networks after three hours or when their worktree is deleted.
+- Run `node scripts/test.mjs clean` to remove idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks without touching the local `cronos` app stack or its volumes.
+- Unfiltered backend runs, `all`, default `e2e` (without `--warm`), and CI always use a disposable environment.
 
 `critical` is designed for CI, where services and credentials come from the workflow.
 On Windows the runner starts pytest inside the test image without the test-stack network.
@@ -122,6 +126,7 @@ Run them locally through the maintenance container, never with a host-side `alem
 | Migration drift | `docker compose --profile maintenance run --rm db-maintenance alembic check` |
 | Trigger audit | `docker compose --profile maintenance run --rm db-maintenance sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" python -m scripts.audit_triggers'` |
 | Integrity audit | `docker compose --profile maintenance run --rm db-maintenance sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" python -m scripts.audit_database_integrity'` |
+| Local school acceptance | Inside the backend test image (`backend/` workdir): `python scripts/school_acceptance.py --handover-dir <dir> --phase 1`, or from repo root (`backend/.venv`): `python backend/scripts/school_acceptance.py --handover-dir <dir> --phase 1`. Requires `DATABASE_URL` and `BOOTSTRAP_DATABASE_URL` pointing to the same local `cronos_test_*` or `cronos_acceptance_*` database; currently supports `--phase 1` (extensible to phases 1–6) and optional `--cutoff-date`, `--output-dir`, `--expected-json`; contains no pilot data. |
 
 Alembic in `db-maintenance` connects through `MIGRATION_DATABASE_URL` with the `cronos_migrator` role.
 The audits read `DATABASE_URL`, which is the RLS-bound `cronos_app` role. CI therefore sets `DATABASE_URL="$MIGRATION_DATABASE_URL"` for them, and so do the commands above.
@@ -143,6 +148,7 @@ After a frontend change, run `docker compose up -d --build frontend` so the loca
 ### Local stack in a worktree
 
 `docker-compose.yml` sets the project name `cronos` and fixed ports. One local stack runs at a time, and it serves the last checkout that built it.
+Reuse `.claude/worktrees/program-runner` across slices and groups, and run `git config core.fsmonitor false` in Windows worktrees.
 
 1. Copy `.env` and `backend/.env` from the main checkout into the worktree. The main checkout is the first line of `git worktree list`. Git ignores these files. Never commit or print them.
 2. Run `docker compose up -d --build` from the worktree that holds the change.

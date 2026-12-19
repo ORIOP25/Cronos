@@ -175,6 +175,16 @@ const RULES = [
     jobs: ['backend'],
     specs: () => [SMOKE_SPEC],
   },
+  {
+    label: 'catalogo de erros',
+    matches: (path) => path === 'backend/app/core/error_catalog.py',
+    jobs: ['backend'],
+  },
+  {
+    label: 'aceitacao local',
+    matches: (path) => path === 'backend/scripts/school_acceptance.py',
+    jobs: ['backend'],
+  },
 ]
 
 const valueOf = (field, path) => (typeof field === 'function' ? field(path) : field) ?? []

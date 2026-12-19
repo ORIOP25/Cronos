@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import net from 'node:net'
@@ -20,9 +20,13 @@ const DOCKER_BACKEND = process.platform === 'win32'
 const SCOPES = new Set(['backend', 'frontend', 'all'])
 const PROFILES = new Set(['fast', 'integration', 'e2e', 'all'])
 const E2E_PROJECTS = new Set(['public', 'auth', 'app', 'isolated', 'readonly', 'provider', 'capacity'])
+export const FAST_BACKEND_WORKERS = 4
 export const INTEGRATION_WORKERS = 4
 const WARM_PROJECT_PREFIX = 'cronos-test-warm-'
+export const WARM_E2E_PROJECT_PREFIX = 'cronos-e2e-warm-'
 const WARM_IDLE_MS = 3 * 60 * 60 * 1000
+const WARM_E2E_SERVICES = ['db', 'redis', 'backend', 'worker', 'scheduler-supervisor', 'frontend']
+const E2E_WARM_STATE_FILE = join(ARTIFACTS, 'e2e-warm-state.json')
 // Global fan-out for independent E2E projects. The shared-organization chain,
 // the fresh-organization chain and the readonly chain keep one worker each.
 // Restored to 2 after the 4-worker run failed on a 2-vCPU runner.
@@ -36,24 +40,29 @@ export function resolveE2eBaseUrl({ externalStack = false, baseUrl } = {}) {
 export const HELP = `Usage: node scripts/test.mjs <command> [options]
 
 Commands:
-  setup --scope backend|frontend|all
+  setup --scope backend|frontend|all [--compact]
   doctor --profile fast|integration|e2e|all
-  fast --scope backend|frontend|all [-- runner arguments]
-  critical --scope backend
-  integration [-- runner arguments]
-  e2e [--project public|auth|app|isolated|readonly|provider|capacity | --changed] [-- Playwright arguments]
+  fast --scope backend|frontend|all [--compact] [-- runner arguments]
+  critical --scope backend [--compact]
+  integration [--compact] [-- runner arguments]
+  e2e [--project public|auth|app|isolated|readonly|provider|capacity | --changed] [--warm | --reuse-stack] [--compact] [-- Playwright arguments]
   capacity
   capacity-smoke
-  all --scope backend|frontend|all
+  all --scope backend|frontend|all [--compact]
   benchmark --profile fast|integration|e2e|all [--scope backend|frontend|all]
+  clean
 `
+
+const BOOLEAN_FLAGS = new Set(['--changed', '--compact', '--warm', '--reuse-stack'])
 
 function parseOptions(options, parsed) {
   const provided = new Set()
   for (let index = 0; index < options.length; index += 2) {
     const option = options[index]
-    if (option === '--changed') {
-      parsed.changed = true
+    if (BOOLEAN_FLAGS.has(option)) {
+      if (option === '--changed') parsed.changed = true
+      else if (option === '--compact') parsed.compact = true
+      else parsed.warm = true
       index -= 1
       continue
     }
@@ -70,7 +79,7 @@ function parseOptions(options, parsed) {
 }
 
 function validateParsedArgs(parsed, provided) {
-  const { command, scope, profile, project } = parsed
+  const { command, scope, profile, project, compact, warm } = parsed
   if (['setup', 'fast', 'critical', 'all'].includes(command) && !SCOPES.has(scope)) {
     throw usageError(`Invalid scope: ${scope}`)
   }
@@ -84,6 +93,10 @@ function validateParsedArgs(parsed, provided) {
     throw usageError(`Invalid E2E project: ${project}`)
   }
   if (command !== 'e2e' && project !== undefined) throw usageError('--project is only valid for e2e.')
+  if (command !== 'e2e' && warm) throw usageError('--warm / --reuse-stack is only valid for e2e.')
+  if (compact && !['fast', 'integration', 'e2e', 'setup', 'all', 'critical'].includes(command)) {
+    throw usageError(`--compact is not supported by ${command}.`)
+  }
   if (command === 'benchmark' && profile !== 'fast' && provided.has('scope')) {
     throw usageError('--scope is only valid for benchmark --profile fast.')
   }
@@ -97,7 +110,7 @@ function validateChanged({ changed, command, project }) {
 export function parseArgs(argv) {
   const [command, ...rest] = argv
   if (!command) throw usageError('A command is required.')
-  if (!['setup', 'doctor', 'fast', 'critical', 'integration', 'e2e', 'capacity', 'capacity-smoke', 'all', 'benchmark'].includes(command)) {
+  if (!['setup', 'doctor', 'fast', 'critical', 'integration', 'e2e', 'capacity', 'capacity-smoke', 'all', 'benchmark', 'clean'].includes(command)) {
     throw usageError(`Unknown command: ${command}`)
   }
   const separator = rest.indexOf('--')
@@ -112,6 +125,8 @@ export function parseArgs(argv) {
     profile: { integration: 'integration', e2e: 'e2e', all: 'all' }[command] ?? 'fast',
     project: undefined,
     changed: false,
+    compact: false,
+    warm: false,
     forwarded,
   }
   const provided = parseOptions(options, parsed)
@@ -248,26 +263,51 @@ function baseTestEnvironment(overrides = {}) {
   }
 }
 
-async function spawnProcess(spec, { cwd = ROOT, env = process.env, capture = false, label } = {}) {
+export function formatCompactOutput({ code, output = '', logPath = null, maxFailureLines = 40 }) {
+  const lines = output.split(/\r?\n/)
+  while (lines.length && lines.at(-1) === '') lines.pop()
+  if (code === 0) {
+    const summary = [...lines].reverse().find((line) => line.trim().length > 0) || '(no output)'
+    return logPath ? `${summary}\n[test] full log: ${logPath}` : summary
+  }
+  const tail = lines.slice(-maxFailureLines).join('\n') || '(no output)'
+  return logPath ? `${tail}\n[test] full log: ${logPath}` : tail
+}
+
+export function compactRunOptions(context, slug) {
+  return context?.compact && context?.artifactDir
+    ? { compact: true, logPath: join(context.artifactDir, `${slug}.log`) }
+    : {}
+}
+
+export async function spawnProcess(spec, { cwd = ROOT, env = process.env, capture = false, compact = false, logPath = null, label } = {}) {
   const startedAt = monotonicMs()
   if (label) console.log(`[test] ${label}: ${spec.executable} ${displayArgs(spec.args)}`)
+  const pipeOutput = capture || compact
   const child = spawn(spec.executable, spec.args, {
     cwd,
     env,
     shell: false,
-    stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    stdio: pipeOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     windowsHide: true,
   })
   let stdout = ''
   let stderr = ''
-  if (capture) {
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.stderr.on('data', (chunk) => { stderr += chunk })
+  let combined = ''
+  if (pipeOutput) {
+    child.stdout.on('data', (chunk) => { stdout += chunk; combined += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk; combined += chunk })
   }
   const result = await new Promise((resolveResult, reject) => {
     child.once('error', reject)
     child.once('close', (code, signal) => resolveResult({ code: code ?? 1, signal, stdout, stderr }))
   })
+  if (compact) {
+    if (logPath) await writeFile(logPath, combined)
+    const rendered = formatCompactOutput({ code: result.code, output: combined, logPath })
+    if (result.code === 0) console.log(rendered)
+    else console.error(rendered)
+  }
   const durationMs = Math.round(monotonicMs() - startedAt)
   if (label) console.log(`[test] ${label}: exit ${result.code} in ${durationMs}ms`)
   return { ...result, durationMs }
@@ -391,30 +431,127 @@ async function setupBackend(context) {
   if (DOCKER_BACKEND) {
     await runChecked(childSpec(executable('docker'), [
       'build', '--target', 'ci', '-t', BACKEND_TEST_IMAGE, BACKEND,
-    ]), { label: 'build locked backend test image', environmentFailure: true })
+    ]), { ...compactRunOptions(context, 'setup-backend-image'), label: 'build locked backend test image', environmentFailure: true })
     context.prepared.backend = true
     return
   }
   const python = executable('python')
   if (!(await access(localPython()).then(() => true).catch(() => false))) {
     await runChecked(childSpec(python, ['-m', 'venv', join(BACKEND, '.venv')]), {
+      ...compactRunOptions(context, 'setup-backend-venv'),
       label: 'create backend virtualenv', environmentFailure: true,
     })
   }
   const venvPython = localPython()
   await runChecked(childSpec(venvPython, ['-m', 'pip', 'install', '--require-hashes', '-r', 'requirements-dev.txt']), {
+    ...compactRunOptions(context, 'setup-backend-pip'),
     cwd: BACKEND, label: 'install backend locked dependencies', environmentFailure: true,
   })
   context.prepared.backend = true
 }
 
+export function frontendSetupNpmArgs() {
+  return ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund']
+}
+
+const CHROMIUM_EXECUTABLES = {
+  win32: [join('chrome-win', 'chrome.exe'), join('chrome-win64', 'chrome.exe')],
+  darwin: [
+    join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+    join('chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+    join('chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+    join('chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+    join('chrome-mac', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+  ],
+  linux: [join('chrome-linux', 'chrome'), join('chrome-linux64', 'chrome'), join('chrome-linux-arm64', 'chrome')],
+}
+
+const CHROMIUM_HEADLESS_EXECUTABLES = {
+  win32: [
+    join('chrome-headless-shell-win64', 'chrome-headless-shell.exe'),
+    join('chrome-headless-shell-win32', 'chrome-headless-shell.exe'),
+  ],
+  darwin: [
+    join('chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+    join('chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+  ],
+  linux: [
+    join('chrome-headless-shell-linux64', 'chrome-headless-shell'),
+    join('chrome-headless-shell-linux-arm64', 'chrome-headless-shell'),
+    join('chrome-headless-shell-linux', 'chrome-headless-shell'),
+  ],
+}
+
+export function findInstalledChromium({
+  env = process.env,
+  frontendDir = FRONTEND,
+  platform = process.platform,
+  homedir = os.homedir(),
+  existsSync: checkExists = existsSync,
+  readFileSync: readText = readFileSync,
+} = {}) {
+  let browsersDir
+  if (env.PLAYWRIGHT_BROWSERS_PATH && env.PLAYWRIGHT_BROWSERS_PATH !== '0') {
+    browsersDir = env.PLAYWRIGHT_BROWSERS_PATH
+  } else if (platform === 'win32') {
+    browsersDir = join(env.LOCALAPPDATA || join(homedir, 'AppData', 'Local'), 'ms-playwright')
+  } else if (platform === 'darwin') {
+    browsersDir = join(homedir, 'Library', 'Caches', 'ms-playwright')
+  } else {
+    browsersDir = join(homedir, '.cache', 'ms-playwright')
+  }
+  if (!checkExists(browsersDir)) return null
+
+  const findInDir = (dir, table) => {
+    const candidates = table[platform] ?? table.linux
+    for (const rel of candidates) {
+      const candidate = join(dir, rel)
+      if (checkExists(candidate)) return candidate
+    }
+    return null
+  }
+
+  let chromiumRevision = null
+  let headlessShellRevision = null
+  try {
+    const manifest = JSON.parse(readText(join(frontendDir, 'node_modules', 'playwright-core', 'browsers.json'), 'utf8'))
+    const entries = Array.isArray(manifest?.browsers) ? manifest.browsers : []
+    const chromium = entries.find((entry) => entry?.name === 'chromium')
+    const headlessShell = entries.find((entry) => entry?.name === 'chromium-headless-shell')
+    if (chromium?.revision) chromiumRevision = String(chromium.revision)
+    if (headlessShell?.revision) headlessShellRevision = String(headlessShell.revision)
+  } catch {
+    return null
+  }
+  if (!chromiumRevision) return null
+
+  const chromiumExec = findInDir(join(browsersDir, `chromium-${chromiumRevision}`), CHROMIUM_EXECUTABLES)
+  if (!chromiumExec) return null
+
+  if (headlessShellRevision) {
+    const headlessDir = join(browsersDir, `chromium_headless_shell-${headlessShellRevision}`)
+    const headlessReady = checkExists(join(headlessDir, 'INSTALLATION_COMPLETE'))
+      || Boolean(findInDir(headlessDir, CHROMIUM_HEADLESS_EXECUTABLES))
+    if (!headlessReady) return null
+  }
+
+  return chromiumExec
+}
+
 async function setupFrontend(context) {
-  await runChecked(npmSpec(['ci', '--ignore-scripts']), {
+  await runChecked(npmSpec(frontendSetupNpmArgs()), {
+    ...compactRunOptions(context, 'setup-frontend-npm'),
     cwd: FRONTEND, label: 'install frontend locked dependencies', environmentFailure: true,
   })
-  await runChecked(npxSpec(['--no-install', 'playwright', 'install', 'chromium']), {
-    cwd: FRONTEND, label: 'install Playwright Chromium', environmentFailure: true,
-  })
+  const installedChromium = findInstalledChromium()
+  if (installedChromium) {
+    console.log(`[test] Playwright Chromium already installed at ${installedChromium}; skipping install`)
+  } else {
+    await runChecked(npxSpec(['--no-install', 'playwright', 'install', 'chromium']), {
+      ...compactRunOptions(context, 'setup-frontend-playwright'),
+      cwd: FRONTEND, label: 'install Playwright Chromium', environmentFailure: true,
+    })
+  }
   context.prepared.frontend = true
 }
 
@@ -495,14 +632,30 @@ function backendCommand(args, overrides, context) {
   }
 }
 
+export function backendWorkerCount(args, fallback = 1) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    let raw = null
+    if (arg === '-n' || arg === '--numprocesses') raw = args[index + 1]
+    else if (arg.startsWith('--numprocesses=')) raw = arg.slice('--numprocesses='.length)
+    else if (/^-n.+$/.test(arg)) raw = arg.slice(2)
+    if (raw == null) continue
+    if (raw === 'auto') return os.cpus().length || fallback
+    const parsed = Number.parseInt(raw, 10)
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.max(1, parsed)
+  }
+  return fallback
+}
+
 async function runBackendTests(paths, forwarded = [], overrides = {}, context, name = 'backend-unit') {
   const reportPath = join(context.artifactDir, `${name}.xml`)
-  const { spec, options } = backendCommand([...paths, ...forwarded, `--junitxml=${reportPath}`], overrides, context)
-  return runRecorded(spec, { ...options, label: `pytest ${paths.join(' ')}` }, context, {
+  const pytestArgs = [...paths, ...forwarded, `--junitxml=${reportPath}`]
+  const { spec, options } = backendCommand(pytestArgs, overrides, context)
+  return runRecorded(spec, { ...options, ...compactRunOptions(context, name), label: `pytest ${paths.join(' ')}` }, context, {
     name,
     kind: 'pytest',
     reportPath,
-    workers: name === 'backend-integration' ? INTEGRATION_WORKERS : 1,
+    workers: name === 'backend-integration' ? INTEGRATION_WORKERS : backendWorkerCount(pytestArgs, 1),
   })
 }
 
@@ -515,8 +668,41 @@ export function backendTestPaths(suite, forwarded = []) {
   return forwarded[0]?.startsWith('tests/') ? [] : [join(BACKEND, 'tests', suite)]
 }
 
+function hasExplicitWorkers(forwarded) {
+  return forwarded.some((arg) => (
+    arg === '-n'
+    || /^-n.+$/.test(arg)
+    || arg === '--numprocesses'
+    || arg.startsWith('--numprocesses=')
+  ))
+}
+
+function isSingleTestTarget(forwarded) {
+  return Boolean(forwarded[0]?.startsWith('tests/')) && !forwarded.slice(1).some((arg) => arg.startsWith('tests/'))
+}
+
+export function compactPytestArgs(forwarded = []) {
+  const args = [...forwarded]
+  const hasVerbosity = args.some((arg) => arg === '-q' || arg === '--quiet' || /^-v+$/.test(arg) || arg === '--verbose')
+  const hasTb = args.some((arg) => arg === '--tb' || arg.startsWith('--tb='))
+  const hasNoHeader = args.includes('--no-header')
+  if (!hasVerbosity) args.push('-q')
+  if (!hasTb) args.push('--tb=short')
+  if (!hasNoHeader) args.push('--no-header')
+  return args
+}
+
 export function backendFastArgs(forwarded = []) {
-  return forwarded.includes('-m') ? forwarded : ['-m', 'not slow_solver', ...forwarded]
+  const hasMarker = forwarded.some((arg) => arg === '-m' || (/^-m./.test(arg) && !arg.startsWith('--')))
+  const args = hasMarker ? [...forwarded] : ['-m', 'not slow_solver', ...forwarded]
+  if (!hasExplicitWorkers(forwarded)) {
+    if (isSingleTestTarget(forwarded)) {
+      args.push('-n', '0')
+    } else {
+      args.push('-n', String(FAST_BACKEND_WORKERS), '--dist=worksteal')
+    }
+  }
+  return args
 }
 
 export function frontendFastArgs(forwarded = []) {
@@ -629,6 +815,7 @@ async function runFrontendTests(
   return runRecorded(npmSpec(args), {
     cwd: FRONTEND,
     env: testEnv,
+    ...compactRunOptions(context, name),
     label,
   }, context, context ? {
     name,
@@ -641,11 +828,12 @@ async function runFrontendTests(
 async function runFast(scope, forwarded, context) {
   if (scope === 'backend' || scope === 'all') {
     await reuseWarmStack(forwarded, context)
+    const pytestForwarded = context.compact ? compactPytestArgs(forwarded) : forwarded
     await runBackendTests([
       ...backendTestPaths('unit', forwarded),
       '--disable-socket',
       '--allow-hosts=127.0.0.1,localhost',
-    ], backendFastArgs(forwarded), { RATELIMIT_ENABLED: 'false' }, context, 'backend-unit')
+    ], backendFastArgs(pytestForwarded), { RATELIMIT_ENABLED: 'false' }, context, 'backend-unit')
   }
   if (scope === 'frontend' || scope === 'all') {
     await runFrontendTests(
@@ -752,8 +940,9 @@ async function ensurePortAvailable(port) {
 }
 
 // Idempotent, so a warm stack that lost its tmpfs databases can run it again.
-async function provisionTestDatabases({ project, composeEnv, compose }) {
+async function provisionTestDatabases({ project, composeEnv, compose }, context = null) {
   await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'provision-db']), {
+    ...compactRunOptions(context, 'provision-db'),
     env: composeEnv, label: 'provision test database roles', environmentFailure: true,
   })
   const statements = Array.from({ length: INTEGRATION_WORKERS }, (_, worker) => `cronos_test_gw${worker}`)
@@ -769,7 +958,10 @@ async function provisionTestDatabases({ project, composeEnv, compose }) {
       'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres',
       ...statements.flatMap((statement) => ['-c', statement]),
     ],
-  }), { env: composeEnv, label: 'create worker databases', environmentFailure: true })
+  }), {
+    ...compactRunOptions(context, 'create-worker-dbs'),
+    env: composeEnv, label: 'create worker databases', environmentFailure: true,
+  })
 }
 
 // A filtered run is a TDD step: it reuses one stack per worktree. The
@@ -780,14 +972,93 @@ export function usesWarmStack(forwarded, artifactDir, dockerBackend = DOCKER_BAC
 
 // The credentials protect nothing but disposable data on a loopback port, so
 // they derive from the worktree path and the runner keeps no state file.
-export function warmStackIdentity(root = ROOT) {
+export function warmStackIdentity(root = ROOT, prefix = WARM_PROJECT_PREFIX) {
   const derive = (name) => createHash('sha256').update(`${root}:${name}`).digest('hex')
   return {
-    project: `${WARM_PROJECT_PREFIX}${derive('project').slice(0, 12)}`,
+    project: `${prefix}${derive('project').slice(0, 12)}`,
     postgresPassword: derive('postgres'),
     migratorPassword: derive('migrator'),
     appPassword: derive('app'),
   }
+}
+
+export function isWarmTestProject(name) {
+  return typeof name === 'string' && /^cronos-(?:test|e2e)-warm-[0-9a-f]{12}$/.test(name)
+}
+
+export function orphanWarmNetworks(networks, activeWarmProjects = new Set()) {
+  const active = activeWarmProjects instanceof Set ? activeWarmProjects : new Set(activeWarmProjects)
+  return networks.filter((name) => {
+    if (!name.endsWith('_default')) return false
+    const project = name.slice(0, -'_default'.length)
+    return isWarmTestProject(project) && !active.has(project)
+  })
+}
+
+export function usesWarmE2eStack({ warm, ci, externalStack }) {
+  return Boolean(warm && !ci && !externalStack)
+}
+
+export function hasAllRequiredServices(runningServices, required = WARM_E2E_SERVICES) {
+  const running = new Set(runningServices)
+  return required.every((service) => running.has(service))
+}
+
+const BACKEND_HASH_SKIP_DIRS = new Set(['tests', '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.venv', 'node_modules'])
+const FRONTEND_SRC_HASH_SKIP_DIRS = new Set(['test', '__pycache__'])
+const APP_HASH_CONFIG_FILES = [
+  'backend/Dockerfile',
+  'backend/requirements.txt',
+  'backend/requirements-dev.txt',
+  'frontend/Dockerfile',
+  'frontend/package.json',
+  'frontend/package-lock.json',
+  'frontend/vite.config.js',
+  'frontend/index.html',
+  'frontend/nginx.conf',
+  'frontend/nginx.ci.conf',
+  'frontend/scripts/build-marketing-pages.mjs',
+  'frontend/scripts/write-build-revision.mjs',
+  'docker-compose.test.yml',
+]
+
+function collectHashedTree(root, relDir, skipDirs, skipFile, collected) {
+  const absDir = join(root, relDir)
+  if (!existsSync(absDir)) return
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    const relPath = `${relDir}/${entry.name}`
+    if (entry.isDirectory()) {
+      if (!skipDirs.has(entry.name)) collectHashedTree(root, relPath, skipDirs, skipFile, collected)
+    } else if (entry.isFile() && !skipFile(entry.name)) {
+      collected.add(relPath)
+    }
+  }
+}
+
+export function computeAppSourceHash(root = ROOT, { buildArgs = {} } = {}) {
+  const collected = new Set()
+  collectHashedTree(
+    root,
+    'backend',
+    BACKEND_HASH_SKIP_DIRS,
+    (name) => name === '.env' || name.startsWith('.coverage'),
+    collected,
+  )
+  collectHashedTree(root, 'frontend/src', FRONTEND_SRC_HASH_SKIP_DIRS, () => false, collected)
+  collectHashedTree(root, 'frontend/public', new Set(), () => false, collected)
+  for (const relPath of APP_HASH_CONFIG_FILES) {
+    if (existsSync(join(root, relPath))) collected.add(relPath)
+  }
+  const sorted = [...collected].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  const hash = createHash('sha256')
+  for (const relPath of sorted) {
+    hash.update(`${relPath}\0`)
+    hash.update(readFileSync(join(root, relPath)))
+  }
+  for (const [key, value] of Object.entries(buildArgs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    hash.update(`arg:${key}\0${value ?? ''}\0`)
+  }
+  return hash.digest('hex')
 }
 
 // The operating system frees the pipe when the runner dies, so a lock never
@@ -804,7 +1075,10 @@ export async function acquireWarmStack(project) {
 
 export function staleWarmProjects(stacks, { current, now, lastRunAt }) {
   return stacks
-    .filter(({ project }) => project.startsWith(WARM_PROJECT_PREFIX) && project !== current)
+    .filter(({ project }) => (
+      (project.startsWith(WARM_PROJECT_PREFIX) || project.startsWith(WARM_E2E_PROJECT_PREFIX))
+      && project !== current
+    ))
     .filter(({ root }) => now - (lastRunAt(root) ?? 0) > WARM_IDLE_MS)
     .map(({ project }) => project)
 }
@@ -813,34 +1087,132 @@ function warmContainer(stack, service) {
   return `${stack.project}-${service}-1`
 }
 
-async function removeStaleWarmStacks({ project: current, composeEnv }) {
+async function listWarmContainersByProject() {
   const listed = await runCapture(childSpec(executable('docker'), [
-    'ps', '--all', '--filter', `name=${WARM_PROJECT_PREFIX}`, '--filter', 'label=com.docker.compose.service=db',
-    '--format', '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+    'ps', '--all',
+    '--format', '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.State}}',
   ]))
-  const stacks = listed.split(/\r?\n/).filter(Boolean).map((line) => {
-    const [project, root] = line.split('\t')
-    return { project, root }
+  const byProject = new Map()
+  for (const line of listed.split(/\r?\n/)) {
+    if (!line) continue
+    const [id, project, root = '', state = ''] = line.split('\t')
+    if (!isWarmTestProject(project)) continue
+    let entry = byProject.get(project)
+    if (!entry) {
+      entry = { project, root, containerIds: [], hasRunning: false }
+      byProject.set(project, entry)
+    }
+    if (id) entry.containerIds.push(id)
+    if (!entry.root && root) entry.root = root
+    if (state === 'running') entry.hasRunning = true
+  }
+  return byProject
+}
+
+export function composeDownEnv(env = process.env) {
+  return {
+    POSTGRES_PASSWORD: 'clean',
+    CRONOS_MIGRATOR_PASSWORD: 'clean',
+    CRONOS_APP_PASSWORD: 'clean',
+    ...env,
+  }
+}
+
+async function removeComposeProjectAndOrphans(project, containerIds = [], { env = process.env, label = 'remove warm test stack' } = {}) {
+  await spawnProcess(composeSpec({ project, rest: ['down', '--volumes', '--remove-orphans'] }), {
+    env: composeDownEnv(env), label,
   })
-  // Every run creates its artifact directory, so the parent records the last run.
-  const lastRunAt = (root) => statSync(join(root, '.test-artifacts'), { throwIfNoEntry: false })?.mtimeMs ?? null
-  for (const project of staleWarmProjects(stacks, { current, now: Date.now(), lastRunAt })) {
-    await spawnProcess(composeSpec({ project, rest: ['down', '--volumes', '--remove-orphans'] }), {
-      env: composeEnv, label: 'remove idle warm test stack',
+  const remaining = await runCapture(childSpec(executable('docker'), [
+    'ps', '--all', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}',
+  ])).catch(() => '')
+  const leftoverIds = [...new Set([...containerIds, ...remaining.split(/\r?\n/).filter(Boolean)])]
+    .filter((id) => remaining.split(/\r?\n/).includes(id))
+  if (leftoverIds.length > 0) {
+    await spawnProcess(childSpec(executable('docker'), ['rm', '-f', ...leftoverIds]), {
+      label: `remove leftover containers for ${project}`,
     })
   }
 }
 
-async function copyBackendIntoWarmStack(stack) {
+async function removeOrphanWarmNetworks(activeWarmProjects) {
+  const networksRaw = await runCapture(childSpec(executable('docker'), [
+    'network', 'ls', '--format', '{{.Name}}',
+  ])).catch(() => '')
+  const networks = networksRaw.split(/\r?\n/).filter(Boolean)
+  for (const network of orphanWarmNetworks(networks, activeWarmProjects)) {
+    await spawnProcess(childSpec(executable('docker'), ['network', 'rm', network]), {
+      label: `remove orphan warm network ${network}`,
+    })
+  }
+}
+
+async function removeStaleWarmStacks({ project: current, composeEnv }) {
+  const byProject = await listWarmContainersByProject()
+  const stacks = [...byProject.values()]
+  // Every run creates its artifact directory, so the parent records the last run.
+  const lastRunAt = (root) => (root
+    ? (statSync(join(root, '.test-artifacts'), { throwIfNoEntry: false })?.mtimeMs ?? null)
+    : null)
+  const stale = staleWarmProjects(stacks, { current, now: Date.now(), lastRunAt })
+  const removed = new Set()
+  for (const project of stale) {
+    const release = await acquireWarmStack(project)
+    if (!release) continue
+    try {
+      await removeComposeProjectAndOrphans(project, byProject.get(project)?.containerIds ?? [], {
+        env: composeEnv, label: 'remove idle warm test stack',
+      })
+      removed.add(project)
+    } finally {
+      await release()
+    }
+  }
+  const activeWarmProjects = new Set(
+    stacks
+      .filter((entry) => !removed.has(entry.project) && (entry.hasRunning || entry.project === current))
+      .map((entry) => entry.project),
+  )
+  await removeOrphanWarmNetworks(activeWarmProjects)
+}
+
+async function runClean() {
+  const byProject = await listWarmContainersByProject()
+  const activeWarmProjects = new Set()
+  let removedStacks = 0
+  for (const entry of byProject.values()) {
+    const release = await acquireWarmStack(entry.project)
+    if (!release) {
+      console.log(`[test] skipping active warm stack: ${entry.project}`)
+      activeWarmProjects.add(entry.project)
+      continue
+    }
+    try {
+      await removeComposeProjectAndOrphans(entry.project, entry.containerIds, {
+        label: `remove warm stack ${entry.project}`,
+      })
+      removedStacks += 1
+    } finally {
+      await release()
+    }
+  }
+  const localWarmE2eProject = warmStackIdentity(ROOT, WARM_E2E_PROJECT_PREFIX).project
+  if (!activeWarmProjects.has(localWarmE2eProject)) {
+    await rm(E2E_WARM_STATE_FILE, { force: true })
+  }
+  await removeOrphanWarmNetworks(activeWarmProjects)
+  console.log(`[test] clean finished: removed ${removedStacks} warm stack(s)`)
+}
+
+async function copyBackendIntoWarmStack(stack, context = null) {
   await runChecked(childSpec(executable('tar'), [
     '-cf', '.test-artifacts/warm-backend.tar',
     '--exclude=.venv', '--exclude=.env', '--exclude=.pytest_cache', '--exclude=__pycache__', 'backend',
-  ]), { label: 'pack backend', environmentFailure: true })
+  ]), { ...compactRunOptions(context, 'warm-pack-backend'), label: 'pack backend', environmentFailure: true })
   // A killed runner leaves its pytest alive in the container: stop it first.
   await runChecked(childSpec(executable('docker'), [
     'exec', warmContainer(stack, 'tests'), 'sh', '-c',
     'kill -9 -1 2>/dev/null; find . -mindepth 1 -delete && tar --strip-components=1 -xf /workspace/.test-artifacts/warm-backend.tar',
-  ]), { label: 'copy backend into the warm stack', environmentFailure: true })
+  ]), { ...compactRunOptions(context, 'warm-copy-backend'), label: 'copy backend into the warm stack', environmentFailure: true })
 }
 
 async function startWarmStack(context, release) {
@@ -869,15 +1241,16 @@ async function startWarmStack(context, release) {
   }
   context.stack = stack
   await runChecked(stack.compose(['up', '-d', '--wait', 'db', 'redis', 'tests']), {
+    ...compactRunOptions(context, 'warm-stack-up'),
     env: composeEnv, label: 'start or reuse the warm test stack', environmentFailure: true,
   })
   const databases = await runCapture(childSpec(executable('docker'), [
     'exec', warmContainer(stack, 'db'), 'psql', '-U', 'postgres', '-Atc',
     "SELECT count(*) FROM pg_database WHERE datname LIKE 'cronos_test_gw%'",
   ]))
-  if (Number(databases) !== INTEGRATION_WORKERS) await provisionTestDatabases(stack)
+  if (Number(databases) !== INTEGRATION_WORKERS) await provisionTestDatabases(stack, context)
   await Promise.all([
-    copyBackendIntoWarmStack(stack),
+    copyBackendIntoWarmStack(stack, context),
     runCapture(childSpec(executable('docker'), ['exec', warmContainer(stack, 'redis'), 'redis-cli', 'flushall'])),
     removeStaleWarmStacks(stack),
   ])
@@ -893,22 +1266,15 @@ async function reuseWarmStack(forwarded, context) {
   return null
 }
 
-async function startTestStack(context, { full = false } = {}) {
-  const e2eEnvironment = full ? validateE2eEnvironment() : null
-  if (full) await ensurePortAvailable(E2E_PORT)
-  const token = `${Date.now()}-${process.pid}-${randomBytes(4).toString('hex')}`
-  const project = `cronos-test-${token}`
-  const postgresPassword = randomBytes(24).toString('hex')
-  const migratorPassword = randomBytes(24).toString('hex')
-  const appPassword = randomBytes(24).toString('hex')
-  const composeEnv = {
+function buildComposeEnv({ project, postgresPassword, migratorPassword, appPassword, e2eEnvironment = null }) {
+  return {
     ...process.env,
     COMPOSE_PROJECT_NAME: project,
     POSTGRES_DB: 'cronos_test_db',
     POSTGRES_PASSWORD: postgresPassword,
     CRONOS_MIGRATOR_PASSWORD: migratorPassword,
     CRONOS_APP_PASSWORD: appPassword,
-    ...(full ? {
+    ...(e2eEnvironment ? {
       CLERK_SECRET_KEY: e2eEnvironment.secretKey,
       E2E_CLERK_ADMIN_EMAIL: e2eEnvironment.adminEmail,
       E2E_CLERK_TEACHER_EMAIL: e2eEnvironment.teacherEmail,
@@ -918,25 +1284,9 @@ async function startTestStack(context, { full = false } = {}) {
       E2E_CLERK_CREATE_ORGANIZATION: 'true',
     } : {}),
   }
-  const compose = (rest) => composeSpec({ project, rest })
-  const stack = {
-    project,
-    composeEnv,
-    migratorPassword,
-    started: true,
-    full,
-    ownedResourceIds: new Set([project]),
-    compose,
-  }
-  context.stack = stack
-  if (full) {
-    await runChecked(compose(['build', 'backend', 'frontend']), {
-      env: composeEnv, label: 'build test application stack', environmentFailure: true,
-    })
-  }
-  await runChecked(compose(['up', '-d', '--wait', 'db', 'redis']), {
-    env: composeEnv, label: 'start test PostgreSQL and Redis', environmentFailure: true,
-  })
+}
+
+async function readStackPortsAndEnv({ compose, composeEnv, appPassword, migratorPassword, full = false, e2eEnvironment = null }) {
   const dbPortOutput = await runCapture(compose(['port', 'db', '5432']), {
     env: composeEnv, label: 'read test PostgreSQL port',
   })
@@ -955,19 +1305,7 @@ async function startTestStack(context, { full = false } = {}) {
     port: dbPort,
     database: 'cronos_test_db',
   })
-
-  await provisionTestDatabases(stack)
-
-  if (full) {
-    await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'db-maintenance']), {
-      env: composeEnv, label: 'apply test application migrations', environmentFailure: true,
-    })
-    await runChecked(compose(['up', '-d', '--wait', 'backend', 'worker', 'scheduler-supervisor', 'frontend']), {
-      env: composeEnv, label: 'start test application stack', environmentFailure: true,
-    })
-  }
-
-  Object.assign(stack, {
+  return {
     dbPort,
     redisPort,
     frontendPort: full ? E2E_PORT : null,
@@ -977,7 +1315,7 @@ async function startTestStack(context, { full = false } = {}) {
       TEST_DATABASE_URL: runtimeDatabaseUrl,
       REDIS_URL: `redis://127.0.0.1:${redisPort}/0`,
       CELERY_BROKER_URL: `redis://127.0.0.1:${redisPort}/0`,
-      ...(full ? {
+      ...(full && e2eEnvironment ? {
         BASE_URL: resolveE2eBaseUrl(),
         FRONTEND_URL: resolveE2eBaseUrl(),
         CLERK_AUTHORIZED_PARTIES: resolveE2eBaseUrl(),
@@ -992,13 +1330,65 @@ async function startTestStack(context, { full = false } = {}) {
         PLAYWRIGHT_WORKERS: String(E2E_WORKERS),
       } : {}),
     }),
+  }
+}
+
+async function bringUpStackServices(stack, { full = false, appPassword, migratorPassword, e2eEnvironment = null, context = null }) {
+  const { compose, composeEnv } = stack
+  if (full) {
+    await runChecked(compose(['build', 'backend', 'frontend']), {
+      ...compactRunOptions(context, 'stack-build'),
+      env: composeEnv, label: 'build test application stack', environmentFailure: true,
+    })
+  }
+  await runChecked(compose(['up', '-d', '--wait', 'db', 'redis']), {
+    ...compactRunOptions(context, 'stack-up-deps'),
+    env: composeEnv, label: 'start test PostgreSQL and Redis', environmentFailure: true,
   })
+  const portsAndEnv = await readStackPortsAndEnv({
+    compose, composeEnv, appPassword, migratorPassword, full, e2eEnvironment,
+  })
+  await provisionTestDatabases(stack, context)
+  if (full) {
+    await runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'db-maintenance']), {
+      ...compactRunOptions(context, 'stack-migrate'),
+      env: composeEnv, label: 'apply test application migrations', environmentFailure: true,
+    })
+    await runChecked(compose(['up', '-d', '--wait', 'backend', 'worker', 'scheduler-supervisor', 'frontend']), {
+      ...compactRunOptions(context, 'stack-up-app'),
+      env: composeEnv, label: 'start test application stack', environmentFailure: true,
+    })
+  }
+  Object.assign(stack, portsAndEnv)
   if (full) stack.e2eEnvironment = e2eEnvironment
+}
+
+async function startTestStack(context, { full = false } = {}) {
+  const e2eEnvironment = full ? validateE2eEnvironment() : null
+  if (full) await ensurePortAvailable(E2E_PORT)
+  const token = `${Date.now()}-${process.pid}-${randomBytes(4).toString('hex')}`
+  const project = `cronos-test-${token}`
+  const postgresPassword = randomBytes(24).toString('hex')
+  const migratorPassword = randomBytes(24).toString('hex')
+  const appPassword = randomBytes(24).toString('hex')
+  const composeEnv = buildComposeEnv({ project, postgresPassword, migratorPassword, appPassword, e2eEnvironment })
+  const compose = (rest) => composeSpec({ project, rest })
+  const stack = {
+    project,
+    composeEnv,
+    migratorPassword,
+    started: true,
+    full,
+    ownedResourceIds: new Set([project]),
+    compose,
+  }
+  context.stack = stack
+  await bringUpStackServices(stack, { full, appPassword, migratorPassword, e2eEnvironment, context })
   await writeFile(join(context.artifactDir, 'stack.json'), `${JSON.stringify({
     runId: context.runId,
     project,
-    dbPort,
-    redisPort,
+    dbPort: stack.dbPort,
+    redisPort: stack.redisPort,
     databases: [
       'cronos_test_db',
       ...Array.from({ length: INTEGRATION_WORKERS }, (_, worker) => `cronos_test_gw${worker}`),
@@ -1008,12 +1398,133 @@ async function startTestStack(context, { full = false } = {}) {
   return stack
 }
 
+async function readWarmE2eState() {
+  try {
+    return JSON.parse(await readFile(E2E_WARM_STATE_FILE, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+async function runningComposeServices(project) {
+  const output = await runCapture(childSpec(executable('docker'), [
+    'ps', '--filter', `label=com.docker.compose.project=${project}`,
+    '--filter', 'status=running',
+    '--format', '{{.Label "com.docker.compose.service"}}',
+  ])).catch(() => '')
+  return output.split(/\r?\n/).filter(Boolean)
+}
+
+export function warmE2eDbResetStatements() {
+  return [
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'cronos_test_db' AND pid <> pg_backend_pid()",
+    'DROP DATABASE IF EXISTS cronos_test_db',
+    'CREATE DATABASE cronos_test_db OWNER cronos_migrator',
+    'GRANT CONNECT ON DATABASE cronos_test_db TO cronos_app',
+  ]
+}
+
+export function e2eClerkExecEnvArgs(stack) {
+  const e2e = stack?.e2eEnvironment
+  if (!e2e) return []
+  const pairs = [
+    ['CLERK_SECRET_KEY', e2e.secretKey],
+    ['E2E_CLERK_ADMIN_EMAIL', e2e.adminEmail],
+    ['E2E_CLERK_TEACHER_EMAIL', e2e.teacherEmail],
+    ['E2E_CLERK_INVITE_CREATE_EMAIL', e2e.inviteCreateEmail],
+    ['E2E_CLERK_INVITE_CONVERT_EMAIL', e2e.inviteConvertEmail],
+    ['E2E_CLERK_ORG_ID', stack?.composeEnv?.E2E_CLERK_ORG_ID ?? ''],
+    ['E2E_CLERK_CREATE_ORGANIZATION', stack?.composeEnv?.E2E_CLERK_CREATE_ORGANIZATION ?? 'true'],
+  ]
+  return pairs.flatMap(([key, value]) => ['-e', `${key}=${value ?? ''}`])
+}
+
+async function startWarmE2eStack(context) {
+  const e2eEnvironment = validateE2eEnvironment()
+  const { project, postgresPassword, migratorPassword, appPassword } = warmStackIdentity(ROOT, WARM_E2E_PROJECT_PREFIX)
+  const release = await acquireWarmStack(project)
+  if (!release) {
+    console.log('[test] another run holds the warm E2E stack: using a disposable environment')
+    return startTestStack(context, { full: true })
+  }
+  const composeEnv = buildComposeEnv({ project, postgresPassword, migratorPassword, appPassword, e2eEnvironment })
+  const compose = (rest) => composeSpec({ project, rest })
+  const stack = {
+    project,
+    composeEnv,
+    migratorPassword,
+    release,
+    started: true,
+    full: true,
+    e2eEnvironment,
+    ownedResourceIds: new Set([project]),
+    compose,
+  }
+  context.stack = stack
+
+  const currentAppHash = computeAppSourceHash(ROOT, {
+    buildArgs: {
+      VITE_CLERK_PUBLISHABLE_KEY: e2eEnvironment.publishableKey,
+      VITE_TURNSTILE_SITE_KEY: composeEnv.VITE_TURNSTILE_SITE_KEY || '1x00000000000000000000AA',
+    },
+  })
+  const savedState = await readWarmE2eState()
+  const runningServices = savedState?.project === project && savedState?.appHash === currentAppHash
+    ? await runningComposeServices(project)
+    : []
+
+  if (savedState?.project === project && savedState?.appHash === currentAppHash && hasAllRequiredServices(runningServices)) {
+    console.log(`[test] reusing warm E2E stack ${project} (${currentAppHash.slice(0, 12)})`)
+    await runChecked(composeSpec({
+      project,
+      rest: [
+        'exec', '-T', '-e', `PGPASSWORD=${postgresPassword}`, 'db',
+        'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres',
+        ...warmE2eDbResetStatements().flatMap((statement) => ['-c', statement]),
+      ],
+    }), {
+      ...compactRunOptions(context, 'warm-e2e-reset-db'),
+      env: composeEnv,
+      label: 'reset warm E2E database',
+      environmentFailure: true,
+    })
+    await Promise.all([
+      runChecked(compose(['--profile', 'maintenance', 'run', '--rm', 'db-maintenance']), {
+        ...compactRunOptions(context, 'warm-e2e-migrate'),
+        env: composeEnv,
+        label: 'apply warm E2E migrations',
+        environmentFailure: true,
+      }),
+      runCapture(childSpec(executable('docker'), ['exec', warmContainer(stack, 'redis'), 'redis-cli', 'flushall'])),
+    ])
+    const portsAndEnv = await readStackPortsAndEnv({
+      compose, composeEnv, appPassword, migratorPassword, full: true, e2eEnvironment,
+    })
+    Object.assign(stack, portsAndEnv)
+  } else {
+    console.log(`[test] rebuilding warm E2E stack ${project} (${currentAppHash.slice(0, 12)})`)
+    await removeComposeProjectAndOrphans(project, [], { env: composeEnv, label: 'reset stale warm E2E stack' })
+    await rm(E2E_WARM_STATE_FILE, { force: true })
+    await ensurePortAvailable(E2E_PORT)
+    await bringUpStackServices(stack, { full: true, appPassword, migratorPassword, e2eEnvironment, context })
+    await mkdir(ARTIFACTS, { recursive: true })
+    await writeFile(E2E_WARM_STATE_FILE, `${JSON.stringify({
+      project,
+      appHash: currentAppHash,
+      updatedAt: new Date().toISOString(),
+    }, null, 2)}\n`)
+    await removeStaleWarmStacks(stack)
+  }
+  return stack
+}
+
 async function prepareE2eClerkState(context) {
   const stack = context.stack
   if (!stack?.full) return
   const output = await runCapture(stack.compose([
     'exec', '-T',
     '-e', `DATABASE_URL=postgresql+asyncpg://cronos_migrator:${stack.migratorPassword}@db:5432/cronos_test_db`,
+    ...e2eClerkExecEnvArgs(stack),
     'backend', 'python', 'scripts/prepare_e2e_clerk_state.py',
   ]), {
     env: stack.composeEnv,
@@ -1043,6 +1554,7 @@ async function cleanupE2eClerkState(context) {
     stack.compose([
       'exec', '-T',
       '-e', `DATABASE_URL=postgresql+asyncpg://cronos_migrator:${stack.migratorPassword}@db:5432/cronos_test_db`,
+      ...e2eClerkExecEnvArgs(stack),
       '-e', 'E2E_CLERK_DELETE_ORG=true',
       'backend', 'python', 'scripts/cleanup_e2e_clerk_invitations.py',
     ]),
@@ -1127,10 +1639,10 @@ async function runIntegration(forwarded = [], context, { coverage = false } = {}
       String(INTEGRATION_WORKERS),
       '--dist=loadscope',
       `--junitxml=${integrationReport}`,
-      ...forwarded,
+      ...(context.compact ? compactPytestArgs(forwarded) : forwarded),
     ]
     await runRecorded(backendPythonSpec(integrationArgs, stack.env, context, stack), {
-      cwd: BACKEND, env: stack.env, label: 'backend integration tests',
+      cwd: BACKEND, env: stack.env, ...compactRunOptions(context, 'backend-integration'), label: 'backend integration tests',
     }, context, {
       name: 'backend-integration',
       kind: 'pytest',
@@ -1150,9 +1662,10 @@ async function runIntegration(forwarded = [], context, { coverage = false } = {}
       '-c',
       join(BACKEND, 'pyproject.toml'),
       join(BACKEND, 'tests', 'contracts'),
+      ...(context.compact ? compactPytestArgs([]) : []),
       `--junitxml=${contractReport}`,
     ], stack.env, context, stack), {
-      cwd: BACKEND, env: stack.env, label: 'backend infrastructure contracts',
+      cwd: BACKEND, env: stack.env, ...compactRunOptions(context, 'backend-contracts'), label: 'backend infrastructure contracts',
     }, context, {
       name: 'backend-contracts',
       kind: 'pytest',
@@ -1164,13 +1677,16 @@ async function runIntegration(forwarded = [], context, { coverage = false } = {}
   }
 }
 
-async function runE2e(project, context, extraEnv = {}, forwarded = []) {
+async function runE2e(project, context, extraEnv = {}, forwarded = [], { warm = false } = {}) {
   const externalStack = process.env.E2E_EXTERNAL_STACK === '1'
   // The bounded capacity gate keeps its own explicit concurrency.
   const e2eWorkers = project === 'capacity' ? 2 : E2E_WORKERS
   const preparationStartedAt = monotonicMs()
   if (externalStack) {
     validateE2eEnvironment()
+  } else if (usesWarmE2eStack({ warm, ci: Boolean(process.env.CI), externalStack })) {
+    await startWarmE2eStack(context)
+    await prepareE2eClerkState(context)
   } else {
     await startTestStack(context, { full: true })
     await prepareE2eClerkState(context)
@@ -1235,43 +1751,44 @@ export function fullUnitPytestArgs(unitReport) {
   ]
 }
 
-async function runE2eCommand({ changed, project, forwarded }, context) {
+async function runE2eCommand({ changed, project, warm, forwarded }, context) {
   const selected = changed ? changedE2eArgs(localChangedPaths()) : []
   if (selected === null) {
     console.log('[test] e2e --changed: the local changes need no browser journey')
     return
   }
   if (changed) console.log(`[test] e2e --changed: ${selected.length ? selected.join(' ') : 'every project'}`)
-  await runE2e(project, context, {}, [...selected, ...forwarded])
+  await runE2e(project, context, {}, [...selected, ...forwarded], { warm })
 }
 
 async function runAllBackend(context) {
   await runChecked(backendPythonSpec(['-m', 'ruff', 'format', '--check', BACKEND], baseTestEnvironment(), context), {
-    cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff format check',
+    cwd: ROOT, env: baseTestEnvironment(), ...compactRunOptions(context, 'ruff-format'), label: 'Ruff format check',
   })
   await runChecked(backendPythonSpec(['-m', 'ruff', 'check', BACKEND], baseTestEnvironment(), context), {
-    cwd: ROOT, env: baseTestEnvironment(), label: 'Ruff lint',
+    cwd: ROOT, env: baseTestEnvironment(), ...compactRunOptions(context, 'ruff-check'), label: 'Ruff lint',
   })
   const unitReport = join(context.artifactDir, 'backend-unit.xml')
-  await runRecorded(backendPythonSpec(fullUnitPytestArgs(unitReport), baseTestEnvironment(), context), {
-    cwd: BACKEND, env: baseTestEnvironment(), label: 'backend unit tests with coverage',
+  const unitArgs = fullUnitPytestArgs(unitReport)
+  await runRecorded(backendPythonSpec(unitArgs, baseTestEnvironment(), context), {
+    cwd: BACKEND, env: baseTestEnvironment(), ...compactRunOptions(context, 'backend-unit'), label: 'backend unit tests with coverage',
   }, context, {
     name: 'backend-unit',
     kind: 'pytest',
     reportPath: unitReport,
-    workers: 1,
+    workers: backendWorkerCount(unitArgs, 1),
   })
   await runIntegration([], context, { coverage: true })
   const coverageStartedAt = monotonicMs()
   await runChecked(backendPythonSpec(['-m', 'coverage', 'report', '--fail-under=70'], baseTestEnvironment(), context), {
-    cwd: BACKEND, env: baseTestEnvironment(), label: 'backend coverage gate',
+    cwd: BACKEND, env: baseTestEnvironment(), ...compactRunOptions(context, 'backend-coverage'), label: 'backend coverage gate',
   })
   await runChecked(backendPythonSpec([
     '-m', 'coverage', 'report',
     '--include=app/scheduler/domain/constraint_policy.py',
     '--fail-under=100',
   ], baseTestEnvironment(), context), {
-    cwd: BACKEND, env: baseTestEnvironment(), label: 'scheduler coverage gate',
+    cwd: BACKEND, env: baseTestEnvironment(), ...compactRunOptions(context, 'scheduler-coverage'), label: 'scheduler coverage gate',
   })
   addPhaseTime(context, 'coverage_ms', Math.round(monotonicMs() - coverageStartedAt))
 }
@@ -1322,7 +1839,9 @@ async function runCriticalBackend(context) {
     ]
     if (group.workers > 1) args.push('-n', String(group.workers), '--dist=loadscope')
     const spec = await criticalPythonSpec(args, env, context)
-    return runRecorded(spec, { cwd: BACKEND, env, label: `pytest critical ${group.name}` }, context, {
+    return runRecorded(spec, {
+      cwd: BACKEND, env, ...compactRunOptions(context, `critical-${group.name}`), label: `pytest critical ${group.name}`,
+    }, context, {
       name: `critical-${group.name}`,
       kind: 'pytest',
       reportPath,
@@ -1346,17 +1865,22 @@ async function runCriticalBackend(context) {
   }
   const env = criticalEnvironment({ COVERAGE_FILE: join(BACKEND, '.coverage') })
   await runChecked(await criticalPythonSpec(['-m', 'coverage', 'combine'], env, context), {
-    cwd: BACKEND, env, label: 'combine critical coverage',
+    cwd: BACKEND, env, ...compactRunOptions(context, 'critical-coverage-combine'), label: 'combine critical coverage',
   })
   await runChecked(await criticalPythonSpec([
     '-m', 'coverage', 'report',
     `--include=${manifest.coverage.sources.join(',')}`,
     `--fail-under=${manifest.coverage.fail_under}`,
-  ], env, context), { cwd: BACKEND, env, label: 'critical coverage gate' })
-  for (const include of manifest.coverage.includes) {
+  ], env, context), { cwd: BACKEND, env, ...compactRunOptions(context, 'critical-coverage-gate'), label: 'critical coverage gate' })
+  for (const [index, include] of manifest.coverage.includes.entries()) {
     await runChecked(await criticalPythonSpec([
       '-m', 'coverage', 'report', `--include=${include.path}`, `--fail-under=${include.fail_under}`,
-    ], env, context), { cwd: BACKEND, env, label: `critical coverage gate ${include.path}` })
+    ], env, context), {
+      cwd: BACKEND,
+      env,
+      ...compactRunOptions(context, `critical-coverage-gate-${index + 1}`),
+      label: `critical coverage gate ${include.path}`,
+    })
   }
   addPhaseTime(context, 'coverage_ms', Math.round(monotonicMs() - coverageStartedAt))
   if (skipped) throw Object.assign(new Error(`${skipped} skipped critical tests are not allowed`), { runnerCode: 1 })
@@ -1573,6 +2097,7 @@ export async function main(argv = process.argv.slice(2)) {
   const context = {
     runId,
     artifactDir,
+    compact: parsed.compact,
     revision: await currentRevision(),
     git: await gitSnapshot(),
     environment: await environmentSnapshot(),
@@ -1606,11 +2131,12 @@ export async function main(argv = process.argv.slice(2)) {
         break
       case 'all': await runAll(parsed.scope, context); break
       case 'benchmark': await runBenchmark(parsed.profile, parsed.scope, context); break
+      case 'clean': await runClean(); break
     }
   } catch (error) {
     primaryCode = error.runnerCode || 1
     console.error(`[test] ${error.message}`)
-    if (error.result?.stderr) console.error(error.result.stderr)
+    if (!parsed.compact && error.result?.stderr) console.error(error.result.stderr)
   }
   let cleanupCode = 0
   const cleanupStartedAt = monotonicMs()

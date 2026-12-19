@@ -11,12 +11,14 @@ Do not add rules that are stricter than [AGENTS.md](../../../AGENTS.md) or this 
 
 ## 1. Preflight (at most 15 minutes)
 
-1. Create a new worktree and branch from a fresh `origin/main`. Never work in a checkout that another session uses.
+1. Reuse the permanent worktree `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) across slices and groups: run `git fetch origin main` then `git checkout -B <new-branch> origin/main` after each merge. Create a temporary auxiliary worktree only for a concurrent lane or broad proof, and never work in a checkout another session uses.
 2. Prepare the worktree once: the runner `setup` for the scopes you need, and the local environment files (see [Local stack in a worktree](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#local-stack-in-a-worktree)).
 3. Read the spec and the WBS once. If the plan has an open decision or a slice larger than M, stop and ask the owner. Do not improvise product behavior.
 4. Check coexistence: `git worktree list`, open pull requests, and the latest Alembic revision on `origin/main`. Rename your migration now if it collides.
 5. Use CI on `main` as the baseline. Do not run full local suites as a baseline.
 6. Tell the owner the plan in one message: pull requests, lanes, timeboxes, and the start time.
+
+On Windows: PowerShell 5.1 uses `;` and `$LASTEXITCODE` (never `&&` or `||`), write accented files as UTF-8 without BOM, keep `core.fsmonitor false` in worktrees, and run Python and tests through `node scripts/test.mjs` (Docker on Windows).
 
 ## 2. Lanes and hand-offs
 
@@ -78,15 +80,19 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - Never run tests while any agent edits the same worktree. The results are not valid.
 - While a test runs, write the next test or the next unit in another file. Do not wait for a result that does not decide the next step.
 - Run long commands in the background. While they run, review or plan. Do not edit files that the run imports.
+- Pass `--compact` to `node scripts/test.mjs` to keep terminal output concise while full raw logs stay under `.test-artifacts/`. Use `node scripts/test.mjs e2e --warm` when iterating locally on Playwright specs (never in CI).
 
 ## 5. Parallel agents
 
 - One writer per worktree. Start each implementer with worktree isolation.
 - In Antigravity, isolate writers with `workspace: "share"` / `"branch"` or a dedicated `git worktree`. Under `/swarm`, pin exact models (Helium for readers and implementers, Neon for reviewers); without `/swarm`, `invoke_subagent` uses `Model: "flash"` (or `research`) for readers and implementers and `Model: "pro"` or `"inherit"` for reviewers.
 - Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
-- Give each implementer one closed brief for its slice:
-  - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the skills to load.
-  - The slice, its spec sections, its write set, and the files it must not change.
+- Cap every subagent at **40–50 turns**. Split Backend, Frontend, E2E, and Docs into dedicated layer subagents so context stays small and avoids quadratic ($O(N^2)$) token growth, then run a fresh independent **Neon High** review over the full final diff before opening the pull request.
+- Never poll `manage_task` in subagents: when a command runs in the background, end the turn with no tool calls and wait for reactive wakeup.
+- Batch independent `read_file` and `edit_file` calls in parallel in one turn.
+- Give each implementer one closed, compact brief for its slice:
+  - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the mandatory area specialist skill.
+  - The slice's exact risk excerpts (`R..`), invariants, write set, and forbidden files, without forcing subagents to re-read whole specs or WBS documents of unrelated areas.
   - The base branch or commit to start from.
   - What the slice before it in the lane delivered: files, real names, and deviations. Copy it from the return of that implementer.
   - The risk scenarios with the exact expected results, and the proof command.
@@ -104,7 +110,8 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Helium (or the `flash` / `research` tier).
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent.
 - A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
-- Filter command output at the source: failing tests and the last lines, not the full log.
+- Filter command output at the source: failing tests and the last lines, not the full log. Pass `--compact` to `node scripts/test.mjs` locally.
+- Keep subagents under 40–50 turns, batch parallel reads/edits, pass exact excerpts instead of whole unrelated specs, and never poll `manage_task`.
 - Give a reviewer the diff, the risk table, and the proof records. The reviewer opens other files only to confirm a finding.
 - Do not leave a large conversation idle for more than one hour and then continue it. Its first answer pays for the whole context again. Start a new conversation.
 
@@ -126,6 +133,8 @@ One complete push gives one CI cycle. Each later push repeats the planned CI.
 - Before the second pull request of a day, read the forecast of `node scripts/ci-minutes.mjs`. Above 2 700 minutes, join the next slices.
 - Put status notes in the pull request description or comments, not in repository files.
 - Merge each pull request when its checks are green. After a later fix commit, repeat only the proofs of the area that the fix touches.
+- Right after each squash-merge, remove any temporary auxiliary worktree (parallel lanes or proof worktree): verify clean and merged state first (never discard uncommitted or unmerged work), then run `git worktree remove <path>`, `git branch -d <merged-branch>`, `git worktree prune`, and `node scripts/test.mjs clean`.
+- Closeout rule per pull request and per group: leave **0** temporary worktrees, **0** merged local branches without an active worktree, and **0** orphan `cronos-test-warm-*` or `cronos-e2e-warm-*` containers or networks.
 - Rebase onto `main` at each pull request boundary, not in the middle of a slice.
 - For manual checks, rebuild the local stack from the worktree that holds the change. Tell the owner which branch and commit it serves.
 
@@ -151,3 +160,5 @@ These caused past features to take three to nine hours:
 - A pull request pushed before its E2E proof or documentation was ready, so CI ran twice.
 - Manual checks on a local stack built from an old checkout.
 - Two agents in one worktree, so tests ran against half-edited files.
+- Leaving temporary worktrees, merged local branches, or orphan `cronos-test-warm-*` / `cronos-e2e-warm-*` stacks behind after merge.
+- Polling `manage_task`, reading files sequentially, skipping `--compact`, or stuffing a multi-layer feature into one >50-turn subagent.

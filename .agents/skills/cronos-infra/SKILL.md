@@ -22,8 +22,9 @@ Load `cronos-base` and `ponytail` first.
 2. Run `gh pr checks <number> --watch` until `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` finish. A check that the plan skips is not a failure; the `plan` job summary says why.
 3. On failure, run `gh run view <run-id> --log-failed`, fix the cause, push, and repeat.
 4. Squash-merge with `gh pr merge <number> --squash` only when all four checks are green or skipped by the plan, and the local broad proofs of the change passed.
-5. Run `gh run list --workflow "Deploy check" --limit 1` until the run for the merge commit passes.
-6. The next morning, check `gh run list --workflow Nightly --limit 1`. A red run makes every pull request run its complete plan: fix it first.
+5. Immediately after squash-merge, clean up temporary state: verify any temporary worktree is clean and merged, remove it (`git worktree remove <path>`), delete merged local branches (`git branch -d <branch>`), and run `git worktree prune` and `node scripts/test.mjs clean`. Leave 0 temporary worktrees, 0 merged branches, and 0 orphan warm containers or networks; never touch the local `cronos` stack or its volumes.
+6. Run `gh run list --workflow "Deploy check" --limit 1` until the run for the merge commit passes.
+7. The next morning, check `gh run list --workflow Nightly --limit 1`. A red run makes every pull request run its complete plan: fix it first.
 
 ## Boundaries
 
@@ -40,7 +41,8 @@ Load `cronos-base` and `ponytail` first.
 - `e2e-browser` is skipped for Dependabot and fork pull requests; that skip is not proof. The `Nightly` run covers it after the merge.
 - A draft pull request runs no CI job. Mark it ready for review to run the plan.
 - Weekly the owner gets the `node scripts/ci-minutes.mjs` numbers: minutes used, forecast, and merged pull requests.
-- On Windows, filtered backend runs reuse the [warm test stack](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#warm-test-stack), in the containers `cronos-test-warm-*`. They are not the owner's local app.
+- On Windows, filtered backend runs reuse `cronos-test-warm-*`, and local `e2e --warm` reuses `cronos-e2e-warm-*` (local-only, never CI). Run `node scripts/test.mjs clean` to remove idle or orphan warm containers and networks without touching the local `cronos` stack or its volumes. See the [warm test stack](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#warm-test-stack).
+- Pass `--compact` to `node scripts/test.mjs` for concise terminal output while full raw logs stay under `.test-artifacts/`. Keep `git config core.fsmonitor false` inside Windows worktrees.
 - `e2e-browser` uses the real Clerk development instance and shared test identities. If a provider test fails with a Clerk FAPI error (for example an HTML body instead of JSON) on a change that cannot affect it, rerun the failed job once with `gh run rerun <run-id> --failed`. Investigate if it fails again.
 - SonarCloud is not a required check. Follow the Sonar rule in [AGENTS.md](../../../AGENTS.md#git-ci-and-delivery).
 - Every merge to `main` redeploys the API, worker, and supervisor, including frontend-only and documentation merges.

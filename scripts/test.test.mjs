@@ -9,29 +9,46 @@ import {
   ARTIFACTS,
   backendFastArgs,
   backendTestPaths,
+  backendWorkerCount,
   changedE2eArgs,
   childSpec,
   cleanupOwnedResources,
+  compactPytestArgs,
+  compactRunOptions,
+  composeDownEnv,
+  computeAppSourceHash,
   criticalPytestArgs,
   displayArgs,
+  e2eClerkExecEnvArgs,
   e2eRunArgs,
   e2eStackTargetIdentity,
+  FAST_BACKEND_WORKERS,
+  findInstalledChromium,
+  formatCompactOutput,
   frontendFastArgs,
   frontendJunitEnv,
+  frontendSetupNpmArgs,
   fullUnitPytestArgs,
+  hasAllRequiredServices,
   integrationRunsContracts,
   isOwnedResource,
+  isWarmTestProject,
   loadE2eEnvFile,
+  orphanWarmNetworks,
   parseArgs,
   parseCriticalManifest,
   preservePrimaryFailure,
   ROOT,
   resolveE2eBaseUrl,
   runtimeProofFailures,
+  spawnProcess,
   staleWarmProjects,
   summarizeJunit,
+  usesWarmE2eStack,
   usesWarmStack,
   validateDatabaseTargets,
+  WARM_E2E_PROJECT_PREFIX,
+  warmE2eDbResetStatements,
   warmStackIdentity,
 } from './test.mjs'
 import { redactSecrets, sanitizeDirectory } from './sanitize-test-artifacts.mjs'
@@ -91,12 +108,35 @@ test('selects the isolated and readonly projects and retires the faults alias', 
   assert.throws(() => parseArgs(['e2e', '--project', 'faults']), /Invalid E2E project/)
 })
 
-test('the fast backend run skips the slow solver test unless the caller selects a marker', () => {
-  assert.deepEqual(backendFastArgs(), ['-m', 'not slow_solver'])
-  assert.deepEqual(backendFastArgs(['-k', 'timesheet']), ['-m', 'not slow_solver', '-k', 'timesheet'])
+test('the fast backend run skips the slow solver test and parallelizes unless single-file or explicit -n', () => {
+  assert.equal(FAST_BACKEND_WORKERS, 4)
+  assert.deepEqual(backendFastArgs(), ['-m', 'not slow_solver', '-n', '4', '--dist=worksteal'])
+  assert.deepEqual(backendFastArgs(['-k', 'timesheet']), [
+    '-m', 'not slow_solver', '-k', 'timesheet', '-n', '4', '--dist=worksteal',
+  ])
+  assert.deepEqual(backendFastArgs(['tests/unit/test_rooms.py']), [
+    '-m', 'not slow_solver', 'tests/unit/test_rooms.py', '-n', '0',
+  ])
+  assert.deepEqual(backendFastArgs(['tests/unit/test_rooms.py::test_create_room']), [
+    '-m', 'not slow_solver', 'tests/unit/test_rooms.py::test_create_room', '-n', '0',
+  ])
+  assert.deepEqual(backendFastArgs(['tests/unit/test_a.py', 'tests/unit/test_b.py']), [
+    '-m', 'not slow_solver', 'tests/unit/test_a.py', 'tests/unit/test_b.py', '-n', '4', '--dist=worksteal',
+  ])
+  assert.deepEqual(backendFastArgs(['-n', '2']), ['-m', 'not slow_solver', '-n', '2'])
+  assert.deepEqual(backendFastArgs(['-n4']), ['-m', 'not slow_solver', '-n4'])
+  assert.deepEqual(backendFastArgs(['-n0']), ['-m', 'not slow_solver', '-n0'])
+  assert.deepEqual(backendFastArgs(['--numprocesses', '2']), ['-m', 'not slow_solver', '--numprocesses', '2'])
+  assert.deepEqual(backendFastArgs(['--numprocesses=3']), ['-m', 'not slow_solver', '--numprocesses=3'])
   // The full corpus also leaves the long CP-SAT proofs to the weekly slow-solver job.
-  assert.deepEqual(fullUnitPytestArgs('unit.xml').slice(-5, -2), ['-m', 'not slow_solver', '--disable-socket'])
-  assert.deepEqual(backendFastArgs(['-m', 'slow_solver']), ['-m', 'slow_solver'])
+  assert.deepEqual(fullUnitPytestArgs('unit.xml').slice(-8, -2), [
+    '-m', 'not slow_solver', '-n', '4', '--dist=worksteal', '--disable-socket',
+  ])
+  assert.deepEqual(backendFastArgs(['-m', 'slow_solver']), ['-m', 'slow_solver', '-n', '4', '--dist=worksteal'])
+  assert.equal(backendWorkerCount(['-n', '4']), 4)
+  assert.equal(backendWorkerCount(['-n', '0']), 1)
+  assert.equal(backendWorkerCount(['--numprocesses=3']), 3)
+  assert.equal(backendWorkerCount(['-k', 'x']), 1)
 })
 
 test('a filtered integration run skips the infrastructure contracts', () => {
@@ -645,4 +685,384 @@ test('the shared E2E env file fills only missing Clerk inputs', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('frontend setup uses offline-preferring flags and skips Playwright install when matching Chromium exists', () => {
+  assert.deepEqual(frontendSetupNpmArgs(), ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund'])
+
+  const dir = mkdtempSync(join(tmpdir(), 'cronos-pw-check-'))
+  try {
+    const frontendDir = join(dir, 'frontend')
+    const playwrightCoreDir = join(frontendDir, 'node_modules', 'playwright-core')
+    const browsersDir = join(dir, 'browsers')
+    mkdirSync(playwrightCoreDir, { recursive: true })
+    writeFileSync(join(playwrightCoreDir, 'browsers.json'), JSON.stringify({
+      browsers: [
+        { name: 'chromium', revision: '1234' },
+        { name: 'chromium-headless-shell', revision: '1234' },
+      ],
+    }))
+
+    const expectedExec = join(browsersDir, 'chromium-1234', 'chrome-linux', 'chrome')
+    const headlessDir = join(browsersDir, 'chromium_headless_shell-1234')
+    const headlessExec = join(headlessDir, 'chrome-headless-shell-linux64', 'chrome-headless-shell')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      null,
+    )
+
+    // Full chromium alone must not satisfy chromium-headless-shell requirement.
+    mkdirSync(join(browsersDir, 'chromium-1234', 'chrome-linux'), { recursive: true })
+    writeFileSync(expectedExec, '')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      null,
+    )
+
+    // Both full chromium and headless shell present -> returns chromium executable.
+    mkdirSync(join(headlessDir, 'chrome-headless-shell-linux64'), { recursive: true })
+    writeFileSync(headlessExec, '')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      expectedExec,
+    )
+
+    // INSTALLATION_COMPLETE marker also satisfies headless shell directory check.
+    rmSync(headlessExec)
+    writeFileSync(join(headlessDir, 'INSTALLATION_COMPLETE'), '')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      expectedExec,
+    )
+
+    // Wrong revision must not satisfy browsers.json when browsers.json is readable.
+    rmSync(join(browsersDir, 'chromium-1234'), { recursive: true, force: true })
+    mkdirSync(join(browsersDir, 'chromium-9999', 'chrome-linux'), { recursive: true })
+    writeFileSync(join(browsersDir, 'chromium-9999', 'chrome-linux', 'chrome'), '')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      null,
+    )
+
+    // Missing or unreadable browsers.json fails closed (never accepts stale chromium-* dirs).
+    rmSync(join(playwrightCoreDir, 'browsers.json'))
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'linux' }),
+      null,
+    )
+
+    // macOS Google Chrome for Testing.app is supported alongside Chromium.app.
+    writeFileSync(join(playwrightCoreDir, 'browsers.json'), JSON.stringify({
+      browsers: [
+        { name: 'chromium', revision: '1234' },
+        { name: 'chromium-headless-shell', revision: '1234' },
+      ],
+    }))
+    const macExec = join(
+      browsersDir,
+      'chromium-1234',
+      'chrome-mac-arm64',
+      'Google Chrome for Testing.app',
+      'Contents',
+      'MacOS',
+      'Google Chrome for Testing',
+    )
+    const macHeadless = join(headlessDir, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell')
+    mkdirSync(join(macExec, '..'), { recursive: true })
+    writeFileSync(macExec, '')
+    mkdirSync(join(macHeadless, '..'), { recursive: true })
+    writeFileSync(macHeadless, '')
+    assert.equal(
+      findInstalledChromium({ env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir }, frontendDir, platform: 'darwin' }),
+      macExec,
+    )
+
+    // Platform default directories when PLAYWRIGHT_BROWSERS_PATH is unset or '0'.
+    const fakeWinLocal = join(dir, 'win-local')
+    const winExec = join(fakeWinLocal, 'ms-playwright', 'chromium-1234', 'chrome-win64', 'chrome.exe')
+    const winHeadless = join(
+      fakeWinLocal,
+      'ms-playwright',
+      'chromium_headless_shell-1234',
+      'chrome-headless-shell-win64',
+      'chrome-headless-shell.exe',
+    )
+    mkdirSync(join(winExec, '..'), { recursive: true })
+    writeFileSync(winExec, '')
+    mkdirSync(join(winHeadless, '..'), { recursive: true })
+    writeFileSync(winHeadless, '')
+    assert.equal(
+      findInstalledChromium({ env: { LOCALAPPDATA: fakeWinLocal, PLAYWRIGHT_BROWSERS_PATH: '0' }, frontendDir, platform: 'win32' }),
+      winExec,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('--compact parses only on supported commands and formats pytest args and output concisely', () => {
+  for (const cmd of ['fast', 'integration', 'e2e', 'setup', 'all', 'critical']) {
+    assert.equal(parseArgs([cmd, '--compact']).compact, true)
+  }
+  assert.throws(() => parseArgs(['doctor', '--compact']), /--compact/)
+  assert.throws(() => parseArgs(['clean', '--compact']), /--compact/)
+
+  assert.deepEqual(compactPytestArgs([]), ['-q', '--tb=short', '--no-header'])
+  assert.deepEqual(compactPytestArgs(['-k', 'rooms']), ['-k', 'rooms', '-q', '--tb=short', '--no-header'])
+  assert.deepEqual(compactPytestArgs(['--quiet', '--tb=long', '--no-header']), ['--quiet', '--tb=long', '--no-header'])
+  assert.deepEqual(compactPytestArgs(['-vv']), ['-vv', '--tb=short', '--no-header'])
+
+  const passSummary = formatCompactOutput({
+    code: 0,
+    output: 'collecting...\n....\n4 passed in 0.42s\n\n',
+    logPath: '/tmp/run/backend-unit.log',
+  })
+  assert.match(passSummary, /4 passed in 0\.42s/)
+  assert.match(passSummary, /\/tmp\/run\/backend-unit\.log/)
+  assert.doesNotMatch(passSummary, /collecting\.\.\./)
+
+  const lines = Array.from({ length: 60 }, (_, idx) => `line ${idx + 1}`).join('\n')
+  const failSummary = formatCompactOutput({
+    code: 1,
+    output: lines,
+    logPath: '/tmp/run/backend-unit.log',
+  })
+  assert.doesNotMatch(failSummary, /\bline 1\b/)
+  assert.match(failSummary, /\bline 60\b/)
+  assert.match(failSummary, /\/tmp\/run\/backend-unit\.log/)
+})
+
+test('spawnProcess in compact mode writes full combined stdout+stderr to logPath', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cronos-compact-log-'))
+  try {
+    const logPath = join(dir, 'step.log')
+    const result = await spawnProcess(
+      childSpec(process.execPath, ['-e', 'console.log("out line"); console.error("err line");']),
+      { compact: true, logPath },
+    )
+    assert.equal(result.code, 0)
+    const logged = readFileSync(logPath, 'utf8')
+    assert.match(logged, /out line/)
+    assert.match(logged, /err line/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('e2e --warm / --reuse-stack parses only on e2e, is disabled in CI, and hashes app sources without test dirs', () => {
+  assert.equal(parseArgs(['e2e', '--warm']).warm, true)
+  assert.equal(parseArgs(['e2e', '--reuse-stack']).warm, true)
+  assert.equal(parseArgs(['e2e']).warm, false)
+  assert.throws(() => parseArgs(['fast', '--warm']), (error) => {
+    assert.match(error.message.split('\n')[0], /^--warm \/ --reuse-stack is only valid for e2e\.$/)
+    return true
+  })
+  assert.throws(() => parseArgs(['integration', '--reuse-stack']), (error) => {
+    assert.match(error.message.split('\n')[0], /^--warm \/ --reuse-stack is only valid for e2e\.$/)
+    return true
+  })
+
+  assert.equal(usesWarmE2eStack({ warm: true, ci: false, externalStack: false }), true)
+  assert.equal(usesWarmE2eStack({ warm: true, ci: true, externalStack: false }), false)
+  assert.equal(usesWarmE2eStack({ warm: true, ci: false, externalStack: true }), false)
+  assert.equal(usesWarmE2eStack({ warm: false, ci: false, externalStack: false }), false)
+
+  const identity = warmStackIdentity('/work/one', WARM_E2E_PROJECT_PREFIX)
+  assert.match(identity.project, /^cronos-e2e-warm-[0-9a-f]{12}$/)
+
+  assert.equal(hasAllRequiredServices(['db', 'redis', 'backend', 'worker', 'scheduler-supervisor', 'frontend']), true)
+  assert.equal(hasAllRequiredServices(['db', 'redis', 'backend']), false)
+
+  const dir = mkdtempSync(join(tmpdir(), 'cronos-app-hash-'))
+  try {
+    mkdirSync(join(dir, 'backend', 'app'), { recursive: true })
+    mkdirSync(join(dir, 'backend', 'tests', 'unit'), { recursive: true })
+    mkdirSync(join(dir, 'backend', '__pycache__'), { recursive: true })
+    mkdirSync(join(dir, 'backend', '.ruff_cache', '0.11'), { recursive: true })
+    mkdirSync(join(dir, 'backend', '.mypy_cache', '3.14'), { recursive: true })
+    mkdirSync(join(dir, 'frontend', 'src', 'pages'), { recursive: true })
+    mkdirSync(join(dir, 'frontend', 'src', 'test'), { recursive: true })
+    mkdirSync(join(dir, 'frontend', 'public'), { recursive: true })
+    mkdirSync(join(dir, 'frontend', 'scripts'), { recursive: true })
+    mkdirSync(join(dir, 'frontend', 'e2e', 'scheduler'), { recursive: true })
+    writeFileSync(join(dir, 'backend', 'app', 'main.py'), 'app = 1\n')
+    writeFileSync(join(dir, 'backend', 'tests', 'unit', 'test_main.py'), 'def test_x(): pass\n')
+    writeFileSync(join(dir, 'backend', '__pycache__', 'main.pyc'), 'pyc')
+    writeFileSync(join(dir, 'backend', '.ruff_cache', '0.11', 'cache'), 'ruff1')
+    writeFileSync(join(dir, 'backend', '.mypy_cache', '3.14', 'cache'), 'mypy1')
+    writeFileSync(join(dir, 'backend', '.env'), 'SECRET=1\n')
+    writeFileSync(join(dir, 'frontend', 'src', 'pages', 'App.jsx'), 'export default 1\n')
+    writeFileSync(join(dir, 'frontend', 'src', 'test', 'App.test.js'), 'test(1)\n')
+    writeFileSync(join(dir, 'frontend', 'public', 'robots.txt'), 'User-agent: *\n')
+    writeFileSync(join(dir, 'frontend', 'nginx.conf'), 'server { listen 8080; }\n')
+    writeFileSync(join(dir, 'frontend', 'nginx.ci.conf'), 'server { listen 8080; }\n')
+    writeFileSync(join(dir, 'frontend', 'scripts', 'build-marketing-pages.mjs'), 'export const a = 1\n')
+    writeFileSync(join(dir, 'frontend', 'scripts', 'write-build-revision.mjs'), 'export const b = 1\n')
+    writeFileSync(join(dir, 'frontend', 'e2e', 'scheduler', 'gen.spec.js'), 'spec(1)\n')
+    writeFileSync(join(dir, 'docker-compose.test.yml'), 'services: {}\n')
+
+    const buildArgs = { VITE_CLERK_PUBLISHABLE_KEY: 'pk_test_one', VITE_TURNSTILE_SITE_KEY: 'ts_one' }
+    const initialHash = computeAppSourceHash(dir, { buildArgs })
+
+    // Test-only and ignored file edits must keep the exact same hash.
+    writeFileSync(join(dir, 'frontend', 'e2e', 'scheduler', 'gen.spec.js'), 'spec(2)\n')
+    writeFileSync(join(dir, 'backend', 'tests', 'unit', 'test_main.py'), 'def test_y(): pass\n')
+    writeFileSync(join(dir, 'frontend', 'src', 'test', 'App.test.js'), 'test(2)\n')
+    writeFileSync(join(dir, 'backend', '.env'), 'SECRET=2\n')
+    writeFileSync(join(dir, 'backend', '.ruff_cache', '0.11', 'cache'), 'ruff2')
+    writeFileSync(join(dir, 'backend', '.mypy_cache', '3.14', 'cache'), 'mypy2')
+    assert.equal(computeAppSourceHash(dir, { buildArgs }), initialHash)
+
+    // Real app, public asset, nginx, marketing build, or build arg changes must invalidate the hash.
+    writeFileSync(join(dir, 'backend', 'app', 'main.py'), 'app = 2\n')
+    const afterBackendEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterBackendEdit, initialHash)
+
+    writeFileSync(join(dir, 'frontend', 'src', 'pages', 'App.jsx'), 'export default 2\n')
+    const afterFrontendEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterFrontendEdit, afterBackendEdit)
+
+    writeFileSync(join(dir, 'frontend', 'public', 'robots.txt'), 'User-agent: Googlebot\n')
+    const afterPublicEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterPublicEdit, afterFrontendEdit)
+
+    writeFileSync(join(dir, 'frontend', 'nginx.conf'), 'server { listen 8081; }\n')
+    const afterNginxEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterNginxEdit, afterPublicEdit)
+
+    writeFileSync(join(dir, 'frontend', 'nginx.ci.conf'), 'server { listen 8082; }\n')
+    const afterNginxCiEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterNginxCiEdit, afterNginxEdit)
+
+    writeFileSync(join(dir, 'frontend', 'scripts', 'build-marketing-pages.mjs'), 'export const a = 2\n')
+    const afterMarketingScriptEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterMarketingScriptEdit, afterNginxCiEdit)
+
+    writeFileSync(join(dir, 'frontend', 'scripts', 'write-build-revision.mjs'), 'export const b = 2\n')
+    const afterRevisionScriptEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterRevisionScriptEdit, afterMarketingScriptEdit)
+
+    writeFileSync(join(dir, 'docker-compose.test.yml'), 'services: { db: {} }\n')
+    const afterComposeEdit = computeAppSourceHash(dir, { buildArgs })
+    assert.notEqual(afterComposeEdit, afterRevisionScriptEdit)
+
+    assert.notEqual(
+      computeAppSourceHash(dir, { buildArgs: { ...buildArgs, VITE_CLERK_PUBLISHABLE_KEY: 'pk_test_two' } }),
+      afterComposeEdit,
+    )
+    assert.notEqual(
+      computeAppSourceHash(dir, { buildArgs: { ...buildArgs, VITE_TURNSTILE_SITE_KEY: 'ts_two' } }),
+      afterComposeEdit,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('clean command and warm project/network guards never match the local app stack', () => {
+  assert.equal(parseArgs(['clean']).command, 'clean')
+  assert.throws(() => parseArgs(['clean', '--', 'extra']), /not supported by clean/)
+  assert.throws(() => parseArgs(['clean', '--project', 'app']), /--project is only valid for e2e/)
+
+  assert.equal(isWarmTestProject('cronos-test-warm-0123456789ab'), true)
+  assert.equal(isWarmTestProject('cronos-e2e-warm-abcdef012345'), true)
+  assert.equal(isWarmTestProject('cronos'), false)
+  assert.equal(isWarmTestProject('cronos_default'), false)
+  assert.equal(isWarmTestProject('cronos-dev'), false)
+  assert.equal(isWarmTestProject('cronos-test-123456'), false)
+  assert.equal(isWarmTestProject('cronos-ci-1-1'), false)
+
+  const stale = staleWarmProjects(
+    [
+      { project: 'cronos-e2e-warm-0123456789ab', root: '/work/idle' },
+      { project: 'cronos-e2e-warm-fedcba987654', root: '/work/recent' },
+    ],
+    {
+      current: 'cronos-e2e-warm-current00000',
+      now: 10 * 3600 * 1000,
+      lastRunAt: (root) => (root === '/work/idle' ? 0 : 9 * 3600 * 1000),
+    },
+  )
+  assert.deepEqual(stale, ['cronos-e2e-warm-0123456789ab'])
+
+  assert.deepEqual(
+    orphanWarmNetworks(
+      [
+        'bridge',
+        'host',
+        'cronos_default',
+        'cronos-prod_default',
+        'cronos-test-warm-0123456789ab_default',
+        'cronos-test-warm-111111111111_default',
+        'cronos-e2e-warm-abcdef012345_default',
+        'cronos-e2e-warm-222222222222_default',
+      ],
+      new Set(['cronos-test-warm-111111111111', 'cronos-e2e-warm-222222222222']),
+    ),
+    [
+      'cronos-test-warm-0123456789ab_default',
+      'cronos-e2e-warm-abcdef012345_default',
+    ],
+  )
+})
+
+test('warm E2E Clerk exec passes current run env vars with secret redaction and DB reset statements', () => {
+  const stack = {
+    e2eEnvironment: {
+      secretKey: 'sk_test_current_secret',
+      adminEmail: 'admin+clerk_test@example.com',
+      teacherEmail: 'teacher+clerk_test@example.com',
+      inviteCreateEmail: 'create-run2+clerk_test@example.com',
+      inviteConvertEmail: 'convert-run2+clerk_test@example.com',
+    },
+    composeEnv: {
+      E2E_CLERK_ORG_ID: '',
+      E2E_CLERK_CREATE_ORGANIZATION: 'true',
+    },
+  }
+  const execEnvArgs = e2eClerkExecEnvArgs(stack)
+  assert.deepEqual(execEnvArgs, [
+    '-e', 'CLERK_SECRET_KEY=sk_test_current_secret',
+    '-e', 'E2E_CLERK_ADMIN_EMAIL=admin+clerk_test@example.com',
+    '-e', 'E2E_CLERK_TEACHER_EMAIL=teacher+clerk_test@example.com',
+    '-e', 'E2E_CLERK_INVITE_CREATE_EMAIL=create-run2+clerk_test@example.com',
+    '-e', 'E2E_CLERK_INVITE_CONVERT_EMAIL=convert-run2+clerk_test@example.com',
+    '-e', 'E2E_CLERK_ORG_ID=',
+    '-e', 'E2E_CLERK_CREATE_ORGANIZATION=true',
+  ])
+  const redacted = displayArgs(['exec', '-T', ...execEnvArgs, 'backend', 'python', 'scripts/prepare_e2e_clerk_state.py'])
+  assert.doesNotMatch(redacted, /sk_test_current_secret/)
+  assert.match(redacted, /CLERK_SECRET_KEY=\[redacted\]/)
+  assert.match(redacted, /E2E_CLERK_INVITE_CREATE_EMAIL=create-run2\+clerk_test@example\.com/)
+
+  const statements = warmE2eDbResetStatements()
+  assert.deepEqual(statements, [
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'cronos_test_db' AND pid <> pg_backend_pid()",
+    'DROP DATABASE IF EXISTS cronos_test_db',
+    'CREATE DATABASE cronos_test_db OWNER cronos_migrator',
+    'GRANT CONNECT ON DATABASE cronos_test_db TO cronos_app',
+  ])
+})
+
+test('composeDownEnv provides default interpolation passwords for clean without overriding caller env', () => {
+  assert.deepEqual(composeDownEnv({}), {
+    POSTGRES_PASSWORD: 'clean',
+    CRONOS_MIGRATOR_PASSWORD: 'clean',
+    CRONOS_APP_PASSWORD: 'clean',
+  })
+  assert.deepEqual(composeDownEnv({ POSTGRES_PASSWORD: 'real', PATH: '/usr/bin' }), {
+    POSTGRES_PASSWORD: 'real',
+    CRONOS_MIGRATOR_PASSWORD: 'clean',
+    CRONOS_APP_PASSWORD: 'clean',
+    PATH: '/usr/bin',
+  })
+})
+
+test('compactRunOptions builds per-step artifact log paths only when compact mode is active', () => {
+  assert.deepEqual(compactRunOptions({ compact: true, artifactDir: '/tmp/run' }, 'stack-build'), {
+    compact: true,
+    logPath: join('/tmp/run', 'stack-build.log'),
+  })
+  assert.deepEqual(compactRunOptions({ compact: false, artifactDir: '/tmp/run' }, 'stack-build'), {})
+  assert.deepEqual(compactRunOptions(null, 'stack-build'), {})
 })

@@ -139,3 +139,27 @@ test('the reason names the areas and the jobs', () => {
   assert.equal(planFor({ changedPaths: ['frontend/src/pages/Timesheets.jsx'] }).reason, 'frontend + browser: operacoes')
   assert.equal(planFor({ changedPaths: ['documentation/x.md'] }).reason, 'nenhum job: só documentação')
 })
+
+test('error_catalog.py runs only the backend job', () => {
+  const plan = planFor({ changedPaths: ['backend/app/core/error_catalog.py'] })
+  assert.deepEqual(
+    { backend: plan.backend, frontend: plan.frontend, runtime: plan.runtime, browser: plan.browser },
+    { backend: true, frontend: false, runtime: false, browser: false },
+  )
+  assert.deepEqual(plan.browserSpecs, [])
+})
+
+test('exceptions.py still triggers the full CI plan', () => {
+  const plan = planFor({ changedPaths: ['backend/app/core/exceptions.py'] })
+  assert.equal(plan.browserSpecs, 'all')
+  assert.equal(plan.backend && plan.frontend && plan.runtime && plan.browser, true)
+})
+
+test('school_acceptance.py runs only the backend job', () => {
+  const plan = planFor({ changedPaths: ['backend/scripts/school_acceptance.py'] })
+  assert.deepEqual(
+    { backend: plan.backend, frontend: plan.frontend, runtime: plan.runtime, browser: plan.browser },
+    { backend: true, frontend: false, runtime: false, browser: false },
+  )
+  assert.deepEqual(plan.browserSpecs, [])
+})
