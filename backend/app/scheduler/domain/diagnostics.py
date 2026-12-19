@@ -13,7 +13,12 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from app.scheduler.domain.calendar import Period
-from app.scheduler.domain.candidate import Assignment, PlanningSnapshot
+from app.scheduler.domain.candidate import (
+    Assignment,
+    CandidateSchedule,
+    PlanningSnapshot,
+    incomplete_class_ids,
+)
 from app.scheduler.domain.candidate_validation import ValidationViolationCode, lesson_violations
 from app.scheduler.domain.capacity import (
     CapacityCheck,
@@ -333,3 +338,189 @@ def diagnose_teacher_presence_rules(snapshot: PlanningSnapshot) -> Diagnosis | N
         affected_teacher_ids=teacher_ids,
         suggestions=(REVIEW_AVAILABILITY,),
     )
+
+
+def unplaced_cause_map(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    *,
+    capacity: CapacityCheck | None = None,
+) -> dict[tuple[int, int], DiagnosisCode]:
+    """Classify each unplaced (assignment_id, module_id) with the most specific cause."""
+    if not candidate.unplaced:
+        return {}
+    cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
+    presence_teacher_ids = {
+        rule.teacher_id for rule in snapshot.teacher_presence if rule.minimum_minutes is not None
+    }
+    eligible_cache: dict[int, tuple[Period, ...]] = {}
+    causes: dict[tuple[int, int], DiagnosisCode] = {}
+    for entry in candidate.unplaced:
+        assignment = snapshot.assignment_for(entry.assignment_id)
+        key = (entry.assignment_id, entry.module_id)
+        if assignment is None:
+            causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+            continue
+        if len(assignment.class_ids) > 1:
+            if assignment.assignment_id not in eligible_cache:
+                eligible_cache[assignment.assignment_id] = eligible_periods(
+                    snapshot, assignment, periods
+                )
+            if not eligible_cache[assignment.assignment_id]:
+                causes[key] = DiagnosisCode.JOINT_NO_COMMON_TIME
+                continue
+        if cap.teacher_deficits.get(assignment.teacher_id, 0) > 0:
+            causes[key] = DiagnosisCode.INSUFFICIENT_TEACHER_TIME
+        elif any(cap.class_deficits.get(cid, 0) > 0 for cid in assignment.class_ids):
+            causes[key] = DiagnosisCode.INSUFFICIENT_CLASS_TIME
+        elif cap.deficits.get(assignment.assignment_id, 0) > 0:
+            causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+        elif assignment.teacher_id in presence_teacher_ids:
+            causes[key] = DiagnosisCode.TEACHER_PRESENCE_RULES
+        else:
+            causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+    return causes
+
+
+def diagnose_partial(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    *,
+    capacity: CapacityCheck | None = None,
+) -> tuple[Diagnosis, ...]:
+    """Structured diagnoses explaining unplaced demand in a partial candidate."""
+    if not candidate.unplaced:
+        return ()
+    cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
+    diagnoses: list[Diagnosis] = list(diagnose_capacity(snapshot, cap, periods))
+    covered_joint_subjects = {
+        d.affected_subject_id for d in diagnoses if d.code is DiagnosisCode.JOINT_NO_COMMON_TIME
+    }
+    covered_teachers = {
+        tid
+        for d in diagnoses
+        if d.code is DiagnosisCode.INSUFFICIENT_TEACHER_TIME
+        for tid in d.affected_teacher_ids
+    }
+    covered_classes = {
+        cid
+        for d in diagnoses
+        if d.code is DiagnosisCode.INSUFFICIENT_CLASS_TIME
+        for cid in d.affected_class_ids
+    }
+    covered_scopes = {
+        d.scope for d in diagnoses if d.code is DiagnosisCode.INSUFFICIENT_INTERSECTION
+    }
+    causes = unplaced_cause_map(snapshot, candidate, periods, capacity=cap)
+    for entry in candidate.unplaced:
+        assignment = snapshot.assignment_for(entry.assignment_id)
+        if assignment is None:
+            continue
+        cause = causes[(entry.assignment_id, entry.module_id)]
+        if cause is DiagnosisCode.JOINT_NO_COMMON_TIME:
+            if assignment.subject_id not in covered_joint_subjects:
+                diagnoses.append(joint_diagnosis(assignment))
+                covered_joint_subjects.add(assignment.subject_id)
+        elif cause is DiagnosisCode.INSUFFICIENT_TEACHER_TIME:
+            if assignment.teacher_id not in covered_teachers:
+                diagnoses.append(
+                    Diagnosis(
+                        code=DiagnosisCode.INSUFFICIENT_TEACHER_TIME,
+                        evidence_kind=EvidenceKind.ESTIMATE,
+                        message="Teacher capacity was insufficient to place all demand.",
+                        scope=f"TEACHER:{assignment.teacher_id}",
+                        affected_teacher_ids=(assignment.teacher_id,),
+                        suggestions=(REVIEW_AVAILABILITY, REVIEW_END_DATE),
+                    )
+                )
+                covered_teachers.add(assignment.teacher_id)
+        elif cause is DiagnosisCode.INSUFFICIENT_CLASS_TIME:
+            if not any(cid in covered_classes for cid in assignment.class_ids):
+                for cid in assignment.class_ids:
+                    if cid not in covered_classes:
+                        diagnoses.append(
+                            Diagnosis(
+                                code=DiagnosisCode.INSUFFICIENT_CLASS_TIME,
+                                evidence_kind=EvidenceKind.ESTIMATE,
+                                message="Class capacity was insufficient to place all demand.",
+                                scope=f"CLASS:{cid}",
+                                affected_class_ids=(cid,),
+                                suggestions=(REVIEW_AVAILABILITY, REVIEW_ROOMS, REVIEW_END_DATE),
+                            )
+                        )
+                        covered_classes.add(cid)
+        elif cause is DiagnosisCode.TEACHER_PRESENCE_RULES:
+            if assignment.teacher_id not in covered_teachers:
+                diagnoses.append(
+                    Diagnosis(
+                        code=DiagnosisCode.TEACHER_PRESENCE_RULES,
+                        evidence_kind=EvidenceKind.ESTIMATE,
+                        message=(
+                            "Teacher presence rules may have prevented placing remaining demand."
+                        ),
+                        scope=f"TEACHER:{assignment.teacher_id}",
+                        affected_class_ids=assignment.class_ids,
+                        affected_subject_id=assignment.subject_id,
+                        affected_teacher_ids=(assignment.teacher_id,),
+                        suggestions=(REVIEW_AVAILABILITY,),
+                    )
+                )
+                covered_teachers.add(assignment.teacher_id)
+        else:
+            scope = f"ASSIGNMENT:{assignment.assignment_id}"
+            if scope not in covered_scopes:
+                diagnoses.append(
+                    Diagnosis(
+                        code=DiagnosisCode.INSUFFICIENT_INTERSECTION,
+                        evidence_kind=EvidenceKind.ESTIMATE,
+                        message=(
+                            f"{entry.minutes} minute(s) could not be placed under the current "
+                            "availability, rooms and date limits."
+                        ),
+                        scope=scope,
+                        affected_class_ids=assignment.class_ids,
+                        affected_subject_id=assignment.subject_id,
+                        affected_teacher_ids=(assignment.teacher_id,),
+                        suggestions=(REVIEW_AVAILABILITY, REVIEW_ROOMS, REVIEW_END_DATE),
+                    )
+                )
+                covered_scopes.add(scope)
+    return tuple(diagnoses)
+
+
+def estimate_extra_days_by_class(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+) -> dict[int, int]:
+    """Estimate additional school days needed per incomplete class."""
+    del periods
+    incomplete = incomplete_class_ids(snapshot, candidate)
+    if not incomplete:
+        return {}
+    daily_totals: dict[int, int] = {}
+    for slot in snapshot.grid_slots:
+        daily_totals[slot.day_of_week] = (
+            daily_totals.get(slot.day_of_week, 0) + slot.duration_minutes
+        )
+    total_grid_minutes = sum(daily_totals.values())
+    active_weekdays = len(daily_totals)
+    unplaced_by_class: dict[int, int] = {}
+    for entry in candidate.unplaced:
+        assignment = snapshot.assignment_for(entry.assignment_id)
+        if assignment is None:
+            continue
+        for class_id in assignment.class_ids:
+            unplaced_by_class[class_id] = unplaced_by_class.get(class_id, 0) + entry.minutes
+    estimates: dict[int, int] = {}
+    for class_id in incomplete:
+        minutes = unplaced_by_class.get(class_id, 0)
+        if minutes <= 0 or total_grid_minutes <= 0 or active_weekdays <= 0:
+            estimates[class_id] = 0
+        else:
+            estimates[class_id] = (
+                minutes * active_weekdays + total_grid_minutes - 1
+            ) // total_grid_minutes
+    return estimates

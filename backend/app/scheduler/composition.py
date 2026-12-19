@@ -27,6 +27,7 @@ def generate_schedule(
     num_workers: int = 1,
     random_seed: int = 1,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
 ) -> GenerationResult:
     return generate_complete(
         snapshot,
@@ -39,6 +40,7 @@ def generate_schedule(
         num_workers=num_workers,
         random_seed=random_seed,
         stop_at_first_complete=stop_at_first_complete,
+        allow_partial=allow_partial,
     )
 
 
@@ -56,6 +58,7 @@ def repair_published_schedule(
     num_workers: int = 1,
     random_seed: int = 1,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
 ) -> RepairResult:
     return repair_schedule(
         snapshot,
@@ -71,4 +74,5 @@ def repair_published_schedule(
         num_workers=num_workers,
         random_seed=random_seed,
         stop_at_first_complete=stop_at_first_complete,
+        allow_partial=allow_partial,
     )
