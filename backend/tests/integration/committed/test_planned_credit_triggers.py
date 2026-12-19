@@ -88,9 +88,7 @@ def test_public_error_catalog_defines_lesson_credit_confirmation_required() -> N
 async def test_r37_turning_logs_off_requires_confirmation_then_settles_on_confirm(
     db_session, async_client, monkeypatch
 ):
-    seed, version = await _school(
-        db_session, prefix="r37", logs_enabled=True, module_minutes=3000
-    )
+    seed, version = await _school(db_session, prefix="r37", logs_enabled=True, module_minutes=3000)
     await _lessons(db_session, seed, version, 30, minutes=60)
     monkeypatch.setattr(scheduler_jobs, "scheduler_now", lambda: NOW)
 
@@ -103,7 +101,9 @@ async def test_r37_turning_logs_off_requires_confirmation_then_settles_on_confir
     assert first.status_code == 409, first.text
     detail = first.json()["detail"]
     assert detail["code"] == "lesson_credit_confirmation_required"
-    assert detail["message"] == PUBLIC_ERROR_CATALOG["lesson_credit_confirmation_required"]["message"]
+    assert (
+        detail["message"] == PUBLIC_ERROR_CATALOG["lesson_credit_confirmation_required"]["message"]
+    )
     assert detail["context"] == {"lessons": 30, "minutes": 1800}
 
     settings_row = await db_session.scalar(
@@ -137,9 +137,7 @@ async def test_r37_turning_logs_off_requires_confirmation_then_settles_on_confir
 
 
 async def test_count_unsettled_past_lessons_matches_settlement_rules_read_only(db_session):
-    seed, version = await _school(
-        db_session, prefix="cnt", logs_enabled=True, module_minutes=180
-    )
+    seed, version = await _school(db_session, prefix="cnt", logs_enabled=True, module_minutes=180)
     lessons = await _lessons(db_session, seed, version, 6, minutes=60)
     # 0: unlogged (fits: 60)
     # 1: REJECTED (fits: 60)
@@ -571,9 +569,7 @@ async def test_enqueue_generation_settles_past_lessons_before_snapshot(db_sessio
 
 
 async def test_adjust_class_progress_settles_past_lessons_before_computing_delta(db_session):
-    seed, version = await _school(
-        db_session, prefix="adj", logs_enabled=False, module_minutes=300
-    )
+    seed, version = await _school(db_session, prefix="adj", logs_enabled=False, module_minutes=300)
     await _past_lesson(db_session, seed, version, index=0, minutes=60)
 
     handled = await adjust_class_progress(
@@ -603,9 +599,7 @@ async def test_adjust_class_progress_settles_past_lessons_before_computing_delta
 async def test_update_class_subject_settles_past_lessons_before_hours_check(
     db_session, monkeypatch
 ):
-    seed, version = await _school(
-        db_session, prefix="ucs", logs_enabled=False, module_minutes=180
-    )
+    seed, version = await _school(db_session, prefix="ucs", logs_enabled=False, module_minutes=180)
     await _lessons(db_session, seed, version, 2, minutes=60)  # 120m given once settled
     monkeypatch.setattr(scheduler_jobs, "scheduler_now", lambda: NOW)
 
@@ -632,9 +626,7 @@ async def test_update_class_subject_settles_past_lessons_before_hours_check(
 async def test_internship_flow_create_and_update_settle_past_lessons_before_impact(
     db_session, monkeypatch
 ):
-    seed, version = await _school(
-        db_session, prefix="flow", logs_enabled=False, module_minutes=300
-    )
+    seed, version = await _school(db_session, prefix="flow", logs_enabled=False, module_minutes=300)
     settings_row = await db_session.scalar(
         select(models.OrganizationSettings).where(
             models.OrganizationSettings.organization_id == seed.organization.id
@@ -729,7 +721,9 @@ async def test_hourly_supervisor_beat_and_per_org_error_isolation(db_session, mo
 async def test_teacher_can_report_absence_on_auto_counted_lesson_under_any_switches(
     db_session, async_client, logs_after, approval_after
 ):
-    seed, version = await _school(db_session, prefix=f"tocc_{logs_after}_{approval_after}", logs_enabled=False)
+    seed, version = await _school(
+        db_session, prefix=f"tocc_{logs_after}_{approval_after}", logs_enabled=False
+    )
     teacher_user = await create_teacher_user(
         db_session,
         clerk_user_id=f"tocc_t_{logs_after}_{approval_after}",
@@ -866,7 +860,9 @@ async def test_settle_past_substitutions_batches_origin_query_once_per_run(db_se
         if "curricular_execution" in statement:
             queries.append(statement)
 
-    sync_engine = db_session.bind.sync_engine if hasattr(db_session.bind, "sync_engine") else db_session.bind
+    sync_engine = (
+        db_session.bind.sync_engine if hasattr(db_session.bind, "sync_engine") else db_session.bind
+    )
     event.listen(sync_engine, "before_cursor_execute", _capture)
     try:
         result = await settle_past_substitutions(db_session, seed.organization.id, seed.year, NOW)
@@ -882,3 +878,173 @@ async def test_settle_past_substitutions_batches_origin_query_once_per_run(db_se
         if q.lstrip().upper().startswith("SELECT") and ("substitution:" in q or "LIKE" in q.upper())
     ]
     assert len(select_origin_queries) == 1
+
+
+@pytest.mark.parametrize("initial_logs", [False, True])
+@pytest.mark.parametrize("job_status", ["QUEUED", "RUNNING"])
+async def test_lesson_switches_refuse_while_generation_is_active(
+    db_session, async_client, monkeypatch, initial_logs, job_status
+):
+    prefix = f"genblk_{int(initial_logs)}_{job_status.lower()}"
+    seed, version = await _school(
+        db_session, prefix=prefix, logs_enabled=initial_logs, module_minutes=300
+    )
+    await _past_lesson(db_session, seed, version, index=0, minutes=60)
+    db_session.add(
+        SchedulerJobV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            strategy="ADAPTIVE_RECOVERY",
+            status=job_status,
+            origin=f"{prefix}-job",
+            revision=1,
+            attempt_token=1,
+            requested_by_membership_id=seed.membership.id,
+            base_version_id=version.id,
+            input_revision_used=seed.state.input_revision,
+            planning_revision_used=seed.state.planning_revision,
+            snapshot_digest="a" * 64,
+            queued_at=NOW,
+        )
+    )
+    await db_session.commit()
+    monkeypatch.setattr(scheduler_jobs, "scheduler_now", lambda: NOW)
+
+    response = await async_client.post(
+        SETTINGS_URL,
+        json={
+            "lesson_logs_enabled": not initial_logs,
+            "lesson_approval_enabled": not initial_logs,
+            "confirm_lesson_credit": True,
+        },
+        headers=_headers(f"{prefix}_admin"),
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "conflict"
+    settings_row = await db_session.scalar(
+        select(models.OrganizationSettings).where(
+            models.OrganizationSettings.organization_id == seed.organization.id
+        )
+    )
+    await db_session.refresh(settings_row)
+    assert settings_row.lesson_logs_enabled is initial_logs
+    assert settings_row.lesson_approval_enabled is initial_logs
+    assert await _given(db_session, seed) == 0
+
+
+async def test_count_unsettled_past_lessons_accounts_for_regular_credit_before_substitutions(
+    db_session,
+):
+    seed, version, _absent, _teacher, module, substitute = await _substitution_school(
+        db_session, prefix="subroom", lessons=1, module_minutes=60
+    )
+    regular_start = FIRST_DAY + timedelta(days=2)
+    regular = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="subroom-reg",
+        school_date=regular_start.date(),
+        start=regular_start,
+        end=regular_start + timedelta(minutes=60),
+        credit_minutes=60,
+        assignment_id=substitute.id,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=regular.id,
+            module_id=module.id,
+            offset_minutes=0,
+            minutes=60,
+        )
+    )
+    await db_session.commit()
+
+    preview = await count_unsettled_past_lessons(db_session, seed.organization.id, seed.year, NOW)
+
+    assert preview == schemas.LessonCreditConfirmation(lessons=1, minutes=60)
+
+    settled = await settle_past_lessons(db_session, seed.organization.id, seed.year, NOW)
+    await db_session.commit()
+    assert (settled.lessons, settled.minutes) == (1, 60)
+
+
+async def test_joint_occurrence_with_absent_class_ids_for_non_primary_sibling_class(
+    db_session, async_client
+):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="joccb_admin", clerk_org_id="joccb_org", module_minutes=600
+    )
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            lesson_logs_enabled=False,
+            lesson_approval_enabled=False,
+        )
+    )
+    teacher_user = await create_teacher_user(
+        db_session,
+        clerk_user_id="joccb_teacher",
+        org_id=seed.organization.id,
+        teacher_id=seed.assignment.teacher_id,
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson_a, lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="joccb-1", start=FIRST_DAY, minutes=60
+    )
+    await db_session.commit()
+
+    await _settle(db_session, seed)
+    assert await _given(db_session, seed, seed.assignment.id) == 60
+    assert await _given(db_session, seed, assignment_b.id) == 60
+
+    response = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson_a.id}/log",
+        json={
+            "status": "OCCURRENCE",
+            "summary": "Turma B faltou.",
+            "notes": "Atividade externa",
+            "absent_class_ids": [class_b.id],
+        },
+        headers=_headers(teacher_user.clerk_user_id),
+    )
+
+    assert response.status_code == 200, response.text
+    log_a = await _log(db_session, lesson_a.id)
+    log_b = await _log(db_session, lesson_b.id)
+    assert (log_a.status, log_a.counted_automatically) == ("COMPLETED", True)
+    assert (log_b.status, log_b.counted_automatically, log_b.summary, log_b.notes) == (
+        "OCCURRENCE",
+        False,
+        "Turma B faltou.",
+        "Atividade externa",
+    )
+    assert await _given(db_session, seed, seed.assignment.id) == 60
+    assert await _given(db_session, seed, assignment_b.id) == 0
+
+
+async def test_soft_reset_clears_pending_reviews_on_superseded_versions(db_session):
+    seed, version = await _school(
+        db_session, prefix="rst_rev", logs_enabled=True, module_minutes=300
+    )
+    lesson = await _past_lesson(db_session, seed, version, index=0, minutes=60)
+    await _add_log(db_session, seed, lesson, status="OCCURRENCE")
+    await db_session.commit()
+
+    assert (
+        await scheduler_jobs.count_pending_reviews(db_session, seed.organization.id, seed.year.id)
+        == 1
+    )
+
+    await SchoolYearResetService(db_session).reset_year(
+        seed.organization.id, reset_by_membership_id=seed.membership.id
+    )
+    await db_session.commit()
+
+    assert (
+        await scheduler_jobs.count_pending_reviews(db_session, seed.organization.id, seed.year.id)
+        == 0
+    )

@@ -33,7 +33,9 @@ from app.scheduler.infrastructure.models import (
     JOB_TERMINAL_STATUSES,
     SchedulerJobV1,
     SchedulerLessonLogV1,
+    SchedulerLessonV1,
     SchedulerProposalV1,
+    SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.scheduler.infrastructure.progress import load_active_version_id
@@ -429,10 +431,27 @@ async def count_pending_reviews(db: AsyncSession, organization_id: int, school_y
     lessons = await db.scalar(
         select(func.count())
         .select_from(SchedulerLessonLogV1)
+        .join(
+            SchedulerLessonV1,
+            and_(
+                SchedulerLessonV1.organization_id == SchedulerLessonLogV1.organization_id,
+                SchedulerLessonV1.school_year_id == SchedulerLessonLogV1.school_year_id,
+                SchedulerLessonV1.id == SchedulerLessonLogV1.lesson_id,
+            ),
+        )
+        .join(
+            SchedulerVersionV1,
+            and_(
+                SchedulerVersionV1.organization_id == SchedulerLessonV1.organization_id,
+                SchedulerVersionV1.school_year_id == SchedulerLessonV1.school_year_id,
+                SchedulerVersionV1.id == SchedulerLessonV1.version_id,
+            ),
+        )
         .where(
             SchedulerLessonLogV1.organization_id == organization_id,
             SchedulerLessonLogV1.school_year_id == school_year_id,
             SchedulerLessonLogV1.withdrawn_at.is_(None),
+            SchedulerVersionV1.status == "ACTIVE",
             or_(
                 SchedulerLessonLogV1.status == "SUBMITTED",
                 and_(

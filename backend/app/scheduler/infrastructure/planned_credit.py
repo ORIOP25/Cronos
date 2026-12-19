@@ -87,7 +87,7 @@ async def settle_past_lessons(
     """Credit every past lesson of the active timetable that nobody records or disputes."""
     await lock_school_year_state(db, organization_id, year.id)
     logs_enabled, _ = await lesson_switches(db, organization_id)
-    if logs_enabled or await _generation_active(db, organization_id, year.id):
+    if logs_enabled or await has_active_generation(db, organization_id, year.id):
         return SettleResult()
     version_id = await load_active_version_id(db, organization_id, year.id)
     if version_id is None:
@@ -145,6 +145,7 @@ async def count_unsettled_past_lessons(
         return schemas.LessonCreditConfirmation(lessons=0, minutes=0)
     candidates = await _candidate_lessons(db, organization_id, version_id, now_utc)
     lessons = minutes = 0
+    regular_deltas: dict[tuple[int, int], dict[int, int]] = defaultdict(lambda: defaultdict(int))
     if candidates:
         by_assignment, assignment_ids, batch, class_subject = await _load_settlement_batch(
             db, organization_id, year.id, version_id, now_utc, candidates
@@ -155,6 +156,8 @@ async def count_unsettled_past_lessons(
             plan = _plan_assignment(batch, assignment_id, rows, history)
             lessons += plan.lessons
             minutes += plan.minutes
+            for module_id, mins in plan.credit_deltas.items():
+                regular_deltas[class_subject[assignment_id]][module_id] += mins
             later = [
                 other
                 for other in assignment_ids[position + 1 :]
@@ -163,7 +166,7 @@ async def count_unsettled_past_lessons(
             if later and plan.credit_deltas:
                 batch.consume_in_memory(later, plan.credit_deltas)
     sub_lessons, sub_minutes = await _count_unsettled_substitutions(
-        db, organization_id, year.id, now_utc
+        db, organization_id, year.id, now_utc, regular_deltas=regular_deltas
     )
     return schemas.LessonCreditConfirmation(
         lessons=lessons + sub_lessons,
@@ -264,16 +267,35 @@ async def settle_past_substitutions(
 
 
 async def _count_unsettled_substitutions(
-    db: AsyncSession, organization_id: int, school_year_id: int, now_utc: datetime
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    now_utc: datetime,
+    *,
+    regular_deltas: Mapping[tuple[int, int], Mapping[int, int]] | None = None,
 ) -> tuple[int, int]:
     pending = await _past_substitution_lessons(db, organization_id, school_year_id, now_utc)
     if not pending:
         return 0, 0
     origin_totals = await _substitution_origin_totals(db, organization_id)
+    pending_blocks = [
+        await joint_substitute_blocks(db, organization_id, lesson, for_update=False)
+        for lesson in pending
+    ]
+    sub_aids = sorted(
+        {block.substitute_curricular_assignment_id for blocks in pending_blocks for block in blocks}
+    )
+    class_subject = await _class_subject_of(db, organization_id, sub_aids) if sub_aids else {}
+    aids_by_key: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for aid, key in class_subject.items():
+        aids_by_key[key].append(aid)
     extra_executed: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    if regular_deltas:
+        for aid, key in class_subject.items():
+            for module_id, mins in regular_deltas.get(key, {}).items():
+                extra_executed[aid][module_id] += mins
     lessons = minutes = 0
-    for lesson in pending:
-        blocks = await joint_substitute_blocks(db, organization_id, lesson, for_update=False)
+    for lesson, blocks in zip(pending, pending_blocks, strict=True):
         existing = await _existing_block_logs(db, blocks)
         if not _substitution_blocks_countable(blocks, existing, lesson, now_utc):
             continue
@@ -293,10 +315,12 @@ async def _count_unsettled_substitutions(
             lessons += 1
             minutes += block_minutes
             origin_totals[origin] = (block_minutes, last_revision + 1)
+            sub_aid = block.substitute_curricular_assignment_id
+            key = class_subject.get(sub_aid)
+            siblings = aids_by_key[key] if key is not None else (sub_aid,)
             for credit in credits:
-                extra_executed[block.substitute_curricular_assignment_id][credit.module_id] += (
-                    credit.minutes
-                )
+                for target_aid in siblings:
+                    extra_executed[target_aid][credit.module_id] += credit.minutes
     return lessons, minutes
 
 
@@ -504,7 +528,6 @@ class _Batch:
         self.late.update(late)
         self.histories.update(histories)
 
-
     def consume_in_memory(
         self, later_assignment_ids: list[int], credit_deltas: Mapping[int, int]
     ) -> None:
@@ -532,7 +555,13 @@ class _Batch:
 @dataclass(frozen=True)
 class _PlannedAssignment:
     log_updates: tuple[
-        tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None, int, int, tuple[ModuleCredit, ...] | None],
+        tuple[
+            SchedulerLessonV1,
+            SchedulerLessonLogV1 | None,
+            int,
+            int,
+            tuple[ModuleCredit, ...] | None,
+        ],
         ...,
     ]
     entries: tuple[ExecutionEntry, ...]
@@ -553,7 +582,13 @@ def _plan_assignment(
     room = dict(batch.late.get(assignment_id, {}))
     entries: list[ExecutionEntry] = []
     log_updates: list[
-        tuple[SchedulerLessonV1, SchedulerLessonLogV1 | None, int, int, tuple[ModuleCredit, ...] | None]
+        tuple[
+            SchedulerLessonV1,
+            SchedulerLessonLogV1 | None,
+            int,
+            int,
+            tuple[ModuleCredit, ...] | None,
+        ]
     ] = []
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
@@ -748,7 +783,9 @@ def _complete_block_log(
     log.rejection_reason = None
 
 
-async def _generation_active(db: AsyncSession, organization_id: int, school_year_id: int) -> bool:
+async def has_active_generation(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> bool:
     """W09: a queued or running generation reads a snapshot, so the ledger stays still."""
     return (
         await db.scalar(

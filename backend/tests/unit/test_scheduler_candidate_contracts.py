@@ -367,6 +367,20 @@ def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_withou
     )
 
 
+def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overlap():
+    assignment = _assignment(modules=(ModuleRequirement(1, 1, 120),))
+    lesson1 = _taught(1, 1, date(2026, 9, 14))
+    lesson2 = replace(
+        _taught(2, 1, date(2026, 9, 15)),
+        slices=(ModuleSlice(2, 1, 60, 50),),
+        credit_minutes=50,
+    )
+
+    consumed, active = split_consumed_lessons([lesson1, lesson2], {1: assignment}, {1: {1: 50}})
+
+    assert (consumed, active) == ((), (lesson1, lesson2))
+
+
 def test_split_uncredited_lessons_sends_partial_room_overflow_in_closed_assignment_to_uncredited():
     assignment = _assignment(modules=(ModuleRequirement(1, 1, 60),))
     yesterday = _taught(1, 1, date(2026, 9, 14))

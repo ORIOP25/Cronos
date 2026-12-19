@@ -9,18 +9,17 @@ F1-R46 (36 classes, 1,050 hours/class, 5 weeks settled in < 30s).
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, time, timedelta
 from time import perf_counter
 
 import pytest
-from joint_lesson_support import add_joint_subject, seed_joint_pair
-from sqlalchemy import event, select, text, update
+from joint_lesson_support import seed_joint_pair
+from sqlalchemy import event, select, update
 from test_module_teacher_change import _credit, _lesson_in
 from test_opening_hours import _load
 from test_planned_credit import (
     FIRST_DAY,
     NOW,
-    _lessons,
     _log,
     _past_lesson,
     _school,
@@ -28,11 +27,10 @@ from test_planned_credit import (
 )
 from test_planned_credit_absences import _block_of, _decide, _report, _substitution_school
 
-from app import models, schemas
+from app import models
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import SchedulingStrategy, UnavailableResource
 from app.scheduler.domain.results import OUTCOME_COMPLETE
-from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
@@ -40,7 +38,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.operations import class_progress_map, record_lesson_log
+from app.scheduler.infrastructure.operations import class_progress_map
 from app.scheduler.infrastructure.planned_credit import (
     NO_ROOM_WARNING,
     CreditWarning,
@@ -55,9 +53,7 @@ from tests._support.db_fixtures import create_teacher_profile, get_school_room_t
 from tests._support.scheduler_v1 import (
     MOMENT,
     add_class_sharing_subject,
-    add_lesson,
     add_version,
-    lesson_interval,
     run_job,
     seed_generatable_school,
 )
@@ -145,7 +141,7 @@ async def test_w11_completed_zero_credit_lesson_stays_history_on_adaptive_recove
         )
     )
     version = await add_version(db_session, seed, status="ACTIVE")
-    first = await _past_lesson(db_session, seed, version, index=0, minutes=60, stable_key="1")
+    await _past_lesson(db_session, seed, version, index=0, minutes=60, stable_key="1")
     extra = await _past_lesson(db_session, seed, version, index=1, minutes=60, stable_key="2")
     await db_session.commit()
 
@@ -234,9 +230,7 @@ async def test_f1_r43_closed_assignment_with_partial_overlap_and_unlogged_past_l
 
 
 async def test_f1_r21_one_single_number_across_engine_class_page_and_dashboard(db_session):
-    seed, version = await _school(
-        db_session, prefix="r21", logs_enabled=False, module_minutes=1500
-    )
+    seed, version = await _school(db_session, prefix="r21", logs_enabled=False, module_minutes=1500)
     seed.year.preferred_end_date = seed.year.hard_end_date
     seed.organization.first_real_schedule_approved_at = NOW
     db_session.add(
@@ -253,7 +247,9 @@ async def test_f1_r21_one_single_number_across_engine_class_page_and_dashboard(d
     await _load(db_session, seed, {"A": "5"})
     # 11 past lessons of 60m each: 10 auto-counted (600m), then 1 confirmed GAP (60m open debt)
     lessons = [
-        await _past_lesson(db_session, seed, version, index=idx, minutes=60, stable_key=str(idx + 1))
+        await _past_lesson(
+            db_session, seed, version, index=idx, minutes=60, stable_key=str(idx + 1)
+        )
         for idx in range(11)
     ]
     await _report(db_session, seed, lessons[10], now=lessons[10].ends_at, teacher=False)
@@ -355,7 +351,8 @@ async def test_f1_r32_joint_module_with_different_hours_plans_joint_and_solo_def
     joint_minutes = sum(
         lesson.credit_minutes
         for lesson in result.candidate.lessons
-        if units_by_id[lesson.assignment_id].class_ids == tuple(sorted((seed.class_.id, class_b.id)))
+        if units_by_id[lesson.assignment_id].class_ids
+        == tuple(sorted((seed.class_.id, class_b.id)))
     )
     solo_b_minutes = sum(
         lesson.credit_minutes

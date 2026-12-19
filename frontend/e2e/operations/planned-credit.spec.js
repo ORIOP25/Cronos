@@ -12,6 +12,7 @@ import {
 } from '../utils/clerk-helpers.js'
 import {
   apiRequest,
+  deleteJointGroup,
   generateAndApproveThroughUi,
   seedEndedJointLesson,
   seedJointAcceptanceInputs,
@@ -72,26 +73,27 @@ test('turning lesson logs off confirms and counts past lessons, then a late abse
 
   const joint = await seedJointAcceptanceInputs(page)
   const [classA, classB] = joint.classes
+  await deleteJointGroup(page, classA.id)
   const classSubjects = await apiRequest(page, 'GET', `/classes/${classA.id}/subjects`)
   const teacherId = classSubjects.subjects.find((item) => item.subject_id === joint.subjectId)?.teacher_id
   expect(teacherId).toBeTruthy()
-  await apiRequest(page, 'POST', '/joint-lesson-groups', {
-    subject_id: joint.subjectId,
-    class_ids: [classA.id, classB.id],
-    module_ids: joint.sharedModuleIds,
-    teacher_id: teacherId,
-  })
-  await generateAndApproveThroughUi(page)
-  const history = await seedEndedJointLesson(page)
-  const historyWeek = weekStartOf(history.school_date)
-
-  const teacherContext = await browser.newContext({ storageState: { cookies: [], origins: [] } })
   try {
-    const teacherPage = await teacherContext.newPage()
-    attachRuntimeGuards(teacherPage)
-    await loginAsTeacherReal(teacherPage)
+    await apiRequest(page, 'POST', '/joint-lesson-groups', {
+      subject_id: joint.subjectId,
+      class_ids: [classA.id, classB.id],
+      module_ids: joint.sharedModuleIds,
+      teacher_id: teacherId,
+    })
+    await generateAndApproveThroughUi(page)
+    const history = await seedEndedJointLesson(page)
+    const historyWeek = weekStartOf(history.school_date)
 
+    const teacherContext = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     try {
+      const teacherPage = await teacherContext.newPage()
+      attachRuntimeGuards(teacherPage)
+      await loginAsTeacherReal(teacherPage)
+
       await test.step('toggle lesson logs off, review confirmation count and hours, and confirm', async () => {
         await goTo(page, '/config')
         await expectRouteReady(page, '/config')
@@ -171,12 +173,14 @@ test('turning lesson logs off confirms and counts past lessons, then a late abse
         await expectNoAppCrash(page)
       })
     } finally {
-      await apiRequest(page, 'POST', '/school/settings/', {
-        lesson_logs_enabled: true,
-        lesson_approval_enabled: true,
-      })
+      await teacherContext.close()
     }
   } finally {
-    await teacherContext.close()
+    await apiRequest(page, 'POST', '/school/settings/', {
+      lesson_logs_enabled: true,
+      lesson_approval_enabled: true,
+    })
+    await apiRequest(page, 'POST', '/school/settings/soft-reset', { confirm_phrase: 'Confirmo' })
+    await deleteJointGroup(page, classA.id)
   }
 })

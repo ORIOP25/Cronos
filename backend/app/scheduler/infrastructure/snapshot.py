@@ -1519,23 +1519,17 @@ async def _load_baseline(
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     if assignments is not None and executed is not None:
-        try:
-            history, baseline, uncredited_count = await _split_version_history(
-                db,
-                organization_id,
-                school_year_id,
-                active_version,
-                (*baseline, *retired),
-                assignments,
-                executed,
-                now_utc=now_utc,
-                retired_ids=unresolved,
-            )
-        except ValueError as exc:
-            raise SnapshotConfigurationError(
-                "EXECUTION_OVERLAPS_PROTECTED",
-                "O progresso registado sobrepõe-se a meio de uma aula publicada.",
-            ) from exc
+        history, baseline, uncredited_count = await _split_version_history(
+            db,
+            organization_id,
+            school_year_id,
+            active_version,
+            (*baseline, *retired),
+            assignments,
+            executed,
+            now_utc=now_utc,
+            retired_ids=unresolved,
+        )
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:

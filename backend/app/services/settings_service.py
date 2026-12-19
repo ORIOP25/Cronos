@@ -26,6 +26,7 @@ from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.planned_credit import (
     count_unsettled_past_lessons,
+    has_active_generation,
     settle_past_lessons,
 )
 from app.scheduler.infrastructure.progress import configure_school_year
@@ -321,8 +322,15 @@ async def _apply_lesson_switches(
         else (None, None)
     )
     now_utc = scheduler_jobs.scheduler_now() if year is not None else None
-    if turning_logs_off and year is not None and now_utc is not None:
+    if (turning_logs_on or turning_logs_off) and year is not None:
         await operations.lock_school_year_state(db, organization_id, year.id)
+        if await has_active_generation(db, organization_id, year.id):
+            raise AppError(
+                kind="conflict",
+                code="conflict",
+                detail="Há uma geração de horário em curso. Aguarde que termine antes de alterar os sumários.",
+            )
+    if turning_logs_off and year is not None and now_utc is not None:
         pending = await count_unsettled_past_lessons(db, organization_id, year, now_utc)
         if pending.lessons > 0 and not data.confirm_lesson_credit:
             raise AppError(

@@ -1366,7 +1366,9 @@ async def record_lesson_log(
         )
     ).all()
     logs_by_lesson = {row.lesson_id: row for row in logs}
-    affected_logs = [logs_by_lesson[row.id] for row in affected_siblings if row.id in logs_by_lesson]
+    affected_logs = [
+        logs_by_lesson[row.id] for row in affected_siblings if row.id in logs_by_lesson
+    ]
     # Validate every affected sibling before any ledger write.
     if any(row.withdrawn_at is not None for row in affected_logs):
         raise OperationsError(
