@@ -103,6 +103,8 @@ PRIVACY_TABLES = {
     "scheduler_recovery_reservation_v1": "delete",
     "scheduler_job_v1": "delete",
     "scheduler_proposal_v1": "delete",
+    "scheduler_version_unplaced_v1": "delete",
+    "scheduler_class_deadline_authorization": "delete",
     "organization_legal_acceptance": "preserve",
 }
 PRESERVED_TABLES = {"organization", "organization_legal_acceptance", "alembic_version"}

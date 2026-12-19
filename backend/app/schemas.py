@@ -2592,6 +2592,24 @@ class SchedulerV1JobRead(BaseModel):
     diagnostics: list[SchedulerV1JobDiagnosticRead] = Field(default_factory=list)
 
 
+class SchedulerV1UnplacedItemRead(BaseModel):
+    """One unplaced curricular module in a partial schedule proposal (W09)."""
+
+    assignment_id: int
+    teaching_unit_key: str | None = None
+    class_id: int | None = None
+    class_name: str | None = None
+    course_id: int | None = None
+    subject_id: int | None = None
+    subject_name: str | None = None
+    teacher_id: int | None = None
+    teacher_name: str | None = None
+    module_id: int
+    module_name: str | None = None
+    unplaced_minutes: int
+    cause_code: str
+
+
 class SchedulerV1ProposalRead(BaseModel):
     proposal_id: int
     status: str
@@ -2607,6 +2625,35 @@ class SchedulerV1ProposalRead(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     diagnostics: list[dict] = Field(default_factory=list)
     quality_summary: dict = Field(default_factory=dict)
+    result_code: str | None = None
+    unplaced_total_minutes: int = 0
+    unplaced_modules: list[SchedulerV1UnplacedItemRead] = Field(default_factory=list)
+    incomplete_class_ids: list[int] = Field(default_factory=list)
+    extra_school_days_by_class: dict[int, int] = Field(default_factory=dict)
+
+
+class SchedulerDeadlineAuthorizationRead(BaseModel):
+    """Authorization allowing one class to be scheduled past preferred_end_date (W10)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    school_year_id: int
+    class_id: int
+    class_name: str | None = None
+    authorized_by_membership_id: int | None = None
+    authorized_by_name: str | None = None
+    authorized_at: datetime
+
+
+class SchedulerDeadlineAuthorizationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_ids: list[StrictPositiveInt] = Field(..., min_length=1)
+
+
+class SchedulerDeadlineAuthorizationListRead(BaseModel):
+    items: list[SchedulerDeadlineAuthorizationRead] = Field(default_factory=list)
 
 
 class SchedulerV1PhysicalChangeRead(BaseModel):
