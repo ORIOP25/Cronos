@@ -15,6 +15,7 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     Unavailability,
     UnavailableResource,
+    incomplete_class_ids,
 )
 from app.scheduler.domain.home_rooms import avoidable_room_changes
 from app.scheduler.domain.priorities import (
@@ -173,11 +174,18 @@ def _weekly_stability(
     return changes
 
 
-def _subject_pace(candidate: CandidateSchedule, assignments: Mapping[int, Assignment]) -> int:
+def _subject_pace(
+    candidate: CandidateSchedule,
+    assignments: Mapping[int, Assignment],
+    *,
+    incomplete: set[int] | frozenset[int] = frozenset(),
+) -> int:
     completion: dict[tuple[int, int], date] = {}
     for lesson in candidate.lessons:
         assignment = assignments[lesson.assignment_id]
         for class_id in assignment.class_ids:
+            if class_id in incomplete:
+                continue
             key = (class_id, assignment.subject_id)
             completion[key] = max(
                 completion.get(key, lesson.period.school_date), lesson.period.school_date
@@ -193,13 +201,15 @@ def measure_priority_metrics(
     candidate: CandidateSchedule,
     *,
     changed_lessons: int = 0,
-) -> dict[str, int | date]:
+) -> dict[str, int | date | None]:
     """Measure all eleven priorities in integer domain units and a completion date."""
     if type(snapshot) is not PlanningSnapshot or type(candidate) is not CandidateSchedule:
         raise ValueError("Priority measurements need a snapshot and candidate schedule.")
     if type(changed_lessons) is not int or changed_lessons < 0:
         raise ValueError("Changed lesson count must be a nonnegative integer.")
     assignments = {row.assignment_id: row for row in snapshot.assignments}
+    incomplete = set(incomplete_class_ids(snapshot, candidate))
+    unplaced_assignments = {entry.assignment_id for entry in candidate.unplaced}
     teacher_occupied, class_occupied = _slot_positions(snapshot, candidate)
     teacher_preferences = class_preferences = 0
     for lesson in candidate.lessons:
@@ -208,10 +218,27 @@ def measure_priority_metrics(
         teacher_preferences += teacher_minutes
         class_preferences += class_minutes
     teacher_single, class_single = _single_lesson_days(snapshot, candidate, assignments)
+    all_incomplete = bool(incomplete) and all(
+        class_id in incomplete for row in snapshot.assignments for class_id in row.class_ids
+    )
+    finish_early: date | None = (
+        None
+        if all_incomplete
+        else max(
+            (
+                lesson.period.school_date
+                for lesson in candidate.lessons
+                if lesson.assignment_id not in unplaced_assignments
+                and any(
+                    class_id not in incomplete
+                    for class_id in assignments[lesson.assignment_id].class_ids
+                )
+            ),
+            default=snapshot.origin,
+        )
+    )
     return {
-        "finish_early": max(
-            (lesson.period.school_date for lesson in candidate.lessons), default=snapshot.origin
-        ),
+        "finish_early": finish_early,
         "teacher_gaps": _gap_minutes(
             snapshot.grid_slots,
             teacher_occupied,
@@ -225,7 +252,7 @@ def measure_priority_metrics(
         "class_preferences": class_preferences,
         "class_same_room": avoidable_room_changes(snapshot, candidate),
         "weekly_stability": _weekly_stability(snapshot, candidate, assignments),
-        "subject_pace": _subject_pace(candidate, assignments),
+        "subject_pace": _subject_pace(candidate, assignments, incomplete=incomplete),
         "update_stability": changed_lessons,
     }
 
@@ -240,7 +267,7 @@ def typical_lesson_minutes(grid_slots: Sequence[GridSlot]) -> int:
 
 
 def priority_cost(
-    metrics: Mapping[str, int | date],
+    metrics: Mapping[str, int | date | None],
     weights: PriorityWeights,
     *,
     origin: date,
@@ -253,16 +280,19 @@ def priority_cost(
     priced in lesson minutes, as T06 does; ``update_stability`` already counts
     moved lessons. With ``preferred_end_date``, each day the last lesson falls
     after it adds the finish_early multiplier times ``LATE_DAY_COST`` (T12, T15).
+    When ``finish_early`` is ``None`` (all classes incomplete), completion days
+    are zero and lateness is skipped while pricing the other ten criteria.
     """
     if set(metrics) != set(CRITERION_KEYS) or type(weights) is not PriorityWeights:
         raise ValueError("Priority cost needs exactly eleven metrics and validated weights.")
-    if type(origin) is not date or type(metrics["finish_early"]) is not date:
+    finish_early = metrics["finish_early"]
+    if type(origin) is not date or (finish_early is not None and type(finish_early) is not date):
         raise ValueError("Priority cost needs valid origin and completion dates.")
     if type(lesson_minutes) is not int or lesson_minutes <= 0:
         raise ValueError("Lesson minutes must be a positive integer.")
     if preferred_end_date is not None and type(preferred_end_date) is not date:
         raise ValueError("The preferred end date must be a date when given.")
-    completion_days = (metrics["finish_early"] - origin).days
+    completion_days = 0 if finish_early is None else (finish_early - origin).days
     if completion_days < 0:
         raise ValueError("The completion date cannot precede the schedule origin.")
     total = 0
@@ -272,7 +302,7 @@ def priority_cost(
             raise ValueError("Priority measures must be nonnegative integers.")
         priced = _lesson_minutes_measure(key, measure, lesson_minutes)
         total += PRIORITY_MULTIPLIERS[getattr(weights, key)] * UNIT_COSTS[key] * priced
-    if preferred_end_date is not None:
-        late_days = max(0, (metrics["finish_early"] - preferred_end_date).days)
+    if preferred_end_date is not None and finish_early is not None:
+        late_days = max(0, (finish_early - preferred_end_date).days)
         total += PRIORITY_MULTIPLIERS[weights.finish_early] * LATE_DAY_COST * late_days
     return total

@@ -119,12 +119,13 @@ def _eligible_pairs(
     periods: tuple[Period, ...],
 ) -> tuple[tuple[Period, int], ...]:
     by_class, by_teacher, by_room = _fixed_periods(snapshot, assignment)
+    limit = snapshot.assignment_end_date(assignment)
     pairs = []
     for period in periods:
         if (
             period.timezone_name != snapshot.timezone_name
             or period.school_date < snapshot.origin
-            or period.school_date > snapshot.hard_end_date
+            or period.school_date > limit
             or any(
                 snapshot.blocked_on(class_id, period.school_date)
                 for class_id in assignment.class_ids

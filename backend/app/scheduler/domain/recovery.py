@@ -470,11 +470,31 @@ class RecoveryQualityMetrics:
         policy: RecoveryPolicy,
         class_ids: Sequence[int] | None = None,
     ) -> AdaptiveQualityVector:
+        expected = tuple(sorted(self.initial.completion_dates)) if class_ids is None else class_ids
+        if not expected and not self.initial.completion_dates:
+            if (
+                type(origin) is not date
+                or type(preferred_end_date) is not date
+                or type(hard_end_date) is not date
+                or not origin <= preferred_end_date <= hard_end_date
+            ):
+                raise ValueError("Adaptive scheduling dates are invalid.")
+            adaptive_policy = policy.adaptive_policy
+            if len(adaptive_policy.daily_slopes) != (preferred_end_date - origin).days:
+                raise ValueError("Margin slopes must cover every day before the preference.")
+            costs = (
+                self.disruption.total_cost,
+                self.initial.teacher_gap_minutes,
+                self.initial.class_gap_minutes,
+                self.initial.preference_cost_minutes,
+                self.initial.room_change_cost,
+            )
+            if any(type(cost) is not int or cost < 0 for cost in costs):
+                raise ValueError("Adaptive quality costs must be nonnegative integer values.")
+            return AdaptiveQualityVector((), (), (), *costs)
         return adaptive_quality_vector(
             self.initial.completion_dates,
-            class_ids=tuple(sorted(self.initial.completion_dates))
-            if class_ids is None
-            else class_ids,
+            class_ids=expected,
             origin=origin,
             preferred_end_date=preferred_end_date,
             hard_end_date=hard_end_date,

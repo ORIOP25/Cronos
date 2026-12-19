@@ -19,7 +19,6 @@ from app.scheduler.domain.candidate import (
     Assignment,
     PlanningSnapshot,
     ScheduledLesson,
-    SchedulingStrategy,
     Unavailability,
     UnavailableResource,
 )
@@ -225,11 +224,7 @@ def eligible_periods(
     periods: tuple[Period, ...],
 ) -> tuple[Period, ...]:
     """Chronological periods where class, teacher and one eligible room are free."""
-    limit = (
-        snapshot.preferred_end_date
-        if snapshot.strategy is SchedulingStrategy.COMPLETE_GENERATION
-        else snapshot.hard_end_date
-    )
+    limit = snapshot.assignment_end_date(assignment)
     fixed = fixed_periods(snapshot, assignment)
     fixed_by_date: dict[date, list[Period]] = {}
     for occupied in fixed:
