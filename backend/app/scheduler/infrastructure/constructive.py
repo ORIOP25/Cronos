@@ -74,7 +74,7 @@ from app.scheduler.domain.priority_value import (
 from app.scheduler.domain.priority_value import (
     _room_value as _room_value,
 )
-from app.scheduler.domain.projection import ModuleSlice
+from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence as _continues_open_presence,
 )
@@ -226,12 +226,34 @@ def _period_resource_upper_bound(options: list[tuple[Assignment, tuple[int, ...]
     )
 
 
+def _fairness_key(
+    assignment: Assignment,
+    class_remaining: Mapping[int, int],
+    class_initial: Mapping[int, int],
+    class_last_placed: Mapping[int, int],
+) -> tuple[Fraction, int]:
+    """Prioritize classes with the highest remaining/initial ratio, alternating on ties."""
+    ratio = max(
+        (
+            Fraction(class_remaining[class_id], class_initial[class_id])
+            for class_id in assignment.class_ids
+            if class_initial.get(class_id, 0) > 0
+        ),
+        default=Fraction(0),
+    )
+    last_turn = min(
+        (class_last_placed.get(class_id, 0) for class_id in assignment.class_ids), default=0
+    )
+    return (-ratio, last_turn)
+
+
 def _period_objective_weights(
     options: list[tuple[Assignment, tuple[int, ...]]],
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
-) -> tuple[dict[int, int], int, int, int]:
-    """Keep count, urgency, fill and school values in their original integer scale."""
+    fair_tiebreak: bool = False,
+) -> tuple[dict[int, int], int, int, int, int]:
+    """Keep count, urgency, fill, fairness and school values in their integer scale."""
     total_value = (
         sum(
             abs(value)
@@ -263,13 +285,14 @@ def _period_objective_weights(
     )
     urgency_rank = {priority: len(urgencies) - index for index, priority in enumerate(urgencies)}
     max_rank = len(urgencies)
-    fill_weight = (2 * total_value + 1) if fill_admitted else 0
+    fair_weight = (2 * total_value + 1) if fair_tiebreak else 0
+    fill_weight = (len(options) * fair_weight + 2 * total_value + 1) if fill_admitted else 0
     priority_weight = len(options) * fill_weight + 2 * total_value + 1
     priority_bound = len(options) * max_rank * priority_weight + len(options) * fill_weight
     count_weight = (
         priority_bound + 2 * total_value + 1 if scores is not None else len(options) ** 2 + 1
     )
-    return urgency_rank, fill_weight, priority_weight, count_weight
+    return urgency_rank, fair_weight, fill_weight, priority_weight, count_weight
 
 
 def _period_repair_model(
@@ -277,6 +300,7 @@ def _period_repair_model(
     selected: list[tuple[Assignment, int]],
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
+    fair_tiebreak: bool = False,
 ) -> tuple[cp_model.CpModel, dict[tuple, tuple[Assignment, cp_model.IntVar]]]:
     """Build the period model in its original variable and constraint order."""
     model = cp_model.CpModel()
@@ -285,8 +309,8 @@ def _period_repair_model(
     preferred = {(row.assignment_id, room) for row, room in selected}
     choice_variables: list[cp_model.IntVar] = []
     coefficients: list[int] = []
-    urgency_rank, fill_weight, priority_weight, count_weight = _period_objective_weights(
-        options, scores, fill_admitted
+    urgency_rank, fair_weight, fill_weight, priority_weight, count_weight = (
+        _period_objective_weights(options, scores, fill_admitted, fair_tiebreak)
     )
     for rank, (assignment, available) in enumerate(options):
         for room in available:
@@ -313,6 +337,7 @@ def _period_repair_model(
                     int(necessary) * count_weight
                     + urgency_rank.get(priority, 0) * priority_weight * int(necessary)
                     + fill_weight
+                    + (len(options) - rank) * fair_weight
                     + value
                 )
             choice_variables.append(variable)
@@ -368,6 +393,7 @@ def _select_period(
     deadline: float | None,
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None = None,
     fill_admitted: bool = False,
+    fair_tiebreak: bool = False,
 ) -> list[tuple[Assignment, int]]:
     """Fill a period; repair greedy resource choices with a small native model.
 
@@ -387,7 +413,7 @@ def _select_period(
 
     # ponytail: resolve only this period, without annual placement variables.
     # A construction dead end still falls back to the existing complete search.
-    model, choices = _period_repair_model(options, selected, scores, fill_admitted)
+    model, choices = _period_repair_model(options, selected, scores, fill_admitted, fair_tiebreak)
     return _solve_period_repair(model, choices, selected, deadline=deadline, scores=scores)
 
 
@@ -418,12 +444,15 @@ def construct_schedule(
     should_cancel: Callable[[], bool] | None = None,
     weekly_reference: CandidateSchedule | None = None,
     weights: PriorityWeights | None = None,
+    allow_partial: bool = False,
 ) -> CandidateSchedule | None:
     """Construct one complete plan, preserving hard rules and protected credit.
 
     The strict pass skips an Evitar block that a teacher or class needs for its
     own hours (tech spec T08). If that filter refused an option and the pass
     failed, one relaxed pass repeats the construction without it (T09).
+    With ``allow_partial=True``, a pass that cannot complete still returns a
+    valid partial plan with ``unplaced`` modules unless interrupted or empty.
     """
     strict_periods = strict_window_periods(snapshot, periods, weights)
     candidate, refused, paced_out = _construct_pass(
@@ -460,6 +489,18 @@ def construct_schedule(
             strict=False,
             fill=True,
         )
+    if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
+        candidate, _refused, _paced_out = _construct_pass(
+            snapshot,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            weekly_reference=weekly_reference,
+            weights=weights,
+            strict=False,
+            fill=weights is not None,
+            allow_partial=True,
+        )
     return candidate
 
 
@@ -477,6 +518,7 @@ class _ConstructionPass:
         weights: PriorityWeights | None,
         strict: bool,
         fill: bool,
+        allow_partial: bool = False,
     ) -> None:
         self.snapshot = snapshot
         self.periods = periods
@@ -486,6 +528,7 @@ class _ConstructionPass:
         self.weights = weights
         self.strict = strict
         self.fill = fill
+        self.allow_partial = allow_partial
         self.initialize_calendar()
         self.initialize_progress()
         self.initialize_weekly_reference()
@@ -519,6 +562,9 @@ class _ConstructionPass:
             identity: residual_minutes(self.snapshot, identity) for identity in self.assignments
         }
         self.initial_remaining = dict(self.remaining)
+        self.class_initial: dict[int, int] = defaultdict(int)
+        self.class_last_placed: dict[int, int] = defaultdict(int)
+        self._place_turn = 0
         self.cursor = {
             identity: {
                 module.module_id: self.snapshot.executed_minutes.get(identity, {}).get(
@@ -616,6 +662,7 @@ class _ConstructionPass:
                 self.room_pressure[room] += Fraction(
                     self.remaining[identity], len(assignment.eligible_room_ids)
                 )
+        self.class_initial = dict(self.class_remaining)
         return True
 
     def initialize_presence(self):
@@ -689,8 +736,10 @@ class _ConstructionPass:
         )
         self.remaining[identity] -= credit
         self._ledger.place(assignment, credit)
+        self._place_turn += 1
         for class_id in assignment.class_ids:
             self.class_remaining[class_id] -= credit
+            self.class_last_placed[class_id] = self._place_turn
             self.started_classes.add(class_id)
         self.teacher_remaining[assignment.teacher_id] -= credit
         current_end = self.last_end.get(identity)
@@ -821,8 +870,11 @@ class _ConstructionPass:
             teacher_id,
             school_date,
             [period for _a, period, _r in self.preview_booked],
-        ) and _presence_left_fits(
-            left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
+        ) and (
+            self.allow_partial
+            or _presence_left_fits(
+                left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
+            )
         )
 
     def next_presence_lesson(self, teacher_id, later):
@@ -864,7 +916,7 @@ class _ConstructionPass:
             return self.plan_presence_run(assignment, period, room)
         credit = min(self.remaining[assignment.assignment_id], period.duration_minutes)
         left = self.teacher_remaining[teacher_id] - credit
-        if not _presence_left_fits(
+        if not self.allow_partial and not _presence_left_fits(
             left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
         ):
             return None
@@ -891,16 +943,35 @@ class _ConstructionPass:
     def stop_before_period(self, period):
         if _interrupted(self.deadline, self.should_cancel):
             return True, False
+        if self.allow_partial:
+            return False, False
         if _gives_up(self._ledger, period, strict=self.strict):
             return True, False
         if self.pace_watch is not None and self.pace_watch.gives_up(self._ledger, period):
             return True, True
         return False, False
 
+    def build_unplaced(self) -> tuple[UnplacedModule, ...]:
+        entries = []
+        for assignment in self.snapshot.assignments:
+            identity = assignment.assignment_id
+            for module in sorted(assignment.modules, key=lambda row: (row.sequence, row.module_id)):
+                left = module.required_minutes - self.cursor[identity][module.module_id]
+                if left > 0:
+                    entries.append(UnplacedModule(identity, module.module_id, left))
+        return tuple(entries)
+
     def build_candidate(self):
-        if any(self.remaining.values()):
+        if _interrupted(self.deadline, self.should_cancel):
             return None, self._ledger.refused, False
-        candidate = CandidateSchedule((*self.snapshot.protected_lessons, *self.lessons))
+        has_remaining = any(self.remaining.values())
+        if not self.allow_partial and has_remaining:
+            return None, self._ledger.refused, False
+        lessons = (*self.snapshot.protected_lessons, *self.lessons)
+        if self.allow_partial and not lessons and has_remaining:
+            return None, self._ledger.refused, False
+        unplaced = self.build_unplaced() if self.allow_partial else ()
+        candidate = CandidateSchedule(lessons, unplaced=unplaced)
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused, False
 
@@ -949,11 +1020,13 @@ class _ConstructionPass:
         return options, scores
 
     def place_period(self, period, options, scores):
+        extra = {"fair_tiebreak": True} if self.allow_partial and scores is not None else {}
         for assignment, room in _select_period(
             options,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
+            **extra,
         ):
             run = self.presence_run(assignment, period, room)
             if run is None:
@@ -991,6 +1064,22 @@ class _ConstructionPass:
                 ("teacher", assignment.teacher_id),
             )
         )
+        if self.allow_partial:
+            return (
+                self._ledger.priority(assignment, current_period),
+                self._ledger.unfavorable(
+                    assignment, current_period, evitar_kinds=self.evitar_kinds
+                ),
+                *_fairness_key(
+                    assignment, self.class_remaining, self.class_initial, self.class_last_placed
+                ),
+                not continues,
+                -adjacent,
+                -self.teacher_remaining[assignment.teacher_id],
+                -sum(self.class_remaining[class_id] for class_id in assignment.class_ids),
+                len(assignment.eligible_room_ids),
+                identity,
+            )
         return (
             self._ledger.priority(assignment, current_period),
             self._ledger.unfavorable(assignment, current_period, evitar_kinds=self.evitar_kinds),
@@ -1060,8 +1149,8 @@ class _ConstructionPass:
         return tuple(allowed_rooms)
 
     def sort_weighted_options(self, options, scores):
-        options.sort(
-            key=lambda row: max(
+        def _weighted_key(row):
+            best = max(
                 (
                     int(scores[(row[0].assignment_id, room)][0]),
                     -scores[(row[0].assignment_id, room)][2]
@@ -1070,9 +1159,20 @@ class _ConstructionPass:
                     scores[(row[0].assignment_id, room)][1],
                 )
                 for room in row[1]
-            ),
-            reverse=True,
-        )
+            )
+            return tuple(-value for value in best)
+
+        if self.allow_partial:
+            options.sort(
+                key=lambda row: (
+                    *_fairness_key(
+                        row[0], self.class_remaining, self.class_initial, self.class_last_placed
+                    ),
+                    *_weighted_key(row),
+                )
+            )
+            return
+        options.sort(key=_weighted_key)
 
 
 def _construct_pass(
@@ -1085,6 +1185,7 @@ def _construct_pass(
     weights: PriorityWeights | None,
     strict: bool,
     fill: bool = False,
+    allow_partial: bool = False,
 ) -> tuple[CandidateSchedule | None, int, bool]:
     """One construction pass.
 
@@ -1100,4 +1201,5 @@ def _construct_pass(
         weights=weights,
         strict=strict,
         fill=fill,
+        allow_partial=allow_partial,
     ).run()

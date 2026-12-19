@@ -106,7 +106,8 @@ class _Compaction:
         if not self._moved:
             return self._source
         return CandidateSchedule(
-            tuple(self._lessons[row.lesson_id] for row in self._source.lessons)
+            tuple(self._lessons[row.lesson_id] for row in self._source.lessons),
+            unplaced=self._source.unplaced,
         )
 
     def _class_days_with_gaps(self) -> list[tuple[int, date]]:
