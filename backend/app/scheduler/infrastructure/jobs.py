@@ -523,7 +523,8 @@ async def _eligibility_facts(
             None if last_success_at is None else last_success_at.astimezone(zone).date()
         ),
         last_attempt_incomplete=(
-            latest_terminal is not None and latest_terminal.status != "SUCCEEDED"
+            latest_terminal is not None
+            and (latest_terminal.status != "SUCCEEDED" or latest_terminal.result_code == "PARTIAL")
         ),
         active_job=active is not None,
         pending_reviews=await count_pending_reviews(db, organization_id, year.id),

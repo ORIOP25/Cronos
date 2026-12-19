@@ -38,6 +38,7 @@ from app.scheduler.domain.results import (
     OUTCOME_INCONCLUSIVE,
     OUTCOME_INFEASIBLE,
     OUTCOME_INVALID_INPUT,
+    OUTCOME_PARTIAL,
 )
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.jobs import (
@@ -181,7 +182,7 @@ async def _execute_claim(claim: JobClaim, lock_connection=None) -> dict[str, obj
             with contextlib.suppress(asyncio.CancelledError):
                 await monitor
         _log_search_outcome(claim, result)
-        if result.outcome == OUTCOME_COMPLETE and result.candidate is not None:
+        if result.outcome in (OUTCOME_COMPLETE, OUTCOME_PARTIAL) and result.candidate is not None:
             payload = _build_payload(claim, bundle, result)
             diagnostics.phase_started("PERSISTENCE")
             persist_start = monotonic()
@@ -234,6 +235,7 @@ def _run_search(claim: JobClaim, bundle, cancel_event: threading.Event):
             should_cancel=cancel_event.is_set,
             recovery_time_limit_seconds=RECOVERY_ASSESSMENT_SECONDS,
             stop_at_first_complete=bool(settings.SCHEDULER_V1_STOP_AT_FIRST_COMPLETE),
+            allow_partial=True,
             **settings_values,
         )
     if bundle.policy is None or bundle.baseline is None:
@@ -247,6 +249,7 @@ def _run_search(claim: JobClaim, bundle, cancel_event: threading.Event):
         bundle.policy,
         should_cancel=cancel_event.is_set,
         stop_at_first_complete=bool(settings.SCHEDULER_V1_STOP_AT_FIRST_COMPLETE),
+        allow_partial=True,
         **settings_values,
     )
 
@@ -281,6 +284,7 @@ def _build_payload(claim: JobClaim, bundle, result):
             evidence=result.evidence,
             diagnoses=result.diagnoses,
             warnings=bundle.warnings,
+            periods=bundle.periods,
         )
     return initial_proposal_payload(
         bundle.snapshot,
@@ -294,6 +298,8 @@ def _build_payload(claim: JobClaim, bundle, result):
         recovery_message=(
             result.completion.recovery.message if result.completion is not None else ""
         ),
+        diagnoses=result.diagnoses,
+        periods=bundle.periods,
     )
 
 
