@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, time, timedelta
+from time import sleep
 
 import pytest
 
@@ -32,7 +33,8 @@ from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.diagnostics import (
     DiagnosisCode,
     diagnose_partial,
-    estimate_extra_days_by_class,
+    estimate_extra_school_days_by_class,
+    places_no_new_lesson,
     unplaced_cause_map,
 )
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
@@ -51,9 +53,15 @@ from app.scheduler.domain.results import (
 from app.scheduler.infrastructure.annual_model import (
     STATUS_INCONCLUSIVE as ANNUAL_INCONCLUSIVE,
 )
+from app.scheduler.infrastructure.annual_model import (
+    STATUS_INFEASIBLE as ANNUAL_INFEASIBLE,
+)
 from app.scheduler.infrastructure.annual_model import AnnualPlan
 from app.scheduler.infrastructure.placement_model import (
     STATUS_INCONCLUSIVE as PLACEMENT_INCONCLUSIVE,
+)
+from app.scheduler.infrastructure.placement_model import (
+    STATUS_INFEASIBLE as PLACEMENT_INFEASIBLE,
 )
 from app.scheduler.infrastructure.placement_model import PlacementOutcome
 from app.scheduler.infrastructure.search import (
@@ -224,16 +232,15 @@ def test_f2_r01_and_w13_overloaded_class_returns_partial_with_payload_metrics() 
     assert payload.metrics["result_code"] == OUTCOME_PARTIAL
     assert payload.metrics["unplaced_total_minutes"] == 600
     assert payload.metrics["incomplete_class_ids"] == [3]
-    assert payload.metrics["extra_days_by_class"]["3"] > 0
+    assert payload.metrics["extra_school_days_by_class"]["3"] > 0
     assert len(payload.metrics["unplaced"]) == 1
     assert payload.metrics["unplaced"][0]["assignment_id"] == 3
     assert payload.metrics["unplaced"][0]["minutes"] == 600
     assert payload.metrics["unplaced"][0]["class_ids"] == [3]
     assert payload.metrics["unplaced"][0]["teacher_id"] == 3
-    assert payload.metrics["unplaced"][0]["cause_code"] in {
-        DiagnosisCode.INSUFFICIENT_CLASS_TIME.value,
-        DiagnosisCode.INSUFFICIENT_INTERSECTION.value,
-    }
+    assert payload.metrics["unplaced"][0]["cause_code"] == (
+        DiagnosisCode.INSUFFICIENT_CLASS_TIME.value
+    )
 
 
 def test_w13_authorized_late_completion_reports_real_excess_days_on_first_generation() -> None:
@@ -378,7 +385,8 @@ def test_f2_r05_shared_teacher_shortage_splits_unplaced_and_names_teacher() -> N
         diagnoses=result.diagnoses,
         periods=periods,
     )
-    assert payload.metrics["extra_days_by_class"] == {"1": 1, "2": 1}
+    # One school day gives the shared teacher only 120 min, so each class needs 2 days.
+    assert payload.metrics["extra_school_days_by_class"] == {"1": 2, "2": 2}
     assert {row["teacher_id"] for row in payload.metrics["unplaced"]} == {10}
 
 
@@ -451,19 +459,20 @@ def test_f2_r08_and_w05_repair_partial_keeps_editable_before_preferred_and_reser
 def test_f2_r09_revoked_authorization_keeps_protected_and_drops_future_after_preferred() -> None:
     protected = _lesson(1, 1, date(2026, 9, 28), time(9, 0), time(10, 0), 1, 1, 0)
     future_late = _lesson(2, 1, date(2026, 9, 29), time(9, 0), time(10, 0), 1, 1, 60)
-    # Demand = 120m. Protected lesson (60m) already sits on 2026-09-28 (> PREFERRED).
-    # With no available slots before PREFERRED (all blocked by unavailability), the 60m editable
-    # lesson cannot sit after PREFERRED either -> stays unplaced!
+    # Assignment 1 (120m) keeps its protected lesson on 2026-09-28 (> PREFERRED) and can place
+    # nothing earlier or later without authorization. Assignment 2 (120m) has one free slot
+    # before PREFERRED, so one new lesson is placed and the rest of both stays unplaced.
     periods = _periods(ORIGIN, HARD)
+    first_slot = periods[0]
     unavailable = tuple(
-        Unavailability(UnavailableResource.CLASS, 1, p)
+        Unavailability(UnavailableResource.CLASS, 2, p)
         for p in periods
-        if p.school_date <= PREFERRED
+        if p.school_date <= PREFERRED and p != first_slot
     )
-    assignment = _assignment(1, (1,), 1, 120)
+    assignments = (_assignment(1, (1,), 1, 120), _assignment(2, (2,), 2, 120))
     baseline = CandidateSchedule((protected, future_late))
     snap = _snapshot(
-        (assignment,),
+        assignments,
         strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
         protected_lessons=(protected,),
         baseline_lessons=baseline.lessons,
@@ -484,8 +493,10 @@ def test_f2_r09_revoked_authorization_keeps_protected_and_drops_future_after_pre
     assert result.outcome == OUTCOME_PARTIAL
     assert result.candidate is not None
     assert result.report is not None and result.report.valid
-    assert [lesson.lesson_id for lesson in result.candidate.lessons] == [protected.lesson_id]
-    assert sum(u.minutes for u in result.candidate.unplaced) == 60
+    assert protected in result.candidate.lessons
+    editable = [lesson for lesson in result.candidate.lessons if lesson != protected]
+    assert [lesson.period for lesson in editable] == [first_slot]
+    assert {(u.assignment_id, u.minutes) for u in result.candidate.unplaced} == {(1, 60), (2, 60)}
 
 
 # ---------------------------------------------------------------------------
@@ -608,10 +619,12 @@ def test_f2_d01_and_r18_isolated_joint_unit_allows_other_unit_to_schedule_partia
 
 def test_f2_r19_protected_lesson_after_preferred_with_revoked_auth_never_fails() -> None:
     protected = _lesson(1, 1, date(2026, 9, 28), time(9, 0), time(10, 0), 1, 1, 0)
-    assignment = _assignment(1, (1,), 1, 120)
+    # Assignment 1 can only be completed after the protected lesson, which is past PREFERRED.
+    # Assignment 2 is free, so the update still places new lessons.
+    assignments = (_assignment(1, (1,), 1, 120), _assignment(2, (2,), 2, 60))
     baseline = CandidateSchedule((protected,))
     snap = _snapshot(
-        (assignment,),
+        assignments,
         strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
         protected_lessons=(protected,),
         baseline_lessons=baseline.lessons,
@@ -632,7 +645,8 @@ def test_f2_r19_protected_lesson_after_preferred_with_revoked_auth_never_fails()
     assert result.outcome in {OUTCOME_COMPLETE, OUTCOME_PARTIAL}
     assert result.outcome != OUTCOME_FAILED
     assert result.candidate is not None
-    assert any(lesson.lesson_id == protected.lesson_id for lesson in result.candidate.lessons)
+    assert protected in result.candidate.lessons
+    assert any(lesson.assignment_id == 2 for lesson in result.candidate.lessons)
 
 
 # ---------------------------------------------------------------------------
@@ -726,7 +740,7 @@ def test_w13_payloads_handle_all_classes_incomplete() -> None:
     assert initial.metrics["classes_after_preferred"] == []
     assert initial.metrics["priority_summary"]["proposal"]["finish_early"] is None
     assert initial.metrics["unplaced_total_minutes"] == 120
-    assert initial.metrics["extra_days_by_class"] == {"1": 1}
+    assert initial.metrics["extra_school_days_by_class"] == {"1": 1}
 
     adaptive_snap = replace(snap, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
     rec_quality = measure_recovery_quality(adaptive_snap, CandidateSchedule(()), candidate, POLICY)
@@ -741,6 +755,245 @@ def test_w13_payloads_handle_all_classes_incomplete() -> None:
     assert recovery.metrics["result_code"] == OUTCOME_PARTIAL
     assert recovery.metrics["latest_completion_date"] is None
     assert recovery.metrics["priority_summary"]["proposal"]["finish_early"] is None
-    assert estimate_extra_days_by_class(snap, candidate, periods) == {1: 1}
+    assert estimate_extra_school_days_by_class(snap, candidate, periods) == {1: 1}
     assert diagnose_partial(snap, CandidateSchedule(()), periods) == ()
     assert diagnose_partial(snap, candidate, periods)
+
+
+# ---------------------------------------------------------------------------
+# 11. Review fixes: extra school days, payload contract, zero new lessons, causes
+# ---------------------------------------------------------------------------
+
+
+def test_extra_school_days_follow_the_class_own_availability() -> None:
+    # Class 1 is only available Monday and Tuesday: 240 min per week, i.e. 48 min per school day.
+    periods = _periods(ORIGIN, HARD)
+    unavailable = tuple(
+        Unavailability(UnavailableResource.CLASS, 1, p)
+        for p in periods
+        if p.school_date.weekday() > 1
+    )
+    snap = _snapshot((_assignment(1, (1,), 1, 480),), unavailable=unavailable)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 240),))
+
+    assert estimate_extra_school_days_by_class(snap, candidate, periods) == {1: 5}
+
+
+def test_payload_with_unplaced_demand_requires_periods_and_complete_payload_omits_partial_keys():
+    snap = _snapshot((_assignment(1, (1,), 1, 120),))
+    partial = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 120),))
+    report = validate_candidate(snap, partial)
+    quality = measure_initial_quality(snap, partial)
+    with pytest.raises(ValueError, match="Periods are required"):
+        initial_proposal_payload(snap, partial, quality=quality, report=report, evidence=None)
+    adaptive = replace(snap, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+    rec_quality = measure_recovery_quality(adaptive, CandidateSchedule(()), partial, POLICY)
+    with pytest.raises(ValueError, match="Periods are required"):
+        recovery_proposal_payload(
+            adaptive, partial, quality=rec_quality, report=report, evidence=None
+        )
+
+    complete = CandidateSchedule(
+        (
+            _lesson(1, 1, ORIGIN, time(9, 0), time(10, 0), 1, 1, 0),
+            _lesson(2, 1, ORIGIN, time(10, 0), time(11, 0), 1, 1, 60),
+        )
+    )
+    payload = initial_proposal_payload(
+        snap,
+        complete,
+        quality=measure_initial_quality(snap, complete),
+        report=validate_candidate(snap, complete),
+        evidence=None,
+    )
+    assert payload.metrics["result_code"] == OUTCOME_COMPLETE
+    for key in (
+        "unplaced",
+        "unplaced_total_minutes",
+        "incomplete_class_ids",
+        "extra_school_days_by_class",
+    ):
+        assert key not in payload.metrics
+
+
+def test_places_no_new_lesson_ignores_protected_lessons() -> None:
+    protected = _lesson(1, 1, date(2026, 9, 28), time(9, 0), time(10, 0), 1, 1, 0)
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 120),),
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        protected_lessons=(protected,),
+        baseline_lessons=(protected,),
+    )
+    only_protected = CandidateSchedule((protected,), unplaced=(UnplacedModule(1, 1, 60),))
+    fresh = _lesson(2, 1, ORIGIN, time(9, 0), time(10, 0), 1, 1, 60)
+    with_new = CandidateSchedule((fresh, protected))
+
+    assert places_no_new_lesson(snap, only_protected)
+    assert not places_no_new_lesson(snap, with_new)
+    assert not places_no_new_lesson(
+        replace(snap, protected_lessons=(), baseline_lessons=()), with_new
+    )
+
+
+def test_w03_repair_that_places_no_new_lesson_is_infeasible_not_partial() -> None:
+    protected = _lesson(1, 1, date(2026, 9, 28), time(9, 0), time(10, 0), 1, 1, 0)
+    periods = _periods(ORIGIN, HARD)
+    unavailable = tuple(
+        Unavailability(UnavailableResource.CLASS, 1, p)
+        for p in periods
+        if p.start_utc != protected.period.start_utc
+    )
+    baseline = CandidateSchedule((protected,))
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 120),),
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        protected_lessons=(protected,),
+        baseline_lessons=baseline.lessons,
+        unavailable=unavailable,
+        authorized_after_preferred=frozenset(),
+    )
+
+    result = repair_schedule(
+        snap,
+        periods,
+        baseline,
+        search=search_adaptive_schedule,
+        policy=POLICY,
+        allow_partial=True,
+        time_limit_seconds=10.0,
+    )
+
+    assert result.outcome == OUTCOME_INFEASIBLE
+    assert result.candidate is None
+
+
+def test_f2_d16_joint_unit_reports_class_time_for_every_uncovered_class() -> None:
+    # Class 1 is over capacity (720 > 600 min), class 2 only shares the joint unit.
+    periods = _periods(ORIGIN, PREFERRED)
+    snap = _snapshot(
+        (
+            _assignment(1, (1,), 1, 600, rooms=frozenset({1})),
+            _assignment(2, (1, 2), 2, 120, rooms=frozenset({2})),
+        )
+    )
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(2, 2, 120),))
+
+    diagnoses = diagnose_partial(snap, candidate, periods)
+
+    class_scopes = {d.scope for d in diagnoses if d.code is DiagnosisCode.INSUFFICIENT_CLASS_TIME}
+    assert class_scopes == {"CLASS:1", "CLASS:2"}
+
+
+# ---------------------------------------------------------------------------
+# 12. Search paths that reach (or must not reach) partial construction
+# ---------------------------------------------------------------------------
+
+
+def _partial_search_fixture(monkeypatch, *, annual_status: str, placement_status):
+    """Complete routes fail on purpose; the partial constructor returns 60 of 120 min."""
+    snap = _snapshot((_assignment(1, (1,), 1, 120),))
+    periods = _periods(ORIGIN, HARD)
+    partial = CandidateSchedule(
+        (_lesson(1, 1, ORIGIN, time(9, 0), time(10, 0), 1, 1, 0),),
+        unplaced=(UnplacedModule(1, 1, 60),),
+    )
+    partial_calls: list[bool] = []
+
+    def constructor(*_args, **kwargs):
+        if kwargs.get("allow_partial", False):
+            partial_calls.append(True)
+            return partial
+        return None
+
+    monkeypatch.setattr(
+        search_module,
+        "plan_annual_quotas",
+        lambda *_a, **_k: AnnualPlan(annual_status, None, None, None, 0, False, 0.0, {}),
+    )
+    monkeypatch.setattr(search_module, "solve_placement", placement_status)
+    monkeypatch.setattr(search_module, "construct_schedule", constructor)
+    return snap, periods, partial_calls
+
+
+def test_f2_r13_partial_is_reached_when_the_full_horizon_fallback_proves_infeasible(
+    monkeypatch,
+) -> None:
+    snap, periods, partial_calls = _partial_search_fixture(
+        monkeypatch,
+        annual_status=ANNUAL_INCONCLUSIVE,
+        placement_status=lambda *_a, **_k: PlacementOutcome(
+            PLACEMENT_INFEASIBLE, None, None, 0.0, "X", {}
+        ),
+    )
+
+    result = generate_complete(
+        snap, periods, search=search_complete_schedule, allow_partial=True, time_limit_seconds=10.0
+    )
+
+    assert partial_calls
+    assert result.outcome == OUTCOME_PARTIAL
+    assert [(u.assignment_id, u.minutes) for u in result.candidate.unplaced] == [(1, 60)]
+
+
+def test_f2_r13_partial_is_reached_when_the_annual_relaxation_is_exhausted(monkeypatch) -> None:
+    snap, periods, partial_calls = _partial_search_fixture(
+        monkeypatch,
+        annual_status=ANNUAL_INFEASIBLE,
+        placement_status=lambda *_a, **_k: PlacementOutcome(
+            PLACEMENT_INCONCLUSIVE, None, None, 0.0, "X", {}
+        ),
+    )
+
+    result = generate_complete(
+        snap, periods, search=search_complete_schedule, allow_partial=True, time_limit_seconds=10.0
+    )
+
+    assert partial_calls
+    assert result.outcome == OUTCOME_PARTIAL
+
+
+def test_f2_i07_infeasible_early_horizon_but_inconclusive_full_horizon_is_not_partial(
+    monkeypatch,
+) -> None:
+    periods = _periods(ORIGIN, HARD)
+
+    def placement(_snapshot, horizon_periods, **_kwargs):
+        status = (
+            PLACEMENT_INFEASIBLE if len(horizon_periods) < len(periods) else PLACEMENT_INCONCLUSIVE
+        )
+        return PlacementOutcome(status, None, None, 0.0, "X", {})
+
+    snap, _periods_again, partial_calls = _partial_search_fixture(
+        monkeypatch, annual_status=ANNUAL_INCONCLUSIVE, placement_status=placement
+    )
+
+    result = generate_complete(
+        snap, periods, search=search_complete_schedule, allow_partial=True, time_limit_seconds=10.0
+    )
+
+    assert not partial_calls
+    assert result.outcome == OUTCOME_INCONCLUSIVE
+    assert result.candidate is None
+
+
+def test_f2_i07_timeout_during_partial_construction_is_inconclusive_and_blames_no_class(
+    monkeypatch,
+) -> None:
+    # 1200 min in a 600 min window: the capacity check skips the complete search.
+    snap = _snapshot((_assignment(1, (1,), 1, 1200),))
+    periods = _periods(ORIGIN, PREFERRED)
+
+    def slow_constructor(*_args, **_kwargs):
+        sleep(0.6)
+        return None
+
+    monkeypatch.setattr(search_module, "construct_schedule", slow_constructor)
+
+    result = generate_complete(
+        snap, periods, search=search_complete_schedule, allow_partial=True, time_limit_seconds=0.5
+    )
+
+    assert result.outcome == OUTCOME_INCONCLUSIVE
+    assert result.candidate is None
+    assert all(d.affected_class_ids == () for d in result.diagnoses)
+    assert not any(d.code is DiagnosisCode.INSUFFICIENT_CLASS_TIME for d in result.diagnoses)

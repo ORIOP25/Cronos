@@ -32,8 +32,8 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
-from app.scheduler.domain.capacity import available_rooms, eligible_periods, residual_minutes
-from app.scheduler.domain.diagnostics import diagnose_joint_isolation
+from app.scheduler.domain.capacity import available_rooms, eligible_periods
+from app.scheduler.domain.diagnostics import diagnose_joint_isolation, places_no_new_lesson
 from app.scheduler.domain.priority_metrics import (
     measure_priority_metrics,
     priority_cost,
@@ -994,10 +994,7 @@ def _run_partial_construction(
             moves_are_changes=profile.adaptive,
         )
     constructed = _room_pass(planning, profile, constructed, guarded=False)
-    if not constructed.lessons and any(
-        residual_minutes(planning, assignment.assignment_id) > 0
-        for assignment in planning.assignments
-    ):
+    if places_no_new_lesson(planning, constructed):
         return SearchOutcome(
             OUTCOME_INFEASIBLE,
             None,

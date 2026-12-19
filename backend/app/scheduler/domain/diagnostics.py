@@ -437,20 +437,19 @@ def diagnose_partial(
                 )
                 covered_teachers.add(assignment.teacher_id)
         elif cause is DiagnosisCode.INSUFFICIENT_CLASS_TIME:
-            if not any(cid in covered_classes for cid in assignment.class_ids):
-                for cid in assignment.class_ids:
-                    if cid not in covered_classes:
-                        diagnoses.append(
-                            Diagnosis(
-                                code=DiagnosisCode.INSUFFICIENT_CLASS_TIME,
-                                evidence_kind=EvidenceKind.ESTIMATE,
-                                message="Class capacity was insufficient to place all demand.",
-                                scope=f"CLASS:{cid}",
-                                affected_class_ids=(cid,),
-                                suggestions=(REVIEW_AVAILABILITY, REVIEW_ROOMS, REVIEW_END_DATE),
-                            )
+            for cid in assignment.class_ids:
+                if cid not in covered_classes:
+                    diagnoses.append(
+                        Diagnosis(
+                            code=DiagnosisCode.INSUFFICIENT_CLASS_TIME,
+                            evidence_kind=EvidenceKind.ESTIMATE,
+                            message="Class capacity was insufficient to place all demand.",
+                            scope=f"CLASS:{cid}",
+                            affected_class_ids=(cid,),
+                            suggestions=(REVIEW_AVAILABILITY, REVIEW_ROOMS, REVIEW_END_DATE),
                         )
-                        covered_classes.add(cid)
+                    )
+                    covered_classes.add(cid)
         elif cause is DiagnosisCode.TEACHER_PRESENCE_RULES:
             if assignment.teacher_id not in covered_teachers:
                 diagnoses.append(
@@ -490,37 +489,97 @@ def diagnose_partial(
     return tuple(diagnoses)
 
 
-def estimate_extra_days_by_class(
+def places_no_new_lesson(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> bool:
+    """Residual demand exists but the candidate adds nothing beyond protected lessons.
+
+    Such a candidate would publish an empty proposal, so it is never partial.
+    """
+    protected = set(snapshot.protected_lessons)
+    return all(lesson in protected for lesson in candidate.lessons) and any(
+        residual_minutes(snapshot, assignment.assignment_id) > 0
+        for assignment in snapshot.assignments
+    )
+
+
+def _school_days_needed(minutes: int, weekly_minutes: int, school_weekdays: int) -> int:
+    """School days (calendar weekdays of the grid) that fit ``minutes`` at a weekly capacity."""
+    if minutes <= 0 or weekly_minutes <= 0:
+        return 0
+    return -(-minutes * school_weekdays // weekly_minutes)
+
+
+def estimate_extra_school_days_by_class(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
     periods: tuple[Period, ...],
 ) -> dict[int, int]:
-    """Estimate additional school days needed per incomplete class."""
-    del periods
+    """Additional school days each incomplete class needs (not calendar days).
+
+    A class needs the larger of two bounds: its own unplaced minutes against the
+    weekly pattern of periods where it can attend, and, for every teacher in its
+    unplaced rows, that teacher's total unplaced minutes against the periods
+    where the teacher can teach. Weekly capacity is spread over the school days
+    of the grid, so a class available only some weekdays needs proportionally
+    more school days.
+    """
     incomplete = incomplete_class_ids(snapshot, candidate)
     if not incomplete:
         return {}
-    daily_totals: dict[int, int] = {}
-    for slot in snapshot.grid_slots:
-        daily_totals[slot.day_of_week] = (
-            daily_totals.get(slot.day_of_week, 0) + slot.duration_minutes
-        )
-    total_grid_minutes = sum(daily_totals.values())
-    active_weekdays = len(daily_totals)
+    school_weekdays = len({slot.day_of_week for slot in snapshot.grid_slots})
     unplaced_by_class: dict[int, int] = {}
+    unplaced_by_teacher: dict[int, int] = {}
+    teachers_by_class: dict[int, set[int]] = {}
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         if assignment is None:
             continue
+        unplaced_by_teacher[assignment.teacher_id] = (
+            unplaced_by_teacher.get(assignment.teacher_id, 0) + entry.minutes
+        )
         for class_id in assignment.class_ids:
             unplaced_by_class[class_id] = unplaced_by_class.get(class_id, 0) + entry.minutes
+            teachers_by_class.setdefault(class_id, set()).add(assignment.teacher_id)
+    relevant = [
+        assignment
+        for assignment in snapshot.assignments
+        if residual_minutes(snapshot, assignment.assignment_id) > 0
+        and (
+            assignment.teacher_id in unplaced_by_teacher
+            or any(class_id in unplaced_by_class for class_id in assignment.class_ids)
+        )
+    ]
+    weekly_slots: dict[int, set[tuple]] = {}
+    slot_minutes: dict[tuple, int] = {}
+    for assignment in relevant:
+        slots: set[tuple] = set()
+        for period in eligible_periods(snapshot, assignment, periods):
+            slot = (period.school_date.weekday(), period.start_local, period.end_local)
+            slots.add(slot)
+            slot_minutes[slot] = period.duration_minutes
+        weekly_slots[assignment.assignment_id] = slots
+
+    def weekly_capacity(assignment_ids: list[int]) -> int:
+        union = {slot for aid in assignment_ids for slot in weekly_slots[aid]}
+        return sum(slot_minutes[slot] for slot in union)
+
     estimates: dict[int, int] = {}
     for class_id in incomplete:
-        minutes = unplaced_by_class.get(class_id, 0)
-        if minutes <= 0 or total_grid_minutes <= 0 or active_weekdays <= 0:
-            estimates[class_id] = 0
-        else:
-            estimates[class_id] = (
-                minutes * active_weekdays + total_grid_minutes - 1
-            ) // total_grid_minutes
+        class_assignments = [a.assignment_id for a in relevant if class_id in a.class_ids]
+        bounds = [
+            _school_days_needed(
+                unplaced_by_class.get(class_id, 0),
+                weekly_capacity(class_assignments),
+                school_weekdays,
+            )
+        ]
+        for teacher_id in teachers_by_class.get(class_id, ()):
+            teacher_assignments = [a.assignment_id for a in relevant if a.teacher_id == teacher_id]
+            bounds.append(
+                _school_days_needed(
+                    unplaced_by_teacher[teacher_id],
+                    weekly_capacity(teacher_assignments),
+                    school_weekdays,
+                )
+            )
+        estimates[class_id] = max(bounds)
     return estimates

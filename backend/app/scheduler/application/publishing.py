@@ -21,12 +21,11 @@ from app.scheduler.domain.candidate import (
     incomplete_class_ids,
 )
 from app.scheduler.domain.candidate_validation import ValidationReport
-from app.scheduler.domain.capacity import is_physically_protected
+from app.scheduler.domain.capacity import CapacityCheck, is_physically_protected
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.diagnostics import (
     Diagnosis,
-    DiagnosisCode,
-    estimate_extra_days_by_class,
+    estimate_extra_school_days_by_class,
     unplaced_cause_map,
 )
 from app.scheduler.domain.home_rooms import avoidable_room_changes, home_room_misses
@@ -334,31 +333,43 @@ def diagnostics_summary(diagnoses: tuple[Diagnosis, ...]) -> list[dict[str, Any]
     ]
 
 
-def _diagnosis_cause_for_assignment(
-    snapshot: PlanningSnapshot, assignment_id: int, diagnoses: tuple[Diagnosis, ...]
-) -> str:
-    assignment = snapshot.assignment_for(assignment_id)
-    if assignment is not None:
-        for diagnosis in diagnoses:
-            if diagnosis.code is DiagnosisCode.JOINT_NO_COMMON_TIME and (
-                diagnosis.affected_subject_id == assignment.subject_id
-            ):
-                return diagnosis.code.value
-        for diagnosis in diagnoses:
-            if (
-                diagnosis.code is DiagnosisCode.INSUFFICIENT_TEACHER_TIME
-                and assignment.teacher_id in diagnosis.affected_teacher_ids
-            ):
-                return diagnosis.code.value
-        for diagnosis in diagnoses:
-            if diagnosis.code is DiagnosisCode.INSUFFICIENT_CLASS_TIME and any(
-                cid in diagnosis.affected_class_ids for cid in assignment.class_ids
-            ):
-                return diagnosis.code.value
-    for diagnosis in diagnoses:
-        if diagnosis.scope == f"ASSIGNMENT:{assignment_id}":
-            return diagnosis.code.value
-    return DiagnosisCode.INSUFFICIENT_INTERSECTION.value
+def _partial_metrics(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule | None,
+    periods: tuple[Period, ...] | None,
+    capacity: CapacityCheck | None,
+) -> dict[str, Any]:
+    """Unplaced demand, its causes and the extra school days; empty for complete candidates."""
+    if candidate is None or not candidate.unplaced:
+        return {}
+    if periods is None:
+        raise ValueError("Periods are required to describe unplaced demand.")
+    causes = unplaced_cause_map(snapshot, candidate, periods, capacity=capacity)
+    rows: list[dict[str, Any]] = []
+    for entry in candidate.unplaced:
+        assignment = snapshot.assignment_for(entry.assignment_id)
+        rows.append(
+            {
+                "assignment_id": entry.assignment_id,
+                "class_ids": list(assignment.class_ids) if assignment else [],
+                "subject_id": assignment.subject_id if assignment else None,
+                "teacher_id": assignment.teacher_id if assignment else None,
+                "module_id": entry.module_id,
+                "minutes": entry.minutes,
+                "cause_code": causes[(entry.assignment_id, entry.module_id)].value,
+            }
+        )
+    return {
+        "incomplete_class_ids": list(incomplete_class_ids(snapshot, candidate)),
+        "unplaced_total_minutes": sum(entry.minutes for entry in candidate.unplaced),
+        "unplaced": rows,
+        "extra_school_days_by_class": {
+            str(class_id): days
+            for class_id, days in estimate_extra_school_days_by_class(
+                snapshot, candidate, periods
+            ).items()
+        },
+    }
 
 
 def _base_metrics(
@@ -370,7 +381,7 @@ def _base_metrics(
     changed_lessons: int,
     candidate: CandidateSchedule | None = None,
     periods: tuple[Period, ...] | None = None,
-    diagnoses: tuple[Diagnosis, ...] = (),
+    capacity: CapacityCheck | None = None,
 ) -> dict[str, Any]:
     completion_dates = dict(report.completion_dates)
     preferred = snapshot.preferred_end_date
@@ -385,28 +396,7 @@ def _base_metrics(
         margin_days = None
         excess_days = 0
         after = []
-    has_unplaced = candidate is not None and bool(candidate.unplaced)
-    unplaced_rows: list[dict[str, Any]] = []
-    if has_unplaced and candidate is not None:
-        causes = unplaced_cause_map(snapshot, candidate, periods) if periods is not None else {}
-        for entry in candidate.unplaced:
-            cause_code = (
-                causes[(entry.assignment_id, entry.module_id)].value
-                if (entry.assignment_id, entry.module_id) in causes
-                else _diagnosis_cause_for_assignment(snapshot, entry.assignment_id, diagnoses)
-            )
-            assignment = snapshot.assignment_for(entry.assignment_id)
-            unplaced_rows.append(
-                {
-                    "assignment_id": entry.assignment_id,
-                    "class_ids": list(assignment.class_ids) if assignment else [],
-                    "subject_id": assignment.subject_id if assignment else None,
-                    "teacher_id": assignment.teacher_id if assignment else None,
-                    "module_id": entry.module_id,
-                    "minutes": entry.minutes,
-                    "cause_code": cause_code,
-                }
-            )
+    partial = _partial_metrics(snapshot, candidate, periods, capacity)
     return {
         "completion_dates": {
             str(class_id): day.isoformat() for class_id, day in sorted(completion_dates.items())
@@ -429,22 +419,8 @@ def _base_metrics(
         "priorities_followed": evidence is not None
         and evidence.objective_scope
         in {"CONSTRUCTIVE_PRIORITIES", "CONSTRUCTIVE_RECOVERY_PRIORITIES"},
-        "result_code": OUTCOME_PARTIAL if has_unplaced else OUTCOME_COMPLETE,
-        "incomplete_class_ids": (
-            list(incomplete_class_ids(snapshot, candidate)) if candidate is not None else []
-        ),
-        "unplaced_total_minutes": (
-            sum(entry.minutes for entry in candidate.unplaced) if candidate is not None else 0
-        ),
-        "unplaced": unplaced_rows,
-        "extra_days_by_class": {
-            str(class_id): days
-            for class_id, days in (
-                estimate_extra_days_by_class(snapshot, candidate, periods or ())
-                if candidate is not None
-                else {}
-            ).items()
-        },
+        "result_code": OUTCOME_PARTIAL if partial else OUTCOME_COMPLETE,
+        **partial,
         "validation": {
             "validator_version": report.validator_version,
             "valid": report.valid,
@@ -529,6 +505,7 @@ def initial_proposal_payload(
     recovery_message: str = "",
     diagnoses: tuple[Diagnosis, ...] = (),
     periods: tuple[Period, ...] | None = None,
+    capacity: CapacityCheck | None = None,
 ) -> ProposalPayload:
     metrics = _base_metrics(
         snapshot,
@@ -538,7 +515,7 @@ def initial_proposal_payload(
         changed_lessons=0,
         candidate=candidate,
         periods=periods,
-        diagnoses=diagnoses,
+        capacity=capacity,
     )
     _apply_quality(metrics, quality)
     _apply_home_rooms(metrics, snapshot, candidate)
@@ -562,6 +539,7 @@ def recovery_proposal_payload(
     diagnoses: tuple[Diagnosis, ...] = (),
     warnings: tuple[str, ...] = (),
     periods: tuple[Period, ...] | None = None,
+    capacity: CapacityCheck | None = None,
 ) -> ProposalPayload:
     metrics = _base_metrics(
         snapshot,
@@ -571,7 +549,7 @@ def recovery_proposal_payload(
         changed_lessons=len(quality.disruption.changes),
         candidate=candidate,
         periods=periods,
-        diagnoses=diagnoses,
+        capacity=capacity,
     )
     _apply_quality(metrics, quality.initial)
     _apply_home_rooms(metrics, snapshot, candidate)

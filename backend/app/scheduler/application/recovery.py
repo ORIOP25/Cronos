@@ -37,6 +37,7 @@ from app.scheduler.domain.diagnostics import (
     diagnose_protected_availability,
     diagnose_scope_proof,
     diagnose_teacher_presence_rules,
+    places_no_new_lesson,
 )
 from app.scheduler.domain.quality import SearchEvidence
 from app.scheduler.domain.recovery import (
@@ -294,10 +295,7 @@ def repair_schedule(
                 search_seconds=search_seconds,
                 statistics=dict(outcome.statistics),
             )
-        if not outcome.candidate.lessons and any(
-            residual_minutes(snapshot, assignment.assignment_id) > 0
-            for assignment in snapshot.assignments
-        ):
+        if places_no_new_lesson(snapshot, outcome.candidate):
             diagnoses = diagnose_capacity(snapshot, capacity, periods)
             if not diagnoses:
                 diagnoses = (

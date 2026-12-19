@@ -39,6 +39,7 @@ from app.scheduler.domain.diagnostics import (
     diagnose_joint_isolation,
     diagnose_partial,
     diagnose_teacher_presence_rules,
+    places_no_new_lesson,
 )
 from app.scheduler.domain.quality import (
     InitialQualityMetrics,
@@ -314,10 +315,7 @@ def generate_complete(
                 search_seconds=search_seconds,
                 evidence=outcome.evidence,
             )
-        if not outcome.candidate.lessons and any(
-            residual_minutes(snapshot, assignment.assignment_id) > 0
-            for assignment in snapshot.assignments
-        ):
+        if places_no_new_lesson(snapshot, outcome.candidate):
             diagnoses = (
                 diagnose_capacity(snapshot, capacity, periods) if capacity.proven_infeasible else ()
             )
