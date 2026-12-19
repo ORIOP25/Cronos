@@ -28,6 +28,8 @@ A lane is a chain of slices that run one after the other. Each slice gets a new 
 - The implementer writes the tests, implements, runs the slice proof, commits, and returns. It does not wait for approval, review, CI, or merge.
 - Start the implementer of the next slice as soon as the slice before it is committed, from its branch, while that one is in review or CI.
 - The implementer of a slice also fixes its review findings. It already knows the code, and its conversation is short.
+  Resume its conversation with the list of confirmed findings only (SendMessage in Claude Code). Do not start a new fixer. A fresh fixer reads the slice again and cost more than the implementer in phase 2 group 1.
+  Start a new fixer only when the implementer can no longer be resumed. Give it the findings, the diff, and the proof commands; keep it on the implementer's model, under 25 turns.
 - A slice that depends on another lane starts from that lane's branch, or waits until that branch is on `main`. Never copy files between worktrees by hand.
 - Run the hot-file slice of the WBS first, alone. Start the parallel lanes from its commit.
 - You stay the coordinator. Review each slice once, before its pull request.
@@ -51,6 +53,7 @@ Each slice ends with this record, in the lane report or the commit body:
 - The failing command, its exit code, and the failure reason.
 - The passing command and its exit code.
 - The exact assertion that proves the risk scenario, for example `outcome == "COMPLETE"`.
+- For a fixture or scale risk, the measured size next to the number in the risk row, for example `36 classes, 957–1 064 h per class (risk: about 1 000 h)`.
 
 Reject a slice when an assertion accepts more than one outcome without a reason in the spec, or when a test can pass without the new code.
 A slice must never raise a limit, a budget, a timeout, or a coverage threshold, or remove an assertion. Stop and ask the owner instead.
@@ -68,7 +71,8 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - For one backend test file, give its path as the first argument. Use `-k` only for a filter across files: pytest then loads the whole suite first.
-- Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job.
+- Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job, or when the WBS asks for a local measurement. Run that measurement once, in the background, on the final commit of the slice.
+- Give every long local command a time limit, for example `timeout 1200 node scripts/test.mjs ...` in Git Bash. A test that waits on a child process, thread, or future passes a timeout to that wait. A hung child process cost 25 minutes in phase 2 group 1.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
 - The broad proofs stay mandatory: CI on the pull request runs only the critical core and the planned browser journeys. They pass before the pull request opens, because a failure after the push costs a second CI round.
 - Run the broad proofs in a second, idle worktree at the commit of the slice. The worktree of the slice stays free for the review fixes.
@@ -92,10 +96,11 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - Batch independent `read_file` and `edit_file` calls in parallel in one turn.
 - Give each implementer one closed, compact brief for its slice:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the mandatory area specialist skill.
-  - The slice's exact risk excerpts (`R..`), invariants, write set, and forbidden files, without forcing subagents to re-read whole specs or WBS documents of unrelated areas.
+  - The slice's exact risk excerpts (`R..`) with every number in them (class counts, hours, limits), invariants, write set, and forbidden files, without forcing subagents to re-read whole specs or WBS documents of unrelated areas.
   - The base branch or commit to start from.
   - What the slice before it in the lane delivered: files, real names, and deviations. Copy it from the return of that implementer.
   - The risk scenarios with the exact expected results, and the proof command.
+  - For a fixture, a first step: build it, print its size (classes, hours per class, periods), and compare it with the risk row before any assertion is written. Stop with BLOCKED when it differs.
   - "Commit the slice and return, or return BLOCKED with the cause. Do not run full suites. Do not change a limit, budget, threshold, or assertion."
   - Return format: status, commits, the proof record, the names that the next slice needs, and deviations from the spec.
 - Read the returned diff and proof records. Do not rerun a proof that the record shows on the same commit.
@@ -113,6 +118,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - Filter command output at the source: failing tests and the last lines, not the full log. Pass `--compact` to `node scripts/test.mjs` locally.
 - Keep subagents under 40–50 turns, batch parallel reads/edits, pass exact excerpts instead of whole unrelated specs, and never poll `manage_task`.
 - Give a reviewer the diff, the risk table, and the proof records. The reviewer opens other files only to confirm a finding.
+- In Claude Code, disconnect the connectors that this repository does not use (mail, cloud files, office documents, desktop control) before a group. Their tool lists are read again on every turn of the coordinator and of each agent.
 - Do not leave a large conversation idle for more than one hour and then continue it. Its first answer pays for the whole context again. Start a new conversation.
 
 ## 6. Review
@@ -161,4 +167,6 @@ These caused past features to take three to nine hours:
 - Manual checks on a local stack built from an old checkout.
 - Two agents in one worktree, so tests ran against half-edited files.
 - Leaving temporary worktrees, merged local branches, or orphan `cronos-test-warm-*` / `cronos-e2e-warm-*` stacks behind after merge.
+- A scale fixture built below the load of its risk row, found by the review: in phase 2 group 1 it cost 45 of 95 minutes and about 13% of the tokens.
+- A new fixer agent for each review, or a fixer that reran broad suites: the fixes cost more than the implementation.
 - Polling `manage_task`, reading files sequentially, skipping `--compact`, or stuffing a multi-layer feature into one >50-turn subagent.
