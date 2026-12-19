@@ -37,7 +37,9 @@ from app.scheduler.domain.diagnostics import (
     diagnose_capacity,
     diagnose_impossible_teacher_presence,
     diagnose_joint_isolation,
+    diagnose_partial,
     diagnose_teacher_presence_rules,
+    places_no_new_lesson,
 )
 from app.scheduler.domain.quality import (
     InitialQualityMetrics,
@@ -51,6 +53,7 @@ from app.scheduler.domain.results import (
     OUTCOME_INCONCLUSIVE,
     OUTCOME_INFEASIBLE,
     OUTCOME_INVALID_INPUT,
+    OUTCOME_PARTIAL,
     SearchOutcome,
 )
 
@@ -87,6 +90,17 @@ def _completion_report(
     recovery: RecoveryAssessment,
 ) -> CompletionReport:
     completion_dates = dict(quality.completion_dates)
+    if not completion_dates:
+        return CompletionReport(
+            completion_dates={},
+            latest_completion_date=None,
+            preferred_end_date=snapshot.preferred_end_date,
+            margin_days=None,
+            classes_after_preferred=(),
+            recovery=recovery,
+            incomplete_class_ids=quality.incomplete_class_ids,
+            hard_end_date=snapshot.hard_end_date,
+        )
     latest = max(completion_dates.values())
     return CompletionReport(
         completion_dates=completion_dates,
@@ -101,6 +115,8 @@ def _completion_report(
             )
         ),
         recovery=recovery,
+        incomplete_class_ids=quality.incomplete_class_ids,
+        hard_end_date=snapshot.hard_end_date,
     )
 
 
@@ -168,6 +184,7 @@ def generate_complete(
     num_workers: int = 1,
     random_seed: int = 1,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
 ) -> GenerationResult:
     """Produce a complete, independently validated schedule or an honest outcome."""
     if type(snapshot) is not PlanningSnapshot:
@@ -190,42 +207,47 @@ def generate_complete(
             wall_time_seconds=monotonic() - started,
         )
     capacity = aggregate_capacity_check(snapshot, periods)
+    skip_complete_search = False
     if capacity.proven_infeasible:
-        isolation = diagnose_joint_isolation(snapshot, periods)
-        if isolation is not None:
+        if not allow_partial:
+            isolation = diagnose_joint_isolation(snapshot, periods)
+            if isolation is not None:
+                return GenerationResult(
+                    OUTCOME_INFEASIBLE,
+                    None,
+                    message=isolation.message,
+                    evidence=SearchEvidence(
+                        objective_scope="JOINT_UNIT_CAPACITY",
+                        stages=(),
+                        certified_stages=0,
+                        stop_reason=isolation.code.value,
+                    ),
+                    diagnoses=_with_presence_hint(snapshot, (isolation,)),
+                    wall_time_seconds=monotonic() - started,
+                )
+            details = ", ".join(
+                [
+                    f"assignment {assignment_id}: {minutes} minute(s)"
+                    for assignment_id, minutes in sorted(capacity.deficits.items())
+                ]
+                + [
+                    f"class {class_id}: {minutes} minute(s)"
+                    for class_id, minutes in sorted(capacity.class_deficits.items())
+                ]
+                + [
+                    f"teacher {teacher_id}: {minutes} minute(s)"
+                    for teacher_id, minutes in sorted(capacity.teacher_deficits.items())
+                ]
+            )
             return GenerationResult(
                 OUTCOME_INFEASIBLE,
                 None,
-                message=isolation.message,
-                evidence=SearchEvidence(
-                    objective_scope="JOINT_UNIT_CAPACITY",
-                    stages=(),
-                    certified_stages=0,
-                    stop_reason=isolation.code.value,
+                message=f"Proven minimum deficit: {details}.",
+                diagnoses=_with_presence_hint(
+                    snapshot, diagnose_capacity(snapshot, capacity, periods)
                 ),
-                diagnoses=_with_presence_hint(snapshot, (isolation,)),
-                wall_time_seconds=monotonic() - started,
             )
-        details = ", ".join(
-            [
-                f"assignment {assignment_id}: {minutes} minute(s)"
-                for assignment_id, minutes in sorted(capacity.deficits.items())
-            ]
-            + [
-                f"class {class_id}: {minutes} minute(s)"
-                for class_id, minutes in sorted(capacity.class_deficits.items())
-            ]
-            + [
-                f"teacher {teacher_id}: {minutes} minute(s)"
-                for teacher_id, minutes in sorted(capacity.teacher_deficits.items())
-            ]
-        )
-        return GenerationResult(
-            OUTCOME_INFEASIBLE,
-            None,
-            message=f"Proven minimum deficit: {details}.",
-            diagnoses=_with_presence_hint(snapshot, diagnose_capacity(snapshot, capacity, periods)),
-        )
+        skip_complete_search = True
     remaining_seconds = time_limit_seconds - (monotonic() - started)
     if remaining_seconds <= 0:
         return GenerationResult(
@@ -235,6 +257,11 @@ def generate_complete(
             diagnoses=_with_presence_hint(snapshot, ()),
             wall_time_seconds=monotonic() - started,
         )
+    search_kwargs: dict[str, object] = {}
+    if allow_partial:
+        search_kwargs["allow_partial"] = True
+        if skip_complete_search:
+            search_kwargs["skip_complete_search"] = True
     outcome: SearchOutcome = search(
         snapshot,
         periods,
@@ -243,6 +270,7 @@ def generate_complete(
         random_seed=random_seed,
         should_cancel=should_cancel,
         stop_at_first_complete=stop_at_first_complete,
+        **search_kwargs,
     )
     search_seconds = outcome.wall_time_seconds
     if should_cancel is not None and should_cancel():
@@ -265,7 +293,7 @@ def generate_complete(
             evidence=outcome.evidence,
             statistics=dict(outcome.statistics),
         )
-    if outcome.status == OUTCOME_COMPLETE and outcome.candidate is not None:
+    if outcome.status in (OUTCOME_COMPLETE, OUTCOME_PARTIAL) and outcome.candidate is not None:
         report = validate_candidate(snapshot, outcome.candidate)
         if not report.valid:
             message = "The solver produced a candidate rejected by the validator."
@@ -287,11 +315,31 @@ def generate_complete(
                 search_seconds=search_seconds,
                 evidence=outcome.evidence,
             )
+        if places_no_new_lesson(snapshot, outcome.candidate):
+            diagnoses = (
+                diagnose_capacity(snapshot, capacity, periods) if capacity.proven_infeasible else ()
+            )
+            return GenerationResult(
+                OUTCOME_INFEASIBLE,
+                None,
+                message="No lesson could be placed for the residual demand.",
+                diagnoses=_with_presence_hint(snapshot, diagnoses),
+                wall_time_seconds=monotonic() - started,
+                search_seconds=search_seconds,
+                evidence=outcome.evidence,
+                statistics=dict(outcome.statistics),
+            )
+        final_status = OUTCOME_PARTIAL if outcome.candidate.unplaced else OUTCOME_COMPLETE
         quality = measure_initial_quality(snapshot, outcome.candidate)
         recovery_budget = time_limit_seconds - (monotonic() - started)
         if recovery_time_limit_seconds is not None:
             recovery_budget = min(recovery_budget, recovery_time_limit_seconds)
-        if assess_recovery and not stop_at_first_complete and recovery_budget > 0:
+        if (
+            final_status == OUTCOME_COMPLETE
+            and assess_recovery
+            and not stop_at_first_complete
+            and recovery_budget > 0
+        ):
             recovery = recovery_assessment(
                 snapshot,
                 periods,
@@ -303,24 +351,33 @@ def generate_complete(
             )
         else:
             recovery = RecoveryAssessment(RECOVERY_SCENARIO, NOT_ASSESSED, "Not tested.")
+        diagnoses = (
+            diagnose_partial(snapshot, outcome.candidate, periods, capacity=capacity)
+            if final_status == OUTCOME_PARTIAL
+            else ()
+        )
         return GenerationResult(
-            OUTCOME_COMPLETE,
+            final_status,
             outcome.candidate,
             report=report,
             objective_days=outcome.objective_days,
             wall_time_seconds=monotonic() - started,
             search_seconds=search_seconds,
             quality=quality,
+            diagnoses=diagnoses,
             statistics=dict(outcome.statistics),
             evidence=outcome.evidence,
             completion=_completion_report(snapshot, quality, recovery),
         )
     if outcome.status == OUTCOME_INFEASIBLE:
+        base_diagnoses = (
+            diagnose_capacity(snapshot, capacity, periods) if capacity.proven_infeasible else ()
+        )
         return GenerationResult(
             OUTCOME_INFEASIBLE,
             None,
             message=outcome.message,
-            diagnoses=_with_presence_hint(snapshot, ()),
+            diagnoses=_with_presence_hint(snapshot, base_diagnoses),
             wall_time_seconds=monotonic() - started,
             search_seconds=search_seconds,
             evidence=outcome.evidence,

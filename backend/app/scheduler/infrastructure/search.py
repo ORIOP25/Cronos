@@ -33,7 +33,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.capacity import available_rooms, eligible_periods
-from app.scheduler.domain.diagnostics import diagnose_joint_isolation
+from app.scheduler.domain.diagnostics import diagnose_joint_isolation, places_no_new_lesson
 from app.scheduler.domain.priority_metrics import (
     measure_priority_metrics,
     priority_cost,
@@ -47,6 +47,7 @@ from app.scheduler.domain.results import (
     OUTCOME_FAILED,
     OUTCOME_INCONCLUSIVE,
     OUTCOME_INFEASIBLE,
+    OUTCOME_PARTIAL,
     SearchOutcome,
 )
 from app.scheduler.domain.stop import (
@@ -128,8 +129,13 @@ def _latest_week(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> in
 
 
 def _initial_vector(snapshot: PlanningSnapshot, candidate: CandidateSchedule):
+    hard_end_date = (
+        snapshot.hard_end_date if snapshot.authorized_after_preferred_class_ids else None
+    )
     return measure_initial_quality(snapshot, candidate).vector(
-        origin=snapshot.origin, preferred_end_date=snapshot.preferred_end_date
+        origin=snapshot.origin,
+        preferred_end_date=snapshot.preferred_end_date,
+        hard_end_date=hard_end_date,
     )
 
 
@@ -441,10 +447,24 @@ def _joint_search(
     should_cancel: Callable[[], bool] | None = None,
     trajectory_out: list[TrajectoryPoint] | None = None,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
+    skip_complete_search: bool = False,
 ) -> SearchOutcome:
     start = monotonic()
     hard_deadline = start + time_limit_seconds
     deadline = hard_deadline
+    if allow_partial and skip_complete_search:
+        return _run_partial_construction(
+            snapshot,
+            periods,
+            profile,
+            start=start,
+            deadline=hard_deadline,
+            should_cancel=should_cancel,
+            phase_totals={},
+            rounds=0,
+            excluded=[],
+        )
     excluded: list[QuotaDistribution] = []
     window_cache: dict = {}
     incumbent: SearchOutcome | None = None
@@ -655,8 +675,9 @@ def _joint_search(
         and profile.vector(snapshot, constructed) < best_vector
     ):
         return constructive_outcome()
+    full_horizon_infeasible = False
     if incumbent is None and monotonic() < hard_deadline - MIN_SEARCH_SECONDS:
-        fallback = _unrestricted_fallback(
+        fallback, full_horizon_infeasible = _unrestricted_fallback(
             snapshot,
             periods,
             profile,
@@ -676,6 +697,18 @@ def _joint_search(
         if fallback is not None:
             return fallback
     if incumbent is None:
+        if allow_partial and (exhausted or full_horizon_infeasible):
+            return _run_partial_construction(
+                snapshot,
+                periods,
+                profile,
+                start=start,
+                deadline=hard_deadline,
+                should_cancel=should_cancel,
+                phase_totals=phase_totals,
+                rounds=rounds,
+                excluded=excluded,
+            )
         if exhausted:
             # A single joint unit left without any eligible period is a proven
             # isolation, not a generic relaxation failure (WBS 3.9).
@@ -825,6 +858,197 @@ def _constructive_outcome(
     )
 
 
+def _run_partial_construction(
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    profile: _SearchProfile,
+    *,
+    start: float,
+    deadline: float,
+    should_cancel: Callable[[], bool] | None,
+    phase_totals: dict[str, int],
+    rounds: int,
+    excluded: list[QuotaDistribution],
+) -> SearchOutcome:
+    if should_cancel is not None and should_cancel():
+        return _cancelled(start, "The request was cancelled before partial construction.")
+    if monotonic() >= deadline:
+        return SearchOutcome(
+            OUTCOME_INCONCLUSIVE,
+            None,
+            None,
+            SearchEvidence(
+                objective_scope="PARTIAL_SEARCH",
+                stages=(),
+                certified_stages=0,
+                stop_reason="SAFETY_LIMIT",
+                rounds=max(rounds, 1),
+                proposals_excluded=len(excluded),
+            ),
+            "The time limit was exhausted before partial construction.",
+            monotonic() - start,
+            dict(phase_totals),
+        )
+    planning = (
+        snapshot
+        if (not profile.adaptive or snapshot.baseline_lessons)
+        else replace(snapshot, baseline_lessons=profile.baseline.lessons)
+    )
+    phase_start = monotonic()
+    phase_started("CONSTRUCTIVE_PARTIAL")
+    if profile.adaptive:
+        constructed = construct_recovery(
+            planning,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            weights=planning.priority_weights,
+            allow_partial=True,
+        )
+        if (
+            constructed is None
+            and planning.priority_weights is not None
+            and monotonic() < deadline
+            and not (should_cancel is not None and should_cancel())
+        ):
+            constructed = construct_recovery(
+                planning,
+                periods,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                allow_partial=True,
+            )
+    else:
+        constructed = construct_schedule(
+            planning,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            allow_partial=True,
+            **(
+                {"weights": planning.priority_weights}
+                if planning.priority_weights is not None
+                else {}
+            ),
+        )
+        if (
+            constructed is None
+            and planning.priority_weights is not None
+            and monotonic() < deadline
+            and not (should_cancel is not None and should_cancel())
+        ):
+            constructed = construct_schedule(
+                planning,
+                periods,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                allow_partial=True,
+            )
+    priorities_followed = constructed is not None and planning.priority_weights is not None
+    phase_finished(
+        "CONSTRUCTIVE_PARTIAL",
+        started_at=phase_start,
+        status="BUILT" if constructed is not None else "NONE",
+    )
+    if should_cancel is not None and should_cancel():
+        return _cancelled(start, "The request was cancelled during partial construction.")
+    if constructed is None:
+        if monotonic() >= deadline:
+            return SearchOutcome(
+                OUTCOME_INCONCLUSIVE,
+                None,
+                None,
+                SearchEvidence(
+                    objective_scope="PARTIAL_SEARCH",
+                    stages=(),
+                    certified_stages=0,
+                    stop_reason="SAFETY_LIMIT",
+                    rounds=max(rounds, 1),
+                    proposals_excluded=len(excluded),
+                ),
+                "The time limit was exhausted during partial construction.",
+                monotonic() - start,
+                dict(phase_totals),
+            )
+        return SearchOutcome(
+            OUTCOME_INFEASIBLE,
+            None,
+            None,
+            SearchEvidence(
+                objective_scope="PARTIAL_SEARCH",
+                stages=(),
+                certified_stages=0,
+                stop_reason="INFEASIBLE",
+                rounds=max(rounds, 1),
+                proposals_excluded=len(excluded),
+            ),
+            "No partial schedule could place any lesson.",
+            monotonic() - start,
+            dict(phase_totals),
+        )
+    if planning.priority_weights is not None:
+        constructed = compact_class_days(
+            planning,
+            constructed,
+            planning.priority_weights,
+            moves_are_changes=profile.adaptive,
+        )
+    constructed = _room_pass(planning, profile, constructed, guarded=False)
+    if places_no_new_lesson(planning, constructed):
+        return SearchOutcome(
+            OUTCOME_INFEASIBLE,
+            None,
+            None,
+            SearchEvidence(
+                objective_scope="PARTIAL_SEARCH",
+                stages=(),
+                certified_stages=0,
+                stop_reason="INFEASIBLE",
+                rounds=max(rounds, 1),
+                proposals_excluded=len(excluded),
+            ),
+            "No lesson could be placed for the residual demand.",
+            monotonic() - start,
+            dict(phase_totals),
+        )
+    has_unplaced = bool(constructed.unplaced)
+    status = OUTCOME_PARTIAL if has_unplaced else OUTCOME_COMPLETE
+    scope = (
+        ("PARTIAL_RECOVERY" if profile.adaptive else "PARTIAL_INITIAL")
+        if has_unplaced
+        else _CONSTRUCTIVE_SCOPES[(bool(profile.adaptive), priorities_followed)]
+    )
+    stop_reason = (
+        "CONSTRUCTIVE_PARTIAL"
+        if has_unplaced
+        else ("CONSTRUCTIVE_RECOVERY" if profile.adaptive else "CONSTRUCTIVE")
+    )
+    evidence = SearchEvidence(
+        objective_scope=scope,
+        stages=(),
+        certified_stages=0,
+        stop_reason=stop_reason,
+        rounds=max(rounds, 1),
+        proposals_excluded=len(excluded),
+        relaxation_proven=False,
+        relaxation_scope=RELAXATION_SCOPE,
+    )
+    return SearchOutcome(
+        status,
+        constructed,
+        _latest_days(planning, constructed),
+        evidence,
+        (
+            "A partial schedule was built with unplaced demand."
+            if has_unplaced
+            else "The constructive route found a complete candidate without a quota certificate."
+        ),
+        monotonic() - start,
+        dict(phase_totals),
+        measure_initial_quality(planning, constructed),
+    )
+
+
 def _unrestricted_fallback(
     snapshot: PlanningSnapshot,
     periods: tuple[Period, ...],
@@ -842,26 +1066,29 @@ def _unrestricted_fallback(
     excluded: list[QuotaDistribution],
     rounds: int,
     stop_at_first_complete: bool = False,
-) -> SearchOutcome | None:
+) -> tuple[SearchOutcome | None, bool]:
     """Place the residual demand without an annual quota distribution.
 
-    The seasonal search can exhaust its feedback rounds or stop on an
-    inconclusive window without an incumbent. This path solves the detail model
-    directly over progressively larger week horizons, returning the first
-    complete candidate. It never claims a quality certificate.
+    Returns ``(outcome, full_horizon_infeasible)``. Only a proven
+    ``STATUS_INFEASIBLE`` on the full horizon sets the second flag; timeouts,
+    inconclusive results and failures leave it ``False``.
     """
     weeks = sorted({week_index(snapshot.origin, period) for period in periods})
     if not weeks:
-        return None
+        return None, False
     horizons = sorted(
         {
             weeks[min(len(weeks) - 1, max(0, math.ceil(fraction * len(weeks)) - 1))]
             for fraction in FALLBACK_HORIZON_FRACTIONS
         }
     )
+    full_horizon_infeasible = False
     for index, horizon_week in enumerate(horizons):
         if should_cancel is not None and should_cancel():
-            return _cancelled(start, "The request was cancelled during the fallback search.")
+            return (
+                _cancelled(start, "The request was cancelled during the fallback search."),
+                False,
+            )
         remaining = deadline - monotonic()
         if remaining <= MIN_SEARCH_SECONDS:
             break
@@ -885,10 +1112,12 @@ def _unrestricted_fallback(
                 stop_at_first_complete=stop_at_first_complete,
             )
         except NoEligiblePeriodsError:
+            if index == len(horizons) - 1:
+                full_horizon_infeasible = True
             continue
         _merge_statistics(phase_totals, placement.statistics)
         if placement.status == STATUS_CANCELLED:
-            return _cancelled(start, placement.message)
+            return _cancelled(start, placement.message), False
         if placement.status == STATUS_COMPLETE and placement.candidate is not None:
             candidate = placement.candidate
             if profile.adaptive:
@@ -916,21 +1145,28 @@ def _unrestricted_fallback(
                     trajectory_out.append(point)
                 if exploration is not None:
                     decide_stop([point], exploration)
-            return SearchOutcome(
-                OUTCOME_COMPLETE,
-                candidate,
-                placement.objective_days,
-                evidence,
-                "The fallback placement returned a complete candidate without a quota certificate.",
-                monotonic() - start,
-                dict(phase_totals),
-                measure_initial_quality(snapshot, candidate),
+            return (
+                SearchOutcome(
+                    OUTCOME_COMPLETE,
+                    candidate,
+                    placement.objective_days,
+                    evidence,
+                    "The fallback placement returned a complete candidate without a quota certificate.",
+                    monotonic() - start,
+                    dict(phase_totals),
+                    measure_initial_quality(snapshot, candidate),
+                ),
+                False,
             )
+        if placement.status == STATUS_INFEASIBLE:
+            if index == len(horizons) - 1:
+                full_horizon_infeasible = True
+            continue
         if placement.status == STATUS_INCONCLUSIVE:
             continue
         if placement.status == STATUS_FAILED:
             break
-    return None
+    return None, full_horizon_infeasible
 
 
 def _profile_cache_salt(profile: _SearchProfile, snapshot: PlanningSnapshot) -> str:
@@ -960,6 +1196,8 @@ def search_complete_schedule(
     max_feedback_rounds: int = MAX_FEEDBACK_ROUNDS,
     should_cancel: Callable[[], bool] | None = None,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
+    skip_complete_search: bool = False,
 ) -> SearchOutcome:
     if type(snapshot) is not PlanningSnapshot:
         raise ValueError("The search needs a planning snapshot.")
@@ -977,6 +1215,8 @@ def search_complete_schedule(
         max_feedback_rounds=max_feedback_rounds,
         should_cancel=should_cancel,
         stop_at_first_complete=stop_at_first_complete,
+        allow_partial=allow_partial,
+        skip_complete_search=skip_complete_search,
     )
 
 
@@ -995,6 +1235,8 @@ def search_adaptive_schedule(
     should_cancel: Callable[[], bool] | None = None,
     trajectory_out: list[TrajectoryPoint] | None = None,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
+    skip_complete_search: bool = False,
 ) -> SearchOutcome:
     if type(snapshot) is not PlanningSnapshot:
         raise ValueError("The search needs a planning snapshot.")
@@ -1012,6 +1254,18 @@ def search_adaptive_schedule(
         planning = replace(snapshot, baseline_lessons=baseline.lessons)
         if should_cancel is not None and should_cancel():
             return _cancelled(start, "The request was cancelled before repair.")
+        if allow_partial and skip_complete_search:
+            return _run_partial_construction(
+                planning,
+                periods,
+                profile,
+                start=start,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                phase_totals={},
+                rounds=0,
+                excluded=[],
+            )
         phase_start = monotonic()
         phase_started("RECOVERY_RETAIN")
         local = construct_recovery(
@@ -1082,7 +1336,7 @@ def search_adaptive_schedule(
             if row is not None
         ]
         if not candidates:
-            return _unrestricted_fallback(
+            fallback, full_horizon_infeasible = _unrestricted_fallback(
                 planning,
                 periods,
                 profile,
@@ -1098,7 +1352,22 @@ def search_adaptive_schedule(
                 excluded=[],
                 rounds=0,
                 stop_at_first_complete=True,
-            ) or SearchOutcome(
+            )
+            if fallback is not None:
+                return fallback
+            if allow_partial and full_horizon_infeasible:
+                return _run_partial_construction(
+                    planning,
+                    periods,
+                    profile,
+                    start=start,
+                    deadline=deadline,
+                    should_cancel=should_cancel,
+                    phase_totals={},
+                    rounds=0,
+                    excluded=[],
+                )
+            return SearchOutcome(
                 OUTCOME_INCONCLUSIVE,
                 None,
                 None,
@@ -1165,4 +1434,6 @@ def search_adaptive_schedule(
         exploration=exploration,
         should_cancel=should_cancel,
         trajectory_out=trajectory_out,
+        allow_partial=allow_partial,
+        skip_complete_search=skip_complete_search,
     )

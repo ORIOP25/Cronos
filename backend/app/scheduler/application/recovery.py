@@ -33,9 +33,11 @@ from app.scheduler.domain.diagnostics import (
     diagnose_impossible_teacher_presence,
     diagnose_inconclusive,
     diagnose_invalid_input,
+    diagnose_partial,
     diagnose_protected_availability,
     diagnose_scope_proof,
     diagnose_teacher_presence_rules,
+    places_no_new_lesson,
 )
 from app.scheduler.domain.quality import SearchEvidence
 from app.scheduler.domain.recovery import (
@@ -52,6 +54,7 @@ from app.scheduler.domain.results import (
     OUTCOME_INCONCLUSIVE,
     OUTCOME_INFEASIBLE,
     OUTCOME_INVALID_INPUT,
+    OUTCOME_PARTIAL,
     SearchOutcome,
 )
 from app.scheduler.domain.stop import (
@@ -92,6 +95,18 @@ def _with_presence_hint(
 
 def _summary(snapshot: PlanningSnapshot, quality: RecoveryQualityMetrics) -> RepairSummary:
     completion_dates = dict(quality.initial.completion_dates)
+    if not completion_dates:
+        return RepairSummary(
+            completion_dates={},
+            latest_completion_date=None,
+            preferred_end_date=snapshot.preferred_end_date,
+            hard_end_date=snapshot.hard_end_date,
+            classes_after_preferred=(),
+            excess_days=0,
+            disruption_cost=quality.disruption.total_cost,
+            changed_lessons=len(quality.disruption.changes),
+            incomplete_class_ids=quality.initial.incomplete_class_ids,
+        )
     latest = max(completion_dates.values())
     return RepairSummary(
         completion_dates=completion_dates,
@@ -99,13 +114,16 @@ def _summary(snapshot: PlanningSnapshot, quality: RecoveryQualityMetrics) -> Rep
         preferred_end_date=snapshot.preferred_end_date,
         hard_end_date=snapshot.hard_end_date,
         classes_after_preferred=tuple(
-            class_id
-            for class_id, day in completion_dates.items()
-            if day > snapshot.preferred_end_date
+            sorted(
+                class_id
+                for class_id, day in completion_dates.items()
+                if day > snapshot.preferred_end_date
+            )
         ),
         excess_days=max(0, (latest - snapshot.preferred_end_date).days),
         disruption_cost=quality.disruption.total_cost,
         changed_lessons=len(quality.disruption.changes),
+        incomplete_class_ids=quality.initial.incomplete_class_ids,
     )
 
 
@@ -124,6 +142,7 @@ def repair_schedule(
     num_workers: int = 1,
     random_seed: int = 1,
     stop_at_first_complete: bool = False,
+    allow_partial: bool = False,
 ) -> RepairResult:
     """Produce a complete, independently validated repair or an honest outcome."""
     if type(snapshot) is not PlanningSnapshot:
@@ -183,16 +202,21 @@ def repair_schedule(
         )
     capacity = aggregate_capacity_check(snapshot, periods)
     charge(BudgetPhase.CONSTRUCTION)
+    skip_complete_search = False
     if capacity.proven_infeasible:
-        return RepairResult(
-            OUTCOME_INFEASIBLE,
-            None,
-            message="A repair cannot cover the demand with the current capacity.",
-            baseline=baseline_assessment,
-            diagnoses=_with_presence_hint(snapshot, diagnose_capacity(snapshot, capacity, periods)),
-            budget=budget,
-            wall_time_seconds=monotonic() - started,
-        )
+        if not allow_partial:
+            return RepairResult(
+                OUTCOME_INFEASIBLE,
+                None,
+                message="A repair cannot cover the demand with the current capacity.",
+                baseline=baseline_assessment,
+                diagnoses=_with_presence_hint(
+                    snapshot, diagnose_capacity(snapshot, capacity, periods)
+                ),
+                budget=budget,
+                wall_time_seconds=monotonic() - started,
+            )
+        skip_complete_search = True
     if budget.remaining_seconds <= 0:
         budget.omit("SEARCH")
         return RepairResult(
@@ -206,6 +230,13 @@ def repair_schedule(
             budget=budget,
             wall_time_seconds=monotonic() - started,
         )
+    search_kwargs: dict[str, object] = {}
+    if stop_at_first_complete:
+        search_kwargs["stop_at_first_complete"] = True
+    if allow_partial:
+        search_kwargs["allow_partial"] = True
+        if skip_complete_search:
+            search_kwargs["skip_complete_search"] = True
     outcome: SearchOutcome = search(
         snapshot,
         periods,
@@ -218,7 +249,7 @@ def repair_schedule(
         exploration=exploration,
         should_cancel=should_cancel,
         trajectory_out=trajectory_out,
-        **({"stop_at_first_complete": True} if stop_at_first_complete else {}),
+        **search_kwargs,
     )
     charge(BudgetPhase.SEARCH)
     search_seconds = outcome.wall_time_seconds
@@ -246,7 +277,7 @@ def repair_schedule(
             search_seconds=search_seconds,
             statistics=dict(outcome.statistics),
         )
-    if outcome.status == OUTCOME_COMPLETE and outcome.candidate is not None:
+    if outcome.status in (OUTCOME_COMPLETE, OUTCOME_PARTIAL) and outcome.candidate is not None:
         report = validate_candidate(snapshot, outcome.candidate)
         if not report.valid:
             return RepairResult(
@@ -264,6 +295,25 @@ def repair_schedule(
                 search_seconds=search_seconds,
                 statistics=dict(outcome.statistics),
             )
+        if places_no_new_lesson(snapshot, outcome.candidate):
+            diagnoses = diagnose_capacity(snapshot, capacity, periods)
+            if not diagnoses:
+                diagnoses = (
+                    diagnose_scope_proof("No lesson could be placed for residual demand."),
+                )
+            return RepairResult(
+                OUTCOME_INFEASIBLE,
+                None,
+                message="No lesson could be placed for the residual demand.",
+                baseline=baseline_assessment,
+                evidence=outcome.evidence,
+                diagnoses=_with_presence_hint(snapshot, diagnoses),
+                budget=budget,
+                wall_time_seconds=monotonic() - started,
+                search_seconds=search_seconds,
+                statistics=dict(outcome.statistics),
+            )
+        final_status = OUTCOME_PARTIAL if outcome.candidate.unplaced else OUTCOME_COMPLETE
         quality = measure_recovery_quality(
             snapshot,
             baseline,
@@ -286,21 +336,25 @@ def repair_schedule(
                 statistics=dict(outcome.statistics),
             )
         message = outcome.message
-        diagnoses: tuple[Diagnosis, ...] = ()
+        diagnoses_list: list[Diagnosis] = []
         if not budget.within_budget:
             budget.omit("CERTIFICATION")
             message = (
-                f"The search returned a complete candidate, but the execution exceeded "
-                f"its {budget.limit_seconds:.1f}s safety budget. {message}"
+                f"The search returned a {final_status.lower()} candidate, but the execution "
+                f"exceeded its {budget.limit_seconds:.1f}s safety budget. {message}"
             )
         if baseline_assessment.requires_repair:
-            diagnoses = (
+            diagnoses_list.append(
                 diagnose_baseline_stale(
                     baseline_assessment.missing_minutes, baseline_assessment.excess_minutes
-                ),
+                )
+            )
+        if final_status == OUTCOME_PARTIAL:
+            diagnoses_list.extend(
+                diagnose_partial(snapshot, outcome.candidate, periods, capacity=capacity)
             )
         return RepairResult(
-            OUTCOME_COMPLETE,
+            final_status,
             outcome.candidate,
             report=report,
             message=message,
@@ -308,7 +362,7 @@ def repair_schedule(
             evidence=outcome.evidence,
             baseline=baseline_assessment,
             summary=summary,
-            diagnoses=diagnoses,
+            diagnoses=tuple(diagnoses_list),
             budget=budget,
             wall_time_seconds=monotonic() - started,
             search_seconds=search_seconds,
