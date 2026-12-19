@@ -170,7 +170,7 @@ Servem para provar cada fase com os dados reais. Foram medidos nos ficheiros do 
 | Implementador (subagente novo, 1 por slice) | Helium, Medium (ou tier `flash`) | Testes, código, prova e correções do seu slice | Mudar decisões, limites ou asserções |
 | Implementador de motor (slices `[MOTOR]`) | Helium, High (ou tier `flash`) | O mesmo, em `backend/app/scheduler/` | O mesmo |
 | Revisor do plano (subagente novo, 1 por fase) | Neon, High (ou tier `pro` / `inherit`) | Procura falhas no WBS antes de haver código | Corrigir |
-| Revisor do pull request (subagente novo, 1 por pull request) | Neon, High num slice `[MOTOR]`; Medium nos outros (ou tier `pro` / `inherit`) | Revê o diff completo contra os riscos `R` | Corrigir |
+| Revisor do pull request (subagente novo, 1 por pull request) | Neon, High (ou tier `pro` / `inherit`) | Revê o diff completo contra os riscos `R` | Corrigir |
 
 Em Antigravity, abrir a conversa principal diretamente com **Neon** (sem modo `Orchestrator`, para o coordenador não passar para o executor durante o grupo).
 Quando a conversa arranca com `/swarm`, o coordenador consulta os modelos disponíveis e fixa `Helium` nos leitores e implementadores e `Neon` nos revisores, com `workspace: "share"` (ou `"branch"`) para isolar cada escritor.
@@ -184,7 +184,13 @@ Cada resposta volta a ler a conversa inteira. Por isso, uma conversa longa gasta
 Medição da fase 1, a 15 de dezembro de 2026: a conversa principal chegou a 436 mil tokens antes de distribuir as lanes, e gastou metade da fase até aí.
 Medição do grupo 3, a 16 de dezembro de 2026: cinco slices gastaram um pouco mais do que uma janela de uso. O grupo parou a meio até à reposição do limite.
 
-As regras estão em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
+As regras estão em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento:
+
+- Limitar cada subagente a **40–50 turnos** e separar Backend, Frontend, E2E e Docs em subagentes dedicados por camada, fechando sempre com uma revisão independente em **Neon High** sobre o diff final completo.
+- Nunca fazer polling com `manage_task`: após lançar um comando em fundo, terminar o turno sem ferramentas e aguardar a notificação reativa.
+- Agrupar chamadas independentes de `read_file` e `edit_file` em paralelo num só turno.
+- Passar briefs compactos com os excertos exatos (`R..`), invariantes e write set, sem obrigar a reler especificações ou WBS de outras áreas.
+- Usar `--compact` no runner (logs completos em `.test-artifacts/`) e `e2e --warm` nas iterações locais de Playwright.
 
 ## Data or Request Flow
 
@@ -235,6 +241,7 @@ O último grupo inclui os passos 6 e 7.
 Um **grupo** é um conjunto de até quatro slices, para caber numa janela de uso do plano. Cada slice é um pull request pequeno, que entra sozinho em produção.
 Cada linha da secção "Divisão proposta" de uma fase é um grupo, mesmo onde o documento diz PR. Quando uma linha passa de quatro slices, o WBS divide-a em dois grupos.
 O responsável abre cada grupo numa conversa própria. Um grupo não arranca a partir de outra conversa.
+Reutilizar a worktree permanente `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) a partir de `origin/main` atualizado após cada merge; qualquer worktree auxiliar temporária sai logo após o squash-merge, deixando 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks warm órfãs (`node scripts/test.mjs clean`).
 As regras estão em [Delivery](../../.agents/skills/cronos-plan-execution/SKILL.md#7-delivery).
 
 1. **Ler.** Este documento, o da fase, as secções do handover indicadas e o estado real de `main`.
@@ -347,7 +354,7 @@ Enviadas ao professor. Nenhuma bloqueia as fases 1, 2 e 3.
 
 1. Os riscos `R` da fase têm teste, e o teste falhou antes do código.
 2. Os jobs de CI exigidos passam no pull request, e o `Deploy check` passa em `main`.
-3. A prova com dados reais corre no ambiente local, com os ficheiros do handover importados pela interface. Comparar com os [números de controlo](#números-de-controlo).
+3. A prova com dados reais corre no ambiente local com `backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>` (extensível às fases 1 a 6, com `--cutoff-date`, `--output-dir` e `--expected-json` opcionais, sem dados da escola piloto no script) e importação pela interface. Comparar com os [números de controlo](#números-de-controlo).
 4. Uma escola que não mexe em nada gera o mesmo horário que antes da fase (I02). Usar os fixtures existentes em `backend/app/scheduler/lab/`.
 5. O tempo e a memória do gerador ficam registados na nota de passagem.
 6. O responsável experimenta no ambiente local e diz que sim.
@@ -384,14 +391,14 @@ Lê, por esta ordem:
 3. documentation/10_school_adaptation_program/PHASE_<N>_<NOME>.md
 4. As secções do handover que o documento da fase indica. Pasta: <caminho>
 
-Trabalha numa worktree nova a partir de origin/main atualizado.
-Segue as regras de "Context budget" da skill cronos-plan-execution.
+Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false).
+Segue as regras de "Context budget" da skill cronos-plan-execution: máximo de 40–50 turnos por subagente, briefs compactos com excertos exatos, read_file/edit_file em paralelo e nunca faças polling com manage_task.
 Para ler código, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, subagente research ou invoke_subagent com Model "flash"). Abre tu só as linhas que decidem alguma coisa.
 
 Confirma a passagem da fase anterior e escreve o WBS.
-Pede a revisão do WBS a um subagente novo em Neon (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
+Pede a revisão do WBS a um subagente novo em Neon High (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
 Depois explica-me em português simples o que muda em cada ecrã e espera pelo meu sim.
-Com o meu sim, junta o WBS a main num pull request só de documentação.
+Com o meu sim, junta o WBS a main num pull request só de documentação e fecha com 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs (node scripts/test.mjs clean).
 Acaba com a mensagem de arranque do grupo 1 já preenchida.
 ```
 
@@ -406,13 +413,19 @@ Lê, por esta ordem:
 2. Em documentation/10_school_adaptation_program/README.md: "Papéis", "Consumo de tokens" e "Trabalho de uma fase"
 3. documentation/10_school_adaptation_program/PHASE_<N>_<NOME>_WBS.md: as decisões, os slices e as lanes deste grupo
 4. A descrição do último pull request do grupo anterior: <número>
-Parte de origin/main atualizado. Pasta do handover: <caminho>
+Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false). Pasta do handover: <caminho>
 
-Segue a skill cronos-plan-execution, com as regras de "Context budget".
+Segue a skill cronos-plan-execution, com as regras de "Context budget":
+- Máximo de 40–50 turnos por subagente; separa Backend, Frontend, E2E e Docs em subagentes dedicados por camada.
+- Passa briefs compactos (excertos exatos R.., invariantes, write set e skill da área) sem obrigar a reler especificações de outras áreas.
+- Agrupa read_file e edit_file independentes em paralelo e nunca faças polling com manage_task (espera pela notificação reativa).
+- Usa --compact no runner (logs completos em .test-artifacts/) e e2e --warm nas iterações locais de Playwright.
 Para ler código e correr testes, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, research ou invoke_subagent com Model "flash").
 Implementa através de subagentes em Helium (com /swarm, modelo Helium; sem /swarm, invoke_subagent com Model "flash" e Workspace "share" ou worktree própria). Nos slices [MOTOR], usa esforço High quando disponível.
-Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e a revisão, por um subagente novo em Neon (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
+Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e uma revisão independente em Neon High sobre o diff final completo (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
 Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois abre o pull request. Só junta a main com tudo verde.
+Na aceitação local da fase, corre backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>.
+Após cada merge e no fecho do grupo, garante 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs com node scripts/test.mjs clean.
 
 Diz-me numa linha cada parte que entra em produção. No fim, diz-me em português simples o que mudou e o que posso experimentar.
 Acaba com a mensagem de arranque da conversa seguinte já preenchida. Não comeces o grupo seguinte.

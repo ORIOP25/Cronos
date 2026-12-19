@@ -183,3 +183,20 @@ async def test_operations_error_maps_its_status_to_the_public_envelope():
     assert json.loads(conflict.body)["detail"]["code"] == "lesson_locked"
     assert unknown_status.status_code == 422
     assert b"internal detail" not in conflict.body
+
+
+def test_public_error_catalog_reexport_and_schema():
+    from app.core import error_catalog, exceptions
+
+    assert exceptions.PUBLIC_ERROR_CATALOG is error_catalog.PUBLIC_ERROR_CATALOG
+    allowed_keys = {"message", "retryable", "support_required"}
+    for code, entry in error_catalog.PUBLIC_ERROR_CATALOG.items():
+        assert isinstance(entry.get("message"), str) and entry["message"].strip(), code
+        assert set(entry).issubset(allowed_keys), code
+
+
+def test_status_fallback_codes_exist_in_public_error_catalog():
+    from app.core import error_catalog, exceptions
+
+    for status_code, fallback_code in exceptions.STATUS_FALLBACK_CODES.items():
+        assert fallback_code in error_catalog.PUBLIC_ERROR_CATALOG, status_code
