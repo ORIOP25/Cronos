@@ -21,7 +21,7 @@ const STATUS_LABELS = {
   FAILED: 'Não foi possível concluir a geração',
   STALE: 'Os dados mudaram durante a geração',
   INFEASIBLE: 'Não é possível colocar todas as aulas com estas condições',
-  INCONCLUSIVE: 'Não foi possível concluir a pesquisa',
+  INCONCLUSIVE: 'O cálculo parou antes de acabar',
 }
 
 const TERMINAL_MESSAGES = {
@@ -30,7 +30,7 @@ const TERMINAL_MESSAGES = {
   INFEASIBLE:
     'Não é possível colocar todas as aulas com estas condições. Reveja disponibilidades, salas, professor atribuído ou datas.',
   INCONCLUSIVE:
-    'Não foi possível concluir a pesquisa. Isto não significa que o horário seja impossível.',
+    'Isto não significa que o horário seja impossível. Gere outra vez.',
   FAILED: 'Ocorreu um erro durante a geração. Tente novamente.',
 }
 
@@ -145,18 +145,28 @@ const GenerationStatusPanel = ({ jobId }) => {
   const status = job.status ?? ''
   const isActive = ACTIVE_STATUSES.has(status)
   if (status === 'SUCCEEDED') {
+    const isPartial = job.result_code === 'PARTIAL'
     return (
       <div className="mb-4">
-        <FeedbackBanner tone="success">
-          <strong>{STATUS_LABELS.SUCCEEDED}</strong>
+        <FeedbackBanner tone={isPartial ? 'warning' : 'success'}>
+          {isPartial ? (
+            <>
+              <strong>Horário gerado com horas por colocar.</strong>{' '}
+              Reveja a proposta abaixo.
+            </>
+          ) : (
+            <strong>{STATUS_LABELS.SUCCEEDED}</strong>
+          )}
         </FeedbackBanner>
       </div>
     )
   }
   if (TERMINAL_STATUSES.has(status)) {
     const isStaleLike = status === 'CANCELLED' || status === 'STALE'
+    const isInconclusive = status === 'INCONCLUSIVE'
     const jobCodes = [job.result_code, job.stop_reason]
-    const roomBlocked = jobCodes.includes('NO_ELIGIBLE_ROOM') || jobCodes.includes('JOINT_ROOM_CAPACITY')
+    const roomBlocked = !isInconclusive
+      && (jobCodes.includes('NO_ELIGIBLE_ROOM') || jobCodes.includes('JOINT_ROOM_CAPACITY'))
     const protectedConflict = status === 'INFEASIBLE' && job.diagnostics?.some(
       (item) => item.code === 'PROTECTED_AVAILABILITY_CONFLICT',
     )
@@ -165,8 +175,8 @@ const GenerationStatusPanel = ({ jobId }) => {
           .filter((item) => item.code === JOINT_NO_COMMON_TIME)
       : []
     const jointContext = status === 'INFEASIBLE' ? jointDiagnosisContext(job.diagnostics) : null
-    const jointNoCommonTime = jobCodes.includes(JOINT_NO_COMMON_TIME)
-      || jointDiagnostics.length > 0
+    const jointNoCommonTime = !isInconclusive
+      && (jobCodes.includes(JOINT_NO_COMMON_TIME) || jointDiagnostics.length > 0)
     // The presence estimate is an extra advisory rendered alongside the primary
     // diagnosis; it never replaces a proven room, protected, joint or class
     // message, and it appears only in the statuses T09 allows.

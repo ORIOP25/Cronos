@@ -99,8 +99,8 @@ export const AREAS = {
     ],
     specs: [
       'e2e/foundation/first-schedule-approval-dashboard.spec.js', 'e2e/readiness/first-schedule.spec.js',
-      'e2e/scheduler/generation.spec.js', 'e2e/scheduler/priorities.spec.js',
-      'e2e/public-timetable/public-timetable.spec.js',
+      'e2e/scheduler/generation.spec.js', 'e2e/scheduler/partial-and-authorization.spec.js',
+      'e2e/scheduler/priorities.spec.js', 'e2e/public-timetable/public-timetable.spec.js',
     ],
   },
   operacoes: {

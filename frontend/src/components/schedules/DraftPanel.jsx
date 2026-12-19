@@ -4,6 +4,7 @@ import CIcon from '@coreui/icons-react'
 import { cilBan, cilCheckCircle, cilList, cilWarning } from '@coreui/icons'
 import { useScheduleDiff } from '../../features/scheduling/data'
 import { SCHEDULE_PRIORITY_CRITERIA } from '../../features/schoolConfig/schedulePriorities'
+import { formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
 import FeedbackBanner from '../FeedbackBanner'
 
 // The finish date is a measure of the proposal, not a school criterion, so it is listed here only.
@@ -47,6 +48,272 @@ const preferenceHoursFormatter = new Intl.NumberFormat('pt-PT', { maximumFractio
 const STALE_TEXT =
   'Existem alterações mais recentes. Esta proposta já não pode ser aprovada. Gere uma nova proposta.'
 
+function formatModuleList(items) {
+  const labels = []
+  const seen = new Set()
+  for (const item of items) {
+    const label = [item.subject_name, item.module_name ? `(${item.module_name})` : null]
+      .filter(Boolean)
+      .join(' ')
+    if (!label || seen.has(label)) continue
+    seen.add(label)
+    labels.push(label)
+  }
+  return labels.join(', ')
+}
+
+function toPositiveClassId(value) {
+  if (value == null || value === '') return null
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+function groupClassTimeCauses(unplacedModules) {
+  const byClass = new Map()
+  for (const item of unplacedModules) {
+    if (item.cause_code !== 'INSUFFICIENT_CLASS_TIME') continue
+    const classId = toPositiveClassId(item.class_id)
+    if (classId == null) continue
+    const existing = byClass.get(classId)
+    if (existing) {
+      existing.totalMinutes += Number(item.unplaced_minutes ?? 0)
+      existing.items.push(item)
+    } else {
+      byClass.set(classId, {
+        classId,
+        className: item.class_name || `Turma ${classId}`,
+        totalMinutes: Number(item.unplaced_minutes ?? 0),
+        items: [item],
+      })
+    }
+  }
+  return [...byClass.values()]
+}
+
+function groupOtherCauses(unplacedModules) {
+  const grouped = []
+  const byJointKey = new Map()
+  for (const [index, item] of unplacedModules.entries()) {
+    if (item.cause_code === 'INSUFFICIENT_CLASS_TIME') continue
+    const unitKey = item.teaching_unit_key
+    if (unitKey) {
+      const groupKey = `${unitKey}::${item.module_id ?? 'none'}::${item.cause_code ?? 'none'}`
+      const existing = byJointKey.get(groupKey)
+      if (existing) {
+        if (item.class_name && !existing.classNames.includes(item.class_name)) {
+          existing.classNames.push(item.class_name)
+        }
+        continue
+      }
+      const entry = {
+        key: `${unitKey}-${item.module_id ?? 'none'}-${item.cause_code ?? 'none'}`,
+        item,
+        classNames: item.class_name ? [item.class_name] : [],
+      }
+      byJointKey.set(groupKey, entry)
+      grouped.push(entry)
+    } else {
+      grouped.push({
+        key: item.assignment_id != null && item.module_id != null
+          ? `${item.assignment_id}-${item.module_id}-${item.class_id ?? index}-${item.cause_code ?? 'none'}`
+          : `other-${index}`,
+        item,
+        classNames: item.class_name ? [item.class_name] : [],
+      })
+    }
+  }
+  return grouped
+}
+
+function otherCauseLine({ item, classNames }) {
+  const duration = formatDurationMinutes(item.unplaced_minutes)
+  const classLabel = classNames.length > 0 ? classNames.join(', ') : (item.class_name || 'indicada')
+  const classPhrase = classNames.length > 1 ? `as turmas ${classLabel}` : `a turma ${classLabel}`
+  if (item.cause_code === 'INSUFFICIENT_TEACHER_TIME') {
+    return {
+      text: `O professor ${item.teacher_name || 'atribuído'} não tem horas livres suficientes para ${classPhrase} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'JOINT_NO_COMMON_TIME') {
+    return {
+      text: classNames.length > 1
+        ? `As turmas ${classLabel} não têm horas livres em comum para ${item.subject_name || 'a aula conjunta'} (${duration} por colocar).`
+        : `A aula conjunta de ${item.subject_name || 'disciplina'} da turma ${classLabel} não tem horas livres em comum (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'INSUFFICIENT_INTERSECTION') {
+    return {
+      text: `Não há horas livres em comum entre ${classPhrase} e o professor ${item.teacher_name || 'atribuído'} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'TEACHER_PRESENCE_RULES') {
+    return {
+      text: `As regras de presença do professor ${item.teacher_name || 'atribuído'} impedem colocar aulas para ${classPhrase} (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  return {
+    text: `${classNames.length > 0 ? classLabel : 'Turma'}${item.subject_name ? ` · ${item.subject_name}` : ''}${item.module_name ? ` (${item.module_name})` : ''}: ${duration} por colocar.`,
+    showModuleSubtext: false,
+  }
+}
+
+export const DeadlineAuthorizationsList = ({
+  authorizations = [],
+  onRevokeAuthorization,
+  isRevoking = false,
+  allowRevoke = true,
+  hasPendingProposal = false,
+}) => {
+  const validAuthorizations = Array.isArray(authorizations)
+    ? authorizations.filter((item) => toPositiveClassId(item?.class_id) !== null)
+    : []
+  if (validAuthorizations.length === 0) return null
+  return (
+    <div className="border rounded p-3 mt-3" data-testid="deadline-authorizations-list">
+      <div className="fw-semibold small mb-2">Turmas com autorização de mais dias</div>
+      {hasPendingProposal && (
+        <div className="small text-warning-emphasis mb-2">
+          Retirar uma autorização invalida a proposta pendente atual.
+        </div>
+      )}
+      <div className="d-flex flex-column gap-2">
+        {validAuthorizations.map((item) => {
+          const classId = toPositiveClassId(item.class_id)
+          return (
+            <div
+              key={classId}
+              className="d-flex justify-content-between align-items-center flex-wrap gap-2 small border-top pt-2"
+            >
+              <div>
+                <strong>{item.class_name || `Turma ${classId}`}</strong>
+                {' · '}
+                Autorizado por {item.authorized_by_name || 'Direção'}
+                {item.authorized_at ? ` em ${formatDateTime(item.authorized_at)}` : ''}
+              </div>
+              {allowRevoke && onRevokeAuthorization && (
+                <CButton
+                  color="danger"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`revoke-authorization-${classId}`}
+                  disabled={isRevoking}
+                  onClick={() => onRevokeAuthorization(classId)}
+                >
+                  Retirar autorização
+                </CButton>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+const PartialProposalSummary = ({
+  unplacedTotalMinutes,
+  incompleteClassIds,
+  extraSchoolDaysByClass,
+  unplacedModules,
+  authorizedClassIds,
+  onAuthorizeClasses,
+  isAuthorizing,
+  allowAuthorize,
+}) => {
+  const classTimeGroups = useMemo(() => groupClassTimeCauses(unplacedModules), [unplacedModules])
+  const otherCauses = useMemo(() => groupOtherCauses(unplacedModules), [unplacedModules])
+  const affectedClassCount = incompleteClassIds.length > 0
+    ? incompleteClassIds.length
+    : new Set(unplacedModules.map((item) => toPositiveClassId(item.class_id)).filter(Boolean)).size
+  const unauthorizedClassIds = classTimeGroups
+    .map((group) => group.classId)
+    .filter((classId) => !authorizedClassIds.has(classId))
+
+  return (
+    <div className="border rounded p-3 mb-3 bg-body-tertiary" data-testid="partial-proposal-summary">
+      <div className="small mb-2">
+        Ficaram <strong>{formatDurationMinutes(unplacedTotalMinutes)}</strong> por colocar
+        {affectedClassCount > 0 ? (
+          <> em <strong>{affectedClassCount}</strong> {affectedClassCount === 1 ? 'turma' : 'turmas'}</>
+        ) : null}
+        .
+      </div>
+      <div className="d-flex flex-column gap-2">
+        {classTimeGroups.map((group) => {
+          const extraDays = Number(extraSchoolDaysByClass[String(group.classId)] ?? 0)
+          const extraDaysText = extraDays > 0
+            ? ` (cerca de ${extraDays} ${extraDays === 1 ? 'dia letivo extra' : 'dias letivos extra'})`
+            : ''
+          const moduleText = formatModuleList(group.items)
+          const isAuthorized = authorizedClassIds.has(group.classId)
+          return (
+            <div
+              key={`class-${group.classId}`}
+              className="d-flex justify-content-between align-items-start flex-wrap gap-2 small border-top pt-2"
+            >
+              <div>
+                <div>
+                  A turma <strong>{group.className}</strong> precisa de mais{' '}
+                  <strong>{formatDurationMinutes(group.totalMinutes)}</strong>
+                  {extraDaysText}.
+                </div>
+                {moduleText && <div className="text-muted">{moduleText}</div>}
+              </div>
+              {isAuthorized ? (
+                <CBadge color="info">Mais dias autorizados</CBadge>
+              ) : (
+                allowAuthorize && onAuthorizeClasses && (
+                  <CButton
+                    color="primary"
+                    variant="outline"
+                    size="sm"
+                    data-testid={`authorize-class-${group.classId}`}
+                    disabled={isAuthorizing}
+                    onClick={() => onAuthorizeClasses([group.classId])}
+                  >
+                    Autorizar mais dias
+                  </CButton>
+                )
+              )}
+            </div>
+          )
+        })}
+        {otherCauses.map((group) => {
+          const { text, showModuleSubtext } = otherCauseLine(group)
+          const moduleText = showModuleSubtext ? formatModuleList([group.item]) : ''
+          return (
+            <div
+              key={group.key}
+              className="small border-top pt-2"
+            >
+              <div>{text}</div>
+              {moduleText && <div className="text-muted">{moduleText}</div>}
+            </div>
+          )
+        })}
+      </div>
+      {allowAuthorize && onAuthorizeClasses && unauthorizedClassIds.length >= 2 && (
+        <div className="mt-3">
+          <CButton
+            color="secondary"
+            variant="outline"
+            size="sm"
+            data-testid="authorize-all-missing-classes"
+            disabled={isAuthorizing}
+            onClick={() => onAuthorizeClasses(unauthorizedClassIds)}
+          >
+            Autorizar todas as turmas em falta
+          </CButton>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function changeSummary(diff) {
   const counts = diff?.counts || {}
   const rows = [
@@ -74,7 +341,21 @@ function formatPriorityMeasure(key, value) {
   return value
 }
 
-const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allowApprove = true, allowReject = true }) => {
+const DraftPanel = ({
+  draft,
+  onApprove,
+  onReject,
+  isApproving,
+  isRejecting,
+  allowApprove = true,
+  allowReject = true,
+  deadlineAuthorizations = [],
+  onAuthorizeClasses,
+  onRevokeAuthorization,
+  isAuthorizing = false,
+  isRevoking = false,
+  allowAuthorize = true,
+}) => {
   const [showDiff, setShowDiff] = useState(false)
   const proposalId = draft.proposal_id
   const { data: diff, isLoading } = useScheduleDiff(proposalId, showDiff)
@@ -88,6 +369,29 @@ const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allo
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const stale = draft.is_stale || draft.status === 'STALE'
   const canApprove = allowApprove && draft.can_approve && !stale
+  const unplacedTotalMinutes = Number(draft.unplaced_total_minutes ?? 0)
+  const unplacedModules = useMemo(
+    () => (Array.isArray(draft.unplaced_modules) ? draft.unplaced_modules : []),
+    [draft.unplaced_modules],
+  )
+  const incompleteClassIds = Array.isArray(draft.incomplete_class_ids) ? draft.incomplete_class_ids : []
+  const extraSchoolDaysByClass = draft.extra_school_days_by_class || {}
+  const isPartial = draft.result_code === 'PARTIAL'
+    || unplacedTotalMinutes > 0
+    || unplacedModules.length > 0
+  const authorizedClassIds = useMemo(
+    () => new Set(
+      (deadlineAuthorizations || [])
+        .map((item) => toPositiveClassId(item?.class_id))
+        .filter(Boolean),
+    ),
+    [deadlineAuthorizations],
+  )
+  const approveLabel = isPartial
+    ? (unplacedTotalMinutes > 0
+        ? `Aprovar com ${formatDurationMinutes(unplacedTotalMinutes)} por colocar`
+        : 'Aprovar horário parcial')
+    : 'Aprovar'
 
   return (
     <section className="draft-panel mb-4" aria-label="Proposta pendente">
@@ -101,7 +405,11 @@ const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allo
             <CBadge color="primary">
               {draft.strategy === 'ADAPTIVE_RECOVERY' ? 'Atualização do horário' : 'Primeiro horário'}
             </CBadge>
-            {!stale && <CBadge color="primary">Resultado completo</CBadge>}
+            {!stale && (
+              <CBadge color={isPartial ? 'warning' : 'primary'}>
+                {isPartial ? 'Horário com horas por colocar' : 'Resultado completo'}
+              </CBadge>
+            )}
             {stale && <CBadge color="danger">Desatualizada</CBadge>}
           </div>
 
@@ -127,6 +435,19 @@ const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allo
                 </span>
               )}
             </div>
+          )}
+
+          {!stale && isPartial && (
+            <PartialProposalSummary
+              unplacedTotalMinutes={unplacedTotalMinutes}
+              incompleteClassIds={incompleteClassIds}
+              extraSchoolDaysByClass={extraSchoolDaysByClass}
+              unplacedModules={unplacedModules}
+              authorizedClassIds={authorizedClassIds}
+              onAuthorizeClasses={onAuthorizeClasses}
+              isAuthorizing={isAuthorizing}
+              allowAuthorize={allowAuthorize}
+            />
           )}
 
           {prioritySummary?.proposal && (
@@ -261,10 +582,17 @@ const DraftPanel = ({ draft, onApprove, onReject, isApproving, isRejecting, allo
             data-tutorial-target="approve-schedule"
           >
             {isApproving ? <CSpinner size="sm" className="me-1" /> : <CIcon icon={cilCheckCircle} className="me-1" />}
-            Aprovar
+            {approveLabel}
           </CButton>}
         </div>
       </div>
+      <DeadlineAuthorizationsList
+        authorizations={deadlineAuthorizations}
+        onRevokeAuthorization={onRevokeAuthorization}
+        isRevoking={isRevoking}
+        allowRevoke={allowAuthorize}
+        hasPendingProposal={!stale}
+      />
     </section>
   )
 }
