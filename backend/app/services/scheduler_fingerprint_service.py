@@ -16,6 +16,7 @@ from app.scheduler.domain.serialization import (
     canonical_json_value,
     payload_digest,
 )
+from app.scheduler.infrastructure.models import SchedulerClassDeadlineAuthorization
 from app.services import grid_version_service
 
 
@@ -610,6 +611,14 @@ class SchedulerFingerprintService:
                 models.OrganizationSettings.organization_id == organization_id
             )
         )
+        authorized_class_ids = (
+            await self._db.scalars(
+                select(SchedulerClassDeadlineAuthorization.class_id).where(
+                    SchedulerClassDeadlineAuthorization.organization_id == organization_id,
+                    SchedulerClassDeadlineAuthorization.school_year_id == school_year_id,
+                )
+            )
+        ).all()
 
         snapshot = {
             "organization_id": organization_id,
@@ -619,7 +628,9 @@ class SchedulerFingerprintService:
             "quality_policy_version": "baseline-v1",
             "timezone": school_year.timezone,
             "start_date": school_year.start_date,
+            "preferred_end_date": school_year.preferred_end_date,
             "hard_end_date": school_year.hard_end_date,
+            "deadline_authorized_class_ids": sorted(authorized_class_ids),
             "scheduler_state_version": state.scheduler_state_version,
             "approved_scheduler_state_version": state.approved_scheduler_state_version,
             "timetable_grid": [dict(row) for row in sorted(grid_rows, key=lambda row: row["id"])],
