@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    func,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -806,5 +807,104 @@ class SchedulerProposalV1(Base):
             "school_year_id",
             unique=True,
             postgresql_where=(status == "PENDING"),
+        ),
+    )
+
+
+class SchedulerVersionUnplacedV1(Base):
+    """Curricular demand left unplaced in a partial schedule version (W09)."""
+
+    __tablename__ = "scheduler_version_unplaced_v1"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False
+    )
+    school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    assignment_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    teaching_unit_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    module_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    unplaced_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    cause_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "school_year_id", "version_id"],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
+            ondelete="CASCADE",
+            name="fk_scheduler_version_unplaced_v1_version",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "school_year_id", "assignment_id"],
+            _columns("curricular_assignment", "organization_id", "school_year_id", "id"),
+            ondelete="RESTRICT",
+            name="fk_scheduler_version_unplaced_v1_assignment",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "module_id"],
+            _columns("module", "organization_id", "id"),
+            ondelete="RESTRICT",
+            name="fk_scheduler_version_unplaced_v1_module",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "version_id",
+            "assignment_id",
+            "teaching_unit_key",
+            "module_id",
+            name="uq_scheduler_version_unplaced_v1_item",
+        ),
+        CheckConstraint("unplaced_minutes > 0", name="ck_scheduler_version_unplaced_v1_minutes"),
+        Index(
+            "ix_scheduler_version_unplaced_v1_org_version",
+            "organization_id",
+            "version_id",
+        ),
+    )
+
+
+class SchedulerClassDeadlineAuthorization(Base):
+    """Per-class authorization to schedule past preferred_end_date (W10)."""
+
+    __tablename__ = "scheduler_class_deadline_authorization"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False
+    )
+    school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    class_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    authorized_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    authorized_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "school_year_id"],
+            _columns("scheduler_school_year", "organization_id", "id"),
+            ondelete="CASCADE",
+            name="fk_scheduler_class_deadline_auth_year_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "class_id"],
+            _columns("class", "organization_id", "id"),
+            ondelete="CASCADE",
+            name="fk_scheduler_class_deadline_auth_class_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "authorized_by_membership_id"],
+            _columns("organization_membership", "organization_id", "id"),
+            name="fk_scheduler_class_deadline_auth_membership_org",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "school_year_id",
+            "class_id",
+            name="uq_scheduler_class_deadline_auth_year_class",
         ),
     )
