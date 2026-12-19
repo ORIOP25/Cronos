@@ -494,8 +494,8 @@ def places_no_new_lesson(snapshot: PlanningSnapshot, candidate: CandidateSchedul
 
     Such a candidate would publish an empty proposal, so it is never partial.
     """
-    protected = set(snapshot.protected_lessons)
-    return all(lesson in protected for lesson in candidate.lessons) and any(
+    protected = {lesson.lesson_id for lesson in snapshot.protected_lessons}
+    return all(lesson.lesson_id in protected for lesson in candidate.lessons) and any(
         residual_minutes(snapshot, assignment.assignment_id) > 0
         for assignment in snapshot.assignments
     )
