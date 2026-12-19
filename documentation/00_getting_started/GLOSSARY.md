@@ -28,6 +28,10 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Sumário** | Lesson Log | Formal record of lesson execution, topics taught, and student attendance entered by a teacher. |
 | **Sumários no Cronos** | Lesson logs switch | School switch in `/config`. Off means nobody records "Aula dada" in Cronos. Turning it off also turns off Aprovação de aulas. |
 | **Aprovação de aulas** | Lesson approval switch | School switch in `/config`. Off means a teacher's "Aula dada" counts at once, without administrator approval. |
+| **Contada automaticamente** | Counted automatically | Published lesson or substitute block settled automatically as `COMPLETED` when Sumários no Cronos is off. |
+| **Horas já dadas antes do Cronos** | Hours given before Cronos | Module hours taught before the first published schedule, imported once under origin `opening:{year_id}:{class_id}:{module_id}`. |
+| **Número de processo** | Process number | Optional unique text identifier per school on a teacher (`teacher.process_number`), preserving leading zeros for imports. |
+| **Plano da escola (DSD)** | School plan workbook (DSD) | School `.xlsx` workbook (`DSD`, `Matrizes`, and `Abreviaturas` sheets) imported in `/imports`. |
 | **Falta** | Absence | Record of teacher absence for a scheduled lesson block. |
 | **Substituição** | Cover / Substitution | Arrangement assigning a replacement teacher or subject to an absence block. |
 | **Código do eSchooling** | External code | Optional code of a class, subject, room or class subject in the school's other system. A class or room code is unique in the school; the code of a class subject overrides the subject code for that class. |

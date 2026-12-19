@@ -254,6 +254,38 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 A importação real precisa de salas e de alunos por turma. Vêm de HO-CFG: passar as salas para o modelo CSV do Cronos, fora do repositório, e escrever os alunos na pré-visualização.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (ficheiros em `backend/app/`):
+
+- C01: `curricular_assignment` única por turma + disciplina + professor (`uq_curricular_assignment_class_subject_teacher`). Regras puras em `scheduler/domain/class_curriculum.py`; `build_teaching_units` em `scheduler/domain/teaching_units.py` divide as junções por professor.
+- C02: `scheduler_lesson_v1.teacher_id`, `NOT NULL`. `ScheduledLesson.teacher_id` e `hand_over_future_lessons` em `scheduler/domain/candidate.py`.
+- C03: `class_subject_module.teacher_id`, `required_minutes`, `order`. Leitura única em `scheduler/infrastructure/class_modules.py` (`load_class_modules`).
+- C04: origens `lesson-log:`, `substitution:`, `manual-adjust:` e `opening:{ano}:{turma}:{módulo}`. A contagem é `settle_past_lessons` em `scheduler/infrastructure/planned_credit.py`, com a coluna `counted_automatically`.
+- Contagem de hora a hora: tarefa `scheduler.v1.settle_planned_credit` (`scheduler_recovery_worker.py`). Corre também antes de gerar, aprovar, mudar a grelha, acertar horas, mudar o professor de um módulo, abrir um estágio e mudar os interruptores.
+- Importação: `school_plan_service` (DSD `.xlsx`), `opening_hours_service` (horas antes do Cronos), tabela `school_import`.
+- Erro público `lesson_credit_confirmation_required` (409), com `lessons` e `minutes`.
+
+**Desvios:**
+
+- Um professor pode comunicar falta numa aula contada automaticamente, com qualquer interruptor (decisão do responsável).
+- `absent_class_ids` aceita `OCCURRENCE` numa aula conjunta: só as turmas indicadas ficam com falta.
+- Mudar os sumários com uma geração em fila ou a correr é recusado (409 `conflict`).
+- `count_pending_reviews` só conta versões `ACTIVE`.
+
+**Riscos abertos:**
+
+- Uma dívida decidida antes de contarem aulas anteriores é paga por essas aulas. Com a contagem de hora a hora não acontece no uso normal.
+- As salas com zero lugares são recusadas na importação (4 de 39 nos dados reais, todas inativas ou exteriores). A escola tem de as corrigir ou excluir.
+- A geração com os dados reais não foi pedida nesta fase. O cenário `pilot-real` do `lab/` acabou `INCONCLUSIVE` aos 60 s. A fase 2 trata disto.
+
+**Medições** (aceitação local, dados reais, base descartável):
+
+- DSD: validar 0,7 s, gravar 5,9 s. Horas já dadas: validar 0,2 s, gravar 8,7 s. Contar 5 semanas de uma turma: 0,08 s. Escala de 5 400 aulas em 36 turmas: 10,9 s (teste F1-R46).
+- Controlos: 92 professores (65 ativos), 36 turmas, 1 476 módulos (166 a zero), 6 pares e 47 disciplinas conjuntas, 29 877 e 32 592 horas, carga sem diferenças, 88 módulos com professor inativo, 12 disciplinas conjuntas com vários professores, 29 módulos conjuntos com horas diferentes (86 h), 8 326 horas dadas, nenhum módulo acima do previsto. Segunda importação: zero alterações.
+- Ensaio 1 de HO-03: linhas trocadas não mudam identidades; duplicados são recusados com a célula.
+- Gerador no `lab/`: `scale-3` 0,03 s e 118 MiB; `pilot-real` 171 MiB até ao limite de 60 s.
+
 ## Source Map
 
 - `backend/app/scheduler/infrastructure/curriculum.py`, `progress.py`, `snapshot.py`

@@ -47,7 +47,7 @@ The engine preserves execution, curricular minutes, debt, and protected physical
 | D19 | The grid defines maximum capacity. The engine adds no implicit daily, weekly, or consecutive-load limit; it applies only the presence rules the school defines per teacher. |
 | D20 | Mandatory unavailability excludes periods. An unfavorable preference still permits placement. |
 | D21 | Between equivalent higher-priority solutions, reduce teacher gaps first, then class gaps. |
-| D22 | The school assigns each class subject's teacher. The solver does not allocate teaching service. |
+| D22 | The school assigns each module's teacher (inheriting the class-subject link teacher when unset). The solver does not allocate teaching service. |
 | D23 | An administrator always starts generation. Events never start the solver automatically. |
 | D24 | Allow initial generation, justified updates, retries without a complete result, or eligible periodic renewal. |
 | D25 | Offer manual optimization after 28 calendar days without a completed generation. |
@@ -117,8 +117,10 @@ Only the v1 engine runs.
 5. Independent validation checks the complete candidate.
 6. The backend persists the proposal atomically.
 7. An administrator approves or rejects it.
-8. Approval revalidates current inputs before activating the version.
+8. Approval settles eligible past lessons (`settle_past_lessons`), revalidates current inputs, and activates the version.
 9. Sumários and occurrences append accounting evidence.
+
+`settle_past_lessons` also runs under the school-year lock on `enqueue_generation` and `enqueue_grid_change` before eligibility and snapshot loading.
 
 ### Immutable vocabulary
 
@@ -149,7 +151,7 @@ Reject ambiguous or nonexistent local times during timezone transitions. Never s
 
 ### Curricular conservation
 
-For each assignment `a = (class, subject)`:
+For each assignment `a = (class, subject, teacher)`:
 
 ```text
 Q[a] = sum of required module minutes
@@ -355,6 +357,7 @@ A joint module credits every member class with the joint progress (the largest e
 A class behind gets a `D` unit whose per-module requirement is that joint progress.
 Unit identifiers are stable inside a snapshot: the assignment id for `A`, and consecutive ids above the largest assignment id in key order for `S`, `J` and `D`.
 
+A joint group with per-module teachers splits by teacher in `build_teaching_units`: each teacher plans their shared modules as parallel `J` units, while a teacher holding modules of only one member class plans them as `A` units.
 Per class the stages are `S0, {J1,D1}, S1, {J2,D2}, ..., Sn`.
 Each remaining unit of a stage precedes every remaining unit of the next stage, and `Jk` and `Dk` never precede each other.
 A unit with no remaining minutes is skipped and the chain continues.
@@ -517,6 +520,8 @@ A protected lesson also keeps its room when a later change makes that room ineli
 A lesson that already started is history, so availability declared later never applies to it.
 The administrator reviews availability or the protection window; recovery never relaxes either rule automatically.
 `COMPLETED` and `OCCURRENCE` logs remain operational history between versions.
+Started published lessons keep their recorded `ScheduledLesson.teacher_id`, while future lessons pass to their unit's current teacher (`hand_over_future_lessons`) and are released on conflict or unavailability.
+Past unlogged lessons that exceed remaining curriculum room or belong to a retired assignment remain history without credit (`split_uncredited_lessons`), emitting `PAST_LESSON_WITHOUT_CREDIT` warnings outside the snapshot digest.
 An unperformed lesson leaves uncovered demand and never contributes protected planned credit.
 Manual corrections do not classify unlogged future lessons as executed history.
 New debt reservations belong after the stability window. Previously frozen reservations remain attached.
@@ -595,10 +600,11 @@ Approval:
 1. Validate administrator and organization.
 2. Lock school state, then proposal.
 3. Check pending status, base version, and current revisions.
-4. Recalculate demand, debt, calendar, and stability.
-5. Independently validate the complete result.
-6. Activate the version and reconcile recovery reservations.
-7. Append audit evidence and commit atomically.
+4. Settle eligible past lessons (`settle_past_lessons`) when lesson logs are off, before `_validate_approval_candidate`.
+5. Recalculate demand, debt, calendar, and stability.
+6. Independently validate the complete result.
+7. Activate the version and reconcile recovery reservations.
+8. Append audit evidence and commit atomically.
 
 Never run the solver inside approval. Conflicts roll back the full transaction.
 Idempotent repeated approval returns the existing result. Readers never observe mixed old and new schedules.
