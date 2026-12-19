@@ -95,7 +95,7 @@ export const AREAS = {
       `${SERVICES}schedule_service.py`, `${SERVICES}grid_`, `${SERVICES}scheduler_`, `${SERVICES}school_readiness_service.py`,
       `${SERVICES}public_timetable_service.py`,
       `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`,
-      'backend/app/scheduler_v1_worker.py', 'backend/app/scheduler_recovery_worker.py',
+      'backend/app/celery_worker.py', 'backend/app/scheduler_v1_worker.py', 'backend/app/scheduler_recovery_worker.py',
     ],
     specs: [
       'e2e/foundation/first-schedule-approval-dashboard.spec.js', 'e2e/readiness/first-schedule.spec.js',
@@ -109,7 +109,7 @@ export const AREAS = {
       `${COMPONENTS}timesheets/`, `${COMPONENTS}LessonLogModal.jsx`,
       `${SERVICES}timesheet_service.py`, `${ENDPOINTS}occurrences.py`, `${ENDPOINTS}timesheets.py`,
     ],
-    specs: ['e2e/operations/weekly-operations.spec.js'],
+    specs: ['e2e/operations/planned-credit.spec.js', 'e2e/operations/weekly-operations.spec.js'],
   },
   dashboard: {
     code: [

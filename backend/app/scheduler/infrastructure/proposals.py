@@ -34,6 +34,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.scheduler.infrastructure.progress import load_active_version_id
 from app.scheduler.infrastructure.snapshot import (
     SnapshotBundle,
@@ -684,6 +685,14 @@ async def approve_proposal(
     if version is None:
         raise LookupError("Scheduler version was not found.")
     await _validate_pending_grid(db, organization_id, job, proposal, now_utc)
+    year = await db.scalar(
+        select(models.SchedulerSchoolYear).where(
+            models.SchedulerSchoolYear.id == proposal.school_year_id,
+            models.SchedulerSchoolYear.organization_id == organization_id,
+        )
+    )
+    if year is not None:
+        await settle_past_lessons(db, organization_id, year, now_utc)
     await _validate_approval_candidate(
         db, organization_id, proposal, job, version, now_utc, current_active
     )

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.domain.serialization import payload_digest
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
@@ -25,6 +26,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.services.scheduler_state_service import (
     SchedulerStateService,
     record_scheduler_change,
@@ -346,14 +348,17 @@ async def remove_affected_blocks(
     )
 
 
-async def _lock_scheduler_state(db: AsyncSession, organization_id: int) -> None:
+async def _lock_scheduler_state(
+    db: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear | None:
     """Serialize confirmed flow changes with schedule approval and publication."""
     state_service = SchedulerStateService(db)
     school_year = await state_service.get_active_school_year(organization_id, for_update=True)
     if school_year is None:
-        return
+        return None
     await state_service.get_or_create_state(organization_id, school_year.id)
     await state_service.get_state(organization_id, school_year.id, for_update=True)
+    return school_year
 
 
 async def _lock_affected_occurrences(
@@ -595,7 +600,9 @@ async def create_flow(
     changed_by_membership_id: int | None = None,
 ) -> models.SchoolCalendarEvent:
     await validate_flow_input(db, organization_id, data.start_date, data.end_date, data.class_ids)
-    await _lock_scheduler_state(db, organization_id)
+    year = await _lock_scheduler_state(db, organization_id)
+    if year is not None:
+        await settle_past_lessons(db, organization_id, year, scheduler_jobs.scheduler_now())
     impact = await _stable_impact(
         db, organization_id, data.class_ids, data.start_date, data.end_date
     )
@@ -648,7 +655,9 @@ async def update_flow(
     data: schemas.SchoolCalendarEventUpdate,
     changed_by_membership_id: int | None = None,
 ) -> models.SchoolCalendarEvent:
-    await _lock_scheduler_state(db, organization_id)
+    year = await _lock_scheduler_state(db, organization_id)
+    if year is not None:
+        await settle_past_lessons(db, organization_id, year, scheduler_jobs.scheduler_now())
     event = await _load_flow(db, organization_id, event_id, for_update=True)
     current_start_year = await resolve_school_start_year(db, organization_id)
     if event.school_year_start_year != current_start_year:

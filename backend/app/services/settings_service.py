@@ -22,7 +22,13 @@ from app import models, schemas
 from app.core.exceptions import AppError
 from app.core.logging import safe_exception_frames
 from app.scheduler.domain.priorities import SCHOOL_DEFAULT_LEVELS, school_levels
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure.planned_credit import (
+    count_unsettled_past_lessons,
+    has_active_generation,
+    settle_past_lessons,
+)
 from app.scheduler.infrastructure.progress import configure_school_year
 from app.services import internship_flow_service, lesson_approval_service, timeslot_service
 from app.services.scheduler_state_service import (
@@ -41,6 +47,9 @@ LESSON_SWITCH_FIELDS = frozenset(
 )
 APPROVALS_PENDING_DETAIL = "Há aulas à espera de aprovação."
 APPROVAL_NEEDS_LOGS_DETAIL = "A aprovação de aulas exige os sumários ligados."
+LESSON_CREDIT_CONFIRMATION_DETAIL = (
+    "Existem aulas passadas sem registo que vão contar automaticamente ao desligar os sumários."
+)
 
 
 class HolidaySyncError(RuntimeError):
@@ -303,11 +312,41 @@ async def _apply_lesson_switches(
         approval = False
     if (logs, approval) == (settings.lesson_logs_enabled, settings.lesson_approval_enabled):
         return
-    if settings.lesson_approval_enabled and not approval:
+    turning_logs_off = settings.lesson_logs_enabled and not logs
+    turning_logs_on = not settings.lesson_logs_enabled and logs
+    if (settings.lesson_approval_enabled and not approval) or turning_logs_off:
         await _refuse_while_lessons_wait(db, organization_id)
+    year, _version = (
+        await operations.active_year_and_version(db, organization_id)
+        if turning_logs_off or turning_logs_on
+        else (None, None)
+    )
+    now_utc = scheduler_jobs.scheduler_now() if year is not None else None
+    if (turning_logs_on or turning_logs_off) and year is not None:
+        await operations.lock_school_year_state(db, organization_id, year.id)
+        if await has_active_generation(db, organization_id, year.id):
+            raise AppError(
+                kind="conflict",
+                code="conflict",
+                detail="Há uma geração de horário em curso. Aguarde que termine antes de alterar os sumários.",
+            )
+    if turning_logs_off and year is not None and now_utc is not None:
+        pending = await count_unsettled_past_lessons(db, organization_id, year, now_utc)
+        if pending.lessons > 0 and not data.confirm_lesson_credit:
+            raise AppError(
+                kind="conflict",
+                code="lesson_credit_confirmation_required",
+                detail=LESSON_CREDIT_CONFIRMATION_DETAIL,
+                public_context={"lessons": pending.lessons, "minutes": pending.minutes},
+            )
+    if turning_logs_on and year is not None and now_utc is not None:
+        await settle_past_lessons(db, organization_id, year, now_utc)
     settings.lesson_logs_enabled = logs
     settings.lesson_approval_enabled = approval
     await db.flush()
+    if turning_logs_off and year is not None and now_utc is not None:
+        await settle_past_lessons(db, organization_id, year, now_utc)
+        await db.flush()
     logger.info(
         "lesson_switches_saved",
         organization_id=organization_id,

@@ -686,6 +686,14 @@ def _get_class_progress(
         )
         .subquery()
     )
+    required_expr = func.coalesce(
+        models.class_subject_module.c.required_minutes,
+        models.Module.required_minutes,
+    )
+    completed_expr = func.greatest(
+        0,
+        func.least(func.coalesce(ledger.c.minutes, 0), func.coalesce(required_expr, 0)),
+    )
     rows = db.execute(
         select(
             models.Class.id,
@@ -693,16 +701,8 @@ def _get_class_progress(
             models.Class.grade_level,
             models.Course.id,
             models.Course.name,
-            func.coalesce(func.sum(ledger.c.minutes), 0),
-            func.coalesce(
-                func.sum(
-                    func.coalesce(
-                        models.class_subject_module.c.required_minutes,
-                        models.Module.required_minutes,
-                    )
-                ),
-                0,
-            ),
+            func.coalesce(func.sum(completed_expr), 0),
+            func.coalesce(func.sum(required_expr), 0),
         )
         .select_from(models.Class)
         .join(models.Course, models.Class.course_id == models.Course.id)

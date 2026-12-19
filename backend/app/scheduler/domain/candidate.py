@@ -239,8 +239,8 @@ def split_consumed_lessons(
 
     A lesson whose slices are entirely covered by executed minutes is history:
     it stays out of the plannable baseline so coverage, capacity and the
-    chronological prefix remain exact. A lesson partially covered by execution
-    is a genuine inconsistency and fails loudly instead of being patched.
+    chronological prefix remain exact. A partially overlapped lesson stays
+    active so uncredited overflow and reprojection handle it cleanly.
     """
     by_assignment: dict[int, list[ScheduledLesson]] = {}
     for lesson in lessons:
@@ -252,7 +252,7 @@ def split_consumed_lessons(
         if assignment is None:
             active.extend(rows)
             continue
-        cursor = {
+        done = {
             module.module_id: executed.get(assignment_id, {}).get(module.module_id, 0)
             for module in assignment.modules
         }
@@ -265,18 +265,12 @@ def split_consumed_lessons(
             ),
         ):
             if all(
-                slice_.offset_minutes + slice_.credit_minutes <= cursor.get(slice_.module_id, 0)
+                slice_.offset_minutes + slice_.credit_minutes <= done.get(slice_.module_id, 0)
                 for slice_ in lesson.slices
             ):
                 consumed.append(lesson)
                 continue
-            if any(
-                slice_.offset_minutes < cursor.get(slice_.module_id, 0) for slice_ in lesson.slices
-            ):
-                raise ValueError("Executed minutes overlap a published lesson in the middle.")
             active.append(lesson)
-            for slice_ in lesson.slices:
-                cursor[slice_.module_id] = cursor.get(slice_.module_id, 0) + slice_.credit_minutes
     return tuple(consumed), tuple(active)
 
 

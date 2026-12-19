@@ -1143,8 +1143,10 @@ async def test_a_new_version_published_after_a_substitution_counts_it_once(db_se
 
 
 async def test_w07_a_substitution_planned_for_a_module_that_moved_still_credits_that_module(
-    db_session,
+    db_session, monkeypatch
 ):
+    from app.scheduler.infrastructure import jobs as scheduler_jobs
+
     seed, _version, (_lesson,), _owner, module, substitute = await _substitution_school(
         db_session, prefix="w07"
     )
@@ -1183,6 +1185,7 @@ async def test_w07_a_substitution_planned_for_a_module_that_moved_still_credits_
         db_session, seed, name="Prof. Inglês Novo", subject_ids=[substitute.subject_id]
     )
     await db_session.flush()
+    monkeypatch.setattr(scheduler_jobs, "scheduler_now", lambda: FIRST_DAY - timedelta(hours=1))
     await class_service.update_class_subject(
         db_session,
         seed.class_.id,

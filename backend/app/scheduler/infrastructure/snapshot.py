@@ -424,11 +424,12 @@ async def _load_operational_reservations(
     school_year_id: int,
     timezone_name: str,
 ) -> tuple[list[Unavailability], dict[int, dict[int, int]]]:
-    """Active v1 substitute blocks as physical reservations and planned demand.
+    """Pending active v1 substitute blocks as physical reservations and planned demand.
 
     A planned substitution occupies the teacher, the room and the class in its
     period. Its minutes consume the substitute subject demand without entering
-    the execution ledger.
+    the execution ledger. Once counted (``COMPLETED``), it stops reserving
+    resources and demand (F1-R27).
     """
     rows = (
         await db.execute(
@@ -464,6 +465,8 @@ async def _load_operational_reservations(
                 models.OperationalScheduleBlock.organization_id == organization_id,
                 models.OperationalScheduleBlock.origin_kind == models.OperationalBlockOrigin.V1,
                 models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+                models.OperationalScheduleBlock.execution_status
+                != models.OperationalBlockExecutionStatus.COMPLETED,
                 SchedulerLessonLogV1.school_year_id == school_year_id,
             )
         )
@@ -479,8 +482,6 @@ async def _load_operational_reservations(
         ):
             if resource_id:
                 unavailable.append(Unavailability(resource_type, int(resource_id), period))
-        if block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED:
-            continue
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
@@ -1518,23 +1519,17 @@ async def _load_baseline(
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     if assignments is not None and executed is not None:
-        try:
-            history, baseline, uncredited_count = await _split_version_history(
-                db,
-                organization_id,
-                school_year_id,
-                active_version,
-                (*baseline, *retired),
-                assignments,
-                executed,
-                now_utc=now_utc,
-                retired_ids=unresolved,
-            )
-        except ValueError as exc:
-            raise SnapshotConfigurationError(
-                "EXECUTION_OVERLAPS_PROTECTED",
-                "O progresso registado sobrepõe-se a meio de uma aula publicada.",
-            ) from exc
+        history, baseline, uncredited_count = await _split_version_history(
+            db,
+            organization_id,
+            school_year_id,
+            active_version,
+            (*baseline, *retired),
+            assignments,
+            executed,
+            now_utc=now_utc,
+            retired_ids=unresolved,
+        )
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:

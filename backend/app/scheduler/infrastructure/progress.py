@@ -538,17 +538,23 @@ async def record_executions(
         db, organization_id, assignment_id, stored
     )
     recorded_settlements = list(recorded_settlements)
-    active_version_id = await load_active_version_id(db, organization_id, school_year_id)
-    allocations = _allocations(
-        await _active_reservations(
-            db, organization_id, school_year_id, assignment_id, active_version_id
+    active_version_id = (
+        await load_active_version_id(db, organization_id, school_year_id) if debts else None
+    )
+    allocations = (
+        _allocations(
+            await _active_reservations(
+                db, organization_id, school_year_id, assignment_id, active_version_id
+            )
         )
+        if debts
+        else ()
     )
     future_credits = (
         await _future_lesson_credits(
             db, organization_id, school_year_id, assignment_id, active_version_id
         )
-        if active_version_id is not None
+        if debts and active_version_id is not None
         else {}
     )
     records: list[CurricularExecution] = []
@@ -678,7 +684,7 @@ async def record_executions(
                 state.planning_revision += 1
     await write_pending()
 
-    if balances_after is not None:
+    if balances_after is not None and debts:
         await release_excess_reservations(
             db,
             organization_id,
@@ -1053,6 +1059,48 @@ async def load_execution_entries(
     """Full append-only history of one assignment, oldest first."""
     _, _, entries = await _execution_history(db, organization_id, assignment_id)
     return entries
+
+
+async def load_execution_entries_by_assignment(
+    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
+) -> dict[int, tuple[ExecutionEntry, ...]]:
+    """Full append-only history per assignment, batched in at most two selects."""
+    identifiers = sorted(set(assignment_ids))
+    if not identifiers:
+        return {}
+    stored = (
+        await db.scalars(
+            select(CurricularExecution)
+            .where(
+                CurricularExecution.organization_id == organization_id,
+                CurricularExecution.assignment_id.in_(identifiers),
+            )
+            .order_by(CurricularExecution.id)
+        )
+    ).all()
+    credits_by_execution: dict[int, list[CurricularExecutionCredit]] = defaultdict(list)
+    if stored:
+        credits = (
+            await db.scalars(
+                select(CurricularExecutionCredit)
+                .where(
+                    CurricularExecutionCredit.organization_id == organization_id,
+                    CurricularExecutionCredit.execution_id.in_([row.id for row in stored]),
+                )
+                .order_by(CurricularExecutionCredit.id)
+            )
+        ).all()
+        for credit in credits:
+            credits_by_execution[credit.execution_id].append(credit)
+    by_assignment: dict[int, list[CurricularExecution]] = defaultdict(list)
+    for row in stored:
+        by_assignment[row.assignment_id].append(row)
+    return {
+        assignment_id: _entries_from_rows(
+            by_assignment.get(assignment_id, ()), credits_by_execution
+        )
+        for assignment_id in identifiers
+    }
 
 
 async def _load_assignment_requirements(db, organization_id, identifiers):

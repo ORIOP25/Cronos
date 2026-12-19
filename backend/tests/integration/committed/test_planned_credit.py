@@ -474,7 +474,7 @@ async def test_the_week_map_flags_the_lessons_the_timetable_counted(db_session):
     assert flags == {counted.id: True, waiting.id: False}
 
 
-async def test_the_settings_request_accepts_the_confirmation_flag_without_effect(
+async def test_the_settings_request_with_confirmation_flag_settles_past_lessons(
     db_session, async_client
 ):
     seed, version = await _school(db_session, prefix="conf", logs_enabled=True)
@@ -488,7 +488,7 @@ async def test_the_settings_request_accepts_the_confirmation_flag_without_effect
 
     assert response.status_code == 200, response.text
     assert response.json()["lesson_logs_enabled"] is False
-    assert await _execution_count(db_session) == 0
+    assert await _execution_count(db_session) == 1
 
 
 def test_the_confirmation_detail_names_lessons_and_minutes():
