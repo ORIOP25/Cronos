@@ -135,9 +135,15 @@ class InitialQualityMetrics:
         preferred_end_date: date,
         hard_end_date: date | None = None,
     ) -> InitialQualityVector:
+        if type(origin) is not date or type(preferred_end_date) is not date:
+            raise ValueError("Scheduling dates are invalid.")
+        if hard_end_date is not None and (
+            type(hard_end_date) is not date or not origin <= preferred_end_date <= hard_end_date
+        ):
+            raise ValueError("Scheduling dates are invalid.")
         end_date = preferred_end_date if hard_end_date is None else hard_end_date
         if not self.completion_dates:
-            if type(origin) is not date or type(end_date) is not date or origin > end_date:
+            if origin > end_date:
                 raise ValueError("Scheduling dates are invalid.")
             costs = (
                 self.teacher_gap_minutes,

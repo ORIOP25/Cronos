@@ -267,7 +267,7 @@ def typical_lesson_minutes(grid_slots: Sequence[GridSlot]) -> int:
 
 
 def priority_cost(
-    metrics: Mapping[str, int | date],
+    metrics: Mapping[str, int | date | None],
     weights: PriorityWeights,
     *,
     origin: date,
@@ -280,16 +280,19 @@ def priority_cost(
     priced in lesson minutes, as T06 does; ``update_stability`` already counts
     moved lessons. With ``preferred_end_date``, each day the last lesson falls
     after it adds the finish_early multiplier times ``LATE_DAY_COST`` (T12, T15).
+    When ``finish_early`` is ``None`` (all classes incomplete), completion days
+    are zero and lateness is skipped while pricing the other ten criteria.
     """
     if set(metrics) != set(CRITERION_KEYS) or type(weights) is not PriorityWeights:
         raise ValueError("Priority cost needs exactly eleven metrics and validated weights.")
-    if type(origin) is not date or type(metrics["finish_early"]) is not date:
+    finish_early = metrics["finish_early"]
+    if type(origin) is not date or (finish_early is not None and type(finish_early) is not date):
         raise ValueError("Priority cost needs valid origin and completion dates.")
     if type(lesson_minutes) is not int or lesson_minutes <= 0:
         raise ValueError("Lesson minutes must be a positive integer.")
     if preferred_end_date is not None and type(preferred_end_date) is not date:
         raise ValueError("The preferred end date must be a date when given.")
-    completion_days = (metrics["finish_early"] - origin).days
+    completion_days = 0 if finish_early is None else (finish_early - origin).days
     if completion_days < 0:
         raise ValueError("The completion date cannot precede the schedule origin.")
     total = 0
@@ -299,7 +302,7 @@ def priority_cost(
             raise ValueError("Priority measures must be nonnegative integers.")
         priced = _lesson_minutes_measure(key, measure, lesson_minutes)
         total += PRIORITY_MULTIPLIERS[getattr(weights, key)] * UNIT_COSTS[key] * priced
-    if preferred_end_date is not None:
-        late_days = max(0, (metrics["finish_early"] - preferred_end_date).days)
+    if preferred_end_date is not None and finish_early is not None:
+        late_days = max(0, (finish_early - preferred_end_date).days)
         total += PRIORITY_MULTIPLIERS[weights.finish_early] * LATE_DAY_COST * late_days
     return total

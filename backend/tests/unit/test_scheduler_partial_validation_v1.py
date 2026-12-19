@@ -30,7 +30,8 @@ from app.scheduler.domain.candidate_validation import (
 )
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.oracle import _eligible_pairs
-from app.scheduler.domain.priority_metrics import measure_priority_metrics
+from app.scheduler.domain.priorities import school_priority_weights
+from app.scheduler.domain.priority_metrics import measure_priority_metrics, priority_cost
 from app.scheduler.domain.projection import (
     FutureLesson,
     ModuleRequirement,
@@ -344,19 +345,22 @@ def test_r17_w13_authorized_late_plus_incomplete_class_metrics_and_reports() -> 
 def test_r17_w13_all_classes_incomplete_has_no_fabricated_origin_completion() -> None:
     a = Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 120),))
     snapshot = _snapshot((a,), authorized=frozenset())
-    only_partial = _lesson(1, 1, WED, 9, 301, ((1, 0, 60),))
+    only_partial = _lesson(1, 1, MON, 9, 301, ((1, 0, 60),))
     candidate = CandidateSchedule(
         lessons=(only_partial,),
         unplaced=(UnplacedModule(1, 1, 60),),
     )
 
     report = validate_candidate(snapshot, candidate)
+    assert report.valid, report.violations
     assert report.completion_dates == {}
 
     quality = measure_initial_quality(snapshot, candidate)
     assert dict(quality.completion_dates) == {}
     assert quality.incomplete_class_ids == (10,)
     assert quality.vector(origin=MON, preferred_end_date=TUE).completion_days_desc == ()
+    with pytest.raises(ValueError, match="Scheduling dates are invalid"):
+        quality.vector(origin=MON, preferred_end_date=WED, hard_end_date=TUE)
 
     policy = RecoveryPolicy("test", (1,), 1, 1, 1, 1, 0, 0, 0, 0)
     rec_quality = RecoveryQualityMetrics(quality, DisruptionMetrics((), 0))
@@ -396,9 +400,153 @@ def test_r17_w13_all_classes_incomplete_has_no_fabricated_origin_completion() ->
     assert repair.latest_completion_date is None
     assert repair.excess_days == 0
 
+    with pytest.raises(ValueError):
+        CompletionReport(
+            completion_dates={},
+            latest_completion_date=None,
+            preferred_end_date=TUE,
+            margin_days=None,
+            classes_after_preferred=(),
+            recovery=RecoveryAssessment("SINGLE_LESSON", NOT_ASSESSED),
+            incomplete_class_ids=(),
+        )
+    with pytest.raises(ValueError):
+        RepairSummary(
+            completion_dates={},
+            latest_completion_date=None,
+            preferred_end_date=TUE,
+            hard_end_date=FRI,
+            classes_after_preferred=(),
+            excess_days=0,
+            disruption_cost=0,
+            changed_lessons=0,
+            incomplete_class_ids=(),
+        )
+
     priorities = measure_priority_metrics(snapshot, candidate)
     assert priorities["finish_early"] is None
     assert priorities["subject_pace"] == 0
+    weights = school_priority_weights()
+    cost = priority_cost(
+        priorities,
+        weights,
+        origin=MON,
+        lesson_minutes=60,
+        preferred_end_date=TUE,
+    )
+    assert isinstance(cost, int)
+    assert cost >= 0
+    # Must match pricing the other 10 criteria with completion_days=0 and no lateness
+    at_origin = dict(priorities, finish_early=MON)
+    assert cost == priority_cost(
+        at_origin,
+        weights,
+        origin=MON,
+        lesson_minutes=60,
+        preferred_end_date=TUE,
+    )
+    with pytest.raises(ValueError):
+        priority_cost(
+            dict(priorities, finish_early="not-a-date"),  # type: ignore[arg-type]
+            weights,
+            origin=MON,
+            lesson_minutes=60,
+        )
+
+
+def test_partial_edge_cases_tail_zero_credit_and_completed_module() -> None:
+    assignment = _two_module_assignment()
+    snapshot = _snapshot((assignment,))
+
+    # Valid partial-M1 + untouched-M2 tail
+    first_half = _lesson(1, 1, MON, 9, 301, ((1, 0, 60),))
+    partial_m1 = CandidateSchedule(
+        lessons=(first_half,),
+        unplaced=(UnplacedModule(1, 1, 60), UnplacedModule(1, 2, 60)),
+    )
+    partial_m1_report = validate_candidate(snapshot, partial_m1)
+    assert partial_m1_report.valid, partial_m1_report.violations
+
+    # Valid credited == 0 with unplaced == residual
+    zero_credit = CandidateSchedule(
+        lessons=(),
+        unplaced=(UnplacedModule(1, 1, 120), UnplacedModule(1, 2, 60)),
+    )
+    zero_report = validate_candidate(snapshot, zero_credit)
+    assert zero_report.valid, zero_report.violations
+    assert zero_report.credited_minutes == {1: 0}
+    assert zero_report.completion_dates == {}
+
+    # Unplaced on already-completed module (executed == required) rejected
+    exec_snapshot = _snapshot((assignment,), executed={1: {1: 120}})
+    m2_lesson = _lesson(1, 1, MON, 9, 301, ((2, 0, 60),))
+    bad_completed_mod = CandidateSchedule(
+        lessons=(m2_lesson,),
+        unplaced=(UnplacedModule(1, 1, 10),),
+    )
+    bad_completed_report = validate_candidate(exec_snapshot, bad_completed_mod)
+    assert not bad_completed_report.valid
+    assert ValidationViolationCode.COVERAGE_MISMATCH in {
+        v.code for v in bad_completed_report.violations
+    }
+    assert ValidationViolationCode.MODULE_MISMATCH in {
+        v.code for v in bad_completed_report.violations
+    }
+
+    # Unplaced on residual == 0 assignment rejected
+    done_snapshot = _snapshot((assignment,), executed={1: {1: 120, 2: 60}})
+    bad_done = CandidateSchedule(lessons=(), unplaced=(UnplacedModule(1, 2, 10),))
+    bad_done_report = validate_candidate(done_snapshot, bad_done)
+    assert not bad_done_report.valid
+    assert ValidationViolationCode.COVERAGE_MISMATCH in {v.code for v in bad_done_report.violations}
+
+
+def test_partial_credit_rejected_when_assignment_has_unplaced_minutes() -> None:
+    single = Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 60),))
+    snapshot = _snapshot((single,))
+    wasted = _lesson(1, 1, MON, 9, 301, ((1, 0, 30),), credit=30)
+    candidate = CandidateSchedule(lessons=(wasted,), unplaced=(UnplacedModule(1, 1, 30),))
+
+    report = validate_candidate(snapshot, candidate)
+    assert not report.valid
+    assert ValidationViolationCode.PARTIAL_CREDIT_VIOLATION in {v.code for v in report.violations}
+
+
+def test_precedence_violated_when_predecessor_has_unplaced_minutes() -> None:
+    source = Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 120),))
+    target = Assignment(2, (10,), 102, 202, frozenset({302}), (ModuleRequirement(2, 1, 60),))
+    target_lesson = _lesson(2, 2, TUE, 9, 302, ((2, 0, 60),))
+
+    # 0-lesson incomplete predecessor -> PRECEDENCE_VIOLATION on editable target
+    snap_zero = replace(_snapshot((source, target)), precedences=((1, 2),))
+    cand_zero = CandidateSchedule(
+        lessons=(target_lesson,),
+        unplaced=(UnplacedModule(1, 1, 120),),
+    )
+    report_zero = validate_candidate(snap_zero, cand_zero)
+    assert ValidationViolationCode.PRECEDENCE_VIOLATION in {v.code for v in report_zero.violations}
+
+    # Partially-placed incomplete predecessor -> PRECEDENCE_VIOLATION on editable target
+    source_partial = _lesson(1, 1, MON, 9, 301, ((1, 0, 60),))
+    cand_partial = CandidateSchedule(
+        lessons=(source_partial, target_lesson),
+        unplaced=(UnplacedModule(1, 1, 60),),
+    )
+    report_partial = validate_candidate(snap_zero, cand_partial)
+    assert ValidationViolationCode.PRECEDENCE_VIOLATION in {
+        v.code for v in report_partial.violations
+    }
+
+    # Protected target lesson remains exempt even when predecessor is incomplete
+    snap_protected = replace(
+        _snapshot((source, target), protected=(target_lesson,)),
+        precedences=((1, 2),),
+    )
+    report_protected = validate_candidate(snap_protected, cand_partial)
+    assert ValidationViolationCode.PRECEDENCE_VIOLATION not in {
+        v.code for v in report_protected.violations
+    }
+    assert report_protected.valid, report_protected.violations
 
 
 def test_w01_w06_serialization_omits_defaults_and_round_trips() -> None:

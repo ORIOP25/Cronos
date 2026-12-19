@@ -93,6 +93,8 @@ class RepairSummary:
         if set(self.incomplete_class_ids) & set(self.completion_dates):
             raise ValueError("Incomplete classes cannot have completion dates.")
         if not self.completion_dates:
+            if not self.incomplete_class_ids:
+                raise ValueError("Empty completion dates require incomplete classes.")
             if self.latest_completion_date is not None:
                 raise ValueError("Empty completion dates must have no latest completion date.")
             if self.classes_after_preferred:
@@ -140,6 +142,8 @@ class CompletionReport:
         if set(self.incomplete_class_ids) & set(self.completion_dates):
             raise ValueError("Incomplete classes cannot have completion dates.")
         if not self.completion_dates:
+            if not self.incomplete_class_ids:
+                raise ValueError("Empty completion dates require incomplete classes.")
             if self.latest_completion_date is not None or self.margin_days is not None:
                 raise ValueError("Empty completion dates must have no latest date or margin.")
             if self.classes_after_preferred:

@@ -289,11 +289,13 @@ def _check_partial_credit(
     lessons: Sequence[ScheduledLesson],
     protected_ids: frozenset[int],
     violations: list[ValidationViolation],
+    *,
+    has_unplaced: bool = False,
 ) -> None:
     editable = [
         lesson for lesson in _ordered_lessons(lessons) if lesson.lesson_id not in protected_ids
     ]
-    for lesson in editable[:-1]:
+    for lesson in editable if has_unplaced else editable[:-1]:
         if lesson.credit_minutes != lesson.period.duration_minutes:
             violations.append(
                 ValidationViolation(
@@ -639,7 +641,21 @@ def _check_precedences(
     by_assignment: dict[int, list[ScheduledLesson]] = defaultdict(list)
     for lesson in candidate.lessons:
         by_assignment[lesson.assignment_id].append(lesson)
+    unplaced_assignments = {entry.assignment_id for entry in candidate.unplaced}
     for source, target in snapshot.precedences:
+        if source in unplaced_assignments:
+            for lesson in by_assignment.get(target, []):
+                if lesson.lesson_id in protected_ids:
+                    continue
+                violations.append(
+                    ValidationViolation(
+                        ValidationViolationCode.PRECEDENCE_VIOLATION,
+                        "A new lesson cannot be placed before an incomplete predecessor unit.",
+                        assignment_id=target,
+                        lesson_id=lesson.lesson_id,
+                    )
+                )
+            continue
         source_lessons = by_assignment.get(source, [])
         if not source_lessons:
             continue
@@ -723,7 +739,9 @@ def validate_candidate(
         lessons = accountable.get(assignment.assignment_id, [])
         unplaced_entries = unplaced_by_assignment.get(assignment.assignment_id, ())
         _check_curriculum(snapshot, assignment, lessons, violations, unplaced=unplaced_entries)
-        _check_partial_credit(lessons, protected_ids, violations)
+        _check_partial_credit(
+            lessons, protected_ids, violations, has_unplaced=bool(unplaced_entries)
+        )
         residual = sum(
             module.required_minutes
             - snapshot.executed_for(assignment.assignment_id).get(module.module_id, 0)
