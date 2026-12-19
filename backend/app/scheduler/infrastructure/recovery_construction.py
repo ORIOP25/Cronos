@@ -42,7 +42,6 @@ from app.scheduler.domain.projection import (
     FutureLesson,
     UnplacedModule,
     project_module_slices,
-    project_unplaced_modules,
 )
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
@@ -61,11 +60,18 @@ from app.scheduler.infrastructure.construction_support import (
     class_day_gap_refused,
 )
 from app.scheduler.infrastructure.constructive import (
+    _deficit_teachers,
     _fairness_key,
+    _fairness_ratios,
     _select_period,
     strict_window_periods,
 )
-from app.scheduler.infrastructure.placement_model import _build_candidate
+from app.scheduler.infrastructure.placement_model import (
+    _baseline_sources,
+    _build_candidate,
+    _module_completed,
+    _pair_published_identities,
+)
 
 
 class _Booking(NamedTuple):
@@ -78,40 +84,23 @@ class _Booking(NamedTuple):
     previous_turns: tuple[tuple[int, int], ...] = ()
 
 
-def _completed_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> dict[int, int]:
-    completed: dict[int, int] = defaultdict(int)
-    for module_id, minutes in snapshot.executed_for(assignment_id).items():
-        completed[module_id] += minutes
-    for lesson in snapshot.protected_lessons:
-        if lesson.assignment_id != assignment_id:
-            continue
-        for slice_ in lesson.slices:
-            completed[slice_.module_id] += slice_.credit_minutes
-    return completed
-
-
 def _build_partial_candidate(
     snapshot: PlanningSnapshot,
     selections: Mapping[int, list[tuple[Period, int, int]]],
 ) -> CandidateSchedule:
-    """Build a partial recovery candidate without modifying placement_model."""
-    protected_ids = {lesson.lesson_id for lesson in snapshot.protected_lessons}
-    used = protected_ids | set(snapshot.reserved_lesson_ids)
-    sources: dict[tuple, int] = {}
-    for lesson in snapshot.baseline_lessons:
-        if lesson.lesson_id not in protected_ids:
-            sources.setdefault(
-                (lesson.assignment_id, lesson.period.start_utc, lesson.period.end_utc),
-                lesson.lesson_id,
-            )
+    """Like ``_build_candidate``, but the tail of each module sequence stays ``unplaced``."""
     lessons: list[ScheduledLesson] = []
     unplaced: list[UnplacedModule] = []
+    used = {lesson.lesson_id for lesson in snapshot.protected_lessons} | set(
+        snapshot.reserved_lesson_ids
+    )
+    sources = _baseline_sources(snapshot)
     for assignment in snapshot.assignments:
         rows = sorted(
             selections.get(assignment.assignment_id, ()),
             key=lambda row: (row[0].school_date, row[0].start_local),
         )
-        completed = _completed_minutes(snapshot, assignment.assignment_id)
+        completed = _module_completed(snapshot, assignment.assignment_id)
         identities = [
             allocate_lesson_identity(assignment.assignment_id, rank, used)
             for rank in range(1, len(rows) + 1)
@@ -133,8 +122,14 @@ def _build_partial_candidate(
             require_complete=False,
         )
         by_lesson: dict[int, list] = defaultdict(list)
+        placed: dict[int, int] = defaultdict(int)
         for slice_ in slices:
             by_lesson[slice_.lesson_id].append(slice_)
+            placed[slice_.module_id] += slice_.credit_minutes
+        for module in sorted(assignment.modules, key=lambda row: (row.sequence, row.module_id)):
+            left = module.required_minutes - completed[module.module_id] - placed[module.module_id]
+            if left > 0:
+                unplaced.append(UnplacedModule(assignment.assignment_id, module.module_id, left))
         for identity, ((period, room_id, credit), future) in zip(
             identities, zip(rows, futures, strict=True), strict=True
         ):
@@ -150,15 +145,7 @@ def _build_partial_candidate(
                     source_lesson_id=source,
                 )
             )
-        unplaced.extend(
-            project_unplaced_modules(
-                assignment.modules,
-                completed_minutes=completed,
-                lessons=futures,
-                assignment_id=assignment.assignment_id,
-            )
-        )
-    combined = (*snapshot.protected_lessons, *lessons)
+    combined = _pair_published_identities(snapshot, (*snapshot.protected_lessons, *lessons))
     ordered = tuple(
         sorted(
             combined,
@@ -323,6 +310,17 @@ class _RecoveryPass:
         self.assignments_by_teacher: dict[int, list[Assignment]] = defaultdict(list)
         for row in self.snapshot.assignments:
             self.assignments_by_teacher[row.teacher_id].append(row)
+        self.deficit_teachers = (
+            _deficit_teachers(
+                self.snapshot,
+                self.periods,
+                self.minimum_teachers,
+                self.longest_presence,
+                {teacher: self.minutes_left(teacher) for teacher in self.assignments_by_teacher},
+            )
+            if self.allow_partial and self.minimum_teachers
+            else frozenset()
+        )
         self.periods_by_date: dict[date, list[Period]] = defaultdict(list)
         for day_period in self.canonical:
             self.periods_by_date[day_period.school_date].append(day_period)
@@ -553,6 +551,12 @@ class _RecoveryPass:
             self.remaining[row.assignment_id] for row in self.assignments_by_teacher[teacher_id]
         )
 
+    def left_fits(self, teacher_id: int, left: int) -> bool:
+        """Minutes left must still split into valid presences, unless the teacher is in deficit."""
+        return teacher_id in self.deficit_teachers or _presence_left_fits(
+            left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
+        )
+
     def next_presence_lesson(
         self, teacher_id: int, later: Period, booked: Sequence[_Booking]
     ) -> tuple[Assignment, int] | None:
@@ -601,12 +605,7 @@ class _RecoveryPass:
                 continue
             booked.append(self.retain(choice[0], later, choice[1]))
             left = self.minutes_left(teacher_id)
-            if self.complies(teacher_id, period.school_date) and (
-                self.allow_partial
-                or _presence_left_fits(
-                    left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
-                )
-            ):
+            if self.complies(teacher_id, period.school_date) and self.left_fits(teacher_id, left):
                 return booked
         for booking in reversed(booked):
             self.undo(booking)
@@ -626,9 +625,7 @@ class _RecoveryPass:
         # valid presences could ever teach.
         credit = min(self.remaining[assignment.assignment_id], period.duration_minutes)
         left = self.minutes_left(teacher_id) - credit
-        if not self.allow_partial and not _presence_left_fits(
-            left, self.minimum_teachers[teacher_id], self.longest_presence[teacher_id]
-        ):
+        if not self.left_fits(teacher_id, left):
             return []
         return [self.retain(assignment, period, room)]
 
@@ -716,13 +713,18 @@ class _RecoveryPass:
         return [item for _key, item in sorted(weighted, key=lambda row: row[0])]
 
     def book_period(self, period, options, scores):
-        extra = {"fair_tiebreak": True} if self.allow_partial and scores is not None else {}
+        # Legacy passes keep the exact legacy call; only partial passes add fairness.
+        fairness = (
+            {"fairness": _fairness_ratios(options, self.class_remaining, self.class_initial)}
+            if self.allow_partial
+            else {}
+        )
         for assignment, room in _select_period(
             options,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
-            **extra,
+            **fairness,
         ):
             for booking in self.book(assignment, period, room):
                 self._ledger.place(booking.assignment, booking.credit)

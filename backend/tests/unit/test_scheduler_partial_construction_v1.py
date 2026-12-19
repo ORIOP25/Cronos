@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, time, timedelta
+from fractions import Fraction
 from time import monotonic
+
+import pytest
 
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
@@ -20,8 +23,17 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.infrastructure import constructive
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
-from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.constructive import (
+    _deficit_teachers,
+    _longest_presences,
+    _minimum_presence_teachers,
+    _period_objective_weights,
+    _select_period,
+    _slots_by_day,
+    construct_schedule,
+)
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
 
@@ -168,12 +180,13 @@ def test_f2_r03_complete_case_with_allow_partial_false_returns_complete_plan() -
     assert validate_candidate(snapshot, legacy).valid
 
 
-def test_f2_r05_shared_teacher_shortage_splits_evenly_unweighted_and_weighted() -> None:
-    # 4 school days * 2 hours/day = 8h (480 min) available.
-    # Shared teacher 201 teaches class 10 (6h = 360 min) and class 20 (6h = 360 min).
-    # Total shortage = 4h (240 min) -> must split 120 min / 120 min evenly.
-    days = _weekdays(MON, 4)
-    hours = (9, 10)
+def test_w04_shared_teacher_shortage_splits_by_ratio_in_generation_and_update() -> None:
+    # 3 school days * 3 hours/day = 9h (540 min) for one shared teacher.
+    # Class 10 owes 600 min and class 20 owes 300 min -> 360 min must stay unplaced.
+    # The larger ratio wins each period, so both classes end with 40% unplaced
+    # (240 / 120). An absolute-balance rule would give 180 / 180.
+    days = _weekdays(MON, 3)
+    hours = (9, 10, 11)
     assignments = (
         Assignment(
             1,
@@ -181,7 +194,7 @@ def test_f2_r05_shared_teacher_shortage_splits_evenly_unweighted_and_weighted() 
             101,
             201,
             frozenset({301, 302}),
-            (ModuleRequirement(1, 1, 180), ModuleRequirement(2, 2, 180)),
+            (ModuleRequirement(1, 1, 300), ModuleRequirement(2, 2, 300)),
         ),
         Assignment(
             2,
@@ -189,7 +202,7 @@ def test_f2_r05_shared_teacher_shortage_splits_evenly_unweighted_and_weighted() 
             102,
             201,
             frozenset({301, 302}),
-            (ModuleRequirement(3, 1, 180), ModuleRequirement(4, 2, 180)),
+            (ModuleRequirement(3, 1, 150), ModuleRequirement(4, 2, 150)),
         ),
     )
     snapshot = PlanningSnapshot(
@@ -211,8 +224,8 @@ def test_f2_r05_shared_teacher_shortage_splits_evenly_unweighted_and_weighted() 
         assert candidate is not None
         report = validate_candidate(snapshot, candidate)
         assert report.valid, report.violations
-        assert report.total_credit_minutes == 480
-        assert _unplaced_by_class(snapshot, candidate) == {10: 120, 20: 120}
+        assert report.total_credit_minutes == 540
+        assert _unplaced_by_class(snapshot, candidate) == {10: 240, 20: 120}
 
         rec = construct_recovery(
             snapshot,
@@ -224,8 +237,8 @@ def test_f2_r05_shared_teacher_shortage_splits_evenly_unweighted_and_weighted() 
         assert rec is not None
         rec_report = validate_candidate(snapshot, rec)
         assert rec_report.valid, rec_report.violations
-        assert rec_report.total_credit_minutes == 480
-        assert _unplaced_by_class(snapshot, rec) == {10: 120, 20: 120}
+        assert rec_report.total_credit_minutes == 540
+        assert _unplaced_by_class(snapshot, rec) == {10: 240, 20: 120}
 
 
 def test_f2_r06_authorization_controls_lessons_after_preferred_end_date() -> None:
@@ -469,3 +482,240 @@ def test_w03_zero_eligible_periods_and_f2_i07_interrupted_return_none() -> None:
         )
         is None
     )
+
+
+def _single_period_snapshot() -> tuple[PlanningSnapshot, tuple[Period, ...]]:
+    days = _weekdays(MON, 1)
+    hours = (9,)
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=MON,
+        preferred_end_date=days[-1],
+        hard_end_date=days[-1],
+        timezone_name=TZ,
+        grid_slots=_grid_slots(hours),
+        assignments=(
+            Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 60),)),
+        ),
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(),
+    )
+    return snapshot, _periods(days, hours)
+
+
+def test_f2_r03_cancel_after_last_period_still_returns_complete_plan_when_not_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot, periods = _single_period_snapshot()
+    state = {"cancel": False}
+    original = constructive._select_period
+
+    def select_then_cancel(*args, **kwargs):
+        result = original(*args, **kwargs)
+        state["cancel"] = True
+        return result
+
+    monkeypatch.setattr(constructive, "_select_period", select_then_cancel)
+
+    candidate = construct_schedule(snapshot, periods, should_cancel=lambda: state["cancel"])
+
+    assert candidate is not None
+    assert candidate.unplaced == ()
+    assert validate_candidate(snapshot, candidate).valid
+
+
+def _option(
+    assignment_id: int, class_ids: tuple[int, ...], teacher_id: int, room: int
+) -> tuple[Assignment, tuple[int, ...]]:
+    assignment = Assignment(
+        assignment_id,
+        class_ids,
+        assignment_id,
+        teacher_id,
+        frozenset({room}),
+        (ModuleRequirement(1, 1, 60),),
+    )
+    return assignment, (room,)
+
+
+def test_w04_fairness_never_beats_lesson_count_in_the_period_model() -> None:
+    # Five high-ratio options (ids 1-5) each clash with two neighbours of the six
+    # low-ratio options (ids 6-11): the class of b_i and the teacher of b_i+1.
+    # Fairness may only order equal-hour solutions, so six lessons beat five.
+    options = [_option(i + 1, (i + 1,), 111 + i, 200 + i) for i in range(5)]
+    options.extend(_option(6 + i, (i + 1,), 110 + i, 210 + i) for i in range(6))
+    fairness = {i: Fraction(1) if i <= 5 else Fraction(1, 2) for i in range(1, 12)}
+
+    selected = _select_period(
+        options, deadline=None, scores={}, fill_admitted=True, fairness=fairness
+    )
+
+    assert {row.assignment_id for row, _room in selected} == set(range(6, 12))
+
+
+def test_w04_equal_fairness_ratio_lets_school_value_decide() -> None:
+    options = [_option(1, (10,), 101, 201), _option(2, (10,), 102, 202)]
+    scores = {(1, 201): (False, 0, 0), (2, 202): (False, 5, 0)}
+    fairness = {1: Fraction(1, 3), 2: Fraction(1, 3)}
+
+    selected = _select_period(
+        options, deadline=None, scores=scores, fill_admitted=True, fairness=fairness
+    )
+
+    assert [row.assignment_id for row, _room in selected] == [2]
+
+
+def test_w04_higher_ratio_wins_when_values_are_equal() -> None:
+    options = [_option(1, (10,), 101, 201), _option(2, (10,), 102, 202)]
+    scores = {(1, 201): (False, 0, 0), (2, 202): (False, 0, 0)}
+    fairness = {1: Fraction(1, 3), 2: Fraction(2, 3)}
+
+    selected = _select_period(
+        options, deadline=None, scores=scores, fill_admitted=True, fairness=fairness
+    )
+
+    assert [row.assignment_id for row, _room in selected] == [2]
+
+
+def test_period_objective_weights_stay_inside_int64_for_a_large_period() -> None:
+    options = [
+        (
+            Assignment(
+                index + 1,
+                (index % 48 + 1,),
+                index + 1,
+                index + 1,
+                frozenset(range(index * 3 + 1, index * 3 + 4)),
+                (ModuleRequirement(1, 1, 60),),
+            ),
+            tuple(range(index * 3 + 1, index * 3 + 4)),
+        )
+        for index in range(300)
+    ]
+    scores = {
+        (assignment.assignment_id, room): (
+            assignment.assignment_id % 7 == 0,
+            (assignment.assignment_id * 37 + room * 11) % 5000 - 2500,
+            assignment.assignment_id % 11,
+        )
+        for assignment, rooms in options
+        for room in rooms
+    }
+    levels = {assignment.assignment_id: assignment.class_ids[0] for assignment, _ in options}
+
+    urgency, fair, fill, priority, count = _period_objective_weights(options, scores, True, levels)
+
+    total_value = sum(abs(value) for _necessary, value, _priority in scores.values())
+    largest_choice = (
+        count + max(urgency.values()) * priority + fill + max(levels.values()) * fair + total_value
+    )
+    chosen = min(48, 300)
+    assert fair > 0
+    assert chosen * largest_choice < 2**62
+    # Without fairness the weights keep their legacy scale.
+    legacy = _period_objective_weights(options, scores, True)
+    assert legacy[1] == 0
+    assert legacy[2] == 2 * total_value + 1
+
+
+def test_w04_unweighted_partial_period_follows_option_order_when_greedy_falls_short() -> None:
+    # Teachers 1-4 and classes 10-12: the greedy fill stops at two lessons and the
+    # resource upper bound is three, so the model repairs it in option order.
+    options = [
+        _option(1, (10,), 101, 201),
+        _option(2, (11,), 101, 202),
+        _option(3, (12,), 102, 203),
+        _option(4, (12,), 103, 204),
+        _option(5, (12,), 104, 205),
+    ]
+    fairness = {row.assignment_id: Fraction(1) for row, _rooms in options}
+
+    selected = _select_period(options, deadline=None, fairness=fairness)
+
+    assert [row.assignment_id for row, _room in selected] == [1, 3]
+
+
+def test_deficit_teachers_name_only_teachers_whose_hours_cannot_all_be_placed() -> None:
+    days = _weekdays(MON, 3)
+    hours = (9, 10)
+    assignments = (
+        # 300 min never splits into 120-minute presences: structural deficit.
+        Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 300),)),
+        # 240 min = two presences and enough capacity: no deficit.
+        Assignment(2, (20,), 102, 202, frozenset({302}), (ModuleRequirement(2, 1, 240),)),
+        # 480 min splits into presences but only 360 min of capacity exist.
+        Assignment(3, (30,), 103, 203, frozenset({303}), (ModuleRequirement(3, 1, 480),)),
+    )
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=MON,
+        preferred_end_date=days[-1],
+        hard_end_date=days[-1],
+        timezone_name=TZ,
+        grid_slots=_grid_slots(hours),
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(),
+        teacher_presence=tuple(
+            TeacherPresenceRule(teacher, minimum_minutes=120, max_gap_minutes=0)
+            for teacher in (201, 202, 203)
+        ),
+    )
+    rules = _minimum_presence_teachers(snapshot)
+    longest = _longest_presences(snapshot, rules, _slots_by_day(snapshot))
+
+    deficit = _deficit_teachers(
+        snapshot,
+        _periods(days, hours),
+        rules,
+        longest,
+        {201: 300, 202: 240, 203: 480},
+    )
+
+    assert deficit == frozenset({201, 203})
+
+
+def test_partial_update_keeps_the_published_identity_of_a_moved_lesson() -> None:
+    days = _weekdays(MON, 3)
+    hours = (9, 10)
+    assignments = (
+        Assignment(1, (10,), 101, 201, frozenset({301}), (ModuleRequirement(1, 1, 120),)),
+        # Class 20 owes 8h but only 6 periods exist: the update is partial.
+        Assignment(2, (20,), 102, 202, frozenset({302}), (ModuleRequirement(2, 1, 480),)),
+    )
+    moved = _lesson(91, 1, days[0], 9, 301, ((1, 0, 60),))
+    kept = _lesson(92, 1, days[0], 10, 301, ((1, 60, 60),))
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        origin=MON,
+        preferred_end_date=days[-1],
+        hard_end_date=days[-1],
+        timezone_name=TZ,
+        grid_slots=_grid_slots(hours),
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(
+            Unavailability(
+                UnavailableResource.TEACHER, 201, normalize_period(days[0], time(9), time(10), TZ)
+            ),
+        ),
+        baseline_lessons=(moved, kept),
+    )
+
+    candidate = construct_recovery(
+        snapshot,
+        _periods(days, hours),
+        deadline=monotonic() + 10.0,
+        allow_partial=True,
+    )
+
+    assert candidate is not None
+    assert validate_candidate(snapshot, candidate).valid
+    class_10 = [row for row in candidate.lessons if row.assignment_id == 1]
+    assert len(class_10) == 2
+    assert any(row.period.school_date != days[0] for row in class_10)
+    assert {row.source_lesson_id for row in class_10} == {91, 92}
+    assert _unplaced_by_class(snapshot, candidate) == {10: 0, 20: 120}

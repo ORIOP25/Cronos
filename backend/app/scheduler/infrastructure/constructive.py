@@ -28,12 +28,14 @@ from app.scheduler.domain.candidate import (
     CandidateSchedule,
     PlanningSnapshot,
     ScheduledLesson,
+    TeacherPresenceRule,
     UnavailableResource,
     allocate_lesson_identity,
     continuous_break_minutes,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.capacity import (
+    aggregate_capacity_check,
     available_rooms,
     canonical_periods,
     eligible_periods,
@@ -218,11 +220,53 @@ def _greedy_period_selection(
     return selected
 
 
+def _deficit_teachers(
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    rules: Mapping[int, TeacherPresenceRule],
+    longest: Mapping[int, int],
+    teacher_minutes: Mapping[int, int],
+) -> frozenset[int]:
+    """Presence-rule teachers whose minutes cannot all be placed (W02).
+
+    Either a proven capacity shortage touches the teacher, one of its units or
+    one of its classes, or its minutes cannot split into valid presences. Only
+    these teachers may end a day with minutes that no valid presence can teach.
+    """
+    check = aggregate_capacity_check(snapshot, periods)
+    short = set(check.teacher_deficits) | {
+        assignment.teacher_id
+        for assignment in snapshot.assignments
+        if assignment.assignment_id in check.deficits
+        or any(class_id in check.class_deficits for class_id in assignment.class_ids)
+    }
+    return frozenset(
+        teacher
+        for teacher, rule in rules.items()
+        if teacher in short
+        or not _presence_left_fits(teacher_minutes.get(teacher, 0), rule, longest[teacher])
+    )
+
+
 def _period_resource_upper_bound(options: list[tuple[Assignment, tuple[int, ...]]]) -> int:
     return min(
         len({class_id for row, _ in options for class_id in row.class_ids}),
         len({row.teacher_id for row, _ in options}),
         len({room for _, available in options for room in available}),
+    )
+
+
+def _fairness_ratio(
+    assignment: Assignment, class_remaining: Mapping[int, int], class_initial: Mapping[int, int]
+) -> Fraction:
+    """Share of the initial balance a unit's neediest class still has to place."""
+    return max(
+        (
+            Fraction(class_remaining[class_id], class_initial[class_id])
+            for class_id in assignment.class_ids
+            if class_initial.get(class_id, 0) > 0
+        ),
+        default=Fraction(0),
     )
 
 
@@ -233,27 +277,45 @@ def _fairness_key(
     class_last_placed: Mapping[int, int],
 ) -> tuple[Fraction, int]:
     """Prioritize classes with the highest remaining/initial ratio, alternating on ties."""
-    ratio = max(
-        (
-            Fraction(class_remaining[class_id], class_initial[class_id])
-            for class_id in assignment.class_ids
-            if class_initial.get(class_id, 0) > 0
-        ),
-        default=Fraction(0),
-    )
     last_turn = min(
         (class_last_placed.get(class_id, 0) for class_id in assignment.class_ids), default=0
     )
-    return (-ratio, last_turn)
+    return (-_fairness_ratio(assignment, class_remaining, class_initial), last_turn)
+
+
+def _fairness_ratios(
+    options: Sequence[tuple[Assignment, tuple[int, ...]]],
+    class_remaining: Mapping[int, int],
+    class_initial: Mapping[int, int],
+) -> dict[int, Fraction]:
+    return {
+        assignment.assignment_id: _fairness_ratio(assignment, class_remaining, class_initial)
+        for assignment, _rooms in options
+    }
+
+
+def _fairness_levels(fairness: Mapping[int, Fraction]) -> dict[int, int]:
+    """Dense rank of the distinct ratios: equal ratios share a level, the neediest is highest."""
+    levels = {ratio: level for level, ratio in enumerate(sorted(set(fairness.values())), 1)}
+    return {identity: levels[ratio] for identity, ratio in fairness.items()}
+
+
+# CP-SAT needs the objective to stay inside int64; a period that would not fit loses fairness.
+_OBJECTIVE_LIMIT = 2**62
 
 
 def _period_objective_weights(
     options: list[tuple[Assignment, tuple[int, ...]]],
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
-    fair_tiebreak: bool = False,
+    fair_levels: Mapping[int, int] | None = None,
 ) -> tuple[dict[int, int], int, int, int, int]:
-    """Keep count, urgency, fill, fairness and school values in their integer scale."""
+    """Keep count, urgency, fill, fairness and school values in their integer scale.
+
+    Each tier outweighs everything below it: necessity and count, urgency, lesson
+    fill, fairness level, school value. Without ``fair_levels`` the scale is the
+    legacy one.
+    """
     total_value = (
         sum(
             abs(value)
@@ -285,13 +347,31 @@ def _period_objective_weights(
     )
     urgency_rank = {priority: len(urgencies) - index for index, priority in enumerate(urgencies)}
     max_rank = len(urgencies)
-    fair_weight = (2 * total_value + 1) if fair_tiebreak else 0
-    fill_weight = (len(options) * fair_weight + 2 * total_value + 1) if fill_admitted else 0
-    priority_weight = len(options) * fill_weight + 2 * total_value + 1
-    priority_bound = len(options) * max_rank * priority_weight + len(options) * fill_weight
-    count_weight = (
-        priority_bound + 2 * total_value + 1 if scores is not None else len(options) ** 2 + 1
+    chosen = _period_resource_upper_bound(options)
+    fair_tiers = (
+        ((2 * total_value + 1, max(fair_levels.values())),)
+        if fair_levels and scores is not None
+        else ()
     )
+    for fair_weight, max_level in (*fair_tiers, (0, 0)):
+        fair_span = chosen * max_level * fair_weight
+        fill_weight = (fair_span + 2 * total_value + 1) if fill_admitted else 0
+        priority_weight = len(options) * fill_weight + fair_span + 2 * total_value + 1
+        priority_bound = (
+            len(options) * max_rank * priority_weight + len(options) * fill_weight + fair_span
+        )
+        count_weight = (
+            priority_bound + 2 * total_value + 1 if scores is not None else len(options) ** 2 + 1
+        )
+        largest_choice = (
+            count_weight
+            + max_rank * priority_weight
+            + fill_weight
+            + max_level * fair_weight
+            + total_value
+        )
+        if chosen * largest_choice < _OBJECTIVE_LIMIT:
+            break
     return urgency_rank, fair_weight, fill_weight, priority_weight, count_weight
 
 
@@ -300,7 +380,7 @@ def _period_repair_model(
     selected: list[tuple[Assignment, int]],
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
-    fair_tiebreak: bool = False,
+    fairness: Mapping[int, Fraction] | None = None,
 ) -> tuple[cp_model.CpModel, dict[tuple, tuple[Assignment, cp_model.IntVar]]]:
     """Build the period model in its original variable and constraint order."""
     model = cp_model.CpModel()
@@ -309,8 +389,9 @@ def _period_repair_model(
     preferred = {(row.assignment_id, room) for row, room in selected}
     choice_variables: list[cp_model.IntVar] = []
     coefficients: list[int] = []
+    fair_levels = _fairness_levels(fairness) if fairness else {}
     urgency_rank, fair_weight, fill_weight, priority_weight, count_weight = (
-        _period_objective_weights(options, scores, fill_admitted, fair_tiebreak)
+        _period_objective_weights(options, scores, fill_admitted, fair_levels)
     )
     for rank, (assignment, available) in enumerate(options):
         for room in available:
@@ -337,7 +418,7 @@ def _period_repair_model(
                     int(necessary) * count_weight
                     + urgency_rank.get(priority, 0) * priority_weight * int(necessary)
                     + fill_weight
-                    + (len(options) - rank) * fair_weight
+                    + fair_levels.get(assignment.assignment_id, 0) * fair_weight
                     + value
                 )
             choice_variables.append(variable)
@@ -393,27 +474,30 @@ def _select_period(
     deadline: float | None,
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None = None,
     fill_admitted: bool = False,
-    fair_tiebreak: bool = False,
+    fairness: Mapping[int, Fraction] | None = None,
 ) -> list[tuple[Assignment, int]]:
     """Fill a period; repair greedy resource choices with a small native model.
 
     With ``fill_admitted`` (relaxed and fill passes) every option the pass admitted
     counts for filling the hour before its value: an admitted option with a negative
     value is still taught rather than left out (T07, T11).
+    ``fairness`` (partial passes) maps each option to the share of its classes' balance
+    still unplaced. It orders only solutions with the same lessons, and the flow matching,
+    which ignores that order, is skipped.
     """
     selected = _greedy_period_selection(options)
     upper = _period_resource_upper_bound(options)
     if scores is None and len(selected) == upper:
         return selected
 
-    if scores is None:
+    if scores is None and fairness is None:
         matched = _flow_selection(options)
         if matched is not None:
             return matched
 
     # ponytail: resolve only this period, without annual placement variables.
     # A construction dead end still falls back to the existing complete search.
-    model, choices = _period_repair_model(options, selected, scores, fill_admitted, fair_tiebreak)
+    model, choices = _period_repair_model(options, selected, scores, fill_admitted, fairness)
     return _solve_period_repair(model, choices, selected, deadline=deadline, scores=scores)
 
 
@@ -562,7 +646,6 @@ class _ConstructionPass:
             identity: residual_minutes(self.snapshot, identity) for identity in self.assignments
         }
         self.initial_remaining = dict(self.remaining)
-        self.class_initial: dict[int, int] = defaultdict(int)
         self.class_last_placed: dict[int, int] = defaultdict(int)
         self._place_turn = 0
         self.cursor = {
@@ -662,7 +745,7 @@ class _ConstructionPass:
                 self.room_pressure[room] += Fraction(
                     self.remaining[identity], len(assignment.eligible_room_ids)
                 )
-        self.class_initial = dict(self.class_remaining)
+        self.class_initial: dict[int, int] = dict(self.class_remaining)
         return True
 
     def initialize_presence(self):
@@ -676,6 +759,17 @@ class _ConstructionPass:
         self.slots_by_day = _slots_by_day(self.snapshot)
         self.longest_presence = _longest_presences(
             self.snapshot, self.presence_rules, self.slots_by_day
+        )
+        self.deficit_teachers = (
+            _deficit_teachers(
+                self.snapshot,
+                self.periods,
+                self.presence_rules,
+                self.longest_presence,
+                self.teacher_remaining,
+            )
+            if self.allow_partial and self.presence_rules
+            else frozenset()
         )
         self.grid_intervals = _grid_intervals_by_day(self.slots_by_day)
         self.periods_by_date: dict[date, list[Period]] = defaultdict(list)
@@ -870,11 +964,12 @@ class _ConstructionPass:
             teacher_id,
             school_date,
             [period for _a, period, _r in self.preview_booked],
-        ) and (
-            self.allow_partial
-            or _presence_left_fits(
-                left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
-            )
+        ) and self.left_fits(teacher_id, left)
+
+    def left_fits(self, teacher_id: int, left: int) -> bool:
+        """Minutes left must still split into valid presences, unless the teacher is in deficit."""
+        return teacher_id in self.deficit_teachers or _presence_left_fits(
+            left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
         )
 
     def next_presence_lesson(self, teacher_id, later):
@@ -916,9 +1011,7 @@ class _ConstructionPass:
             return self.plan_presence_run(assignment, period, room)
         credit = min(self.remaining[assignment.assignment_id], period.duration_minutes)
         left = self.teacher_remaining[teacher_id] - credit
-        if not self.allow_partial and not _presence_left_fits(
-            left, self.presence_rules[teacher_id], self.longest_presence[teacher_id]
-        ):
+        if not self.left_fits(teacher_id, left):
             return None
         return [(assignment, period, room)]
 
@@ -962,13 +1055,13 @@ class _ConstructionPass:
         return tuple(entries)
 
     def build_candidate(self):
-        if _interrupted(self.deadline, self.should_cancel):
-            return None, self._ledger.refused, False
         has_remaining = any(self.remaining.values())
-        if not self.allow_partial and has_remaining:
+        if self.allow_partial and _interrupted(self.deadline, self.should_cancel):
+            return None, self._ledger.refused, False
+        if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
-        if self.allow_partial and not lessons and has_remaining:
+        if has_remaining and not lessons:
             return None, self._ledger.refused, False
         unplaced = self.build_unplaced() if self.allow_partial else ()
         candidate = CandidateSchedule(lessons, unplaced=unplaced)
@@ -1020,13 +1113,18 @@ class _ConstructionPass:
         return options, scores
 
     def place_period(self, period, options, scores):
-        extra = {"fair_tiebreak": True} if self.allow_partial and scores is not None else {}
+        # Legacy passes keep the exact legacy call; only partial passes add fairness.
+        fairness = (
+            {"fairness": _fairness_ratios(options, self.class_remaining, self.class_initial)}
+            if self.allow_partial
+            else {}
+        )
         for assignment, room in _select_period(
             options,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
-            **extra,
+            **fairness,
         ):
             run = self.presence_run(assignment, period, room)
             if run is None:
