@@ -9,23 +9,28 @@ passes pure values here.
 Formulas
 --------
 * A class school day is a grid weekday between ``max(today, start_date)`` and
-  the class's effective end date, not school-blocked, not blocked for that
-  class (for example an FCT internship flow) and with at least one timeslot
-  that is not IMPOSSIBLE for the class. A joint unit uses the intersection of
-  its member classes' school days.
-* ``weeks_left = school_days_left / 5`` and
+  the window end, not school-blocked, not blocked for that class (for example
+  an FCT internship flow) and with at least one timeslot that is not IMPOSSIBLE
+  for the class. A joint unit uses the intersection of its member classes'
+  school days.
+* ``school_days_left`` and pace use the class's effective window: its
+  authorized hard end when the class may go past the preferred end, otherwise
+  its preferred end. ``weeks_left = school_days_left / 5`` and
   ``required_weekly_hours = (remaining_minutes / 60) / weeks_left``. A class
-  with hours to give and zero school days reports ``no_school_days`` and a
-  null pace, never a division by zero (F2-D20/F2-R11).
-* Capacity is the minutes of the weekly grid timeslots on those school days in
-  a window, minus the slots marked IMPOSSIBLE for the class (class capacity)
-  and minus the slots marked IMPOSSIBLE for the teacher on the class's days
-  (teacher capacity). The preferred window ends at ``preferred_end_date`` and
-  the hard window at ``hard_end_date``.
+  with hours to give and zero school days in the hard window reports
+  ``no_school_days`` and a null pace, never a division by zero
+  (F2-D20/F2-R11); an empty class window with hard school days left keeps a
+  null pace but can still fit by the hard end.
+* Class capacity is the minutes of the weekly grid timeslots on the class's
+  school days in a window, minus the slots marked IMPOSSIBLE for the class.
+* Teacher capacity compares the teacher's total remaining demand across all
+  their classes (joint units counted once) with the teacher's slots in the
+  window over the union of their classes' school days, minus slots marked
+  IMPOSSIBLE for the teacher or for every class present on that day.
 * Risk (F2-D22/W15): ``DOES_NOT_FIT`` when a remaining module has no active
-  teacher, the class has hours to give and zero school days, a published
-  version left unplaced minutes for an authorized class, or capacity until the
-  hard end date (class or a teacher's) is below the remaining minutes;
+  teacher, the class has hours to give and zero hard school days, a published
+  version left unplaced minutes for an authorized class, or the class or a
+  teacher capacity until the hard end date is below the remaining demand;
   ``NEEDS_EXTENSION`` when the preferred capacity is short but the hard
   capacity fits; otherwise ``ON_TRACK``. Pace above 35 h/week only sets
   ``above_35_hours`` and never changes the risk (F2-D21/W12).
@@ -58,6 +63,8 @@ _RISK_ORDER = {
     RISK_NEEDS_EXTENSION: 1,
     RISK_ON_TRACK: 2,
 }
+
+_DaysCache = dict[tuple[tuple[int, ...], date], tuple[date, ...]]
 
 
 @dataclass(frozen=True)
@@ -221,16 +228,47 @@ class _TeacherUnit:
         return max(0, self.total_minutes - self.executed_minutes)
 
 
+@dataclass(frozen=True)
+class _ClassEvaluation:
+    class_input: ClassInput
+    subjects: tuple[SubjectProgress, ...]
+    total_minutes: int
+    executed_minutes: int
+    remaining_minutes: int
+    scheduled_minutes: int
+    unplaced_minutes: int
+    missing_minutes: int | None
+    effective_days: tuple[date, ...]
+    preferred_days: tuple[date, ...]
+    hard_days: tuple[date, ...]
+    missing_teacher: bool
+    unplaced_authorized: bool
+
+
+@dataclass(frozen=True)
+class _TeacherCapacity:
+    hard_short: frozenset[int]
+    preferred_short: frozenset[int]
+
+
 def compute_progression(data: ProgressionInput) -> ProgressionResult:
     """Compute the progression report for every class and active teacher."""
     calendar = data.calendar
     slots_by_weekday = _slots_by_weekday(calendar)
     classes_by_id = {item.class_id: item for item in data.classes}
+    days_cache: _DaysCache = {}
     units: dict[tuple[object, ...], _TeacherUnit] = {}
 
-    class_progresses = [
-        _class_progress(data, item, slots_by_weekday, classes_by_id, units)
+    evaluations = [
+        _evaluate_class(data, item, slots_by_weekday, classes_by_id, days_cache, units)
         for item in sorted(data.classes, key=lambda row: row.class_id)
+    ]
+    teacher_capacity = _teacher_capacity_status(
+        data, units, calendar, classes_by_id, slots_by_weekday, days_cache
+    )
+    class_progresses = [
+        _class_progress(calendar, evaluation, teacher_capacity, slots_by_weekday)
+        for evaluation in evaluations
     ]
     teachers = _teacher_progress(data.teachers, units)
     ordered_classes = tuple(
@@ -242,24 +280,24 @@ def compute_progression(data: ProgressionInput) -> ProgressionResult:
     return ProgressionResult(classes=ordered_classes, teachers=teachers)
 
 
-def _class_progress(
+def _evaluate_class(
     data: ProgressionInput,
     class_input: ClassInput,
     slots_by_weekday: Mapping[int, tuple[Slot, ...]],
     classes_by_id: Mapping[int, ClassInput],
+    days_cache: _DaysCache,
     units: dict[tuple[object, ...], _TeacherUnit],
-) -> ClassProgress:
+) -> _ClassEvaluation:
     calendar = data.calendar
     class_id = class_input.class_id
     effective_end = _end_date(calendar, class_input.deadline_authorized)
-    class_days = _eligible_days(calendar, (class_id,), effective_end, slots_by_weekday)
-    preferred_days = _eligible_days(
-        calendar, (class_id,), calendar.preferred_end_date, slots_by_weekday
+    effective_days = _days(calendar, (class_id,), effective_end, slots_by_weekday, days_cache)
+    preferred_days = _days(
+        calendar, (class_id,), calendar.preferred_end_date, slots_by_weekday, days_cache
     )
-    hard_days = _eligible_days(calendar, (class_id,), calendar.hard_end_date, slots_by_weekday)
+    hard_days = _days(calendar, (class_id,), calendar.hard_end_date, slots_by_weekday, days_cache)
 
     subject_progresses: list[SubjectProgress] = []
-    units_total_remaining = 0
     for subject in sorted(class_input.subjects, key=lambda item: (item.name, item.subject_id)):
         module_progresses: list[ModuleProgress] = []
         for module in sorted(subject.modules, key=lambda item: (item.order, item.module_id)):
@@ -271,7 +309,6 @@ def _class_progress(
                 module, teacher, teacher_active, data.has_published_version
             )
             module_progresses.append(module_progress)
-            units_total_remaining += module_progress.remaining_minutes
             if teacher_active and teacher is not None:
                 _record_teacher_unit(
                     calendar,
@@ -281,6 +318,8 @@ def _class_progress(
                     teacher,
                     slots_by_weekday,
                     classes_by_id,
+                    days_cache,
+                    effective_days,
                     units,
                 )
         subject_progresses.append(
@@ -288,75 +327,104 @@ def _class_progress(
         )
 
     subjects = tuple(subject_progresses)
-    total_minutes = sum(item.total_minutes for item in subjects)
-    executed_minutes = sum(item.executed_minutes for item in subjects)
     remaining_minutes = sum(item.remaining_minutes for item in subjects)
-    scheduled_minutes = sum(item.scheduled_minutes for item in subjects)
     unplaced_minutes = sum(item.unplaced_minutes for item in subjects)
-    missing_minutes = (
-        None
-        if not data.has_published_version
-        else sum(item.missing_minutes or 0 for item in subjects)
-    )
-
-    school_days_left = len(class_days)
-    weeks_left = school_days_left / 5.0
-    required_weekly_hours = _weekly_pace(remaining_minutes, school_days_left)
-    no_school_days = remaining_minutes > 0 and school_days_left == 0
-    above_35_hours = required_weekly_hours is not None and required_weekly_hours > ABOVE_35_HOURS
-
-    risk_causes: list[str] = []
     missing_teacher = any(
         module.remaining_minutes > 0 and not module.teacher_active
         for subject in subjects
         for module in subject.modules
     )
-    if missing_teacher:
-        risk_causes.append(CAUSE_MODULE_WITHOUT_TEACHER)
-    if no_school_days:
-        risk_causes.append(CAUSE_NO_SCHOOL_DAYS)
-
-    class_capacity_short = False
-    teacher_capacity_short = False
-    if school_days_left > 0 and remaining_minutes > 0:
-        class_capacity_short = (
-            _class_capacity(calendar, hard_days, class_id, slots_by_weekday) < remaining_minutes
-        )
-        teacher_capacity_short = _teacher_capacity_short(
-            calendar,
-            subjects,
-            class_id,
-            hard_days,
-            slots_by_weekday,
-        )
-        if class_capacity_short:
-            risk_causes.append(CAUSE_CLASS_WITHOUT_FREE_HOURS)
-        if teacher_capacity_short:
-            risk_causes.append(CAUSE_TEACHER_WITHOUT_FREE_HOURS)
-
     unplaced_authorized = (
         data.has_published_version
         and class_input.deadline_authorized
         and unplaced_minutes > 0
         and remaining_minutes > 0
     )
-    if missing_teacher or no_school_days or unplaced_authorized:
-        risk_status = RISK_DOES_NOT_FIT
-    elif class_capacity_short or teacher_capacity_short:
+    return _ClassEvaluation(
+        class_input=class_input,
+        subjects=subjects,
+        total_minutes=sum(item.total_minutes for item in subjects),
+        executed_minutes=sum(item.executed_minutes for item in subjects),
+        remaining_minutes=remaining_minutes,
+        scheduled_minutes=sum(item.scheduled_minutes for item in subjects),
+        unplaced_minutes=unplaced_minutes,
+        missing_minutes=(
+            None
+            if not data.has_published_version
+            else sum(item.missing_minutes or 0 for item in subjects)
+        ),
+        effective_days=effective_days,
+        preferred_days=preferred_days,
+        hard_days=hard_days,
+        missing_teacher=missing_teacher,
+        unplaced_authorized=unplaced_authorized,
+    )
+
+
+def _class_progress(
+    calendar: ProgressionCalendar,
+    evaluation: _ClassEvaluation,
+    teacher_capacity: _TeacherCapacity,
+    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
+) -> ClassProgress:
+    class_input = evaluation.class_input
+    class_id = class_input.class_id
+    subjects = evaluation.subjects
+    remaining_minutes = evaluation.remaining_minutes
+    preferred_days = evaluation.preferred_days
+    hard_days = evaluation.hard_days
+    school_days_left = len(evaluation.effective_days)
+    weeks_left = school_days_left / 5.0
+    required_weekly_hours = _weekly_pace(remaining_minutes, school_days_left)
+    no_school_days = remaining_minutes > 0 and not hard_days
+    above_35_hours = required_weekly_hours is not None and required_weekly_hours > ABOVE_35_HOURS
+
+    risk_causes: list[str] = []
+    if evaluation.missing_teacher:
+        risk_causes.append(CAUSE_MODULE_WITHOUT_TEACHER)
+    if no_school_days:
+        risk_causes.append(CAUSE_NO_SCHOOL_DAYS)
+
+    remaining_teacher_ids = {
+        module.teacher_id
+        for subject in subjects
+        for module in subject.modules
+        if module.remaining_minutes > 0 and module.teacher_id is not None and module.teacher_active
+    }
+    class_capacity_short = False
+    teacher_hard_short = False
+    if remaining_minutes > 0 and hard_days:
+        class_capacity_short = (
+            _class_capacity(calendar, hard_days, class_id, slots_by_weekday) < remaining_minutes
+        )
+        teacher_hard_short = bool(remaining_teacher_ids & teacher_capacity.hard_short)
+        if class_capacity_short:
+            risk_causes.append(CAUSE_CLASS_WITHOUT_FREE_HOURS)
+        if teacher_hard_short:
+            risk_causes.append(CAUSE_TEACHER_WITHOUT_FREE_HOURS)
+
+    if (
+        evaluation.missing_teacher
+        or no_school_days
+        or evaluation.unplaced_authorized
+        or class_capacity_short
+        or teacher_hard_short
+    ):
         risk_status = RISK_DOES_NOT_FIT
     elif remaining_minutes == 0:
         risk_status = RISK_ON_TRACK
-    elif _fits_by_preferred(
-        calendar,
-        subjects,
-        class_id,
-        remaining_minutes,
-        preferred_days,
-        slots_by_weekday,
-    ):
-        risk_status = RISK_ON_TRACK
     else:
-        risk_status = RISK_NEEDS_EXTENSION
+        class_fits_preferred = (
+            bool(preferred_days)
+            and _class_capacity(calendar, preferred_days, class_id, slots_by_weekday)
+            >= remaining_minutes
+        )
+        teacher_fits_preferred = not (remaining_teacher_ids & teacher_capacity.preferred_short)
+        risk_status = (
+            RISK_ON_TRACK
+            if class_fits_preferred and teacher_fits_preferred
+            else RISK_NEEDS_EXTENSION
+        )
 
     return ClassProgress(
         class_id=class_id,
@@ -367,12 +435,12 @@ def _class_progress(
         deadline_authorized=class_input.deadline_authorized,
         no_school_days=no_school_days,
         above_35_hours=above_35_hours,
-        total_minutes=total_minutes,
-        executed_minutes=executed_minutes,
+        total_minutes=evaluation.total_minutes,
+        executed_minutes=evaluation.executed_minutes,
         remaining_minutes=remaining_minutes,
-        scheduled_minutes=scheduled_minutes,
-        missing_minutes=missing_minutes,
-        unplaced_minutes=unplaced_minutes,
+        scheduled_minutes=evaluation.scheduled_minutes,
+        missing_minutes=evaluation.missing_minutes,
+        unplaced_minutes=evaluation.unplaced_minutes,
         school_days_left=school_days_left,
         weeks_left=weeks_left,
         required_weekly_hours=required_weekly_hours,
@@ -435,6 +503,8 @@ def _record_teacher_unit(
     teacher: TeacherRef,
     slots_by_weekday: Mapping[int, tuple[Slot, ...]],
     classes_by_id: Mapping[int, ClassInput],
+    days_cache: _DaysCache,
+    effective_days: tuple[date, ...],
     units: dict[tuple[object, ...], _TeacherUnit],
 ) -> None:
     if module.joint_unit_key is not None:
@@ -450,12 +520,11 @@ def _record_teacher_unit(
             for class_id in member_ids
         )
         end = _end_date(calendar, authorized)
-        school_days = len(_eligible_days(calendar, member_ids, end, slots_by_weekday))
+        school_days = len(_days(calendar, member_ids, end, slots_by_weekday, days_cache))
         class_ids = {class_input.class_id, *member_ids}
     else:
         key = ("class", class_input.class_id, subject.subject_id, module.module_id)
-        end = _end_date(calendar, class_input.deadline_authorized)
-        school_days = len(_eligible_days(calendar, (class_input.class_id,), end, slots_by_weekday))
+        school_days = len(effective_days)
         class_ids = {class_input.class_id}
 
     existing = units.get(key)
@@ -472,6 +541,93 @@ def _record_teacher_unit(
     existing.executed_minutes = max(existing.executed_minutes, module.executed_minutes)
     existing.school_days = min(existing.school_days, school_days)
     existing.class_ids |= class_ids
+
+
+def _teacher_capacity_status(
+    data: ProgressionInput,
+    units: Mapping[tuple[object, ...], _TeacherUnit],
+    calendar: ProgressionCalendar,
+    classes_by_id: Mapping[int, ClassInput],
+    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
+    days_cache: _DaysCache,
+) -> _TeacherCapacity:
+    """Compare each teacher's total demand with their capacity over all their classes."""
+    by_teacher: dict[int, list[_TeacherUnit]] = defaultdict(list)
+    for unit in units.values():
+        teacher = data.teachers.get(unit.teacher_id)
+        if teacher is None or not teacher.active:
+            continue
+        by_teacher[unit.teacher_id].append(unit)
+    hard_short: set[int] = set()
+    preferred_short: set[int] = set()
+    for teacher_id, teacher_units in by_teacher.items():
+        demand = sum(unit.remaining_minutes for unit in teacher_units)
+        if demand <= 0:
+            continue
+        class_ids = tuple(
+            sorted(
+                {
+                    class_id
+                    for unit in teacher_units
+                    for class_id in unit.class_ids
+                    if class_id in classes_by_id
+                }
+            )
+        )
+        if not class_ids:
+            continue
+        hard_capacity = _teacher_window_capacity(
+            calendar,
+            class_ids,
+            calendar.hard_end_date,
+            slots_by_weekday,
+            days_cache,
+            teacher_id,
+        )
+        if hard_capacity < demand:
+            hard_short.add(teacher_id)
+            continue
+        preferred_capacity = _teacher_window_capacity(
+            calendar,
+            class_ids,
+            calendar.preferred_end_date,
+            slots_by_weekday,
+            days_cache,
+            teacher_id,
+        )
+        if preferred_capacity < demand:
+            preferred_short.add(teacher_id)
+    return _TeacherCapacity(frozenset(hard_short), frozenset(preferred_short))
+
+
+def _teacher_window_capacity(
+    calendar: ProgressionCalendar,
+    class_ids: tuple[int, ...],
+    end: date,
+    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
+    days_cache: _DaysCache,
+    teacher_id: int,
+) -> int:
+    """Teacher slots on the union of their classes' school days, minus impossibilities."""
+    class_day_sets: dict[int, set[date]] = {}
+    union_days: set[date] = set()
+    for class_id in class_ids:
+        class_days = set(_days(calendar, (class_id,), end, slots_by_weekday, days_cache))
+        class_day_sets[class_id] = class_days
+        union_days.update(class_days)
+    teacher_impossible = calendar.teacher_impossible_slots.get(teacher_id, frozenset())
+    total = 0
+    for day in sorted(union_days):
+        present_classes = [class_id for class_id in class_ids if day in class_day_sets[class_id]]
+        for slot in slots_by_weekday.get(day.weekday(), ()):
+            if slot.slot_id in teacher_impossible:
+                continue
+            if any(
+                slot.slot_id not in calendar.class_impossible_slots.get(class_id, frozenset())
+                for class_id in present_classes
+            ):
+                total += slot.minutes
+    return total
 
 
 def _teacher_progress(
@@ -516,47 +672,6 @@ def _teacher_progress(
     return tuple(sorted(progresses, key=lambda item: (item.teacher_name, item.teacher_id)))
 
 
-def _teacher_capacity_short(
-    calendar: ProgressionCalendar,
-    subjects: tuple[SubjectProgress, ...],
-    class_id: int,
-    days: tuple[date, ...],
-    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
-) -> bool:
-    demand_by_teacher: dict[int, int] = defaultdict(int)
-    for subject in subjects:
-        for module in subject.modules:
-            if (
-                module.remaining_minutes > 0
-                and module.teacher_id is not None
-                and module.teacher_active
-            ):
-                demand_by_teacher[module.teacher_id] += module.remaining_minutes
-    return any(
-        _teacher_capacity(calendar, days, class_id, teacher_id, slots_by_weekday) < demand
-        for teacher_id, demand in demand_by_teacher.items()
-    )
-
-
-def _fits_by_preferred(
-    calendar: ProgressionCalendar,
-    subjects: tuple[SubjectProgress, ...],
-    class_id: int,
-    remaining_minutes: int,
-    preferred_days: tuple[date, ...],
-    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
-) -> bool:
-    if remaining_minutes == 0:
-        return True
-    if not preferred_days:
-        return False
-    if _class_capacity(calendar, preferred_days, class_id, slots_by_weekday) < remaining_minutes:
-        return False
-    return not _teacher_capacity_short(
-        calendar, subjects, class_id, preferred_days, slots_by_weekday
-    )
-
-
 def _end_date(calendar: ProgressionCalendar, authorized: bool) -> date:
     return calendar.hard_end_date if authorized else calendar.preferred_end_date
 
@@ -574,6 +689,19 @@ def _slots_by_weekday(calendar: ProgressionCalendar) -> dict[int, tuple[Slot, ..
     for slot in calendar.slots:
         grouped[slot.weekday].append(slot)
     return {weekday: tuple(rows) for weekday, rows in grouped.items()}
+
+
+def _days(
+    calendar: ProgressionCalendar,
+    class_ids: tuple[int, ...],
+    end: date,
+    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
+    days_cache: _DaysCache,
+) -> tuple[date, ...]:
+    key = (class_ids, end)
+    if key not in days_cache:
+        days_cache[key] = _eligible_days(calendar, class_ids, end, slots_by_weekday)
+    return days_cache[key]
 
 
 def _eligible_days(
@@ -619,21 +747,4 @@ def _class_capacity(
         for day in days
         for slot in slots_by_weekday.get(day.weekday(), ())
         if slot.slot_id not in impossible
-    )
-
-
-def _teacher_capacity(
-    calendar: ProgressionCalendar,
-    days: tuple[date, ...],
-    class_id: int,
-    teacher_id: int,
-    slots_by_weekday: Mapping[int, tuple[Slot, ...]],
-) -> int:
-    class_impossible = calendar.class_impossible_slots.get(class_id, frozenset())
-    teacher_impossible = calendar.teacher_impossible_slots.get(teacher_id, frozenset())
-    return sum(
-        slot.minutes
-        for day in days
-        for slot in slots_by_weekday.get(day.weekday(), ())
-        if slot.slot_id not in class_impossible and slot.slot_id not in teacher_impossible
     )

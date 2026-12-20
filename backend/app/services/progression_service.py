@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import date, datetime
 
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +36,12 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.progress import load_active_version_id, load_executed_minutes
-from app.scheduler.infrastructure.snapshot import _load_blocked_dates, _resolve_grid_blocks
+from app.scheduler.infrastructure.snapshot import (
+    _load_blocked_dates,
+    _load_constraint_policy,
+    _resolve_grid_blocks,
+)
+from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
 
 _ClassSubjectKey = tuple[int, int]  # (class_id, subject_id)
@@ -57,16 +61,16 @@ async def get_progression(
     today: date | None = None,
 ) -> schemas.ProgressionRead:
     """Return the progression report of the active school year for one school."""
+    resolved_today = today or await school_today(db, organization_id)
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     if year is None:
         return schemas.ProgressionRead(
             school_year_id=None,
-            today=today or date.today(),
+            today=resolved_today,
             is_estimate=True,
         )
-    school_today = today or _school_today(year)
     year_start = year.start_date.year
-    slots = await _load_slots(db, organization_id, school_today)
+    slots = await _load_slots(db, organization_id, resolved_today)
     blocked_dates, class_blocked_dates = await _load_blocked_dates(db, organization_id, year_start)
     class_impossible = await _load_impossible_slots(
         db,
@@ -79,6 +83,10 @@ async def get_progression(
         organization_id,
         models.Availability.teacher_id,
         models.Availability,
+    )
+    constraint_policy = await _load_constraint_policy(db, organization_id)
+    teacher_impossible = _merge_teacher_unavailability(
+        teacher_impossible, constraint_policy.teacher_unavailable_timeslots
     )
     teachers = await _load_teachers(db, organization_id)
     classes = await _load_classes(db, organization_id, year_start)
@@ -94,7 +102,7 @@ async def get_progression(
         organization_id,
         year.id,
         active_version_id,
-        school_today,
+        resolved_today,
         assignment_info,
     )
     authorized_ids = await _authorized_class_ids(db, organization_id, year.id)
@@ -118,7 +126,7 @@ async def get_progression(
         for class_row in sorted(classes.values(), key=lambda row: row.id)
     )
     calendar = ProgressionCalendar(
-        today=school_today,
+        today=resolved_today,
         start_date=year.start_date,
         preferred_end_date=year.preferred_end_date or year.hard_end_date,
         hard_end_date=year.hard_end_date,
@@ -136,15 +144,17 @@ async def get_progression(
             has_published_version=has_published_version,
         )
     )
-    return _to_schema(year, school_today, has_published_version, result)
+    return _to_schema(year, resolved_today, has_published_version, result)
 
 
-def _school_today(year: models.SchedulerSchoolYear) -> date:
-    try:
-        zone = ZoneInfo(year.timezone)
-    except (ZoneInfoNotFoundError, TypeError, ValueError):
-        zone = UTC
-    return datetime.now(zone).date()
+def _merge_teacher_unavailability(
+    base: dict[int, frozenset[int]],
+    pairs,
+) -> dict[int, frozenset[int]]:
+    merged = {teacher_id: set(slots) for teacher_id, slots in base.items()}
+    for teacher_id, timeslot_id in pairs:
+        merged.setdefault(teacher_id, set()).add(timeslot_id)
+    return {teacher_id: frozenset(slots) for teacher_id, slots in merged.items()}
 
 
 async def _load_slots(

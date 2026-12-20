@@ -405,9 +405,13 @@ def test_classes_sort_by_risk_then_name() -> None:
         hard=date(2026, 1, 16),
         slots=_weekly_slots(per_day=1),
     )
+    teachers = {
+        TEACHER_ID: TeacherRef(TEACHER_ID, "Ana Silva", True),
+        2: TeacherRef(2, "Bia Costa", True),
+    }
     classes = (
         _class(1, (_module(required_minutes=300),), name="A"),
-        _class(2, (_module(required_minutes=450),), name="Z"),
+        _class(2, (_module(required_minutes=450, teacher_id=2),), name="Z"),
         _class(
             3,
             (_module(required_minutes=60, teacher_id=None),),
@@ -415,7 +419,7 @@ def test_classes_sort_by_risk_then_name() -> None:
         ),
     )
 
-    result = _run(calendar, classes)
+    result = _run(calendar, classes, teachers=teachers)
 
     assert [item.class_name for item in result.classes] == ["M", "Z", "A"]
     assert [item.risk_status for item in result.classes] == [
@@ -432,3 +436,70 @@ def test_empty_school_returns_empty_result() -> None:
 
     assert result.classes == ()
     assert result.teachers == ()
+
+
+def test_unauthorized_class_between_preferred_and_hard_needs_extension() -> None:
+    calendar = _calendar(
+        first=date(2026, 1, 5),
+        preferred=date(2026, 1, 9),
+        hard=date(2026, 1, 23),
+        today=date(2026, 1, 12),
+    )
+    classes = (_class(1, (_module(required_minutes=300),)),)
+
+    result = _run(calendar, classes)
+
+    progression_class = result.classes[0]
+    assert progression_class.no_school_days is False
+    assert CAUSE_NO_SCHOOL_DAYS not in progression_class.risk_causes
+    assert progression_class.school_days_left == 0
+    assert progression_class.required_weekly_hours is None
+    assert progression_class.risk_status == RISK_NEEDS_EXTENSION
+
+
+def test_teacher_capacity_aggregates_demand_across_classes() -> None:
+    first = date(2026, 1, 5)
+    hard = date(2026, 3, 13)
+    calendar = _calendar(
+        first=first,
+        preferred=hard,
+        hard=hard,
+        slots=_weekly_slots(minutes=600),
+    )
+    classes = tuple(
+        _class(class_id, (_module(required_minutes=300 * 60),)) for class_id in (1, 2, 3)
+    )
+
+    result = _run(calendar, classes)
+
+    assert len(result.classes) == 3
+    for progression_class in result.classes:
+        assert progression_class.remaining_minutes == 300 * 60
+        assert progression_class.risk_status == RISK_DOES_NOT_FIT
+        assert CAUSE_TEACHER_WITHOUT_FREE_HOURS in progression_class.risk_causes
+        assert CAUSE_CLASS_WITHOUT_FREE_HOURS not in progression_class.risk_causes
+
+
+def test_authorized_class_with_unplaced_minutes_does_not_fit() -> None:
+    calendar = _calendar(
+        first=date(2026, 1, 5),
+        preferred=date(2026, 1, 9),
+        hard=date(2026, 1, 16),
+        slots=_weekly_slots(per_day=3),
+    )
+    classes = (
+        _class(
+            1,
+            (_module(required_minutes=600, unplaced_minutes=600),),
+            authorized=True,
+        ),
+    )
+
+    result = _run(calendar, classes, has_published_version=True)
+
+    progression_class = result.classes[0]
+    assert progression_class.deadline_authorized is True
+    assert progression_class.unplaced_minutes == 600
+    assert progression_class.risk_status == RISK_DOES_NOT_FIT
+    assert CAUSE_NO_SCHOOL_DAYS not in progression_class.risk_causes
+    assert CAUSE_CLASS_WITHOUT_FREE_HOURS not in progression_class.risk_causes

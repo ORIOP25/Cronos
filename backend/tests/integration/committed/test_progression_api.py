@@ -9,7 +9,11 @@ import pytest
 from app import models
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.infrastructure.jobs import enqueue_generation
-from app.scheduler.infrastructure.models import SchedulerVersionUnplacedV1
+from app.scheduler.infrastructure.models import (
+    SchedulerLessonLogV1,
+    SchedulerLessonSliceV1,
+    SchedulerVersionUnplacedV1,
+)
 from app.scheduler.infrastructure.progress import record_execution
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
@@ -19,7 +23,9 @@ from tests._support.db_fixtures import (
     test_engine,
 )
 from tests._support.scheduler_v1 import (
+    add_lesson,
     add_version,
+    lesson_interval,
     seed_generatable_school,
     seed_v1_assignment,
 )
@@ -196,6 +202,18 @@ class TestProgressionEndpoint:
             clerk_org_id="s9_iso_org_b",
             module_minutes=120,
         )
+        today = date.today()
+        seed_a.year.start_date = today - timedelta(days=14)
+        seed_a.year.preferred_end_date = today + timedelta(days=180)
+        seed_a.year.hard_end_date = today + timedelta(days=200)
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed_a.organization.id,
+                day_of_week=0,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+            )
+        )
         version_a = await add_version(db_session, seed_a, status="ACTIVE")
         db_session.add(
             SchedulerVersionUnplacedV1(
@@ -236,6 +254,190 @@ class TestProgressionEndpoint:
         class_a = next(item for item in body_a["classes"] if item["class_id"] == seed_a.class_.id)
         assert class_a["deadline_authorized"] is True
         assert class_a["unplaced_minutes"] == 600
+        assert class_a["risk_status"] == "DOES_NOT_FIT"
+        assert "NO_SCHOOL_DAYS" not in class_a["risk_causes"]
+        assert "CLASS_WITHOUT_FREE_HOURS" not in class_a["risk_causes"]
+
+    async def test_future_scheduled_excludes_completed_logs_and_counts_withdrawn(
+        self,
+        async_client,
+        db_session,
+    ):
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_logs_admin",
+            clerk_org_id="s9_logs_org",
+            module_minutes=300,
+        )
+        today = date.today()
+        seed.year.start_date = today - timedelta(days=14)
+        seed.year.preferred_end_date = today + timedelta(days=180)
+        seed.year.hard_end_date = today + timedelta(days=200)
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed.organization.id,
+                day_of_week=0,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+            )
+        )
+        version = await add_version(db_session, seed, status="ACTIVE")
+        unit_key = f"A:{seed.assignment.id}"
+        completed_start, completed_end = lesson_interval(today, 8, 60)
+        completed = await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="completed-log",
+            school_date=today,
+            start=completed_start,
+            end=completed_end,
+            credit_minutes=60,
+            teaching_unit_key=unit_key,
+        )
+        withdrawn_date = today + timedelta(days=7)
+        withdrawn_start, withdrawn_end = lesson_interval(withdrawn_date, 8, 60)
+        withdrawn = await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="withdrawn-log",
+            school_date=withdrawn_date,
+            start=withdrawn_start,
+            end=withdrawn_end,
+            credit_minutes=60,
+            teaching_unit_key=unit_key,
+        )
+        db_session.add_all(
+            [
+                SchedulerLessonSliceV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=completed.id,
+                    module_id=seed.module.id,
+                    offset_minutes=0,
+                    minutes=60,
+                ),
+                SchedulerLessonSliceV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=withdrawn.id,
+                    module_id=seed.module.id,
+                    offset_minutes=0,
+                    minutes=60,
+                ),
+            ]
+        )
+        now = datetime.now(UTC)
+        db_session.add_all(
+            [
+                SchedulerLessonLogV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=completed.id,
+                    status="COMPLETED",
+                    revision=1,
+                    logged_by_membership_id=seed.membership.id,
+                    logged_at=now,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                SchedulerLessonLogV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=withdrawn.id,
+                    status="OCCURRENCE",
+                    revision=1,
+                    logged_by_membership_id=seed.membership.id,
+                    logged_at=now,
+                    created_at=now,
+                    updated_at=now,
+                    withdrawn_at=now,
+                ),
+            ]
+        )
+        await db_session.commit()
+
+        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_logs_admin"))
+        assert response.status_code == 200
+        body = response.json()
+        assert body["is_estimate"] is False
+        class_row = next(item for item in body["classes"] if item["class_id"] == seed.class_.id)
+        assert class_row["scheduled_minutes"] == 60
+        assert class_row["missing_minutes"] == 240
+        assert class_row["subjects"][0]["modules"][0]["scheduled_minutes"] == 60
+
+    async def test_inactive_teacher_membership_flags_module_without_teacher(
+        self,
+        async_client,
+        db_session,
+    ):
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_inactive_admin",
+            clerk_org_id="s9_inactive_org",
+            module_minutes=600,
+        )
+        today = date.today()
+        seed.year.start_date = today - timedelta(days=14)
+        seed.year.preferred_end_date = today + timedelta(days=180)
+        seed.year.hard_end_date = today + timedelta(days=200)
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed.organization.id,
+                day_of_week=0,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+            )
+        )
+        teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+        membership = await db_session.get(
+            models.OrganizationMembership, teacher.organization_membership_id
+        )
+        membership.lifecycle_status = models.MembershipLifecycleStatus.archived
+        await db_session.commit()
+
+        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_inactive_admin"))
+        assert response.status_code == 200
+        body = response.json()
+        class_row = next(item for item in body["classes"] if item["class_id"] == seed.class_.id)
+        assert class_row["risk_status"] == "DOES_NOT_FIT"
+        assert "MODULE_WITHOUT_TEACHER" in class_row["risk_causes"]
+        assert class_row["subjects"][0]["modules"][0]["teacher_active"] is False
+        assert body["teachers"] == []
+
+    async def test_configuration_error_maps_to_validation_error(
+        self,
+        async_client,
+        db_session,
+    ):
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_cfg_admin",
+            clerk_org_id="s9_cfg_org",
+        )
+        timeslot = models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=0,
+            start_time=time(9, 0),
+            end_time=time(10, 0),
+        )
+        db_session.add(timeslot)
+        await db_session.flush()
+        db_session.add(
+            models.Constraint(
+                organization_id=seed.organization.id,
+                rule_type=models.ConstraintType.lock_time,
+                class_id=seed.class_.id,
+                subject_id=seed.subject.id,
+                timeslot_id=timeslot.id,
+            )
+        )
+        await db_session.commit()
+
+        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_cfg_admin"))
+        assert response.status_code == 422
+        assert "LOCKED_TIMESLOT_UNSUPPORTED" in response.text
 
     async def test_non_direction_member_is_forbidden(
         self,
