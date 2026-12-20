@@ -276,6 +276,10 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
             [row.teacher_id, row.lunch_required, row.minimum_minutes, row.max_gap_minutes]
             for row in snapshot.teacher_presence
         ]
+    if snapshot.teacher_lunch_days:
+        payload["teacher_lunch_days"] = sorted(
+            [teacher_id, day.isoformat()] for teacher_id, day in snapshot.teacher_lunch_days
+        )
     if snapshot.home_rooms:
         payload["home_rooms"] = [[row.class_id, row.room_id] for row in snapshot.home_rooms]
     if snapshot.authorized_after_preferred_class_ids is not None:
@@ -324,6 +328,9 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
             for row in data.get("teacher_presence", ())
         ),
         home_rooms=tuple(HomeRoom(row[0], row[1]) for row in data.get("home_rooms", ())),
+        teacher_lunch_days=frozenset(
+            (row[0], date.fromisoformat(row[1])) for row in data.get("teacher_lunch_days", ())
+        ),
         lunch_rule=(
             None
             if data.get("lunch_rule") is None

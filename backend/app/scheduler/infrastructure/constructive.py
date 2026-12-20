@@ -885,7 +885,13 @@ class _ConstructionPass:
             )
             < self.snapshot.lunch_rule.minimum_minutes
             for key in keys
-            if not (key[0] == "teacher" and key[1] in self.dispensed_teachers)
+            if not (
+                key[0] == "teacher"
+                and (
+                    key[1] in self.dispensed_teachers
+                    or (key[1], school_date) in self.snapshot.teacher_lunch_days
+                )
+            )
         ):
             return ()
         rooms = tuple(

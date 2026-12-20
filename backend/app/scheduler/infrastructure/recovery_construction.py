@@ -455,7 +455,13 @@ class _RecoveryPass:
             lunch = self.snapshot.lunch_rule
             if (
                 lunch is not None
-                and not (kind == "teacher" and identity in self.dispensed_teachers)
+                and not (
+                    kind == "teacher"
+                    and (
+                        identity in self.dispensed_teachers
+                        or (identity, period.school_date) in self.snapshot.teacher_lunch_days
+                    )
+                )
                 and continuous_break_minutes(
                     (*self.occupancy[key], _local_interval(period)),
                     lunch,

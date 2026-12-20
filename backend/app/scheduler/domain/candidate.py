@@ -667,6 +667,7 @@ class PlanningSnapshot:
     reserved_lesson_ids: frozenset[int] = frozenset()
     priority_weights: PriorityWeights | None = None
     authorized_after_preferred_class_ids: frozenset[int] | None = None
+    teacher_lunch_days: frozenset[tuple[int, date]] = frozenset()
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -752,6 +753,11 @@ class PlanningSnapshot:
             raise ValueError("Only non-default presence rules belong to a snapshot.")
         if any(type(identity) is not int or identity <= 0 for identity in self.reserved_lesson_ids):
             raise ValueError("Reserved lesson identities must be positive integers.")
+        if any(
+            type(teacher_id) is not int or teacher_id <= 0 or type(day) is not date
+            for teacher_id, day in self.teacher_lunch_days
+        ):
+            raise ValueError("Teacher lunch days must be (teacher ID, date) pairs.")
         claim_ids = {claim_id for claim_id, _ in self.open_debt_minutes.items()}
         if claim_ids != set(self.claim_assignments):
             raise ValueError("Every open debt claim needs its assignment.")
@@ -808,6 +814,16 @@ class PlanningSnapshot:
         """Teachers whose presence rule dispenses the school lunch break (D06)."""
         return frozenset(
             rule.teacher_id for rule in self.teacher_presence if not rule.lunch_required
+        )
+
+    def lunch_waived(self, teacher_id: int, school_date: date) -> bool:
+        """True when the school lunch window does not apply to this teacher on this date.
+
+        The teacher either dispenses lunch (D06) or chose their own lunch interval
+        for the day (W08); that interval is already forbidden in ``unavailable``.
+        """
+        return (teacher_id, school_date) in self.teacher_lunch_days or (
+            teacher_id in self.lunch_dispensed_teacher_ids
         )
 
     def blocked_on(self, class_id: int, school_date: date) -> bool:

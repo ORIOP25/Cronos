@@ -55,11 +55,13 @@ WEDNESDAY = (2, period(2).start_local, period(2).end_local)
 SIGNATURES = {10: MONDAY, 11: TUESDAY, 12: WEDNESDAY}
 
 
-def test_an_impossible_block_is_hard_unavailability_for_every_matching_period():
+def test_a_blank_block_of_a_submitted_class_is_hard_for_every_matching_period():
     periods = (period(0), period(1))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(UnavailableResource.CLASS, [(1, 10, -1)], calendar)
+    hard, soft = _preference_unavailability(
+        UnavailableResource.CLASS, [(1, 11, 2, 1)], calendar, submitted={1: None}
+    )
 
     assert [row.period for row in hard] == [periods[0]]
     assert all(row.resource_type is UnavailableResource.CLASS for row in hard)
@@ -67,21 +69,28 @@ def test_an_impossible_block_is_hard_unavailability_for_every_matching_period():
     assert soft == []
 
 
-def test_an_avoid_block_is_soft_unavailability():
+def test_an_additional_block_is_soft_unavailability():
     periods = (period(0), period(1))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(UnavailableResource.CLASS, [(1, 10, 0)], calendar)
+    hard, soft = _preference_unavailability(
+        UnavailableResource.CLASS, [(1, 10, 0, 1), (1, 11, 2, 1)], calendar, submitted={1: None}
+    )
 
     assert hard == []
     assert [row.period for row in soft] == [periods[0]]
 
 
-def test_a_preferred_block_makes_the_other_periods_soft():
+def test_lessons_marks_cover_the_preferred_blocks_and_the_others_are_soft():
     periods = (period(0), period(1), period(2))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(UnavailableResource.CLASS, [(1, 10, 2)], calendar)
+    hard, soft = _preference_unavailability(
+        UnavailableResource.CLASS,
+        [(1, 10, 2, 1), (1, 11, 0, 1), (1, 12, 0, 1)],
+        calendar,
+        submitted={1: None},
+    )
 
     assert hard == []
     assert {row.period for row in soft} == {periods[1], periods[2]}
@@ -92,7 +101,7 @@ def test_extra_preferred_timeslots_feed_the_preferred_rule():
     calendar = _calendar(periods, SIGNATURES)
 
     hard, soft = _preference_unavailability(
-        UnavailableResource.TEACHER, [], calendar, extra_preferred=[(3, 10)]
+        UnavailableResource.TEACHER, [], calendar, submitted={}, extra_preferred=[(3, 10)]
     )
 
     assert hard == []
@@ -104,7 +113,9 @@ def test_an_unknown_timeslot_is_ignored():
     periods = (period(0),)
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(UnavailableResource.CLASS, [(1, 99, -1)], calendar)
+    hard, soft = _preference_unavailability(
+        UnavailableResource.CLASS, [(1, 99, 2, 1)], calendar, submitted={}
+    )
 
     assert hard == []
     assert soft == []

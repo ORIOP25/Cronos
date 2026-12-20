@@ -4,7 +4,8 @@ Each test returns the schema to ``head`` in a ``finally`` block so a failure
 never leaves the shared test database on an intermediate revision.
 """
 
-from datetime import time
+import asyncio
+from datetime import date, time, timedelta
 from itertools import count
 
 import pytest
@@ -12,8 +13,13 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from alembic import command
+from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import UnavailableResource
+from app.scheduler.domain.constraint_policy import SchoolConstraintPolicy
+from app.scheduler.infrastructure.snapshot import _load_unavailability
 from scripts import audit_database_integrity
-from tests._support.db_fixtures import _alembic_config, sync_test_engine
+from tests._support.db_fixtures import TestingSessionLocal, _alembic_config, sync_test_engine
+from tests.unit.test_scheduler_snapshot_preferences_v1 import _calendar
 
 pytestmark = pytest.mark.postgresql
 
@@ -623,3 +629,117 @@ def test_downgrade_restores_the_four_level_schema(clean_database):
     assert class_rows[slots[0]] == PREFERRED
     assert all(class_rows[slots[i]] == IMPOSSIBLE for i in range(1, 10))
     assert empty_rows == 0  # a resource without a proposal gets no rows
+
+
+# --- S2: the engine reads converted marks like the four levels before (F3-R33, F3-R19) ---
+
+
+def _old_preference_unavailability(resource_type, scores, calendar, extra_preferred=()):
+    """The four-level reader of origin/main 6686bcdf, kept as the oracle for F3-I08."""
+    rows = tuple(scores)
+    preferred = {}
+    for resource_id, timeslot_id, score in rows:
+        if score == PREFERRED:
+            preferred.setdefault(resource_id, set()).add(timeslot_id)
+    for resource_id, timeslot_id in extra_preferred:
+        preferred.setdefault(resource_id, set()).add(timeslot_id)
+    hard, soft = set(), set()
+    for resource_id, timeslot_id, score in rows:
+        signature = calendar.signature_by_timeslot.get(timeslot_id)
+        if signature is None:
+            continue
+        target = hard if score == IMPOSSIBLE else soft if score == AVOID else None
+        if target is not None:
+            target.update(
+                (resource_type, resource_id, period.school_date, period.start_local)
+                for period in calendar.periods_by_signature.get(signature, ())
+            )
+    for resource_id, timeslot_ids in preferred.items():
+        for period in calendar.periods:
+            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            matching = calendar.timeslots_by_signature.get(signature)
+            if matching and matching.isdisjoint(timeslot_ids):
+                soft.add((resource_type, resource_id, period.school_date, period.start_local))
+    return hard, soft
+
+
+def _keys(rows):
+    return {
+        (row.resource_type, row.resource_id, row.period.school_date, row.period.start_local)
+        for row in rows
+    }
+
+
+def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        pref = school.add_teacher("pref")
+        plain = school.add_teacher("plain")
+        constrained = school.add_teacher("constrained")
+        neutral = school.add_teacher("neutral")
+        school.teacher_rows(pref, {0: PREFERRED, 1: NEUTRAL, 2: AVOID, 3: IMPOSSIBLE})
+        school.teacher_rows(plain, {0: NEUTRAL, 1: AVOID, 2: IMPOSSIBLE})
+        school.preferred_constraint(constrained, 3)
+        school.teacher_rows(neutral, dict.fromkeys(range(10), NEUTRAL))
+        class_pref = school.add_class("10A")
+        class_plain = school.add_class("10B")
+        school.class_rows(class_pref, {0: PREFERRED, 1: AVOID, 2: IMPOSSIBLE})
+        school.class_rows(class_plain, {0: AVOID, 1: IMPOSSIBLE})
+        old_teacher_rows = connection.execute(
+            text("SELECT teacher_id, timeslot_id, score FROM public.availability")
+        ).all()
+        old_class_rows = connection.execute(
+            text("SELECT class_id, timeslot_id, score FROM public.class_availability")
+        ).all()
+        slots = connection.execute(
+            text(
+                "SELECT id, day_of_week, start_time, end_time FROM public.timeslot "
+                "WHERE organization_id = :o"
+            ),
+            {"o": school.organization_id},
+        ).all()
+        return school, constrained, old_teacher_rows, old_class_rows, slots
+
+    async def load_new(school, constrained, calendar):
+        async with TestingSessionLocal() as session:
+            return await _load_unavailability(
+                session,
+                school.organization_id,
+                constraints=SchoolConstraintPolicy(
+                    teacher_preferred_timeslots=frozenset({(constrained, school.slots[3])})
+                ),
+                calendar=calendar,
+                lunch_rule=None,
+                timezone_name="Europe/Lisbon",
+            )
+
+    try:
+        school, constrained, old_teacher, old_class, slots = _upgrade_from_previous(seed)
+        signatures = {row.id: (row.day_of_week, row.start_time, row.end_time) for row in slots}
+        periods = tuple(
+            normalize_period(
+                date(2026, 9, 7) + timedelta(days=week * 7 + day), start, end, "Europe/Lisbon"
+            )
+            for week in range(2)
+            for day, start, end in sorted(set(signatures.values()))
+        )
+        calendar = _calendar(periods, signatures)
+        new_hard, new_soft, lunch_days = asyncio.run(load_new(school, constrained, calendar))
+    finally:
+        command.upgrade(_alembic_config(), "head")
+
+    teacher_hard, teacher_soft = _old_preference_unavailability(
+        UnavailableResource.TEACHER,
+        old_teacher,
+        calendar,
+        extra_preferred=[(constrained, school.slots[3])],
+    )
+    class_hard, class_soft = _old_preference_unavailability(
+        UnavailableResource.CLASS, old_class, calendar
+    )
+    # Hard and soft sets of every teacher and class equal those of the four levels.
+    assert _keys(new_hard) == teacher_hard | class_hard
+    assert _keys(new_soft) - _keys(new_hard) == (teacher_soft | class_soft) - (
+        teacher_hard | class_hard
+    )
+    assert lunch_days == frozenset()

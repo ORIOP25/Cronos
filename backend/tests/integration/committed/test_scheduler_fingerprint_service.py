@@ -583,7 +583,7 @@ async def test_class_subject_requirements_include_scheduler_inputs_and_ignore_ot
     ]
     assert first.snapshot["module_accounting"][0]["id"] == module.id
     assert first.snapshot["teacher_availability"] == [
-        {"teacher_id": teacher.id, "timeslot_id": slot.id, "score": 2}
+        {"teacher_id": teacher.id, "timeslot_id": slot.id, "score": 2, "week": 1}
     ]
     assert first.snapshot["calendar_events"] == []
 

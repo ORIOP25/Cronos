@@ -211,6 +211,9 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
             for row in snapshot.teacher_presence
         )
         result = f"{result}|presence:{rules}"
+    if snapshot.teacher_lunch_days:
+        days = ",".join(f"{teacher}:{day}" for teacher, day in sorted(snapshot.teacher_lunch_days))
+        result = f"{result}|teacher_lunch:{days}"
     return result
 
 
@@ -799,11 +802,13 @@ def _lunch_overlap_terms(rows, option_start, option_end):
     return terms, blocked
 
 
-def _add_resource_lunch(state, resource, rows) -> list[tuple[Any, int, int]]:
+def _add_resource_lunch(state, resource, rows, *, required=True) -> list[tuple[Any, int, int]]:
     """Add one free-option per resource and return ``(flag, start, end)`` options.
 
     The presence minimum reuses these options to designate one free lunch choice
-    that splits the day; a resource with no free option is infeasible.
+    that splits the day; a required resource with no free option is infeasible.
+    A resource that is not required (a teacher on a day with their own lunch) only
+    exposes the options to the presence minimum.
     """
     model = state.model
     rule = state.snapshot.lunch_rule
@@ -830,6 +835,8 @@ def _add_resource_lunch(state, resource, rows) -> list[tuple[Any, int, int]]:
         for term in terms:
             model.Add(flag + term <= 1)
         options.append((flag, option_start, option_end))
+    if not required:
+        return options
     if options:
         model.Add(sum(flag for flag, _start, _end in options) >= 1)
     else:
@@ -844,19 +851,22 @@ def _add_lunch(state: _ScopeState) -> dict[tuple[str, int, date], list[tuple[Any
     a lesson overlapping it is placed, so at least one option must remain free.
     Protected lessons can block an option permanently; a resource with no free
     option makes the window infeasible instead of silently ignoring the rule.
-    A teacher dispensed from lunch is skipped; classes always keep the rule.
+    A teacher dispensed from lunch is skipped; a teacher with their own lunch that
+    day keeps no school-window requirement; classes always keep the rule.
     """
-    rule = state.snapshot.lunch_rule
+    snapshot = state.snapshot
+    rule = snapshot.lunch_rule
     if rule is None:
         return {}
-    dispensed = state.snapshot.lunch_dispensed_teacher_ids
+    dispensed = snapshot.lunch_dispensed_teacher_ids
     by_resource = _lunch_resource_rows(state)
     lunch_options_by_resource: dict[tuple[str, int, date], list[tuple[Any, int, int]]] = {}
     for (kind, resource_id, school_date), rows in sorted(by_resource.items()):
         if kind == "teacher" and resource_id in dispensed:
             continue
+        own_lunch = kind == "teacher" and (resource_id, school_date) in snapshot.teacher_lunch_days
         lunch_options_by_resource[(kind, resource_id, school_date)] = _add_resource_lunch(
-            state, (kind, resource_id, school_date), rows
+            state, (kind, resource_id, school_date), rows, required=not own_lunch
         )
     return lunch_options_by_resource
 

@@ -26,7 +26,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 
-VALIDATOR_VERSION = "v8"
+VALIDATOR_VERSION = "v9"
 
 
 class ValidationViolationCode(StrEnum):
@@ -333,13 +333,13 @@ def _check_lunch(
 ) -> None:
     """Reject any class or teacher without a continuous break inside the window.
 
-    A teacher whose presence rule dispenses the lunch break is exempt; classes
-    always keep the school lunch rule (D06).
+    A teacher whose presence rule dispenses the lunch break, or who chose their own
+    lunch for that day (W08), is exempt; classes always keep the school lunch rule
+    (D06).
     """
     rule = snapshot.lunch_rule
     if rule is None:
         return
-    dispensed = {row.teacher_id for row in snapshot.teacher_presence if not row.lunch_required}
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     occupied: dict[tuple[str, int, date], list[tuple[int, int]]] = defaultdict(list)
     for lesson in candidate.lessons:
@@ -354,8 +354,8 @@ def _check_lunch(
         for class_id in assignment.class_ids:
             occupied[("class", class_id, lesson.period.school_date)].append(interval)
         occupied[("teacher", teacher_id, lesson.period.school_date)].append(interval)
-    for (resource_type, resource_id, _), intervals in sorted(occupied.items()):
-        if resource_type == "teacher" and resource_id in dispensed:
+    for (resource_type, resource_id, school_date), intervals in sorted(occupied.items()):
+        if resource_type == "teacher" and snapshot.lunch_waived(resource_id, school_date):
             continue
         if continuous_break_minutes(intervals, rule) < rule.minimum_minutes:
             violations.append(

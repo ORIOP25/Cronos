@@ -249,7 +249,7 @@ class _Compaction:
     ) -> bool:
         rule = self._snapshot.lunch_rule
         if rule is None or (
-            kind == TEACHER and identity in self._snapshot.lunch_dispensed_teacher_ids
+            kind == TEACHER and self._snapshot.lunch_waived(identity, lesson.period.school_date)
         ):
             return True
         intervals = self._intervals_after(kind, identity, lesson, new_interval)

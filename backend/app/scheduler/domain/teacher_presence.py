@@ -12,14 +12,17 @@ No clock, database, solver or environment access lives here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
-from app.scheduler.domain.calendar import Period
+from app.scheduler.domain.availability_marks import alternation_week
+from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     LunchRule,
     PlanningSnapshot,
     TeacherPresenceRule,
+    Unavailability,
     UnavailableResource,
 )
 from app.scheduler.domain.capacity import canonical_periods, residual_minutes
@@ -61,6 +64,46 @@ class PresenceSlot:
             raise ValueError("A presence slot must have a positive duration.")
         if type(self.possible) is not bool:
             raise ValueError("The possible flag must be a boolean.")
+
+
+def teacher_lunch_blocks(
+    preferences: Iterable[tuple[int, int, int, time]],
+    alternation_starts: Mapping[int, date | None],
+    school_dates: Iterable[date],
+    lunch_rule: LunchRule | None,
+    timezone_name: str,
+) -> tuple[tuple[Unavailability, ...], frozenset[tuple[int, date]]]:
+    """A teacher's own lunch (W08): the forbidden interval and the days it replaces the window.
+
+    ``preferences`` holds ``(teacher_id, weekday, week, start_time)``. The interval
+    lasts the school rule's minimum and starts at ``start_time`` on every school
+    date of that weekday whose alternation week matches. Without a school lunch
+    rule the preference does nothing.
+    """
+    if lunch_rule is None:
+        return (), frozenset()
+    minimum = timedelta(minutes=lunch_rule.minimum_minutes)
+    dates = tuple(school_dates)
+    blocks: list[Unavailability] = []
+    days: set[tuple[int, date]] = set()
+    for teacher_id, weekday, week, start in sorted(preferences):
+        end = (datetime.combine(date.min, start) + minimum).time()
+        if end <= start:
+            continue
+        for day in dates:
+            if (
+                day.weekday() == weekday
+                and alternation_week(day, alternation_starts.get(teacher_id)) == week
+            ):
+                blocks.append(
+                    Unavailability(
+                        UnavailableResource.TEACHER,
+                        teacher_id,
+                        normalize_period(day, start, end, timezone_name),
+                    )
+                )
+                days.add((teacher_id, day))
+    return tuple(blocks), frozenset(days)
 
 
 def lunch_options(
