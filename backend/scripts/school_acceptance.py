@@ -2551,22 +2551,45 @@ def _pick_trial_teacher(teachers: Sequence[Any]) -> Any:
     )
 
 
-async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace) -> dict[str, Any]:
+async def _run_phase_2_checks(
+    loaded: _LoadedSchool,
+    config: argparse.Namespace,
+    metrics: dict[str, Any],
+    timings: dict[str, float],
+    memory: dict[str, float],
+    progress: dict[str, str],
+) -> dict[str, Any]:
     phase_started = perf_counter()
-    metrics: dict[str, Any] = {}
-    timings: dict[str, float] = {}
-    memory: dict[str, float] = {}
 
+    progress["step"] = "set_generation_dates"
     metrics["generation_dates"] = await _set_generation_dates(loaded, config)
     metrics["opening_hours_unmatched_keys"] = loaded.opening_hours_unmatched_keys
     metrics["opening_hours_unmatched_hours"] = loaded.opening_hours_unmatched_hours
+
+    progress["step"] = "retype_sala_rooms_to_normal"
     rooms_retyped = await _retype_sala_rooms_to_normal(loaded)
     metrics["rooms_retyped_to_normal"] = rooms_retyped
 
+    progress["step"] = "progression_hours_cross_check"
+    early_progression, _ = await _read_progression(loaded)
+    early_cross_check = cross_check_progression_hours(
+        early_progression.classes,
+        loaded.dsd_minutes_by_class,
+        loaded.given_minutes_by_class,
+    )
+    metrics["dsd_sumarios_cross_check"] = early_cross_check
+    metrics["dsd_sumarios_mismatches"] = early_cross_check["mismatch_count"]
+    _require(
+        early_cross_check["mismatch_count"] == 0,
+        f"Progression hours mismatch DSD/Sumarios: {early_cross_check['mismatches'][:5]}",
+    )
+
+    progress["step"] = "round_1_generation"
     round_1_job = await _run_generation(loaded, idempotency_key="phase2-round-1")
     timings["generation_round_1_s"] = round_1_job["seconds"]
     memory["round_1_peak_before_mib"] = round_1_job["peak_before_mib"]
     memory["round_1_peak_after_mib"] = round_1_job["peak_after_mib"]
+    progress["step"] = "round_1_proposal_metrics"
     round_1_metrics = await _proposal_metrics(loaded, version_id=round_1_job["version_id"])
     round_1_metrics.update(
         {
@@ -2581,10 +2604,12 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["round_1_unplaced_minutes"] = round_1_metrics["unplaced"]["total_minutes"]
     metrics["round_1_classes_with_unplaced"] = round_1_metrics["unplaced"]["classes_with_unplaced"]
 
+    progress["step"] = "round_1_approval"
     approval_1 = await _approve_proposal(loaded, round_1_job["proposal_id"])
     timings["approval_round_1_s"] = approval_1["seconds"]
     active_version_id = approval_1["active_version_id"]
 
+    progress["step"] = "round_1_progression"
     progression, progression_s = await _read_progression(loaded)
     timings["progression_1_s"] = progression_s
     risk_1 = summarize_progression_risk(progression)
@@ -2593,14 +2618,18 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["progression_above_35_hours_after_round_1"] = risk_1["classes_above_35_hours"]
     metrics["progression_is_estimate_after_round_1"] = risk_1["is_estimate"]
 
+    progress["step"] = "round_2_eligibility"
     unplaced_class_ids = await _unplaced_class_ids(loaded, version_id=active_version_id)
     metrics["round_2_authorized_classes"] = len(unplaced_class_ids)
     if unplaced_class_ids:
+        progress["step"] = "round_2_authorization"
         await _authorize_classes(loaded, unplaced_class_ids)
+        progress["step"] = "round_2_generation"
         round_2_job = await _run_generation(loaded, idempotency_key="phase2-round-2")
         timings["generation_round_2_s"] = round_2_job["seconds"]
         memory["round_2_peak_before_mib"] = round_2_job["peak_before_mib"]
         memory["round_2_peak_after_mib"] = round_2_job["peak_after_mib"]
+        progress["step"] = "round_2_proposal_metrics"
         round_2_metrics = await _proposal_metrics(loaded, version_id=round_2_job["version_id"])
         round_2_metrics.update(
             {
@@ -2610,6 +2639,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
                 "authorized_class_ids": unplaced_class_ids,
             }
         )
+        progress["step"] = "round_2_approval"
         approval_2 = await _approve_proposal(loaded, round_2_job["proposal_id"])
         timings["approval_round_2_s"] = approval_2["seconds"]
         active_version_id = approval_2["active_version_id"]
@@ -2620,6 +2650,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         metrics["round_2_classes_with_unplaced"] = round_2_metrics["unplaced"][
             "classes_with_unplaced"
         ]
+        progress["step"] = "round_2_progression"
         progression, progression_s = await _read_progression(loaded)
         timings["progression_2_s"] = progression_s
         risk_2 = summarize_progression_risk(progression)
@@ -2630,6 +2661,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     else:
         metrics["round_2"] = {"skipped": "no_unplaced_classes"}
 
+    progress["step"] = "final_progression_hours_cross_check"
     sample = sample_progression(progression.classes, progression.teachers)
     cross_check = cross_check_progression_hours(
         progression.classes,
@@ -2644,6 +2676,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         f"Progression hours mismatch DSD/Sumarios: {cross_check['mismatches'][:5]}",
     )
 
+    progress["step"] = "scheduled_lesson_teacher_check"
     substitution = await _lesson_teacher_check(loaded, version_id=active_version_id)
     _require(
         substitution["mismatch_count"] == 0,
@@ -2653,6 +2686,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["ho03_scheduled_lessons_checked"] = substitution["checked"]
     metrics["ho03_scheduled_teacher_mismatches"] = substitution["mismatch_count"]
 
+    progress["step"] = "ho03_trial"
     trial_teacher = _pick_trial_teacher(progression.teachers)
     teacher_id = int(_field(trial_teacher, "teacher_id"))
     remaining_minutes = int(_field(trial_teacher, "remaining_minutes"))
@@ -2738,6 +2772,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["ho03_trial_teacher_unplaced_minutes"] = teacher_unplaced_minutes
     metrics["ho03_trial_lessons_checked"] = trial_substitution["checked"]
 
+    progress["step"] = "complete"
     memory["process_peak_mib"] = peak_memory_mib()
     timings["phase_2_total_s"] = perf_counter() - phase_started
     return {
@@ -2750,15 +2785,56 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
 
 async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
     """Run Phase 2 generation acceptance checks against a real PostgreSQL instance."""
-    loaded = await _load_school(config, label="P2", prefix="p2")
+    metrics: dict[str, Any] = {}
+    timings: dict[str, float] = {}
+    memory: dict[str, float] = {}
+    progress: dict[str, str] = {"step": "load_school"}
+    loaded: _LoadedSchool | None = None
+    failure: BaseException | None = None
+    report: dict[str, Any] = {}
     try:
-        report = await _run_phase_2_checks(loaded, config)
+        loaded = await _load_school(config, label="P2", prefix="p2")
+        progress["step"] = "phase_2_checks"
+        report = await _run_phase_2_checks(
+            loaded,
+            config,
+            metrics,
+            timings,
+            memory,
+            progress,
+        )
+    except BaseException as exc:
+        failure = exc
+        raise
     finally:
-        await loaded.engine.dispose()
-        await loaded.bootstrap_engine.dispose()
-
-    report_path = loaded.output_dir / f"acceptance-phase-{config.phase}.json"
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            if loaded is not None:
+                await loaded.engine.dispose()
+                await loaded.bootstrap_engine.dispose()
+        finally:
+            output_dir = loaded.output_dir if loaded is not None else config.output_dir
+            report_path = output_dir / f"acceptance-phase-{config.phase}.json"
+            if failure is not None:
+                report = {
+                    "phase": config.phase,
+                    "metrics": metrics,
+                    "timings_s": timings,
+                    "memory_mib": memory,
+                    "failed_at": progress["step"],
+                    "error": f"{type(failure).__name__}: {failure}",
+                }
+            try:
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(
+                    json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+            except OSError as exc:
+                if failure is None:
+                    raise
+                print(
+                    f"Failed to write phase 2 acceptance report {report_path}: {exc}",
+                    file=sys.stderr,
+                )
 
     if config.expected_json is not None:
         expected = json.loads(config.expected_json.read_text(encoding="utf-8"))

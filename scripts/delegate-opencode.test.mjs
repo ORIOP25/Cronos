@@ -2,14 +2,16 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
   buildOpencodeArgs,
+  countNewCommits,
   extractSessionAndReply,
   formatReport,
   parseArgs,
+  quoteForShell,
 } from './delegate-opencode.mjs'
 
 const SCRIPT_PATH = new URL('./delegate-opencode.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
@@ -38,23 +40,52 @@ test('parseArgs throws on missing required flags', () => {
   assert.throws(() => parseArgs(['--brief', 'C:/repo/brief.md']), /--worktree/)
 })
 
-test('buildOpencodeArgs builds headless run args with default deepseek model and optional session', () => {
-  assert.deepEqual(buildOpencodeArgs({}), [
+test('buildOpencodeArgs builds headless run args with worktree dir, default model, and optional session', () => {
+  assert.deepEqual(buildOpencodeArgs({ worktree: 'C:/repo/wt' }), [
     'run',
     '--format', 'json',
     '--auto',
+    '--dir', 'C:/repo/wt',
     '--model', 'opencode-go/deepseek-v4.1-flash',
   ])
   assert.deepEqual(buildOpencodeArgs({
+    worktree: 'C:/repo/wt',
     session: 'sess_abc',
     model: 'opencode-go/deepseek-v4.1-flash',
   }), [
     'run',
     '--format', 'json',
     '--auto',
+    '--dir', 'C:/repo/wt',
     '--session', 'sess_abc',
     '--model', 'opencode-go/deepseek-v4.1-flash',
   ])
+})
+
+test('quoteForShell quotes args with spaces or shell metacharacters when shell is true', () => {
+  assert.deepEqual(
+    quoteForShell(['run', '--dir', 'C:/repo/my worktree'], true),
+    ['run', '--dir', '"C:/repo/my worktree"'],
+  )
+  assert.deepEqual(
+    quoteForShell(['run', '--dir', 'C:/repo/a&b'], true),
+    ['run', '--dir', '"C:/repo/a&b"'],
+  )
+  assert.deepEqual(
+    quoteForShell(['run', '--dir', 'C:/repo/wt'], true),
+    ['run', '--dir', 'C:/repo/wt'],
+  )
+  assert.deepEqual(
+    quoteForShell(['run', '--dir', 'C:/repo/my worktree'], false),
+    ['run', '--dir', 'C:/repo/my worktree'],
+  )
+})
+
+test('countNewCommits reports unknown when HEAD is unavailable before or after', () => {
+  const head = '1234567890abcdef1234567890abcdef12345678'
+  assert.equal(countNewCommits('C:/repo/wt', '(unavailable)', head), 'unknown')
+  assert.equal(countNewCommits('C:/repo/wt', head, '(unavailable)'), 'unknown')
+  assert.equal(countNewCommits('C:/repo/wt', head, head), 0)
 })
 
 test('extractSessionAndReply parses JSONL events and preserves last text reply', () => {
@@ -109,6 +140,27 @@ test('formatReport writes compact markdown with session and log pointer', () => 
   assert.match(md, /Status: DONE/)
 })
 
+test('formatReport reports new commits in worktree with short SHAs', () => {
+  const md = formatReport({
+    status: 'OK',
+    exitCode: 0,
+    durationMs: 1000,
+    sessionId: 'ses_99',
+    worktree: 'C:/repo/wt',
+    briefPath: 'C:/repo/brief.md',
+    logPath: 'C:/repo/out/log.txt',
+    gitStatus: '',
+    gitLog: '',
+    gitDiffStat: '',
+    newCommits: 2,
+    beforeHead: '1234567890abcdef1234567890abcdef12345678',
+    afterHead: 'abcdef1234567890abcdef1234567890abcdef12',
+    reply: 'Status: DONE',
+  })
+
+  assert.match(md, /New commits in worktree: 2 \(1234567\.\.abcdef1\)/)
+})
+
 test('CLI --dry-run writes report.md without invoking opencode', () => {
   const temp = mkdtempSync(join(tmpdir(), 'cronos-delegate-'))
   try {
@@ -128,9 +180,13 @@ test('CLI --dry-run writes report.md without invoking opencode', () => {
     const reportPath = join(outDir, 'report.md')
     assert.equal(existsSync(reportPath), true)
     assert.match(stdout, /DRY_RUN/)
+    const preview = readFileSync(join(outDir, 'log.txt'), 'utf8')
+    assert.ok(preview.includes(`--dir ${resolve(temp)}`))
     const report = readFileSync(reportPath, 'utf8')
+    assert.ok(report.includes(`--dir ${resolve(temp)}`))
     assert.match(report, /Status: DRY_RUN/)
     assert.match(report, /ses_dry/)
+    assert.match(report, /New commits in worktree:/)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

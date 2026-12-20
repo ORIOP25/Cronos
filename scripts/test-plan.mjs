@@ -161,6 +161,8 @@ const RULES = [
     matches: (path) => path.startsWith(`${FRONTEND}test/`) || /^(frontend\/)?scripts\/[^/]+\.test\.mjs$/.test(path),
     jobs: ['frontend'],
   },
+  // A local agent tool: CI never runs it, and its tests run in the frontend job.
+  { label: 'ferramentas locais', matches: (path) => path === 'scripts/delegate-opencode.mjs', jobs: ['frontend'] },
   { label: 'specs de browser', matches: (path) => BROWSER_SPEC.test(path), specs: (path) => [path.slice('frontend/'.length)] },
   ...Object.entries(AREAS).map(([name, area]) => ({
     label: name,
