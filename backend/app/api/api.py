@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     analytics,
+    buildings,
     classes,
     client_errors,
     contact,
@@ -53,6 +54,10 @@ api_router.include_router(
     tags=["Aulas Conjuntas"],
 )
 api_router.include_router(rooms.router, prefix="/rooms", tags=["Salas"])
+api_router.include_router(buildings.router, prefix="/buildings", tags=["Edifícios"])
+api_router.include_router(
+    buildings.class_router, prefix="/classes", tags=["Dias da Turma no Edifício"]
+)
 api_router.include_router(room_types.router, prefix="/room-types", tags=["Tipos de Sala"])
 api_router.include_router(timeslots.router, prefix="/timeslots", tags=["timeslots"])
 api_router.include_router(scheduler.router, prefix="/scheduler", tags=["Scheduler"])

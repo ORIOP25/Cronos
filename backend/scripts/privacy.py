@@ -56,6 +56,8 @@ def _administrative_sessions():
 # fail the contract check instead of silently changing export/erase semantics.
 PRIVACY_TABLES = {
     "course": "delete",
+    "school_building": "delete",
+    "class_building_day": "delete",
     "grid_version": "delete",
     "organization_grid_settings": "delete",
     "organization_membership": "delete",

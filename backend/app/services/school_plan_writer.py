@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.core.auth import Actor
 from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
-from app.services import external_codes, joint_lesson_service, member_service
+from app.services import building_service, external_codes, joint_lesson_service, member_service
 from app.services import school_plan_diff_policy as diff
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.room_type_service import resolve_active_room_type
@@ -315,6 +315,7 @@ async def _write_classes(
         ).all()
     )
     course_subjects: set[tuple[int, int]] = set()
+    default_building = await building_service.resolve_building(db, organization_id, None)
     for file_class in comparison.classes:
         if file_class.class_id is not None:
             class_id = class_ids[file_class.code] = file_class.class_id
@@ -349,6 +350,7 @@ async def _write_classes(
             row = models.Class(
                 organization_id=organization_id,
                 course_id=course_id,
+                building_id=default_building.id,
                 name=file_class.code,
                 external_code=file_class.code,
                 grade_level=file_class.grade,

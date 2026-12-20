@@ -26,6 +26,7 @@ from app.scheduler.infrastructure.operations import (
 from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.scheduler.infrastructure.progress import load_given_by_module
 from app.services import (
+    building_service,
     external_codes,
     joint_lesson_policy,
     joint_lesson_service,
@@ -52,6 +53,7 @@ def _class_demand_snapshot(item: models.Class) -> dict:
         "course_id": item.course_id,
         "is_archived": item.is_archived,
         "home_room_id": item.home_room_id,
+        "building_id": item.building_id,
     }
 
 
@@ -395,8 +397,12 @@ async def create_class_in_course(
         )
 
     await external_codes.ensure_code_free(db, models.Class, organization_id, item.external_code)
+    building = await building_service.resolve_building(db, organization_id, item.building_id)
     db_item = models.Class(
-        **item.model_dump(), course_id=course_id, organization_id=organization_id
+        **item.model_dump(exclude={"building_id"}),
+        building_id=building.id,
+        course_id=course_id,
+        organization_id=organization_id,
     )
     db.add(db_item)
     await db.flush()
@@ -438,6 +444,17 @@ async def update_class_in_course(
             detail=f"Class {class_id} is archived and cannot be edited.",
         )
     update_data = class_in.model_dump(exclude_unset=True)
+    if "building_id" in update_data:
+        if update_data["building_id"] is None:
+            raise AppError(
+                kind="validation",
+                code="bad_request",
+                detail="Class building cannot be empty.",
+            )
+        building = await building_service.resolve_building(
+            db, organization_id, update_data["building_id"]
+        )
+        update_data["building_id"] = building.id
     if "external_code" in update_data:
         await external_codes.ensure_code_free(
             db, models.Class, organization_id, update_data["external_code"], own_id=db_class.id
@@ -726,6 +743,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "organization_id": db_class.organization_id,
         "course_id": db_class.course_id,
         "course": db_class.course,
+        "building_id": db_class.building_id,
         "home_room_id": db_class.home_room_id,
         "home_room": db_class.home_room,
         "subjects": [],

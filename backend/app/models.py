@@ -533,6 +533,77 @@ class ClassAvailability(Base):
     )
 
 
+class SchoolBuilding(Base):
+    """A school building: the main site or one of its poles (F3-D01..D03)."""
+
+    __tablename__ = "school_building"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    code: Mapped[str] = mapped_column(String(20), nullable=False)
+    has_own_grid: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "id", name="uq_school_building_org_id"),
+        UniqueConstraint("organization_id", "code", name="uq_school_building_org_code"),
+        UniqueConstraint("organization_id", "name", name="uq_school_building_org_name"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SchoolBuilding(id={self.id}, code='{self.code}', name='{self.name}')>"
+
+
+class ClassBuildingDay(Base):
+    """Weekdays when a class stays in another building, with optional date bounds (F3-D08)."""
+
+    __tablename__ = "class_building_day"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False
+    )
+    class_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    building_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    weekday: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    valid_from: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    valid_until: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "class_id"],
+            ["class.organization_id", FK_CLASS_ID],
+            name="fk_class_building_day_class_org",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            name="fk_class_building_day_building_org",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("weekday BETWEEN 0 AND 6", name="ck_class_building_day_weekday"),
+        CheckConstraint(
+            "valid_from IS NULL OR valid_until IS NULL OR valid_from <= valid_until",
+            name="ck_class_building_day_date_range",
+        ),
+        Index("ix_class_building_day_class_weekday", "organization_id", "class_id", "weekday"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<ClassBuildingDay(id={self.id}, class_id={self.class_id}, "
+            f"weekday={self.weekday}, building_id={self.building_id})>"
+        )
+
+
 class TeacherLunchPreference(Base):
     """Lunch start a teacher chose for one weekday of one alternation week."""
 
@@ -1161,6 +1232,9 @@ class Class(Base):
     # Sala da turma: nula é Automática. A chave composta mantém a sala na mesma escola.
     home_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # Edifício da turma (F3-D03). A chave composta mantém o edifício na mesma escola.
+    building_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
     # Histórico de progresso
 
     # Chave Estrangeira: Liga a Turma à sua Organization
@@ -1183,6 +1257,12 @@ class Class(Base):
             ["organization_id", "home_room_id"],
             ["room.organization_id", FK_ROOM_ID],
             name="fk_class_home_room_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            name="fk_class_building_org",
+            ondelete="RESTRICT",
         ),
         _external_code_not_blank("class"),
         _external_code_unique("class"),
@@ -1260,6 +1340,9 @@ class Room(Base):
         order_by=lambda: Class.name,
     )
 
+    # Edifício da sala (F3-D03). A chave composta mantém a sala na mesma escola.
+    building_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
     # Chave Estrangeira: Liga a Sala à sua Organization
     organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID))
 
@@ -1271,6 +1354,12 @@ class Room(Base):
             ["organization_id", "room_type_id"],
             ["room_type.organization_id", "room_type.id"],
             name="fk_room_room_type_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            name="fk_room_building_org",
+            ondelete="RESTRICT",
         ),
         _external_code_not_blank("room"),
         _external_code_unique("room"),
@@ -1340,6 +1429,7 @@ class GridVersion(Base):
     organization_id: Mapped[int] = mapped_column(
         ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False, index=True
     )
+    building_id: Mapped[int] = mapped_column(Integer, nullable=False)
     effective_date: Mapped[date_type] = mapped_column(Date, nullable=False)
     state: Mapped[GridVersionState] = mapped_column(
         SAEnum(
@@ -1360,7 +1450,27 @@ class GridVersion(Base):
 
     __table_args__ = (
         UniqueConstraint("organization_id", "id", name="uq_grid_version_organization_id"),
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            name="fk_grid_version_building_org",
+            ondelete="RESTRICT",
+        ),
         Index("ix_grid_version_org_effective", "organization_id", "effective_date"),
+        Index(
+            "uq_grid_version_active_org_building",
+            "organization_id",
+            "building_id",
+            unique=True,
+            postgresql_where=text("state = 'ACTIVE'"),
+        ),
+        Index(
+            "uq_grid_version_pending_org_building",
+            "organization_id",
+            "building_id",
+            unique=True,
+            postgresql_where=text("state = 'PENDING'"),
+        ),
     )
 
     def __repr__(self) -> str:
@@ -1722,8 +1832,15 @@ class OrganizationGridSettings(Base):
     lunch_window_start: Mapped[time | None] = mapped_column(Time, nullable=True)
     lunch_window_end: Mapped[time | None] = mapped_column(Time, nullable=True)
     lunch_min_duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    travel_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
 
     organization: Mapped["Organization"] = relationship(back_populates="grid_settings")
+
+    __table_args__ = (
+        CheckConstraint("travel_minutes >= 0", name="ck_organization_grid_settings_travel_minutes"),
+    )
 
     def __repr__(self) -> str:
         return f"<OrganizationGridSettings(organization_id={self.organization_id})>"

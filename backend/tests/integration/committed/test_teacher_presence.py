@@ -20,6 +20,7 @@ from tests._support.db_fixtures import (
     create_teacher_profile,
     create_teacher_user,
     get_school_room_type_id,
+    seed_building,
     sync_test_engine,
 )
 
@@ -298,13 +299,21 @@ async def test_r19_availability_write_does_not_change_presence(
 ):
     organization_id = await _org_id(db_session)
     teacher = await create_teacher_profile(db_session, organization_id=organization_id, name="R19")
+    older_building = await seed_building(
+        db_session, organization_id, name="Polo Presença 2000", code="PP2000"
+    )
+    newer_building = await seed_building(
+        db_session, organization_id, name="Polo Presença 2030", code="PP2030", sort_order=2
+    )
     older = models.GridVersion(
         organization_id=organization_id,
+        building_id=older_building.id,
         effective_date=date(2000, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
     newer = models.GridVersion(
         organization_id=organization_id,
+        building_id=newer_building.id,
         effective_date=date(2030, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )

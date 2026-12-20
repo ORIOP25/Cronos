@@ -78,6 +78,10 @@ def _grid_settings_snapshot(settings: models.OrganizationGridSettings) -> dict:
     }
 
 
+def _travel_settings_snapshot(settings: models.OrganizationGridSettings) -> dict:
+    return {"travel_minutes": settings.travel_minutes}
+
+
 def _calendar_event_snapshot(event: models.SchoolCalendarEvent) -> dict:
     return {
         "name": event.name,
@@ -567,6 +571,7 @@ async def prepare_grid_settings(
     existing = await get_grid_settings(db, organization_id)
     if existing:
         before = _grid_settings_snapshot(existing)
+        before_travel = {"travel_minutes": getattr(existing, "travel_minutes", 30)}
         next_lunch_start = (
             data.lunch_window_start
             if data.lunch_window_start is not None
@@ -594,19 +599,37 @@ async def prepare_grid_settings(
             existing.lunch_window_end = data.lunch_window_end
         if data.lunch_min_duration_minutes is not None:
             existing.lunch_min_duration_minutes = data.lunch_min_duration_minutes
+        if data.travel_minutes is not None:
+            existing.travel_minutes = data.travel_minutes
         after = _grid_settings_snapshot(existing)
-        if before == after:
+        # SimpleNamespace doubles in unit tests may not define travel_minutes.
+        after_travel = {"travel_minutes": getattr(existing, "travel_minutes", 30)}
+        changed_lunch = before != after
+        changed_travel = before_travel != after_travel
+        if not changed_lunch and not changed_travel:
             return existing, False
-        await record_scheduler_change(
-            db,
-            organization_id,
-            entity_type="LUNCH_SETTINGS",
-            entity_id=existing.id,
-            operation=models.SchedulerStateChangeOperation.UPDATE,
-            before=before,
-            after=after,
-            changed_by_membership_id=changed_by_membership_id,
-        )
+        if changed_lunch:
+            await record_scheduler_change(
+                db,
+                organization_id,
+                entity_type="LUNCH_SETTINGS",
+                entity_id=existing.id,
+                operation=models.SchedulerStateChangeOperation.UPDATE,
+                before=before,
+                after=after,
+                changed_by_membership_id=changed_by_membership_id,
+            )
+        if changed_travel:
+            await record_scheduler_change(
+                db,
+                organization_id,
+                entity_type="TRAVEL_SETTINGS",
+                entity_id=existing.id,
+                operation=models.SchedulerStateChangeOperation.UPDATE,
+                before=before_travel,
+                after=after_travel,
+                changed_by_membership_id=changed_by_membership_id,
+            )
         await db.flush()
         return existing, True
 
@@ -615,6 +638,7 @@ async def prepare_grid_settings(
         lunch_window_start=data.lunch_window_start,
         lunch_window_end=data.lunch_window_end,
         lunch_min_duration_minutes=data.lunch_min_duration_minutes,
+        travel_minutes=30 if data.travel_minutes is None else data.travel_minutes,
     )
     db.add(new_settings)
     await db.flush()
@@ -626,6 +650,16 @@ async def prepare_grid_settings(
         operation=models.SchedulerStateChangeOperation.CREATE,
         before=None,
         after=_grid_settings_snapshot(new_settings),
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="TRAVEL_SETTINGS",
+        entity_id=new_settings.id,
+        operation=models.SchedulerStateChangeOperation.CREATE,
+        before=None,
+        after=_travel_settings_snapshot(new_settings),
         changed_by_membership_id=changed_by_membership_id,
     )
     await db.flush()

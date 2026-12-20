@@ -8,7 +8,7 @@ from app import models, schemas
 from app.config import settings
 from app.core.exceptions import AppError
 from app.services import grid_version_service, teacher_service
-from tests._support.db_fixtures import create_teacher_profile
+from tests._support.db_fixtures import create_teacher_profile, seed_building
 
 API = settings.API_V1_STR
 
@@ -58,18 +58,30 @@ async def test_admin_availability_edits_the_occurrence_grid_without_erasing_othe
 
 
 async def _seed_versions(db_session, organization_id: int):
+    older_building = await seed_building(
+        db_session, organization_id, name="Polo Leitor 2000", code="PL2000"
+    )
+    newer_building = await seed_building(
+        db_session, organization_id, name="Polo Leitor 2030", code="PL2030", sort_order=2
+    )
+    pending_building = await seed_building(
+        db_session, organization_id, name="Polo Leitor 2040", code="PL2040", sort_order=3
+    )
     older = models.GridVersion(
         organization_id=organization_id,
+        building_id=older_building.id,
         effective_date=date(2000, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
     newer = models.GridVersion(
         organization_id=organization_id,
+        building_id=newer_building.id,
         effective_date=date(2030, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
     pending = models.GridVersion(
         organization_id=organization_id,
+        building_id=pending_building.id,
         effective_date=date(2040, 1, 1),
         state=models.GridVersionState.PENDING,
     )
@@ -190,18 +202,30 @@ async def test_teacher_availability_follows_the_visible_version(db_session):
 
 
 async def _seed_midweek_versions(db_session, organization_id: int):
+    older_building = await seed_building(
+        db_session, organization_id, name="Polo Semana 2000", code="PS2000"
+    )
+    newer_building = await seed_building(
+        db_session, organization_id, name="Polo Semana 2026", code="PS2026", sort_order=2
+    )
+    pending_building = await seed_building(
+        db_session, organization_id, name="Polo Semana 2040", code="PS2040", sort_order=3
+    )
     older = models.GridVersion(
         organization_id=organization_id,
+        building_id=older_building.id,
         effective_date=date(2000, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
     newer = models.GridVersion(
         organization_id=organization_id,
+        building_id=newer_building.id,
         effective_date=date(2026, 9, 23),
         state=models.GridVersionState.ACTIVE,
     )
     pending = models.GridVersion(
         organization_id=organization_id,
+        building_id=pending_building.id,
         effective_date=date(2040, 1, 1),
         state=models.GridVersionState.PENDING,
     )

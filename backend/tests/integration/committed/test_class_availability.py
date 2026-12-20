@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app import models
 from app.config import settings
-from tests._support.db_fixtures import get_school_room_type_id
+from tests._support.db_fixtures import get_school_room_type_id, seed_building
 
 pytestmark = pytest.mark.postgresql
 
@@ -52,13 +52,21 @@ async def _prepare_grid(client: AsyncClient, headers: dict) -> list[dict]:
 
 
 async def _seed_grid_versions(db_session, organization_id: int, *, slots_per_version: int = 1):
+    older_building = await seed_building(
+        db_session, organization_id, name="Polo Grelha 2000", code="PG2000"
+    )
+    newer_building = await seed_building(
+        db_session, organization_id, name="Polo Grelha 2030", code="PG2030", sort_order=2
+    )
     older = models.GridVersion(
         organization_id=organization_id,
+        building_id=older_building.id,
         effective_date=date(2000, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
     newer = models.GridVersion(
         organization_id=organization_id,
+        building_id=newer_building.id,
         effective_date=date(2030, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )
@@ -446,13 +454,21 @@ class TestClassAvailabilityWrite:
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
     ):
         org_id = await _admin_org_id(db_session)
+        older_building = await seed_building(
+            db_session, org_id, name="Polo Versões 2000", code="PV2000"
+        )
+        newer_building = await seed_building(
+            db_session, org_id, name="Polo Versões 2030", code="PV2030", sort_order=2
+        )
         older = models.GridVersion(
             organization_id=org_id,
+            building_id=older_building.id,
             effective_date=date(2000, 1, 1),
             state=models.GridVersionState.ACTIVE,
         )
         newer = models.GridVersion(
             organization_id=org_id,
+            building_id=newer_building.id,
             effective_date=date(2030, 1, 1),
             state=models.GridVersionState.ACTIVE,
         )

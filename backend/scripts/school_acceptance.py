@@ -1621,8 +1621,29 @@ async def _verify_four_week_settlement(
                 models.SchoolRoomType.is_normal.is_(True),
             )
         )
+        building_id = await db.scalar(
+            select(models.SchoolBuilding.id)
+            .where(models.SchoolBuilding.organization_id == org_id)
+            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            .limit(1)
+        )
+        if building_id is None:
+            default_building = models.SchoolBuilding(
+                organization_id=org_id,
+                name="Edifício 1",
+                code="E1",
+                has_own_grid=True,
+                sort_order=0,
+            )
+            db.add(default_building)
+            await db.flush()
+            building_id = default_building.id
         room = models.Room(
-            name="Sala 1", capacity=30, organization_id=org_id, room_type_id=normal_rt_id
+            name="Sala 1",
+            capacity=30,
+            organization_id=org_id,
+            room_type_id=normal_rt_id,
+            building_id=building_id,
         )
         course = models.Course(name="Curso 4W", abbreviation="C4W", organization_id=org_id)
         subj = models.Subject(
@@ -1639,6 +1660,7 @@ async def _verify_four_week_settlement(
             grade_level=10,
             course_id=course.id,
             organization_id=org_id,
+            building_id=building_id,
         )
         mod = models.Module(
             organization_id=org_id,

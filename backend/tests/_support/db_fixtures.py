@@ -413,6 +413,24 @@ async def create_org_and_user(
 
         await room_type_service.ensure_initial_room_types(db_session, org.id)
 
+    async def _ensure_building(org: models.Organization) -> None:
+        existing = await db_session.scalar(
+            _sel(models.SchoolBuilding.id)
+            .where(models.SchoolBuilding.organization_id == org.id)
+            .limit(1)
+        )
+        if existing is None:
+            db_session.add(
+                models.SchoolBuilding(
+                    organization_id=org.id,
+                    name="Edifício 1",
+                    code="E1",
+                    has_own_grid=True,
+                    sort_order=0,
+                )
+            )
+            await db_session.flush()
+
     # Verificar se user já existe
     existing_user = (
         await db_session.execute(
@@ -431,6 +449,7 @@ async def create_org_and_user(
             membership = await _ensure_membership(org, existing_user)
             await _ensure_legal_acceptance(org, membership)
             await _ensure_room_types(org)
+            await _ensure_building(org)
         return org, existing_user
 
     # Verificar se org já existe
@@ -468,7 +487,29 @@ async def create_org_and_user(
     membership = await _ensure_membership(org, user)
     await _ensure_legal_acceptance(org, membership)
     await _ensure_room_types(org)
+    await _ensure_building(org)
     return org, user
+
+
+async def seed_building(
+    db_session: AsyncSession,
+    organization_id: int,
+    *,
+    name: str,
+    code: str,
+    sort_order: int = 1,
+) -> models.SchoolBuilding:
+    """Create an extra building for tests that need a second grid or class site."""
+    building = models.SchoolBuilding(
+        organization_id=organization_id,
+        name=name,
+        code=code,
+        has_own_grid=True,
+        sort_order=sort_order,
+    )
+    db_session.add(building)
+    await db_session.flush()
+    return building
 
 
 async def get_school_room_type_id(db_session: AsyncSession, organization_id: int, name: str) -> int:
