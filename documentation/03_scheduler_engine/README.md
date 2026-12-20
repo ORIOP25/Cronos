@@ -129,7 +129,7 @@ Endpoints under `/api/v1/scheduler` (`backend/app/api/v1/endpoints/scheduler.py`
 [`progression_service.py`](../../backend/app/services/progression_service.py) loads the active school-year state, executed minutes and published demand.
 [`endpoints/progression.py`](../../backend/app/api/v1/endpoints/progression.py) exposes the report.
 It lists per-class risk (`ON_TRACK`, `NEEDS_EXTENSION`, `DOES_NOT_FIT`), required weekly pace, subjects and modules, and one row per active teacher with joint lessons counted once.
-Executed minutes come from C04; without an active version the report is an estimate.
+Executed minutes come from the counted lesson credits ([`load_executed_minutes`](../../backend/app/scheduler/infrastructure/progress.py)); without an active version the report is an estimate.
 Progression never starts a generation or changes state.
 
 ## Test fixtures and verification

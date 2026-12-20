@@ -222,8 +222,7 @@ The API has no observability summary routes, no `POST /api/v1/occurrences/` crea
 | `GET` | `/api/v1/progression` | Admin |
 
 `GET /api/v1/progression` returns the read-only progression report of the active school year for one school.
-Each class carries hours, school days left, weeks left, required weekly pace, and `risk_status`: `ON_TRACK`, `NEEDS_EXTENSION`, or `DOES_NOT_FIT`.
-`risk_causes` lists `MODULE_WITHOUT_TEACHER`, `NO_SCHOOL_DAYS`, `CLASS_WITHOUT_FREE_HOURS`, and `TEACHER_WITHOUT_FREE_HOURS`.
+Each class carries hours, school days left, weeks left, required weekly pace, and its risk status and causes, all defined in [`domain/progression.py`](../../backend/app/scheduler/domain/progression.py).
 Subjects and modules carry their own hours and missing minutes.
 Each active teacher appears once, with joint lessons counted once.
 `is_estimate` is `true` when no active schedule version exists.

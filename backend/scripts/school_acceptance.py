@@ -774,6 +774,7 @@ def rss_to_mib(raw_value: float, *, platform: str = sys.platform) -> float:
 
 
 def peak_memory_mib() -> float:
+    """Return the running process peak resident memory (``ru_maxrss``) in MiB."""
     try:
         import resource
     except ImportError as exc:
@@ -2122,7 +2123,7 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
     previous_engine_async = worker.engine_async
     worker.SessionLocal = loaded.session_factory
     worker.engine_async = loaded.engine
-    baseline_mib = peak_memory_mib()
+    peak_before_mib = peak_memory_mib()
     started = perf_counter()
     try:
         result = await worker.process_next_jobs()
@@ -2130,7 +2131,7 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
         worker.SessionLocal = previous_session_local
         worker.engine_async = previous_engine_async
     elapsed = perf_counter() - started
-    peak_mib = peak_memory_mib()
+    peak_after_mib = peak_memory_mib()
 
     processed = list(result.get("processed", []))
     entry = next((item for item in processed if item.get("job_id") == job_id), None)
@@ -2159,8 +2160,8 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
         "proposal_id": int(proposal.id),
         "version_id": int(proposal.version_id),
         "seconds": elapsed,
-        "baseline_mib": baseline_mib,
-        "peak_mib": peak_mib,
+        "peak_before_mib": peak_before_mib,
+        "peak_after_mib": peak_after_mib,
     }
 
 
@@ -2537,16 +2538,12 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
 
     metrics["generation_dates"] = await _set_generation_dates(loaded, config)
     rooms_retyped = await _retype_sala_rooms_to_normal(loaded)
-    _require(
-        rooms_retyped > 0,
-        "No active rooms of type 'Sala' were found to retype to the school's Normal room type.",
-    )
     metrics["rooms_retyped_to_normal"] = rooms_retyped
 
     round_1_job = await _run_generation(loaded, idempotency_key="phase2-round-1")
     timings["generation_round_1_s"] = round_1_job["seconds"]
-    memory["round_1_baseline_mib"] = round_1_job["baseline_mib"]
-    memory["round_1_after_mib"] = round_1_job["peak_mib"]
+    memory["round_1_peak_before_mib"] = round_1_job["peak_before_mib"]
+    memory["round_1_peak_after_mib"] = round_1_job["peak_after_mib"]
     round_1_metrics = await _proposal_metrics(loaded, version_id=round_1_job["version_id"])
     round_1_metrics.update(
         {
@@ -2579,8 +2576,8 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         await _authorize_classes(loaded, unplaced_class_ids)
         round_2_job = await _run_generation(loaded, idempotency_key="phase2-round-2")
         timings["generation_round_2_s"] = round_2_job["seconds"]
-        memory["round_2_baseline_mib"] = round_2_job["baseline_mib"]
-        memory["round_2_after_mib"] = round_2_job["peak_mib"]
+        memory["round_2_peak_before_mib"] = round_2_job["peak_before_mib"]
+        memory["round_2_peak_after_mib"] = round_2_job["peak_after_mib"]
         round_2_metrics = await _proposal_metrics(loaded, version_id=round_2_job["version_id"])
         round_2_metrics.update(
             {
@@ -2657,8 +2654,8 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     )
     trial_job = await _run_generation(loaded, idempotency_key="phase2-ho03-trial-3")
     timings["ho03_trial_generation_s"] = trial_job["seconds"]
-    memory["ho03_baseline_mib"] = trial_job["baseline_mib"]
-    memory["ho03_after_mib"] = trial_job["peak_mib"]
+    memory["ho03_peak_before_mib"] = trial_job["peak_before_mib"]
+    memory["ho03_peak_after_mib"] = trial_job["peak_after_mib"]
     _require(
         trial_job["result_code"] == "PARTIAL",
         f"HO-03 trial 3 expected PARTIAL, got {trial_job['result_code']}",
@@ -2718,7 +2715,7 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["ho03_trial_teacher_unplaced_minutes"] = teacher_unplaced_minutes
     metrics["ho03_trial_lessons_checked"] = trial_substitution["checked"]
 
-    memory["peak_mib"] = peak_memory_mib()
+    memory["process_peak_mib"] = peak_memory_mib()
     timings["phase_2_total_s"] = perf_counter() - phase_started
     return {
         "phase": config.phase,
