@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1015,3 +1016,56 @@ async def test_run_phase_2_fails_fast_on_progression_hours_mismatch(
     with pytest.raises(AssertionError, match="Progression hours mismatch DSD/Sumarios"):
         await run_phase_2(config)
     assert generation_called is False
+
+
+@pytest.mark.asyncio
+async def test_run_phase_2_persists_collected_metrics_when_a_step_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    loaded = SimpleNamespace(
+        org_id=1,
+        membership_id=1,
+        engine=_DisposableEngine(),
+        bootstrap_engine=_DisposableEngine(),
+        output_dir=tmp_path,
+        opening_hours_unmatched_keys=2,
+        opening_hours_unmatched_hours=1.5,
+    )
+
+    async def fake_load_school(config: object, *, label: str, prefix: str):
+        return loaded
+
+    async def fake_set_generation_dates(loaded: object, config: object) -> dict[str, str]:
+        return {
+            "generation_start": "2025-09-01",
+            "preferred_end_date": "2026-06-26",
+            "hard_end_date": "2026-07-24",
+        }
+
+    async def failing_retype_sala_rooms(loaded: object) -> int:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
+    monkeypatch.setattr(
+        school_acceptance, "_set_generation_dates", fake_set_generation_dates
+    )
+    monkeypatch.setattr(
+        school_acceptance,
+        "_retype_sala_rooms_to_normal",
+        failing_retype_sala_rooms,
+    )
+
+    config = SimpleNamespace(phase=2, output_dir=tmp_path, expected_json=None)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await run_phase_2(config)
+
+    report = json.loads((tmp_path / "acceptance-phase-2.json").read_text(encoding="utf-8"))
+    assert report["phase"] == 2
+    assert report["metrics"]["generation_dates"]["generation_start"] == "2025-09-01"
+    assert report["metrics"]["opening_hours_unmatched_keys"] == 2
+    assert report["metrics"]["opening_hours_unmatched_hours"] == 1.5
+    assert report["failed_at"] == "retype_sala_rooms_to_normal"
+    assert report["error"] == "boom"
+    assert report["timings_s"] == {}
+    assert report["memory_mib"] == {}
