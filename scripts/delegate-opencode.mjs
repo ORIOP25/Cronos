@@ -1,12 +1,23 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000
+const MAX_STDOUT_CHARS = 50 * 1024 * 1024
+const KILL_GRACE_MS = 2500
 const DEFAULT_MODEL = 'opencode-go/deepseek-v4.1-flash'
 const DEFAULT_RUNS_DIR = join(ROOT, '.agents', 'ai-orchestration', 'runs')
+
+export const LEAF_EXECUTOR_DIRECTIVE = [
+  'You are a leaf executor running in an isolated worktree.',
+  'Do NOT call Task or nested subagent delegation tools (they are unavailable here); edit files, run targeted checks, and commit directly.',
+].join(' ')
+
+export function buildExecutorPrompt(briefText) {
+  return `${LEAF_EXECUTOR_DIRECTIVE}\n\n${briefText.trim()}`
+}
 
 const GIT_EXECUTABLE = process.platform === 'win32'
   ? String.raw`C:\Program Files\Git\cmd\git.exe`
@@ -208,7 +219,95 @@ export function formatReport({
   ].join('\n')
 }
 
-function main() {
+function killProcessTree(child) {
+  if (!child.pid) return
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    return
+  }
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // Process may have already exited.
+  }
+}
+
+function runOpencodeProcess({ opencodeBin, opencodeArgs, worktree, prompt, timeoutMs, logPath }) {
+  return new Promise((resolveRun) => {
+    const useShell = process.platform === 'win32'
+    // ponytail: quoteForShell handles paths/IDs/model names; escape % or embedded quotes if arbitrary text is ever passed.
+    const child = useShell
+      ? spawn(quoteForShell([opencodeBin, ...opencodeArgs], true).join(' '), {
+        cwd: worktree,
+        shell: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      : spawn(opencodeBin, opencodeArgs, {
+        cwd: worktree,
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+
+    const logStream = createWriteStream(logPath, { encoding: 'utf8' })
+    let stdout = ''
+    let timedOut = false
+    let settled = false
+    let graceTimer = null
+
+    const finish = (outcome) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutTimer)
+      if (graceTimer) clearTimeout(graceTimer)
+      logStream.end(() => resolveRun({ ...outcome, stdout, timedOut }))
+    }
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true
+      killProcessTree(child)
+      graceTimer = setTimeout(() => {
+        if (process.platform !== 'win32') {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Ignore if already dead.
+          }
+        }
+        finish({ code: 124, error: null })
+      }, KILL_GRACE_MS)
+      graceTimer.unref()
+    }, timeoutMs)
+
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+
+    child.stdout.on('data', (chunk) => {
+      logStream.write(chunk)
+      if (stdout.length < MAX_STDOUT_CHARS) {
+        stdout += chunk.slice(0, MAX_STDOUT_CHARS - stdout.length)
+      }
+    })
+    child.stderr.on('data', (chunk) => {
+      logStream.write(chunk)
+    })
+
+    child.on('error', (error) => {
+      finish({ code: 127, error })
+    })
+    child.on('close', (code) => {
+      finish({ code: timedOut ? 124 : (code ?? 1), error: null })
+    })
+
+    child.stdin.on('error', () => {})
+    child.stdin.end(prompt, 'utf8')
+  })
+}
+
+async function main() {
   const args = parseArgs(process.argv.slice(2))
   const worktree = resolve(args.worktree)
   const briefPath = resolve(args.brief)
@@ -219,8 +318,9 @@ function main() {
   if (!existsSync(worktree)) throw new Error(`Worktree not found: ${worktree}`)
   if (!existsSync(briefPath)) throw new Error(`Brief file not found: ${briefPath}`)
 
-  const prompt = readFileSync(briefPath, 'utf8').trim()
-  if (!prompt) throw new Error(`Brief file is empty: ${briefPath}`)
+  const rawBrief = readFileSync(briefPath, 'utf8').trim()
+  if (!rawBrief) throw new Error(`Brief file is empty: ${briefPath}`)
+  const prompt = buildExecutorPrompt(rawBrief)
 
   mkdirSync(outDir, { recursive: true })
   const opencodeArgs = buildOpencodeArgs({
@@ -255,14 +355,13 @@ function main() {
   }
 
   const startedAt = Date.now()
-  const useShell = process.platform === 'win32'
-  const result = spawnSync(args.opencodeBin, quoteForShell(opencodeArgs, useShell), {
-    cwd: worktree,
-    input: prompt,
-    encoding: 'utf8',
-    shell: useShell,
-    timeout: args.timeoutMs,
-    maxBuffer: 50 * 1024 * 1024,
+  const result = await runOpencodeProcess({
+    opencodeBin: args.opencodeBin,
+    opencodeArgs,
+    worktree,
+    prompt,
+    timeoutMs: args.timeoutMs,
+    logPath,
   })
   const durationMs = Date.now() - startedAt
   const headAfter = runGit(worktree, ['rev-parse', 'HEAD'])
@@ -295,13 +394,9 @@ function main() {
     return
   }
 
-  const stdout = result.stdout || ''
-  const stderr = result.stderr || ''
-  writeFileSync(logPath, `${stdout}${stderr ? `\n--- STDERR ---\n${stderr}` : ''}`, 'utf8')
-
-  const { sessionId, reply } = extractSessionAndReply(stdout)
-  const exitCode = result.status ?? (result.signal ? 124 : 1)
-  const status = result.signal === 'SIGTERM'
+  const { sessionId, reply } = extractSessionAndReply(result.stdout)
+  const exitCode = result.timedOut ? 124 : result.code
+  const status = result.timedOut
     ? 'TIMEOUT'
     : exitCode === 0
       ? 'OK'
@@ -332,10 +427,8 @@ function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main()
-  } catch (error) {
+  main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1
-  }
+  })
 }

@@ -122,7 +122,7 @@ Run them locally through the maintenance container, never with a host-side `alem
 
 | Check | Local command |
 | :--- | :--- |
-| Format and lint | Inside the test image or `backend/.venv`: `ruff format --check .` and `ruff check .` in `backend/` |
+| Format and lint | In `backend/.venv`: `ruff format --check .` and `ruff check .` in `backend/`. On Windows with the test image (from the worktree root): `docker run --rm --mount type=bind,source=$PWD,target=/workspace -w /workspace/backend cronos-backend-test:local sh -c "ruff format --check . && ruff check ."` |
 | Migration drift | `docker compose --profile maintenance run --rm db-maintenance alembic check` |
 | Trigger audit | `docker compose --profile maintenance run --rm db-maintenance sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" python -m scripts.audit_triggers'` |
 | Integrity audit | `docker compose --profile maintenance run --rm db-maintenance sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" python -m scripts.audit_database_integrity'` |

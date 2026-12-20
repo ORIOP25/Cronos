@@ -11,7 +11,7 @@ Do not add rules that are stricter than [AGENTS.md](../../../AGENTS.md) or this 
 
 ## 1. Preflight (at most 15 minutes)
 
-1. Reuse the permanent worktree `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) across slices and groups: run `git fetch origin main` then `git checkout -B <new-branch> origin/main` after each merge. Create a temporary auxiliary worktree only for a concurrent lane or broad proof. Run frontend-only slices in `program-runner` when it is idle so Vitest uses the real `frontend/node_modules` rather than a Windows directory junction. Never work in a checkout another session uses.
+1. Reuse the permanent worktree `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) across slices and groups: run `git fetch origin main` then `git checkout -B <new-branch> origin/main` after each merge. Create a temporary auxiliary worktree only for a concurrent lane or broad proof. Run frontend/Vitest slices in `program-runner` when it is idle so Vitest uses the real `frontend/node_modules` rather than a Windows directory junction; in an auxiliary worktree without `node_modules`, never run `npm ci` or build a temporary ESLint toolchain — run `node --check` only on `.js`/`.mjs` files (not `.jsx`) there, and run `eslint`, `vitest`, and `e2e --warm` in `program-runner` once integrated (avoiding a second `cronos-e2e-warm-*` stack). Never work in a checkout another session uses.
 2. Prepare the worktree once: the runner `setup` for the scopes you need, and the local environment files (see [Local stack in a worktree](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#local-stack-in-a-worktree)).
 3. Read the spec and the WBS once. If the plan has an open decision or a slice larger than M, stop and ask the owner. Do not improvise product behavior.
 4. Check coexistence: `git worktree list`, open pull requests, and the latest Alembic revision on `origin/main`. Rename your migration now if it collides.
@@ -40,7 +40,7 @@ For each slice, in lane order:
 
 1. Write the slice's risk scenarios (`R..`) with the exact expected result from the spec. Run them and see them fail for the expected reason.
 2. Implement the smallest change that passes.
-3. Run only the slice proof: one test file, a `-k` filter, or one E2E scenario.
+3. Run only the slice proof: one test file, a `-k` filter, or one E2E scenario. When a slice removes or renames a schema, database constraint, or UI label, grep `backend/tests/`, `frontend/src/test/`, and `frontend/e2e/` in the same slice to update stale fixtures and specs without weakening assertions.
 4. Commit with the slice id, for example `feat(classes): accept module_ids (S2)`.
 5. Record the proof for the slice (see the proof record below).
 
@@ -92,7 +92,7 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - In Antigravity, isolate writers with `workspace: "share"` / `"branch"` or a dedicated `git worktree`. Under `/swarm`, pin exact models (Helium for readers and implementers, Neon for reviewers); without `/swarm`, `invoke_subagent` uses `Model: "flash"` (or `research`) for readers and implementers and `Model: "pro"` or `"inherit"` for reviewers.
 - Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
 - Cap every subagent at **40–50 turns**. Split Backend, Frontend, E2E, and Docs into dedicated layer subagents so context stays small and avoids quadratic ($O(N^2)$) token growth, then run a fresh independent **Neon High** review over the full final diff before opening the pull request.
-- Never poll `manage_task` in subagents: when a command runs in the background, end the turn with no tool calls and wait for reactive wakeup.
+- Never poll `manage_task` in subagents: when a command runs in the background, end the turn with no tool calls and wait for reactive wakeup. In Antigravity, set `NotificationTimeoutSeconds: 1260` (just above `--timeout-ms 1200000`) when launching `scripts/delegate-opencode.mjs` so mid-run timer wakeups do not waste coordinator context tokens.
 - Batch independent `read_file` and `edit_file` calls in parallel in one turn.
 - Give each implementer one closed, compact brief for its slice:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the mandatory area specialist skill.

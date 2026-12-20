@@ -38,7 +38,7 @@ Optional flags:
 
 - `--out <dir>`: custom directory for `report.md` and `log.txt` (default: `.agents/ai-orchestration/runs/<timestamp>/`).
 - `--model <id>`: defaults to `opencode-go/deepseek-v4.1-flash` (so OpenCode never falls back to another connected provider such as Codex/OpenAI). Override only if you switch DeepSeek model IDs.
-- `--timeout-ms <ms>`: default is `1200000` (20 minutes).
+- `--timeout-ms <ms>`: default is `1200000` (20 minutes). In Antigravity, set `NotificationTimeoutSeconds: 1260` on the background command so mid-run wakeups do not burn coordinator tokens. On timeout (`exit=124`), `log.txt` and `report.md` preserve the streamed output and `Session ID` so you can resume with `--session <id>`.
 - `--opencode-bin <path>`: override binary path (or set `OPENCODE_BIN`).
 - `--dry-run`: writes a preview `report.md` without calling `opencode`.
 
@@ -91,5 +91,6 @@ If one harness runs out of quota mid-feature:
 
 - One writer per worktree (`core.fsmonitor false` on Windows).
 - Reuse `.claude/worktrees/program-runner` when idle, per `cronos-plan-execution`.
+- The script prepends a leaf-executor directive on stdin so OpenCode executes directly without wasting turns on nested `Task`/subagent delegation; do not mutate the brief file.
 - Do not pass `--auto` bypassing tests or CI gates; the executor still commits locally and never pushes to `main`.
 - On `ENOENT`, tell the owner to install the OpenCode CLI (`opencode`) or set `OPENCODE_BIN`.
