@@ -155,6 +155,12 @@ function otherCauseLine({ item, classNames }) {
       showModuleSubtext: true,
     }
   }
+  if (item.cause_code === 'MODULE_WITHOUT_ACTIVE_TEACHER') {
+    return {
+      text: `O professor ${item.teacher_name || 'atribuído'} está inativo; as horas de ${classPhrase} ficam por colocar (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
   return {
     text: `${classNames.length > 0 ? classLabel : 'Turma'}${item.subject_name ? ` · ${item.subject_name}` : ''}${item.module_name ? ` (${item.module_name})` : ''}: ${duration} por colocar.`,
     showModuleSubtext: false,

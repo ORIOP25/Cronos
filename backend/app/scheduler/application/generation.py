@@ -36,6 +36,7 @@ from app.scheduler.domain.diagnostics import (
     Diagnosis,
     diagnose_capacity,
     diagnose_impossible_teacher_presence,
+    diagnose_inactive_teachers,
     diagnose_joint_isolation,
     diagnose_partial,
     diagnose_teacher_presence_rules,
@@ -323,7 +324,9 @@ def generate_complete(
                 OUTCOME_INFEASIBLE,
                 None,
                 message="No lesson could be placed for the residual demand.",
-                diagnoses=_with_presence_hint(snapshot, diagnoses),
+                diagnoses=_with_presence_hint(
+                    snapshot, (*diagnoses, *diagnose_inactive_teachers(snapshot))
+                ),
                 wall_time_seconds=monotonic() - started,
                 search_seconds=search_seconds,
                 evidence=outcome.evidence,
@@ -377,7 +380,9 @@ def generate_complete(
             OUTCOME_INFEASIBLE,
             None,
             message=outcome.message,
-            diagnoses=_with_presence_hint(snapshot, base_diagnoses),
+            diagnoses=_with_presence_hint(
+                snapshot, (*base_diagnoses, *diagnose_inactive_teachers(snapshot))
+            ),
             wall_time_seconds=monotonic() - started,
             search_seconds=search_seconds,
             evidence=outcome.evidence,

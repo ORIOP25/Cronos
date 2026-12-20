@@ -292,6 +292,8 @@ def _quota_demands(snapshot, periods, deadline, start):
                 monotonic() - start,
                 {"variables": 0},
             )
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            continue
         remaining = residual_minutes(snapshot, assignment.assignment_id)
         if remaining <= 0:
             continue

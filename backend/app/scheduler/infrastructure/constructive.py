@@ -636,14 +636,24 @@ class _ConstructionPass:
     def initialize_progress(self):
         self.assignments = {row.assignment_id: row for row in self.snapshot.assignments}
         self.home_rooms = {row.class_id: row.room_id for row in self.snapshot.home_rooms}
-        self.pace_peers = _pace_peers(self.assignments) if self.weights is not None else {}
+        schedulable = {
+            identity: row
+            for identity, row in self.assignments.items()
+            if not self.snapshot.teacher_is_inactive(row.teacher_id)
+        }
+        self.pace_peers = _pace_peers(schedulable) if self.weights is not None else {}
         self.evitar_kinds = _evitar_kinds(self.weights)
         self.required = {
             identity: sum(module.required_minutes for module in row.modules)
             for identity, row in self.assignments.items()
         }
         self.remaining = {
-            identity: residual_minutes(self.snapshot, identity) for identity in self.assignments
+            identity: (
+                0
+                if self.snapshot.teacher_is_inactive(row.teacher_id)
+                else residual_minutes(self.snapshot, identity)
+            )
+            for identity, row in self.assignments.items()
         }
         self.initial_remaining = dict(self.remaining)
         self.class_last_placed: dict[int, int] = defaultdict(int)
@@ -695,7 +705,8 @@ class _ConstructionPass:
         self.started_classes = {
             class_id
             for identity, row in self.assignments.items()
-            if self.remaining[identity] < self.required[identity]
+            if not self.snapshot.teacher_is_inactive(row.teacher_id)
+            and self.remaining[identity] < self.required[identity]
             for class_id in row.class_ids
         }
 
@@ -1068,9 +1079,11 @@ class _ConstructionPass:
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
-        if has_remaining and not lessons:
+        unplaced = self.build_unplaced()
+        if unplaced and not self.allow_partial:
             return None, self._ledger.refused, False
-        unplaced = self.build_unplaced() if self.allow_partial else ()
+        if unplaced and not lessons:
+            return None, self._ledger.refused, False
         candidate = CandidateSchedule(lessons, unplaced=unplaced)
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused, False

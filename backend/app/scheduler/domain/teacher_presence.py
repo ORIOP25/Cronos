@@ -394,7 +394,8 @@ def impossible_presence_teacher_ids(
     teachers_with_demand = {
         row.teacher_id
         for row in snapshot.assignments
-        if residual_minutes(snapshot, row.assignment_id) > 0
+        if not snapshot.teacher_is_inactive(row.teacher_id)
+        and residual_minutes(snapshot, row.assignment_id) > 0
     }
     rules = [
         rule

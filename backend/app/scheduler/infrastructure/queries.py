@@ -502,6 +502,7 @@ async def _job_diagnostics(
     if not diagnoses:
         return []
     chosen: dict[int, dict] = {}
+    inactive_rows: dict[int, dict[int | None, dict]] = {}
     presence_teacher_ids: set[int] = set()
     teacher_deficits: dict[int, int] = {}
     for row in diagnoses:
@@ -512,28 +513,42 @@ async def _job_diagnostics(
             for teacher_id in row.get("affected_teacher_ids") or ():
                 teacher_deficits[teacher_id] = row.get("minimum_missing_minutes")
             continue
+        if row.get("code") == DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER.value:
+            for class_id in row.get("affected_class_ids") or ():
+                inactive_rows.setdefault(class_id, {}).setdefault(
+                    row.get("affected_subject_id"), row
+                )
+            continue
         for class_id in row.get("affected_class_ids") or ():
             current = chosen.get(class_id)
             if current is None or _diagnosis_rank(row) > _diagnosis_rank(current):
                 chosen[class_id] = row
     teacher_ids = presence_teacher_ids | set(teacher_deficits)
-    if not chosen and not teacher_ids:
+    class_ids = set(chosen) | set(inactive_rows)
+    if not class_ids and not teacher_ids:
         return []
     class_info: dict[int, tuple[str | None, int | None]] = {}
     subject_names: dict[int, str] = {}
-    if chosen:
+    if class_ids:
         class_rows = (
             await db.execute(
                 select(models.Class.id, models.Class.name, models.Class.course_id).where(
                     models.Class.organization_id == organization_id,
-                    models.Class.id.in_(set(chosen)),
+                    models.Class.id.in_(class_ids),
                 )
             )
         ).all()
         class_info = {row[0]: (row[1], row[2]) for row in class_rows}
         subject_ids = {
             row.get("affected_subject_id")
-            for row in chosen.values()
+            for row in (
+                *chosen.values(),
+                *(
+                    inactive
+                    for by_subject in inactive_rows.values()
+                    for inactive in by_subject.values()
+                ),
+            )
             if row.get("affected_subject_id") is not None
         }
         if subject_ids:
@@ -562,18 +577,23 @@ async def _job_diagnostics(
             ).all()
         }
     result: list[dict] = []
-    for class_id, row in sorted(chosen.items()):
+
+    def class_row(class_id: int, row: dict) -> dict:
         class_name, course_id = class_info.get(class_id, (None, None))
-        result.append(
-            {
-                "code": row.get("code"),
-                "minimum_missing_minutes": row.get("minimum_missing_minutes"),
-                "class_id": class_id,
-                "class_name": class_name,
-                "course_id": course_id,
-                "subject_name": subject_names.get(row.get("affected_subject_id")),
-            }
-        )
+        return {
+            "code": row.get("code"),
+            "minimum_missing_minutes": row.get("minimum_missing_minutes"),
+            "class_id": class_id,
+            "class_name": class_name,
+            "course_id": course_id,
+            "subject_name": subject_names.get(row.get("affected_subject_id")),
+        }
+
+    for class_id, row in sorted(chosen.items()):
+        result.append(class_row(class_id, row))
+    for class_id in sorted(inactive_rows):
+        for row in inactive_rows[class_id].values():
+            result.append(class_row(class_id, row))
     for teacher_id, minutes in sorted(teacher_deficits.items()):
         result.append(
             {

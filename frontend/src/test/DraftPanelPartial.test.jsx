@@ -471,4 +471,37 @@ describe('DraftPanel partial proposals and deadline authorizations', () => {
     expect(summary).toHaveTextContent(/horas livres em comum/i)
     expect(summary).toHaveTextContent(/regras de presença.*Maria Dias/i)
   })
+
+  it('explains hours left unplaced because the teacher is inactive', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...baseProposal,
+          result_code: 'PARTIAL',
+          unplaced_total_minutes: 60,
+          incomplete_class_ids: [10],
+          unplaced_modules: [
+            {
+              assignment_id: 1,
+              teaching_unit_key: 'u-1',
+              class_id: 10,
+              class_name: '10.º A',
+              subject_name: 'Português',
+              module_name: 'M1',
+              teacher_name: 'João Lima',
+              unplaced_minutes: 60,
+              cause_code: 'MODULE_WITHOUT_ACTIVE_TEACHER',
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(summary).toHaveTextContent(/João Lima está inativo/i)
+    expect(summary).toHaveTextContent(/10\.º A/)
+    expect(summary).toHaveTextContent(/1 h por colocar/i)
+  })
 })

@@ -267,6 +267,8 @@ def _build_candidate(
     )
     sources = _baseline_sources(snapshot)
     for assignment in snapshot.assignments:
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            continue
         rows = sorted(
             selections.get(assignment.assignment_id, ()),
             key=lambda row: (row[0].school_date, row[0].start_local),
@@ -443,6 +445,8 @@ def _assignment_scopes(
             protected_days[class_id] = max(protected_days[class_id], day)
     completion_week: dict[int, int] = {}
     for assignment in snapshot.assignments:
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            continue
         remaining = residual_minutes(snapshot, assignment.assignment_id)
         if remaining <= 0:
             continue
@@ -546,6 +550,8 @@ def _unrestricted_scope(snapshot: PlanningSnapshot, periods: tuple[Period, ...])
         for class_id in assignment.class_ids:
             protected_days[class_id] = max(protected_days[class_id], day)
     for assignment in snapshot.assignments:
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            continue
         remaining = residual_minutes(snapshot, assignment.assignment_id)
         if remaining <= 0:
             continue

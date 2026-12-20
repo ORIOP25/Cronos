@@ -57,6 +57,15 @@ def residual_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> int:
     return required - executed - protected_credit_minutes(snapshot, assignment_id)
 
 
+def has_inactive_residual(snapshot: PlanningSnapshot) -> bool:
+    """True when an inactive teacher's assignment still has demand to place (W01)."""
+    return any(
+        snapshot.teacher_is_inactive(assignment.teacher_id)
+        and residual_minutes(snapshot, assignment.assignment_id) > 0
+        for assignment in snapshot.assignments
+    )
+
+
 def _claim_group(snapshot: PlanningSnapshot, claim_id: int) -> tuple[int, int]:
     """The (unit, class) pair that one debt claim draws its minutes from."""
     unit_id = snapshot.claim_assignments[claim_id]
@@ -288,6 +297,8 @@ def aggregate_capacity_check(
     teacher_periods: dict[int, dict[tuple, int]] = {}
     teacher_assignment_deficits: dict[int, int] = {}
     for assignment in snapshot.assignments:
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            continue
         remaining = residual_minutes(snapshot, assignment.assignment_id)
         if remaining <= 0:
             continue

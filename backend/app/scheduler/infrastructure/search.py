@@ -32,7 +32,11 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
-from app.scheduler.domain.capacity import available_rooms, eligible_periods
+from app.scheduler.domain.capacity import (
+    available_rooms,
+    eligible_periods,
+    has_inactive_residual,
+)
 from app.scheduler.domain.diagnostics import diagnose_joint_isolation, places_no_new_lesson
 from app.scheduler.domain.priority_metrics import (
     measure_priority_metrics,
@@ -434,6 +438,26 @@ def _compact_update(
     )
 
 
+def _inactive_infeasible_outcome(start: float) -> SearchOutcome:
+    """A non-partial caller cannot accept inactive assignments as unplaced demand (W01)."""
+    return SearchOutcome(
+        OUTCOME_INFEASIBLE,
+        None,
+        None,
+        SearchEvidence(
+            objective_scope="INACTIVE_TEACHER",
+            stages=(),
+            certified_stages=0,
+            stop_reason="INACTIVE_TEACHER",
+            rounds=1,
+            proposals_excluded=0,
+        ),
+        "Inactive teacher assignments leave residual demand unplaced.",
+        monotonic() - start,
+        {},
+    )
+
+
 def _joint_search(
     snapshot: PlanningSnapshot,
     periods: tuple[Period, ...],
@@ -453,6 +477,22 @@ def _joint_search(
     start = monotonic()
     hard_deadline = start + time_limit_seconds
     deadline = hard_deadline
+    if has_inactive_residual(snapshot):
+        if not allow_partial:
+            return _inactive_infeasible_outcome(start)
+        # Inactive teachers keep their assignments as unplaced demand (W01); the
+        # constructive partial route is the only complete outcome for the rest.
+        return _run_partial_construction(
+            snapshot,
+            periods,
+            profile,
+            start=start,
+            deadline=hard_deadline,
+            should_cancel=should_cancel,
+            phase_totals={},
+            rounds=0,
+            excluded=[],
+        )
     if allow_partial and skip_complete_search:
         return _run_partial_construction(
             snapshot,
@@ -824,11 +864,22 @@ def _constructive_outcome(
     search cannot settle one within the budget. It never claims a quality
     certificate.
     """
+    has_unplaced = bool(candidate.unplaced)
+    scope = (
+        ("PARTIAL_RECOVERY" if profile.adaptive else "PARTIAL_INITIAL")
+        if has_unplaced
+        else _CONSTRUCTIVE_SCOPES[(bool(profile.adaptive), priorities_followed)]
+    )
+    stop_reason = (
+        "CONSTRUCTIVE_PARTIAL"
+        if has_unplaced
+        else ("CONSTRUCTIVE_RECOVERY" if profile.adaptive else "CONSTRUCTIVE")
+    )
     evidence = SearchEvidence(
-        objective_scope=_CONSTRUCTIVE_SCOPES[(bool(profile.adaptive), priorities_followed)],
+        objective_scope=scope,
         stages=(),
         certified_stages=0,
-        stop_reason="CONSTRUCTIVE_RECOVERY" if profile.adaptive else "CONSTRUCTIVE",
+        stop_reason=stop_reason,
         rounds=max(rounds, 1),
         proposals_excluded=len(excluded),
         relaxation_bound=best_bound,
@@ -840,18 +891,22 @@ def _constructive_outcome(
         point = TrajectoryPoint(
             monotonic() - start,
             _flatten_vector(profile.vector(snapshot, candidate)),
-            complete=True,
+            complete=not has_unplaced,
         )
         if trajectory_out is not None:
             trajectory_out.append(point)
         if exploration is not None:
             decide_stop([point], exploration)
     return SearchOutcome(
-        OUTCOME_COMPLETE,
+        OUTCOME_PARTIAL if has_unplaced else OUTCOME_COMPLETE,
         candidate,
         _latest_days(snapshot, candidate),
         evidence,
-        "The constructive route found a complete candidate without a quota certificate.",
+        (
+            "A partial schedule was built with unplaced demand."
+            if has_unplaced
+            else "The constructive route found a complete candidate without a quota certificate."
+        ),
         monotonic() - start,
         dict(phase_totals),
         measure_initial_quality(snapshot, candidate),
@@ -1254,6 +1309,20 @@ def search_adaptive_schedule(
         planning = replace(snapshot, baseline_lessons=baseline.lessons)
         if should_cancel is not None and should_cancel():
             return _cancelled(start, "The request was cancelled before repair.")
+        if has_inactive_residual(snapshot):
+            if not allow_partial:
+                return _inactive_infeasible_outcome(start)
+            return _run_partial_construction(
+                planning,
+                periods,
+                profile,
+                start=start,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                phase_totals={},
+                rounds=0,
+                excluded=[],
+            )
         if allow_partial and skip_complete_search:
             return _run_partial_construction(
                 planning,

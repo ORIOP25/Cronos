@@ -672,6 +672,8 @@ class PlanningSnapshot:
     role_unavailable: tuple[Unavailability, ...] = ()
     # The teacher's own lunch intervals (W08); also present in ``unavailable``.
     teacher_lunch_blocks: tuple[Unavailability, ...] = ()
+    # Teachers whose assignments stay in the snapshot for history but are not scheduled (W01).
+    inactive_teacher_ids: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -765,6 +767,13 @@ class PlanningSnapshot:
             raise ValueError("Only non-default presence rules belong to a snapshot.")
         if any(type(identity) is not int or identity <= 0 for identity in self.reserved_lesson_ids):
             raise ValueError("Reserved lesson identities must be positive integers.")
+        if type(self.inactive_teacher_ids) is not frozenset:
+            raise ValueError("Inactive teacher IDs must be a frozenset.")
+        if any(
+            type(teacher_id) is not int or teacher_id <= 0
+            for teacher_id in self.inactive_teacher_ids
+        ):
+            raise ValueError("Inactive teacher IDs must be positive integers.")
         if any(
             type(teacher_id) is not int or teacher_id <= 0 or type(day) is not date
             for teacher_id, day in self.teacher_lunch_days
@@ -795,6 +804,7 @@ class PlanningSnapshot:
         object.__setattr__(self, "blocked_dates", frozenset(self.blocked_dates))
         object.__setattr__(self, "protected_dates", frozenset(self.protected_dates))
         object.__setattr__(self, "reserved_lesson_ids", frozenset(self.reserved_lesson_ids))
+        object.__setattr__(self, "inactive_teacher_ids", frozenset(self.inactive_teacher_ids))
         object.__setattr__(self, "teacher_presence", tuple(self.teacher_presence))
         object.__setattr__(
             self,
@@ -826,6 +836,10 @@ class PlanningSnapshot:
     @property
     def grid_weekdays(self) -> frozenset[int]:
         return frozenset(slot.day_of_week for slot in self.grid_slots)
+
+    def teacher_is_inactive(self, teacher_id: int | None) -> bool:
+        """True when the teacher cannot teach; their assignments are never scheduled (W01)."""
+        return teacher_id is not None and teacher_id in self.inactive_teacher_ids
 
     @property
     def lunch_dispensed_teacher_ids(self) -> frozenset[int]:

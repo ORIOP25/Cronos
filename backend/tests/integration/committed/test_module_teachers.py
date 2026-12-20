@@ -341,8 +341,8 @@ async def _teacher_for_second_module(db_session, seed):
     return second, other
 
 
-async def test_an_archived_module_owner_blocks_generation_and_keeps_the_given_hours(db_session):
-    """R29: the report names the class, the subject and the module; the hours given stay."""
+async def test_an_archived_module_owner_warns_in_preflight_and_keeps_the_given_hours(db_session):
+    """R29: the warning names the class, the subject and the module; the hours given stay."""
     seed = await seed_generatable_school(db_session, module_minutes=100)
     second, other = await _teacher_for_second_module(db_session, seed)
     await _sync(db_session, seed)
@@ -363,6 +363,17 @@ async def test_an_archived_module_owner_blocks_generation_and_keeps_the_given_ho
         )
     )
     service = PreflightService(db_session)
+    settings = await db_session.scalar(
+        select(models.OrganizationSettings).where(
+            models.OrganizationSettings.organization_id == seed.organization.id
+        )
+    )
+    if settings is None:
+        settings = models.OrganizationSettings(organization_id=seed.organization.id)
+        db_session.add(settings)
+    settings.school_start_date = seed.year.start_date
+    settings.school_hard_end_date = seed.year.hard_end_date
+    await db_session.flush()
     ready = await service.evaluate(
         organization_id=seed.organization.id, school_year_id=seed.year.id
     )
@@ -378,13 +389,12 @@ async def test_an_archived_module_owner_blocks_generation_and_keeps_the_given_ho
     )
 
     issues = [i for i in report.issues if i.code == "INVALID_TEACHER_ASSIGNMENT"]
-    assert report.status == "BLOCKED"
+    assert report.status == "READY_WITH_WARNINGS"
     assert [(i.severity, i.message) for i in issues] == [
         (
-            "BLOCKER",
+            "WARNING",
             "Atribuição inválida: o professor Prof. Modulo na turma A "
-            "(Subject), módulo Module 2, não está ativo ou não tem "
-            "qualificação na disciplina.",
+            "(Subject), módulo Module 2, não está ativo ou não pode ensinar.",
         )
     ]
     assert issues[0].route == f"/courses/{seed.course.id}/classes/{seed.class_.id}/subjects"
