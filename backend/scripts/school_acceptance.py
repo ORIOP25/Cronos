@@ -2563,6 +2563,19 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     rooms_retyped = await _retype_sala_rooms_to_normal(loaded)
     metrics["rooms_retyped_to_normal"] = rooms_retyped
 
+    early_progression, _ = await _read_progression(loaded)
+    early_cross_check = cross_check_progression_hours(
+        early_progression.classes,
+        loaded.dsd_minutes_by_class,
+        loaded.given_minutes_by_class,
+    )
+    metrics["dsd_sumarios_cross_check"] = early_cross_check
+    metrics["dsd_sumarios_mismatches"] = early_cross_check["mismatch_count"]
+    _require(
+        early_cross_check["mismatch_count"] == 0,
+        f"Progression hours mismatch DSD/Sumarios: {early_cross_check['mismatches'][:5]}",
+    )
+
     round_1_job = await _run_generation(loaded, idempotency_key="phase2-round-1")
     timings["generation_round_1_s"] = round_1_job["seconds"]
     memory["round_1_peak_before_mib"] = round_1_job["peak_before_mib"]

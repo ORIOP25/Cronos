@@ -4,10 +4,12 @@ import csv
 import io
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
 
+import scripts.school_acceptance as school_acceptance
 from scripts.school_acceptance import (
     PHASE_RUNNERS,
     _require,
@@ -942,3 +944,74 @@ def test_plan_teacher_blackout_marks_weekdays_until_capacity_below_demand():
 def test_rss_to_mib_converts_linux_kib_and_macos_bytes():
     assert rss_to_mib(2048, platform="linux") == 2.0
     assert rss_to_mib(2 * 1024 * 1024, platform="darwin") == 2.0
+
+
+class _DisposableEngine:
+    async def dispose(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_run_phase_2_fails_fast_on_progression_hours_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    loaded = SimpleNamespace(
+        org_id=1,
+        membership_id=1,
+        engine=_DisposableEngine(),
+        bootstrap_engine=_DisposableEngine(),
+        output_dir=tmp_path,
+        opening_hours_unmatched_keys=0,
+        opening_hours_unmatched_hours=0.0,
+        dsd_minutes_by_class={"Turma A": 1800.0},
+        given_minutes_by_class={"Turma A": 300.0},
+    )
+    progression = SimpleNamespace(
+        classes=[
+            SimpleNamespace(
+                class_name="Turma A",
+                total_minutes=999.0,
+                executed_minutes=300.0,
+            )
+        ],
+        teachers=[],
+        is_estimate=False,
+    )
+    generation_called = False
+
+    async def fake_load_school(config: object, *, label: str, prefix: str):
+        return loaded
+
+    async def fake_set_generation_dates(loaded: object, config: object) -> dict[str, str]:
+        return {
+            "generation_start": "2025-09-01",
+            "preferred_end_date": "2026-06-26",
+            "hard_end_date": "2026-07-24",
+        }
+
+    async def fake_retype_sala_rooms(loaded: object) -> int:
+        return 1
+
+    async def fake_read_progression(loaded: object):
+        return progression, 0.01
+
+    async def forbidden_run_generation(loaded: object, *, idempotency_key: str):
+        nonlocal generation_called
+        generation_called = True
+        raise AssertionError("generation must not run after an hours mismatch")
+
+    monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
+    monkeypatch.setattr(
+        school_acceptance, "_set_generation_dates", fake_set_generation_dates
+    )
+    monkeypatch.setattr(
+        school_acceptance, "_retype_sala_rooms_to_normal", fake_retype_sala_rooms
+    )
+    monkeypatch.setattr(school_acceptance, "_read_progression", fake_read_progression)
+    monkeypatch.setattr(school_acceptance, "_run_generation", forbidden_run_generation)
+
+    config = SimpleNamespace(phase=2, output_dir=tmp_path, expected_json=None)
+
+    with pytest.raises(AssertionError, match="Progression hours mismatch DSD/Sumarios"):
+        await run_phase_2(config)
+    assert generation_called is False
