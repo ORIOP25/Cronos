@@ -438,6 +438,26 @@ def _compact_update(
     )
 
 
+def _inactive_infeasible_outcome(start: float) -> SearchOutcome:
+    """A non-partial caller cannot accept inactive assignments as unplaced demand (W01)."""
+    return SearchOutcome(
+        OUTCOME_INFEASIBLE,
+        None,
+        None,
+        SearchEvidence(
+            objective_scope="INACTIVE_TEACHER",
+            stages=(),
+            certified_stages=0,
+            stop_reason="INACTIVE_TEACHER",
+            rounds=1,
+            proposals_excluded=0,
+        ),
+        "Inactive teacher assignments leave residual demand unplaced.",
+        monotonic() - start,
+        {},
+    )
+
+
 def _joint_search(
     snapshot: PlanningSnapshot,
     periods: tuple[Period, ...],
@@ -458,6 +478,8 @@ def _joint_search(
     hard_deadline = start + time_limit_seconds
     deadline = hard_deadline
     if has_inactive_residual(snapshot):
+        if not allow_partial:
+            return _inactive_infeasible_outcome(start)
         # Inactive teachers keep their assignments as unplaced demand (W01); the
         # constructive partial route is the only complete outcome for the rest.
         return _run_partial_construction(
@@ -1288,6 +1310,8 @@ def search_adaptive_schedule(
         if should_cancel is not None and should_cancel():
             return _cancelled(start, "The request was cancelled before repair.")
         if has_inactive_residual(snapshot):
+            if not allow_partial:
+                return _inactive_infeasible_outcome(start)
             return _run_partial_construction(
                 planning,
                 periods,

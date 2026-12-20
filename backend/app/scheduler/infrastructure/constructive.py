@@ -1080,6 +1080,8 @@ class _ConstructionPass:
             return None, self._ledger.refused, False
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
         unplaced = self.build_unplaced()
+        if unplaced and not self.allow_partial:
+            return None, self._ledger.refused, False
         if unplaced and not lessons:
             return None, self._ledger.refused, False
         candidate = CandidateSchedule(lessons, unplaced=unplaced)

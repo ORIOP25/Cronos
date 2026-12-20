@@ -31,6 +31,7 @@ from app.scheduler.domain.diagnostics import (
     diagnose_capacity,
     diagnose_failure,
     diagnose_impossible_teacher_presence,
+    diagnose_inactive_teachers,
     diagnose_inconclusive,
     diagnose_invalid_input,
     diagnose_partial,
@@ -296,7 +297,10 @@ def repair_schedule(
                 statistics=dict(outcome.statistics),
             )
         if places_no_new_lesson(snapshot, outcome.candidate):
-            diagnoses = diagnose_capacity(snapshot, capacity, periods)
+            diagnoses = (
+                *diagnose_capacity(snapshot, capacity, periods),
+                *diagnose_inactive_teachers(snapshot),
+            )
             if not diagnoses:
                 diagnoses = (
                     diagnose_scope_proof("No lesson could be placed for residual demand."),
@@ -369,7 +373,10 @@ def repair_schedule(
             statistics=dict(outcome.statistics),
         )
     if outcome.status == OUTCOME_INFEASIBLE:
-        diagnoses = diagnose_capacity(snapshot, capacity, periods)
+        diagnoses = (
+            *diagnose_capacity(snapshot, capacity, periods),
+            *diagnose_inactive_teachers(snapshot),
+        )
         if not diagnoses:
             diagnoses = (diagnose_scope_proof(outcome.message),)
         return RepairResult(

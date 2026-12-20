@@ -535,10 +535,8 @@ def lesson_violations(
             )
         )
         return tuple(violations)
-    if lesson.lesson_id not in protected_ids and snapshot.teacher_is_inactive(
-        _teacher_for(lesson, assignment)
-    ):
-        teacher_id = _teacher_for(lesson, assignment)
+    teacher_id = _teacher_for(lesson, assignment)
+    if lesson.lesson_id not in protected_ids and snapshot.teacher_is_inactive(teacher_id):
         violations.append(
             ValidationViolation(
                 ValidationViolationCode.INACTIVE_TEACHER,

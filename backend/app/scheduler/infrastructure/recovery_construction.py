@@ -667,10 +667,12 @@ class _RecoveryPass:
         if self.interrupted() or (not self.allow_partial and has_remaining):
             return None, self._ledger.refused
         self.normalize_selections()
-        if self.allow_partial or has_inactive_residual(self.snapshot):
+        if self.allow_partial:
             candidate = _build_partial_candidate(self.snapshot, self.selections)
             if not candidate.lessons and (has_remaining or candidate.unplaced):
                 return None, self._ledger.refused
+        elif has_inactive_residual(self.snapshot):
+            return None, self._ledger.refused
         else:
             candidate = _build_candidate(self.snapshot, self.selections)
         valid = validate_candidate(self.snapshot, candidate).valid

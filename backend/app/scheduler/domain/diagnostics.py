@@ -325,7 +325,9 @@ def diagnose_teacher_presence_rules(snapshot: PlanningSnapshot) -> Diagnosis | N
     teachers to review and is labelled ``ESTIMATE``.
     """
     teacher_ids = tuple(
-        rule.teacher_id for rule in snapshot.teacher_presence if rule.minimum_minutes is not None
+        rule.teacher_id
+        for rule in snapshot.teacher_presence
+        if rule.minimum_minutes is not None and not snapshot.teacher_is_inactive(rule.teacher_id)
     )
     if not teacher_ids:
         return None
@@ -388,6 +390,28 @@ def unplaced_cause_map(
     return causes
 
 
+def _module_without_active_teacher_diagnosis(assignment: Assignment) -> Diagnosis:
+    return Diagnosis(
+        code=DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER,
+        evidence_kind=EvidenceKind.PROVEN_SCOPE,
+        message="The assignment's teacher is inactive; its remaining minutes cannot be placed.",
+        scope=f"ASSIGNMENT:{assignment.assignment_id}",
+        affected_class_ids=assignment.class_ids,
+        affected_subject_id=assignment.subject_id,
+        affected_teacher_ids=(assignment.teacher_id,),
+    )
+
+
+def diagnose_inactive_teachers(snapshot: PlanningSnapshot) -> tuple[Diagnosis, ...]:
+    """Residual demand of inactive teachers that cannot be placed (W01)."""
+    return tuple(
+        _module_without_active_teacher_diagnosis(assignment)
+        for assignment in snapshot.assignments
+        if snapshot.teacher_is_inactive(assignment.teacher_id)
+        and residual_minutes(snapshot, assignment.assignment_id) > 0
+    )
+
+
 def diagnose_partial(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
@@ -427,20 +451,7 @@ def diagnose_partial(
         if cause is DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER:
             scope = f"ASSIGNMENT:{assignment.assignment_id}"
             if scope not in covered_scopes:
-                diagnoses.append(
-                    Diagnosis(
-                        code=DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER,
-                        evidence_kind=EvidenceKind.PROVEN_SCOPE,
-                        message=(
-                            "The assignment's teacher is inactive; its remaining minutes "
-                            "stay unplaced."
-                        ),
-                        scope=scope,
-                        affected_class_ids=assignment.class_ids,
-                        affected_subject_id=assignment.subject_id,
-                        affected_teacher_ids=(assignment.teacher_id,),
-                    )
-                )
+                diagnoses.append(_module_without_active_teacher_diagnosis(assignment))
                 covered_scopes.add(scope)
         elif cause is DiagnosisCode.JOINT_NO_COMMON_TIME:
             if assignment.subject_id not in covered_joint_subjects:

@@ -65,7 +65,10 @@ describe('GenerationStatusPanel', () => {
 
   it('explains an inactive teacher diagnostic in a terminal state', () => {
     useScheduleTaskStatus.mockReturnValue({
-      data: { status: 'INFEASIBLE', diagnostics: [{ code: 'INACTIVE_TEACHER' }] },
+      data: {
+        status: 'INFEASIBLE',
+        diagnostics: [{ code: 'MODULE_WITHOUT_ACTIVE_TEACHER' }],
+      },
       isLoading: false,
     })
 
@@ -75,7 +78,7 @@ describe('GenerationStatusPanel', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByText(/professor inativo/i)).toBeInTheDocument()
+    expect(screen.getByText(/professores inativos/i)).toBeInTheDocument()
   })
 
   it('explains an availability conflict with protected lessons and links to configuration', () => {
