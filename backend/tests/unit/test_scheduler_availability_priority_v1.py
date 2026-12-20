@@ -579,3 +579,36 @@ def test_pace_watch_gives_up_only_after_two_falling_behind_weeks_in_a_row():
     ]
 
     assert checks == [False, False, False, False, True]
+
+
+def test_w06_capacity_counts_aulas_and_adicionais_but_not_cargos():
+    # 40 periods: 10 Aulas (no row), 10 Adicionais (soft), 20 Cargos (soft and role).
+    grid = week_periods()
+    row = assignment(1, teacher_id=1, class_ids=(1,))
+    adicionais = tuple(Unavailability(TEACHER, 1, p) for p in grid[10:20])
+    cargos = tuple(Unavailability(TEACHER, 1, p) for p in grid[20:])
+    plan = replace(
+        snapshot([row], soft=(*adicionais, *cargos)),
+        role_unavailable=cargos,
+    )
+    ledger = AvailabilityLedger.build(plan, {1: grid}, {1: 60})
+
+    assert ledger.capacity(("teacher", 1)) == 20 * 60  # Aulas + Adicionais only
+    assert ledger.neutral_capacity(("teacher", 1), grid[0]) == 10 * 60  # Aulas only
+    # Cargos stays soft: the period is still avoided.
+    assert is_avoided(plan, row, grid[25]) is True
+
+
+def test_a_teacher_with_mostly_cargos_is_scarce_for_the_ledger():
+    grid = week_periods()
+    scarce = assignment(1, teacher_id=1, class_ids=(1,), minutes=600)
+    roomy = assignment(2, teacher_id=2, class_ids=(2,), minutes=600)
+    cargos = tuple(Unavailability(TEACHER, 1, p) for p in grid[12:])
+    plan = replace(
+        snapshot([scarce, roomy], soft=cargos),
+        role_unavailable=cargos,
+    )
+    ledger = AvailabilityLedger.build(plan, {1: grid, 2: grid}, {1: 600, 2: 600})
+
+    assert ledger.capacity(("teacher", 1)) == 12 * 60 < ledger.capacity(("teacher", 2))
+    assert ledger.priority(scarce, grid[0]) < ledger.priority(roomy, grid[0])

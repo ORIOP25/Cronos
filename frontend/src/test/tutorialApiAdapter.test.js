@@ -122,17 +122,38 @@ describe('tutorial v3 local API adapter', () => {
     expect(response.data.room_type).toEqual({ id: 5, name: 'Oficina', is_normal: false })
   })
 
-  it('supports availability writes with the same array payload as the live page', async () => {
+  it('serves a teacher with no proposal, then the marks written with the live page body', async () => {
     const runtime = makeRuntime('availability')
+    expect((await runtime.request('/teachers/me/availability')).data)
+      .toEqual({
+        submitted: false,
+        alternation_start: null,
+        slots: [],
+        lunch: [],
+        lunch_window_start: null,
+        lunch_window_end: null,
+        lunch_min_duration_minutes: null,
+      })
+
     const response = await runtime.request('/teachers/me/availability', {
       method: 'put',
-      data: JSON.stringify([{ timeslot_id: 1, score: -1 }, { timeslot_id: 2, score: 2 }]),
+      data: JSON.stringify({
+        alternation_start: null,
+        slots: [{ timeslot_id: 1, week: 1, score: 0 }, { timeslot_id: 2, week: 1, score: 2 }],
+        lunch: [],
+      }),
     })
-    expect(response.data).toEqual(expect.arrayContaining([
-      { timeslot_id: 1, score: -1 },
-      { timeslot_id: 2, score: 2 },
-    ]))
-    expect((await runtime.request('/teachers/me/availability')).data[0]).toEqual({ timeslot_id: 1, score: -1 })
+    const expected = {
+      submitted: true,
+      alternation_start: null,
+      slots: [{ timeslot_id: 1, week: 1, score: 0 }, { timeslot_id: 2, week: 1, score: 2 }],
+      lunch: [],
+      lunch_window_start: null,
+      lunch_window_end: null,
+      lunch_min_duration_minutes: null,
+    }
+    expect(response.data).toEqual(expected)
+    expect((await runtime.request('/teachers/me/availability')).data).toEqual(expected)
   })
 
   it('serves a safe default presence rule for the teacher page', async () => {

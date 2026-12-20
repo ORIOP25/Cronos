@@ -61,6 +61,7 @@ async def test_adaptive_preflight_presence_exempts_teachers_without_editable_dem
     teacher.minimum_presence_hours = 12
     teacher.maximum_presence_gap_hours = 1
     teacher.lunch_required = False
+    teacher.availability_submitted = True
     db_session.add(
         models.OrganizationSettings(
             organization_id=seed.organization.id,
@@ -87,7 +88,7 @@ async def test_adaptive_preflight_presence_exempts_teachers_without_editable_dem
             organization_id=seed.organization.id,
             teacher_id=teacher.id,
             timeslot_id=slot.id,
-            score=models.PreferenceLevel.NEUTRAL.value,
+            score=2,
         )
         for slot in slots
     )

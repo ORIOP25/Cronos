@@ -314,6 +314,7 @@ async def test_regeneration_restores_class_availability_by_block_signature(db_se
         grade_level=10,
         start_year=2025,
         end_year=2028,
+        availability_submitted=True,
     )
     db_session.add(school_class)
     await db_session.flush()
@@ -322,12 +323,13 @@ async def test_regeneration_restores_class_availability_by_block_signature(db_se
             organization_id=organization.id,
             class_id=school_class.id,
             timeslot_id=kept.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            score=2,
         )
     )
     await db_session.flush()
 
-    # A new grid that keeps the same block signature restores the class level.
+    # A new grid that keeps the same block signatures restores the class mark and
+    # keeps the blank blocks blank (the 10:00 signature already existed).
     await _regenerate(db_session, organization, _bulk(end_time="10:50", break_overrides=[]))
     version_after = await grid_version_service.get_active_grid_version(db_session, organization.id)
     blocks_after = await grid_version_service.get_version_blocks(
@@ -347,11 +349,9 @@ async def test_regeneration_restores_class_availability_by_block_signature(db_se
             )
         )
     ).all()
-    assert [(timeslot_id, score) for timeslot_id, score in saved] == [
-        (matching[0].id, models.PreferenceLevel.IMPOSSIBLE.value)
-    ]
+    assert [(timeslot_id, score) for timeslot_id, score in saved] == [(matching[0].id, 2)]
 
-    # A new grid without that signature leaves the class neutral (no row).
+    # A new grid without the 09:00 signature drops that mark.
     await _regenerate(
         db_session,
         organization,
@@ -359,7 +359,7 @@ async def test_regeneration_restores_class_availability_by_block_signature(db_se
     )
     remaining = (
         await db_session.execute(
-            select(models.ClassAvailability.timeslot_id).where(
+            select(models.ClassAvailability.score).where(
                 models.ClassAvailability.organization_id == organization.id,
                 models.ClassAvailability.class_id == school_class.id,
             )

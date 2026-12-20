@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
 from app.scheduler.domain.debt import (
     DebtOrigin,
     debt_to_annul_for_retired_modules,
@@ -1186,6 +1187,78 @@ async def _joint_residual_minutes(
     )
 
 
+async def _availability_exclusions(
+    db: AsyncSession,
+    organization_id: int,
+    teacher: models.Teacher,
+    lesson: SchedulerLessonV1,
+    item: Mapping,
+    zone: ZoneInfo,
+) -> list[dict]:
+    """A submitted teacher is excluded on a blank cell or over their own lunch (W06, W08).
+
+    Adicionais and Cargos do not exclude, and a teacher who did not submit is free.
+    """
+    week = alternation_week(lesson.school_date, teacher.availability_alternation_start)
+    score = await db.scalar(
+        select(models.Availability.score).where(
+            models.Availability.organization_id == organization_id,
+            models.Availability.teacher_id == teacher.id,
+            models.Availability.timeslot_id == item["timeslot_id"],
+            models.Availability.week == week,
+        )
+    )
+    exclusions: list[dict] = []
+    if mark_at(teacher.availability_submitted, score) is AvailabilityMark.BLANK:
+        exclusions.append(
+            _substitution_exclusion(
+                "unavailable",
+                "O professor deixou este bloco em branco na sua disponibilidade.",
+                "availability",
+            )
+        )
+    lunch_start = await db.scalar(
+        select(models.TeacherLunchPreference.start_time).where(
+            models.TeacherLunchPreference.organization_id == organization_id,
+            models.TeacherLunchPreference.teacher_id == teacher.id,
+            models.TeacherLunchPreference.weekday == lesson.school_date.weekday(),
+            models.TeacherLunchPreference.week == week,
+        )
+    )
+    minimum = await _school_lunch_minimum(db, organization_id)
+    if lunch_start is not None and minimum is not None:
+        local_start, local_end = local_times(lesson, zone)
+        begin = lunch_start.hour * 60 + lunch_start.minute
+        if (
+            local_start.hour * 60 + local_start.minute < begin + minimum
+            and begin < local_end.hour * 60 + local_end.minute
+        ):
+            exclusions.append(
+                _substitution_exclusion(
+                    "teacher_lunch",
+                    "A aula sobrepõe-se ao almoço escolhido pelo professor.",
+                    "availability",
+                )
+            )
+    return exclusions
+
+
+async def _school_lunch_minimum(db: AsyncSession, organization_id: int) -> int | None:
+    """The school lunch rule's minimum, or None when the rule is off."""
+    row = (
+        await db.execute(
+            select(
+                models.OrganizationGridSettings.lunch_window_start,
+                models.OrganizationGridSettings.lunch_window_end,
+                models.OrganizationGridSettings.lunch_min_duration_minutes,
+            ).where(models.OrganizationGridSettings.organization_id == organization_id)
+        )
+    ).first()
+    if row is None or any(value is None for value in row):
+        return None
+    return row.lunch_min_duration_minutes
+
+
 async def _substitute_exclusions(
     db: AsyncSession,
     organization_id: int,
@@ -1196,7 +1269,7 @@ async def _substitute_exclusions(
     subject_id: int,
 ) -> list[dict]:
     """Every reason the candidate cannot replace this lesson, possibly empty."""
-    year, version, _ = context
+    year, version, zone = context
     if teacher_id == item["planned_teacher_id"]:
         return [
             _substitution_exclusion(
@@ -1270,19 +1343,9 @@ async def _substitute_exclusions(
             ]
         assignment = by_class[class_ids[0]]
     exclusions: list[dict] = []
-    availability = await db.scalar(
-        select(models.Availability.score).where(
-            models.Availability.organization_id == organization_id,
-            models.Availability.teacher_id == teacher_id,
-            models.Availability.timeslot_id == item["timeslot_id"],
-        )
+    exclusions.extend(
+        await _availability_exclusions(db, organization_id, teacher, lesson, item, zone)
     )
-    if availability is not None and availability < 0:
-        exclusions.append(
-            _substitution_exclusion(
-                "unavailable", "O professor marcou este bloco como Impossível.", "availability"
-            )
-        )
     schedule_conflict = await db.scalar(
         select(SchedulerLessonV1.id)
         .join(

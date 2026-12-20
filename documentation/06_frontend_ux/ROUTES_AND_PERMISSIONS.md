@@ -44,7 +44,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/absences` | `Occurrences.jsx` | Admin | Occurrence and substitution management |
 | `/lesson-approvals` | `LessonApprovals.jsx` | Admin | Approve or reject lessons that teachers sent, one at a time or all of one teacher |
 | `/my-schedules` | `MySchedules.jsx` | Teacher | Personal schedule and lesson logs; the teacher sends each lesson for approval |
-| `/my-availability` | `MyAvailability.jsx` | Teacher | Teacher availability grid |
+| `/my-availability` | `MyAvailability.jsx` | Teacher | Teacher availability grid with school marks, alternation and lunch |
 | `/my-progress` | `MyProgress.jsx` | Teacher | Teacher assigned class progress |
 | `/config` | `SchoolConfig.jsx` | Admin | School parameters & shift settings; the post-Foundation settings surface for administrators |
 | `/imports` | `BulkImport.jsx` | Admin | Three-step page with one drop area (the third step, hours given before Cronos, has no bundle; its preview lists the value before and after of each changed module); additive CSV validation and atomic commit. One `.xlsx` (up to 5 MiB) is the school plan workbook: the page sends it alone to `/imports/workbook/validate`, asks the pupils of new classes and the joint partners, and confirms through `/imports/workbook/commit` only when the last check matches the answers (`features/imports/SchoolPlanImport.jsx`) |

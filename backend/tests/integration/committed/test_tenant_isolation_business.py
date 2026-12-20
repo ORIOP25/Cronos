@@ -208,7 +208,7 @@ class TestTenantIsolation:
         assert get_resp.status_code == 404
 
         put_resp = await async_client.put(
-            f"{API}/classes/{class_b.id}/availability", json=[], headers=headers
+            f"{API}/classes/{class_b.id}/availability", json={"slots": []}, headers=headers
         )
         assert put_resp.status_code == 404
 
@@ -273,13 +273,13 @@ class TestTenantIsolation:
                 organization_id=org_b["organization_id"],
                 teacher_id=teacher_b.id,
                 timeslot_id=monday_b["id"],
-                score=-1,
+                score=0,
             )
         )
         await db_session.commit()
 
         hours_a = _grid_hours(blocks_a)
-        cells = ";".join(["Impossível"] + ["" for _ in hours_a[1:]])
+        cells = ";".join(["Aulas"] + ["" for _ in hours_a[1:]])
         files = {
             "rooms": _csv_payload(
                 "Cronos_Salas_Template.csv",
@@ -324,7 +324,7 @@ class TestTenantIsolation:
             .where(
                 models.Availability.teacher_id == teacher_b.id,
                 models.Availability.timeslot_id == monday_b["id"],
-                models.Availability.score == -1,
+                models.Availability.score == 0,
             )
         )
         assert foreign_unchanged == 1

@@ -455,7 +455,13 @@ class _RecoveryPass:
             lunch = self.snapshot.lunch_rule
             if (
                 lunch is not None
-                and not (kind == "teacher" and identity in self.dispensed_teachers)
+                and not (
+                    kind == "teacher"
+                    and (
+                        identity in self.dispensed_teachers
+                        or (identity, period.school_date) in self.snapshot.teacher_lunch_days
+                    )
+                )
                 and continuous_break_minutes(
                     (*self.occupancy[key], _local_interval(period)),
                     lunch,
@@ -529,6 +535,7 @@ class _RecoveryPass:
             self.minimum_teachers[teacher_id],
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
+            self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
         )
 
     def release_broken_presence_days(self, retained: Sequence[_Booking]) -> None:

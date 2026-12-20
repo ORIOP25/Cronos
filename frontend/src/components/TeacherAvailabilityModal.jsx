@@ -77,7 +77,8 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
       intro="Esta edição é administrativa. Não envia convite nem altera o acesso do professor."
       onDate={onDate}
       timeslots={timeslots}
-      rows={availabilityQuery.data}
+      availability={availabilityQuery.data}
+      kind="teacher"
       isLoading={timeslotsQuery.isLoading || availabilityQuery.isLoading}
       isError={Boolean(timeslotsQuery.error || availabilityQuery.error)}
       isSaving={isSaving}

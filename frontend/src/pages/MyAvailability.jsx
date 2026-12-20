@@ -2,8 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
 import StatePanel from '../components/StatePanel'
-import AvailabilityGrid from '../components/AvailabilityGrid'
-import AvailabilityToolbar from '../components/AvailabilityToolbar'
+import AvailabilityWorkspace from '../components/AvailabilityWorkspace'
 import { useCurrentMember } from '../features/members/data'
 import { useTimeslots } from '../features/catalog/data'
 import { useMyAvailability, useMyPresence, useSaveAvailability } from '../features/operations/data'
@@ -48,7 +47,8 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
   const timeslots = useMemo(() => timeslotsQuery.data ?? [], [timeslotsQuery.data])
   const draft = useAvailabilityDraft({
     timeslots,
-    rows: availabilityQuery.data,
+    availability: availabilityQuery.data,
+    kind: 'teacher',
     disabled: !canSave || saveMutation.isPending,
   })
   const { isDirty } = draft
@@ -85,23 +85,23 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
 
   return (
     <div className="p-4" data-tutorial-target="availability-workspace">
-      <PageHeader title="Minha disponibilidade" description="Escolha uma ferramenta e pinte os blocos. Pode usar rato, toque ou teclado." />
+      <PageHeader title="Minha disponibilidade" description="Escolha uma marca (Aulas, Adicionais ou Cargos) e pinte os blocos. Blocos em branco são horas em que não pode. Pode usar rato, toque ou teclado." />
       {isNonDefaultPresence(presenceQuery.data) && (
         <div className="text-muted mb-3" role="note" aria-label="Regra de presença">
           <p className="mb-0">{describePresenceRule(presenceQuery.data)}</p>
         </div>
       )}
-      <AvailabilityToolbar
-        selectedScore={draft.selectedScore}
-        onSelect={draft.setSelectedScore}
-        changedCount={draft.changedCount}
+      <AvailabilityWorkspace
+        draft={draft}
+        timeslots={timeslots}
+        kind="teacher"
+        submitted={availabilityQuery.data?.submitted}
         disabled={!canSave || saveMutation.isPending}
-      >
-        {isDirty && <button type="button" className="btn btn-outline-secondary" onClick={draft.reset} disabled={!canSave || saveMutation.isPending}>{TXT.DISCARD_CHANGES}</button>}
-      </AvailabilityToolbar>
-      <AvailabilityGrid timeslots={timeslots} availabilityMap={draft.draftMap} onChange={draft.handleGridChange} selectedMode={draft.selectedScore} />
+        lunchRule={availabilityQuery.data}
+        toolbarChildren={isDirty && <button type="button" className="btn btn-outline-secondary" onClick={draft.reset} disabled={!canSave || saveMutation.isPending}>{TXT.DISCARD_CHANGES}</button>}
+      />
       <div className="d-flex justify-content-end mt-4">
-        <button type="button" className="btn btn-primary" onClick={() => { void handleSave() }} disabled={!canSave || !isDirty || saveMutation.isPending}>
+        <button type="button" className="btn btn-primary" onClick={() => { void handleSave() }} disabled={!canSave || !isDirty || draft.isInvalid || saveMutation.isPending}>
           {saveMutation.isPending ? TXT.SAVING : 'Guardar disponibilidade'}
         </button>
       </div>

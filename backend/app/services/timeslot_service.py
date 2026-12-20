@@ -10,6 +10,7 @@ from app.core.exceptions import AppError
 from app.scheduler.domain.timetable import BreakOverride, build_daily_slots
 from app.scheduler.infrastructure.models import SchedulerProposalV1
 from app.services import grid_version_service
+from app.services.availability_grid_marks import add_marks_for_new_blocks, marks_by_signature
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
@@ -39,132 +40,6 @@ def _timeslot_snapshot(slot: models.Timeslot) -> dict:
     }
 
 
-async def _get_org_teacher_ids(db: AsyncSession, organization_id: int) -> list[int]:
-    result = await db.execute(
-        select(models.Teacher.id).where(models.Teacher.organization_id == organization_id)
-    )
-    return list(result.scalars().all())
-
-
-async def _get_availability_preferences_by_time(
-    db: AsyncSession,
-    organization_id: int,
-    timeslot_ids: set[int],
-) -> dict[tuple[int, int, time, time], int]:
-    """Snapshot preferences by (teacher, day, start, end) before timeslot reset."""
-    if not timeslot_ids:
-        return {}
-    result = await db.execute(
-        select(
-            models.Availability.teacher_id,
-            models.Timeslot.day_of_week,
-            models.Timeslot.start_time,
-            models.Timeslot.end_time,
-            models.Availability.score,
-        )
-        .join(models.Timeslot, models.Timeslot.id == models.Availability.timeslot_id)
-        .where(
-            models.Timeslot.organization_id == organization_id,
-            models.Timeslot.id.in_(timeslot_ids),
-        )
-    )
-    return {
-        (teacher_id, day_of_week, start_time, end_time): score
-        for teacher_id, day_of_week, start_time, end_time, score in result.all()
-    }
-
-
-def _restore_availabilities_for_new_grid(
-    db: AsyncSession,
-    organization_id: int,
-    teacher_ids: list[int],
-    timeslots: list[models.Timeslot],
-    previous_preferences: dict[tuple[int, int, time, time], int],
-) -> None:
-    """Recreate availability matrix for all teachers in the new grid.
-
-    If a new slot matches a previous slot by day/start/end, reuse that score.
-    Otherwise default to NEUTRAL so schedule generation remains feasible.
-    """
-    neutral_score = models.PreferenceLevel.NEUTRAL.value
-    for teacher_id in teacher_ids:
-        for slot in timeslots:
-            score = previous_preferences.get(
-                (teacher_id, slot.day_of_week, slot.start_time, slot.end_time),
-                neutral_score,
-            )
-            db.add(
-                models.Availability(
-                    organization_id=organization_id,
-                    teacher_id=teacher_id,
-                    timeslot_id=slot.id,
-                    score=score,
-                )
-            )
-
-
-async def _get_class_availability_by_time(
-    db: AsyncSession,
-    organization_id: int,
-    timeslot_ids: set[int],
-) -> dict[tuple[int, int, time, time], int]:
-    """Snapshot class availability by (class, day, start, end) before reset.
-
-    Only non-NEUTRAL rows exist, so a missing key means NEUTRAL in the new grid.
-    """
-    if not timeslot_ids:
-        return {}
-    result = await db.execute(
-        select(
-            models.ClassAvailability.class_id,
-            models.Timeslot.day_of_week,
-            models.Timeslot.start_time,
-            models.Timeslot.end_time,
-            models.ClassAvailability.score,
-        )
-        .join(models.Timeslot, models.Timeslot.id == models.ClassAvailability.timeslot_id)
-        .where(
-            models.ClassAvailability.organization_id == organization_id,
-            models.Timeslot.organization_id == organization_id,
-            models.Timeslot.id.in_(timeslot_ids),
-        )
-    )
-    return {
-        (class_id, day_of_week, start_time, end_time): score
-        for class_id, day_of_week, start_time, end_time, score in result.all()
-    }
-
-
-def _restore_class_availability_for_new_grid(
-    db: AsyncSession,
-    organization_id: int,
-    timeslots: list[models.Timeslot],
-    previous_preferences: dict[tuple[int, int, time, time], int],
-) -> None:
-    """Recreate class rows on the blocks that keep the same signature.
-
-    A block without a matching signature stays NEUTRAL because no row is stored.
-    """
-    signature_to_slot = {
-        (slot.day_of_week, slot.start_time, slot.end_time): slot for slot in timeslots
-    }
-    restored: dict[tuple[int, int], int] = {}
-    for (class_id, day_of_week, start_time, end_time), score in previous_preferences.items():
-        slot = signature_to_slot.get((day_of_week, start_time, end_time))
-        if slot is None:
-            continue
-        restored[(class_id, slot.id)] = score
-    for (class_id, timeslot_id), score in restored.items():
-        db.add(
-            models.ClassAvailability(
-                organization_id=organization_id,
-                class_id=class_id,
-                timeslot_id=timeslot_id,
-                score=score,
-            )
-        )
-
-
 async def get_timeslots_by_org(
     db: AsyncSession,
     organization_id: int,
@@ -190,6 +65,25 @@ async def create_timeslot(
     )
     db.add(db_item)
     await db.flush()
+    resolved = await grid_version_service.resolve_grid(
+        db, organization_id, await grid_version_service.school_today(db, organization_id)
+    )
+    visible_ids = {block.id for block in resolved.blocks if block.id != db_item.id}
+    await add_marks_for_new_blocks(
+        db,
+        organization_id,
+        teacher_marks=await marks_by_signature(
+            db, organization_id, visible_ids, models.Availability, models.Availability.teacher_id
+        ),
+        class_marks=await marks_by_signature(
+            db,
+            organization_id,
+            visible_ids,
+            models.ClassAvailability,
+            models.ClassAvailability.class_id,
+        ),
+        new_slots=[db_item],
+    )
     await record_scheduler_change(
         db,
         organization_id,
@@ -403,13 +297,24 @@ async def apply_grid_regeneration(
         await db.flush()
         return len(plan.desired_signatures)
 
-    teacher_ids = await _get_org_teacher_ids(db, plan.organization_id)
-    previous_preferences = await _get_availability_preferences_by_time(
-        db, plan.organization_id, set(plan.replaceable_slot_ids)
+    replaceable_ids = set(plan.replaceable_slot_ids)
+    previous_teacher_marks = await marks_by_signature(
+        db,
+        plan.organization_id,
+        replaceable_ids,
+        models.Availability,
+        models.Availability.teacher_id,
     )
-    previous_class_preferences = await _get_class_availability_by_time(
-        db, plan.organization_id, set(plan.replaceable_slot_ids)
+    previous_class_marks = await marks_by_signature(
+        db,
+        plan.organization_id,
+        replaceable_ids,
+        models.ClassAvailability,
+        models.ClassAvailability.class_id,
     )
+    old_signatures = {
+        (block["day_of_week"], block["start_time"], block["end_time"]) for block in plan.before_grid
+    }
     if plan.replaceable_slot_ids:
         await db.execute(
             delete(models.Availability).where(
@@ -437,18 +342,13 @@ async def apply_grid_regeneration(
     ]
     db.add_all(new_timeslots)
     await db.flush()
-    _restore_availabilities_for_new_grid(
+    await add_marks_for_new_blocks(
         db,
         plan.organization_id,
-        teacher_ids,
-        new_timeslots,
-        previous_preferences,
-    )
-    _restore_class_availability_for_new_grid(
-        db,
-        plan.organization_id,
-        new_timeslots,
-        previous_class_preferences,
+        teacher_marks=previous_teacher_marks,
+        class_marks=previous_class_marks,
+        new_slots=new_timeslots,
+        old_signatures=old_signatures,
     )
     await record_scheduler_change(
         db,

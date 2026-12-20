@@ -111,7 +111,8 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
       intro="Os alunos não usam a aplicação. Esta grelha só afeta os horários gerados a partir de agora."
       onDate={onDate}
       timeslots={timeslots}
-      rows={availabilityQuery.data}
+      availability={availabilityQuery.data}
+      kind="class"
       isLoading={timeslotsQuery.isLoading || availabilityQuery.isLoading}
       isError={Boolean(timeslotsQuery.error || availabilityQuery.error)}
       isSaving={saveMutation.isPending}

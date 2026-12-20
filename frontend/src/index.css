@@ -104,9 +104,9 @@
 
   /* ── Preference Levels ── */
   --rs-pref-preferred: #bbf7d0;
-  --rs-pref-neutral: #e8e0d8;
   --rs-pref-avoid: #fef08a;
-  --rs-pref-impossible: #fca5a5;
+  --rs-pref-roles: #bfdbfe;
+  --rs-pref-blank: #e8e0d8;
 
   /* ── Progress Bars ── */
   --rs-progress-red: #dc2626;

@@ -6,12 +6,21 @@ Rooms, Courses, Timeslots, Occurrences, Settings, IDOR.
 Reescrito para usar Clerk mock fixtures apos migracao.
 """
 
+from datetime import time
+
+import pytest
 from httpx import AsyncClient
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.config import settings
-from tests._support.db_fixtures import create_org_and_user, get_school_room_type_id
+from tests._support.db_fixtures import (
+    create_org_and_user,
+    create_teacher_profile,
+    get_school_room_type_id,
+)
 
 API = settings.API_V1_STR
 
@@ -252,3 +261,45 @@ async def test_cannot_access_course_from_other_org(
 
     r = await async_client.get(f"{API}/courses/{course_id}", headers=_hdr("user_idor_course_b"))
     assert r.status_code == 404
+
+
+async def test_teacher_lunch_preference_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "lunch")
+    teacher_a = await create_teacher_profile(db_session, organization_id=org_a.id, name="Lunch A")
+    db_session.add(
+        models.TeacherLunchPreference(
+            organization_id=org_a.id,
+            teacher_id=teacher_a.id,
+            weekday=0,
+            week=1,
+            start_time=time(12, 0),
+        )
+    )
+    await db_session.commit()
+
+    async def _set_tenant(organization_id: int) -> None:
+        await runtime_db_session.execute(
+            text("SELECT set_config('app.current_organization_id', :org, true)"),
+            {"org": str(organization_id)},
+        )
+
+    await _set_tenant(org_b.id)
+    assert (await runtime_db_session.scalars(select(models.TeacherLunchPreference))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.TeacherLunchPreference(
+                organization_id=org_a.id,
+                teacher_id=teacher_a.id,
+                weekday=1,
+                week=1,
+                start_time=time(12, 0),
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_tenant(org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.TeacherLunchPreference))).all()
+    assert [(row.teacher_id, row.weekday) for row in rows] == [(teacher_a.id, 0)]

@@ -1,6 +1,6 @@
 import { act } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './testUtils'
 import { resetClerkState, setClerkState } from './setup'
 import MyAvailability from '../pages/MyAvailability'
@@ -16,6 +16,7 @@ const TIMESLOTS = [
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   presence: vi.fn(),
+  useGridSettings: vi.fn(),
   timeslots: { data: [], isLoading: false, error: null },
   availability: { data: [], isLoading: false, error: null },
 }))
@@ -31,6 +32,10 @@ vi.mock('../features/catalog/data', () => ({
   useTimeslots: () => mocks.timeslots,
 }))
 
+vi.mock('../features/schoolConfig/data', () => ({
+  useGridSettings: (...args) => mocks.useGridSettings(...args),
+}))
+
 vi.mock('../features/operations/data', () => ({
   useMyAvailability: () => mocks.availability,
   useMyPresence: () => mocks.presence(),
@@ -40,13 +45,23 @@ vi.mock('../features/operations/data', () => ({
   }),
 }))
 
+const SAVED_GRID = {
+  submitted: true,
+  alternation_start: null,
+  slots: [{ timeslot_id: 1, week: 1, score: 0 }],
+  lunch: [],
+  lunch_window_start: null,
+  lunch_window_end: null,
+  lunch_min_duration_minutes: null,
+}
 const DEFAULT_PRESENCE = { lunch_required: true, minimum_hours: null, max_gap_hours: null }
 
 describe('MyAvailability', () => {
   beforeEach(() => {
     mocks.save.mockReset()
+    mocks.useGridSettings.mockReset()
     mocks.timeslots = { data: TIMESLOTS, isLoading: false, error: null }
-    mocks.availability = { data: [{ timeslot_id: 1, score: 2 }], isLoading: false, error: null }
+    mocks.availability = { data: SAVED_GRID, isLoading: false, error: null }
     mocks.presence.mockReset().mockReturnValue({
       data: DEFAULT_PRESENCE,
       isLoading: false,
@@ -104,10 +119,10 @@ describe('MyAvailability', () => {
 
     const toolbar = screen.getByRole('toolbar', { name: /ferramentas de disponibilidade/i })
     expect(within(toolbar).getAllByRole('button').map((button) => button.textContent.trim())).toEqual([
-      'Preferencial',
-      'Neutro',
-      'Evitar',
-      'Impossível',
+      'Aulas',
+      'Adicionais',
+      'Cargos',
+      'Em branco',
     ])
 
     const firstSlot = screen.getByRole('button', { name: /segunda, 08:00/i })
@@ -171,8 +186,62 @@ describe('MyAvailability', () => {
 
     expect(await within(toastHost()).findByText('Não foi possível guardar a disponibilidade. Tente novamente.')).toBeInTheDocument()
     expect(screen.getByText(/1 bloco alterado/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /segunda, 08:00/i })).toHaveAccessibleName(/Neutro/)
+    expect(screen.getByRole('button', { name: /segunda, 08:00/i })).toHaveAccessibleName(/Aulas/)
     expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeEnabled()
+  })
+
+  it('saves the teacher grid with alternation and lunch in the exact body', async () => {
+    mocks.save.mockResolvedValue({ status: 'success', count: 2 })
+    renderWithProviders(<MyAvailability />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /segunda, 08:00/i }), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Cargos' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: /terça, 08:00/i }))
+    fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
+      teacherId: 42,
+      payload: {
+        alternation_start: null,
+        slots: [{ timeslot_id: 1, week: 1, score: 2 }, { timeslot_id: 2, week: 1, score: 3 }],
+        lunch: [],
+      },
+    }))
+  })
+
+  it('says a teacher with no proposal is available at any hour', () => {
+    mocks.availability = { data: { submitted: false, alternation_start: null, slots: [], lunch: [] }, isLoading: false, error: null }
+    renderWithProviders(<MyAvailability />)
+
+    expect(screen.getByText(/Sem proposta: disponível a qualquer hora/)).toBeInTheDocument()
+  })
+
+  it('enables the lunch time from the availability rule without reading admin grid settings', () => {
+    mocks.availability = {
+      data: {
+        ...SAVED_GRID,
+        lunch_window_start: '12:00:00',
+        lunch_window_end: '14:00:00',
+        lunch_min_duration_minutes: 60,
+      },
+      isLoading: false,
+      error: null,
+    }
+    renderWithProviders(<MyAvailability />)
+
+    const lunch = screen.getByLabelText('Almoço de Segunda')
+    expect(lunch).toBeEnabled()
+    expect(lunch).toHaveAttribute('min', '12:00')
+    expect(lunch).toHaveAttribute('max', '14:00')
+    expect(mocks.useGridSettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps the lunch time disabled when the availability has no school lunch rule', () => {
+    renderWithProviders(<MyAvailability />)
+
+    expect(screen.getByLabelText('Almoço de Segunda')).toBeDisabled()
+    expect(screen.getByText(/regra de almoço da escola está desligada/i)).toBeInTheDocument()
+    expect(mocks.useGridSettings).not.toHaveBeenCalled()
   })
 
   it('hides the presence card for the default rule', () => {

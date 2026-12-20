@@ -147,12 +147,13 @@ async def test_analysis_reports_moved_availability_and_pending_lessons(db_sessio
     teacher = await create_teacher_profile(
         db_session, organization_id=organization.id, name="Preview Teacher"
     )
+    teacher.availability_submitted = True
     db_session.add(
         models.Availability(
             organization_id=organization.id,
             teacher_id=teacher.id,
             timeslot_id=slot.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            score=2,
         )
     )
     active_schedule = await add_version(db_session, seed, status="ACTIVE")
@@ -198,7 +199,7 @@ async def test_analysis_reports_moved_availability_and_pending_lessons(db_sessio
     assert moved[0]["ambiguous"] is False
     assert moved[0]["proposed"]["start_time"] == time(9, 0)
     assert moved[0]["proposed"]["end_time"] == time(9, 55)
-    assert moved[0]["teachers"][0]["score"] == models.PreferenceLevel.IMPOSSIBLE.value
+    assert moved[0]["teachers"][0] == {"teacher_id": teacher.id, "week": 1, "score": 2}
 
     exact = await grid_change_service.analyze_grid_change(
         db_session,
@@ -226,7 +227,7 @@ async def test_analysis_reports_moved_availability_and_pending_lessons(db_sessio
         )
     )
     changed_availability = await db_session.get(models.Availability, availability_id)
-    changed_availability.score = models.PreferenceLevel.NEUTRAL.value
+    changed_availability.score = 0
     await db_session.flush()
     after_score_change = await grid_change_service.analyze_grid_change(
         db_session, organization.id, proposal
@@ -253,11 +254,12 @@ async def test_analysis_reports_class_only_availability_and_fingerprints_it(db_s
     )
     db_session.add(slot)
     await db_session.flush()
+    seed.class_.availability_submitted = True
     row = models.ClassAvailability(
         organization_id=organization.id,
         class_id=seed.class_.id,
         timeslot_id=slot.id,
-        score=models.PreferenceLevel.AVOID.value,
+        score=0,
     )
     db_session.add(row)
     await db_session.flush()
@@ -272,12 +274,10 @@ async def test_analysis_reports_class_only_availability_and_fingerprints_it(db_s
     )
     assert entry["match"] == "MOVED"
     assert entry["teachers"] == []
-    assert entry["classes"] == [
-        {"class_id": seed.class_.id, "score": models.PreferenceLevel.AVOID.value}
-    ]
+    assert entry["classes"] == [{"class_id": seed.class_.id, "score": 0}]
     assert entry["requires_decision"] is True
 
-    row.score = models.PreferenceLevel.IMPOSSIBLE.value
+    row.score = 2
     await db_session.flush()
     changed = await grid_change_service.analyze_grid_change(db_session, organization.id, proposal)
     assert changed.fingerprint != analysis.fingerprint

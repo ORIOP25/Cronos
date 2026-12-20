@@ -5,13 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import models, schemas
 from app.core.auth import Actor
 from app.core.exceptions import AppError
+from app.scheduler.domain.availability_marks import LESSONS_SCORE
 from app.services import (
     class_availability_service,
     class_service,
@@ -97,20 +98,64 @@ async def _require_visible_timeslots(
 
 
 async def _availability_scores(
-    db: AsyncSession, organization_id: int, entity_column, model
-) -> dict[int, dict[int, int]]:
-    """Load stored levels per entity from a weekly availability table."""
+    db: AsyncSession,
+    organization_id: int,
+    timeslots: list[models.Timeslot],
+    *,
+    entity_model,
+    entity_column,
+    model,
+    week_column,
+) -> dict[int, dict[tuple[int, int], int]]:
+    """Effective marks per entity, by (timeslot, week), in the visible grid.
+
+    An entity that has not submitted is free everywhere, shown as Aulas in week 1.
+    A submitted one has a mark only where a row exists; any other cell is blank.
+    """
+    visible_ids = {block.id for block in timeslots}
     rows = (
         await db.execute(
-            select(entity_column, model.timeslot_id, model.score).where(
-                model.organization_id == organization_id
+            select(entity_column, model.timeslot_id, week_column, model.score).where(
+                model.organization_id == organization_id, model.timeslot_id.in_(visible_ids)
             )
         )
     ).all()
-    scores: dict[int, dict[int, int]] = {}
-    for entity_id, timeslot_id, score in rows:
-        scores.setdefault(int(entity_id), {})[int(timeslot_id)] = int(score)
+    scores: dict[int, dict[tuple[int, int], int]] = {}
+    for entity_id, timeslot_id, week, score in rows:
+        scores.setdefault(int(entity_id), {})[(int(timeslot_id), int(week))] = int(score)
+    unsubmitted = await db.scalars(
+        select(entity_model.id).where(
+            entity_model.organization_id == organization_id,
+            entity_model.availability_submitted.is_(False),
+        )
+    )
+    for entity_id in unsubmitted:
+        scores[entity_id] = {(timeslot_id, 1): LESSONS_SCORE for timeslot_id in visible_ids}
     return scores
+
+
+async def _class_scores(db: AsyncSession, organization_id: int, timeslots):
+    return await _availability_scores(
+        db,
+        organization_id,
+        timeslots,
+        entity_model=models.Class,
+        entity_column=models.ClassAvailability.class_id,
+        model=models.ClassAvailability,
+        week_column=literal(1),
+    )
+
+
+async def _teacher_scores(db: AsyncSession, organization_id: int, timeslots):
+    return await _availability_scores(
+        db,
+        organization_id,
+        timeslots,
+        entity_model=models.Teacher,
+        entity_column=models.Availability.teacher_id,
+        model=models.Availability,
+        week_column=models.Availability.week,
+    )
 
 
 def _existing_timeslots(timeslots: list[models.Timeslot]) -> list[ExistingTimeslot]:
@@ -129,9 +174,7 @@ async def _class_availability_template(db: AsyncSession, organization_id: int) -
             )
         )
     ).all()
-    scores = await _availability_scores(
-        db, organization_id, models.ClassAvailability.class_id, models.ClassAvailability
-    )
+    scores = await _class_scores(db, organization_id, timeslots)
     return render_availability_template(
         CLASS_AVAILABILITY,
         _existing_timeslots(timeslots),
@@ -156,9 +199,7 @@ async def _teacher_availability_template(db: AsyncSession, organization_id: int)
             )
         )
     ).all()
-    scores = await _availability_scores(
-        db, organization_id, models.Availability.teacher_id, models.Availability
-    )
+    scores = await _teacher_scores(db, organization_id, timeslots)
     return render_availability_template(
         TEACHER_AVAILABILITY,
         _existing_timeslots(timeslots),
@@ -168,6 +209,7 @@ async def _teacher_availability_template(db: AsyncSession, organization_id: int)
                 _account_email(item.organization_membership),
                 item.name,
                 process_number=item.process_number,
+                alternation=item.availability_alternation_start is not None,
             )
             for item in teacher_rows
             if _teacher_is_active(item.organization_membership)
@@ -358,15 +400,11 @@ async def load_snapshot(
         )
     ).all()
     timeslots = await _visible_timeslots(db, organization_id)
-    class_availability: dict[int, dict[int, int]] = {}
-    teacher_availability: dict[int, dict[int, int]] = {}
+    class_availability: dict[int, dict[tuple[int, int], int]] = {}
+    teacher_availability: dict[int, dict[tuple[int, int], int]] = {}
     if include_availability:
-        class_availability = await _availability_scores(
-            db, organization_id, models.ClassAvailability.class_id, models.ClassAvailability
-        )
-        teacher_availability = await _availability_scores(
-            db, organization_id, models.Availability.teacher_id, models.Availability
-        )
+        class_availability = await _class_scores(db, organization_id, timeslots)
+        teacher_availability = await _teacher_scores(db, organization_id, timeslots)
     opening_year_id, opening_modules = (
         await opening_hours_service.load_opening_modules(db, organization_id)
         if include_opening_hours
@@ -391,6 +429,7 @@ async def load_snapshot(
                 lunch_required=item.lunch_required,
                 minimum_hours=item.minimum_presence_hours,
                 max_gap_hours=item.maximum_presence_gap_hours,
+                alternation=item.availability_alternation_start is not None,
             )
             for item in teachers
         ],
@@ -615,43 +654,40 @@ async def commit_import(
 
     for item in result.class_availability:
         class_id = class_ids[(item.course_abbreviation.upper(), item.class_name.casefold())]
-        payload = [
-            schemas.AvailabilitySelfCreate(
-                timeslot_id=timeslot.id,
-                score=models.PreferenceLevel(
-                    item.scores.get(timeslot.id, models.PreferenceLevel.NEUTRAL.value)
-                ),
-            )
-            for timeslot in snapshot.timeslots
-        ]
         await class_availability_service.replace_class_availability(
             db,
             class_id,
-            payload,
+            schemas.ClassAvailabilityWrite(
+                slots=[
+                    schemas.ClassAvailabilitySlot(timeslot_id=timeslot_id, score=score)
+                    for (timeslot_id, _week), score in item.scores.items()
+                ]
+            ),
             organization_id,
             changed_by_membership_id=current_admin.membership_id,
         )
         created_counts[CLASS_AVAILABILITY] += 1
 
     # Teacher grids are written last, once per teacher, through the same service the
-    # availability window uses (I04). Every visible block gets a level; a block
-    # absent from the file stays NEUTRAL.
+    # availability window uses (I04). The file only speaks about the weeks it lists, so
+    # the other week, the alternation start and the lunch choices are kept as stored.
     existing_teacher_ids = {_email(item.identifier): item.id for item in snapshot.teachers}
     for item in result.teacher_availability:
         teacher_id = teacher_ids.get(item.teacher_email) or existing_teacher_ids[item.teacher_email]
-        payload = [
-            schemas.AvailabilitySelfCreate(
-                timeslot_id=timeslot.id,
-                score=models.PreferenceLevel(
-                    item.scores.get(timeslot.id, models.PreferenceLevel.NEUTRAL.value)
-                ),
-            )
-            for timeslot in snapshot.timeslots
+        stored = await teacher_service.get_teacher_availability(db, teacher_id, organization_id)
+        kept = [slot for slot in stored.slots if slot.week not in item.weeks]
+        imported = [
+            schemas.TeacherAvailabilitySlot(timeslot_id=timeslot_id, week=week, score=score)
+            for (timeslot_id, week), score in item.scores.items()
         ]
         await teacher_service.set_teacher_availability(
             db,
             teacher_id,
-            payload,
+            schemas.TeacherAvailabilityWrite(
+                alternation_start=stored.alternation_start,
+                slots=[*kept, *imported],
+                lunch=stored.lunch,
+            ),
             organization_id,
             changed_by_membership_id=current_admin.membership_id,
         )

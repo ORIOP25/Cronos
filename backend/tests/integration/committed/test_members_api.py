@@ -1060,7 +1060,9 @@ async def test_remove_scheduler_only_teacher_with_history_archives(
         select(models.Timeslot).where(models.Timeslot.organization_id == org.id)
     )
     db_session.add(
-        models.Availability(organization_id=org.id, teacher_id=teacher_id, timeslot_id=timeslot.id)
+        models.Availability(
+            organization_id=org.id, teacher_id=teacher_id, timeslot_id=timeslot.id, score=2
+        )
     )
     await db_session.commit()
 
@@ -1167,6 +1169,7 @@ async def test_active_platform_teacher_can_be_archived_and_restored(
             organization_id=org.id,
             teacher_id=teacher.id,
             timeslot_id=timeslot.id,
+            score=2,
         )
     )
     await db_session.commit()

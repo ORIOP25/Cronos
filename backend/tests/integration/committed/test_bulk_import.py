@@ -790,12 +790,12 @@ async def test_class_availability_template_reflects_the_visible_grid(
     assert lines[0] == _class_availability_header(hours)
     monday = next(line for line in lines[1:] if line.split(";")[2] == "Segunda")
     assert monday.startswith("TGEI;TGEI 25/28;Segunda;")
-    assert "Neutro" in monday
+    assert "Aulas" in monday  # a school that has not submitted is free everywhere
 
     ordered = sorted(block["id"] for block in blocks)
     put = await async_client.put(
         f"{API}/classes/{klass.id}/availability",
-        json=[{"timeslot_id": timeslot_id, "score": -1} for timeslot_id in ordered],
+        json={"slots": [{"timeslot_id": timeslot_id, "score": 0} for timeslot_id in ordered]},
         headers=clerk_admin_headers,
     )
     assert put.status_code == 200
@@ -806,8 +806,8 @@ async def test_class_availability_template_reflects_the_visible_grid(
     monday = next(
         line for line in updated.content.decode("utf-8-sig").splitlines()[1:] if "Segunda" in line
     )
-    assert "Impossível" in monday
-    assert "Neutro" not in monday
+    assert "Adicionais" in monday
+    assert "Aulas" not in monday
 
 
 async def test_class_availability_template_without_blocks_returns_the_exact_message(
@@ -842,9 +842,10 @@ async def test_bulk_import_commit_replaces_the_grid_and_leaves_other_classes_unc
             organization_id=1, class_id=other.id, timeslot_id=monday_first["id"], score=0
         )
     )
+    other.availability_submitted = True
     await db_session.commit()
 
-    cells = ["Evitar"] + ["" for _ in hours[1:]]
+    cells = ["Adicionais"] + ["" for _ in hours[1:]]
     content = (
         _class_availability_header(hours)
         + "\r\n"
@@ -919,10 +920,12 @@ async def test_bulk_import_commit_keeps_every_day_and_counts_each_class_once(
             ),
         ]
     )
+    other.availability_submitted = True
+    klass.availability_submitted = True
     await db_session.commit()
 
-    monday_cells = ["Impossível"] + ["" for _ in hours[1:]]
-    friday_cells = ["Preferencial"] + ["" for _ in hours[1:]]
+    monday_cells = ["Adicionais"] + ["" for _ in hours[1:]]
+    friday_cells = ["Aulas"] + ["" for _ in hours[1:]]
     content = (
         _class_availability_header(hours)
         + "\r\n"
@@ -961,7 +964,7 @@ async def test_bulk_import_commit_keeps_every_day_and_counts_each_class_once(
         if block["day_of_week"] == 4 and block["start_time"].startswith(hours[0])
     )
     saved = await _class_availability_rows(db_session, klass.id)
-    assert saved[monday_block["id"]] == -1
+    assert saved[monday_block["id"]] == 0
     assert saved[friday_block["id"]] == 2
     assert saved[future_slot.id] == 2
     assert await _class_availability_rows(db_session, other.id) == {other_block: 0}
@@ -1006,7 +1009,7 @@ async def test_class_availability_validation_refuses_archived_and_foreign_classe
     )
     await db_session.commit()
 
-    cells = ";".join(["Neutro"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Aulas"] + ["" for _ in hours[1:]])
     content = (
         _class_availability_header(hours)
         + "\r\n"
@@ -1050,7 +1053,7 @@ async def test_bulk_import_commit_applies_the_grid_to_a_class_created_in_the_sam
         _class_availability_header(hours)
         + "\r\n"
         + f"{abbreviation};10.º A;Segunda;"
-        + ";".join(["Impossível"] + ["" for _ in hours[1:]])
+        + ";".join(["Adicionais"] + ["" for _ in hours[1:]])
         + "\r\n",
     )
 
@@ -1067,7 +1070,7 @@ async def test_bulk_import_commit_applies_the_grid_to_a_class_created_in_the_sam
     )
     assert klass is not None
     rows = await _class_availability_rows(db_session, klass.id)
-    assert rows and set(rows.values()) == {-1}
+    assert rows and set(rows.values()) == {0}
 
 
 def _teacher_availability_header(hours: list[str]) -> str:
@@ -1129,9 +1132,10 @@ async def test_teacher_availability_template_lists_active_teachers_and_current_l
     )
     db_session.add(
         models.Availability(
-            organization_id=1, teacher_id=teacher.id, timeslot_id=monday_first["id"], score=-1
+            organization_id=1, teacher_id=teacher.id, timeslot_id=monday_first["id"], score=0
         )
     )
+    teacher.availability_submitted = True
     await db_session.commit()
 
     response = await async_client.get(
@@ -1152,7 +1156,7 @@ async def test_teacher_availability_template_lists_active_teachers_and_current_l
     assert "lost@import.test" not in text
     monday = next(line for line in lines[1:] if line.split(";")[2] == "Segunda")
     assert monday.startswith("Ana Silva;ana.silva@import.test;Segunda;")
-    assert "Impossível" in monday
+    assert "Adicionais" in monday
 
 
 async def test_teacher_availability_template_uses_the_visible_grid_with_a_pending_version(
@@ -1241,7 +1245,7 @@ async def test_teacher_availability_validation_rejects_archived_and_capability_l
         can_teach=False,
         can_admin=True,
     )
-    cells = ";".join(["Neutro"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Aulas"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1329,7 +1333,7 @@ async def test_bulk_import_commit_targets_the_teacher_id(
     )
     account = await db_session.get(models.User, membership.account_id)
     assert len({teacher.id, membership.id, account.id}) == 3
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1350,8 +1354,7 @@ async def test_bulk_import_commit_targets_the_teacher_id(
 
     assert commit.status_code == 201, commit.text
     monday_first = _first_block(blocks, hours, 0)
-    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
-    expected[monday_first["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    expected = {monday_first["id"]: 0}
     assert await _teacher_availability_rows(db_session, teacher.id) == expected
     stray = await db_session.scalar(
         select(func.count())
@@ -1370,7 +1373,7 @@ async def test_bulk_import_commit_saves_five_days_as_one_grid(
     hours = _grid_hours(blocks)
     teacher = await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
     day_labels = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta"]
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     rows = "".join(f"Ana Silva;ana.silva@import.test;{label};{cells}\r\n" for label in day_labels)
     content = _teacher_availability_header(hours) + "\r\n" + rows
 
@@ -1389,11 +1392,10 @@ async def test_bulk_import_commit_saves_five_days_as_one_grid(
     assert commit.status_code == 201, commit.text
     assert commit.json()["created_counts"]["teacher_availability"] == 1
     saved = await _teacher_availability_rows(db_session, teacher.id)
-    assert len(saved) == len(blocks)
+    assert len(saved) == 5
     impossible_slots = [_first_block(blocks, hours, day)["id"] for day in range(5)]
     for timeslot_id in impossible_slots:
-        assert saved[timeslot_id] == models.PreferenceLevel.IMPOSSIBLE.value
-    assert sum(1 for score in saved.values() if score == -1) == 5
+        assert saved[timeslot_id] == 0
 
 
 async def test_bulk_import_commit_preserves_a_teacher_omitted_from_the_file(
@@ -1409,8 +1411,9 @@ async def test_bulk_import_commit_preserves_a_teacher_omitted_from_the_file(
             organization_id=1, teacher_id=omitted.id, timeslot_id=monday_first["id"], score=0
         )
     )
+    omitted.availability_submitted = True
     await db_session.commit()
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1430,8 +1433,7 @@ async def test_bulk_import_commit_preserves_a_teacher_omitted_from_the_file(
     )
 
     assert commit.status_code == 201, commit.text
-    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
-    expected[monday_first["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    expected = {monday_first["id"]: 0}
     assert await _teacher_availability_rows(db_session, teacher.id) == expected
     assert await _teacher_availability_rows(db_session, omitted.id) == {monday_first["id"]: 0}
 
@@ -1446,7 +1448,7 @@ async def test_bulk_import_commit_applies_the_grid_to_a_teacher_created_in_the_s
         "Cronos_ProfessoresECompetencias_Template.csv",
         f"Nome do professor;Email do professor;Nome da disciplina\r\nNova Professora;{email};\r\n",
     )
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     availability = csv_payload(
         "Cronos_DisponibilidadeProfessores_Template.csv",
         _teacher_availability_header(hours)
@@ -1474,8 +1476,7 @@ async def test_bulk_import_commit_applies_the_grid_to_a_teacher_created_in_the_s
     )
     assert created is not None
     monday_first = _first_block(blocks, hours, 0)
-    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
-    expected[monday_first["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    expected = {monday_first["id"]: 0}
     assert await _teacher_availability_rows(db_session, created.id) == expected
 
 
@@ -1509,8 +1510,9 @@ async def test_bulk_import_commit_only_writes_the_visible_grid_over_a_pending_ve
             score=2,
         )
     )
+    teacher.availability_submitted = True
     await db_session.commit()
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1531,7 +1533,7 @@ async def test_bulk_import_commit_only_writes_the_visible_grid_over_a_pending_ve
 
     assert commit.status_code == 201, commit.text
     saved = await _teacher_availability_rows(db_session, teacher.id)
-    assert saved[_first_block(blocks, hours, 0)["id"]] == -1
+    assert saved[_first_block(blocks, hours, 0)["id"]] == 0
     assert saved[future_slot.id] == 2
 
 
@@ -1588,7 +1590,7 @@ async def test_bulk_import_commit_records_bulk_import_and_changes_the_fingerprin
     fingerprint_before = await fingerprint_service.generation_input_fingerprint(
         1, school_year_id, models.ScheduleGenerationStrategy.COMPLETE_GENERATION
     )
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1615,7 +1617,8 @@ async def test_bulk_import_commit_records_bulk_import_and_changes_the_fingerprin
     assert {
         "teacher_id": teacher_id,
         "timeslot_id": monday_first_id,
-        "score": models.PreferenceLevel.IMPOSSIBLE.value,
+        "score": 0,
+        "week": 1,
     } in fingerprint_after.snapshot["teacher_availability"]
     events = list(
         (
@@ -1639,7 +1642,7 @@ async def test_bulk_import_commit_fails_without_partial_writes_when_a_teacher_is
     blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
     hours = _grid_hours(blocks)
     teacher = await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     files = {
         "rooms": csv_payload(
             "Cronos_Salas_Template.csv",
@@ -1686,9 +1689,10 @@ async def test_teacher_availability_template_roundtrip_has_zero_changes(
     monday_first = _first_block(blocks, hours, 0)
     db_session.add(
         models.Availability(
-            organization_id=1, teacher_id=teacher.id, timeslot_id=monday_first["id"], score=-1
+            organization_id=1, teacher_id=teacher.id, timeslot_id=monday_first["id"], score=0
         )
     )
+    teacher.availability_submitted = True
     await db_session.commit()
 
     template = await async_client.get(
@@ -1727,7 +1731,7 @@ async def test_bulk_import_commit_uses_the_same_email_normalization_as_validatio
     # Defensive fixture: a stored account email with repeated internal whitespace,
     # which ``_email`` collapses. The commit map must normalize the same way.
     teacher = await _seed_teacher(db_session, name="Ana Silva", email="ana   silva@example.com")
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours)
         + "\r\n"
@@ -1748,8 +1752,7 @@ async def test_bulk_import_commit_uses_the_same_email_normalization_as_validatio
 
     assert commit.status_code == 201, commit.text
     monday_first = _first_block(blocks, hours, 0)
-    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
-    expected[monday_first["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    expected = {monday_first["id"]: 0}
     assert await _teacher_availability_rows(db_session, teacher.id) == expected
 
 
@@ -2179,7 +2182,7 @@ async def test_availability_commit_finds_a_teacher_by_process_number_and_keeps_z
     blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
     hours = _grid_hours(blocks)
     teacher = await _seed_numbered_teacher(db_session, name="Rui Sem Email", number="00123")
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     content = (
         _teacher_availability_header(hours) + "\r\n" + f"Rui Sem Email;00123;Segunda;{cells}\r\n"
     )
@@ -2197,8 +2200,7 @@ async def test_availability_commit_finds_a_teacher_by_process_number_and_keeps_z
     )
 
     assert commit.status_code == 201, commit.text
-    expected = {block["id"]: models.PreferenceLevel.NEUTRAL.value for block in blocks}
-    expected[_first_block(blocks, hours, 0)["id"]] = models.PreferenceLevel.IMPOSSIBLE.value
+    expected = {_first_block(blocks, hours, 0)["id"]: 0}
     assert await _teacher_availability_rows(db_session, teacher.id) == expected
 
 
@@ -2232,7 +2234,7 @@ async def test_a_process_number_of_another_school_or_unknown_is_a_row_error(
 ):
     blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
     hours = _grid_hours(blocks)
-    cells = ";".join(["Impossível"] + ["" for _ in hours[1:]])
+    cells = ";".join(["Adicionais"] + ["" for _ in hours[1:]])
     foreign_org = models.Organization(name=f"Foreign {uuid4().hex[:6]}", plan_status="active")
     db_session.add(foreign_org)
     await db_session.flush()
@@ -2266,3 +2268,268 @@ async def test_a_process_number_of_another_school_or_unknown_is_a_row_error(
     assert len([i for i in availability["issues"] if i["code"] == "teacher_reference_missing"]) == 2
     await db_session.refresh(foreign)
     assert foreign.process_number == "777"
+
+
+async def _teacher_week_rows(
+    db_session: AsyncSession, teacher_id: int
+) -> dict[tuple[int, int], int]:
+    rows = (
+        await db_session.execute(
+            select(
+                models.Availability.timeslot_id,
+                models.Availability.week,
+                models.Availability.score,
+            ).where(models.Availability.teacher_id == teacher_id)
+        )
+    ).all()
+    return {(int(slot), int(week)): int(score) for slot, week, score in rows}
+
+
+def _availability_files(resource: str, filename: str, content: str) -> dict:
+    return {resource: csv_payload(filename, content)}
+
+
+async def test_old_level_names_write_nothing_and_name_the_new_mark(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    teacher = await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
+    klass = await _seed_class(db_session, name="TGEI 25/28", abbreviation="TGEI")
+    monday_first = _first_block(blocks, hours, 0)
+    db_session.add(
+        models.Availability(
+            organization_id=1, teacher_id=teacher.id, timeslot_id=monday_first["id"], score=2
+        )
+    )
+    teacher.availability_submitted = True
+    await db_session.commit()
+    teacher_cells = lambda mark: ";".join([mark] + ["" for _ in hours[1:]])  # noqa: E731
+    files = {
+        **_availability_files(
+            "teacher_availability",
+            "Cronos_DisponibilidadeProfessores_Template.csv",
+            _teacher_availability_header(hours)
+            + "\r\n"
+            + f"Ana Silva;ana.silva@import.test;Segunda;{teacher_cells('Preferencial')}\r\n"
+            + f"Ana Silva;ana.silva@import.test;Sexta;{teacher_cells('Impossível')}\r\n",
+        ),
+        **_availability_files(
+            "class_availability",
+            "Cronos_DisponibilidadeTurmas_Template.csv",
+            _class_availability_header(hours)
+            + "\r\n"
+            + f"TGEI;TGEI 25/28;Segunda;{teacher_cells('Evitar')}\r\n"
+            + f"TGEI;TGEI 25/28;Sexta;{teacher_cells('Neutro')}\r\n",
+        ),
+    }
+
+    validation = await async_client.post(
+        f"{API}/imports/validate", json={"files": files}, headers=clerk_admin_headers
+    )
+    commit = await async_client.post(
+        f"{API}/imports/commit", json={"files": files}, headers=clerk_admin_headers
+    )
+
+    assert validation.status_code == 200
+    assert validation.json()["can_commit"] is False
+    messages = sorted(
+        issue["message"]
+        for issue in validation.json()["issues"]
+        if issue["code"] == "level_invalid"
+    )
+    assert messages == sorted(
+        [
+            "Preferencial já não existe. Escreva Aulas.",
+            "Impossível já não existe. Deixe a célula em branco.",
+            "Evitar já não existe. Escreva Adicionais.",
+            "Neutro já não existe. Escreva Aulas ou Adicionais.",
+        ]
+    )
+    assert commit.status_code == 422
+    assert await _teacher_week_rows(db_session, teacher.id) == {(monday_first["id"], 1): 2}
+    assert await _class_availability_rows(db_session, klass.id) == {}
+    await db_session.refresh(teacher)
+    await db_session.refresh(klass)
+    assert teacher.availability_submitted is True
+    assert klass.availability_submitted is False
+
+
+async def test_school_marks_round_trip_and_the_import_marks_resources_as_submitted(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    teacher = await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
+    klass = await _seed_class(db_session, name="TGEI 25/28", abbreviation="TGEI")
+    # Monday: first hour Cargos, second Adicionais; Friday: first hour Aulas; the rest blank.
+    monday = ["Cargos", "Adicionais"] + ["" for _ in hours[2:]]
+    friday = ["Aulas"] + ["" for _ in hours[1:]]
+    class_monday = ["Adicionais"] + ["" for _ in hours[1:]]
+    files = {
+        **_availability_files(
+            "teacher_availability",
+            "Cronos_DisponibilidadeProfessores_Template.csv",
+            _teacher_availability_header(hours)
+            + "\r\n"
+            + f"Ana Silva;ana.silva@import.test;Segunda;{';'.join(monday)}\r\n"
+            + f"Ana Silva;ana.silva@import.test;Sexta;{';'.join(friday)}\r\n",
+        ),
+        **_availability_files(
+            "class_availability",
+            "Cronos_DisponibilidadeTurmas_Template.csv",
+            _class_availability_header(hours)
+            + "\r\n"
+            + f"TGEI;TGEI 25/28;Segunda;{';'.join(class_monday)}\r\n"
+            + f"TGEI;TGEI 25/28;Sexta;{';'.join(friday)}\r\n",
+        ),
+    }
+
+    commit = await async_client.post(
+        f"{API}/imports/commit", json={"files": files}, headers=clerk_admin_headers
+    )
+
+    assert commit.status_code == 201, commit.text
+    first_monday = _first_block(blocks, hours, 0)["id"]
+    first_friday = _first_block(blocks, hours, 4)["id"]
+    second_monday = next(
+        b["id"] for b in blocks if b["day_of_week"] == 0 and b["start_time"].startswith(hours[1])
+    )
+    assert await _teacher_week_rows(db_session, teacher.id) == {
+        (first_monday, 1): 3,
+        (second_monday, 1): 0,
+        (first_friday, 1): 2,
+    }
+    assert await _class_availability_rows(db_session, klass.id) == {
+        first_monday: 0,
+        first_friday: 2,
+    }
+    await db_session.refresh(teacher)
+    await db_session.refresh(klass)
+    assert teacher.availability_submitted is True
+    assert klass.availability_submitted is True
+
+    template = await async_client.get(
+        f"{API}/imports/templates/teacher_availability", headers=clerk_admin_headers
+    )
+    lines = template.content.decode("utf-8-sig").splitlines()
+    assert lines[0] == _teacher_availability_header(hours)
+    monday_line = next(line for line in lines[1:] if line.split(";")[2] == "Segunda")
+    assert monday_line.split(";")[3:5] == ["Cargos", "Adicionais"]
+    validation = await async_client.post(
+        f"{API}/imports/validate",
+        json={
+            "files": {
+                "teacher_availability": csv_payload("t.csv", template.content.decode("utf-8-sig"))
+            }
+        },
+        headers=clerk_admin_headers,
+    )
+    items = [
+        i for i in validation.json()["preview"]["items"] if i["resource"] == "teacher_availability"
+    ]
+    assert [item["changed_blocks"] for item in items] == [0]
+
+
+async def test_cargos_in_the_class_file_is_a_row_error(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    klass = await _seed_class(db_session, name="TGEI 25/28", abbreviation="TGEI")
+    cells = ";".join(["Cargos"] + ["" for _ in hours[1:]])
+    files = _availability_files(
+        "class_availability",
+        "Cronos_DisponibilidadeTurmas_Template.csv",
+        _class_availability_header(hours) + "\r\n" + f"TGEI;TGEI 25/28;Segunda;{cells}\r\n",
+    )
+
+    validation = await async_client.post(
+        f"{API}/imports/validate", json={"files": files}, headers=clerk_admin_headers
+    )
+    commit = await async_client.post(
+        f"{API}/imports/commit", json={"files": files}, headers=clerk_admin_headers
+    )
+
+    assert validation.json()["can_commit"] is False
+    issue = next(i for i in validation.json()["issues"] if i["code"] == "level_invalid")
+    assert issue["message"] == "Cargos só existe para professores. Escreva Aulas ou Adicionais."
+    assert commit.status_code == 422
+    assert await _class_availability_rows(db_session, klass.id) == {}
+
+
+async def test_week_two_needs_alternation_and_the_import_keeps_alternation_and_lunch(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    blocks = await _prepare_class_grid(async_client, clerk_admin_headers)
+    hours = _grid_hours(blocks)
+    alternating = await _seed_teacher(db_session, name="Ana Silva", email="ana.silva@import.test")
+    plain = await _seed_teacher(db_session, name="Bea Costa", email="bea.costa@import.test")
+    first_monday = _first_block(blocks, hours, 0)["id"]
+    lunch = time(12, 0)
+    alternating.availability_alternation_start = date(2025, 9, 1)
+    alternating.availability_submitted = True
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=1,
+                teacher_id=alternating.id,
+                timeslot_id=first_monday,
+                score=2,
+                week=2,
+            ),
+            models.TeacherLunchPreference(
+                organization_id=1,
+                teacher_id=alternating.id,
+                weekday=0,
+                week=1,
+                start_time=lunch,
+            ),
+        ]
+    )
+    await db_session.commit()
+    header = "Nome do professor;Email do professor;Dia;Semana;" + ";".join(hours)
+    blank = ["" for _ in hours[1:]]
+
+    def row(email: str, week: str, mark: str) -> str:
+        return f"X;{email};Segunda;{week};{';'.join([mark, *blank])}\r\n"
+
+    refused = _availability_files(
+        "teacher_availability",
+        "Cronos_DisponibilidadeProfessores_Template.csv",
+        header + "\r\n" + row("bea.costa@import.test", "2", "Aulas"),
+    )
+    accepted = _availability_files(
+        "teacher_availability",
+        "Cronos_DisponibilidadeProfessores_Template.csv",
+        header
+        + "\r\n"
+        + row("ana.silva@import.test", "1", "Adicionais")
+        + row("ana.silva@import.test", "2", "Cargos"),
+    )
+
+    refusal = await async_client.post(
+        f"{API}/imports/validate", json={"files": refused}, headers=clerk_admin_headers
+    )
+    commit = await async_client.post(
+        f"{API}/imports/commit", json={"files": accepted}, headers=clerk_admin_headers
+    )
+
+    assert refusal.json()["can_commit"] is False
+    assert [i["code"] for i in refusal.json()["issues"]] == ["week_without_alternation"]
+    assert await _teacher_week_rows(db_session, plain.id) == {}
+    assert commit.status_code == 201, commit.text
+    assert await _teacher_week_rows(db_session, alternating.id) == {
+        (first_monday, 1): 0,
+        (first_monday, 2): 3,
+    }
+    await db_session.refresh(alternating)
+    assert alternating.availability_alternation_start == date(2025, 9, 1)
+    lunches = (
+        await db_session.scalars(
+            select(models.TeacherLunchPreference).where(
+                models.TeacherLunchPreference.teacher_id == alternating.id
+            )
+        )
+    ).all()
+    assert [(item.weekday, item.week, item.start_time) for item in lunches] == [(0, 1, lunch)]

@@ -50,8 +50,9 @@ async function completeFoundation(page, dates) {
   await expectRouteReady(page, '/dashboard')
 }
 
-// A second class in the same course is the neutral source. Both classes share
-// the fixture subject and the assigned teacher the prevalidation filter needs.
+// A second class in the same course is the free source: no proposal means the
+// class is available at any hour. Both classes share the fixture subject and
+// the assigned teacher the prevalidation filter needs.
 // The class-subject link uses the current API defaults: POST selects every
 // module of the subject (D03) and the PATCH sets the teacher without clearing
 // the selection.
@@ -82,32 +83,52 @@ async function createSecondClass(page, firstClass) {
   return { courseId: course.id, secondClass }
 }
 
-async function markEveryBlockImpossible(page) {
-  await page.getByRole('button', { name: 'Impossível', exact: true }).click()
+function availabilityTool(page, mark) {
+  return page
+    .getByRole('toolbar', { name: /ferramentas de disponibilidade/i })
+    .getByRole('button', { name: mark, exact: true })
+}
+
+async function paintEveryBlock(page, mark) {
+  await availabilityTool(page, mark).click()
   const cells = page.locator('.availability-grid__cell')
   const total = await cells.count()
   for (let index = 0; index < total; index += 1) {
     await cells.nth(index).click()
   }
-  await page.getByRole('button', { name: /guardar disponibilidade/i }).click()
-  await expect(page.getByText(/Disponibilidade da turma guardada/)).toBeVisible({ timeout: 30_000 })
+}
+
+async function saveClassAvailability(page, classId) {
+  const saved = page.waitForResponse((response) => (
+    response.url().includes(`/api/v1/classes/${classId}/availability`)
+    && response.request().method() === 'PUT'
+    && response.status() === 200
+  ))
+  await page.getByRole('button', { name: 'Guardar disponibilidade', exact: true }).click()
+  await saved
+  await expect(page.getByText(/Disponibilidade da turma guardada/).first()).toBeVisible({ timeout: 30_000 })
 }
 
 function blockerLink(page, className) {
-  return page.getByRole('link', { name: new RegExp(`${className} tem todos os blocos`) })
+  return page.getByRole('link', { name: new RegExp(`${className} não tem nenhum bloco marcado`) })
 }
 
-// The grid endpoint returns one entry per visible block, so a saved grid is
-// proven by checking every score, never by a single sample.
-function expectEveryGridScore(grid, score) {
-  expect(grid.length).toBeGreaterThan(0)
-  for (const item of grid) expect(item.score).toBe(score)
+// A resource without a proposal is free everywhere and stores no rows.
+function expectFreeGrid(grid) {
+  expect(grid.submitted).toBe(false)
+  expect(grid.slots).toEqual([])
+}
+
+// A submitted grid with every block blank stores no rows, so every block is forbidden.
+function expectAllBlankSubmittedGrid(grid) {
+  expect(grid.submitted).toBe(true)
+  expect(grid.slots).toEqual([])
 }
 
 const TEACHER_AVAILABILITY_LABEL = 'Disponibilidade dos professores'
 const TEACHER_AVAILABILITY_CAPTION = 'Disponibilidade dos professores por professor'
-const NEUTRAL_SCORE = 1
-const IMPOSSIBLE_SCORE = -1
+const LESSONS_SCORE = 2
+const ADDITIONAL_SCORE = 0
 
 function uniqueSuffix() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -128,9 +149,10 @@ async function createSchedulerOnlyTeacher(page, name, email) {
 }
 
 // The downloaded teacher model is a plain CSV: BOM, semicolon delimiter, CRLF.
-// Edit the first day of the target teacher so the preview reports one change.
+// The template shows Aulas for an unsubmitted teacher, so editing the first hour
+// of a day to Adicionais makes the preview report one change.
 // Native parsing only; the fixture values are simple.
-function editTeacherBlock(csvText, email, level) {
+function editTeacherBlock(csvText, email, mark) {
   const lines = csvText.replace(/^\ufeff/, '').split('\r\n').filter((line) => line.length > 0)
   if (lines.length < 2) throw new Error('The downloaded teacher model has no teacher rows.')
   let edited = false
@@ -139,7 +161,7 @@ function editTeacherBlock(csvText, email, level) {
     const cells = line.split(';')
     if (!edited && cells[1]?.toLowerCase() === email.toLowerCase()) {
       if (cells.length < 4) throw new Error('The downloaded teacher row has no hour columns.')
-      cells[3] = level
+      cells[3] = mark
       edited = true
     }
     return cells.join(';')
@@ -148,19 +170,20 @@ function editTeacherBlock(csvText, email, level) {
   return `\ufeff${updated.join('\r\n')}\r\n`
 }
 
-// Reads one teacher grid through the real API and proves the imported levels:
-// exactly one blocked block and every other visible block neutral.
-function expectOneImpossibleBlock(grid) {
-  expect(grid.length).toBeGreaterThan(0)
-  expect(grid.filter((item) => item.score === IMPOSSIBLE_SCORE)).toHaveLength(1)
-  for (const item of grid) {
-    expect([NEUTRAL_SCORE, IMPOSSIBLE_SCORE]).toContain(item.score)
+// Reads one teacher grid through the real API and proves the imported marks:
+// exactly one Adicionais block and every other visible block Aulas.
+function expectOneAdditionalBlock(grid, expectedBlocks) {
+  expect(grid.submitted).toBe(true)
+  expect(grid.slots).toHaveLength(expectedBlocks)
+  expect(grid.slots.filter((item) => item.score === ADDITIONAL_SCORE)).toHaveLength(1)
+  for (const item of grid.slots) {
+    expect([LESSONS_SCORE, ADDITIONAL_SCORE]).toContain(item.score)
   }
 }
 
 test.describe.configure({ mode: 'serial' })
 
-test('an all-impossible class blocks generation until a neutral grid is copied onto it', async ({ page }) => {
+test('an all-blank class blocks generation until a free grid is copied onto it', async ({ page }) => {
   test.setTimeout(600_000)
 
   attachRuntimeGuards(page)
@@ -180,13 +203,21 @@ test('an all-impossible class blocks generation until a neutral grid is copied o
     const firstClass = await seedMinimalSchedulerInputs(page, founder.email)
     const { courseId, secondClass } = await createSecondClass(page, firstClass)
 
-    await test.step('marks every block of the class as impossible', async () => {
+    await test.step('marks every block of the class as blank', async () => {
       await goTo(page, `/courses/${courseId}/classes/${firstClass.id}`)
       await expect(page.getByText('Disponibilidade', { exact: true })).toBeVisible({ timeout: 30_000 })
       await page.getByRole('button', { name: /editar disponibilidade/i }).click()
       await expect(page.getByText(`Disponibilidade — ${firstClass.name}`, { exact: true })).toBeVisible()
-      await markEveryBlockImpossible(page)
-      await expect(page.getByText(/\d+ impossíveis/)).toBeVisible()
+      // A blank cell stores no row, so submit the grid with Adicionais first and
+      // then paint Em branco on every block to forbid all of them.
+      await paintEveryBlock(page, 'Adicionais')
+      await saveClassAvailability(page, firstClass.id)
+      await expect(page.getByText(/\d+ em Adicionais/)).toBeVisible()
+      await paintEveryBlock(page, 'Em branco')
+      await saveClassAvailability(page, firstClass.id)
+      await expect(page.getByText(/\d+ em Adicionais/)).toHaveCount(0)
+      const savedGrid = await apiRequest(page, 'GET', `/classes/${firstClass.id}/availability`)
+      expectAllBlankSubmittedGrid(savedGrid)
       await page.getByRole('button', { name: 'Fechar', exact: true }).click()
       await expect(page.getByText('Disponibilidade', { exact: true })).toBeVisible()
     })
@@ -197,11 +228,11 @@ test('an all-impossible class blocks generation until a neutral grid is copied o
       await expect(blockerLink(page, firstClass.name)).toBeVisible({ timeout: 30_000 })
     })
 
-    await test.step('copies a neutral grid onto the blocked class through the editor', async () => {
+    await test.step('copies a free grid onto the blocked class through the editor', async () => {
       const blockedGrid = await apiRequest(page, 'GET', `/classes/${firstClass.id}/availability`)
-      expectEveryGridScore(blockedGrid, -1)
+      expectAllBlankSubmittedGrid(blockedGrid)
       const sourceGrid = await apiRequest(page, 'GET', `/classes/${secondClass.id}/availability`)
-      expectEveryGridScore(sourceGrid, 1)
+      expectFreeGrid(sourceGrid)
 
       await goTo(page, `/courses/${courseId}/classes/${secondClass.id}`)
       await page.getByRole('button', { name: /editar disponibilidade/i }).click()
@@ -249,7 +280,7 @@ test('an all-impossible class blocks generation until a neutral grid is copied o
       const chunks = []
       for await (const chunk of await download.createReadStream()) chunks.push(chunk)
       let model = Buffer.concat(chunks).toString('utf8')
-      for (const target of targets) model = editTeacherBlock(model, target.email, 'Impossível')
+      for (const target of targets) model = editTeacherBlock(model, target.email, 'Adicionais')
 
       await page.getByLabel('Selecionar ficheiros CSV ou Excel (.xlsx)').setInputFiles({
         name: 'Cronos_DisponibilidadeProfessores_Template.csv',
@@ -284,9 +315,10 @@ test('an all-impossible class blocks generation until a neutral grid is copied o
       expect(commit.ok(), `import commit failed: ${commit.status()}`).toBeTruthy()
       await expect(page.getByText('Importação concluída.')).toBeVisible({ timeout: 30_000 })
 
+      const visibleBlocks = await apiRequest(page, 'GET', '/timeslots/')
       for (const target of targets) {
         const grid = await apiRequest(page, 'GET', `/teachers/${target.teacherId}/availability`)
-        expectOneImpossibleBlock(grid)
+        expectOneAdditionalBlock(grid, visibleBlocks.length)
       }
     })
   } catch (error) {

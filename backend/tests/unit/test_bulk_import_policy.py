@@ -501,14 +501,14 @@ def test_class_availability_template_lists_sorted_hours_and_saved_levels():
     )
     classes = (ExistingClass(id=1, course_id=1, course_abbreviation="TGEI", name="TGEI 25/28"),)
     rendered = render_availability_template(
-        CLASS_AVAILABILITY, timeslots, classes, {1: {10: -1, 12: 0}}
+        CLASS_AVAILABILITY, timeslots, classes, {1: {(10, 1): 0, (12, 1): 2}}
     )
 
     assert rendered.startswith(b"\xef\xbb\xbf")
     lines = rendered.decode("utf-8-sig").splitlines()
     assert lines[0] == "Sigla do curso;Nome da turma;Dia;08:30;09:20"
-    assert lines[1] == "TGEI;TGEI 25/28;Segunda;Impossível;Neutro"
-    assert lines[2] == "TGEI;TGEI 25/28;Sexta;Evitar;"
+    assert lines[1] == "TGEI;TGEI 25/28;Segunda;Adicionais;"
+    assert lines[2] == "TGEI;TGEI 25/28;Sexta;Aulas;"
     assert rendered.count(b"\r\n") == 3
 
 
@@ -534,16 +534,16 @@ def test_teacher_availability_template_orders_active_teachers_by_name_email_and_
         ExistingTeacher(id=1, email="ana.silva@escola.pt", name="ana silva"),
     )
     rendered = render_availability_template(
-        TEACHER_AVAILABILITY, timeslots, teachers, {1: {10: -1, 11: 0, 12: 2}}
+        TEACHER_AVAILABILITY, timeslots, teachers, {1: {(10, 1): 0, (11, 1): 3, (12, 1): 2}}
     )
 
     assert rendered.startswith(b"\xef\xbb\xbf")
     lines = rendered.decode("utf-8-sig").splitlines()
     assert lines[0] == "Nome do professor;Email do professor;Dia;08:30;09:20"
-    assert lines[1] == "ana silva;ana.silva@escola.pt;Segunda;Impossível;Evitar"
-    assert lines[2] == "ana silva;ana.silva@escola.pt;Sexta;Preferencial;"
-    assert lines[3] == "Bea Costa;bea@escola.pt;Segunda;Neutro;Neutro"
-    assert lines[4] == "Bea Costa;bea@escola.pt;Sexta;Neutro;"
+    assert lines[1] == "ana silva;ana.silva@escola.pt;Segunda;Adicionais;Cargos"
+    assert lines[2] == "ana silva;ana.silva@escola.pt;Sexta;Aulas;"
+    assert lines[3] == "Bea Costa;bea@escola.pt;Segunda;;"
+    assert lines[4] == "Bea Costa;bea@escola.pt;Sexta;;"
 
 
 def test_teacher_availability_template_without_teachers_is_header_only():
@@ -565,7 +565,7 @@ def test_teacher_availability_parser_reads_dynamic_hour_headers():
         "disponibilidade_professores.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;8:30;09:20:00\r\n"
-            "Ana Silva;Ana.Silva@Escola.PT;segunda-feira;Impossivel;Evitar\r\n"
+            "Ana Silva;Ana.Silva@Escola.PT;segunda-feira;Adicionais;Adicionais\r\n"
         ),
     )
 
@@ -574,14 +574,14 @@ def test_teacher_availability_parser_reads_dynamic_hour_headers():
     assert parsed.hour_titles == ("8:30", "09:20:00")
     assert parsed.rows[0]["teacher_name"] == "Ana Silva"
     assert parsed.rows[0]["teacher_email"] == "Ana.Silva@Escola.PT"
-    assert parsed.rows[0]["8:30"] == "Impossivel"
+    assert parsed.rows[0]["8:30"] == "Adicionais"
 
 
 def test_availability_grid_parser_rejects_the_other_grid_and_fixed_files():
     teacher_grid = (
-        "Nome do professor;Email do professor;Dia;08:30\r\nAna;ana@escola.pt;Segunda;Neutro\r\n"
+        "Nome do professor;Email do professor;Dia;08:30\r\nAna;ana@escola.pt;Segunda;Aulas\r\n"
     )
-    class_grid = "Sigla do curso;Nome da turma;Dia;08:30\r\nTGEI;TGEI 25/28;Segunda;Neutro\r\n"
+    class_grid = "Sigla do curso;Nome da turma;Dia;08:30\r\nTGEI;TGEI 25/28;Segunda;Aulas\r\n"
     teachers_fixed = (
         "Nome do professor;Email do professor;Nome da disciplina\r\n"
         "Ana;ana@escola.pt;Programação\r\n"
@@ -611,7 +611,7 @@ def test_class_availability_parser_reads_dynamic_hour_headers():
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;8:30;09:20:00\r\n"
-            "TGEI;TGEI 25/28;segunda-feira;Impossivel;Evitar\r\n"
+            "TGEI;TGEI 25/28;segunda-feira;Adicionais;Adicionais\r\n"
         ),
     )
 
@@ -619,21 +619,21 @@ def test_class_availability_parser_reads_dynamic_hour_headers():
     assert parsed.hours == ("08:30", "09:20")
     assert parsed.hour_titles == ("8:30", "09:20:00")
     assert parsed.rows[0]["course_abbreviation"] == "TGEI"
-    assert parsed.rows[0]["8:30"] == "Impossivel"
+    assert parsed.rows[0]["8:30"] == "Adicionais"
 
 
 def test_class_availability_parser_rejects_invalid_or_duplicate_hour_columns():
     invalid = parse_resource_file(
         CLASS_AVAILABILITY,
         "disponibilidade.csv",
-        encoded("Sigla do curso;Nome da turma;Dia;8h30\r\nTGEI;TGEI 25/28;Segunda;Neutro\r\n"),
+        encoded("Sigla do curso;Nome da turma;Dia;8h30\r\nTGEI;TGEI 25/28;Segunda;Aulas\r\n"),
     )
     duplicate = parse_resource_file(
         CLASS_AVAILABILITY,
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;8:30\r\n"
-            "TGEI;TGEI 25/28;Segunda;Neutro;Evitar\r\n"
+            "TGEI;TGEI 25/28;Segunda;Aulas;Adicionais\r\n"
         ),
     )
 
@@ -647,8 +647,8 @@ def test_class_availability_validation_merges_every_day_into_one_row_per_class()
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
-            "TGEI;TGEI 25/28;SEGUNDA;impossível;Evitar\r\n"
-            "TGEI;TGEI 25/28;sexta-feira;Preferencial;\r\n"
+            "TGEI;TGEI 25/28;SEGUNDA;adicionais;Adicionais\r\n"
+            "TGEI;TGEI 25/28;sexta-feira;Aulas;\r\n"
         ),
     )
 
@@ -656,7 +656,7 @@ def test_class_availability_validation_merges_every_day_into_one_row_per_class()
 
     assert result.can_commit is True
     assert len(result.class_availability) == 1
-    assert result.class_availability[0].scores == {10: -1, 11: 0, 12: 2}
+    assert result.class_availability[0].scores == {(10, 1): 0, (11, 1): 0, (12, 1): 2}
     assert result.class_availability[0].changed_blocks == 3
     assert result.counts["class_availability"] == 1
     assert [
@@ -670,12 +670,12 @@ def test_class_availability_validation_reports_each_row_problem_without_block_no
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
-            "TGEI;TGEI 25/28;Segunda;Neutro;Neutro\r\n"
+            "TGEI;TGEI 25/28;Segunda;Aulas;Aulas\r\n"
             "TGEI;TGEI 25/28;Segunda;;\r\n"
-            "TGEI;TGEI 25/28;Feriado;Neutro;Neutro\r\n"
-            "TGEI;TGEI 25/28;Terça;Neutro;Neutro\r\n"
+            "TGEI;TGEI 25/28;Feriado;Aulas;Aulas\r\n"
+            "TGEI;TGEI 25/28;Terça;Aulas;Aulas\r\n"
             "TGEI;Inexistente;Segunda;;\r\n"
-            "TGEI;TGEI 25/28;Sexta;Neutro;Neutro\r\n"
+            "TGEI;TGEI 25/28;Sexta;Aulas;Aulas\r\n"
             "TGEI;TGEI 25/28;Segunda;Talvez;\r\n"
         ),
     )
@@ -696,7 +696,7 @@ def test_class_availability_validation_reports_each_row_problem_without_block_no
     )
     assert codes.count("hour_without_block") == 1
     assert issues[("level_invalid", "08:30")] == (
-        "Escreva Impossível, Evitar, Neutro ou Preferencial."
+        "Escreva Aulas ou Adicionais, ou deixe em branco."
     )
 
 
@@ -704,14 +704,14 @@ def test_class_availability_validation_requires_the_current_grid_header():
     missing = parse_resource_file(
         CLASS_AVAILABILITY,
         "disponibilidade.csv",
-        encoded("Sigla do curso;Nome da turma;Dia;08:30\r\nTGEI;TGEI 25/28;Segunda;Neutro\r\n"),
+        encoded("Sigla do curso;Nome da turma;Dia;08:30\r\nTGEI;TGEI 25/28;Segunda;Aulas\r\n"),
     )
     unknown = parse_resource_file(
         CLASS_AVAILABILITY,
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20;10:10\r\n"
-            "TGEI;TGEI 25/28;Segunda;Neutro;Neutro;Neutro\r\n"
+            "TGEI;TGEI 25/28;Segunda;Aulas;Aulas;Aulas\r\n"
         ),
     )
 
@@ -751,7 +751,7 @@ def test_class_availability_accepts_a_class_created_in_the_same_batch():
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
-            "TGEI;TGEI 25/28;Segunda;Impossível;\r\n"
+            "TGEI;TGEI 25/28;Segunda;Adicionais;\r\n"
         ),
     )
 
@@ -766,7 +766,7 @@ def test_class_availability_accepts_a_class_created_in_the_same_batch():
     )
 
     assert result.can_commit is True
-    assert result.class_availability[0].scores == {10: -1}
+    assert result.class_availability[0].scores == {(10, 1): 0}
 
 
 def _teacher(email: str = "ana@escola.pt", name: str = "Ana", *, active: bool = True):
@@ -780,7 +780,7 @@ def test_teacher_email_matches_case_insensitively_on_both_sides():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;Ana@Escola.PT;Segunda;Impossível\r\n"
+            "Ana;Ana@Escola.PT;Segunda;Adicionais\r\n"
         ),
     )
     file_with_lower = parse_resource_file(
@@ -788,7 +788,7 @@ def test_teacher_email_matches_case_insensitively_on_both_sides():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;ana@escola.pt;Segunda;Impossível\r\n"
+            "Ana;ana@escola.pt;Segunda;Adicionais\r\n"
         ),
     )
 
@@ -822,11 +822,11 @@ def test_teacher_availability_merges_every_day_into_one_grid():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;ana@escola.pt;Segunda;Impossível\r\n"
-            "Ana;ana@escola.pt;Terça;Evitar\r\n"
-            "Ana;ana@escola.pt;Quarta;Preferencial\r\n"
-            "Ana;ana@escola.pt;Quinta;Neutro\r\n"
-            "Ana;ana@escola.pt;Sexta;Evitar\r\n"
+            "Ana;ana@escola.pt;Segunda;Adicionais\r\n"
+            "Ana;ana@escola.pt;Terça;Adicionais\r\n"
+            "Ana;ana@escola.pt;Quarta;Aulas\r\n"
+            "Ana;ana@escola.pt;Quinta;Aulas\r\n"
+            "Ana;ana@escola.pt;Sexta;Adicionais\r\n"
         ),
     )
 
@@ -837,8 +837,14 @@ def test_teacher_availability_merges_every_day_into_one_grid():
 
     assert result.can_commit is True
     assert len(result.teacher_availability) == 1
-    assert result.teacher_availability[0].scores == {10: -1, 11: 0, 12: 2, 14: 0}
-    assert result.teacher_availability[0].changed_blocks == 4
+    assert result.teacher_availability[0].scores == {
+        (10, 1): 0,
+        (11, 1): 0,
+        (12, 1): 2,
+        (13, 1): 2,
+        (14, 1): 0,
+    }
+    assert result.teacher_availability[0].changed_blocks == 5
     assert result.counts[TEACHER_AVAILABILITY] == 1
 
 
@@ -848,9 +854,9 @@ def test_teacher_availability_resolution_rejects_missing_and_inactive():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Sem email;;Segunda;Neutro\r\n"
-            "Arquivado;arch@escola.pt;Segunda;Neutro\r\n"
-            "Inexistente;missing@escola.pt;Segunda;Neutro\r\n"
+            "Sem email;;Segunda;Aulas\r\n"
+            "Arquivado;arch@escola.pt;Segunda;Aulas\r\n"
+            "Inexistente;missing@escola.pt;Segunda;Aulas\r\n"
         ),
     )
 
@@ -880,7 +886,7 @@ def test_teacher_changed_blocks_compare_all_visible_slots_including_missing_days
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30;09:20\r\n"
-            "Ana;ana@escola.pt;Segunda;Impossível;\r\n"
+            "Ana;ana@escola.pt;Segunda;Adicionais;\r\n"
         ),
     )
 
@@ -893,24 +899,24 @@ def test_teacher_changed_blocks_compare_all_visible_slots_including_missing_days
                 ExistingTimeslot(id=11, day_of_week=0, start_time=time(9, 20)),
                 ExistingTimeslot(id=12, day_of_week=4, start_time=time(8, 30)),
             ],
-            teacher_availability={1: {10: -1, 11: 0, 12: 2}},
+            teacher_availability={1: {(10, 1): 0, (11, 1): 0, (12, 1): 2}},
         ),
     )
 
     assert result.can_commit is True
     item = result.teacher_availability[0]
-    assert item.scores == {10: -1}
+    assert item.scores == {(10, 1): 0}
     assert item.changed_blocks == 2
 
 
-def test_availability_levels_accept_only_the_four_names():
+def test_availability_marks_accept_only_the_three_school_marks():
     accepted = parse_resource_file(
         TEACHER_AVAILABILITY,
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;ana@escola.pt;Segunda;impossível\r\n"
-            "Bea;bea@escola.pt;Segunda;NEUTRO\r\n"
+            "Ana;ana@escola.pt;Segunda;adicionais\r\n"
+            "Bea;bea@escola.pt;Segunda;CARGOS\r\n"
         ),
     )
     rejected = parse_resource_file(
@@ -938,7 +944,7 @@ def test_availability_levels_accept_only_the_four_names():
     level_issues = [issue for issue in rejected_result.issues if issue.code == "level_invalid"]
     assert len(level_issues) == 2
     assert all(
-        issue.message == "Escreva Impossível, Evitar, Neutro ou Preferencial."
+        issue.message == "Escreva Aulas, Adicionais ou Cargos, ou deixe em branco."
         for issue in level_issues
     )
 
@@ -949,7 +955,7 @@ def test_teacher_grid_ignores_the_name_column():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            ";ana@escola.pt;Segunda;Impossível\r\n"
+            ";ana@escola.pt;Segunda;Adicionais\r\n"
         ),
     )
 
@@ -981,7 +987,7 @@ def test_teacher_availability_accepts_a_teacher_created_in_the_same_batch():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Nome do ficheiro;nova@escola.pt;Segunda;Impossível\r\n"
+            "Nome do ficheiro;nova@escola.pt;Segunda;Adicionais\r\n"
         ),
     )
 
@@ -1006,8 +1012,8 @@ def test_teacher_availability_rejects_duplicate_day_lines():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;ana@escola.pt;Segunda;Neutro\r\n"
-            "Outro nome;ANA@escola.pt;segunda-feira;Evitar\r\n"
+            "Ana;ana@escola.pt;Segunda;Aulas\r\n"
+            "Outro nome;ANA@escola.pt;segunda-feira;Adicionais\r\n"
         ),
     )
 
@@ -1031,9 +1037,9 @@ def test_availability_preview_sorts_by_changed_blocks_then_teacher_identity():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30;09:20\r\n"
-            "zeta;zeta@escola.pt;Segunda;Impossível;Evitar\r\n"
-            "ana;ana@escola.pt;Segunda;Impossível;\r\n"
-            "Bea;bea@escola.pt;Segunda;Impossível;\r\n"
+            "zeta;zeta@escola.pt;Segunda;Adicionais;Adicionais\r\n"
+            "ana;ana@escola.pt;Segunda;Adicionais;\r\n"
+            "Bea;bea@escola.pt;Segunda;Adicionais;\r\n"
         ),
     )
 
@@ -1066,8 +1072,8 @@ def test_class_availability_preview_sorts_by_changed_blocks_then_course_and_clas
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
-            "TGEI;B;Segunda;Impossível;\r\n"
-            "TGEI;A;Segunda;Impossível;\r\n"
+            "TGEI;B;Segunda;Adicionais;\r\n"
+            "TGEI;A;Segunda;Adicionais;\r\n"
         ),
     )
 
@@ -1089,7 +1095,7 @@ def test_class_availability_preview_sorts_by_changed_blocks_then_course_and_clas
     assert [item["class_name"] for item in items] == ["A", "B"]
 
 
-def test_all_impossible_availability_is_a_warning_for_teachers_and_classes():
+def test_all_blank_availability_is_a_warning_for_teachers_and_classes():
     timeslots = [
         ExistingTimeslot(id=10, day_of_week=0, start_time=time(8, 30)),
         ExistingTimeslot(id=12, day_of_week=4, start_time=time(8, 30)),
@@ -1099,8 +1105,8 @@ def test_all_impossible_availability_is_a_warning_for_teachers_and_classes():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Ana;ana@escola.pt;Segunda;Impossível\r\n"
-            "Ana;ana@escola.pt;Sexta;Impossível\r\n"
+            "Ana;ana@escola.pt;Segunda;\r\n"
+            "Ana;ana@escola.pt;Sexta;\r\n"
         ),
     )
     class_file = parse_resource_file(
@@ -1108,8 +1114,8 @@ def test_all_impossible_availability_is_a_warning_for_teachers_and_classes():
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30\r\n"
-            "TGEI;TGEI 25/28;Segunda;Impossível\r\n"
-            "TGEI;TGEI 25/28;Sexta;Impossível\r\n"
+            "TGEI;TGEI 25/28;Segunda;\r\n"
+            "TGEI;TGEI 25/28;Sexta;\r\n"
         ),
     )
 
@@ -1130,21 +1136,21 @@ def test_all_impossible_availability_is_a_warning_for_teachers_and_classes():
     assert teacher_result.can_commit is True
     assert class_result.can_commit is True
     teacher_message = (
-        "O professor fica com todos os blocos em Impossível. "
+        "O professor fica com todos os blocos em branco. "
         "Se tiver aulas, a geração do horário fica bloqueada."
     )
     class_message = (
-        "A turma fica com todos os blocos em Impossível. "
+        "A turma fica com todos os blocos em branco. "
         "Se tiver aulas, a geração do horário fica bloqueada."
     )
     assert any(
-        issue.code == "all_blocks_impossible"
+        issue.code == "all_blocks_blank"
         and issue.severity == "warning"
         and issue.message == teacher_message
         for issue in teacher_result.issues
     )
     assert any(
-        issue.code == "all_blocks_impossible"
+        issue.code == "all_blocks_blank"
         and issue.severity == "warning"
         and issue.message == class_message
         for issue in class_result.issues
@@ -1159,7 +1165,7 @@ def test_availability_preview_keeps_every_row_beyond_the_generic_cap():
         encoded("Nome da sala;Tipo de sala;Capacidade\r\n" + room_rows),
     )
     teacher_rows = "".join(
-        f"Professor {index};teacher{index}@escola.pt;Segunda;Neutro\r\n" for index in range(1, 121)
+        f"Professor {index};teacher{index}@escola.pt;Segunda;Aulas\r\n" for index in range(1, 121)
     )
     teachers_file = parse_resource_file(
         TEACHER_AVAILABILITY,
@@ -1202,7 +1208,7 @@ def test_changed_blocks_is_zero_when_the_stored_grid_already_matches():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30;09:20\r\n"
-            "Ana;ana@escola.pt;Segunda;Impossível;Evitar\r\n"
+            "Ana;ana@escola.pt;Segunda;Adicionais;Adicionais\r\n"
         ),
     )
     class_file = parse_resource_file(
@@ -1210,7 +1216,7 @@ def test_changed_blocks_is_zero_when_the_stored_grid_already_matches():
         "disponibilidade.csv",
         encoded(
             "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
-            "TGEI;TGEI 25/28;Segunda;Impossível;Evitar\r\n"
+            "TGEI;TGEI 25/28;Segunda;Adicionais;Adicionais\r\n"
         ),
     )
 
@@ -1219,7 +1225,7 @@ def test_changed_blocks_is_zero_when_the_stored_grid_already_matches():
         ImportSnapshot(
             teachers=[_teacher()],
             timeslots=timeslots,
-            teacher_availability={1: {10: -1, 11: 0}},
+            teacher_availability={1: {(10, 1): 0, (11, 1): 0}},
         ),
     )
     class_result = validate_import(
@@ -1229,7 +1235,7 @@ def test_changed_blocks_is_zero_when_the_stored_grid_already_matches():
                 ExistingClass(id=1, course_id=1, course_abbreviation="TGEI", name="TGEI 25/28")
             ],
             timeslots=timeslots,
-            class_availability={1: {10: -1, 11: 0}},
+            class_availability={1: {(10, 1): 0, (11, 1): 0}},
         ),
     )
 
@@ -1237,6 +1243,202 @@ def test_changed_blocks_is_zero_when_the_stored_grid_already_matches():
     assert class_result.can_commit is True
     assert teacher_result.teacher_availability[0].changed_blocks == 0
     assert class_result.class_availability[0].changed_blocks == 0
+
+
+LEGACY_MARK_MESSAGES = {
+    "Preferencial": "Preferencial já não existe. Escreva Aulas.",
+    "Evitar": "Evitar já não existe. Escreva Adicionais.",
+    "Impossível": "Impossível já não existe. Deixe a célula em branco.",
+    "Neutro": "Neutro já não existe. Escreva Aulas ou Adicionais.",
+}
+
+
+def _teacher_alternation_snapshot() -> ImportSnapshot:
+    return ImportSnapshot(
+        teachers=[
+            ExistingTeacher(
+                id=1, email="ana@escola.pt", name="Ana", is_active=True, alternation=True
+            ),
+            ExistingTeacher(id=2, email="bea@escola.pt", name="Bea", is_active=True),
+        ],
+        timeslots=[ExistingTimeslot(id=10, day_of_week=0, start_time=time(8, 30))],
+    )
+
+
+def test_old_level_names_are_row_errors_that_name_the_new_mark():
+    rows = "".join(
+        f"Ana;ana@escola.pt;{day};{name}\r\n"
+        for day, name in zip(
+            ("Segunda", "Terça", "Quarta", "Quinta"), LEGACY_MARK_MESSAGES, strict=True
+        )
+    )
+    timeslots = [
+        ExistingTimeslot(id=10 + day, day_of_week=day, start_time=time(8, 30)) for day in range(4)
+    ]
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded("Nome do professor;Email do professor;Dia;08:30\r\n" + rows),
+    )
+
+    result = validate_import(
+        {TEACHER_AVAILABILITY: parsed}, ImportSnapshot(teachers=[_teacher()], timeslots=timeslots)
+    )
+
+    assert result.can_commit is False
+    assert [issue.message for issue in result.issues if issue.code == "level_invalid"] == list(
+        LEGACY_MARK_MESSAGES.values()
+    )
+    assert result.teacher_availability[0].scores == {}
+
+
+def test_cargos_is_a_row_error_in_the_class_file():
+    parsed = parse_resource_file(
+        CLASS_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Sigla do curso;Nome da turma;Dia;08:30;09:20\r\n"
+            "TGEI;TGEI 25/28;Segunda;Cargos;Aulas\r\n"
+        ),
+    )
+
+    result = validate_import({"class_availability": parsed}, _class_availability_snapshot())
+
+    assert result.can_commit is False
+    issue = next(issue for issue in result.issues if issue.code == "level_invalid")
+    assert (issue.field, issue.line) == ("08:30", 2)
+    assert issue.message == "Cargos só existe para professores. Escreva Aulas ou Adicionais."
+
+
+def test_a_blank_cell_is_blank_and_a_mark_keeps_its_value():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;08:30;09:20\r\n"
+            "Ana;ana@escola.pt;Segunda;Cargos;\r\n"
+        ),
+    )
+    snapshot = ImportSnapshot(
+        teachers=[_teacher()],
+        timeslots=[
+            ExistingTimeslot(id=10, day_of_week=0, start_time=time(8, 30)),
+            ExistingTimeslot(id=11, day_of_week=0, start_time=time(9, 20)),
+        ],
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert result.teacher_availability[0].scores == {(10, 1): 3}
+
+
+def test_week_column_is_read_for_teachers_with_alternation_and_defaults_to_week_one():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Ana;ana@escola.pt;Segunda;1;Aulas\r\n"
+            "Ana;ana@escola.pt;Segunda;2;Adicionais\r\n"
+            "Bea;bea@escola.pt;Segunda;;Aulas\r\n"
+        ),
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, _teacher_alternation_snapshot())
+
+    assert parsed.issues == ()
+    assert result.can_commit is True
+    ana, bea = result.teacher_availability
+    assert ana.scores == {(10, 1): 2, (10, 2): 0}
+    assert ana.weeks == (1, 2)
+    assert bea.scores == {(10, 1): 2}
+    assert bea.weeks == (1,)
+
+
+def test_blank_alternating_week_does_not_warn_while_the_other_week_keeps_marks():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Ana;ana@escola.pt;Segunda;2;\r\n"
+        ),
+    )
+    snapshot = _teacher_alternation_snapshot()
+    snapshot.teacher_availability = {1: {(10, 1): 2}}
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert result.can_commit is True
+    assert [issue.code for issue in result.issues if issue.code == "all_blocks_blank"] == []
+
+
+def test_both_blank_alternating_weeks_still_warn_that_the_teacher_is_blank():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Ana;ana@escola.pt;Segunda;1;\r\n"
+            "Ana;ana@escola.pt;Segunda;2;\r\n"
+        ),
+    )
+    snapshot = _teacher_alternation_snapshot()
+    snapshot.teacher_availability = {1: {(10, 1): 2, (10, 2): 0}}
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert [issue.code for issue in result.issues if issue.code == "all_blocks_blank"] == [
+        "all_blocks_blank"
+    ]
+
+
+def test_week_two_without_alternation_and_invalid_weeks_are_row_errors():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Bea;bea@escola.pt;Segunda;2;Aulas\r\n"
+            "Ana;ana@escola.pt;Segunda;3;Aulas\r\n"
+        ),
+    )
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, _teacher_alternation_snapshot())
+
+    assert result.can_commit is False
+    messages = {issue.code: (issue.line, issue.field) for issue in result.issues}
+    assert messages["week_without_alternation"] == (2, "week")
+    assert messages["week_invalid"] == (3, "week")
+
+
+def test_class_file_has_no_week_column():
+    parsed = parse_resource_file(
+        CLASS_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded("Sigla do curso;Nome da turma;Dia;Semana;08:30\r\nTGEI;T;Segunda;1;Aulas\r\n"),
+    )
+
+    assert parsed.issues[0].code == "header_invalid"
+
+
+def test_teacher_template_writes_a_week_column_when_a_teacher_has_alternation():
+    timeslots = (ExistingTimeslot(id=10, day_of_week=0, start_time=time(8, 30)),)
+    teachers = (
+        ExistingTeacher(id=1, email="ana@escola.pt", name="Ana", alternation=True),
+        ExistingTeacher(id=2, email="bea@escola.pt", name="Bea"),
+    )
+
+    rendered = render_availability_template(
+        TEACHER_AVAILABILITY, timeslots, teachers, {1: {(10, 1): 2, (10, 2): 3}, 2: {(10, 1): 0}}
+    )
+
+    assert rendered.decode("utf-8-sig").splitlines() == [
+        "Nome do professor;Email do professor;Dia;Semana;08:30",
+        "Ana;ana@escola.pt;Segunda;1;Aulas",
+        "Ana;ana@escola.pt;Segunda;2;Cargos",
+        "Bea;bea@escola.pt;Segunda;1;Adicionais",
+    ]
 
 
 TEACHER_PRESENCE_ROW = (
@@ -1462,9 +1664,9 @@ def test_a_teacher_without_an_email_is_found_by_process_number_in_the_availabili
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Rui;00123;Segunda;Impossível\r\n"
-            "Ana;ana@escola.pt;Terça;Impossível\r\n"
-            "Ninguém;999;Quarta;Impossível\r\n"
+            "Rui;00123;Segunda;Adicionais\r\n"
+            "Ana;ana@escola.pt;Terça;Adicionais\r\n"
+            "Ninguém;999;Quarta;Adicionais\r\n"
         ),
     )
 
@@ -1504,7 +1706,7 @@ def _availability_file(identifier: str):
         TEACHER_AVAILABILITY,
         "disponibilidade.csv",
         encoded(
-            f"Nome do professor;Email do professor;Dia;08:30\r\nRui;{identifier};Segunda;Impossível\r\n"
+            f"Nome do professor;Email do professor;Dia;08:30\r\nRui;{identifier};Segunda;Adicionais\r\n"
         ),
     )
 
@@ -1519,8 +1721,8 @@ def test_process_numbers_that_differ_only_by_case_stay_two_teachers():
         "disponibilidade.csv",
         encoded(
             "Nome do professor;Email do professor;Dia;08:30\r\n"
-            "Um;A1;Segunda;Impossível\r\n"
-            "Dois;a1;Segunda;Impossível\r\n"
+            "Um;A1;Segunda;Adicionais\r\n"
+            "Dois;a1;Segunda;Adicionais\r\n"
         ),
     )
 

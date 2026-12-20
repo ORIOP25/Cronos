@@ -38,6 +38,7 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.progress import load_active_version_id, load_executed_minutes
 from app.scheduler.infrastructure.snapshot import _load_blocked_dates, _resolve_grid_blocks
+from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
 
@@ -69,17 +70,12 @@ async def get_progression(
     year_start = year.start_date.year
     slots = await _load_slots(db, organization_id, resolved_today)
     blocked_dates, class_blocked_dates = await _load_blocked_dates(db, organization_id, year_start)
-    class_impossible = await _load_impossible_slots(
-        db,
-        organization_id,
-        models.ClassAvailability.class_id,
-        models.ClassAvailability,
+    slot_ids = {slot.slot_id for slot in slots}
+    class_impossible = await blank_slots_by_resource(
+        db, organization_id, resource="class", timeslot_ids=slot_ids
     )
-    teacher_impossible = await _load_impossible_slots(
-        db,
-        organization_id,
-        models.Availability.teacher_id,
-        models.Availability,
+    teacher_impossible = await blank_slots_by_resource(
+        db, organization_id, resource="teacher", timeslot_ids=slot_ids
     )
     teacher_impossible = _merge_teacher_unavailability(
         teacher_impossible,
@@ -192,26 +188,6 @@ def _minutes_between(start_time, end_time) -> int:
     start = datetime.combine(date.min, start_time)
     end = datetime.combine(date.min, end_time)
     return int((end - start).total_seconds() // 60)
-
-
-async def _load_impossible_slots(
-    db: AsyncSession,
-    organization_id: int,
-    resource_column,
-    table,
-) -> dict[int, frozenset[int]]:
-    rows = (
-        await db.execute(
-            select(resource_column, table.timeslot_id).where(
-                table.organization_id == organization_id,
-                table.score == models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
-    ).all()
-    grouped: dict[int, set[int]] = defaultdict(set)
-    for resource_id, timeslot_id in rows:
-        grouped[resource_id].add(timeslot_id)
-    return {resource_id: frozenset(slot_ids) for resource_id, slot_ids in grouped.items()}
 
 
 async def _load_teachers(db: AsyncSession, organization_id: int) -> dict[int, TeacherRef]:

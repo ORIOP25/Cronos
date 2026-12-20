@@ -58,7 +58,7 @@ describe('GenerationStatusPanel', () => {
 
     render(<MemoryRouter><GenerationStatusPanel jobId={40} /></MemoryRouter>)
 
-    expect(screen.getByText(/aulas protegidas.*Impossível/)).toBeInTheDocument()
+    expect(screen.getByText(/aulas protegidas.*em branco/)).toBeInTheDocument()
     expect(screen.getByText(/disponibilidade ou a janela de proteção/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /abrir configuração/i })).toHaveAttribute('href', '/config')
     expect(screen.queryByText(/não significa que o horário seja impossível/i)).toBeNull()
@@ -536,7 +536,7 @@ describe('GenerationStatusPanel', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByText(/aulas protegidas.*Impossível/)).toBeInTheDocument()
+    expect(screen.getByText(/aulas protegidas.*em branco/)).toBeInTheDocument()
     expect(screen.getByText(/Professores com mínimo de horas: Ana Silva\./)).toBeInTheDocument()
   })
 

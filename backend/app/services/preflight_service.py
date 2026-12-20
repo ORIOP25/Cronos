@@ -6,6 +6,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE
 from app.scheduler.domain.candidate import LunchRule, SchedulingStrategy, TeacherPresenceRule
 from app.scheduler.domain.constraint_policy import (
     RoomEligibilityReason,
@@ -20,7 +21,8 @@ from app.scheduler.domain.teacher_presence import (
 from app.scheduler.infrastructure.models import SchedulerProposalV1
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
 from app.services import grid_version_service
-from app.services.availability_matrix_service import AvailabilityMatrixInspector
+from app.services.availability_matrix_service import blank_slots_by_resource
+from app.services.progression_service import get_progression
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
 
@@ -162,16 +164,14 @@ async def _validate_teacher_availabilities(
     organization_id: int,
     teacher_ids: set[int],
     timeslot_ids: set[int],
+    blank: dict[int, frozenset[int]],
 ) -> str | None:
     if not teacher_ids or not timeslot_ids:
         return None
 
-    missing_availability_ids = await AvailabilityMatrixInspector.fully_impossible_teacher_ids(
-        db,
-        organization_id=organization_id,
-        teacher_ids=teacher_ids,
-        timeslot_ids=timeslot_ids,
-    )
+    missing_availability_ids = {
+        teacher_id for teacher_id, slots in blank.items() if slots == timeslot_ids
+    }
     if not missing_availability_ids:
         return None
 
@@ -185,9 +185,9 @@ async def _validate_teacher_availabilities(
     )
     missing_names = [row[0] for row in teacher_name_rows.all()]
     return (
-        "Professores com todos os blocos marcados como Impossível: "
+        "Professores sem nenhum bloco marcado na disponibilidade: "
         f"{', '.join(missing_names)}. "
-        "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial em "
+        "Marque pelo menos um bloco como Aulas ou Adicionais em "
         "Equipa > Editar disponibilidade."
     )
 
@@ -197,27 +197,22 @@ async def _validate_class_availability(
     organization_id: int,
     timeslot_ids: set[int],
 ) -> list[schemas.PreflightIssue]:
-    """One blocker per eligible class whose every visible block is IMPOSSIBLE.
+    """One blocker per eligible class that submitted a grid with every visible block blank.
 
-    A missing class-availability row means the block is possible (NEUTRAL), so the
-    class is blocked only when the count of impossible rows matches every visible
-    block. The eligibility filter mirrors the generation inputs: non-archived
-    class, class-subject link with a teacher, and a matching grade level.
+    A class that never submitted is available everywhere. The eligibility filter
+    mirrors the generation inputs: non-archived class, class-subject link with a
+    teacher, and a matching grade level.
     """
     if not timeslot_ids:
         return []
-    impossible_blocks = (
-        sa_select(func.count())
-        .select_from(models.ClassAvailability)
-        .where(
-            models.ClassAvailability.organization_id == organization_id,
-            models.ClassAvailability.class_id == models.Class.id,
-            models.ClassAvailability.timeslot_id.in_(timeslot_ids),
-            models.ClassAvailability.score == models.PreferenceLevel.IMPOSSIBLE.value,
-        )
-        .correlate(models.Class)
-        .scalar_subquery()
+    blank = await blank_slots_by_resource(
+        db, organization_id, resource="class", timeslot_ids=timeslot_ids
     )
+    fully_blank_class_ids = {
+        class_id for class_id, slots in blank.items() if slots == set(timeslot_ids)
+    }
+    if not fully_blank_class_ids:
+        return []
     rows = (
         await db.execute(
             sa_select(
@@ -233,7 +228,7 @@ async def _validate_class_availability(
                 models.Class.is_archived.is_(False),
                 _link_has_teacher(organization_id),
                 models.ClassSubjectLink.grade_level == models.Class.grade_level,
-                impossible_blocks == len(timeslot_ids),
+                models.Class.id.in_(fully_blank_class_ids),
             )
             .distinct()
             .order_by(models.Class.name, models.Class.id)
@@ -244,8 +239,8 @@ async def _validate_class_availability(
             code="CLASS_WITHOUT_AVAILABILITY",
             severity="BLOCKER",
             message=(
-                f"A turma {row.name} tem todos os blocos marcados como Impossível. "
-                "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial."
+                f"A turma {row.name} não tem nenhum bloco marcado na disponibilidade. "
+                "Marque pelo menos um bloco como Aulas ou Adicionais."
             ),
             route=f"/courses/{row.course_id}/classes/{row.id}",
         )
@@ -289,7 +284,7 @@ async def _validate_teacher_presence(
 ) -> list[schemas.PreflightIssue]:
     """One blocker per teacher whose minimum cannot fit any visible presence (D08).
 
-    Uses the visible grid and the teacher's Impossible blocks. A teacher is
+    Uses the visible grid and the teacher's blank blocks. A teacher is
     blocked only when no day has a contiguous span that reaches the minimum with
     holes inside the maximum gap, keeping the required lunch free. The message
     names the teacher and the deep-link opens their availability panel. The
@@ -305,18 +300,14 @@ async def _validate_teacher_presence(
     if not rows:
         return []
     minimum_teacher_ids = {row.id for row in rows}
-    impossible = {
-        (row.teacher_id, row.timeslot_id)
-        for row in (
-            await db.execute(
-                sa_select(models.Availability.teacher_id, models.Availability.timeslot_id).where(
-                    models.Availability.organization_id == organization_id,
-                    models.Availability.teacher_id.in_(minimum_teacher_ids),
-                    models.Availability.score == models.PreferenceLevel.IMPOSSIBLE.value,
-                )
-            )
-        ).all()
-    }
+    blank = await blank_slots_by_resource(
+        db,
+        organization_id,
+        resource="teacher",
+        timeslot_ids={slot.id for slot in timeslots},
+        resource_ids=minimum_teacher_ids,
+    )
+    impossible = {(teacher_id, slot_id) for teacher_id, slots in blank.items() for slot_id in slots}
     ordered_slots = sorted(timeslots, key=lambda slot: (slot.day_of_week, slot.start_time, slot.id))
     issues: list[schemas.PreflightIssue] = []
     for row in rows:
@@ -347,6 +338,95 @@ async def _validate_teacher_presence(
                     "Baixe o mínimo, aumente o furo máximo ou reveja a disponibilidade."
                 ),
                 route=f"/members?teacher_id={row.id}&panel=availability",
+            )
+        )
+    return issues
+
+
+def _hours_text(minutes: float) -> str:
+    return f"{minutes / 60:.1f}".replace(".", ",")
+
+
+async def _weekly_availability_minutes(
+    db: AsyncSession, organization_id: int, teacher_ids: set[int], timeslots: list[models.Timeslot]
+) -> dict[int, float]:
+    """Aulas plus Adicionais minutes per week, averaging the two weeks when alternating."""
+    minutes_by_slot = {
+        slot.id: _minutes_of_day(slot.end_time) - _minutes_of_day(slot.start_time)
+        for slot in timeslots
+    }
+    alternating = set(
+        await db.scalars(
+            sa_select(models.Teacher.id).where(
+                models.Teacher.organization_id == organization_id,
+                models.Teacher.id.in_(teacher_ids),
+                models.Teacher.availability_alternation_start.is_not(None),
+            )
+        )
+    )
+    totals: dict[int, float] = dict.fromkeys(teacher_ids, 0.0)
+    rows = await db.execute(
+        sa_select(models.Availability.teacher_id, models.Availability.timeslot_id).where(
+            models.Availability.organization_id == organization_id,
+            models.Availability.teacher_id.in_(teacher_ids),
+            models.Availability.timeslot_id.in_(minutes_by_slot),
+            models.Availability.score.in_((LESSONS_SCORE, ADDITIONAL_SCORE)),
+        )
+    )
+    for teacher_id, timeslot_id in rows.all():
+        totals[teacher_id] += minutes_by_slot[timeslot_id]
+    # Rows of both weeks were summed, so an alternating teacher's total is halved.
+    return {tid: total / 2 if tid in alternating else total for tid, total in totals.items()}
+
+
+async def _validate_teacher_availability_warnings(
+    db: AsyncSession,
+    organization_id: int,
+    teacher_ids: set[int],
+    timeslots: list[models.Timeslot],
+    teacher_rows: list,
+    *,
+    submitted: set[int],
+    pace_applies: bool,
+) -> list[schemas.PreflightIssue]:
+    """Non-blocking W11 warnings: no proposal, or a proposal below the weekly pace."""
+    if not teacher_ids:
+        return []
+    names = {row.id: row.name for row in teacher_rows}
+    issues = [
+        schemas.PreflightIssue(
+            code="TEACHER_WITHOUT_AVAILABILITY",
+            severity="WARNING",
+            message=(
+                f"O professor {names[teacher_id]} ainda não tem proposta de disponibilidade "
+                "e conta como disponível em todos os blocos."
+            ),
+            route=f"/members?teacher_id={teacher_id}&panel=availability",
+        )
+        for teacher_id in sorted(teacher_ids - submitted, key=lambda tid: (names.get(tid, ""), tid))
+        if teacher_id in names
+    ]
+    if not submitted or not pace_applies:
+        return issues
+    paces = {
+        item.teacher_id: item.required_weekly_hours
+        for item in (await get_progression(db, organization_id)).teachers
+    }
+    offered = await _weekly_availability_minutes(db, organization_id, submitted, timeslots)
+    for teacher_id in sorted(submitted, key=lambda tid: (names.get(tid, ""), tid)):
+        pace = paces.get(teacher_id)
+        if pace is None or teacher_id not in names or offered[teacher_id] >= pace * 60:
+            continue
+        issues.append(
+            schemas.PreflightIssue(
+                code="TEACHER_AVAILABILITY_SHORT",
+                severity="WARNING",
+                message=(
+                    f"O professor {names[teacher_id]} marcou {_hours_text(offered[teacher_id])} h "
+                    f"por semana (Aulas e Adicionais) e precisa de {_hours_text(pace * 60)} h "
+                    "por semana para cumprir o plano."
+                ),
+                route=f"/members?teacher_id={teacher_id}&panel=availability",
             )
         )
     return issues
@@ -675,10 +755,11 @@ class PreflightService:
 
         # Resolve the visible grid once: it answers both "is there a grid?" and
         # the teacher/class availability checks below.
+        today = await grid_version_service.school_today(self.db, organization_id)
         resolved_grid = await grid_version_service.resolve_grid(
             self.db,
             organization_id,
-            await grid_version_service.school_today(self.db, organization_id),
+            today,
         )
         timeslot_ids = {slot.id for slot in resolved_grid.blocks}
         if not timeslot_ids:
@@ -937,11 +1018,19 @@ class PreflightService:
             )
 
         teacher_ids = await _collect_generation_teacher_ids(self.db, organization_id)
+        teacher_blank = await blank_slots_by_resource(
+            self.db,
+            organization_id,
+            resource="teacher",
+            timeslot_ids=timeslot_ids,
+            resource_ids=teacher_ids,
+        )
         teacher_error = await _validate_teacher_availabilities(
             self.db,
             organization_id,
             teacher_ids,
             timeslot_ids,
+            teacher_blank,
         )
         if teacher_error:
             issues.append(
@@ -1028,6 +1117,21 @@ class PreflightService:
                     teacher_rows,
                 )
         issues.extend(presence_issues)
+        issues.extend(
+            await _validate_teacher_availability_warnings(
+                self.db,
+                organization_id,
+                teacher_ids,
+                resolved_grid.blocks,
+                teacher_rows,
+                submitted=set(teacher_blank),
+                pace_applies=(
+                    org_settings is not None
+                    and org_settings.school_hard_end_date is not None
+                    and today <= org_settings.school_hard_end_date
+                ),
+            )
+        )
 
         has_blocker = any(i.severity == "BLOCKER" for i in issues)
         has_warning = any(i.severity == "WARNING" for i in issues)

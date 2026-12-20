@@ -220,26 +220,30 @@ async def _add_class_scores(db_session, organization_id: int, class_id: int, sco
 
 
 class TestClassAvailabilityTableContract:
-    async def test_check_constraint_rejects_a_neutral_row(self, db_session):
+    @pytest.mark.parametrize("rejected_score", [-1, 1])
+    async def test_check_constraint_rejects_neutral_and_impossible_rows(
+        self, db_session, rejected_score
+    ):
         organization, klass, slots = await _seed_plain_class(db_session, name="Check", slot_count=2)
-        await _add_class_scores(db_session, organization.id, klass.id, [(slots[0], -1)])
+        await _add_class_scores(db_session, organization.id, klass.id, [(slots[0], 0)])
 
         with pytest.raises(IntegrityError):
-            await _add_class_scores(db_session, organization.id, klass.id, [(slots[1], 1)])
+            await _add_class_scores(
+                db_session, organization.id, klass.id, [(slots[1], rejected_score)]
+            )
         await db_session.rollback()
 
-    async def test_impossible_avoid_and_preferred_scores_are_accepted(self, db_session):
+    async def test_additional_and_lessons_scores_are_accepted(self, db_session):
         organization, klass, slots = await _seed_plain_class(
-            db_session, name="Scores", slot_count=3
+            db_session, name="Scores", slot_count=2
         )
         await _add_class_scores(
-            db_session, organization.id, klass.id, list(zip(slots, (-1, 0, 2), strict=True))
+            db_session, organization.id, klass.id, list(zip(slots, (0, 2), strict=True))
         )
 
         assert await _saved_scores(db_session, organization.id, klass.id) == {
-            slots[0].id: -1,
-            slots[1].id: 0,
-            slots[2].id: 2,
+            slots[0].id: 0,
+            slots[1].id: 2,
         }
 
     async def test_rows_cascade_when_the_class_or_block_is_deleted(self, db_session):
@@ -247,7 +251,7 @@ class TestClassAvailabilityTableContract:
             db_session, name="Cascade", slot_count=2
         )
         await _add_class_scores(
-            db_session, organization.id, klass.id, [(slots[0], -1), (slots[1], 2)]
+            db_session, organization.id, klass.id, [(slots[0], 0), (slots[1], 2)]
         )
 
         await db_session.execute(delete(models.Timeslot).where(models.Timeslot.id == slots[0].id))
@@ -277,46 +281,42 @@ class TestClassAvailabilityTableContract:
                     organization_id=foreign_org.id,
                     class_id=foreign_klass.id,
                     timeslot_id=foreign_slots[0].id,
-                    score=-1,
+                    score=0,
                 )
             )
             await runtime_db_session.flush()
 
 
 class TestClassAvailabilityRead:
-    async def test_missing_rows_read_as_neutral(
+    async def test_never_submitted_class_reads_as_not_submitted_without_slots(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
     ):
-        blocks = await _prepare_grid(async_client, clerk_admin_headers)
+        await _prepare_grid(async_client, clerk_admin_headers)
         org_id = await _admin_org_id(db_session)
-        klass = await _seed_class(db_session, org_id, name="Turma Neutra")
+        klass = await _seed_class(db_session, org_id, name="Turma Livre")
 
         response = await async_client.get(
             f"{API}/classes/{klass.id}/availability", headers=clerk_admin_headers
         )
 
         assert response.status_code == 200
-        payload = response.json()
-        expected_ids = [block["id"] for block in blocks]
-        assert [row["timeslot_id"] for row in payload] == expected_ids
-        assert set(row["timeslot_id"] for row in payload) == set(expected_ids)
-        assert {row["score"] for row in payload} == {1}
+        assert response.json() == {"submitted": False, "slots": []}
 
 
 class TestClassAvailabilityWrite:
-    async def test_put_keeps_only_non_neutral_rows_and_records_the_change(
+    async def test_put_stores_the_marks_flags_submitted_and_records_the_change(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
     ):
         blocks = await _prepare_grid(async_client, clerk_admin_headers)
         org_id = await _admin_org_id(db_session)
         klass = await _seed_class(db_session, org_id, name="Turma Escrita", with_link=True)
         ordered = sorted(block["id"] for block in blocks)
-        payload = [
-            {"timeslot_id": ordered[0], "score": 2},
-            {"timeslot_id": ordered[1], "score": 1},
-            {"timeslot_id": ordered[2], "score": 0},
-            {"timeslot_id": ordered[3], "score": -1},
-        ]
+        payload = {
+            "slots": [
+                {"timeslot_id": ordered[0], "score": 2},
+                {"timeslot_id": ordered[2], "score": 0},
+            ]
+        }
 
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
@@ -325,12 +325,13 @@ class TestClassAvailabilityWrite:
         )
 
         assert response.status_code == 200
-        assert response.json() == {"status": "success", "count": 3}
+        assert response.json() == {"status": "success", "count": 2}
         assert await _saved_scores(db_session, org_id, klass.id) == {
             ordered[0]: 2,
             ordered[2]: 0,
-            ordered[3]: -1,
         }
+        await db_session.refresh(klass)
+        assert klass.availability_submitted is True
         events = await _class_events(db_session, org_id)
         assert len(events) == 1
         assert events[0].operation == models.SchedulerStateChangeOperation.BULK_IMPORT
@@ -347,7 +348,7 @@ class TestClassAvailabilityWrite:
 
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
-            json=[{"timeslot_id": block_id, "score": 0} for block_id in ordered],
+            json={"slots": [{"timeslot_id": block_id, "score": 0} for block_id in ordered]},
             headers=clerk_admin_headers,
         )
 
@@ -365,28 +366,65 @@ class TestClassAvailabilityWrite:
 
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
-            json=[{"timeslot_id": first, "score": 0}, {"timeslot_id": first, "score": 2}],
+            json={
+                "slots": [
+                    {"timeslot_id": first, "score": 0},
+                    {"timeslot_id": first, "score": 2},
+                ]
+            },
             headers=clerk_admin_headers,
         )
 
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "duplicate_timeslot"
 
-    async def test_put_rejects_an_incomplete_timeslot_set(
+    async def test_put_accepts_a_partial_timeslot_set(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
     ):
         blocks = await _prepare_grid(async_client, clerk_admin_headers)
         org_id = await _admin_org_id(db_session)
-        klass = await _seed_class(db_session, org_id, name="Turma Incompleta")
+        klass = await _seed_class(db_session, org_id, name="Turma Parcial")
 
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
-            json=[{"timeslot_id": blocks[0]["id"], "score": 0}],
+            json={"slots": [{"timeslot_id": blocks[0]["id"], "score": 0}]},
+            headers=clerk_admin_headers,
+        )
+
+        assert response.status_code == 200
+        assert await _saved_scores(db_session, org_id, klass.id) == {blocks[0]["id"]: 0}
+
+    async def test_put_rejects_an_unknown_timeslot(
+        self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
+    ):
+        await _prepare_grid(async_client, clerk_admin_headers)
+        org_id = await _admin_org_id(db_session)
+        klass = await _seed_class(db_session, org_id, name="Turma Bloco Inexistente")
+
+        response = await async_client.put(
+            f"{API}/classes/{klass.id}/availability",
+            json={"slots": [{"timeslot_id": 999999999, "score": 0}]},
             headers=clerk_admin_headers,
         )
 
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "bad_request"
+
+    @pytest.mark.parametrize("score", [-1, 1, 3])
+    async def test_put_rejects_scores_outside_the_class_marks(
+        self, async_client: AsyncClient, clerk_admin_headers: dict, db_session, score
+    ):
+        blocks = await _prepare_grid(async_client, clerk_admin_headers)
+        org_id = await _admin_org_id(db_session)
+        klass = await _seed_class(db_session, org_id, name="Turma Nota Invalida")
+
+        response = await async_client.put(
+            f"{API}/classes/{klass.id}/availability",
+            json={"slots": [{"timeslot_id": blocks[0]["id"], "score": score}]},
+            headers=clerk_admin_headers,
+        )
+
+        assert response.status_code == 422
 
     async def test_put_rejects_an_archived_class(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
@@ -397,7 +435,7 @@ class TestClassAvailabilityWrite:
 
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
-            json=[{"timeslot_id": block["id"], "score": 0} for block in blocks],
+            json={"slots": [{"timeslot_id": block["id"], "score": 0} for block in blocks]},
             headers=clerk_admin_headers,
         )
 
@@ -438,7 +476,7 @@ class TestClassAvailabilityWrite:
         klass = await _seed_class(db_session, org_id, name="Turma Versões")
         db_session.add(
             models.ClassAvailability(
-                organization_id=org_id, class_id=klass.id, timeslot_id=old_slot.id, score=-1
+                organization_id=org_id, class_id=klass.id, timeslot_id=old_slot.id, score=0
             )
         )
         await db_session.commit()
@@ -446,13 +484,13 @@ class TestClassAvailabilityWrite:
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
             params={"on_date": "2031-01-01"},
-            json=[{"timeslot_id": new_slot.id, "score": 2}],
+            json={"slots": [{"timeslot_id": new_slot.id, "score": 2}]},
             headers=clerk_admin_headers,
         )
 
         assert response.status_code == 200
         assert await _saved_scores(db_session, org_id, klass.id) == {
-            old_slot.id: -1,
+            old_slot.id: 0,
             new_slot.id: 2,
         }
 
@@ -470,7 +508,7 @@ class TestClassAvailabilityVersionScope:
                     organization_id=org_id,
                     class_id=klass.id,
                     timeslot_id=older_slots[0].id,
-                    score=-1,
+                    score=0,
                 ),
                 models.ClassAvailability(
                     organization_id=org_id,
@@ -488,7 +526,10 @@ class TestClassAvailabilityVersionScope:
             headers=clerk_admin_headers,
         )
         assert older.status_code == 200
-        assert older.json() == [{"timeslot_id": older_slots[0].id, "score": -1}]
+        assert older.json() == {
+            "submitted": False,
+            "slots": [{"timeslot_id": older_slots[0].id, "score": 0}],
+        }
 
         newer = await async_client.get(
             f"{API}/classes/{klass.id}/availability",
@@ -496,7 +537,10 @@ class TestClassAvailabilityVersionScope:
             headers=clerk_admin_headers,
         )
         assert newer.status_code == 200
-        assert newer.json() == [{"timeslot_id": newer_slots[0].id, "score": 2}]
+        assert newer.json() == {
+            "submitted": False,
+            "slots": [{"timeslot_id": newer_slots[0].id, "score": 2}],
+        }
 
     async def test_put_rejects_a_timeslot_outside_the_visible_version(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
@@ -508,7 +552,7 @@ class TestClassAvailabilityVersionScope:
         response = await async_client.put(
             f"{API}/classes/{klass.id}/availability",
             params={"on_date": "2001-01-01"},
-            json=[{"timeslot_id": newer_slots[0].id, "score": 0}],
+            json={"slots": [{"timeslot_id": newer_slots[0].id, "score": 0}]},
             headers=clerk_admin_headers,
         )
 
@@ -529,7 +573,7 @@ class TestClassAvailabilityVersionScope:
                     organization_id=org_id,
                     class_id=origin.id,
                     timeslot_id=older_slots[0].id,
-                    score=-1,
+                    score=0,
                 ),
                 models.ClassAvailability(
                     organization_id=org_id,
@@ -541,7 +585,7 @@ class TestClassAvailabilityVersionScope:
                     organization_id=org_id,
                     class_id=target.id,
                     timeslot_id=older_slots[0].id,
-                    score=0,
+                    score=2,
                 ),
             ]
         )
@@ -556,7 +600,7 @@ class TestClassAvailabilityVersionScope:
 
         assert response.status_code == 200
         assert await _saved_scores(db_session, org_id, target.id) == {
-            older_slots[0].id: 0,
+            older_slots[0].id: 2,
             newer_slots[0].id: 2,
         }
 
@@ -575,12 +619,12 @@ class TestClassAvailabilityCopy:
         ordered = sorted(block["id"] for block in blocks)
         origin_response = await async_client.put(
             f"{API}/classes/{origin.id}/availability",
-            json=[
-                {"timeslot_id": ordered[0], "score": -1},
-                {"timeslot_id": ordered[1], "score": 0},
-                {"timeslot_id": ordered[2], "score": 1},
-                {"timeslot_id": ordered[3], "score": 2},
-            ],
+            json={
+                "slots": [
+                    {"timeslot_id": ordered[1], "score": 0},
+                    {"timeslot_id": ordered[3], "score": 2},
+                ]
+            },
             headers=clerk_admin_headers,
         )
         assert origin_response.status_code == 200
@@ -593,9 +637,11 @@ class TestClassAvailabilityCopy:
 
         assert response.status_code == 200
         assert response.json() == {"updated_class_ids": [target.id for target in targets]}
-        expected = {ordered[0]: -1, ordered[1]: 0, ordered[3]: 2}
+        expected = {ordered[1]: 0, ordered[3]: 2}
         for target in targets:
             assert await _saved_scores(db_session, org_id, target.id) == expected
+            await db_session.refresh(target)
+            assert target.availability_submitted is True
         events = await _class_events(db_session, org_id)
         copied = [event for event in events if event.entity_id in {str(t.id) for t in targets}]
         assert len(copied) == 2
@@ -642,7 +688,7 @@ class TestClassAvailabilityCopy:
         ordered = sorted(block["id"] for block in blocks)
         await async_client.put(
             f"{API}/classes/{origin.id}/availability",
-            json=[{"timeslot_id": block_id, "score": -1} for block_id in ordered],
+            json={"slots": [{"timeslot_id": block_id, "score": 0} for block_id in ordered]},
             headers=clerk_admin_headers,
         )
 
@@ -685,7 +731,7 @@ class TestClassAvailabilityCopy:
         ordered = sorted(block["id"] for block in blocks)
         await async_client.put(
             f"{API}/classes/{origin.id}/availability",
-            json=[{"timeslot_id": block_id, "score": -1} for block_id in ordered],
+            json={"slots": [{"timeslot_id": block_id, "score": 0} for block_id in ordered]},
             headers=clerk_admin_headers,
         )
 
@@ -698,3 +744,56 @@ class TestClassAvailabilityCopy:
         assert response.status_code == 404
         assert response.json()["detail"]["code"] == "resource_not_found"
         assert await _saved_scores(db_session, org_id, valid_target.id) == {}
+
+
+async def test_put_deletes_visible_rows_left_out_of_the_payload(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _prepare_grid(async_client, clerk_admin_headers)
+    org_id = await _admin_org_id(db_session)
+    klass = await _seed_class(db_session, org_id, name="Turma Replace", with_link=True)
+    ordered = sorted(block["id"] for block in blocks)
+    url = f"{API}/classes/{klass.id}/availability"
+    await async_client.put(
+        url,
+        json={
+            "slots": [
+                {"timeslot_id": ordered[0], "score": 2},
+                {"timeslot_id": ordered[1], "score": 0},
+            ]
+        },
+        headers=clerk_admin_headers,
+    )
+
+    response = await async_client.put(
+        url, json={"slots": [{"timeslot_id": ordered[1], "score": 2}]}, headers=clerk_admin_headers
+    )
+
+    assert response.status_code == 200
+    assert await _saved_scores(db_session, org_id, klass.id) == {ordered[1]: 2}
+
+
+async def test_copy_from_a_not_submitted_source_clears_the_targets(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _prepare_grid(async_client, clerk_admin_headers)
+    org_id = await _admin_org_id(db_session)
+    origin = await _seed_class(db_session, org_id, name="Origem Livre", with_link=True)
+    target = await _seed_class(db_session, org_id, name="Destino Marcado", with_link=True)
+    first = sorted(block["id"] for block in blocks)[0]
+    await async_client.put(
+        f"{API}/classes/{target.id}/availability",
+        json={"slots": [{"timeslot_id": first, "score": 2}]},
+        headers=clerk_admin_headers,
+    )
+
+    response = await async_client.post(
+        f"{API}/classes/{origin.id}/availability/copy",
+        json={"target_class_ids": [target.id]},
+        headers=clerk_admin_headers,
+    )
+
+    assert response.status_code == 200
+    assert await _saved_scores(db_session, org_id, target.id) == {}
+    await db_session.refresh(target)
+    assert target.availability_submitted is False

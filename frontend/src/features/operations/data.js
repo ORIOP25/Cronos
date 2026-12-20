@@ -276,7 +276,7 @@ export const useSaveAvailability = () => {
       return apiClient.put('/teachers/me/availability', payload)
     },
     onSuccess: (_, { payload }) => {
-      queryClient.setQueryData(orgQueryKey('my-availability', orgId), payload)
+      queryClient.setQueryData(orgQueryKey('my-availability', orgId), { ...payload, submitted: true })
       void invalidateOrgQueries(queryClient, orgId, ['my-availability'])
       void invalidatePreparationQueries(queryClient, orgId)
     },
@@ -313,7 +313,7 @@ export const useSaveTeacherAvailability = () => {
       })
     },
     onSuccess: (_, { teacherId, payload, onDate }) => {
-      queryClient.setQueryData(orgQueryKey('teacher-availability', orgId, teacherId, onDate ?? null), payload)
+      queryClient.setQueryData(orgQueryKey('teacher-availability', orgId, teacherId, onDate ?? null), { ...payload, submitted: true })
       void invalidateOrgQueries(queryClient, orgId, [
         'teacher-availability',
         'substitute-recommendations',

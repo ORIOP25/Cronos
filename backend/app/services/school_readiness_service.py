@@ -33,7 +33,7 @@ READINESS_ISSUE_MESSAGES = {
     "TEACHER_ASSIGNMENT": "Atribua um professor ativo e competente à disciplina da turma.",
     "COMPATIBLE_ROOM": "Registe uma sala compatível com a tipologia e lotação.",
     "TEACHER_AVAILABILITY": (
-        "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial "
+        "Marque pelo menos um bloco como Aulas ou Adicionais "
         "na disponibilidade dos professores atribuídos."
     ),
 }
@@ -284,19 +284,26 @@ class SchoolReadinessService:
         )
         compatible_room = or_(type_room, and_(normal_subject, home_room))
         compatible_link = competent_link & compatible_room
+        free_teacher = exists(
+            select(1).where(
+                models.Teacher.organization_id == organization_id,
+                models.Teacher.id == link_alias.teacher_id,
+                models.Teacher.availability_submitted.is_(False),
+            )
+        ).correlate(link_alias)
+        marked_in_timeslot = exists(
+            select(1).where(
+                models.Availability.organization_id == organization_id,
+                models.Availability.teacher_id == link_alias.teacher_id,
+                models.Availability.timeslot_id == models.Timeslot.id,
+            )
+        ).correlate(link_alias, models.Timeslot)
         possible_timeslot = exists(
             select(1)
             .select_from(models.Timeslot)
             .where(
                 models.Timeslot.organization_id == organization_id,
-                ~exists(
-                    select(1).where(
-                        models.Availability.organization_id == organization_id,
-                        models.Availability.teacher_id == link_alias.teacher_id,
-                        models.Availability.timeslot_id == models.Timeslot.id,
-                        models.Availability.score == models.PreferenceLevel.IMPOSSIBLE.value,
-                    )
-                ).correlate(link_alias, models.Timeslot),
+                or_(free_teacher, marked_in_timeslot),
             )
             .correlate(link_alias)
         )

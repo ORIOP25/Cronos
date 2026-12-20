@@ -73,6 +73,15 @@ def _soft_overlaps(snapshot: PlanningSnapshot, key: ResourceKey, period: Period)
     )
 
 
+def _role_overlaps(snapshot: PlanningSnapshot, key: ResourceKey, period: Period) -> bool:
+    kind, identity = key
+    resource = UnavailableResource.TEACHER if kind == TEACHER else UnavailableResource.CLASS
+    return any(
+        row.overlaps(period)
+        for row in snapshot.role_unavailable_on(resource, identity, period.school_date)
+    )
+
+
 def _suffix_sums(values: Sequence[int]) -> list[int]:
     """Entry i is the sum of values[i:]; the last entry is 0."""
     sums = [0] * (len(values) + 1)
@@ -119,7 +128,11 @@ def _pressure(track: _Track, start: datetime) -> Fraction:
 def _track(
     snapshot: PlanningSnapshot, key: ResourceKey, demand: int, periods: Iterable[Period]
 ) -> _Track:
-    ordered = sorted(periods, key=_period_key)
+    # W06: capacity counts Aulas and Adicionais; Cargos hours are not available to teach.
+    ordered = sorted(
+        (period for period in periods if not _role_overlaps(snapshot, key, period)),
+        key=_period_key,
+    )
     minutes = [period.duration_minutes for period in ordered]
     neutral = [
         0 if _soft_overlaps(snapshot, key, period) else period.duration_minutes

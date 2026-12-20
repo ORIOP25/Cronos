@@ -1,4 +1,5 @@
-from datetime import date
+from collections import Counter
+from datetime import date, time
 
 import structlog
 from sqlalchemy import delete, func, or_, select
@@ -9,19 +10,56 @@ from app import models, schemas
 from app.core.exceptions import AppError
 from app.models import Availability
 from app.scheduler.infrastructure.operations import class_progress_map
-from app.schemas import AvailabilitySelfCreate
-from app.services import grid_version_service
-from app.services.availability_matrix_service import AvailabilityMatrixInspector
+from app.services import grid_version_service, settings_service
+from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
 
 
-def _availability_snapshot(rows) -> list[dict]:
-    return sorted(
-        ({"timeslot_id": int(row[0]), "score": int(row[1])} for row in rows),
-        key=lambda item: item["timeslot_id"],
+def _availability_snapshot(
+    alternation_start: date | None, slots, lunch, *, submitted: bool
+) -> dict:
+    """JSON-safe state of a teacher grid for the scheduler change log."""
+    return {
+        "submitted": submitted,
+        "alternation_start": alternation_start.isoformat() if alternation_start else None,
+        "slots": sorted(
+            ({"timeslot_id": int(t), "week": int(w), "score": int(sc)} for t, w, sc in slots),
+            key=lambda item: (item["week"], item["timeslot_id"]),
+        ),
+        "lunch": sorted(
+            (
+                {"weekday": int(d), "week": int(w), "start_time": st.isoformat()}
+                for d, w, st in lunch
+            ),
+            key=lambda item: (item["week"], item["weekday"]),
+        ),
+    }
+
+
+async def _teacher_grid_state(
+    db: AsyncSession, organization_id: int, teacher: models.Teacher, timeslot_ids: set[int]
+) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, object]]]:
+    """Stored slot marks (in the visible grid) and lunch preferences of a teacher."""
+    slot_rows = await db.execute(
+        select(Availability.timeslot_id, Availability.week, Availability.score).where(
+            Availability.organization_id == organization_id,
+            Availability.teacher_id == teacher.id,
+            Availability.timeslot_id.in_(timeslot_ids),
+        )
     )
+    lunch_rows = await db.execute(
+        select(
+            models.TeacherLunchPreference.weekday,
+            models.TeacherLunchPreference.week,
+            models.TeacherLunchPreference.start_time,
+        ).where(
+            models.TeacherLunchPreference.organization_id == organization_id,
+            models.TeacherLunchPreference.teacher_id == teacher.id,
+        )
+    )
+    return [tuple(row) for row in slot_rows.all()], [tuple(row) for row in lunch_rows.all()]
 
 
 def _teaches_link(organization_id: int, teacher_id: int):
@@ -119,130 +157,130 @@ async def get_teacher_availability(
     teacher_id: int,
     organization_id: int,
     on_date: date | None = None,
-) -> list[dict]:
-    """Lê disponibilidades de um professor dentro da organização autenticada (sintetiza NEUTRAL em memória)."""
-    teacher_query = select(models.Teacher).where(
-        models.Teacher.id == teacher_id,
-        models.Teacher.organization_id == organization_id,
-    )
-    teacher_result = await db.execute(teacher_query)
-    db_teacher = teacher_result.scalars().first()
-    if not db_teacher:
-        raise AppError(
-            kind="not_found",
-            code="resource_not_found",
-            detail=f"Teacher {teacher_id} was not found in organization {organization_id}.",
-        )
-
+) -> schemas.TeacherAvailabilityRead:
+    """Stored marks of a teacher in the visible grid; a blank timeslot has no entry."""
+    teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
     resolved = await grid_version_service.resolve_grid(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
     )
-    timeslots = sorted(
-        resolved.blocks,
-        key=lambda ts: (ts.day_of_week, ts.start_time, ts.id),
+    slots, lunch = await _teacher_grid_state(
+        db, organization_id, teacher, {ts.id for ts in resolved.blocks}
     )
-    timeslot_ids = [ts.id for ts in timeslots]
-
-    inspection = await AvailabilityMatrixInspector.inspect(
-        db,
-        organization_id=organization_id,
-        teacher_ids=[teacher_id],
-        timeslot_ids=timeslot_ids,
+    state = _availability_snapshot(
+        teacher.availability_alternation_start,
+        slots,
+        lunch,
+        submitted=teacher.availability_submitted,
     )
-
-    return [
-        {
-            "timeslot_id": ts.id,
-            "score": inspection.get_score(teacher_id, ts.id),
-        }
-        for ts in timeslots
-    ]
+    grid_settings = await settings_service.get_grid_settings(db, organization_id)
+    return schemas.TeacherAvailabilityRead(
+        submitted=teacher.availability_submitted,
+        alternation_start=teacher.availability_alternation_start,
+        slots=state["slots"],
+        lunch=[
+            {**item, "start_time": time.fromisoformat(item["start_time"])}
+            for item in state["lunch"]
+        ],
+        lunch_window_start=grid_settings.lunch_window_start if grid_settings else None,
+        lunch_window_end=grid_settings.lunch_window_end if grid_settings else None,
+        lunch_min_duration_minutes=(
+            grid_settings.lunch_min_duration_minutes if grid_settings else None
+        ),
+    )
 
 
 async def set_teacher_availability(
     db: AsyncSession,
     teacher_id: int,
-    availabilities: list[AvailabilitySelfCreate],
+    payload: schemas.TeacherAvailabilityWrite,
     organization_id: int,
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
 ):
-    """
-    Define as disponibilidades de um professor.
-    Exige exatamente uma entrada por timeslot ativo da organização.
-    """
-    # 1. Validar que o professor pertence a esta organização
-    teacher_query = select(models.Teacher).where(
-        models.Teacher.id == teacher_id, models.Teacher.organization_id == organization_id
-    )
-    teacher_result = await db.execute(teacher_query)
-    db_teacher = teacher_result.scalars().first()
-
-    if not db_teacher:
-        raise AppError(
-            kind="not_found",
-            code="resource_not_found",
-            detail=f"Teacher {teacher_id} was not found in organization {organization_id}.",
-        )
+    """Replace the teacher grid (marks, alternation, lunch) and mark it submitted."""
+    teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
     active_resource = await _teacher_is_scheduled(db, organization_id, teacher_id)
-
-    existing_rows = await db.execute(
-        select(Availability.timeslot_id, Availability.score).where(
-            Availability.organization_id == organization_id,
-            Availability.teacher_id == teacher_id,
-        )
-    )
-    previous_values = existing_rows.all()
-
-    # 2. Validar que o payload contém exatamente os blocos da versão visível
     resolved = await grid_version_service.resolve_grid(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
     )
-    all_org_timeslot_ids = {slot.id for slot in resolved.blocks}
-    before = _availability_snapshot(
-        (slot_id, score) for slot_id, score in previous_values if slot_id in all_org_timeslot_ids
-    )
-
-    timeslot_ids = [item.timeslot_id for item in availabilities]
-    if len(timeslot_ids) != len(set(timeslot_ids)):
+    visible_ids = {slot.id for slot in resolved.blocks}
+    keys = [(item.timeslot_id, item.week) for item in payload.slots]
+    if len(keys) != len(set(keys)):
         raise AppError(
             kind="bad_request",
             code="duplicate_timeslot",
             detail=f"Teacher {teacher_id} submitted duplicate timeslots.",
         )
-
-    if set(timeslot_ids) != all_org_timeslot_ids:
+    if not {timeslot_id for timeslot_id, _ in keys} <= visible_ids:
         raise AppError(
             kind="bad_request",
             code="bad_request",
             detail=f"Teacher {teacher_id} submitted an invalid timeslot set.",
         )
+    lunch_keys = [(item.weekday, item.week) for item in payload.lunch]
+    if len(lunch_keys) != len(set(lunch_keys)):
+        raise AppError(
+            kind="bad_request",
+            code="bad_request",
+            detail=f"Teacher {teacher_id} submitted duplicate lunch preferences.",
+        )
 
-    # 4. Mutação transacional
-    # (outras estratégias são possíveis, mas replace-all mantém consistência simples)
+    before_slots, before_lunch = await _teacher_grid_state(
+        db, organization_id, teacher, visible_ids
+    )
+    before = _availability_snapshot(
+        teacher.availability_alternation_start,
+        before_slots,
+        before_lunch,
+        submitted=teacher.availability_submitted,
+    )
     await db.execute(
         delete(Availability).where(
             Availability.organization_id == organization_id,
             Availability.teacher_id == teacher_id,
-            Availability.timeslot_id.in_(all_org_timeslot_ids),
+            Availability.timeslot_id.in_(visible_ids),
         )
     )
-
-    new_records = [
+    if payload.alternation_start is None:
+        await db.execute(
+            delete(Availability).where(
+                Availability.organization_id == organization_id,
+                Availability.teacher_id == teacher_id,
+                Availability.week == 2,
+            )
+        )
+    await db.execute(
+        delete(models.TeacherLunchPreference).where(
+            models.TeacherLunchPreference.organization_id == organization_id,
+            models.TeacherLunchPreference.teacher_id == teacher_id,
+        )
+    )
+    db.add_all(
         Availability(
             organization_id=organization_id,
             teacher_id=teacher_id,
             timeslot_id=item.timeslot_id,
-            score=item.score.value,  # Guardamos o inteiro (-1, 0, 1, 2)
+            week=item.week,
+            score=item.score,
         )
-        for item in availabilities
-    ]
-
-    db.add_all(new_records)
+        for item in payload.slots
+    )
+    db.add_all(
+        models.TeacherLunchPreference(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            weekday=item.weekday,
+            week=item.week,
+            start_time=item.start_time,
+        )
+        for item in payload.lunch
+    )
+    teacher.availability_submitted = True
+    teacher.availability_alternation_start = payload.alternation_start
     await record_scheduler_change(
         db,
         organization_id,
@@ -251,17 +289,20 @@ async def set_teacher_availability(
         operation=models.SchedulerStateChangeOperation.BULK_IMPORT,
         before=before,
         after=_availability_snapshot(
-            (item.timeslot_id, item.score.value) for item in availabilities
+            payload.alternation_start,
+            ((i.timeslot_id, i.week, i.score) for i in payload.slots),
+            ((i.weekday, i.week, i.start_time) for i in payload.lunch),
+            submitted=True,
         ),
         changed_by_membership_id=changed_by_membership_id,
         metadata={
-            "item_count": len(new_records),
+            "item_count": len(payload.slots),
             **({"on_date": on_date.isoformat()} if on_date else {}),
         },
         active_resource=active_resource,
     )
     await db.flush()
-    return {"status": "success", "count": len(new_records)}
+    return {"status": "success", "count": len(payload.slots)}
 
 
 # ==========================================
@@ -440,7 +481,8 @@ async def get_teacher_progress(
 async def get_availability_heatmap(db: AsyncSession, organization_id: int) -> list[dict]:
     """Share of teachers available in each block of the visible grid.
 
-    Only "Impossível" removes a teacher: "Evitar" still covers the block.
+    A teacher that submitted a grid and left the block blank is not available;
+    a teacher that has not submitted is available everywhere.
     """
     total_teachers = await db.scalar(
         select(func.count(models.Teacher.id)).where(
@@ -455,16 +497,13 @@ async def get_availability_heatmap(db: AsyncSession, organization_id: int) -> li
         organization_id,
         await grid_version_service.school_today(db, organization_id),
     )
-    impossible_rows = await db.execute(
-        select(models.Availability.timeslot_id, func.count(models.Availability.teacher_id))
-        .join(models.Teacher)
-        .where(
-            models.Teacher.organization_id == organization_id,
-            models.Availability.score == models.PreferenceLevel.IMPOSSIBLE.value,
-        )
-        .group_by(models.Availability.timeslot_id)
+    blank = await blank_slots_by_resource(
+        db,
+        organization_id,
+        resource="teacher",
+        timeslot_ids={block.id for block in resolved.blocks},
     )
-    impossible_by_slot = dict(impossible_rows.all())
+    impossible_by_slot = Counter(slot_id for slots in blank.values() for slot_id in slots)
 
     heatmap = []
     for slot in sorted(resolved.blocks, key=lambda block: (block.day_of_week, block.start_time)):

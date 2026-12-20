@@ -527,6 +527,12 @@ async def test_populated_dashboard_skips_fingerprints_with_bounded_queries(db_se
             models.SchoolRoomType.is_normal.is_(True),
         )
     )
+    timeslot = models.Timeslot(
+        organization_id=organization.id,
+        day_of_week=0,
+        start_time=time(8, 30),
+        end_time=time(9, 20),
+    )
     db_session.add_all(
         [
             models.OrganizationSettings(
@@ -541,14 +547,10 @@ async def test_populated_dashboard_skips_fingerprints_with_bounded_queries(db_se
                 hard_end_date=date(2026, 6, 30),
                 is_active=True,
             ),
-            models.Timeslot(
-                organization_id=organization.id,
-                day_of_week=0,
-                start_time=time(8, 30),
-                end_time=time(9, 20),
-            ),
+            timeslot,
         ]
     )
+    await db_session.flush()
     course = models.Course(
         organization_id=organization.id,
         name="Curso Populado",
@@ -586,6 +588,15 @@ async def test_populated_dashboard_skips_fingerprints_with_bounded_queries(db_se
             organization_id=organization.id,
             name=f"Professor {index}",
             subject_ids=[subject.id],
+        )
+        teacher.availability_submitted = True
+        db_session.add(
+            models.Availability(
+                organization_id=organization.id,
+                teacher_id=teacher.id,
+                timeslot_id=timeslot.id,
+                score=2,
+            )
         )
         school_class = models.Class(
             organization_id=organization.id,

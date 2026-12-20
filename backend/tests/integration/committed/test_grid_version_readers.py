@@ -29,7 +29,7 @@ async def test_admin_availability_edits_the_occurrence_grid_without_erasing_othe
     )
     db_session.add(
         models.Availability(
-            organization_id=org_id, teacher_id=teacher.id, timeslot_id=old_slot.id, score=-1
+            organization_id=org_id, teacher_id=teacher.id, timeslot_id=old_slot.id, score=0
         )
     )
     await db_session.commit()
@@ -39,11 +39,11 @@ async def test_admin_availability_edits_the_occurrence_grid_without_erasing_othe
         headers=clerk_admin_headers,
     )
     assert response.status_code == 200
-    assert [row["timeslot_id"] for row in response.json()] == [new_slot.id]
+    assert [row["timeslot_id"] for row in response.json()["slots"]] == []
     saved = await async_client.put(
         f"{API}/teachers/{teacher.id}/availability",
         params={"on_date": "2031-01-01"},
-        json=[{"timeslot_id": new_slot.id, "score": 2}],
+        json={"slots": [{"timeslot_id": new_slot.id, "score": 2}]},
         headers=clerk_admin_headers,
     )
     assert saved.status_code == 200
@@ -54,7 +54,7 @@ async def test_admin_availability_edits_the_occurrence_grid_without_erasing_othe
             )
         )
     ).all()
-    assert dict(values) == {old_slot.id: -1, new_slot.id: 2}
+    assert dict(values) == {old_slot.id: 0, new_slot.id: 2}
 
 
 async def _seed_versions(db_session, organization_id: int):
@@ -159,18 +159,18 @@ async def test_teacher_availability_follows_the_visible_version(db_session):
     await teacher_service.set_teacher_availability(
         db_session,
         teacher.id,
-        [
-            schemas.AvailabilitySelfCreate(
-                timeslot_id=block_id, score=models.PreferenceLevel.NEUTRAL
-            )
-            for block_id in visible_ids
-        ],
+        schemas.TeacherAvailabilityWrite(
+            slots=[
+                schemas.TeacherAvailabilitySlot(timeslot_id=block_id, score=2)
+                for block_id in visible_ids
+            ]
+        ),
         organization.id,
     )
     read_back = await teacher_service.get_teacher_availability(
         db_session, teacher.id, organization.id
     )
-    assert [row["timeslot_id"] for row in read_back] == visible_ids
+    assert [row.timeslot_id for row in read_back.slots] == visible_ids
 
     newer_blocks = await grid_version_service.get_version_blocks(
         db_session, organization.id, newer.id
@@ -179,12 +179,12 @@ async def test_teacher_availability_follows_the_visible_version(db_session):
         await teacher_service.set_teacher_availability(
             db_session,
             teacher.id,
-            [
-                schemas.AvailabilitySelfCreate(
-                    timeslot_id=block.id, score=models.PreferenceLevel.NEUTRAL
-                )
-                for block in newer_blocks
-            ],
+            schemas.TeacherAvailabilityWrite(
+                slots=[
+                    schemas.TeacherAvailabilitySlot(timeslot_id=block.id, score=2)
+                    for block in newer_blocks
+                ]
+            ),
             organization.id,
         )
 

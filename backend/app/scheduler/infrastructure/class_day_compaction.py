@@ -249,7 +249,7 @@ class _Compaction:
     ) -> bool:
         rule = self._snapshot.lunch_rule
         if rule is None or (
-            kind == TEACHER and identity in self._snapshot.lunch_dispensed_teacher_ids
+            kind == TEACHER and self._snapshot.lunch_waived(identity, lesson.period.school_date)
         ):
             return True
         intervals = self._intervals_after(kind, identity, lesson, new_interval)
@@ -274,7 +274,11 @@ class _Compaction:
             for slot in self._slots.get(school_date.weekday(), ())
         )
         return teacher_day_complies(
-            lessons, rule, lunch_rule=self._snapshot.lunch_rule, grid_slots=grid
+            lessons,
+            rule,
+            lunch_rule=self._snapshot.lunch_rule,
+            grid_slots=grid,
+            own_lunch=self._snapshot.teacher_lunch_intervals(teacher_id, school_date),
         )
 
     def _free_room(self, lesson: ScheduledLesson, assignment: Assignment, period) -> int | None:
@@ -340,11 +344,19 @@ class _Compaction:
         ]
 
     def _gap(self, kind: str, identity: int, school_date: date, intervals) -> int:
-        """Internal gap minutes of one resource day; a teacher exempt from lunch keeps no break."""
+        """Internal gap minutes of one resource day; a teacher's own lunch is not a gap."""
         rule = self._snapshot.lunch_rule
-        if kind == TEACHER and identity in self._snapshot.lunch_dispensed_teacher_ids:
-            rule = None
-        return _gap_minutes(intervals, self._slots.get(school_date.weekday(), ()), rule)
+        own_lunch: tuple[tuple[int, int], ...] = ()
+        if kind == TEACHER:
+            own_lunch = self._snapshot.teacher_lunch_intervals(identity, school_date)
+            if self._snapshot.lunch_waived(identity, school_date):
+                rule = None
+        return _gap_minutes(
+            intervals,
+            self._slots.get(school_date.weekday(), ()),
+            rule,
+            own_lunch=own_lunch,
+        )
 
     def _apply(self, lesson_id: int, moved: ScheduledLesson) -> None:
         self._unindex(self._lessons[lesson_id])

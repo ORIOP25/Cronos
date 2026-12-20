@@ -12,14 +12,17 @@ No clock, database, solver or environment access lives here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
-from app.scheduler.domain.calendar import Period
+from app.scheduler.domain.availability_marks import alternation_week
+from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     LunchRule,
     PlanningSnapshot,
     TeacherPresenceRule,
+    Unavailability,
     UnavailableResource,
 )
 from app.scheduler.domain.capacity import canonical_periods, residual_minutes
@@ -61,6 +64,63 @@ class PresenceSlot:
             raise ValueError("A presence slot must have a positive duration.")
         if type(self.possible) is not bool:
             raise ValueError("The possible flag must be a boolean.")
+
+
+def teacher_lunch_blocks(
+    preferences: Iterable[tuple[int, int, int, time]],
+    alternation_starts: Mapping[int, date | None],
+    school_dates: Iterable[date],
+    lunch_rule: LunchRule | None,
+    timezone_name: str,
+) -> tuple[tuple[Unavailability, ...], frozenset[tuple[int, date]]]:
+    """A teacher's own lunch (W08): the forbidden interval and the days it replaces the window.
+
+    ``preferences`` holds ``(teacher_id, weekday, week, start_time)``. The interval
+    lasts the school rule's minimum and starts at ``start_time`` on every school
+    date of that weekday whose alternation week matches. Without a school lunch
+    rule the preference does nothing.
+    """
+    if lunch_rule is None:
+        return (), frozenset()
+    minimum = timedelta(minutes=lunch_rule.minimum_minutes)
+    dates = tuple(school_dates)
+    blocks: list[Unavailability] = []
+    days: set[tuple[int, date]] = set()
+    for teacher_id, weekday, week, start in sorted(preferences):
+        end = (datetime.combine(date.min, start) + minimum).time()
+        if end <= start:
+            continue
+        for day in dates:
+            if (
+                day.weekday() == weekday
+                and alternation_week(day, alternation_starts.get(teacher_id)) == week
+            ):
+                blocks.append(
+                    Unavailability(
+                        UnavailableResource.TEACHER,
+                        teacher_id,
+                        normalize_period(day, start, end, timezone_name),
+                    )
+                )
+                days.add((teacher_id, day))
+    return tuple(blocks), frozenset(days)
+
+
+def break_minutes_in(
+    intervals: Sequence[tuple[int, int]], breaks: Sequence[tuple[int, int]]
+) -> int:
+    """Minutes of ``intervals`` covered by the union of the local ``breaks``."""
+    merged: list[tuple[int, int]] = []
+    for left, right in sorted((left, right) for left, right in breaks if left < right):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+        else:
+            merged.append((left, right))
+    return sum(
+        max(0, min(end, right) - max(start, left))
+        for start, end in intervals
+        for left, right in merged
+    )
 
 
 def lunch_options(
@@ -105,7 +165,11 @@ def _free(lessons: Sequence[PresenceLesson], start: int, end: int) -> bool:
     return all(not (lesson.start_minute < end and start < lesson.end_minute) for lesson in lessons)
 
 
-def _gap_minutes(lessons: Sequence[PresenceLesson], grid_slots: Sequence[tuple[int, int]]) -> int:
+def _gap_minutes(
+    lessons: Sequence[PresenceLesson],
+    grid_slots: Sequence[tuple[int, int]],
+    own_lunch: Sequence[tuple[int, int]] = (),
+) -> int:
     first = min(lesson.start_minute for lesson in lessons)
     last = max(lesson.end_minute for lesson in lessons)
     gap = 0
@@ -116,7 +180,7 @@ def _gap_minutes(lessons: Sequence[PresenceLesson], grid_slots: Sequence[tuple[i
             lesson.start_minute < slot_end and slot_start < lesson.end_minute for lesson in lessons
         ):
             continue
-        gap += slot_end - slot_start
+        gap += (slot_end - slot_start) - break_minutes_in(((slot_start, slot_end),), own_lunch)
     return gap
 
 
@@ -124,6 +188,7 @@ def _presence_complies(
     lessons: Sequence[PresenceLesson],
     rule: TeacherPresenceRule,
     grid_slots: Sequence[tuple[int, int]],
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> bool:
     if not lessons:
         return True
@@ -132,7 +197,7 @@ def _presence_complies(
     minutes = sum(lesson.end_minute - lesson.start_minute for lesson in lessons)
     if minutes < rule.minimum_minutes:
         return False
-    return _gap_minutes(lessons, grid_slots) <= rule.max_gap_minutes
+    return _gap_minutes(lessons, grid_slots, own_lunch) <= rule.max_gap_minutes
 
 
 def teacher_day_complies(
@@ -141,24 +206,41 @@ def teacher_day_complies(
     *,
     lunch_rule: LunchRule | None,
     grid_slots: Sequence[tuple[int, int]] = (),
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """True when some valid lunch split keeps every non-exempt presence compliant.
 
-    Without a minimum the presence rule imposes nothing. With a required lunch
-    and a configured window there must be a free lunch choice that splits the day
-    into compliant presences; otherwise the whole day is a single presence.
+    Without a minimum the presence rule imposes nothing. The teacher's own lunch
+    (W08) replaces the school window and splits the day on days it applies.
+    Without a required lunch the whole day is a single presence. Otherwise, with
+    a configured window there must be a free lunch choice that splits the day
+    into compliant presences; else the whole day is a single presence.
     """
     if rule.minimum_minutes is None:
         return True
-    if not rule.lunch_required or lunch_rule is None:
-        return _presence_complies(tuple(lessons), rule, grid_slots)
+    own = tuple(own_lunch)
+    if not rule.lunch_required:
+        return _presence_complies(tuple(lessons), rule, grid_slots, own)
+    if own:
+        for start, end in own:
+            if not _free(lessons, start, end):
+                continue
+            morning = [lesson for lesson in lessons if lesson.end_minute <= start]
+            afternoon = [lesson for lesson in lessons if lesson.start_minute >= end]
+            if _presence_complies(morning, rule, grid_slots, own) and _presence_complies(
+                afternoon, rule, grid_slots, own
+            ):
+                return True
+        return False
+    if lunch_rule is None:
+        return _presence_complies(tuple(lessons), rule, grid_slots, own)
     for start, end in _lunch_choices(lessons, lunch_rule):
         if not _free(lessons, start, end):
             continue
         morning = [lesson for lesson in lessons if lesson.end_minute <= start]
         afternoon = [lesson for lesson in lessons if lesson.start_minute >= end]
-        if _presence_complies(morning, rule, grid_slots) and _presence_complies(
-            afternoon, rule, grid_slots
+        if _presence_complies(morning, rule, grid_slots, own) and _presence_complies(
+            afternoon, rule, grid_slots, own
         ):
             return True
     return False
@@ -169,13 +251,27 @@ def longest_presence_minutes(
     day_slots: Sequence[tuple[int, int]],
     *,
     lunch_rule: LunchRule | None,
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> int:
     """Most lesson minutes one presence can hold on a day with these grid slots.
 
     Without a required lunch the whole day is one presence. With one, a presence
     lies on one side of a free lunch choice, so the longer side is the limit.
     """
-    if not rule.lunch_required or lunch_rule is None:
+    if not rule.lunch_required:
+        return sum(end - start for start, end in day_slots)
+    if own_lunch:
+        return max(
+            (
+                max(
+                    sum(end - start for start, end in day_slots if end <= start_lunch),
+                    sum(end - start for start, end in day_slots if start >= end_lunch),
+                )
+                for start_lunch, end_lunch in own_lunch
+            ),
+            default=0,
+        )
+    if lunch_rule is None:
         return sum(end - start for start, end in day_slots)
     return max(
         (
@@ -202,12 +298,18 @@ def presence_minutes_fit(left: int, *, minimum: int, longest: int) -> bool:
     return any(k * minimum <= left <= k * longest for k in range(1, left // minimum + 1))
 
 
-def _span_reaches_minimum(slots: Sequence[PresenceSlot], minimum: int, max_gap: int) -> bool:
+def _span_reaches_minimum(
+    slots: Sequence[PresenceSlot],
+    minimum: int,
+    max_gap: int,
+    own_lunch: Sequence[tuple[int, int]] = (),
+) -> bool:
     """True when a contiguous span of slots can host a presence of the minimum.
 
     The span starts and ends on a possible slot; the impossible slots inside it
-    are the presence holes and may not exceed the maximum gap. An impossible run
-    longer than the gap ends the search from that possible slot.
+    are the presence holes and may not exceed the maximum gap. The teacher's own
+    lunch (W08) is not a hole. An impossible run longer than the gap ends the
+    search from that possible slot.
     """
     for index, slot in enumerate(slots):
         if not slot.possible:
@@ -219,7 +321,9 @@ def _span_reaches_minimum(slots: Sequence[PresenceSlot], minimum: int, max_gap: 
             if candidate.possible:
                 possible += duration
             else:
-                impossible += duration
+                impossible += duration - break_minutes_in(
+                    ((candidate.start_minute, candidate.end_minute),), own_lunch
+                )
             if impossible > max_gap:
                 break
             if candidate.possible and possible >= minimum:
@@ -232,13 +336,15 @@ def teacher_can_have_presence(
     slots_by_weekday: Mapping[int, Sequence[PresenceSlot]],
     *,
     lunch_rule: LunchRule | None,
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """True when some visible day can host a presence of the minimum (D08).
 
     The pure pre-check uses the visible grid and the teacher's impossible blocks.
-    A rule without a minimum imposes nothing. With a required lunch and a
-    configured window, the span must lie on one side of a free lunch option, so
-    the break can be taken without overlapping the presence.
+    A rule without a minimum imposes nothing. With a required lunch, the span
+    must lie on one side of a free lunch option (the school window or the
+    teacher's own lunch, W08), so the break can be taken without overlapping
+    the presence.
     """
     if rule.minimum_minutes is None:
         return True
@@ -247,8 +353,21 @@ def teacher_can_have_presence(
     for slots in slots_by_weekday.values():
         if not slots:
             continue
-        if not rule.lunch_required or lunch_rule is None:
-            if _span_reaches_minimum(slots, minimum, max_gap):
+        if not rule.lunch_required:
+            if _span_reaches_minimum(slots, minimum, max_gap, own_lunch):
+                return True
+            continue
+        if own_lunch:
+            for start, end in own_lunch:
+                morning = [slot for slot in slots if slot.end_minute <= start]
+                afternoon = [slot for slot in slots if slot.start_minute >= end]
+                if _span_reaches_minimum(
+                    morning, minimum, max_gap, own_lunch
+                ) or _span_reaches_minimum(afternoon, minimum, max_gap, own_lunch):
+                    return True
+            continue
+        if lunch_rule is None:
+            if _span_reaches_minimum(slots, minimum, max_gap, own_lunch):
                 return True
             continue
         for start, end in _lunch_choices_from_intervals(
@@ -256,8 +375,8 @@ def teacher_can_have_presence(
         ):
             morning = [slot for slot in slots if slot.end_minute <= start]
             afternoon = [slot for slot in slots if slot.start_minute >= end]
-            if _span_reaches_minimum(morning, minimum, max_gap) or _span_reaches_minimum(
-                afternoon, minimum, max_gap
+            if _span_reaches_minimum(morning, minimum, max_gap, own_lunch) or _span_reaches_minimum(
+                afternoon, minimum, max_gap, own_lunch
             ):
                 return True
     return False
@@ -291,7 +410,7 @@ def impossible_presence_teacher_ids(
     )
     impossible = []
     for rule in rules:
-        days: dict[int, list[PresenceSlot]] = {}
+        days: dict[date, list[PresenceSlot]] = {}
         for period in ordered:
             possible = not any(
                 row.overlaps(period)
@@ -299,13 +418,21 @@ def impossible_presence_teacher_ids(
                     UnavailableResource.TEACHER, rule.teacher_id, period.school_date
                 )
             )
-            days.setdefault(period.school_date.toordinal(), []).append(
+            days.setdefault(period.school_date, []).append(
                 PresenceSlot(
                     period.start_local.hour * 60 + period.start_local.minute,
                     period.end_local.hour * 60 + period.end_local.minute,
                     possible,
                 )
             )
-        if not teacher_can_have_presence(rule, days, lunch_rule=snapshot.lunch_rule):
+        if not any(
+            teacher_can_have_presence(
+                rule,
+                {0: slots},
+                lunch_rule=snapshot.lunch_rule,
+                own_lunch=snapshot.teacher_lunch_intervals(rule.teacher_id, school_date),
+            )
+            for school_date, slots in days.items()
+        ):
             impossible.append(rule.teacher_id)
     return tuple(sorted(impossible))

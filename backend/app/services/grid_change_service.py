@@ -31,6 +31,7 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.progress import load_executed_minutes
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 from app.services import grid_version_service, settings_service
+from app.services.availability_grid_marks import add_marks_for_new_blocks
 
 ProposedSignature = tuple[int, time, time]
 
@@ -323,6 +324,7 @@ async def analyze_grid_change(
                     models.Availability.teacher_id,
                     models.Availability.score,
                     models.Availability.timeslot_id,
+                    models.Availability.week,
                 ).where(
                     models.Availability.organization_id == organization_id,
                     models.Availability.timeslot_id.in_(current_by_id.keys()),
@@ -379,7 +381,7 @@ async def analyze_grid_change(
 
     for row in availability_rows:
         _entry_for(current_by_id[row.timeslot_id])["teachers"].append(
-            {"teacher_id": row.teacher_id, "score": row.score}
+            {"teacher_id": row.teacher_id, "week": row.week, "score": row.score}
         )
     for row in class_availability_rows:
         _entry_for(current_by_id[row.timeslot_id])["classes"].append(
@@ -587,6 +589,40 @@ def _copy_target(
     )
 
 
+async def _add_w25_marks_for_uncopied_blocks(
+    db: AsyncSession,
+    organization_id: int,
+    availability_entries: dict[int, dict],
+    copied_target_ids: set[int],
+    version_id: int,
+) -> None:
+    """Give every block of the proposed version that was not copied its W25 mark (F3-R35)."""
+    proposed = await grid_version_service.get_version_blocks(db, organization_id, version_id)
+    uncopied = [slot for slot in proposed if slot.id not in copied_target_ids]
+    if not uncopied:
+        return
+    teacher_marks = []
+    class_marks = []
+    for entry in availability_entries.values():
+        current = entry["current"]
+        signature = (current["day_of_week"], current["start_time"], current["end_time"])
+        teacher_marks.extend(
+            (teacher["teacher_id"], teacher["week"], teacher["score"], signature)
+            for teacher in entry["teachers"]
+        )
+        class_marks.extend(
+            (school_class["class_id"], 1, school_class["score"], signature)
+            for school_class in entry["classes"]
+        )
+    await add_marks_for_new_blocks(
+        db,
+        organization_id,
+        teacher_marks=teacher_marks,
+        class_marks=class_marks,
+        new_slots=uncopied,
+    )
+
+
 async def propose_grid_change(
     db: AsyncSession,
     organization_id: int,
@@ -670,6 +706,7 @@ async def propose_grid_change(
         await db.flush()
         signature_to_id[(day, start, end)] = slot.id
 
+    copied_target_ids: set[int] = set()
     for timeslot_id, entry in availability_entries.items():
         if entry["match"] != "EXACT" and decisions.get(timeslot_id) != "COPY":
             continue
@@ -679,12 +716,14 @@ async def propose_grid_change(
                 "GRID_CHANGE_DECISION_INVALID",
                 f"O bloco {timeslot_id} não tem destino na grelha proposta.",
             )
+        copied_target_ids.add(target_id)
         for teacher in entry["teachers"]:
             db.add(
                 models.Availability(
                     organization_id=organization_id,
                     teacher_id=teacher["teacher_id"],
                     timeslot_id=target_id,
+                    week=teacher["week"],
                     score=teacher["score"],
                 )
             )
@@ -697,6 +736,10 @@ async def propose_grid_change(
                     score=school_class["score"],
                 )
             )
+
+    await _add_w25_marks_for_uncopied_blocks(
+        db, organization_id, availability_entries, copied_target_ids, version.id
+    )
 
     for entry in constraint_entries:
         timeslot_id = entry["current_timeslot_id"]

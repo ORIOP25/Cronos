@@ -49,7 +49,7 @@ describe('ClassAvailabilityModal', () => {
     mocks.copy.mockReset().mockResolvedValue({ updated_class_ids: [2, 3] })
     mocks.timeslots.mockReset().mockReturnValue({ data: TIMESLOTS, isLoading: false, error: null })
     mocks.availability.mockReset().mockReturnValue({
-      data: TIMESLOTS.map((slot) => ({ timeslot_id: slot.id, score: 1 })),
+      data: { submitted: true, slots: TIMESLOTS.map((slot) => ({ timeslot_id: slot.id, score: 2 })) },
       isLoading: false,
       error: null,
     })
@@ -61,7 +61,7 @@ describe('ClassAvailabilityModal', () => {
     const onClose = vi.fn()
     renderWithProviders(<ClassAvailabilityModal schoolClass={{ id: 9, name: '10.º A' }} onClose={onClose} />)
     expect(screen.getByRole('button', { name: 'Fechar', exact: true })).toBeEnabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Impossível' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Em branco' }))
     fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 09:00/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar', exact: true }))
     expect(onClose).toHaveBeenCalledOnce()
@@ -74,7 +74,7 @@ describe('ClassAvailabilityModal', () => {
     })
     renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Impossível' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Em branco' }))
     fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 09:00/i }))
     const saveButton = screen.getByRole('button', { name: /guardar disponibilidade/i })
     await waitFor(() => expect(saveButton).toBeEnabled())
@@ -93,21 +93,26 @@ describe('ClassAvailabilityModal', () => {
     const saveButton = screen.getByRole('button', { name: /guardar disponibilidade/i })
     expect(saveButton).toBeDisabled()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Impossível' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Em branco' }))
     fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 09:00/i }))
     await waitFor(() => expect(saveButton).toBeEnabled())
     fireEvent.click(saveButton)
 
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
       classId: 9,
-      payload: [
-        { timeslot_id: 11, score: -1 },
-        { timeslot_id: 12, score: 1 },
-      ],
+      payload: { slots: [{ timeslot_id: 12, score: 2 }] },
     }))
     expect(
       await within(document.querySelector('[data-rht-toaster]')).findByText(/Disponibilidade da turma guardada/),
     ).toBeInTheDocument()
+  })
+
+  it('has no Cargos tool and says a class without a grid is available at any hour', () => {
+    mocks.availability.mockReturnValue({ data: { submitted: false, slots: [] }, isLoading: false, error: null })
+    renderModal()
+    expect(screen.queryByRole('button', { name: 'Cargos' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Alterna de 15 em 15 dias')).not.toBeInTheDocument()
+    expect(screen.getByText(/Sem proposta: disponível a qualquer hora/)).toBeInTheDocument()
   })
 
   it('blocks applying to other classes until the changes are saved', async () => {
@@ -115,7 +120,7 @@ describe('ClassAvailabilityModal', () => {
 
     expect(screen.getByRole('button', { name: /aplicar a outras turmas/i })).toBeEnabled()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Evitar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionais' }))
     fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 09:00/i }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: /aplicar a outras turmas/i })).toBeDisabled())

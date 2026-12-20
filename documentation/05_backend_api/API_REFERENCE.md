@@ -350,6 +350,14 @@ with `eligible`, structured `exclusions`, and `setup_actions`.
 `PUT /api/v1/teachers/{teacher_id}/availability` lets an administrator update a
 teacher availability grid without sending an invite.
 The administrative availability reads and writes accept optional `on_date`.
+
+Availability stores school marks only: Aulas (2), Adicionais (0) and, for teachers, Cargos (3).
+A blank timeslot has no row; a teacher or class that never saved is not submitted and is free everywhere.
+Teacher `GET` returns `{submitted, alternation_start, slots: [{timeslot_id, week, score}], lunch: [{weekday, week, start_time}], lunch_window_start, lunch_window_end, lunch_min_duration_minutes}`
+with stored rows only; the last three fields mirror the school lunch rule (`OrganizationGridSettings`) for read-only display, including for the teacher's own `/me/availability` read, and are `null` when the rule is not configured. Teacher `PUT` takes the same body without `submitted`, replaces the whole grid in one transaction and sets `submitted`.
+Week 2 and week 2 lunch rows need `alternation_start`. Class `GET` returns `{submitted, slots: [{timeslot_id, score}]}` (scores 0 or 2);
+class `PUT` takes `{slots}` and sets `submitted`; copy also copies `submitted`.
+Scores 1 and -1 and Cargos on a class answer 422.
 Both requests select the grid valid on that school date.
 Saving replaces that grid's preferences and preserves other grid versions.
 The route uses `teacher_id`, not the organization membership identifier.

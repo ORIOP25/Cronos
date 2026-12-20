@@ -9,8 +9,7 @@ import {
   CModalTitle,
   CSpinner,
 } from '@coreui/react'
-import AvailabilityGrid from './AvailabilityGrid'
-import AvailabilityToolbar from './AvailabilityToolbar'
+import AvailabilityWorkspace from './AvailabilityWorkspace'
 import FeedbackBanner from './FeedbackBanner'
 import StatePanel from './StatePanel'
 import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
@@ -36,7 +35,8 @@ export default function AvailabilityEditorModal({
   intro,
   onDate,
   timeslots,
-  rows,
+  availability,
+  kind,
   isLoading,
   isError,
   isSaving,
@@ -53,7 +53,7 @@ export default function AvailabilityEditorModal({
 }) {
   const [blockMessage, setBlockMessage] = useState('')
   const attemptScope = useAttemptScope()
-  const draft = useAvailabilityDraft({ timeslots, rows, disabled: isSaving })
+  const draft = useAvailabilityDraft({ timeslots, availability, kind, disabled: isSaving })
   const extraDirty = Boolean(extraPart?.isDirty)
 
   const handleSave = async () => {
@@ -146,17 +146,13 @@ export default function AvailabilityEditorModal({
             />
           ) : (
             <>
-              <AvailabilityToolbar
-                selectedScore={draft.selectedScore}
-                onSelect={draft.setSelectedScore}
-                changedCount={draft.changedCount}
-                disabled={isSaving}
-              />
-              <AvailabilityGrid
+              <AvailabilityWorkspace
+                draft={draft}
                 timeslots={timeslots}
-                availabilityMap={draft.draftMap}
-                onChange={draft.handleGridChange}
-                selectedMode={draft.selectedScore}
+                kind={kind}
+                submitted={availability?.submitted}
+                disabled={isSaving}
+                lunchRule={availability}
               />
             </>
           )
@@ -169,7 +165,7 @@ export default function AvailabilityEditorModal({
             <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>
               {draft.isDirty || extraDirty ? TXT.CANCEL : TXT.CLOSE}
             </CButton>
-            <CButton color="primary" onClick={() => { void handleSave() }} disabled={(!draft.isDirty && !extraDirty) || isSaving}>
+            <CButton color="primary" onClick={() => { void handleSave() }} disabled={(!draft.isDirty && !extraDirty) || draft.isInvalid || isSaving}>
               {isSaving ? <><CSpinner size="sm" className="me-1" />A guardar…</> : saveLabel}
             </CButton>
           </>

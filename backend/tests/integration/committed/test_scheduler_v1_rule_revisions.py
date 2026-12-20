@@ -229,11 +229,12 @@ async def _visible_block_ids(db_session, organization_id: int) -> list[int]:
     return [block.id for block in resolved.blocks]
 
 
-def _class_request(block_ids: list[int]) -> list[schemas.AvailabilitySelfCreate]:
-    return [
-        schemas.AvailabilitySelfCreate(timeslot_id=block_id, score=models.PreferenceLevel.AVOID)
-        for block_id in block_ids
-    ]
+def _class_request(block_ids: list[int]) -> schemas.ClassAvailabilityWrite:
+    return schemas.ClassAvailabilityWrite(
+        slots=[
+            schemas.ClassAvailabilitySlot(timeslot_id=block_id, score=0) for block_id in block_ids
+        ]
+    )
 
 
 async def test_class_availability_write_invalidates_a_pending_proposal(db_session, monkeypatch):

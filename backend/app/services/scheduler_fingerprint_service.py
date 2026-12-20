@@ -509,6 +509,7 @@ class SchedulerFingerprintService:
                         models.Availability.teacher_id,
                         models.Availability.timeslot_id,
                         models.Availability.score,
+                        models.Availability.week,
                     ).where(
                         models.Availability.organization_id == organization_id,
                         models.Availability.teacher_id.in_(eligible_teacher_ids),
@@ -516,6 +517,52 @@ class SchedulerFingerprintService:
                 )
             ).all()
             if eligible_teacher_ids
+            else []
+        )
+        teacher_mark_rows = (
+            (
+                await self._db.execute(
+                    select(
+                        models.Teacher.id,
+                        models.Teacher.availability_submitted,
+                        models.Teacher.availability_alternation_start,
+                    ).where(
+                        models.Teacher.organization_id == organization_id,
+                        models.Teacher.id.in_(eligible_teacher_ids),
+                    )
+                )
+            ).all()
+            if eligible_teacher_ids
+            else []
+        )
+        teacher_lunch_rows = (
+            (
+                await self._db.execute(
+                    select(
+                        models.TeacherLunchPreference.teacher_id,
+                        models.TeacherLunchPreference.weekday,
+                        models.TeacherLunchPreference.week,
+                        models.TeacherLunchPreference.start_time,
+                    ).where(
+                        models.TeacherLunchPreference.organization_id == organization_id,
+                        models.TeacherLunchPreference.teacher_id.in_(eligible_teacher_ids),
+                    )
+                )
+            ).all()
+            if eligible_teacher_ids
+            else []
+        )
+        submitted_class_ids = (
+            (
+                await self._db.scalars(
+                    select(models.Class.id).where(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id.in_(class_ids),
+                        models.Class.availability_submitted.is_(True),
+                    )
+                )
+            ).all()
+            if class_ids
             else []
         )
         class_availability_rows = (
@@ -747,12 +794,34 @@ class SchedulerFingerprintService:
                     "teacher_id": row.teacher_id,
                     "timeslot_id": row.timeslot_id,
                     "score": row.score,
+                    "week": row.week,
                 }
                 for row in sorted(
                     availability_rows,
-                    key=lambda row: (row.teacher_id, row.timeslot_id),
+                    key=lambda row: (row.teacher_id, row.timeslot_id, row.week),
                 )
             ],
+            "teacher_availability_marks": [
+                {
+                    "teacher_id": row.id,
+                    "submitted": row.availability_submitted,
+                    "alternation_start": row.availability_alternation_start,
+                }
+                for row in sorted(teacher_mark_rows, key=lambda row: row.id)
+            ],
+            "teacher_lunch_preferences": [
+                {
+                    "teacher_id": row.teacher_id,
+                    "weekday": row.weekday,
+                    "week": row.week,
+                    "start_time": row.start_time,
+                }
+                for row in sorted(
+                    teacher_lunch_rows,
+                    key=lambda row: (row.teacher_id, row.weekday, row.week),
+                )
+            ],
+            "class_availability_submitted": sorted(submitted_class_ids),
             "class_availability": [
                 {
                     "class_id": row.class_id,

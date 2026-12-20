@@ -1,8 +1,9 @@
 """Weekly availability of classes, scoped to the visible grid version.
 
-A stored row carries a level different from NEUTRAL. A missing row means NEUTRAL
-(D07), so the service only inserts meaningful rows and replaces the class grid in
-the blocks of the grid version visible on ``on_date``.
+A stored row is Aulas (2) or Adicionais (0). Once the class has submitted its grid,
+a block without a row is blank; a class that never submitted is free everywhere
+(F3-D23). The service replaces the class grid in the blocks of the grid version
+visible on ``on_date``.
 """
 
 from datetime import date
@@ -12,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.core.exceptions import AppError
-from app.models import ClassAvailability, PreferenceLevel
-from app.schemas import AvailabilitySelfCreate
+from app.models import ClassAvailability
+from app.schemas import ClassAvailabilityRead, ClassAvailabilityWrite
 from app.services import grid_version_service
 from app.services.scheduler_state_service import record_scheduler_change
 
@@ -88,35 +89,24 @@ async def get_class_availability(
     class_id: int,
     organization_id: int,
     on_date: date | None = None,
-) -> list[dict]:
-    """Read the class grid. A block without a row is NEUTRAL."""
-    await _get_class(db, class_id, organization_id)
+) -> ClassAvailabilityRead:
+    """Read the class grid: only stored marks, a blank block has no entry."""
+    db_class = await _get_class(db, class_id, organization_id)
     blocks = await _visible_blocks(db, organization_id, on_date)
-    rows = await db.execute(
-        select(ClassAvailability.timeslot_id, ClassAvailability.score).where(
-            ClassAvailability.organization_id == organization_id,
-            ClassAvailability.class_id == class_id,
-        )
-    )
-    scores = {int(timeslot_id): int(score) for timeslot_id, score in rows.all()}
-    return [
-        {
-            "timeslot_id": block.id,
-            "score": scores.get(block.id, PreferenceLevel.NEUTRAL.value),
-        }
-        for block in blocks
-    ]
+    rows = await _visible_rows(db, organization_id, class_id, {block.id for block in blocks})
+    return ClassAvailabilityRead(submitted=db_class.availability_submitted, slots=rows)
 
 
 async def replace_class_availability(
     db: AsyncSession,
     class_id: int,
-    availabilities: list[AvailabilitySelfCreate],
+    payload: ClassAvailabilityWrite,
     organization_id: int,
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
+    submitted: bool = True,
 ) -> dict:
-    """Replace the class grid in the visible version, keeping only non-NEUTRAL rows."""
+    """Replace the class grid in the visible version and set its submitted flag."""
     db_class = await _get_class(db, class_id, organization_id)
     if db_class.is_archived:
         raise AppError(
@@ -127,21 +117,24 @@ async def replace_class_availability(
     active_resource = await _class_is_scheduled(db, organization_id, class_id)
 
     visible_ids = {block.id for block in await _visible_blocks(db, organization_id, on_date)}
-    timeslot_ids = [item.timeslot_id for item in availabilities]
+    timeslot_ids = [item.timeslot_id for item in payload.slots]
     if len(timeslot_ids) != len(set(timeslot_ids)):
         raise AppError(
             kind="bad_request",
             code="duplicate_timeslot",
             detail=f"Class {class_id} submitted duplicate timeslots.",
         )
-    if set(timeslot_ids) != visible_ids:
+    if not set(timeslot_ids) <= visible_ids:
         raise AppError(
             kind="bad_request",
             code="bad_request",
             detail=f"Class {class_id} submitted an invalid timeslot set.",
         )
 
-    before = await _visible_rows(db, organization_id, class_id, visible_ids)
+    before = {
+        "submitted": db_class.availability_submitted,
+        "slots": await _visible_rows(db, organization_id, class_id, visible_ids),
+    }
     await db.execute(
         delete(ClassAvailability).where(
             ClassAvailability.organization_id == organization_id,
@@ -154,13 +147,13 @@ async def replace_class_availability(
             "organization_id": organization_id,
             "class_id": class_id,
             "timeslot_id": item.timeslot_id,
-            "score": item.score.value,
+            "score": item.score,
         }
-        for item in availabilities
-        if item.score.value != PreferenceLevel.NEUTRAL.value
+        for item in payload.slots
     ]
     if rows:
         await db.execute(insert(ClassAvailability).values(rows))
+    db_class.availability_submitted = submitted
     await record_scheduler_change(
         db,
         organization_id,
@@ -168,7 +161,10 @@ async def replace_class_availability(
         entity_id=class_id,
         operation=models.SchedulerStateChangeOperation.BULK_IMPORT,
         before=before,
-        after=_availability_snapshot((row["timeslot_id"], row["score"]) for row in rows),
+        after={
+            "submitted": submitted,
+            "slots": _availability_snapshot((row["timeslot_id"], row["score"]) for row in rows),
+        },
         changed_by_membership_id=changed_by_membership_id,
         metadata=_record_metadata(len(rows), on_date),
         active_resource=active_resource,
@@ -228,21 +224,8 @@ async def copy_class_availability(
                 detail=f"Class {target_id} is archived and cannot change availability.",
             )
 
-    blocks = await _visible_blocks(db, organization_id, on_date)
-    source_rows = await db.execute(
-        select(ClassAvailability.timeslot_id, ClassAvailability.score).where(
-            ClassAvailability.organization_id == organization_id,
-            ClassAvailability.class_id == class_id,
-        )
-    )
-    scores = {int(timeslot_id): int(score) for timeslot_id, score in source_rows.all()}
-    source_payload = [
-        AvailabilitySelfCreate(
-            timeslot_id=block.id,
-            score=PreferenceLevel(scores.get(block.id, PreferenceLevel.NEUTRAL.value)),
-        )
-        for block in blocks
-    ]
+    source = await get_class_availability(db, class_id, organization_id, on_date)
+    source_payload = ClassAvailabilityWrite(slots=source.slots)
 
     updated_class_ids: list[int] = []
     for target_id in target_class_ids:
@@ -253,6 +236,7 @@ async def copy_class_availability(
             organization_id,
             changed_by_membership_id=changed_by_membership_id,
             on_date=on_date,
+            submitted=source.submitted,
         )
         updated_class_ids.append(target_id)
     return {"updated_class_ids": updated_class_ids}

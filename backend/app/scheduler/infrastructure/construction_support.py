@@ -80,18 +80,29 @@ def _longest_presences(
     slots_by_day: Mapping[int, Sequence[GridSlot]],
 ) -> dict[int, int]:
     """The longest presence each teacher with a minimum can hold on any grid day."""
-    return {
-        teacher_id: max(
-            (
-                longest_presence_minutes(
-                    rule, [_grid_interval(slot) for slot in slots], lunch_rule=snapshot.lunch_rule
+    result: dict[int, int] = {}
+    for teacher_id, rule in rules.items():
+        durations = [
+            longest_presence_minutes(
+                rule, [_grid_interval(slot) for slot in slots], lunch_rule=snapshot.lunch_rule
+            )
+            for slots in slots_by_day.values()
+        ]
+        for lunch_teacher, day in snapshot.teacher_lunch_days:
+            if lunch_teacher != teacher_id:
+                continue
+            slots = slots_by_day.get(day.weekday(), ())
+            if slots:
+                durations.append(
+                    longest_presence_minutes(
+                        rule,
+                        [_grid_interval(slot) for slot in slots],
+                        lunch_rule=snapshot.lunch_rule,
+                        own_lunch=snapshot.teacher_lunch_intervals(teacher_id, day),
+                    )
                 )
-                for slots in slots_by_day.values()
-            ),
-            default=0,
-        )
-        for teacher_id, rule in rules.items()
-    }
+        result[teacher_id] = max(durations, default=0)
+    return result
 
 
 def _presence_left_fits(left: int, rule: TeacherPresenceRule, longest: int) -> bool:
@@ -114,10 +125,13 @@ def _presence_day_complies(
     rule: TeacherPresenceRule,
     lunch_rule: LunchRule | None,
     grid_slots: Sequence[tuple[int, int]],
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """True when a teacher's booked intervals on one day meet the presence rule."""
     lessons = [PresenceLesson(start, end, (start, end) in protected) for start, end in intervals]
-    return teacher_day_complies(lessons, rule, lunch_rule=lunch_rule, grid_slots=grid_slots)
+    return teacher_day_complies(
+        lessons, rule, lunch_rule=lunch_rule, grid_slots=grid_slots, own_lunch=own_lunch
+    )
 
 
 def _resource_keys(

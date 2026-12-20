@@ -335,7 +335,7 @@ async def test_r19_availability_write_does_not_change_presence(
     availability = await async_client.put(
         f"{API}/teachers/{teacher.id}/availability",
         params={"on_date": "2031-01-01"},
-        json=[{"timeslot_id": newer_slot_id, "score": 2}],
+        json={"slots": [{"timeslot_id": newer_slot_id, "score": 2}]},
         headers=clerk_admin_headers,
     )
     assert availability.status_code == 200

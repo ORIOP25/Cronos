@@ -408,7 +408,7 @@ export const useUpdateClassProgress = () => {
 
 // ==========================================
 //  DISPONIBILIDADE DAS TURMAS
-//  Uma linha por bloco na versão visível. Bloco sem linha é Neutro.
+//  Uma linha por bloco marcado na versão visível. Bloco sem linha é em branco.
 // ==========================================
 
 const availabilityParams = (onDate) => (onDate ? { params: { on_date: onDate } } : {})
@@ -440,7 +440,7 @@ export const useSaveClassAvailability = () => {
       apiClient.put(`/classes/${classId}/availability`, payload, availabilityParams(onDate))
     ),
     onSuccess: (_, { classId, payload, onDate }) => {
-      queryClient.setQueryData(orgQueryKey('class-availability', orgId, classId, onDate ?? null), payload)
+      queryClient.setQueryData(orgQueryKey('class-availability', orgId, classId, onDate ?? null), { ...payload, submitted: true })
       void invalidateOrgQueries(queryClient, orgId, ['class-availability'])
       void invalidatePreparationQueries(queryClient, orgId)
     },

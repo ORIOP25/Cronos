@@ -7,12 +7,13 @@ Valida regras de negócio em Pydantic schemas.
 """
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from app.schemas import (
     MAX_WEEKLY_TIMETABLE_SLOTS,
-    AvailabilitySelfCreate,
     ClassAvailabilityCopyRequest,
+    ClassAvailabilitySlot,
+    ClassAvailabilityWrite,
     ClassCreateInCourse,
     ClassUpdateInCourse,
     CourseUpdate,
@@ -25,7 +26,6 @@ from app.schemas import (
     SubjectCreate,
     SubjectUpdate,
     TimeslotBulkCreate,
-    WeeklyAvailabilityPayload,
 )
 
 
@@ -108,9 +108,9 @@ class TestSchedulerBaselineContract:
 class TestAvailabilityPayload:
     def test_rejects_more_entries_than_the_weekly_timetable_can_support(self):
         with pytest.raises(ValidationError):
-            TypeAdapter(WeeklyAvailabilityPayload).validate_python(
-                [
-                    AvailabilitySelfCreate(timeslot_id=index)
+            ClassAvailabilityWrite(
+                slots=[
+                    ClassAvailabilitySlot(timeslot_id=index, score=2)
                     for index in range(MAX_WEEKLY_TIMETABLE_SLOTS + 1)
                 ]
             )

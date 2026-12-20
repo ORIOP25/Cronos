@@ -540,26 +540,27 @@ describe('ClassDetails composition', () => {
 
     expect(header.compareDocumentPosition(availabilityTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(availabilityTitle.compareDocumentPosition(subjectsTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByText('Sem restrições. Todos os blocos estão em Neutro.')).toBeInTheDocument()
+    expect(screen.getByText('Sem proposta: disponível a qualquer hora.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /editar disponibilidade/i })).toBeInTheDocument()
   })
 
-  it('summarizes the levels above zero and omits the zero counts', () => {
+  it('summarizes the marks and omits the zero counts', () => {
     hooks.classAvailability.mockReturnValue({
-      data: [
-        { timeslot_id: 1, score: -1 },
-        { timeslot_id: 2, score: -1 },
-        { timeslot_id: 3, score: 0 },
-        { timeslot_id: 4, score: 1 },
-      ],
+      data: {
+        submitted: true,
+        slots: [
+          { timeslot_id: 1, score: 0 },
+          { timeslot_id: 2, score: 0 },
+          { timeslot_id: 3, score: 2 },
+        ],
+      },
       isLoading: false,
       error: null,
     })
 
     renderClassDetails()
 
-    expect(screen.getByText('2 impossíveis · 1 a evitar')).toBeInTheDocument()
-    expect(screen.queryByText(/preferenciais/)).toBeNull()
+    expect(screen.getByText('1 em Aulas · 2 em Adicionais')).toBeInTheDocument()
   })
 
   it('reports a failed availability read instead of a neutral summary', () => {
@@ -568,7 +569,7 @@ describe('ClassDetails composition', () => {
     renderClassDetails()
 
     expect(screen.getByText('Não foi possível carregar a disponibilidade.')).toBeInTheDocument()
-    expect(screen.queryByText('Sem restrições. Todos os blocos estão em Neutro.')).toBeNull()
+    expect(screen.queryByText('Sem proposta: disponível a qualquer hora.')).toBeNull()
   })
 
   it('keeps the archived class read-only without the edit button', () => {
@@ -580,7 +581,7 @@ describe('ClassDetails composition', () => {
 
     renderClassDetails()
 
-    expect(screen.getByText('Sem restrições. Todos os blocos estão em Neutro.')).toBeInTheDocument()
+    expect(screen.getByText('Sem proposta: disponível a qualquer hora.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /editar disponibilidade/i })).toBeNull()
   })
 

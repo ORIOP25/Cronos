@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from types import MappingProxyType
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import Row, or_, select
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window_days
 from app.scheduler.application.publishing import WARNING_PAST_LESSON_WITHOUT_CREDIT
+from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
 from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
     Period,
@@ -67,6 +69,7 @@ from app.scheduler.domain.projection import (
 )
 from app.scheduler.domain.recovery import RecoveryPolicy
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
+from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
 from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
     JointGroupPlan,
@@ -284,13 +287,18 @@ async def load_snapshot(
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
-    unavailable, soft_unavailable = await _load_unavailability(
+    lunch_rule = await _load_lunch_rule(db, organization_id)
+    loaded = await _load_unavailability(
         db,
         organization_id,
         constraints=constraints,
         calendar=calendar,
+        lunch_rule=lunch_rule,
+        timezone_name=year.timezone,
+        teacher_ids=frozenset(row.teacher_id for row in domain_assignments),
+        class_ids=frozenset(class_id for row in domain_assignments for class_id in row.class_ids),
     )
-    unavailable = (*unavailable, *operational_unavailable)
+    unavailable = (*loaded.hard, *operational_unavailable)
     open_debt, raw_claim_assignments = await load_open_debt(
         db, organization_id, [row.id for row in assignments]
     )
@@ -299,7 +307,6 @@ async def load_snapshot(
         unit_plan, assignments, open_debt, raw_claim_assignments
     )
     school_today = now_utc.astimezone(zone).date()
-    lunch_rule = await _load_lunch_rule(db, organization_id)
     teacher_presence = await _load_teacher_presence(
         db, organization_id, {row.teacher_id for row in domain_assignments}
     )
@@ -358,7 +365,8 @@ async def load_snapshot(
             blocked_dates=calendar.blocked_dates,
             class_blocked_dates=calendar.class_blocked_dates,
             unavailable=(*unavailable, *history_unavailable),
-            soft_unavailable=soft_unavailable,
+            soft_unavailable=loaded.soft,
+            role_unavailable=loaded.roles,
             protected_lessons=protected_lessons,
             baseline_lessons=baseline_lessons,
             protected_dates=protected_dates,
@@ -370,6 +378,8 @@ async def load_snapshot(
             precedences=unit_plan.precedences,
             active_version_id=active_version.id if active_version is not None else None,
             lunch_rule=lunch_rule,
+            teacher_lunch_days=loaded.teacher_lunch_days,
+            teacher_lunch_blocks=loaded.teacher_lunch_blocks,
             teacher_presence=teacher_presence,
             home_rooms=home_rooms,
             priority_weights=school_priority_weights(priority_levels),
@@ -1347,18 +1357,68 @@ async def _load_constraint_policy(db: AsyncSession, organization_id: int) -> Sch
     return policy
 
 
+# Heavier marks win when two timeslots of one signature disagree.
+_MARK_WEIGHT = {
+    AvailabilityMark.AULAS: 0,
+    AvailabilityMark.ADICIONAIS: 1,
+    AvailabilityMark.CARGOS: 2,
+}
+
+
+class _LoadedUnavailability(NamedTuple):
+    hard: tuple[Unavailability, ...]
+    soft: tuple[Unavailability, ...]
+    roles: tuple[Unavailability, ...]  # Cargos periods; also present in ``soft``
+    teacher_lunch_blocks: tuple[Unavailability, ...]
+    teacher_lunch_days: frozenset[tuple[int, date]]
+
+
 async def _load_unavailability(
     db: AsyncSession,
     organization_id: int,
     *,
     constraints: SchoolConstraintPolicy,
     calendar: _CalendarData,
-) -> tuple[tuple[Unavailability, ...], tuple[Unavailability, ...]]:
-    availability_rows = (
-        await db.scalars(
-            select(models.Availability).where(
-                models.Availability.organization_id == organization_id
+    lunch_rule: LunchRule | None,
+    timezone_name: str,
+    teacher_ids: frozenset[int],
+    class_ids: frozenset[int],
+) -> _LoadedUnavailability:
+    """Marks, constraints and own lunches as unavailability, for the planned resources only."""
+    teachers = (
+        await db.execute(
+            select(
+                models.Teacher.id,
+                models.Teacher.availability_submitted,
+                models.Teacher.availability_alternation_start,
+            ).where(models.Teacher.organization_id == organization_id)
+        )
+    ).all()
+    alternation_starts = {row.id: row.availability_alternation_start for row in teachers}
+    submitted_teachers = {
+        row.id: row.availability_alternation_start
+        for row in teachers
+        if row.availability_submitted and row.id in teacher_ids
+    }
+    submitted_classes = {
+        class_id: None
+        for class_id in await db.scalars(
+            select(models.Class.id).where(
+                models.Class.organization_id == organization_id,
+                models.Class.availability_submitted.is_(True),
+                models.Class.is_archived.is_(False),
+                models.Class.id.in_(list(class_ids)),
             )
+        )
+    }
+    availability_rows = (
+        await db.execute(
+            select(
+                models.Availability.teacher_id,
+                models.Availability.timeslot_id,
+                models.Availability.score,
+                models.Availability.week,
+            ).where(models.Availability.organization_id == organization_id)
         )
     ).all()
     class_rows = (
@@ -1367,30 +1427,47 @@ async def _load_unavailability(
                 models.ClassAvailability.class_id,
                 models.ClassAvailability.timeslot_id,
                 models.ClassAvailability.score,
-            )
-            .join(
-                models.Class,
-                (models.Class.organization_id == models.ClassAvailability.organization_id)
-                & (models.Class.id == models.ClassAvailability.class_id),
-            )
-            .where(
+            ).where(
                 models.ClassAvailability.organization_id == organization_id,
-                models.Class.is_archived.is_(False),
+                models.ClassAvailability.class_id.in_(list(submitted_classes)),
             )
         )
     ).all()
-    teacher_hard, teacher_soft = _preference_unavailability(
+    lunch_preferences = (
+        await db.execute(
+            select(
+                models.TeacherLunchPreference.teacher_id,
+                models.TeacherLunchPreference.weekday,
+                models.TeacherLunchPreference.week,
+                models.TeacherLunchPreference.start_time,
+            ).where(models.TeacherLunchPreference.organization_id == organization_id)
+        )
+    ).all()
+    teacher_hard, teacher_soft, teacher_roles = _preference_unavailability(
         UnavailableResource.TEACHER,
-        ((row.teacher_id, row.timeslot_id, row.score) for row in availability_rows),
+        ((row.teacher_id, row.timeslot_id, row.score, row.week) for row in availability_rows),
         calendar,
+        submitted=submitted_teachers,
         extra_preferred=constraints.teacher_preferred_timeslots,
     )
-    class_hard, class_soft = _preference_unavailability(
+    class_hard, class_soft, class_roles = _preference_unavailability(
         UnavailableResource.CLASS,
-        ((row.class_id, row.timeslot_id, row.score) for row in class_rows),
+        ((row.class_id, row.timeslot_id, row.score, 1) for row in class_rows),
         calendar,
+        submitted=submitted_classes,
     )
-    hard: list[Unavailability] = [*teacher_hard, *class_hard]
+    lunch_blocks, teacher_lunch_days = teacher_lunch_blocks(
+        (
+            (row.teacher_id, row.weekday, row.week, row.start_time)
+            for row in lunch_preferences
+            if row.teacher_id in teacher_ids
+        ),
+        alternation_starts,
+        calendar.periods_by_date,
+        lunch_rule,
+        timezone_name,
+    )
+    hard: list[Unavailability] = [*teacher_hard, *class_hard, *lunch_blocks]
     soft: list[Unavailability] = [*teacher_soft, *class_soft]
     for row in constraints.teacher_unavailable_timeslots:
         teacher_id, timeslot_id = row
@@ -1419,53 +1496,66 @@ async def _load_unavailability(
                 for period in calendar.periods_by_signature.get(signature, ())
                 if period.school_date == blocked_date
             )
-    return tuple(hard), tuple(soft)
+    return _LoadedUnavailability(
+        tuple(hard),
+        tuple(soft),
+        (*teacher_roles, *class_roles),
+        lunch_blocks,
+        teacher_lunch_days,
+    )
 
 
 def _preference_unavailability(
     resource_type: UnavailableResource,
-    scores: Iterable[tuple[int, int, int]],
+    scores: Iterable[tuple[int, int, int, int]],
     calendar: _CalendarData,
+    *,
+    submitted: Mapping[int, date | None],
     extra_preferred: Iterable[tuple[int, int]] = (),
-) -> tuple[list[Unavailability], list[Unavailability]]:
-    """Weekly preference rows become hard and soft unavailability.
+) -> tuple[list[Unavailability], list[Unavailability], list[Unavailability]]:
+    """School availability marks become hard and soft unavailability (W06, W07).
 
-    One impossible block is hard for every period with its signature; an avoid
-    block is soft. A resource with at least one preferred block gets soft
-    unavailability on every period its preferred blocks do not cover.
-    ``extra_preferred`` adds constraint-derived ``(resource_id, timeslot_id)``
-    preferred blocks, keeping the teacher behaviour unchanged.
+    ``scores`` holds ``(resource_id, timeslot_id, score, week)``. ``submitted`` maps
+    each resource that delivered its availability to its alternation start (None
+    for no alternation). In a submitted resource a period without a row in the week
+    of its date is blank, hence hard; Adicionais and Cargos are always soft; Aulas
+    weighs nothing (Aulas is the preferred coverage). A resource that did not submit
+    is free at every hour, except that ``extra_preferred`` (constraint-derived
+    ``(resource_id, timeslot_id)`` preferred blocks) makes every other period soft.
     """
-    rows = tuple(scores)
+    weighs: dict[tuple[int, int], dict[tuple, AvailabilityMark]] = defaultdict(dict)
+    for resource_id, timeslot_id, score, week in scores:
+        signature = calendar.signature_by_timeslot.get(timeslot_id)
+        mark = mark_at(resource_id in submitted, score)
+        if signature is None or mark is AvailabilityMark.FREE:
+            continue
+        cells = weighs[(resource_id, week)]
+        cells[signature] = max(cells.get(signature, mark), mark, key=_MARK_WEIGHT.__getitem__)
     preferred: dict[int, set[int]] = defaultdict(set)
-    for resource_id, timeslot_id, score in rows:
-        if score == models.PreferenceLevel.PREFERRED.value:
-            preferred[resource_id].add(timeslot_id)
     for resource_id, timeslot_id in extra_preferred:
-        preferred[resource_id].add(timeslot_id)
+        if resource_id not in submitted:
+            preferred[resource_id].add(timeslot_id)
     hard: list[Unavailability] = []
     soft: list[Unavailability] = []
-    for resource_id, timeslot_id, score in rows:
-        signature = calendar.signature_by_timeslot.get(timeslot_id)
-        if signature is None:
-            continue
-        if score == models.PreferenceLevel.IMPOSSIBLE.value:
-            hard.extend(
-                Unavailability(resource_type, resource_id, period)
-                for period in calendar.periods_by_signature.get(signature, ())
-            )
-        elif score == models.PreferenceLevel.AVOID.value:
-            soft.extend(
-                Unavailability(resource_type, resource_id, period)
-                for period in calendar.periods_by_signature.get(signature, ())
-            )
+    roles: list[Unavailability] = []
+    for resource_id, alternation_start in sorted(submitted.items()):
+        for period in calendar.periods:
+            week = alternation_week(period.school_date, alternation_start)
+            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            weighing = weighs.get((resource_id, week), {}).get(signature)
+            if weighing is None:
+                hard.append(Unavailability(resource_type, resource_id, period))
+            elif weighing is not AvailabilityMark.AULAS:
+                soft.append(Unavailability(resource_type, resource_id, period))
+                if weighing is AvailabilityMark.CARGOS:
+                    roles.append(Unavailability(resource_type, resource_id, period))
     for resource_id, timeslot_ids in sorted(preferred.items()):
         for period in calendar.periods:
             signature = (period.school_date.weekday(), period.start_local, period.end_local)
             matching = calendar.timeslots_by_signature.get(signature)
             if matching and matching.isdisjoint(timeslot_ids):
                 soft.append(Unavailability(resource_type, resource_id, period))
-    return hard, soft
+    return hard, soft, roles
 
 
 async def _load_baseline(

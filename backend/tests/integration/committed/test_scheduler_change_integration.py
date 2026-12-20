@@ -106,7 +106,9 @@ async def test_scheduler_shaping_writes_increment_but_policy_and_text_do_not(db_
     await teacher_service.set_teacher_availability(
         db_session,
         teacher.id,
-        [schemas.AvailabilitySelfCreate(timeslot_id=timeslot.id, score=0)],
+        schemas.TeacherAvailabilityWrite(
+            slots=[schemas.TeacherAvailabilitySlot(timeslot_id=timeslot.id, score=0)]
+        ),
         organization.id,
     )
     await db_session.refresh(state)
@@ -148,7 +150,9 @@ async def test_scheduler_shaping_writes_increment_but_policy_and_text_do_not(db_
     await teacher_service.set_teacher_availability(
         db_session,
         teacher.id,
-        [schemas.AvailabilitySelfCreate(timeslot_id=timeslot.id, score=2)],
+        schemas.TeacherAvailabilityWrite(
+            slots=[schemas.TeacherAvailabilitySlot(timeslot_id=timeslot.id, score=2)]
+        ),
         organization.id,
     )
     await db_session.refresh(state)

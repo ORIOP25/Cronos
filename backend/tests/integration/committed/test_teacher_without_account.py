@@ -450,6 +450,7 @@ class TestTeacherWithoutAccountApi:
                 organization_id=created["organization_id"],
                 teacher_id=created["teacher_id"],
                 timeslot_id=slot.id,
+                score=2,
             )
         )
         await db_session.commit()

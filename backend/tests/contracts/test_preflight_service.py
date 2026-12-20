@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import insert, select
 
 from app import models, schemas
 from app.api import deps
@@ -14,6 +14,7 @@ from app.services.preflight_service import (
     _validate_room_requirements,
     _validate_subject_requirements,
 )
+from app.services.progression_service import get_progression
 from app.services.room_type_service import ensure_initial_room_types
 from tests._support.db_fixtures import (
     accept_current_legal_documents,
@@ -82,6 +83,10 @@ def override_auth_actor(db_session):
     yield _override
     app.dependency_overrides.pop(deps.get_current_user, None)
     app.dependency_overrides.pop(deps.get_db, None)
+
+
+def _blockers(report) -> list[str]:
+    return [issue.code for issue in report.issues if issue.severity == "BLOCKER"]
 
 
 async def test_preflight_service_returns_canonical_report(db_session):
@@ -688,8 +693,9 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
         organization_id=org.id,
         teacher_id=teacher.id,
         timeslot_id=timeslot.id,
-        score=models.PreferenceLevel.PREFERRED.value,
+        score=2,
     )
+    teacher.availability_submitted = True
     db_session.add_all([link, missing_teacher_link, avail])
     await db_session.flush()
     # Both links start with their module selected so only the teacher rules
@@ -738,6 +744,7 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
     )
     await db_session.flush()
     report = await service.evaluate(organization_id=org.id, school_year_id=school_year.id)
+    assert _blockers(report) == []
     assert report.status == "READY"
     assert not any(issue.code == "INVALID_TEACHER_ASSIGNMENT" for issue in report.issues)
 
@@ -813,6 +820,7 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
     await db_session.flush()
 
     report_restored = await service.evaluate(organization_id=org.id, school_year_id=school_year.id)
+    assert _blockers(report_restored) == []
     assert report_restored.status == "READY"
 
 
@@ -1199,19 +1207,11 @@ def _class_blocker_routes(report) -> list[str]:
     return [issue.route for issue in report.issues if issue.code == "CLASS_WITHOUT_AVAILABILITY"]
 
 
-async def test_preflight_blocks_a_class_whose_blocks_are_all_impossible(db_session):
-    org, school_class, course, _link, slots = await _seed_class_availability_preflight(
+async def test_preflight_blocks_a_class_that_submitted_with_no_block_marked(db_session):
+    org, school_class, course, _link, _slots = await _seed_class_availability_preflight(
         db_session, suffix="allimpossible"
     )
-    for slot in slots:
-        db_session.add(
-            models.ClassAvailability(
-                organization_id=org.id,
-                class_id=school_class.id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    school_class.availability_submitted = True
     await db_session.flush()
 
     report = await PreflightService(db_session).evaluate(
@@ -1222,26 +1222,18 @@ async def test_preflight_blocks_a_class_whose_blocks_are_all_impossible(db_sessi
     assert len(blockers) == 1
     assert blockers[0].severity == "BLOCKER"
     assert blockers[0].message == (
-        f"A turma {school_class.name} tem todos os blocos marcados como Impossível. "
-        "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial."
+        f"A turma {school_class.name} não tem nenhum bloco marcado na disponibilidade. "
+        "Marque pelo menos um bloco como Aulas ou Adicionais."
     )
     assert blockers[0].route == f"/courses/{course.id}/classes/{school_class.id}"
 
 
-async def test_preflight_blocks_a_teacher_whose_blocks_are_all_impossible(db_session):
-    org, _school_class, _course, link, slots = await _seed_class_availability_preflight(
+async def test_preflight_blocks_a_teacher_that_submitted_with_no_block_marked(db_session):
+    org, _school_class, _course, link, _slots = await _seed_class_availability_preflight(
         db_session, suffix="teacherallimpossible"
     )
     teacher = await db_session.get(models.Teacher, link.teacher_id)
-    for slot in slots:
-        db_session.add(
-            models.Availability(
-                organization_id=org.id,
-                teacher_id=teacher.id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    teacher.availability_submitted = True
     await db_session.flush()
 
     report = await PreflightService(db_session).evaluate(
@@ -1253,27 +1245,19 @@ async def test_preflight_blocks_a_teacher_whose_blocks_are_all_impossible(db_ses
     assert blockers[0].severity == "BLOCKER"
     assert blockers[0].route == "/members"
     assert blockers[0].message == (
-        f"Professores com todos os blocos marcados como Impossível: {teacher.name}. "
-        "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial em "
+        f"Professores sem nenhum bloco marcado na disponibilidade: {teacher.name}. "
+        "Marque pelo menos um bloco como Aulas ou Adicionais em "
         "Equipa > Editar disponibilidade."
     )
 
 
-async def test_preflight_class_availability_requires_every_block_and_an_assigned_teacher(
+async def test_preflight_class_availability_needs_a_marked_block_and_an_assigned_teacher(
     db_session,
 ):
     org, school_class, _course, link, slots = await _seed_class_availability_preflight(
         db_session, suffix="partial"
     )
-    for slot in slots:
-        db_session.add(
-            models.ClassAvailability(
-                organization_id=org.id,
-                class_id=school_class.id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    school_class.availability_submitted = True
     await db_session.flush()
 
     async def blocker_routes() -> list[str]:
@@ -1306,16 +1290,129 @@ async def test_preflight_class_availability_requires_every_block_and_an_assigned
         f"/courses/{school_class.course_id}/classes/{school_class.id}"
     ]
 
-    # A missing row means the block is possible, so the class is no longer blocked.
-    await db_session.execute(
-        delete(models.ClassAvailability).where(
-            models.ClassAvailability.organization_id == org.id,
-            models.ClassAvailability.class_id == school_class.id,
-            models.ClassAvailability.timeslot_id == slots[0].id,
+    # A single marked block is enough: the class is no longer blocked.
+    db_session.add(
+        models.ClassAvailability(
+            organization_id=org.id,
+            class_id=school_class.id,
+            timeslot_id=slots[0].id,
+            score=2,
         )
     )
     await db_session.flush()
     assert await blocker_routes() == []
+
+
+async def _seed_school_with_a_running_year(db_session, *, suffix: str, module_minutes: int):
+    """Generatable school whose year surrounds today, so the weekly pace is defined."""
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id=f"avail-warning-user-{suffix}",
+        clerk_org_id=f"avail-warning-org-{suffix}",
+        module_minutes=module_minutes,
+    )
+    today = date.today()
+    seed.year.is_active = True
+    seed.year.start_date = today - timedelta(days=30)
+    seed.year.hard_end_date = today + timedelta(days=400)
+    seed.year.preferred_end_date = today + timedelta(days=365)
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            school_start_date=seed.year.start_date,
+            school_hard_end_date=seed.year.hard_end_date,
+        )
+    )
+    await db_session.flush()
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    membership = await db_session.get(
+        models.OrganizationMembership, teacher.organization_membership_id
+    )
+    membership.can_teach = True
+    membership.lifecycle_status = models.MembershipLifecycleStatus.active
+    await db_session.execute(
+        insert(models.teacher_subject_link).values(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            subject_id=seed.subject.id,
+        )
+    )
+    await db_session.flush()
+    return seed, teacher
+
+
+async def _warnings(db_session, seed, code: str):
+    report = await PreflightService(db_session).evaluate(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        resolve_fingerprint=False,
+    )
+    return report, [issue for issue in report.issues if issue.code == code]
+
+
+async def test_preflight_warns_without_blocking_when_a_teacher_has_no_availability_proposal(
+    db_session,
+):
+    seed, teacher = await _seed_school_with_a_running_year(
+        db_session, suffix="missing", module_minutes=100
+    )
+
+    report, warnings = await _warnings(db_session, seed, "TEACHER_WITHOUT_AVAILABILITY")
+
+    assert len(warnings) == 1
+    assert warnings[0].severity == "WARNING"
+    assert warnings[0].route == f"/members?teacher_id={teacher.id}&panel=availability"
+    assert warnings[0].message == (
+        f"O professor {teacher.name} ainda não tem proposta de disponibilidade "
+        "e conta como disponível em todos os blocos."
+    )
+    assert "MISSING_TEACHER_AVAILABILITY" not in {issue.code for issue in report.issues}
+    # The warning alone never blocks.
+    assert _blockers(report) == []
+    assert report.status == "READY_WITH_WARNINGS"
+
+
+async def test_preflight_warns_when_a_submitted_teacher_marks_less_than_the_weekly_pace(
+    db_session,
+):
+    seed, teacher = await _seed_school_with_a_running_year(
+        db_session, suffix="short", module_minutes=300_000
+    )
+    teacher.availability_submitted = True
+    slot = await db_session.scalar(
+        select(models.Timeslot).where(models.Timeslot.organization_id == seed.organization.id)
+    )
+    db_session.add(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=slot.id,
+            score=0,
+        )
+    )
+    await db_session.flush()
+    pace = next(
+        item.required_weekly_hours
+        for item in (await get_progression(db_session, seed.organization.id)).teachers
+        if item.teacher_id == teacher.id
+    )
+    marked_minutes = (slot.end_time.hour * 60 + slot.end_time.minute) - (
+        slot.start_time.hour * 60 + slot.start_time.minute
+    )
+    assert marked_minutes < pace * 60
+
+    report, warnings = await _warnings(db_session, seed, "TEACHER_AVAILABILITY_SHORT")
+
+    assert len(warnings) == 1
+    assert warnings[0].severity == "WARNING"
+    assert warnings[0].route == f"/members?teacher_id={teacher.id}&panel=availability"
+    marked_text = f"{marked_minutes / 60:.1f}".replace(".", ",")
+    pace_text = f"{pace:.1f}".replace(".", ",")
+    assert warnings[0].message == (
+        f"O professor {teacher.name} marcou {marked_text} h por semana "
+        f"(Aulas e Adicionais) e precisa de {pace_text} h por semana para cumprir o plano."
+    )
+    assert "TEACHER_WITHOUT_AVAILABILITY" not in {issue.code for issue in report.issues}
 
 
 async def _create_joint_scenario(
@@ -1642,3 +1739,54 @@ async def test_preflight_accepts_a_normal_class_in_its_laboratory_home_room(db_s
     await db_session.flush()
 
     assert await _validate_room_requirements(db_session, org.id) == []
+
+
+async def _short_case(db_session, suffix: str, rows: list[tuple[int, int]], alternating: bool):
+    """Teacher on the single weekly block pair with (week, score) marks; returns warnings and minutes."""
+    seed, teacher = await _seed_school_with_a_running_year(
+        db_session, suffix=suffix, module_minutes=300_000
+    )
+    teacher.availability_submitted = True
+    if alternating:
+        teacher.availability_alternation_start = date.today()
+    slot = (
+        await db_session.scalars(
+            select(models.Timeslot)
+            .where(models.Timeslot.organization_id == seed.organization.id)
+            .order_by(models.Timeslot.id)
+        )
+    ).first()
+    for week, score in rows:
+        db_session.add(
+            models.Availability(
+                organization_id=seed.organization.id,
+                teacher_id=teacher.id,
+                timeslot_id=slot.id,
+                week=week,
+                score=score,
+            )
+        )
+    await db_session.flush()
+    minutes = (slot.end_time.hour * 60 + slot.end_time.minute) - (
+        slot.start_time.hour * 60 + slot.start_time.minute
+    )
+    _, warnings = await _warnings(db_session, seed, "TEACHER_AVAILABILITY_SHORT")
+    return warnings, minutes
+
+
+async def test_short_warning_averages_the_two_alternation_weeks(db_session):
+    warnings, minutes = await _short_case(
+        db_session, "avg", rows=[(1, 2), (2, 0)], alternating=True
+    )
+    # Week 1 and week 2 each hold one block: the average is one block, not two.
+    assert f"marcou {f'{minutes / 60:.1f}'.replace('.', ',')} h por semana" in warnings[0].message
+
+
+async def test_short_warning_counts_a_week_without_marks_as_zero(db_session):
+    warnings, minutes = await _short_case(db_session, "avg0", rows=[(1, 2)], alternating=True)
+    assert f"marcou {f'{minutes / 120:.2f}'[:3].replace('.', ',')} h" in warnings[0].message
+
+
+async def test_cargos_minutes_are_not_counted_as_availability(db_session):
+    warnings, _ = await _short_case(db_session, "cargos", rows=[(1, 3)], alternating=False)
+    assert "marcou 0,0 h por semana" in warnings[0].message

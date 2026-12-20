@@ -20,6 +20,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.quality import lunch_minutes_in
+from app.scheduler.domain.teacher_presence import break_minutes_in
 
 
 class WeeklyReference(Enum):
@@ -123,6 +124,7 @@ def _gap_minutes(
     intervals: Iterable[tuple[int, int]],
     slots: Sequence[GridSlot],
     lunch_rule: LunchRule | None = None,
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> int:
     """Free minutes between the first and last lesson: empty grid slots minus lunch."""
     grid = [_grid_interval(slot) for slot in slots]
@@ -134,9 +136,10 @@ def _gap_minutes(
     empty = [
         grid[index] for index in range(min(occupied) + 1, max(occupied)) if index not in occupied
     ]
-    return sum(end - start for start, end in empty) - lunch_minutes_in(
-        empty, lunch_rule, occupied_intervals
-    )
+    total = sum(end - start for start, end in empty)
+    if own_lunch:
+        return total - break_minutes_in(empty, own_lunch)
+    return total - lunch_minutes_in(empty, lunch_rule, occupied_intervals)
 
 
 def _gap_option_measure(
@@ -146,13 +149,14 @@ def _gap_option_measure(
     *,
     credit: int,
     lunch_rule: LunchRule | None = None,
+    own_lunch: Sequence[tuple[int, int]] = (),
 ) -> int:
     """T06: the gap minutes a lesson removes, plus its credit when it continues a neighbour.
 
     A neighbour is the previous or next grid slot, whatever break separates them.
     """
-    removed = _gap_minutes(intervals, slots, lunch_rule) - _gap_minutes(
-        (*intervals, interval), slots, lunch_rule
+    removed = _gap_minutes(intervals, slots, lunch_rule, own_lunch) - _gap_minutes(
+        (*intervals, interval), slots, lunch_rule, own_lunch
     )
     grid = [_grid_interval(slot) for slot in slots]
     position = grid.index(interval) if interval in grid else None
@@ -217,6 +221,7 @@ def _option_measures(
     """
     interval = _local_interval(period)
     teacher_intervals = occupancy[("teacher", assignment.teacher_id, period.school_date)]
+    own_lunch = snapshot.teacher_lunch_intervals(assignment.teacher_id, period.school_date)
     measures = {
         "finish_early": credit,
         "teacher_gaps": _gap_option_measure(
@@ -226,9 +231,10 @@ def _option_measures(
             credit=credit,
             lunch_rule=(
                 None
-                if assignment.teacher_id in snapshot.lunch_dispensed_teacher_ids
+                if snapshot.lunch_waived(assignment.teacher_id, period.school_date)
                 else snapshot.lunch_rule
             ),
+            own_lunch=own_lunch,
         ),
     }
     if counts_teacher_single_lessons:
