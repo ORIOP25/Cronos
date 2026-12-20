@@ -290,10 +290,12 @@ test('a direção marca disponibilidade com Aulas, Dia completo, alternância e 
       const previewItem = validation.preview.items.find((item) => (
         item.resource === 'teacher_availability' && item.teacher_email === importTeacher.email
       ))
+      // Unsubmitted teacher defaults to Aulas on every block: 1 Aulas stays unchanged, the rest change.
+      const expectedChangedBlocks = blocks.length - 1
       expect(previewItem).toMatchObject({
         teacher_name: importTeacher.name,
         teacher_email: importTeacher.email,
-        changed_blocks: 3,
+        changed_blocks: expectedChangedBlocks,
       })
 
       const table = page.getByRole('table', { name: TEACHER_AVAILABILITY_CAPTION })
@@ -302,7 +304,7 @@ test('a direção marca disponibilidade com Aulas, Dia completo, alternância e 
       await expect(row).toHaveCount(1)
       await expect(row.locator('td').nth(0)).toHaveText(importTeacher.name)
       await expect(row.locator('td').nth(1)).toHaveText(importTeacher.email)
-      await expect(row.locator('td').nth(2)).toHaveText('3')
+      await expect(row.locator('td').nth(2)).toHaveText(String(expectedChangedBlocks))
 
       const commitResponsePromise = page.waitForResponse((response) => (
         response.url().includes('/api/v1/imports/commit')
