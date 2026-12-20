@@ -181,6 +181,7 @@ function readyMarker(page, path) {
     ['/subjects', /Disciplinas/i],
     ['/config', /Configuração/i],
     ['/schedules', /Horarios escolares|Horários escolares/i],
+    ['/progression', /Progressão/i],
     ['/absences', /Faltas e\s+Ocorrencias|Faltas e\s+Ocorrências/i],
     ['/lesson-approvals', /Aprovação\s+de\s+aulas/i],
     ['/my-availability', /Minha\s+Disponibilidade/i],

@@ -1,6 +1,7 @@
 import {
   cilAccountLogout,
   cilCalendar,
+  cilChartLine,
   cilChartPie,
   cilCheckCircle,
   cilEducation,
@@ -16,6 +17,7 @@ import { ROUTE_MY_SCHEDULES } from '../roleAccess'
 export const ADMIN_NAVIGATION = Object.freeze([
   { path: '/dashboard', label: 'Painel', icon: cilSpeedometer },
   { path: '/schedules', label: 'Horários', icon: cilCalendar },
+  { path: '/progression', label: 'Progressão', icon: cilChartLine },
   { path: '/absences', label: 'Faltas', icon: cilCheckCircle },
   { path: '/lesson-approvals', label: 'Aprovação de aulas', icon: cilCalendar },
   { section: 'Pedagogia' },
