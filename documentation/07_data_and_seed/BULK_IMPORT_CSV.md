@@ -80,7 +80,7 @@ A coluna `Sala da turma` do ficheiro Cursos e turmas é opcional e é a última.
 ## Disponibilidade das turmas
 
 A secção `Disponibilidade das turmas` atualiza a disponibilidade semanal das turmas.
-O modelo é dinâmico: a função pura `render_availability_template` monta-o a partir da grelha visível, das turmas não arquivadas e dos níveis guardados.
+O modelo é dinâmico: a função pura `render_availability_template` monta-o a partir da grelha visível, das turmas não arquivadas e das marcas guardadas.
 
 - As colunas fixas são `Sigla do curso`, `Nome da turma` e `Dia`.
 - Cada coluna seguinte é uma hora de início distinta da grelha visível, por ordem.
@@ -89,8 +89,10 @@ O modelo é dinâmico: a função pura `render_availability_template` monta-o a 
 
 A grelha visível tem de existir. Sem blocos, o pedido do modelo devolve `400` com `A escola ainda não configurou blocos.`
 
-As células aceitam `Impossível`, `Evitar`, `Neutro` ou `Preferencial`, sem distinguir maiúsculas ou acentos.
-Uma célula vazia, um dia sem linha ou uma hora sem bloco contam como Neutro.
+As células aceitam `Aulas` ou `Adicionais`, sem distinguir maiúsculas ou acentos. `Cargos` só existe para professores e dá erro nesta secção.
+Uma célula vazia, um dia sem linha ou uma hora sem bloco ficam em branco (turma indisponível nesse bloco).
+Os nomes antigos dão erro e não se grava nada; a mensagem diz o que escrever: `Preferencial` passa a `Aulas`, `Evitar` a `Adicionais`, `Impossível` a célula em branco e `Neutro` a `Aulas` ou `Adicionais`.
+Uma turma que ainda não entregou a disponibilidade está livre em todo o lado e o modelo mostra `Aulas` em todas as células.
 Um dia aceita o nome com ou sem `-feira`, acentos e maiúsculas.
 As horas aceitam `H:MM`, `HH:MM` e `HH:MM:SS`.
 
@@ -99,27 +101,31 @@ As mensagens exatas e as regras de cabeçalho estão em `backend/app/services/bu
 O campo do erro numa célula é o título da coluna, por exemplo `08:30`.
 Uma turma pode existir ou vir no mesmo lote, no ficheiro de Cursos e turmas.
 
-Cada turma do ficheiro fica com a grelha inteira do ficheiro. As turmas ausentes ficam iguais.
+Cada turma do ficheiro fica com a grelha inteira do ficheiro e passa a ter a disponibilidade entregue. As turmas ausentes ficam iguais.
 O `commit` aplica as grelhas depois de criar cursos, turmas e atribuições.
 `created_counts["class_availability"]` conta as turmas atualizadas.
 
 ## Disponibilidade dos professores
 
 A secção `Disponibilidade dos professores` atualiza a disponibilidade semanal dos professores.
-O modelo é dinâmico: a função pura `render_availability_template` monta-o a partir da grelha visível, dos professores ativos e dos níveis guardados.
+O modelo é dinâmico: a função pura `render_availability_template` monta-o a partir da grelha visível, dos professores ativos e das marcas guardadas.
 
 - As colunas fixas são `Nome do professor`, `Email do professor` e `Dia`.
 - Cada coluna seguinte é uma hora de início distinta da grelha visível, por ordem.
 - Há uma linha por professor ativo e por dia com blocos, ordenadas por nome sem distinguir maiúsculas, email e dia.
-- Cada célula traz o nível atual; uma linha em falta conta como Neutro.
+- Cada célula traz a marca atual (`Aulas`, `Adicionais` ou `Cargos`); uma marca em falta fica em branco.
 - Uma hora sem bloco nesse dia fica com a célula vazia.
+- Se algum professor alterna duas semanas, o modelo tem a coluna `Semana` depois de `Dia`, com uma linha por semana (1 e 2) para esses professores e `1` para os outros.
 
+As marcas são as da secção das turmas, com `Cargos` também aceite. A coluna `Semana` é opcional (`1` ou `2`; vazia conta como `1`).
+O ficheiro não liga nem desliga a alternância: uma linha com `Semana` 2 de um professor sem alternância dá erro.
+O ficheiro só substitui as semanas que traz; a outra semana, a data de início da alternância e as escolhas de almoço ficam como estão.
 O email identifica o professor, sem distinguir maiúsculas; o nome só serve para ler o ficheiro e não é validado.
 Um professor sem email (sem conta) escreve-se com o número de processo na coluna `Email do professor`, que o modelo preenche assim. Os zeros à esquerda mantêm-se e o número é da escola. Ver [Membros e acesso](../02_domain_model/MEMBERS_AND_ACCESS.md).
 Um professor arquivado ou sem a capacidade de professor dá erro; retire a linha ou reative-o na Equipa.
 Um professor novo pode vir no mesmo lote, no ficheiro de Professores e competências.
 
-Cada professor do ficheiro fica com a grelha inteira do ficheiro. Os professores ausentes ficam iguais.
+Cada professor do ficheiro fica com a grelha inteira do ficheiro (nas semanas que traz) e passa a ter a disponibilidade entregue. Os professores ausentes ficam iguais.
 O `commit` aplica as grelhas dos professores depois das grelhas das turmas, pela função `teacher_service.set_teacher_availability`.
 `created_counts["teacher_availability"]` conta os professores atualizados.
 
@@ -178,11 +184,11 @@ A página da turma mostra `hours_before_cronos` em cada módulo e `before_cronos
 
 Os tipos de sala novos aparecem na lista `Tipos de sala novos` e no contador `room_types`. Um tipo arquivado que volta também conta como novo.
 As linhas de disponibilidade ficam fora do limite de 100 itens da pré-visualização.
-Cada item traz `changed_blocks`: o número de blocos da versão visível em que o nível novo difere do guardado.
-Um nível em falta conta como Neutro nos dois lados.
+Cada item traz `changed_blocks`: o número de blocos (por semana) da versão visível em que a marca nova difere da guardada.
+Uma marca em falta é branco nos dois lados; um recurso que ainda não entregou conta como `Aulas` em todo o lado.
 As turmas aparecem por `changed_blocks` decrescente, depois sigla e turma.
 Os professores aparecem por `changed_blocks` decrescente, depois nome sem distinguir maiúsculas e email.
-Uma grelha toda em `Impossível` dá o aviso `all_blocks_impossible`; a importação continua.
+Uma grelha toda em branco dá o aviso `all_blocks_blank`; a importação continua.
 
 ## Pedido e respostas
 

@@ -16,6 +16,8 @@ from decimal import Decimal
 from email.utils import parseaddr
 from typing import Literal
 
+from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE, ROLES_SCORE
+
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 5 * 1024 * 1024
 MAX_LINES = 5_000
@@ -169,7 +171,13 @@ HOME_ROOM_NOT_FOUND_MESSAGE = (
 )
 HOME_ROOM_CAPACITY_MESSAGE = "{subject} não tem lugares para os {size} alunos da turma."
 AVAILABILITY_DAY_ERROR_MESSAGE = "Escreva um dia com blocos na grelha, por exemplo Segunda."
-AVAILABILITY_LEVEL_ERROR_MESSAGE = "Escreva Impossível, Evitar, Neutro ou Preferencial."
+AVAILABILITY_MARK_ERROR_MESSAGE = "Escreva Aulas, Adicionais ou Cargos, ou deixe em branco."
+CLASS_AVAILABILITY_MARK_ERROR_MESSAGE = "Escreva Aulas ou Adicionais, ou deixe em branco."
+CLASS_CARGOS_ERROR_MESSAGE = "Cargos só existe para professores. Escreva Aulas ou Adicionais."
+AVAILABILITY_WEEK_ERROR_MESSAGE = "Escreva a semana 1 ou 2, ou deixe a célula em branco."
+AVAILABILITY_WEEK_WITHOUT_ALTERNATION_MESSAGE = (
+    "Este professor não tem alternância de semanas. Ative-a na disponibilidade do professor."
+)
 TEACHER_PRESENCE_LUNCH_ERROR_MESSAGE = "Escreva Sim ou Não."
 TEACHER_PRESENCE_MINIMUM_ERROR_MESSAGE = "Escreva um número inteiro de horas entre 1 e 12."
 TEACHER_PRESENCE_GAP_ERROR_MESSAGE = "Escreva um número inteiro de horas entre 0 e 12."
@@ -197,10 +205,17 @@ OPENING_NO_TEACHER_MESSAGE = (
 )
 
 MAX_ROOM_TYPE_NAME_LENGTH = 60
-NEUTRAL_SCORE = 1
+WEEK_HEADER = "Semana"
 _HOUR_PATTERN = re.compile(r"^(\d{1,2}):([0-5]\d)(?::[0-5]\d)?$")
-_LEVEL_SCORES = {"impossivel": -1, "evitar": 0, "neutro": NEUTRAL_SCORE, "preferencial": 2}
-_LEVEL_LABELS = {-1: "Impossível", 0: "Evitar", NEUTRAL_SCORE: "Neutro", 2: "Preferencial"}
+# School marks: Aulas 2, Adicionais 0, Cargos 3. A blank cell has no score.
+_MARK_SCORES = {"aulas": LESSONS_SCORE, "adicionais": ADDITIONAL_SCORE, "cargos": ROLES_SCORE}
+_MARK_LABELS = {LESSONS_SCORE: "Aulas", ADDITIONAL_SCORE: "Adicionais", ROLES_SCORE: "Cargos"}
+_LEGACY_MARK_MESSAGES = {
+    "preferencial": "Preferencial já não existe. Escreva Aulas.",
+    "evitar": "Evitar já não existe. Escreva Adicionais.",
+    "impossivel": "Impossível já não existe. Deixe a célula em branco.",
+    "neutro": "Neutro já não existe. Escreva Aulas ou Adicionais.",
+}
 _DAY_VALUES = {
     "segunda": 0,
     "terca": 1,
@@ -360,6 +375,8 @@ class ExistingTeacher:
     minimum_hours: int | None = None
     max_gap_hours: int | None = None
     process_number: str | None = None
+    # The teacher alternates two school weeks (a week 2 row is allowed in the file).
+    alternation: bool = False
 
     @property
     def identifier(self) -> str:
@@ -386,7 +403,7 @@ class ClassAvailabilityImport:
     course_abbreviation: str
     class_name: str
     line: int
-    scores: dict[int, int]
+    scores: dict[tuple[int, int], int]
     changed_blocks: int = 0
 
 
@@ -395,8 +412,11 @@ class TeacherAvailabilityImport:
     teacher_name: str
     teacher_email: str
     line: int
-    scores: dict[int, int]
+    # Marks by (timeslot id, week); a blank cell has no entry.
+    scores: dict[tuple[int, int], int]
     changed_blocks: int = 0
+    # Alternation weeks the file speaks about; the other week keeps its stored marks.
+    weeks: tuple[int, ...] = (1,)
 
 
 @dataclass(frozen=True)
@@ -456,8 +476,8 @@ class ImportSnapshot:
     assignments: list[ExistingAssignment] = field(default_factory=list)
     timeslots: list[ExistingTimeslot] = field(default_factory=list)
     # Current stored levels per class and teacher, loaded only for availability files.
-    class_availability: dict[int, dict[int, int]] = field(default_factory=dict)
-    teacher_availability: dict[int, dict[int, int]] = field(default_factory=dict)
+    class_availability: dict[int, dict[tuple[int, int], int]] = field(default_factory=dict)
+    teacher_availability: dict[int, dict[tuple[int, int], int]] = field(default_factory=dict)
     # Loaded only for the hours-before-Cronos file; no year means it is not configured.
     opening_year_id: int | None = None
     opening_modules: list[ExistingOpeningModule] = field(default_factory=list)
@@ -541,8 +561,19 @@ def normalize_day(value: str) -> int | None:
     return _DAY_VALUES.get(plain.strip())
 
 
-def normalize_level(value: str) -> int | None:
-    return _LEVEL_SCORES.get(fold_text(value))
+def parse_mark(value: str, *, allow_cargos: bool) -> tuple[int | None, str]:
+    """Score of a non-blank availability cell, or the message that explains the error."""
+    folded = fold_text(value)
+    score = _MARK_SCORES.get(folded)
+    if score is not None and (allow_cargos or score != ROLES_SCORE):
+        return score, ""
+    if folded in _LEGACY_MARK_MESSAGES:
+        return None, _LEGACY_MARK_MESSAGES[folded]
+    if score is not None:
+        return None, CLASS_CARGOS_ERROR_MESSAGE
+    return None, (
+        AVAILABILITY_MARK_ERROR_MESSAGE if allow_cargos else CLASS_AVAILABILITY_MARK_ERROR_MESSAGE
+    )
 
 
 def normalize_yes_no(value: str) -> bool | None:
@@ -588,6 +619,8 @@ class AvailabilityResource:
     fields: tuple[str, ...]
     values: Callable[[object], tuple[str, str]]
     sort_key: Callable[[object], tuple]
+    # Teachers may alternate two weeks, so their file may carry a ``Semana`` column.
+    week_column: bool = False
 
 
 AVAILABILITY_RESOURCES: dict[str, AvailabilityResource] = {
@@ -604,6 +637,7 @@ AVAILABILITY_RESOURCES: dict[str, AvailabilityResource] = {
         fields=("teacher_name", "teacher_email", "day"),
         values=lambda item: (item.name, item.identifier),
         sort_key=lambda item: (item.name.casefold(), _email(item.identifier)),
+        week_column=True,
     ),
 }
 
@@ -649,9 +683,12 @@ def render_availability_template(
     resource: str,
     timeslots: list[ExistingTimeslot] | tuple[ExistingTimeslot, ...],
     entities: list[ExistingClass | ExistingTeacher] | tuple[ExistingClass | ExistingTeacher, ...],
-    scores: dict[int, dict[int, int]],
+    scores: dict[int, dict[tuple[int, int], int]],
 ) -> bytes:
-    """Render a weekly availability model from the visible grid, its entities and levels."""
+    """Render a weekly availability model from the visible grid, its entities and marks.
+
+    A teacher file gets a ``Semana`` column, with one line per week, once any teacher alternates.
+    """
     definition = AVAILABILITY_RESOURCES[resource]
     hours = sorted({block.start_time.strftime("%H:%M") for block in timeslots})
     timeslot_by_day_hour = {
@@ -660,20 +697,27 @@ def render_availability_template(
     days = sorted({block.day_of_week for block in timeslots})
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    writer.writerow([*definition.fixed_headers, *hours])
+    weekly = definition.week_column and any(item.alternation for item in entities)
+    writer.writerow([*definition.fixed_headers, *([WEEK_HEADER] if weekly else []), *hours])
     for item in sorted(entities, key=definition.sort_key):
         item_scores = scores.get(item.id, {})
+        weeks = (1, 2) if weekly and item.alternation else (1,)
         for day in days:
-            cells = []
-            for hour in hours:
-                timeslot_id = timeslot_by_day_hour.get((day, hour))
-                if timeslot_id is None:
-                    cells.append("")
-                else:
-                    cells.append(
-                        _LEVEL_LABELS.get(item_scores.get(timeslot_id, NEUTRAL_SCORE), "Neutro")
+            for week in weeks:
+                cells = [
+                    _MARK_LABELS.get(
+                        item_scores.get((timeslot_by_day_hour.get((day, hour)), week)), ""
                     )
-            writer.writerow([*definition.values(item), _DAY_LABELS[day], *cells])
+                    for hour in hours
+                ]
+                writer.writerow(
+                    [
+                        *definition.values(item),
+                        _DAY_LABELS[day],
+                        *([str(week)] if weekly else []),
+                        *cells,
+                    ]
+                )
     return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
 
 
@@ -910,9 +954,15 @@ def _parse_availability_file(
             decoded_bytes=decoded_bytes,
         )
 
+    fixed_count = len(definition.fixed_headers)
+    has_week = (
+        definition.week_column
+        and len(headers) > fixed_count
+        and fold_text(headers[fixed_count]) == fold_text(WEEK_HEADER)
+    )
     hours: list[str] = []
     hour_titles: list[str] = []
-    for title in headers[len(definition.fixed_headers) :]:
+    for title in headers[fixed_count + has_week :]:
         cleaned = _clean(title)
         hour = normalize_hour(cleaned)
         if hour is None or hour in hours:
@@ -929,7 +979,7 @@ def _parse_availability_file(
     next(reader, None)
     rows: list[dict[str, str | int]] = []
     issues: list[BulkImportIssue] = []
-    field_names = definition.fields
+    field_names = (*definition.fields, "week") if has_week else definition.fields
     for values in reader:
         line = reader.line_num
         if not any(_clean(value) for value in values):
@@ -1608,33 +1658,66 @@ class _AvailabilityTarget:
     current_key: int | None
     duplicate_key: object
     identity: tuple[str, str]
+    alternation: bool = False
 
 
 @dataclass
 class _MergedAvailability:
     target: _AvailabilityTarget
     line: int
-    scores: dict[int, int]
+    scores: dict[tuple[int, int], int]
     changed_blocks: int = 0
+    weeks: set[int] = field(default_factory=set)
+
+
+def _row_week(
+    resource: str,
+    row: dict,
+    target: _AvailabilityTarget,
+    issues: list[BulkImportIssue],
+) -> int | None:
+    """Week of an availability line: blank means week 1; week 2 needs the teacher's alternation."""
+    raw = _value(row, "week")
+    line = int(row["line"])
+    if raw not in ("", "1", "2"):
+        issues.append(
+            _issue(
+                resource, "week_invalid", AVAILABILITY_WEEK_ERROR_MESSAGE, line=line, field="week"
+            )
+        )
+        return None
+    if raw == "2" and not target.alternation:
+        issues.append(
+            _issue(
+                resource,
+                "week_without_alternation",
+                AVAILABILITY_WEEK_WITHOUT_ALTERNATION_MESSAGE,
+                line=line,
+                field="week",
+            )
+        )
+        return None
+    return int(raw or 1)
 
 
 def _validate_availability(
     resource: str,
     parsed: ParsedResourceFile,
     snapshot: ImportSnapshot,
-    current_scores: dict[int, dict[int, int]],
+    current_scores: dict[int, dict[tuple[int, int], int]],
     resolve: Callable[[dict, list[BulkImportIssue]], _AvailabilityTarget | None],
     issues: list[BulkImportIssue],
     *,
     duplicate_code: str,
     duplicate_message: str,
-    all_impossible_message: str,
+    all_blank_message: str,
+    allow_cargos: bool,
 ) -> list[_MergedAvailability]:
     """Validate a weekly grid shared by classes and teachers.
 
     ``resolve`` maps a row to its entity and records the resource-specific
-    reference errors. Hours, days, cells, duplicates, the merged grid, changed
-    blocks and the all-impossible warning are shared by both resources.
+    reference errors. Hours, days, weeks, cells, duplicates, the merged grid,
+    changed blocks and the all-blank warning are shared by both resources.
     """
     grid_hours = sorted({block.start_time.strftime("%H:%M") for block in snapshot.timeslots})
     days_with_blocks = {block.day_of_week for block in snapshot.timeslots}
@@ -1668,7 +1751,7 @@ def _validate_availability(
     # Every day line of an entity merges into one aggregate, so the commit
     # replaces the whole grid exactly once per entity (D05, D14).
     entries: dict[object, _MergedAvailability] = {}
-    seen: set[tuple[object, int]] = set()
+    seen: set[tuple[object, int, int]] = set()
     for row in parsed.rows:
         line = int(row["line"])
         target = resolve(row, issues)
@@ -1684,30 +1767,32 @@ def _validate_availability(
                     field="day",
                 )
             )
+        week = _row_week(resource, row, target, issues) if target is not None else None
         if target is not None:
-            row_key = (target.duplicate_key, day if day is not None else -1)
+            row_key = (target.duplicate_key, day if day is not None else -1, week or 0)
             if row_key in seen:
                 issues.append(_issue(resource, duplicate_code, duplicate_message, line=line))
             seen.add(row_key)
         # A line without a valid day or entity cannot map cells to blocks. Its own
         # errors are already recorded, so skip cell lookups to avoid block noise.
-        if target is None or not day_valid:
+        if target is None or not day_valid or week is None:
             continue
         entry = entries.get(target.duplicate_key)
         if entry is None:
             entry = _MergedAvailability(target, line, {})
             entries[target.duplicate_key] = entry
+        entry.weeks.add(week)
         for title, hour in zip(parsed.hour_titles, parsed.hours, strict=True):
             cell = _value(row, title)
             if not cell:
                 continue
-            level = normalize_level(cell)
-            if level is None:
+            score, error_message = parse_mark(cell, allow_cargos=allow_cargos)
+            if score is None:
                 issues.append(
                     _issue(
                         resource,
                         "level_invalid",
-                        AVAILABILITY_LEVEL_ERROR_MESSAGE,
+                        error_message,
                         line=line,
                         field=title,
                     )
@@ -1725,8 +1810,7 @@ def _validate_availability(
                     )
                 )
                 continue
-            if level != NEUTRAL_SCORE:
-                entry.scores[timeslot_id] = level
+            entry.scores[(timeslot_id, week)] = score
 
     visible_blocks = snapshot.timeslots
     for entry in entries.values():
@@ -1737,16 +1821,13 @@ def _validate_availability(
         )
         entry.changed_blocks = sum(
             1
+            for week in entry.weeks
             for block in visible_blocks
-            if entry.scores.get(block.id, NEUTRAL_SCORE) != current.get(block.id, NEUTRAL_SCORE)
+            if entry.scores.get((block.id, week)) != current.get((block.id, week))
         )
-        if visible_blocks and all(
-            entry.scores.get(block.id, NEUTRAL_SCORE) == -1 for block in visible_blocks
-        ):
+        if visible_blocks and not entry.scores:
             issues.append(
-                _issue(
-                    resource, "all_blocks_impossible", all_impossible_message, severity="warning"
-                )
+                _issue(resource, "all_blocks_blank", all_blank_message, severity="warning")
             )
     return list(entries.values())
 
@@ -1784,10 +1865,11 @@ def _validate_class_availability(
         issues,
         duplicate_code="duplicate_class_day",
         duplicate_message="Esta turma já tem uma linha para este dia.",
-        all_impossible_message=(
-            "A turma fica com todos os blocos em Impossível. "
+        all_blank_message=(
+            "A turma fica com todos os blocos em branco. "
             "Se tiver aulas, a geração do horário fica bloqueada."
         ),
+        allow_cargos=False,
     )
     return tuple(
         ClassAvailabilityImport(
@@ -1843,7 +1925,7 @@ def _validate_teacher_availability(
                 )
             )
             return None
-        return _AvailabilityTarget(teacher.id, email, (teacher.name, email))
+        return _AvailabilityTarget(teacher.id, email, (teacher.name, email), teacher.alternation)
 
     merged = _validate_availability(
         TEACHER_AVAILABILITY,
@@ -1854,10 +1936,11 @@ def _validate_teacher_availability(
         issues,
         duplicate_code="duplicate_teacher_day",
         duplicate_message="Este professor já tem uma linha para este dia.",
-        all_impossible_message=(
-            "O professor fica com todos os blocos em Impossível. "
+        all_blank_message=(
+            "O professor fica com todos os blocos em branco. "
             "Se tiver aulas, a geração do horário fica bloqueada."
         ),
+        allow_cargos=True,
     )
     return tuple(
         TeacherAvailabilityImport(
@@ -1866,6 +1949,7 @@ def _validate_teacher_availability(
             entry.line,
             entry.scores,
             entry.changed_blocks,
+            tuple(sorted(entry.weeks)),
         )
         for entry in merged
     )
