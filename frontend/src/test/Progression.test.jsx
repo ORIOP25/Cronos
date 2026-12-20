@@ -154,7 +154,7 @@ describe('Progressão page', () => {
     mockApi(reportFixture({
       classes: [classFixture({
         risk_status: 'DOES_NOT_FIT',
-        risk_causes: ['NO_SCHOOL_DAYS'],
+        risk_causes: [],
         no_school_days: true,
         required_weekly_hours: null,
         school_days_left: 0,
@@ -165,8 +165,44 @@ describe('Progressão page', () => {
     const { container } = renderWithRouter(<Progression />)
 
     await screen.findByTestId('expand-class-2')
-    expect(screen.getAllByText('Sem dias letivos').length).toBeGreaterThan(0)
+    expect(screen.getByText('Sem dias letivos')).toBeInTheDocument()
     expect(container.textContent).not.toMatch(/NaN|Infinity|undefined/)
+  })
+
+  it('explains that there is no active school year when the report has none', async () => {
+    mockApi(reportFixture({ school_year_id: null, classes: [], teachers: [] }))
+    renderWithRouter(<Progression />)
+
+    expect(await screen.findByText('Não há um ano letivo ativo.')).toBeInTheDocument()
+    expect(screen.queryByText('Ainda não há turmas com módulos.')).not.toBeInTheDocument()
+  })
+
+  it('shows an error banner when the progression request fails', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/progression') return Promise.reject(new Error('network down'))
+      if (url === '/scheduler/deadline-authorizations') return Promise.resolve({ items: [] })
+      if (url === '/scheduler/status') return Promise.resolve({ pending_proposal: null })
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    renderWithRouter(<Progression />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Não foi possível carregar a progressão.')
+  })
+
+  it('renders the compact class list with risk and authorize action on a narrow viewport', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = (query) => ({ ...originalMatchMedia(query), matches: false })
+    try {
+      mockApi(reportFixture())
+      renderWithRouter(<Progression />)
+
+      expect(await screen.findByText('Não cabe')).toBeInTheDocument()
+      expect(screen.getByTestId('authorize-class-2')).toBeInTheDocument()
+      expect(screen.queryByTestId('expand-class-2')).not.toBeInTheDocument()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 
   it('marks a pace above 35 hours per week without changing the risk word', async () => {
@@ -215,6 +251,41 @@ describe('Progressão page', () => {
     expect(row).toHaveTextContent('10,0 h')
     expect(row).toHaveTextContent('24,0 h/sem')
     expect(screen.queryByTestId('expand-class-2')).not.toBeInTheDocument()
+  })
+
+  it('shows Sem dias letivos for a teacher with hours left and no school days', async () => {
+    const user = userEvent.setup()
+    mockApi(reportFixture({
+      teachers: [
+        {
+          teacher_id: 5,
+          teacher_name: 'Ana Silva',
+          total_minutes: 600,
+          executed_minutes: 120,
+          remaining_minutes: 480,
+          required_weekly_hours: 24,
+          above_35_hours: false,
+          class_ids: [1, 2],
+        },
+        {
+          teacher_id: 6,
+          teacher_name: 'Rui Costa',
+          total_minutes: 300,
+          executed_minutes: 0,
+          remaining_minutes: 300,
+          required_weekly_hours: null,
+          above_35_hours: false,
+          class_ids: [1],
+        },
+      ],
+    }))
+    renderWithRouter(<Progression />)
+
+    await screen.findByTestId('expand-class-2')
+    await user.click(screen.getByRole('tab', { name: /Professores/i }))
+    const row = await screen.findByTestId('progression-teacher-6')
+    expect(row).toHaveTextContent('Sem dias letivos')
+    expect(row).not.toHaveTextContent('—')
   })
 
   it('authorizes more days for a class at risk with the class id payload', async () => {

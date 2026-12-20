@@ -73,6 +73,18 @@ function paceText(requiredWeeklyHours, noSchoolDays) {
     : '—'
 }
 
+function HoursSummary({ item }) {
+  return (
+    <>
+      <span>
+        {formatHours(item.total_minutes)} do ano · {formatHours(item.executed_minutes)} dadas ·{' '}
+        {formatHours(item.remaining_minutes)} por dar
+      </span>
+      {item.missing_minutes != null && <> · Em falta: {formatHours(item.missing_minutes)}</>}
+    </>
+  )
+}
+
 function RiskBadge({ status }) {
   return (
     <CBadge color={RISK_COLORS[status] ?? 'secondary'}>
@@ -129,9 +141,7 @@ function ModuleProgress({ module }) {
       <div className="fw-semibold">{module.module_name}</div>
       <div className="text-muted">{teacherLabel}</div>
       <div>
-        {formatHours(module.total_minutes)} do ano · {formatHours(module.executed_minutes)} dadas ·{' '}
-        {formatHours(module.remaining_minutes)} por dar
-        {module.missing_minutes != null && <> · Em falta: {formatHours(module.missing_minutes)}</>}
+        <HoursSummary item={module} />
       </div>
     </div>
   )
@@ -143,9 +153,7 @@ function SubjectProgress({ subject }) {
       <div className="fw-semibold">
         {subject.subject_name}{' '}
         <span className="text-muted fw-normal small">
-          {formatHours(subject.total_minutes)} do ano · {formatHours(subject.executed_minutes)} dadas ·{' '}
-          {formatHours(subject.remaining_minutes)} por dar
-          {subject.missing_minutes != null && <> · Em falta: {formatHours(subject.missing_minutes)}</>}
+          <HoursSummary item={subject} />
         </span>
       </div>
       <div className="mt-1">
@@ -207,13 +215,8 @@ function ClassTable({ classes, expandedClassId, onToggle, isAuthorizing, onAutho
                 </CTableDataCell>
                 <CTableDataCell className="small">
                   <div>
-                    {formatHours(classItem.total_minutes)} do ano ·{' '}
-                    {formatHours(classItem.executed_minutes)} dadas ·{' '}
-                    {formatHours(classItem.remaining_minutes)} por dar
+                    <HoursSummary item={classItem} />
                   </div>
-                  {classItem.missing_minutes != null && (
-                    <div className="text-muted">Em falta: {formatHours(classItem.missing_minutes)}</div>
-                  )}
                 </CTableDataCell>
                 <CTableDataCell className="small">
                   <PaceSummary classItem={classItem} />
@@ -259,13 +262,8 @@ function ClassCards({ classes, isAuthorizing, onAuthorize }) {
             <CauseList causes={classItem.risk_causes} />
             <div className="small mt-2">
               <div>
-                {formatHours(classItem.total_minutes)} do ano ·{' '}
-                {formatHours(classItem.executed_minutes)} dadas ·{' '}
-                {formatHours(classItem.remaining_minutes)} por dar
+                <HoursSummary item={classItem} />
               </div>
-              {classItem.missing_minutes != null && (
-                <div className="text-muted">Em falta: {formatHours(classItem.missing_minutes)}</div>
-              )}
               <PaceSummary classItem={classItem} />
             </div>
             <div className="my-2">
@@ -310,7 +308,10 @@ function TeacherList({ teachers }) {
             <CTableDataCell>{formatHours(teacher.executed_minutes)}</CTableDataCell>
             <CTableDataCell>{formatHours(teacher.remaining_minutes)}</CTableDataCell>
             <CTableDataCell>
-              {paceText(teacher.required_weekly_hours, false)}
+              {paceText(
+                teacher.required_weekly_hours,
+                teacher.required_weekly_hours == null && teacher.remaining_minutes > 0,
+              )}
               {teacher.above_35_hours && (
                 <> <CBadge color="info">Acima de 35 h/sem</CBadge></>
               )}
@@ -420,7 +421,9 @@ function Progression() {
         </CTabList>
         <CCard className="border-0 shadow-sm">
           <CCardBody>
-            {activeTab === 'classes' ? (
+            {data?.school_year_id == null ? (
+              <StatePanel state="empty" title="Não há um ano letivo ativo." />
+            ) : activeTab === 'classes' ? (
               classes.length === 0 ? (
                 <StatePanel state="empty" title="Ainda não há turmas com módulos." />
               ) : isDesktop ? (
