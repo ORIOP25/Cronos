@@ -4,13 +4,17 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.services import class_service, external_codes, resource_removal
+from app.services import building_service, class_service, external_codes, resource_removal
 from app.services.room_type_service import resolve_active_room_type
 from app.services.scheduler_state_service import record_scheduler_change
 
 
 def _room_snapshot(room: models.Room) -> dict:
-    return {"room_type_id": room.room_type_id, "capacity": room.capacity}
+    return {
+        "room_type_id": room.room_type_id,
+        "capacity": room.capacity,
+        "building_id": room.building_id,
+    }
 
 
 async def _room_with_type(
@@ -54,12 +58,14 @@ async def create_room(
     changed_by_membership_id: int | None = None,
 ):
     room_type = await resolve_active_room_type(db, organization_id, item.room_type_id)
+    building = await building_service.resolve_building(db, organization_id, item.building_id)
     await external_codes.ensure_code_free(db, models.Room, organization_id, item.external_code)
     db_item = models.Room(
         name=item.name,
         external_code=item.external_code,
         room_type_id=room_type.id,
         capacity=item.capacity,
+        building_id=building.id,
         organization_id=organization_id,
     )
     db.add(db_item)
@@ -105,6 +111,17 @@ async def update_room(
 
     before = _room_snapshot(room)
     update_data = room_in.model_dump(exclude_unset=True)
+    if "building_id" in update_data:
+        if update_data["building_id"] is None:
+            raise AppError(
+                kind="validation",
+                code="bad_request",
+                detail="Room building cannot be empty.",
+            )
+        building = await building_service.resolve_building(
+            db, organization_id, update_data["building_id"]
+        )
+        update_data["building_id"] = building.id
     if room_type is not None:
         update_data["room_type_id"] = room_type.id
     if "external_code" in update_data:

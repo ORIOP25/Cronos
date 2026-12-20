@@ -525,11 +525,107 @@ ExternalCode = Annotated[
 ]
 
 
+# --- EDIFÍCIOS E DIAS DA TURMA NOUTRO EDIFÍCIO (M08, M09) ---
+def _strip_building_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Este campo não pode ficar vazio.")
+    return stripped
+
+
+class BuildingBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    code: str = Field(..., min_length=1, max_length=20)
+    has_own_grid: bool = True
+    sort_order: int = Field(default=0, ge=0)
+
+
+class BuildingCreate(BuildingBase):
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("name", "code")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        stripped = _strip_building_text(value)
+        if stripped is None:
+            raise ValueError("Este campo não pode ficar vazio.")
+        return stripped
+
+
+class BuildingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    code: str | None = Field(None, min_length=1, max_length=20)
+    has_own_grid: bool | None = None
+    sort_order: int | None = Field(None, ge=0)
+
+    @field_validator("name", "code")
+    @classmethod
+    def strip_optional_text(cls, value: str | None) -> str | None:
+        return _strip_building_text(value)
+
+
+class BuildingRead(BuildingBase):
+    id: int
+    organization_id: int
+    model_config = model_config
+
+
+def _validate_date_window(valid_from: date | None, valid_until: date | None) -> None:
+    if valid_from is not None and valid_until is not None and valid_until < valid_from:
+        raise ValueError(END_BEFORE_START_MESSAGE)
+
+
+class ClassBuildingDayBase(BaseModel):
+    building_id: int = Field(..., ge=1)
+    weekday: int = Field(..., ge=0, le=6, description="0=Segunda, 6=Domingo")
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        _validate_date_window(self.valid_from, self.valid_until)
+        return self
+
+
+class ClassBuildingDayCreate(ClassBuildingDayBase):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ClassBuildingDayUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    building_id: int | None = Field(None, ge=1)
+    weekday: int | None = Field(None, ge=0, le=6, description="0=Segunda, 6=Domingo")
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        _validate_date_window(self.valid_from, self.valid_until)
+        return self
+
+
+class ClassBuildingDayRead(ClassBuildingDayBase):
+    id: int
+    organization_id: int
+    class_id: int
+    model_config = model_config
+
+
 # --- Class (Turma) ---
 class ClassBase(BaseModel):
     name: str
     size: int = Field(default=25, gt=0, description=DESC_CLASS_SIZE)
     external_code: ExternalCode = None
+    building_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Edifício da turma. Omitido usa o primeiro edifício da escola.",
+    )
 
 
 class ClassCreateInCourse(ClassBase):
@@ -555,6 +651,9 @@ class ClassUpdateInCourse(BaseModel):
         None,
         description="Sala da turma (id de uma sala). Nulo = Automática; ausente = sem mudança.",
     )
+    building_id: int | None = Field(
+        None, ge=1, description="Edifício da turma. Só altera as aulas futuras."
+    )
 
     @model_validator(mode="after")
     def validate_year_window_if_present(self):
@@ -576,6 +675,7 @@ class ClassRead(ClassBase):
     end_year: int
     is_archived: bool = False
     home_room_id: int | None = None
+    building_id: int
     model_config = model_config
 
 
@@ -706,6 +806,11 @@ class RoomBase(BaseModel):
     room_type_id: int | None = Field(None, description="Tipo de sala da escola")
     capacity: int = Field(30, gt=0)
     external_code: ExternalCode = None
+    building_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Edifício da sala. Omitido usa o primeiro edifício da escola.",
+    )
 
 
 class RoomCreate(RoomBase):
@@ -719,6 +824,7 @@ class RoomUpdate(BaseModel):
     room_type_id: int | None = None
     capacity: int | None = Field(None, gt=0)
     external_code: ExternalCode = None
+    building_id: int | None = Field(None, ge=1)
 
 
 class HomeClassRef(BaseModel):
@@ -743,6 +849,7 @@ class RoomRead(RoomBase):
     room_type: RoomTypeRef | None = None
     home_classes: list[HomeClassRef] = []
     is_archived: bool = False
+    building_id: int
     model_config = model_config
 
 
@@ -1513,6 +1620,9 @@ class OrganizationGridSettingsUpsert(BaseModel):
     lunch_window_start: time | None = Field(None, description=DESC_LUNCH_START)
     lunch_window_end: time | None = Field(None, description=DESC_LUNCH_END)
     lunch_min_duration_minutes: int | None = Field(None, ge=1, description=DESC_LUNCH_MIN)
+    travel_minutes: int | None = Field(
+        None, ge=0, description="Minutos entre edifícios (F3-D13); por omissão 30."
+    )
 
     @staticmethod
     def _validate_lunch_inputs(start: time | None, end: time | None, minimum: int | None) -> None:
@@ -1534,6 +1644,7 @@ class OrganizationGridSettingsRead(BaseModel):
     lunch_window_start: time | None = None
     lunch_window_end: time | None = None
     lunch_min_duration_minutes: int | None = None
+    travel_minutes: int = 30
 
     model_config = ConfigDict(from_attributes=True)
 

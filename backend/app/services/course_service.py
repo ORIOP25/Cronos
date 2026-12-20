@@ -4,7 +4,7 @@ from sqlalchemy.orm import selectinload, with_loader_criteria
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.services import resource_removal
+from app.services import building_service, resource_removal
 from app.services.scheduler_state_service import record_scheduler_change
 
 # As disciplinas do curso com o tipo de sala da escola, em bloco.
@@ -173,6 +173,7 @@ async def create_course(
 
     # 4. Criar Turmas Automaticamente
     # Agora que já temos o ID do curso (pós-flush), podemos criar as turmas
+    default_building = await building_service.resolve_building(db, organization_id, None)
     for cls_conf in item.classes_config:
         start_short = cls_conf.start_year % 100
         end_short = cls_conf.end_year % 100
@@ -186,6 +187,7 @@ async def create_course(
             grade_level=cls_conf.grade_level,
             start_year=cls_conf.start_year,
             end_year=cls_conf.end_year,
+            building_id=default_building.id,
         )
         db.add(new_class)
 

@@ -65,6 +65,14 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "room_type_fixed": {
         "message": "O tipo Normal é fixo: não pode mudar de nome nem ser removido.",
     },
+    "building_code_taken": {"message": "Já existe um edifício com este código."},
+    "building_name_taken": {"message": "Já existe um edifício com este nome."},
+    "building_last": {"message": "A escola tem de manter pelo menos um edifício."},
+    "building_day_overlap": {
+        "message": (
+            "Já existe outro horário de edifício para esta turma e dia da semana neste período."
+        ),
+    },
     "home_room_capacity": {
         "message": "A sala da turma não tem lugares para todos os alunos da turma.",
     },

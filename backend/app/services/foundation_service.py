@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.domain.timetable import BreakOverride, TimetableConfigError, build_daily_slots
-from app.services import internship_flow_service, room_type_service, settings_service
+from app.services import (
+    building_service,
+    internship_flow_service,
+    room_type_service,
+    settings_service,
+)
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
@@ -341,6 +346,9 @@ class FoundationService:
             ),
             changed_by_membership_id=membership_id,
         )
+
+        # 1b. Every school has at least one building before its first grid (F3-D02).
+        await building_service.ensure_default_building(self.db, organization_id)
 
         # 2. Generate and save grid
         grid_command = schemas.GridConfigurationCommand(

@@ -15,6 +15,7 @@ from app.scheduler.domain.grid_versions import (
     build_grid_configuration,
     select_effective_grid_version,
 )
+from app.services import building_service
 
 
 @dataclass(frozen=True)
@@ -152,10 +153,15 @@ async def _default_effective_date(db: AsyncSession, organization_id: int) -> dat
 
 
 async def get_active_grid_version(
-    db: AsyncSession, organization_id: int
+    db: AsyncSession, organization_id: int, building_id: int | None = None
 ) -> models.GridVersion | None:
     versions = await list_grid_versions(db, organization_id)
-    actives = [version for version in versions if version.state == models.GridVersionState.ACTIVE]
+    actives = [
+        version
+        for version in versions
+        if version.state == models.GridVersionState.ACTIVE
+        and (building_id is None or version.building_id == building_id)
+    ]
     if not actives:
         return None
     return max(actives, key=lambda version: (version.effective_date, version.id))
@@ -265,13 +271,16 @@ async def ensure_active_grid_version(
     db: AsyncSession,
     organization_id: int,
     effective_date: date | None = None,
+    building_id: int | None = None,
 ) -> models.GridVersion:
-    """Return the active version, creating the initial one when absent."""
-    version = await get_active_grid_version(db, organization_id)
+    """Return the active version of a building, creating the initial one when absent."""
+    building = await building_service.resolve_building(db, organization_id, building_id)
+    version = await get_active_grid_version(db, organization_id, building_id=building.id)
     if version is not None:
         return version
     version = models.GridVersion(
         organization_id=organization_id,
+        building_id=building.id,
         effective_date=effective_date or await _default_effective_date(db, organization_id),
         state=models.GridVersionState.ACTIVE,
         configuration_json=None,

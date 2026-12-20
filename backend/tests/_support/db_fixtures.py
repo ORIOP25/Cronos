@@ -413,6 +413,24 @@ async def create_org_and_user(
 
         await room_type_service.ensure_initial_room_types(db_session, org.id)
 
+    async def _ensure_building(org: models.Organization) -> None:
+        existing = await db_session.scalar(
+            _sel(models.SchoolBuilding.id)
+            .where(models.SchoolBuilding.organization_id == org.id)
+            .limit(1)
+        )
+        if existing is None:
+            db_session.add(
+                models.SchoolBuilding(
+                    organization_id=org.id,
+                    name="Edifício 1",
+                    code="E1",
+                    has_own_grid=True,
+                    sort_order=0,
+                )
+            )
+            await db_session.flush()
+
     # Verificar se user já existe
     existing_user = (
         await db_session.execute(
@@ -431,6 +449,7 @@ async def create_org_and_user(
             membership = await _ensure_membership(org, existing_user)
             await _ensure_legal_acceptance(org, membership)
             await _ensure_room_types(org)
+            await _ensure_building(org)
         return org, existing_user
 
     # Verificar se org já existe
@@ -468,6 +487,7 @@ async def create_org_and_user(
     membership = await _ensure_membership(org, user)
     await _ensure_legal_acceptance(org, membership)
     await _ensure_room_types(org)
+    await _ensure_building(org)
     return org, user
 
 

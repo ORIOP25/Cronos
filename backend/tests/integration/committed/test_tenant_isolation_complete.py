@@ -303,3 +303,99 @@ async def test_teacher_lunch_preference_isolated_between_orgs(
     await _set_tenant(org_a.id)
     rows = (await runtime_db_session.scalars(select(models.TeacherLunchPreference))).all()
     assert [(row.teacher_id, row.weekday) for row in rows] == [(teacher_a.id, 0)]
+
+
+async def test_school_building_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "building")
+    building_a = await db_session.scalar(
+        select(models.SchoolBuilding).where(models.SchoolBuilding.organization_id == org_a.id)
+    )
+    building_b = await db_session.scalar(
+        select(models.SchoolBuilding).where(models.SchoolBuilding.organization_id == org_b.id)
+    )
+    assert building_a is not None and building_b is not None
+
+    async def _set_tenant(organization_id: int) -> None:
+        await runtime_db_session.execute(
+            text("SELECT set_config('app.current_organization_id', :org, true)"),
+            {"org": str(organization_id)},
+        )
+
+    await _set_tenant(org_b.id)
+    visible = (await runtime_db_session.scalars(select(models.SchoolBuilding))).all()
+    assert [(row.id, row.organization_id) for row in visible] == [(building_b.id, org_b.id)]
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.SchoolBuilding(
+                organization_id=org_a.id,
+                name="Outra Escola",
+                code="OE",
+                has_own_grid=True,
+                sort_order=2,
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_tenant(org_a.id)
+    visible_a = (await runtime_db_session.scalars(select(models.SchoolBuilding))).all()
+    assert [(row.id, row.organization_id) for row in visible_a] == [(building_a.id, org_a.id)]
+
+
+async def test_class_building_day_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "building_day")
+    building_a = await db_session.scalar(
+        select(models.SchoolBuilding).where(models.SchoolBuilding.organization_id == org_a.id)
+    )
+    course = models.Course(organization_id=org_a.id, name="Curso Isolado", abbreviation="CISO")
+    db_session.add(course)
+    await db_session.flush()
+    school_class = models.Class(
+        organization_id=org_a.id,
+        name="Turma Isolada",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=course.id,
+        building_id=building_a.id,
+    )
+    db_session.add(school_class)
+    await db_session.flush()
+    db_session.add(
+        models.ClassBuildingDay(
+            organization_id=org_a.id,
+            class_id=school_class.id,
+            building_id=building_a.id,
+            weekday=2,
+        )
+    )
+    await db_session.commit()
+
+    async def _set_tenant(organization_id: int) -> None:
+        await runtime_db_session.execute(
+            text("SELECT set_config('app.current_organization_id', :org, true)"),
+            {"org": str(organization_id)},
+        )
+
+    await _set_tenant(org_b.id)
+    assert (await runtime_db_session.scalars(select(models.ClassBuildingDay))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.ClassBuildingDay(
+                organization_id=org_a.id,
+                class_id=school_class.id,
+                building_id=building_a.id,
+                weekday=3,
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_tenant(org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.ClassBuildingDay))).all()
+    assert [(row.class_id, row.weekday) for row in rows] == [(school_class.id, 2)]
