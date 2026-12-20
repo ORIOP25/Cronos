@@ -11,11 +11,7 @@ from app import models, schemas
 from app.config import settings
 from app.schemas import TeacherAvailabilityRead
 from app.services import timeslot_service
-from tests._support.db_fixtures import (
-    create_teacher_profile,
-    create_teacher_user,
-    seed_building,
-)
+from tests._support.db_fixtures import create_teacher_profile, create_teacher_user
 
 pytestmark = pytest.mark.postgresql
 
@@ -423,10 +419,8 @@ async def test_turning_alternation_off_removes_week_two_rows_of_every_version(
     teacher = await _teacher(db_session, "Alternation Off")
     teacher_id = teacher.id
     organization_id = await _org_id(db_session)
-    polo = await seed_building(db_session, organization_id, name="Polo Alternância", code="PALT")
     future = models.GridVersion(
         organization_id=organization_id,
-        building_id=polo.id,
         effective_date=date(2030, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )

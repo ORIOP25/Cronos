@@ -18,7 +18,6 @@ from tests._support.db_fixtures import (
     create_org_and_user,
     create_teacher_profile,
     get_school_room_type_id,
-    seed_building,
 )
 
 API = settings.API_V1_STR
@@ -895,10 +894,8 @@ async def test_bulk_import_commit_keeps_every_day_and_counts_each_class_once(
     other = await _seed_class(db_session, name="Outra Turma", abbreviation="OUT")
 
     other_block = blocks[0]["id"]
-    future_building = await seed_building(db_session, 1, name="Polo Importação", code="PIMP")
     future_version = models.GridVersion(
         organization_id=1,
-        building_id=future_building.id,
         effective_date=date(2030, 1, 1),
         state=models.GridVersionState.ACTIVE,
     )

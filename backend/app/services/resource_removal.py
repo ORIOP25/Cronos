@@ -100,7 +100,7 @@ async def room_has_history(db: AsyncSession, organization_id: int, room_id: int)
 
 
 # --- BUILDINGS (F3-D07) ---
-def _future_lessons_of_building(organization_id: int, building_id: int):
+def _future_published_lessons(organization_id: int, building_id: int, today: date):
     lesson = scheduler_models.SchedulerLessonV1
     version = scheduler_models.SchedulerVersionV1
     assignment = scheduler_models.CurricularAssignment
@@ -127,8 +127,80 @@ def _future_lessons_of_building(organization_id: int, building_id: int):
         .where(
             lesson.organization_id == organization_id,
             version.status == "ACTIVE",
-            lesson.school_date >= date.today(),
+            lesson.school_date >= today,
             or_(
+                models.Class.building_id == building_id,
+                models.Room.building_id == building_id,
+            ),
+        )
+    )
+
+
+def _future_operational_blocks(organization_id: int, building_id: int, today: date):
+    block = models.OperationalScheduleBlock
+    return (
+        select(block.id)
+        .join(
+            models.Timeslot,
+            (models.Timeslot.id == block.timeslot_id)
+            & (models.Timeslot.organization_id == organization_id),
+        )
+        .outerjoin(
+            models.GridVersion,
+            (models.GridVersion.id == models.Timeslot.grid_version_id)
+            & (models.GridVersion.organization_id == organization_id),
+        )
+        .join(
+            models.Class,
+            (models.Class.id == block.class_id) & (models.Class.organization_id == organization_id),
+        )
+        .outerjoin(
+            models.Room,
+            (models.Room.id == block.room_id) & (models.Room.organization_id == organization_id),
+        )
+        .where(
+            block.organization_id == organization_id,
+            block.date >= today,
+            block.status == _ACTIVE_OPERATIONAL,
+            or_(
+                models.GridVersion.building_id == building_id,
+                models.Class.building_id == building_id,
+                models.Room.building_id == building_id,
+            ),
+        )
+    )
+
+
+def _future_lesson_occurrences(organization_id: int, building_id: int, today: date):
+    occurrence = models.LessonOccurrence
+    return (
+        select(occurrence.id)
+        .outerjoin(
+            models.Timeslot,
+            (models.Timeslot.id == occurrence.planned_timeslot_id)
+            & (models.Timeslot.organization_id == organization_id),
+        )
+        .outerjoin(
+            models.GridVersion,
+            (models.GridVersion.id == models.Timeslot.grid_version_id)
+            & (models.GridVersion.organization_id == organization_id),
+        )
+        .outerjoin(
+            models.Class,
+            (models.Class.id == occurrence.class_id)
+            & (models.Class.organization_id == organization_id),
+        )
+        .outerjoin(
+            models.Room,
+            (models.Room.id == occurrence.planned_room_id)
+            & (models.Room.organization_id == organization_id),
+        )
+        .where(
+            occurrence.organization_id == organization_id,
+            occurrence.is_active.is_(True),
+            occurrence.date >= today,
+            or_(
+                models.GridVersion.building_id == building_id,
                 models.Class.building_id == building_id,
                 models.Room.building_id == building_id,
             ),
@@ -138,6 +210,9 @@ def _future_lessons_of_building(organization_id: int, building_id: int):
 
 async def building_usage(db: AsyncSession, organization_id: int, building_id: int) -> list[str]:
     """References that prevent removing a building (classes, rooms, future lessons)."""
+    from app.services import grid_version_service
+
+    today = await grid_version_service.school_today(db, organization_id)
     checks = (
         (
             "classes",
@@ -167,10 +242,14 @@ async def building_usage(db: AsyncSession, organization_id: int, building_id: in
                 models.GridVersion.building_id == building_id,
             ),
         ),
-        ("future_lessons", _future_lessons_of_building(organization_id, building_id)),
+        ("future_lessons", _future_published_lessons(organization_id, building_id, today)),
+        ("future_lessons", _future_operational_blocks(organization_id, building_id, today)),
+        ("future_lessons", _future_lesson_occurrences(organization_id, building_id, today)),
     )
     reasons = []
     for reason, statement in checks:
+        if reason in reasons:
+            continue
         if await db.scalar(statement.limit(1)) is not None:
             reasons.append(reason)
     return reasons

@@ -526,6 +526,15 @@ ExternalCode = Annotated[
 
 
 # --- EDIFÍCIOS E DIAS DA TURMA NOUTRO EDIFÍCIO (M08, M09) ---
+def _strip_building_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Este campo não pode ficar vazio.")
+    return stripped
+
+
 class BuildingBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     code: str = Field(..., min_length=1, max_length=20)
@@ -536,6 +545,14 @@ class BuildingBase(BaseModel):
 class BuildingCreate(BuildingBase):
     model_config = ConfigDict(extra="forbid")
 
+    @field_validator("name", "code")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        stripped = _strip_building_text(value)
+        if stripped is None:
+            raise ValueError("Este campo não pode ficar vazio.")
+        return stripped
+
 
 class BuildingUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -544,6 +561,11 @@ class BuildingUpdate(BaseModel):
     code: str | None = Field(None, min_length=1, max_length=20)
     has_own_grid: bool | None = None
     sort_order: int | None = Field(None, ge=0)
+
+    @field_validator("name", "code")
+    @classmethod
+    def strip_optional_text(cls, value: str | None) -> str | None:
+        return _strip_building_text(value)
 
 
 class BuildingRead(BuildingBase):
@@ -600,7 +622,9 @@ class ClassBase(BaseModel):
     size: int = Field(default=25, gt=0, description=DESC_CLASS_SIZE)
     external_code: ExternalCode = None
     building_id: int | None = Field(
-        default=None, description="Edifício da turma. Omitido usa o primeiro edifício da escola."
+        default=None,
+        ge=1,
+        description="Edifício da turma. Omitido usa o primeiro edifício da escola.",
     )
 
 
@@ -628,7 +652,7 @@ class ClassUpdateInCourse(BaseModel):
         description="Sala da turma (id de uma sala). Nulo = Automática; ausente = sem mudança.",
     )
     building_id: int | None = Field(
-        None, description="Edifício da turma. Só altera as aulas futuras."
+        None, ge=1, description="Edifício da turma. Só altera as aulas futuras."
     )
 
     @model_validator(mode="after")
@@ -783,7 +807,9 @@ class RoomBase(BaseModel):
     capacity: int = Field(30, gt=0)
     external_code: ExternalCode = None
     building_id: int | None = Field(
-        default=None, description="Edifício da sala. Omitido usa o primeiro edifício da escola."
+        default=None,
+        ge=1,
+        description="Edifício da sala. Omitido usa o primeiro edifício da escola.",
     )
 
 
@@ -798,7 +824,7 @@ class RoomUpdate(BaseModel):
     room_type_id: int | None = None
     capacity: int | None = Field(None, gt=0)
     external_code: ExternalCode = None
-    building_id: int | None = None
+    building_id: int | None = Field(None, ge=1)
 
 
 class HomeClassRef(BaseModel):

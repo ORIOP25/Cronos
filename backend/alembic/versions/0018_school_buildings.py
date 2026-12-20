@@ -3,7 +3,8 @@
 Creates ``school_building`` and ``class_building_day`` with forced RLS and
 composite tenant foreign keys. Every existing school receives the default
 ``Edifício 1`` (``E1``); grid versions, rooms and classes point at it, and the
-ACTIVE/PENDING grid-version uniqueness becomes per building. Adds
+ACTIVE/PENDING grid-version uniqueness becomes per building (ACTIVE by
+effective date, so date-effective history keeps working). Adds
 ``organization_grid_settings.travel_minutes`` with the school default of 30.
 
 The triggers fill an omitted ``building_id`` with the school's first building
@@ -62,8 +63,11 @@ BEGIN
   RETURN found_id;
 END;
 $$;
+REVOKE ALL ON FUNCTION app_security.default_building_id(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_security.default_building_id(integer) TO cronos_app;
 
+-- ponytail: drop trg_fn_default_building_id in S9/S12 once
+-- grid_change_service.py and all writers pass building_id explicitly.
 CREATE FUNCTION app_security.trg_fn_default_building_id()
     RETURNS trigger
     LANGUAGE plpgsql
@@ -76,28 +80,8 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+REVOKE ALL ON FUNCTION app_security.trg_fn_default_building_id() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_security.trg_fn_default_building_id() TO cronos_app;
-"""
-
-SINGLE_ACTIVE_GRID_SQL = """
-CREATE FUNCTION app_security.trg_fn_grid_version_single_active()
-    RETURNS trigger
-    LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog', 'public'
-    AS $$
-BEGIN
-  IF NEW.state = 'ACTIVE' THEN
-    UPDATE public.grid_version
-    SET state = 'REJECTED'
-    WHERE organization_id = NEW.organization_id
-      AND building_id = NEW.building_id
-      AND id <> NEW.id
-      AND state = 'ACTIVE';
-  END IF;
-  RETURN NEW;
-END;
-$$;
-GRANT EXECUTE ON FUNCTION app_security.trg_fn_grid_version_single_active() TO cronos_app;
 """
 
 
@@ -227,6 +211,44 @@ def _create_default_building_triggers() -> None:
         )
 
 
+def _deduplicate_grid_versions() -> None:
+    """Keep the newest duplicate and reject older ones before adding unique indexes."""
+    op.execute(
+        """
+        WITH ranked AS (
+            SELECT id,
+                   row_number() OVER (
+                       PARTITION BY organization_id, building_id, effective_date
+                       ORDER BY id DESC
+                   ) AS position
+            FROM public.grid_version
+            WHERE state = 'ACTIVE'
+        )
+        UPDATE public.grid_version AS version
+        SET state = 'REJECTED'
+        FROM ranked
+        WHERE version.id = ranked.id AND ranked.position > 1
+        """
+    )
+    op.execute(
+        """
+        WITH ranked AS (
+            SELECT id,
+                   row_number() OVER (
+                       PARTITION BY organization_id, building_id
+                       ORDER BY id DESC
+                   ) AS position
+            FROM public.grid_version
+            WHERE state = 'PENDING'
+        )
+        UPDATE public.grid_version AS version
+        SET state = 'REJECTED'
+        FROM ranked
+        WHERE version.id = ranked.id AND ranked.position > 1
+        """
+    )
+
+
 def upgrade() -> None:
     _create_building_table()
     _seed_default_buildings()
@@ -238,19 +260,20 @@ def upgrade() -> None:
         sa.Column("travel_minutes", sa.Integer(), server_default=sa.text("30"), nullable=False),
     )
     op.create_check_constraint(TRAVEL_CHECK, "organization_grid_settings", "travel_minutes >= 0")
-    for name, state in ((ACTIVE_INDEX, "ACTIVE"), (PENDING_INDEX, "PENDING")):
-        op.create_index(
-            name,
-            "grid_version",
-            ["organization_id", "building_id"],
-            unique=True,
-            postgresql_where=sa.text(f"state = '{state}'"),
-        )
-    op.execute(SINGLE_ACTIVE_GRID_SQL)
-    op.execute(
-        "CREATE TRIGGER trg_grid_version_single_active "
-        "BEFORE UPDATE OF state ON public.grid_version FOR EACH ROW "
-        "EXECUTE FUNCTION app_security.trg_fn_grid_version_single_active()"
+    _deduplicate_grid_versions()
+    op.create_index(
+        ACTIVE_INDEX,
+        "grid_version",
+        ["organization_id", "building_id", "effective_date"],
+        unique=True,
+        postgresql_where=sa.text("state = 'ACTIVE'"),
+    )
+    op.create_index(
+        PENDING_INDEX,
+        "grid_version",
+        ["organization_id", "building_id"],
+        unique=True,
+        postgresql_where=sa.text("state = 'PENDING'"),
     )
     _create_default_building_triggers()
 
@@ -269,8 +292,6 @@ def downgrade() -> None:
             "building."
         )
 
-    op.execute("DROP TRIGGER trg_grid_version_single_active ON public.grid_version")
-    op.execute("DROP FUNCTION app_security.trg_fn_grid_version_single_active()")
     for table in BUILDING_TABLES:
         op.execute(f"DROP TRIGGER trg_{table}_default_building ON public.{table}")
     op.execute("DROP FUNCTION app_security.trg_fn_default_building_id()")

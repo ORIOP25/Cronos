@@ -37,10 +37,10 @@ def date_ranges_overlap(
 def resolve_class_building_id(
     class_building_id: int,
     days,
-    weekday: int,
     on_date: date,
 ) -> int:
     """Building of a class on a date: the matching day row, else its own building."""
+    weekday = on_date.weekday()
     for day in days:
         if day.weekday != weekday:
             continue
@@ -92,6 +92,7 @@ async def _lock_organization(db: AsyncSession, organization_id: int) -> None:
 
 async def ensure_default_building(db: AsyncSession, organization_id: int) -> models.SchoolBuilding:
     """Return the school's first building, creating Edifício 1 when none exists."""
+    await _lock_organization(db, organization_id)
     building = await db.scalar(
         select(models.SchoolBuilding)
         .where(models.SchoolBuilding.organization_id == organization_id)
@@ -297,13 +298,16 @@ async def delete_building(
 
 
 # --- CLASS BUILDING DAYS ---
-async def _get_class(db: AsyncSession, organization_id: int, class_id: int) -> models.Class:
-    db_class = await db.scalar(
-        select(models.Class).where(
-            models.Class.id == class_id,
-            models.Class.organization_id == organization_id,
-        )
+async def _get_class(
+    db: AsyncSession, organization_id: int, class_id: int, *, for_update: bool = False
+) -> models.Class:
+    query = select(models.Class).where(
+        models.Class.id == class_id,
+        models.Class.organization_id == organization_id,
     )
+    if for_update:
+        query = query.with_for_update()
+    db_class = await db.scalar(query)
     if db_class is None:
         raise _not_found(
             f"Class {class_id} was not found in organization {organization_id}.",
@@ -395,7 +399,7 @@ async def create_class_building_day(
     data: schemas.ClassBuildingDayCreate,
     changed_by_membership_id: int | None = None,
 ) -> models.ClassBuildingDay:
-    await _get_class(db, organization_id, class_id)
+    await _get_class(db, organization_id, class_id, for_update=True)
     building = await resolve_building(db, organization_id, data.building_id)
     await _ensure_no_overlap(
         db,
@@ -437,7 +441,7 @@ async def update_class_building_day(
     data: schemas.ClassBuildingDayUpdate,
     changed_by_membership_id: int | None = None,
 ) -> models.ClassBuildingDay:
-    await _get_class(db, organization_id, class_id)
+    await _get_class(db, organization_id, class_id, for_update=True)
     day = await _get_day(db, organization_id, class_id, day_id)
     update_data = data.model_dump(exclude_unset=True)
     for required in ("building_id", "weekday"):

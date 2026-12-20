@@ -4,7 +4,6 @@ from sqlalchemy import select
 
 from app import models, schemas
 from app.services import grid_version_service, settings_service, timeslot_service
-from tests._support.db_fixtures import seed_building
 
 
 async def _create_org(db_session) -> models.Organization:
@@ -80,30 +79,18 @@ async def test_regeneration_stores_overrides_in_the_active_version(db_session):
 
 async def test_resolution_uses_effective_dates_and_hides_pending_versions(db_session):
     organization = await _create_org(db_session)
-    older_building = await seed_building(
-        db_session, organization.id, name="Polo 2025", code="GRID25"
-    )
-    newer_building = await seed_building(
-        db_session, organization.id, name="Polo 2026", code="GRID26", sort_order=2
-    )
-    pending_building = await seed_building(
-        db_session, organization.id, name="Polo 2026B", code="GRIDP", sort_order=3
-    )
     older = models.GridVersion(
         organization_id=organization.id,
-        building_id=older_building.id,
         effective_date=date(2025, 9, 15),
         state=models.GridVersionState.ACTIVE,
     )
     newer = models.GridVersion(
         organization_id=organization.id,
-        building_id=newer_building.id,
         effective_date=date(2026, 1, 5),
         state=models.GridVersionState.ACTIVE,
     )
     pending = models.GridVersion(
         organization_id=organization.id,
-        building_id=pending_building.id,
         effective_date=date(2026, 3, 2),
         state=models.GridVersionState.PENDING,
     )

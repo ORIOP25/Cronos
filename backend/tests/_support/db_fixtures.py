@@ -491,27 +491,6 @@ async def create_org_and_user(
     return org, user
 
 
-async def seed_building(
-    db_session: AsyncSession,
-    organization_id: int,
-    *,
-    name: str,
-    code: str,
-    sort_order: int = 1,
-) -> models.SchoolBuilding:
-    """Create an extra building for tests that need a second grid or class site."""
-    building = models.SchoolBuilding(
-        organization_id=organization_id,
-        name=name,
-        code=code,
-        has_own_grid=True,
-        sort_order=sort_order,
-    )
-    db_session.add(building)
-    await db_session.flush()
-    return building
-
-
 async def get_school_room_type_id(db_session: AsyncSession, organization_id: int, name: str) -> int:
     """Return a seeded room-type ID for a direct model fixture."""
     room_type_id = await db_session.scalar(

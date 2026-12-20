@@ -1461,6 +1461,7 @@ class GridVersion(Base):
             "uq_grid_version_active_org_building",
             "organization_id",
             "building_id",
+            "effective_date",
             unique=True,
             postgresql_where=text("state = 'ACTIVE'"),
         ),
