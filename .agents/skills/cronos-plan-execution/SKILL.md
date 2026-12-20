@@ -11,7 +11,7 @@ Do not add rules that are stricter than [AGENTS.md](../../../AGENTS.md) or this 
 
 ## 1. Preflight (at most 15 minutes)
 
-1. Reuse the permanent worktree `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) across slices and groups: run `git fetch origin main` then `git checkout -B <new-branch> origin/main` after each merge. Create a temporary auxiliary worktree only for a concurrent lane, and reuse a single detached `.claude/worktrees/proof-runner` worktree (`git checkout --detach <sha>`, removed at group closeout) for broad proofs so its warm Docker stack stays warm across slices. Run frontend-only slices in `program-runner` when it is idle so Vitest uses the real `frontend/node_modules` rather than a Windows directory junction. Never work in a checkout another session uses.
+1. Reuse the permanent worktree `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) across slices and groups: run `git fetch origin main` then `git checkout -B <new-branch> origin/main` after each merge. Create a temporary auxiliary worktree only for a concurrent lane or broad proof. Run frontend-only slices in `program-runner` when it is idle so Vitest uses the real `frontend/node_modules` rather than a Windows directory junction. Never work in a checkout another session uses.
 2. Prepare the worktree once: the runner `setup` for the scopes you need, and the local environment files (see [Local stack in a worktree](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#local-stack-in-a-worktree)).
 3. Read the spec and the WBS once. If the plan has an open decision or a slice larger than M, stop and ask the owner. Do not improvise product behavior.
 4. Check coexistence: `git worktree list`, open pull requests, and the latest Alembic revision on `origin/main`. Rename your migration now if it collides.
@@ -71,7 +71,6 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - For one backend test file, pass its path relative to `backend/` (e.g. `tests/unit/...`) because the container runs with `/workspace/backend` as `cwd`. Use `-k` only for a filter across files: pytest then loads the whole suite first.
-- For backend slices that do not touch pure domain or solver files, filter local `fast --scope backend` to the touched modules plus `tests/unit/test_backend_foundation_contracts.py`; CI's `backend` job runs the broader unit suite before merge.
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job, or when the WBS asks for a local measurement. Run that measurement once, in the background, on the final commit of the slice.
 - Give every long local command a time limit, for example `timeout 1200 node scripts/test.mjs ...` in Git Bash. A test that waits on a child process, thread, or future passes a timeout to that wait. A hung child process cost 25 minutes in phase 2 group 1.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
@@ -126,7 +125,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 
 - Review once per pull request, as soon as its slice is committed, at the same time as its broad proofs. The implementer of the next slice starts meanwhile. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
 - For migration or schema slices, include a producer-to-consumer cardinality check in the review checklist (confirming the exact rows emitted by downstream consumers against every `UNIQUE` and `FK` constraint) so schema mismatches are caught before the first push.
-- When a multi-layer slice is reviewed in two passes (for example Frontend first, then E2E), the second independent review inspects the fix diff plus the new layer diff rather than re-reading unchanged already-reviewed files.
+- When a multi-layer slice is reviewed in two passes (for example Frontend first, then E2E), the second independent review focuses on the fix diff plus the new layer diff while still verifying cross-layer boundaries referenced by the new layer, rather than re-reading unrelated already-reviewed files.
 - Fix every confirmed finding with a failing test first. Make the fix in the branch of its slice, then rebase the next slice onto it.
 
 ## 7. Delivery
@@ -136,7 +135,7 @@ Push a pull request only when it is complete: code, tests, the E2E proof that th
 One complete push gives one CI cycle. Each later push repeats the planned CI.
 
 - Follow the delivery loop in `cronos-infra` for each pull request.
-- When watching CI or `Deploy check`, silence the repetitive refresh output so it does not bloat the orchestrator context: `gh pr checks <n> --watch --interval 30 > $null; $code = $LASTEXITCODE; gh pr checks <n>; exit $code` (and `gh run watch <id> --interval 30 --exit-status > $null; $code = $LASTEXITCODE; gh run view <id>; exit $code`).
+- When watching CI or `Deploy check`, silence the repetitive refresh output so it does not bloat the orchestrator context — `(PowerShell)`: `gh pr checks <n> --watch --interval 30 > $null; $code = $LASTEXITCODE; gh pr checks <n>; exit $code` (and `gh run watch <id> --interval 30 --exit-status > $null; $code = $LASTEXITCODE; gh run view <id>; exit $code`).
 - Do not wait idle for CI. While one pull request is in CI, review the next slice.
 - After a squash merge, move the next slice onto `main` without the old commits: `git rebase --onto origin/main <previous-branch> <next-branch>`. Then open its pull request.
 - Open a pull request only from a branch on the current `main`. A pull request on top of an unmerged one repeats its CI.

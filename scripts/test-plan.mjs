@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, globSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { appendFileSync, readdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Which CI jobs and browser journeys a change needs. The rule is safe by
@@ -8,13 +8,16 @@ import { fileURLToPath } from 'node:url'
 // Docker, dependencies, migrations) runs everything. The nightly run on
 // `main` runs everything anyway, so a selection only moves a test in time.
 
-const FRONTEND_DIR = new URL('../frontend/', import.meta.url)
+const FRONTEND_DIR = fileURLToPath(new URL('../frontend/', import.meta.url))
 
 // Auto-discover specs inside single-owner directories so adding a new spec there
 // does not require editing this shared file (which triggers a full CI run).
-export const specsIn = (dir) => globSync(`${dir}/*.spec.js`, { cwd: FRONTEND_DIR })
-  .map((path) => path.replaceAll('\\', '/'))
-  .sort((a, b) => a.localeCompare(b))
+// Uses readdirSync (not fs.globSync) so CI's `plan` job works on any Node version
+// without `actions/setup-node` and fails fast if a directory is renamed.
+export const specsIn = (dir) => readdirSync(join(FRONTEND_DIR, dir), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith('.spec.js'))
+  .map((entry) => `${dir}/${entry.name}`)
+  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
 export const SMOKE_SPEC = 'e2e/smoke/real-stack.spec.js'
 // Cross-area and load journeys: the nightly run owns them.

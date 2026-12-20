@@ -164,7 +164,7 @@ test('school_acceptance.py runs only the backend job', () => {
   assert.deepEqual(plan.browserSpecs, [])
 })
 
-test('specsIn discovers sorted POSIX spec paths for single-owner browser directories', () => {
+test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))
     .sort()
@@ -173,4 +173,5 @@ test('specsIn discovers sorted POSIX spec paths for single-owner browser directo
   for (const spec of expected) {
     assert.ok(AREAS.horarios.specs.includes(spec))
   }
+  assert.throws(() => specsIn('e2e/does-not-exist'), { code: 'ENOENT' })
 })
