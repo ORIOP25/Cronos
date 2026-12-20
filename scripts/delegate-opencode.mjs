@@ -78,6 +78,13 @@ export function buildOpencodeArgs({ worktree, session = null, model = DEFAULT_MO
   return args
 }
 
+const SHELL_SPECIAL = /[\s&^|<>"]/
+
+export function quoteForShell(args, shell = process.platform === 'win32') {
+  if (!shell) return [...args]
+  return args.map((arg) => (SHELL_SPECIAL.test(arg) ? `"${arg}"` : arg))
+}
+
 export function extractSessionAndReply(rawOutput) {
   let sessionId = null
   let lastText = ''
@@ -127,17 +134,20 @@ function runGit(worktree, args) {
   }
 }
 
-function shortHead(head) {
-  return !head || head === '(unavailable)' ? 'unknown' : head.slice(0, 7)
+function isUnavailableHead(head) {
+  return !head || head === '(unavailable)'
 }
 
-function countNewCommits(worktree, beforeHead, afterHead) {
-  if (beforeHead === afterHead || beforeHead === '(unavailable)' || afterHead === '(unavailable)') {
-    return 0
-  }
+function shortHead(head) {
+  return isUnavailableHead(head) ? 'unknown' : head.slice(0, 7)
+}
+
+export function countNewCommits(worktree, beforeHead, afterHead) {
+  if (isUnavailableHead(beforeHead) || isUnavailableHead(afterHead)) return 'unknown'
+  if (beforeHead === afterHead) return 0
   const raw = runGit(worktree, ['rev-list', '--count', `${beforeHead}..${afterHead}`])
   const count = Number.parseInt(raw, 10)
-  return Number.isFinite(count) ? count : 0
+  return Number.isFinite(count) ? count : 'unknown'
 }
 
 function defaultRunDir() {
@@ -245,11 +255,12 @@ function main() {
   }
 
   const startedAt = Date.now()
-  const result = spawnSync(args.opencodeBin, opencodeArgs, {
+  const useShell = process.platform === 'win32'
+  const result = spawnSync(args.opencodeBin, quoteForShell(opencodeArgs, useShell), {
     cwd: worktree,
     input: prompt,
     encoding: 'utf8',
-    shell: process.platform === 'win32',
+    shell: useShell,
     timeout: args.timeoutMs,
     maxBuffer: 50 * 1024 * 1024,
   })

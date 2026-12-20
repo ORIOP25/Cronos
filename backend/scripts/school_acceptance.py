@@ -2814,7 +2814,6 @@ async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
         finally:
             output_dir = loaded.output_dir if loaded is not None else config.output_dir
             report_path = output_dir / f"acceptance-phase-{config.phase}.json"
-            report_path.parent.mkdir(parents=True, exist_ok=True)
             if failure is not None:
                 report = {
                     "phase": config.phase,
@@ -2822,11 +2821,20 @@ async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
                     "timings_s": timings,
                     "memory_mib": memory,
                     "failed_at": progress["step"],
-                    "error": str(failure),
+                    "error": f"{type(failure).__name__}: {failure}",
                 }
-            report_path.write_text(
-                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            try:
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(
+                    json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+            except OSError as exc:
+                if failure is None:
+                    raise
+                print(
+                    f"Failed to write phase 2 acceptance report {report_path}: {exc}",
+                    file=sys.stderr,
+                )
 
     if config.expected_json is not None:
         expected = json.loads(config.expected_json.read_text(encoding="utf-8"))

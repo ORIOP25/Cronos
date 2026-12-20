@@ -952,6 +952,24 @@ class _DisposableEngine:
         return None
 
 
+class _UnwritableReportPath:
+    parent = SimpleNamespace(mkdir=lambda **kwargs: None)
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __str__(self) -> str:
+        return f"/unwritable/{self._name}"
+
+    def write_text(self, *args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+
+class _UnwritableOutputDir:
+    def __truediv__(self, name: str) -> _UnwritableReportPath:
+        return _UnwritableReportPath(name)
+
+
 @pytest.mark.asyncio
 async def test_run_phase_2_fails_fast_on_progression_hours_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1016,6 +1034,17 @@ async def test_run_phase_2_fails_fast_on_progression_hours_mismatch(
     with pytest.raises(AssertionError, match="Progression hours mismatch DSD/Sumarios"):
         await run_phase_2(config)
     assert generation_called is False
+    report = json.loads((tmp_path / "acceptance-phase-2.json").read_text(encoding="utf-8"))
+    assert report["failed_at"] == "progression_hours_cross_check"
+    assert report["metrics"]["dsd_sumarios_mismatches"] == 1
+    assert report["metrics"]["dsd_sumarios_cross_check"]["mismatches"] == [
+        {
+            "class_name": "Turma A",
+            "field": "total_minutes",
+            "expected": 1800.0,
+            "actual": 999.0,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -1066,6 +1095,55 @@ async def test_run_phase_2_persists_collected_metrics_when_a_step_fails(
     assert report["metrics"]["opening_hours_unmatched_keys"] == 2
     assert report["metrics"]["opening_hours_unmatched_hours"] == 1.5
     assert report["failed_at"] == "retype_sala_rooms_to_normal"
-    assert report["error"] == "boom"
+    assert report["error"] == "RuntimeError: boom"
     assert report["timings_s"] == {}
     assert report["memory_mib"] == {}
+
+
+@pytest.mark.asyncio
+async def test_run_phase_2_keeps_original_failure_when_report_write_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    loaded = SimpleNamespace(
+        org_id=1,
+        membership_id=1,
+        engine=_DisposableEngine(),
+        bootstrap_engine=_DisposableEngine(),
+        output_dir=_UnwritableOutputDir(),
+        opening_hours_unmatched_keys=2,
+        opening_hours_unmatched_hours=1.5,
+    )
+
+    async def fake_load_school(config: object, *, label: str, prefix: str):
+        return loaded
+
+    async def fake_set_generation_dates(loaded: object, config: object) -> dict[str, str]:
+        return {
+            "generation_start": "2025-09-01",
+            "preferred_end_date": "2026-06-26",
+            "hard_end_date": "2026-07-24",
+        }
+
+    async def failing_retype_sala_rooms(loaded: object) -> int:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
+    monkeypatch.setattr(
+        school_acceptance, "_set_generation_dates", fake_set_generation_dates
+    )
+    monkeypatch.setattr(
+        school_acceptance,
+        "_retype_sala_rooms_to_normal",
+        failing_retype_sala_rooms,
+    )
+
+    config = SimpleNamespace(phase=2, output_dir=tmp_path, expected_json=None)
+
+    with pytest.raises(RuntimeError, match="^boom$"):
+        await run_phase_2(config)
+
+    stderr = capsys.readouterr().err
+    assert "acceptance-phase-2.json" in stderr
+    assert "disk full" in stderr
