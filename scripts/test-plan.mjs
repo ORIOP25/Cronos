@@ -104,8 +104,9 @@ export const AREAS = {
       `${PAGES}Schedules.jsx`, `${PAGES}MySchedules.jsx`, `${FEATURES}scheduling/`, `${FEATURES}timetable/`,
       `${FEATURES}readiness/`, `${COMPONENTS}schedules/`, `${PAGES}PublicTimetable.jsx`, `${FEATURES}publicTimetable/`,
       `${SERVICES}schedule_service.py`, `${SERVICES}grid_`, `${SERVICES}scheduler_`, `${SERVICES}school_readiness_service.py`,
-      `${SERVICES}public_timetable_service.py`,
+      `${SERVICES}public_timetable_service.py`, `${SERVICES}progression_service.py`,
       `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`,
+      `${ENDPOINTS}progression.py`,
       'backend/app/celery_worker.py', 'backend/app/scheduler_v1_worker.py', 'backend/app/scheduler_recovery_worker.py',
     ],
     specs: [

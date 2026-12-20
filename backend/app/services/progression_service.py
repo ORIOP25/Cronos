@@ -1,0 +1,658 @@
+"""Read-only progression service: loads the school state and calls the pure domain."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import and_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import models, schemas
+from app.scheduler.domain.class_curriculum import ClassModule
+from app.scheduler.domain.progression import (
+    ClassInput,
+    ClassProgress,
+    ModuleInput,
+    ModuleProgress,
+    ProgressionCalendar,
+    ProgressionInput,
+    ProgressionResult,
+    Slot,
+    SubjectInput,
+    SubjectProgress,
+    TeacherProgress,
+    TeacherRef,
+    compute_progression,
+)
+from app.scheduler.infrastructure.class_modules import ClassSubjectModules, load_class_modules
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    SchedulerClassDeadlineAuthorization,
+    SchedulerLessonLogV1,
+    SchedulerLessonSliceV1,
+    SchedulerLessonV1,
+    SchedulerVersionUnplacedV1,
+)
+from app.scheduler.infrastructure.progress import load_active_version_id, load_executed_minutes
+from app.scheduler.infrastructure.snapshot import _load_blocked_dates, _resolve_grid_blocks
+from app.services.scheduler_state_service import SchedulerStateService
+
+_ClassSubjectKey = tuple[int, int]  # (class_id, subject_id)
+
+
+@dataclass(frozen=True)
+class _JointIndex:
+    link_group: dict[_ClassSubjectKey, int]
+    group_pairs: dict[int, frozenset[_ClassSubjectKey]]
+    group_modules: dict[int, frozenset[int]]
+
+
+async def get_progression(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    today: date | None = None,
+) -> schemas.ProgressionRead:
+    """Return the progression report of the active school year for one school."""
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        return schemas.ProgressionRead(
+            school_year_id=None,
+            today=today or date.today(),
+            is_estimate=True,
+        )
+    school_today = today or _school_today(year)
+    year_start = year.start_date.year
+    slots = await _load_slots(db, organization_id, school_today)
+    blocked_dates, class_blocked_dates = await _load_blocked_dates(db, organization_id, year_start)
+    class_impossible = await _load_impossible_slots(
+        db,
+        organization_id,
+        models.ClassAvailability.class_id,
+        models.ClassAvailability,
+    )
+    teacher_impossible = await _load_impossible_slots(
+        db,
+        organization_id,
+        models.Availability.teacher_id,
+        models.Availability,
+    )
+    teachers = await _load_teachers(db, organization_id)
+    classes = await _load_classes(db, organization_id, year_start)
+    links = await load_class_modules(db, organization_id, year_start=year_start)
+    links_by_class = _links_by_class(links, classes)
+    selected_by_key = _selected_modules(links_by_class)
+    assignment_info, assignments_by_key = await _load_assignments(db, organization_id, year.id)
+    executed = await _load_executed(db, organization_id, assignment_info)
+    active_version_id = await load_active_version_id(db, organization_id, year.id)
+    has_published_version = active_version_id is not None
+    scheduled, unplaced = await _load_published_demand(
+        db,
+        organization_id,
+        year.id,
+        active_version_id,
+        school_today,
+        assignment_info,
+    )
+    authorized_ids = await _authorized_class_ids(db, organization_id, year.id)
+    joint = await _load_joint_index(db, organization_id, set(classes))
+    module_names = await _load_module_names(db, organization_id)
+
+    class_inputs = tuple(
+        _class_input(
+            class_row,
+            links_by_class.get(class_row.id, ()),
+            selected_by_key,
+            executed,
+            scheduled,
+            unplaced,
+            assignments_by_key,
+            authorized_ids,
+            joint,
+            classes,
+            module_names,
+        )
+        for class_row in sorted(classes.values(), key=lambda row: row.id)
+    )
+    calendar = ProgressionCalendar(
+        today=school_today,
+        start_date=year.start_date,
+        preferred_end_date=year.preferred_end_date or year.hard_end_date,
+        hard_end_date=year.hard_end_date,
+        slots=slots,
+        blocked_dates=blocked_dates,
+        class_blocked_dates=class_blocked_dates,
+        class_impossible_slots=class_impossible,
+        teacher_impossible_slots=teacher_impossible,
+    )
+    result = compute_progression(
+        ProgressionInput(
+            calendar=calendar,
+            teachers=teachers,
+            classes=class_inputs,
+            has_published_version=has_published_version,
+        )
+    )
+    return _to_schema(year, school_today, has_published_version, result)
+
+
+def _school_today(year: models.SchedulerSchoolYear) -> date:
+    try:
+        zone = ZoneInfo(year.timezone)
+    except (ZoneInfoNotFoundError, TypeError, ValueError):
+        zone = UTC
+    return datetime.now(zone).date()
+
+
+async def _load_slots(
+    db: AsyncSession, organization_id: int, school_today: date
+) -> tuple[Slot, ...]:
+    rows = await _resolve_grid_blocks(
+        db,
+        organization_id,
+        school_today=school_today,
+        pinned_version_id=None,
+    )
+    return tuple(
+        Slot(
+            slot_id=row.id,
+            weekday=row.day_of_week,
+            minutes=_minutes_between(row.start_time, row.end_time),
+        )
+        for row in rows
+    )
+
+
+def _minutes_between(start_time, end_time) -> int:
+    start = datetime.combine(date.min, start_time)
+    end = datetime.combine(date.min, end_time)
+    return int((end - start).total_seconds() // 60)
+
+
+async def _load_impossible_slots(
+    db: AsyncSession,
+    organization_id: int,
+    resource_column,
+    table,
+) -> dict[int, frozenset[int]]:
+    rows = (
+        await db.execute(
+            select(resource_column, table.timeslot_id).where(
+                table.organization_id == organization_id,
+                table.score == models.PreferenceLevel.IMPOSSIBLE.value,
+            )
+        )
+    ).all()
+    grouped: dict[int, set[int]] = defaultdict(set)
+    for resource_id, timeslot_id in rows:
+        grouped[resource_id].add(timeslot_id)
+    return {resource_id: frozenset(slot_ids) for resource_id, slot_ids in grouped.items()}
+
+
+async def _load_teachers(db: AsyncSession, organization_id: int) -> dict[int, TeacherRef]:
+    rows = (
+        await db.execute(
+            select(
+                models.Teacher.id,
+                models.OrganizationMembership.organization_display_name,
+                models.OrganizationMembership.lifecycle_status,
+                models.OrganizationMembership.can_teach,
+            )
+            .join(
+                models.OrganizationMembership,
+                and_(
+                    models.OrganizationMembership.id == models.Teacher.organization_membership_id,
+                    models.OrganizationMembership.organization_id == models.Teacher.organization_id,
+                ),
+            )
+            .where(models.Teacher.organization_id == organization_id)
+        )
+    ).all()
+    return {
+        row.id: TeacherRef(
+            teacher_id=row.id,
+            name=row.organization_display_name,
+            active=(
+                row.lifecycle_status == models.MembershipLifecycleStatus.active
+                and bool(row.can_teach)
+            ),
+        )
+        for row in rows
+    }
+
+
+async def _load_classes(
+    db: AsyncSession, organization_id: int, year_start: int
+) -> dict[int, models.Class]:
+    classes = (
+        await db.scalars(
+            select(models.Class).where(
+                models.Class.organization_id == organization_id,
+                models.Class.is_archived.is_(False),
+                models.Class.start_year <= year_start,
+                models.Class.end_year >= year_start,
+            )
+        )
+    ).all()
+    return {row.id: row for row in classes}
+
+
+def _links_by_class(
+    links: dict[_ClassSubjectKey, ClassSubjectModules],
+    classes: dict[int, models.Class],
+) -> dict[int, tuple[ClassSubjectModules, ...]]:
+    grouped: dict[int, list[ClassSubjectModules]] = defaultdict(list)
+    for (class_id, _subject_id), link in sorted(links.items()):
+        if class_id in classes:
+            grouped[class_id].append(link)
+    return {
+        class_id: tuple(sorted(rows, key=lambda item: (item.subject_name, item.subject_id)))
+        for class_id, rows in grouped.items()
+    }
+
+
+def _selected_modules(
+    links_by_class: dict[int, tuple[ClassSubjectModules, ...]],
+) -> dict[_ClassSubjectKey, tuple[ClassModule, ...]]:
+    selected: dict[_ClassSubjectKey, tuple[ClassModule, ...]] = {}
+    for class_id, links in links_by_class.items():
+        for link in links:
+            modules = tuple(module for module in link.modules if module.selected)
+            if modules:
+                selected[(class_id, link.subject_id)] = modules
+    return selected
+
+
+async def _load_assignments(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> tuple[dict[int, _ClassSubjectKey], dict[_ClassSubjectKey, tuple[int, ...]]]:
+    rows = (
+        await db.scalars(
+            select(CurricularAssignment).where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == school_year_id,
+            )
+        )
+    ).all()
+    assignment_info = {row.id: (row.class_id, row.subject_id) for row in rows}
+    grouped: dict[_ClassSubjectKey, list[int]] = defaultdict(list)
+    for row in rows:
+        grouped[(row.class_id, row.subject_id)].append(row.id)
+    return assignment_info, {key: tuple(ids) for key, ids in grouped.items()}
+
+
+async def _load_executed(
+    db: AsyncSession,
+    organization_id: int,
+    assignment_info: dict[int, _ClassSubjectKey],
+) -> dict[_ClassSubjectKey, dict[int, int]]:
+    executed = await load_executed_minutes(db, organization_id, sorted(assignment_info))
+    by_key: dict[_ClassSubjectKey, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for assignment_id, modules in executed.items():
+        key = assignment_info.get(assignment_id)
+        if key is None:
+            continue
+        for module_id, minutes in modules.items():
+            by_key[key][module_id] += minutes
+    return {key: dict(modules) for key, modules in by_key.items()}
+
+
+async def _load_published_demand(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    active_version_id: int | None,
+    today: date,
+    assignment_info: dict[int, _ClassSubjectKey],
+) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int, int], int]]:
+    if active_version_id is None:
+        return {}, {}
+    logged_lesson_ids = set(
+        (
+            await db.scalars(
+                select(SchedulerLessonLogV1.lesson_id).where(
+                    SchedulerLessonLogV1.organization_id == organization_id,
+                    SchedulerLessonLogV1.school_year_id == school_year_id,
+                    SchedulerLessonLogV1.withdrawn_at.is_(None),
+                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+                )
+            )
+        ).all()
+    )
+    scheduled: dict[tuple[int, int], int] = defaultdict(int)
+    lesson_rows = (
+        await db.execute(
+            select(
+                SchedulerLessonV1.id,
+                SchedulerLessonV1.assignment_id,
+                SchedulerLessonV1.source_lesson_id,
+                SchedulerLessonSliceV1.module_id,
+                SchedulerLessonSliceV1.minutes,
+            )
+            .join(
+                SchedulerLessonSliceV1,
+                and_(
+                    SchedulerLessonSliceV1.organization_id == SchedulerLessonV1.organization_id,
+                    SchedulerLessonSliceV1.school_year_id == SchedulerLessonV1.school_year_id,
+                    SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id,
+                ),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.school_year_id == school_year_id,
+                SchedulerLessonV1.version_id == active_version_id,
+                SchedulerLessonV1.school_date >= today,
+            )
+        )
+    ).all()
+    for lesson_id, assignment_id, source_lesson_id, module_id, minutes in lesson_rows:
+        if lesson_id in logged_lesson_ids or (
+            source_lesson_id is not None and source_lesson_id in logged_lesson_ids
+        ):
+            continue
+        scheduled[(assignment_id, module_id)] += minutes
+
+    unplaced: dict[tuple[int, int, int], int] = defaultdict(int)
+    unplaced_rows = (
+        await db.execute(
+            select(
+                SchedulerVersionUnplacedV1.assignment_id,
+                SchedulerVersionUnplacedV1.module_id,
+                SchedulerVersionUnplacedV1.unplaced_minutes,
+            ).where(
+                SchedulerVersionUnplacedV1.organization_id == organization_id,
+                SchedulerVersionUnplacedV1.school_year_id == school_year_id,
+                SchedulerVersionUnplacedV1.version_id == active_version_id,
+            )
+        )
+    ).all()
+    for assignment_id, module_id, minutes in unplaced_rows:
+        key = assignment_info.get(assignment_id)
+        if key is None:
+            continue
+        unplaced[(key[0], key[1], module_id)] += minutes
+    return dict(scheduled), dict(unplaced)
+
+
+async def _authorized_class_ids(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> frozenset[int]:
+    return frozenset(
+        (
+            await db.scalars(
+                select(SchedulerClassDeadlineAuthorization.class_id).where(
+                    SchedulerClassDeadlineAuthorization.organization_id == organization_id,
+                    SchedulerClassDeadlineAuthorization.school_year_id == school_year_id,
+                )
+            )
+        ).all()
+    )
+
+
+async def _load_joint_index(
+    db: AsyncSession,
+    organization_id: int,
+    class_ids: set[int],
+) -> _JointIndex:
+    groups = (
+        await db.execute(
+            select(models.JointLessonGroup.id, models.JointLessonGroup.subject_id).where(
+                models.JointLessonGroup.organization_id == organization_id
+            )
+        )
+    ).all()
+    if not groups:
+        return _JointIndex({}, {}, {})
+    group_subjects = {group_id: subject_id for group_id, subject_id in groups}
+    group_ids = sorted(group_subjects)
+    member_rows = (
+        await db.execute(
+            select(
+                models.joint_lesson_group_member.c.group_id,
+                models.ClassSubjectLink.class_id,
+                models.ClassSubjectLink.subject_id,
+            )
+            .join(
+                models.ClassSubjectLink,
+                and_(
+                    models.ClassSubjectLink.organization_id
+                    == models.joint_lesson_group_member.c.organization_id,
+                    models.ClassSubjectLink.id
+                    == models.joint_lesson_group_member.c.class_subject_link_id,
+                ),
+            )
+            .where(
+                models.joint_lesson_group_member.c.organization_id == organization_id,
+                models.joint_lesson_group_member.c.group_id.in_(group_ids),
+            )
+        )
+    ).all()
+    pairs: dict[int, set[_ClassSubjectKey]] = defaultdict(set)
+    for group_id, class_id, subject_id in member_rows:
+        if class_id in class_ids and group_subjects.get(group_id) == subject_id:
+            pairs[group_id].add((class_id, subject_id))
+    module_rows = (
+        await db.execute(
+            select(
+                models.joint_lesson_group_module.c.group_id,
+                models.joint_lesson_group_module.c.module_id,
+            ).where(
+                models.joint_lesson_group_module.c.organization_id == organization_id,
+                models.joint_lesson_group_module.c.group_id.in_(group_ids),
+            )
+        )
+    ).all()
+    group_modules: dict[int, set[int]] = defaultdict(set)
+    for group_id, module_id in module_rows:
+        group_modules[group_id].add(module_id)
+    link_group: dict[_ClassSubjectKey, int] = {}
+    for group_id, group_pairs in pairs.items():
+        for pair in group_pairs:
+            link_group[pair] = group_id
+    return _JointIndex(
+        link_group=link_group,
+        group_pairs={group_id: frozenset(rows) for group_id, rows in pairs.items()},
+        group_modules={group_id: frozenset(rows) for group_id, rows in group_modules.items()},
+    )
+
+
+async def _load_module_names(db: AsyncSession, organization_id: int) -> dict[int, str]:
+    rows = (
+        await db.execute(
+            select(models.Module.id, models.Module.name).where(
+                models.Module.organization_id == organization_id
+            )
+        )
+    ).all()
+    return {module_id: name for module_id, name in rows}
+
+
+def _class_input(
+    class_row: models.Class,
+    links: tuple[ClassSubjectModules, ...],
+    selected_by_key: dict[_ClassSubjectKey, tuple[ClassModule, ...]],
+    executed: dict[_ClassSubjectKey, dict[int, int]],
+    scheduled: dict[tuple[int, int], int],
+    unplaced: dict[tuple[int, int, int], int],
+    assignments_by_key: dict[_ClassSubjectKey, tuple[int, ...]],
+    authorized_ids: frozenset[int],
+    joint: _JointIndex,
+    classes_by_id: dict[int, models.Class],
+    module_names: dict[int, str],
+) -> ClassInput:
+    subjects: list[SubjectInput] = []
+    for link in links:
+        key = (class_row.id, link.subject_id)
+        modules = sorted(
+            selected_by_key.get(key, ()),
+            key=lambda module: (module.order, module.module_id),
+        )
+        if not modules:
+            continue
+        subject_modules = tuple(
+            _module_input(
+                module,
+                key,
+                executed,
+                scheduled,
+                unplaced,
+                assignments_by_key,
+                joint,
+                selected_by_key,
+                classes_by_id,
+                module_names,
+            )
+            for module in modules
+        )
+        subjects.append(SubjectInput(link.subject_id, link.subject_name, subject_modules))
+    return ClassInput(
+        class_id=class_row.id,
+        name=class_row.name,
+        course_id=class_row.course_id,
+        subjects=tuple(subjects),
+        deadline_authorized=class_row.id in authorized_ids,
+    )
+
+
+def _module_input(
+    module: ClassModule,
+    key: _ClassSubjectKey,
+    executed: dict[_ClassSubjectKey, dict[int, int]],
+    scheduled: dict[tuple[int, int], int],
+    unplaced: dict[tuple[int, int, int], int],
+    assignments_by_key: dict[_ClassSubjectKey, tuple[int, ...]],
+    joint: _JointIndex,
+    selected_by_key: dict[_ClassSubjectKey, tuple[ClassModule, ...]],
+    classes_by_id: dict[int, models.Class],
+    module_names: dict[int, str],
+) -> ModuleInput:
+    joint_key, member_ids = _joint_unit(module, key, joint, selected_by_key, classes_by_id)
+    assignment_ids = assignments_by_key.get(key, ())
+    return ModuleInput(
+        module_id=module.module_id,
+        name=module_names.get(module.module_id, str(module.module_id)),
+        order=module.order,
+        teacher_id=module.teacher_id,
+        required_minutes=module.required_minutes,
+        executed_minutes=executed.get(key, {}).get(module.module_id, 0),
+        scheduled_minutes=sum(
+            scheduled.get((assignment_id, module.module_id), 0) for assignment_id in assignment_ids
+        ),
+        unplaced_minutes=unplaced.get((key[0], key[1], module.module_id), 0),
+        joint_unit_key=joint_key,
+        joint_class_ids=member_ids,
+    )
+
+
+def _joint_unit(
+    module: ClassModule,
+    key: _ClassSubjectKey,
+    joint: _JointIndex,
+    selected_by_key: dict[_ClassSubjectKey, tuple[ClassModule, ...]],
+    classes_by_id: dict[int, models.Class],
+) -> tuple[str | None, tuple[int, ...]]:
+    group_id = joint.link_group.get(key)
+    if group_id is None or module.module_id not in joint.group_modules.get(group_id, frozenset()):
+        return None, ()
+    member_ids = tuple(
+        sorted(
+            class_id
+            for class_id, subject_id in joint.group_pairs.get(group_id, frozenset())
+            if class_id in classes_by_id
+            and any(
+                candidate.module_id == module.module_id
+                and candidate.teacher_id == module.teacher_id
+                for candidate in selected_by_key.get((class_id, subject_id), ())
+            )
+        )
+    )
+    if len(member_ids) < 2:
+        return None, ()
+    return f"group:{group_id}", member_ids
+
+
+def _to_schema(
+    year: models.SchedulerSchoolYear,
+    today: date,
+    has_published_version: bool,
+    result: ProgressionResult,
+) -> schemas.ProgressionRead:
+    return schemas.ProgressionRead(
+        school_year_id=year.id,
+        today=today,
+        preferred_end_date=year.preferred_end_date,
+        hard_end_date=year.hard_end_date,
+        is_estimate=not has_published_version,
+        classes=[_class_read(item) for item in result.classes],
+        teachers=[_teacher_read(item) for item in result.teachers],
+    )
+
+
+def _class_read(item: ClassProgress) -> schemas.ProgressionClassRead:
+    return schemas.ProgressionClassRead(
+        class_id=item.class_id,
+        class_name=item.class_name,
+        course_id=item.course_id,
+        risk_status=item.risk_status,
+        risk_causes=list(item.risk_causes),
+        deadline_authorized=item.deadline_authorized,
+        no_school_days=item.no_school_days,
+        above_35_hours=item.above_35_hours,
+        total_minutes=item.total_minutes,
+        executed_minutes=item.executed_minutes,
+        remaining_minutes=item.remaining_minutes,
+        scheduled_minutes=item.scheduled_minutes,
+        missing_minutes=item.missing_minutes,
+        unplaced_minutes=item.unplaced_minutes,
+        school_days_left=item.school_days_left,
+        weeks_left=item.weeks_left,
+        required_weekly_hours=item.required_weekly_hours,
+        subjects=[_subject_read(subject) for subject in item.subjects],
+    )
+
+
+def _subject_read(item: SubjectProgress) -> schemas.ProgressionSubjectRead:
+    return schemas.ProgressionSubjectRead(
+        subject_id=item.subject_id,
+        subject_name=item.subject_name,
+        total_minutes=item.total_minutes,
+        executed_minutes=item.executed_minutes,
+        remaining_minutes=item.remaining_minutes,
+        scheduled_minutes=item.scheduled_minutes,
+        missing_minutes=item.missing_minutes,
+        unplaced_minutes=item.unplaced_minutes,
+        modules=[_module_read(module) for module in item.modules],
+    )
+
+
+def _module_read(item: ModuleProgress) -> schemas.ProgressionModuleRead:
+    return schemas.ProgressionModuleRead(
+        module_id=item.module_id,
+        module_name=item.module_name,
+        order=item.order,
+        teacher_id=item.teacher_id,
+        teacher_name=item.teacher_name,
+        teacher_active=item.teacher_active,
+        total_minutes=item.total_minutes,
+        executed_minutes=item.executed_minutes,
+        remaining_minutes=item.remaining_minutes,
+        scheduled_minutes=item.scheduled_minutes,
+        missing_minutes=item.missing_minutes,
+        unplaced_minutes=item.unplaced_minutes,
+    )
+
+
+def _teacher_read(item: TeacherProgress) -> schemas.ProgressionTeacherRead:
+    return schemas.ProgressionTeacherRead(
+        teacher_id=item.teacher_id,
+        teacher_name=item.teacher_name,
+        total_minutes=item.total_minutes,
+        executed_minutes=item.executed_minutes,
+        remaining_minutes=item.remaining_minutes,
+        required_weekly_hours=item.required_weekly_hours,
+        above_35_hours=item.above_35_hours,
+        class_ids=list(item.class_ids),
+    )
