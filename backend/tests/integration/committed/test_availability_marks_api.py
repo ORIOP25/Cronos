@@ -1,11 +1,16 @@
 """School availability marks through the API and the grid regeneration (S3a)."""
 
+from datetime import date, time
+from uuid import uuid4
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app import models
+from app import models, schemas
 from app.config import settings
+from app.schemas import TeacherAvailabilityRead
+from app.services import timeslot_service
 from tests._support.db_fixtures import create_teacher_profile
 
 pytestmark = pytest.mark.postgresql
@@ -56,6 +61,29 @@ async def _teacher(db_session, name: str) -> models.Teacher:
 
 async def _put_teacher(client, headers, teacher_id: int, body: dict):
     return await client.put(f"{API}/teachers/{teacher_id}/availability", json=body, headers=headers)
+
+
+async def _class(db_session, name: str) -> models.Class:
+    organization_id = await _org_id(db_session)
+    course = models.Course(
+        name=f"Curso {name}",
+        abbreviation=f"C{uuid4().hex[:5].upper()}",
+        organization_id=organization_id,
+    )
+    db_session.add(course)
+    await db_session.flush()
+    klass = models.Class(
+        name=name,
+        size=20,
+        start_year=2025,
+        end_year=2028,
+        grade_level=10,
+        course_id=course.id,
+        organization_id=organization_id,
+    )
+    db_session.add(klass)
+    await db_session.commit()
+    return klass
 
 
 async def test_teacher_grid_round_trips_weeks_alternation_and_lunch(
@@ -224,3 +252,194 @@ async def test_a_new_timeslot_gets_the_mark_neutro_would_have_given(
     assert lessons_marks[kept] == 2
     assert additional_marks[kept] == 0
     assert await marks(free.id) == {}
+
+
+async def _marks(client, headers, teacher_id: int) -> dict[tuple[int, int], int]:
+    read = await client.get(f"{API}/teachers/{teacher_id}/availability", headers=headers)
+    return {(i["timeslot_id"], i["week"]): i["score"] for i in read.json()["slots"]}
+
+
+async def test_a_blank_old_block_stays_blank_and_alternating_weeks_get_their_own_mark(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _regenerate(async_client, clerk_admin_headers, [0, 1])
+    first, second = blocks[0]["id"], blocks[1]["id"]
+    alternating = await _teacher(db_session, "Alternating")
+    plain = await _teacher(db_session, "Plain")
+    saved = await _put_teacher(
+        async_client,
+        clerk_admin_headers,
+        alternating.id,
+        {
+            "alternation_start": "2025-09-01",
+            "slots": [
+                {"timeslot_id": first, "week": 1, "score": 2},
+                {"timeslot_id": first, "week": 2, "score": 0},
+            ],
+        },
+    )
+    assert saved.status_code == 200
+    await _put_teacher(
+        async_client,
+        clerk_admin_headers,
+        plain.id,
+        {"slots": [{"timeslot_id": first, "score": 0}]},
+    )
+
+    grown = await _regenerate(async_client, clerk_admin_headers, [0, 1, 2])
+
+    new_ids = {b["id"] for b in grown if b["day_of_week"] == 2}
+    alt_marks = await _marks(async_client, clerk_admin_headers, alternating.id)
+    plain_marks = await _marks(async_client, clerk_admin_headers, plain.id)
+    # Week 1 has Aulas -> Adicionais; week 2 has only Adicionais -> Aulas.
+    assert {alt_marks[(i, 1)] for i in new_ids} == {0}
+    assert {alt_marks[(i, 2)] for i in new_ids} == {2}
+    assert {plain_marks[(i, 1)] for i in new_ids} == {2}
+    # The old block the teachers left blank is still blank.
+    assert not any(key[0] == second for key in {**alt_marks, **plain_marks})
+
+
+async def test_a_post_timeslot_gets_the_w25_mark_for_submitted_teachers(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _regenerate(async_client, clerk_admin_headers, [0, 1])
+    first = blocks[0]["id"]
+    lessons = await _teacher(db_session, "Post Aulas")
+    free = await _teacher(db_session, "Post Free")
+    klass = await _class(db_session, "Post Class")
+    await _put_teacher(
+        async_client,
+        clerk_admin_headers,
+        lessons.id,
+        {"slots": [{"timeslot_id": first, "score": 2}]},
+    )
+    saved = await async_client.put(
+        f"{API}/classes/{klass.id}/availability",
+        json={"slots": [{"timeslot_id": first, "score": 2}]},
+        headers=clerk_admin_headers,
+    )
+    assert saved.status_code == 200
+
+    created = await timeslot_service.create_timeslot(
+        db_session,
+        schemas.TimeslotCreate(day_of_week=4, start_time=time(8, 0), end_time=time(8, 50)),
+        organization_id=await _org_id(db_session),
+    )
+    await db_session.commit()
+
+    assert (await _marks(async_client, clerk_admin_headers, lessons.id))[(created.id, 1)] == 0
+    assert await _marks(async_client, clerk_admin_headers, free.id) == {}
+    class_read = await async_client.get(
+        f"{API}/classes/{klass.id}/availability", headers=clerk_admin_headers
+    )
+    class_marks = {item["timeslot_id"]: item["score"] for item in class_read.json()["slots"]}
+    assert class_marks == {first: 2, created.id: 0}
+
+
+async def _change_scopes(db_session, entity_type: str, entity_id: int) -> list:
+    rows = await db_session.scalars(
+        select(models.SchedulerStateVersionEvent.change_scope)
+        .where(
+            models.SchedulerStateVersionEvent.entity_type == entity_type,
+            models.SchedulerStateVersionEvent.entity_id == str(entity_id),
+        )
+        .order_by(models.SchedulerStateVersionEvent.id)
+    )
+    return list(rows.all())
+
+
+async def test_submitting_an_empty_grid_is_recorded_as_a_change(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    await _regenerate(async_client, clerk_admin_headers, [0, 1])
+    teacher = await _teacher(db_session, "Empty Submit")
+    klass = await _class(db_session, "W19")
+
+    await _put_teacher(async_client, clerk_admin_headers, teacher.id, {"slots": []})
+    await async_client.put(
+        f"{API}/classes/{klass.id}/availability", json={"slots": []}, headers=clerk_admin_headers
+    )
+
+    for entity, entity_id in (
+        ("TEACHER_AVAILABILITY", teacher.id),
+        ("CLASS_AVAILABILITY", klass.id),
+    ):
+        scopes = await _change_scopes(db_session, entity, entity_id)
+        assert scopes
+        assert models.SchedulerStateChangeScope.NO_OP not in scopes
+
+
+async def test_turning_alternation_off_removes_week_two_rows_of_every_version(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _regenerate(async_client, clerk_admin_headers, [0, 1])
+    teacher = await _teacher(db_session, "Alternation Off")
+    teacher_id = teacher.id
+    organization_id = await _org_id(db_session)
+    future = models.GridVersion(
+        organization_id=organization_id,
+        effective_date=date(2030, 1, 1),
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add(future)
+    await db_session.flush()
+    other = models.Timeslot(
+        organization_id=organization_id,
+        grid_version_id=future.id,
+        day_of_week=0,
+        start_time=time(15, 0),
+        end_time=time(15, 50),
+    )
+    db_session.add(other)
+    await db_session.flush()
+    await db_session.commit()
+    await _put_teacher(
+        async_client,
+        clerk_admin_headers,
+        teacher_id,
+        {
+            "alternation_start": "2025-09-01",
+            "slots": [{"timeslot_id": blocks[0]["id"], "week": 2, "score": 2}],
+            "lunch": [{"weekday": 0, "week": 2, "start_time": "12:00"}],
+        },
+    )
+    db_session.add(
+        models.Availability(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            timeslot_id=other.id,
+            week=2,
+            score=2,
+        )
+    )
+    await db_session.commit()
+
+    off = await _put_teacher(async_client, clerk_admin_headers, teacher_id, {"slots": []})
+    read = await async_client.get(
+        f"{API}/teachers/{teacher_id}/availability?on_date=2030-02-01",
+        headers=clerk_admin_headers,
+    )
+
+    assert off.status_code == 200
+    assert read.status_code == 200
+    db_session.expire_all()
+    leftovers = await db_session.scalars(
+        select(models.Availability.id).where(
+            models.Availability.teacher_id == teacher_id, models.Availability.week == 2
+        )
+    )
+    assert list(leftovers.all()) == []
+    lunch_leftovers = await db_session.scalars(
+        select(models.TeacherLunchPreference.id).where(
+            models.TeacherLunchPreference.teacher_id == teacher_id,
+            models.TeacherLunchPreference.week == 2,
+        )
+    )
+    assert list(lunch_leftovers.all()) == []
+
+
+def test_the_read_model_never_rejects_stored_week_two_rows():
+    read = TeacherAvailabilityRead(
+        submitted=True, slots=[{"timeslot_id": 1, "week": 2, "score": 2}], alternation_start=None
+    )
+    assert read.slots[0].week == 2

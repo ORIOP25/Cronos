@@ -174,7 +174,8 @@ async def test_proposal_creates_pending_version_and_pinned_v1_job(db_session):
             )
         )
     ).all()
-    assert [row.score for row in copied_availability] == [2]
+    # The copied Aulas mark stays on its block; uncopied new blocks get W25 Adicionais.
+    assert sorted(row.score for row in copied_availability) == [0] * (len(blocks) - 1) + [2]
     copied_constraint = await db_session.scalar(
         select(models.Constraint).where(
             models.Constraint.organization_id == seed.organization.id,
@@ -755,7 +756,11 @@ async def test_proposal_copies_class_availability_with_copy(db_session):
         ],
     )
     copied = await _new_version_class_rows(db_session, seed, response.grid_version_id)
-    assert [row.score for row in copied] == [2]
+    new_blocks = await grid_version_service.get_version_blocks(
+        db_session, seed.organization.id, response.grid_version_id
+    )
+    # The copied mark stays on its block; uncopied new blocks get W25 Adicionais.
+    assert sorted(row.score for row in copied) == [0] * (len(new_blocks) - 1) + [2]
 
 
 async def test_proposal_discards_class_availability_when_decided(db_session):
@@ -770,4 +775,103 @@ async def test_proposal_discards_class_availability_when_decided(db_session):
             schemas.GridChangeDecision(current_timeslot_id=block.id, action="DISCARD"),
         ],
     )
-    assert await _new_version_class_rows(db_session, seed, response.grid_version_id) == []
+    rows = await _new_version_class_rows(db_session, seed, response.grid_version_id)
+    new_blocks = await grid_version_service.get_version_blocks(
+        db_session, seed.organization.id, response.grid_version_id
+    )
+    # The discarded Adicionais mark is not kept; every uncopied block gets W25 Aulas.
+    assert len(rows) == len(new_blocks)
+    assert sorted(row.score for row in rows) == [2] * len(new_blocks)
+
+
+async def test_proposal_gives_blocks_that_are_not_copied_the_w25_mark(db_session):
+    seed = await _published_grid_org(db_session)
+    block = await _first_published_class_block(db_session, seed, score=2)
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    db_session.add(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=block.id,
+            week=1,
+            score=2,
+        )
+    )
+    await db_session.flush()
+
+    _, response = await _propose(
+        db_session,
+        seed,
+        bulk=_bulk(slot_duration_minutes=55, break_duration_minutes=5),
+        decisions=[schemas.GridChangeDecision(current_timeslot_id=block.id, action="COPY")],
+    )
+
+    rows = await _new_version_class_rows(db_session, seed, response.grid_version_id)
+    teacher_rows = (
+        await db_session.scalars(
+            select(models.Availability).where(
+                models.Availability.teacher_id == teacher.id,
+                models.Availability.timeslot_id.in_({row.timeslot_id for row in rows}),
+            )
+        )
+    ).all()
+    new_blocks = await grid_version_service.get_version_blocks(
+        db_session, seed.organization.id, response.grid_version_id
+    )
+    # One block is the copied Aulas mark, every other new block is Adicionais (W25).
+    assert len(rows) == len(new_blocks) == len(teacher_rows)
+    assert sorted(row.score for row in rows) == [0] * (len(new_blocks) - 1) + [2]
+    assert sorted(row.score for row in teacher_rows) == [0] * (len(new_blocks) - 1) + [2]
+
+
+async def test_proposal_gives_both_weeks_to_an_alternating_teacher_on_uncopied_blocks(db_session):
+    seed = await _published_grid_org(db_session)
+    block = await _first_published_class_block(db_session, seed, score=2)
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    teacher.availability_alternation_start = date(2026, 9, 1)
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=seed.organization.id,
+                teacher_id=teacher.id,
+                timeslot_id=block.id,
+                week=1,
+                score=2,
+            ),
+            models.Availability(
+                organization_id=seed.organization.id,
+                teacher_id=teacher.id,
+                timeslot_id=block.id,
+                week=2,
+                score=0,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    _, response = await _propose(
+        db_session,
+        seed,
+        bulk=_bulk(slot_duration_minutes=55, break_duration_minutes=5),
+        decisions=[schemas.GridChangeDecision(current_timeslot_id=block.id, action="COPY")],
+    )
+
+    new_blocks = await grid_version_service.get_version_blocks(
+        db_session, seed.organization.id, response.grid_version_id
+    )
+    rows = (
+        await db_session.scalars(
+            select(models.Availability).where(
+                models.Availability.teacher_id == teacher.id,
+                models.Availability.timeslot_id.in_({row.id for row in new_blocks}),
+            )
+        )
+    ).all()
+    marks_by_block: dict[int, set[tuple[int, int]]] = {}
+    for row in rows:
+        marks_by_block.setdefault(row.timeslot_id, set()).add((row.week, row.score))
+    assert len(marks_by_block) == len(new_blocks)
+    expected = [[(1, 0), (2, 2)]] * (len(new_blocks) - 1) + [[(1, 2), (2, 0)]]
+    assert sorted(map(sorted, marks_by_block.values())) == sorted(expected)

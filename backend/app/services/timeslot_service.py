@@ -2,15 +2,15 @@ from dataclasses import dataclass
 from datetime import date, time
 
 import structlog
-from sqlalchemy import delete, func, literal, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE
 from app.scheduler.domain.timetable import BreakOverride, build_daily_slots
 from app.scheduler.infrastructure.models import SchedulerProposalV1
 from app.services import grid_version_service
+from app.services.availability_grid_marks import add_marks_for_new_blocks, marks_by_signature
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
@@ -40,83 +40,6 @@ def _timeslot_snapshot(slot: models.Timeslot) -> dict:
     }
 
 
-_Signature = tuple[int, time, time]  # (day_of_week, start_time, end_time)
-_Mark = tuple[int, int, int, _Signature]  # (resource_id, week, score, signature)
-
-
-async def _submitted_weeks(
-    db: AsyncSession, organization_id: int, model
-) -> dict[int, tuple[int, ...]]:
-    """Weeks used by each teacher (or class) that submitted its availability."""
-    columns = [model.id]
-    if model is models.Teacher:
-        columns.append(model.availability_alternation_start)
-    rows = await db.execute(
-        select(*columns).where(
-            model.organization_id == organization_id,
-            model.availability_submitted.is_(True),
-        )
-    )
-    return {row[0]: (1, 2) if len(row) > 1 and row[1] is not None else (1,) for row in rows.all()}
-
-
-async def _marks_by_signature(
-    db: AsyncSession, organization_id: int, timeslot_ids: set[int], table, owner_column
-) -> list[_Mark]:
-    """Snapshot stored marks by (resource, week, day, start, end) before the timeslot reset."""
-    if not timeslot_ids:
-        return []
-    week = table.week if hasattr(table, "week") else literal(1)
-    result = await db.execute(
-        select(
-            owner_column,
-            week,
-            table.score,
-            models.Timeslot.day_of_week,
-            models.Timeslot.start_time,
-            models.Timeslot.end_time,
-        )
-        .join(models.Timeslot, models.Timeslot.id == table.timeslot_id)
-        .where(
-            table.organization_id == organization_id,
-            models.Timeslot.organization_id == organization_id,
-            models.Timeslot.id.in_(timeslot_ids),
-        )
-    )
-    return [(rid, wk, score, (day, start, end)) for rid, wk, score, day, start, end in result.all()]
-
-
-def _marks_for_new_grid(
-    previous: list[_Mark],
-    old_signatures: set[_Signature],
-    weeks_by_resource: dict[int, tuple[int, ...]],
-    timeslots: list[models.Timeslot],
-) -> list[tuple[int, int, int, int]]:
-    """Return (resource, week, timeslot_id, score) rows for the regenerated grid.
-
-    A new block that matches an old block by day/start/end keeps the old mark (or
-    stays blank). A genuinely new block gets, for each submitted resource and each
-    week it uses, Adicionais when it has Aulas that week and Aulas otherwise (W25).
-    Resources that have not submitted get no rows.
-    """
-    kept = {(rid, wk, sig): score for rid, wk, score, sig in previous}
-    has_lessons = {(rid, wk) for rid, wk, score, _ in previous if score == LESSONS_SCORE}
-    rows: list[tuple[int, int, int, int]] = []
-    for slot in timeslots:
-        signature = (slot.day_of_week, slot.start_time, slot.end_time)
-        for resource_id, weeks in weeks_by_resource.items():
-            for week in weeks:
-                if signature in old_signatures:
-                    score = kept.get((resource_id, week, signature))
-                elif (resource_id, week) in has_lessons:
-                    score = ADDITIONAL_SCORE
-                else:
-                    score = LESSONS_SCORE
-                if score is not None:
-                    rows.append((resource_id, week, slot.id, score))
-    return rows
-
-
 async def get_timeslots_by_org(
     db: AsyncSession,
     organization_id: int,
@@ -142,6 +65,25 @@ async def create_timeslot(
     )
     db.add(db_item)
     await db.flush()
+    resolved = await grid_version_service.resolve_grid(
+        db, organization_id, await grid_version_service.school_today(db, organization_id)
+    )
+    visible_ids = {block.id for block in resolved.blocks if block.id != db_item.id}
+    await add_marks_for_new_blocks(
+        db,
+        organization_id,
+        teacher_marks=await marks_by_signature(
+            db, organization_id, visible_ids, models.Availability, models.Availability.teacher_id
+        ),
+        class_marks=await marks_by_signature(
+            db,
+            organization_id,
+            visible_ids,
+            models.ClassAvailability,
+            models.ClassAvailability.class_id,
+        ),
+        new_slots=[db_item],
+    )
     await record_scheduler_change(
         db,
         organization_id,
@@ -356,16 +298,14 @@ async def apply_grid_regeneration(
         return len(plan.desired_signatures)
 
     replaceable_ids = set(plan.replaceable_slot_ids)
-    teacher_weeks = await _submitted_weeks(db, plan.organization_id, models.Teacher)
-    class_weeks = await _submitted_weeks(db, plan.organization_id, models.Class)
-    previous_teacher_marks = await _marks_by_signature(
+    previous_teacher_marks = await marks_by_signature(
         db,
         plan.organization_id,
         replaceable_ids,
         models.Availability,
         models.Availability.teacher_id,
     )
-    previous_class_marks = await _marks_by_signature(
+    previous_class_marks = await marks_by_signature(
         db,
         plan.organization_id,
         replaceable_ids,
@@ -402,29 +342,14 @@ async def apply_grid_regeneration(
     ]
     db.add_all(new_timeslots)
     await db.flush()
-    for teacher_id, week, timeslot_id, score in _marks_for_new_grid(
-        previous_teacher_marks, old_signatures, teacher_weeks, new_timeslots
-    ):
-        db.add(
-            models.Availability(
-                organization_id=plan.organization_id,
-                teacher_id=teacher_id,
-                timeslot_id=timeslot_id,
-                week=week,
-                score=score,
-            )
-        )
-    for class_id, _week, timeslot_id, score in _marks_for_new_grid(
-        previous_class_marks, old_signatures, class_weeks, new_timeslots
-    ):
-        db.add(
-            models.ClassAvailability(
-                organization_id=plan.organization_id,
-                class_id=class_id,
-                timeslot_id=timeslot_id,
-                score=score,
-            )
-        )
+    await add_marks_for_new_blocks(
+        db,
+        plan.organization_id,
+        teacher_marks=previous_teacher_marks,
+        class_marks=previous_class_marks,
+        new_slots=new_timeslots,
+        old_signatures=old_signatures,
+    )
     await record_scheduler_change(
         db,
         plan.organization_id,

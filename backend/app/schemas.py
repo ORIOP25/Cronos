@@ -929,9 +929,7 @@ class TeacherLunchPreferenceItem(BaseModel):
     start_time: time
 
 
-class TeacherAvailabilityWrite(BaseModel):
-    """Full replacement of a teacher grid; ``alternation_start`` null means no alternation."""
-
+class _TeacherAvailabilityBase(BaseModel):
     alternation_start: date | None = None
     slots: Annotated[
         list[TeacherAvailabilitySlot], Field(max_length=2 * MAX_WEEKLY_TIMETABLE_SLOTS)
@@ -939,6 +937,10 @@ class TeacherAvailabilityWrite(BaseModel):
     lunch: Annotated[list[TeacherLunchPreferenceItem], Field(max_length=14 * 24)] = Field(
         default_factory=list
     )
+
+
+class TeacherAvailabilityWrite(_TeacherAvailabilityBase):
+    """Full replacement of a teacher grid; ``alternation_start`` null means no alternation."""
 
     @model_validator(mode="after")
     def _week_two_needs_alternation(self):
@@ -949,7 +951,7 @@ class TeacherAvailabilityWrite(BaseModel):
         return self
 
 
-class TeacherAvailabilityRead(TeacherAvailabilityWrite):
+class TeacherAvailabilityRead(_TeacherAvailabilityBase):
     submitted: bool
 
 

@@ -131,7 +131,10 @@ async def replace_class_availability(
             detail=f"Class {class_id} submitted an invalid timeslot set.",
         )
 
-    before = await _visible_rows(db, organization_id, class_id, visible_ids)
+    before = {
+        "submitted": db_class.availability_submitted,
+        "slots": await _visible_rows(db, organization_id, class_id, visible_ids),
+    }
     await db.execute(
         delete(ClassAvailability).where(
             ClassAvailability.organization_id == organization_id,
@@ -158,7 +161,10 @@ async def replace_class_availability(
         entity_id=class_id,
         operation=models.SchedulerStateChangeOperation.BULK_IMPORT,
         before=before,
-        after=_availability_snapshot((row["timeslot_id"], row["score"]) for row in rows),
+        after={
+            "submitted": submitted,
+            "slots": _availability_snapshot((row["timeslot_id"], row["score"]) for row in rows),
+        },
         changed_by_membership_id=changed_by_membership_id,
         metadata=_record_metadata(len(rows), on_date),
         active_resource=active_resource,

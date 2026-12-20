@@ -744,3 +744,56 @@ class TestClassAvailabilityCopy:
         assert response.status_code == 404
         assert response.json()["detail"]["code"] == "resource_not_found"
         assert await _saved_scores(db_session, org_id, valid_target.id) == {}
+
+
+async def test_put_deletes_visible_rows_left_out_of_the_payload(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _prepare_grid(async_client, clerk_admin_headers)
+    org_id = await _admin_org_id(db_session)
+    klass = await _seed_class(db_session, org_id, name="Turma Replace", with_link=True)
+    ordered = sorted(block["id"] for block in blocks)
+    url = f"{API}/classes/{klass.id}/availability"
+    await async_client.put(
+        url,
+        json={
+            "slots": [
+                {"timeslot_id": ordered[0], "score": 2},
+                {"timeslot_id": ordered[1], "score": 0},
+            ]
+        },
+        headers=clerk_admin_headers,
+    )
+
+    response = await async_client.put(
+        url, json={"slots": [{"timeslot_id": ordered[1], "score": 2}]}, headers=clerk_admin_headers
+    )
+
+    assert response.status_code == 200
+    assert await _saved_scores(db_session, org_id, klass.id) == {ordered[1]: 2}
+
+
+async def test_copy_from_a_not_submitted_source_clears_the_targets(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    blocks = await _prepare_grid(async_client, clerk_admin_headers)
+    org_id = await _admin_org_id(db_session)
+    origin = await _seed_class(db_session, org_id, name="Origem Livre", with_link=True)
+    target = await _seed_class(db_session, org_id, name="Destino Marcado", with_link=True)
+    first = sorted(block["id"] for block in blocks)[0]
+    await async_client.put(
+        f"{API}/classes/{target.id}/availability",
+        json={"slots": [{"timeslot_id": first, "score": 2}]},
+        headers=clerk_admin_headers,
+    )
+
+    response = await async_client.post(
+        f"{API}/classes/{origin.id}/availability/copy",
+        json={"target_class_ids": [target.id]},
+        headers=clerk_admin_headers,
+    )
+
+    assert response.status_code == 200
+    assert await _saved_scores(db_session, org_id, target.id) == {}
+    await db_session.refresh(target)
+    assert target.availability_submitted is False

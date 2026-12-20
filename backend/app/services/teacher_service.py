@@ -17,9 +17,12 @@ from app.services.scheduler_state_service import record_scheduler_change
 logger = structlog.get_logger(__name__)
 
 
-def _availability_snapshot(alternation_start: date | None, slots, lunch) -> dict:
+def _availability_snapshot(
+    alternation_start: date | None, slots, lunch, *, submitted: bool
+) -> dict:
     """JSON-safe state of a teacher grid for the scheduler change log."""
     return {
+        "submitted": submitted,
         "alternation_start": alternation_start.isoformat() if alternation_start else None,
         "slots": sorted(
             ({"timeslot_id": int(t), "week": int(w), "score": int(sc)} for t, w, sc in slots),
@@ -165,7 +168,12 @@ async def get_teacher_availability(
     slots, lunch = await _teacher_grid_state(
         db, organization_id, teacher, {ts.id for ts in resolved.blocks}
     )
-    state = _availability_snapshot(teacher.availability_alternation_start, slots, lunch)
+    state = _availability_snapshot(
+        teacher.availability_alternation_start,
+        slots,
+        lunch,
+        submitted=teacher.availability_submitted,
+    )
     return schemas.TeacherAvailabilityRead(
         submitted=teacher.availability_submitted,
         alternation_start=teacher.availability_alternation_start,
@@ -219,7 +227,10 @@ async def set_teacher_availability(
         db, organization_id, teacher, visible_ids
     )
     before = _availability_snapshot(
-        teacher.availability_alternation_start, before_slots, before_lunch
+        teacher.availability_alternation_start,
+        before_slots,
+        before_lunch,
+        submitted=teacher.availability_submitted,
     )
     await db.execute(
         delete(Availability).where(
@@ -228,6 +239,14 @@ async def set_teacher_availability(
             Availability.timeslot_id.in_(visible_ids),
         )
     )
+    if payload.alternation_start is None:
+        await db.execute(
+            delete(Availability).where(
+                Availability.organization_id == organization_id,
+                Availability.teacher_id == teacher_id,
+                Availability.week == 2,
+            )
+        )
     await db.execute(
         delete(models.TeacherLunchPreference).where(
             models.TeacherLunchPreference.organization_id == organization_id,
@@ -267,6 +286,7 @@ async def set_teacher_availability(
             payload.alternation_start,
             ((i.timeslot_id, i.week, i.score) for i in payload.slots),
             ((i.weekday, i.week, i.start_time) for i in payload.lunch),
+            submitted=True,
         ),
         changed_by_membership_id=changed_by_membership_id,
         metadata={
