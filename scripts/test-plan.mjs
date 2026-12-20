@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, globSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,6 +7,14 @@ import { fileURLToPath } from 'node:url'
 // default: a path that no rule below knows (a shared file, CI, scripts,
 // Docker, dependencies, migrations) runs everything. The nightly run on
 // `main` runs everything anyway, so a selection only moves a test in time.
+
+const FRONTEND_DIR = new URL('../frontend/', import.meta.url)
+
+// Auto-discover specs inside single-owner directories so adding a new spec there
+// does not require editing this shared file (which triggers a full CI run).
+export const specsIn = (dir) => globSync(`${dir}/*.spec.js`, { cwd: FRONTEND_DIR })
+  .map((path) => path.replaceAll('\\', '/'))
+  .sort((a, b) => a.localeCompare(b))
 
 export const SMOKE_SPEC = 'e2e/smoke/real-stack.spec.js'
 // Cross-area and load journeys: the nightly run owns them.
@@ -41,7 +49,7 @@ export const AREAS = {
     specs: [
       'e2e/auth/local-auth-redirects.spec.js', 'e2e/auth/login-layout.spec.js',
       'e2e/auth/onboarding-create-organization.spec.js', 'e2e/auth/password-recovery.spec.js',
-      'e2e/auth/session.spec.js', 'e2e/year-reset/no-onboarding.spec.js',
+      'e2e/auth/session.spec.js', ...specsIn('e2e/year-reset'),
     ],
   },
   membros: {
@@ -49,7 +57,7 @@ export const AREAS = {
       `${PAGES}Members.jsx`, `${FEATURES}members/`, `${SERVICES}member_`, `${ENDPOINTS}members.py`,
       `${ENDPOINTS}webhooks.py`, 'backend/app/member_reconciliation_worker.py',
     ],
-    specs: ['e2e/auth/rbac.spec.js', 'e2e/members/invitations.spec.js'],
+    specs: ['e2e/auth/rbac.spec.js', ...specsIn('e2e/members')],
   },
   fundacao: {
     code: [
@@ -99,8 +107,7 @@ export const AREAS = {
     ],
     specs: [
       'e2e/foundation/first-schedule-approval-dashboard.spec.js', 'e2e/readiness/first-schedule.spec.js',
-      'e2e/scheduler/generation.spec.js', 'e2e/scheduler/partial-and-authorization.spec.js',
-      'e2e/scheduler/priorities.spec.js', 'e2e/public-timetable/public-timetable.spec.js',
+      ...specsIn('e2e/scheduler'), ...specsIn('e2e/public-timetable'),
     ],
   },
   operacoes: {
@@ -109,20 +116,19 @@ export const AREAS = {
       `${COMPONENTS}timesheets/`, `${COMPONENTS}LessonLogModal.jsx`,
       `${SERVICES}timesheet_service.py`, `${ENDPOINTS}occurrences.py`, `${ENDPOINTS}timesheets.py`,
     ],
-    specs: ['e2e/operations/planned-credit.spec.js', 'e2e/operations/weekly-operations.spec.js'],
+    specs: specsIn('e2e/operations'),
   },
   dashboard: {
     code: [
       `${PAGES}Dashboard.jsx`, `${FEATURES}dashboard/`, `${COMPONENTS}dashboard/`, `${COMPONENTS}AnalyticsHeatmap.jsx`,
       `${SERVICES}dashboard_service.py`, `${ENDPOINTS}dashboard.py`, `${ENDPOINTS}analytics.py`, `${FRONTEND}styles/dashboard.css`,
     ],
-    specs: ['e2e/dashboard/dashboard-modes.spec.js', 'e2e/dashboard/dashboard.spec.js'],
+    specs: specsIn('e2e/dashboard'),
   },
   tutorial: {
     code: [`${PAGES}Guide.jsx`, `${FEATURES}tutorial/`, `${FRONTEND}styles/tutorial.css`],
     specs: [
-      'e2e/foundation/tutorial-13steps-navigation.spec.js', 'e2e/tutorial/tutorial-local.spec.js',
-      'e2e/tutorial/tutorial-network-boundary.spec.js',
+      'e2e/foundation/tutorial-13steps-navigation.spec.js', ...specsIn('e2e/tutorial'),
     ],
   },
 }
