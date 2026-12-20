@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { globSync } from 'node:fs'
 import test from 'node:test'
-import { AREAS, FULL_PLAN, NIGHTLY_ONLY_SPECS, SMOKE_SPEC, planFor } from './test-plan.mjs'
+import { AREAS, FULL_PLAN, NIGHTLY_ONLY_SPECS, SMOKE_SPEC, planFor, specsIn } from './test-plan.mjs'
 
 const specsOf = (area) => AREAS[area].specs
 
@@ -162,4 +162,16 @@ test('school_acceptance.py runs only the backend job', () => {
     { backend: true, frontend: false, runtime: false, browser: false },
   )
   assert.deepEqual(plan.browserSpecs, [])
+})
+
+test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
+  const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
+    .map((path) => path.replaceAll('\\', '/'))
+    .sort()
+  assert.ok(expected.length >= 3)
+  assert.deepEqual(specsIn('e2e/scheduler'), expected)
+  for (const spec of expected) {
+    assert.ok(AREAS.horarios.specs.includes(spec))
+  }
+  assert.throws(() => specsIn('e2e/does-not-exist'), { code: 'ENOENT' })
 })
