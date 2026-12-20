@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.domain.class_curriculum import ClassModule
+from app.scheduler.domain.constraint_policy import SchoolConstraintPolicy
 from app.scheduler.domain.progression import (
     ClassInput,
     ClassProgress,
@@ -36,11 +37,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.progress import load_active_version_id, load_executed_minutes
-from app.scheduler.infrastructure.snapshot import (
-    _load_blocked_dates,
-    _load_constraint_policy,
-    _resolve_grid_blocks,
-)
+from app.scheduler.infrastructure.snapshot import _load_blocked_dates, _resolve_grid_blocks
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
 
@@ -84,9 +81,9 @@ async def get_progression(
         models.Availability.teacher_id,
         models.Availability,
     )
-    constraint_policy = await _load_constraint_policy(db, organization_id)
     teacher_impossible = _merge_teacher_unavailability(
-        teacher_impossible, constraint_policy.teacher_unavailable_timeslots
+        teacher_impossible,
+        await _teacher_unavailable_timeslots(db, organization_id),
     )
     teachers = await _load_teachers(db, organization_id)
     classes = await _load_classes(db, organization_id, year_start)
@@ -145,6 +142,21 @@ async def get_progression(
         )
     )
     return _to_schema(year, resolved_today, has_published_version, result)
+
+
+async def _teacher_unavailable_timeslots(
+    db: AsyncSession, organization_id: int
+) -> frozenset[tuple[int, int]]:
+    """Read hard teacher unavailability without the generation configuration checks."""
+    rows = (
+        await db.scalars(
+            select(models.Constraint).where(models.Constraint.organization_id == organization_id)
+        )
+    ).all()
+    parsed = SchoolConstraintPolicy.parse(rows)
+    if not parsed.is_valid or parsed.policy is None:
+        return frozenset()
+    return parsed.policy.teacher_unavailable_timeslots
 
 
 def _merge_teacher_unavailability(

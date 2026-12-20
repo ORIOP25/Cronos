@@ -416,6 +416,32 @@ class TestProgressionEndpoint:
             clerk_user_id="s9_cfg_admin",
             clerk_org_id="s9_cfg_org",
         )
+        db_session.add(
+            models.SchoolCalendarEvent(
+                organization_id=seed.organization.id,
+                school_year_start_year=seed.year.start_date.year,
+                name="Evento inválido",
+                start_date=date(2026, 9, 10),
+                end_date=date(2026, 9, 9),
+                event_type=models.CalendarEventType.national_holiday,
+            )
+        )
+        await db_session.commit()
+
+        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_cfg_admin"))
+        assert response.status_code == 422
+        assert "INVALID_CALENDAR_EVENT" in response.text
+
+    async def test_lock_time_constraint_does_not_block_progression(
+        self,
+        async_client,
+        db_session,
+    ):
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_lock_admin",
+            clerk_org_id="s9_lock_org",
+        )
         timeslot = models.Timeslot(
             organization_id=seed.organization.id,
             day_of_week=0,
@@ -435,9 +461,9 @@ class TestProgressionEndpoint:
         )
         await db_session.commit()
 
-        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_cfg_admin"))
-        assert response.status_code == 422
-        assert "LOCKED_TIMESLOT_UNSUPPORTED" in response.text
+        response = await async_client.get(BASE_URL, headers=_auth_headers("s9_lock_admin"))
+        assert response.status_code == 200
+        assert any(item["class_id"] == seed.class_.id for item in response.json()["classes"])
 
     async def test_non_direction_member_is_forbidden(
         self,
