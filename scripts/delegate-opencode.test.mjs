@@ -38,20 +38,23 @@ test('parseArgs throws on missing required flags', () => {
   assert.throws(() => parseArgs(['--brief', 'C:/repo/brief.md']), /--worktree/)
 })
 
-test('buildOpencodeArgs builds headless run args with default deepseek model and optional session', () => {
-  assert.deepEqual(buildOpencodeArgs({}), [
+test('buildOpencodeArgs builds headless run args with worktree dir, default model, and optional session', () => {
+  assert.deepEqual(buildOpencodeArgs({ worktree: 'C:/repo/wt' }), [
     'run',
     '--format', 'json',
     '--auto',
+    '--dir', 'C:/repo/wt',
     '--model', 'opencode-go/deepseek-v4.1-flash',
   ])
   assert.deepEqual(buildOpencodeArgs({
+    worktree: 'C:/repo/wt',
     session: 'sess_abc',
     model: 'opencode-go/deepseek-v4.1-flash',
   }), [
     'run',
     '--format', 'json',
     '--auto',
+    '--dir', 'C:/repo/wt',
     '--session', 'sess_abc',
     '--model', 'opencode-go/deepseek-v4.1-flash',
   ])
@@ -107,6 +110,27 @@ test('formatReport writes compact markdown with session and log pointer', () => 
   assert.match(md, /abc1234 feat\(foo\): add bar \(S1\)/)
   assert.match(md, /Log bruto: `C:\/repo\/out\/log\.txt`/)
   assert.match(md, /Status: DONE/)
+})
+
+test('formatReport reports new commits in worktree with short SHAs', () => {
+  const md = formatReport({
+    status: 'OK',
+    exitCode: 0,
+    durationMs: 1000,
+    sessionId: 'ses_99',
+    worktree: 'C:/repo/wt',
+    briefPath: 'C:/repo/brief.md',
+    logPath: 'C:/repo/out/log.txt',
+    gitStatus: '',
+    gitLog: '',
+    gitDiffStat: '',
+    newCommits: 2,
+    beforeHead: '1234567890abcdef1234567890abcdef12345678',
+    afterHead: 'abcdef1234567890abcdef1234567890abcdef12',
+    reply: 'Status: DONE',
+  })
+
+  assert.match(md, /New commits in worktree: 2 \(1234567\.\.abcdef1\)/)
 })
 
 test('CLI --dry-run writes report.md without invoking opencode', () => {

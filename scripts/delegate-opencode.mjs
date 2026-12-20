@@ -71,8 +71,8 @@ export function parseArgs(argv) {
   return parsed
 }
 
-export function buildOpencodeArgs({ session = null, model = DEFAULT_MODEL } = {}) {
-  const args = ['run', '--format', 'json', '--auto']
+export function buildOpencodeArgs({ worktree, session = null, model = DEFAULT_MODEL } = {}) {
+  const args = ['run', '--format', 'json', '--auto', '--dir', worktree]
   if (session) args.push('--session', session)
   if (model) args.push('--model', model)
   return args
@@ -127,6 +127,19 @@ function runGit(worktree, args) {
   }
 }
 
+function shortHead(head) {
+  return !head || head === '(unavailable)' ? 'unknown' : head.slice(0, 7)
+}
+
+function countNewCommits(worktree, beforeHead, afterHead) {
+  if (beforeHead === afterHead || beforeHead === '(unavailable)' || afterHead === '(unavailable)') {
+    return 0
+  }
+  const raw = runGit(worktree, ['rev-list', '--count', `${beforeHead}..${afterHead}`])
+  const count = Number.parseInt(raw, 10)
+  return Number.isFinite(count) ? count : 0
+}
+
 function defaultRunDir() {
   const stamp = new Date().toISOString().replaceAll(':', '-').replace(/\..+$/, '')
   return join(DEFAULT_RUNS_DIR, stamp)
@@ -147,6 +160,9 @@ export function formatReport({
   gitStatus,
   gitLog,
   gitDiffStat,
+  newCommits = 0,
+  beforeHead = '',
+  afterHead = '',
   reply,
 }) {
   const durationSec = (durationMs / 1000).toFixed(1)
@@ -159,6 +175,7 @@ export function formatReport({
     `- Worktree: \`${normalizePathForReport(worktree)}\``,
     `- Brief: \`${normalizePathForReport(briefPath)}\``,
     `- Log bruto: \`${normalizePathForReport(logPath)}\``,
+    `- New commits in worktree: ${newCommits} (${shortHead(beforeHead)}..${shortHead(afterHead)})`,
     ``,
     `## Git status`,
     `\`\`\`text`,
@@ -197,9 +214,11 @@ function main() {
 
   mkdirSync(outDir, { recursive: true })
   const opencodeArgs = buildOpencodeArgs({
+    worktree,
     session: args.session,
     model: args.model,
   })
+  const headBefore = runGit(worktree, ['rev-parse', 'HEAD'])
 
   if (args.dryRun) {
     const commandPreview = [args.opencodeBin, ...opencodeArgs].join(' ')
@@ -215,6 +234,9 @@ function main() {
       gitStatus: runGit(worktree, ['status', '--short']),
       gitLog: runGit(worktree, ['log', '--oneline', '-n', '5']),
       gitDiffStat: runGit(worktree, ['diff', '--stat']),
+      newCommits: 0,
+      beforeHead: headBefore,
+      afterHead: headBefore,
       reply: `Command preview: \`${commandPreview} < <brief>\``,
     })
     writeFileSync(reportPath, report, 'utf8')
@@ -232,6 +254,8 @@ function main() {
     maxBuffer: 50 * 1024 * 1024,
   })
   const durationMs = Date.now() - startedAt
+  const headAfter = runGit(worktree, ['rev-parse', 'HEAD'])
+  const newCommits = countNewCommits(worktree, headBefore, headAfter)
 
   if (result.error) {
     const message = result.error.code === 'ENOENT'
@@ -249,6 +273,9 @@ function main() {
       gitStatus: runGit(worktree, ['status', '--short']),
       gitLog: runGit(worktree, ['log', '--oneline', '-n', '5']),
       gitDiffStat: runGit(worktree, ['diff', '--stat']),
+      newCommits,
+      beforeHead: headBefore,
+      afterHead: headAfter,
       reply: message,
     })
     writeFileSync(reportPath, report, 'utf8')
@@ -280,6 +307,9 @@ function main() {
     gitStatus: runGit(worktree, ['status', '--short']),
     gitLog: runGit(worktree, ['log', '--oneline', '-n', '5']),
     gitDiffStat: runGit(worktree, ['diff', '--stat']),
+    newCommits,
+    beforeHead: headBefore,
+    afterHead: headAfter,
     reply,
   })
   writeFileSync(reportPath, report, 'utf8')
