@@ -32,6 +32,7 @@ DEFAULT_OUTPUT_DIR = Path(".test-artifacts") / "acceptance"
 _GRADE_RE = re.compile(r"\b(10|11|12)\b")
 _LOCAL_DB_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "db"})
 _ALLOWED_DB_NAME_RE = re.compile(r"^cronos_(?:test|acceptance)(?:_[a-z0-9]+)?\Z")
+_NORMAL_ROOM_SOURCE_TYPE = "sala"
 
 
 def _require(condition: bool, message: str) -> None:
@@ -617,6 +618,45 @@ def check_lesson_teachers(
     }
 
 
+def select_rooms_to_retype(rows: Sequence[tuple[int, str]]) -> list[int]:
+    """Pick active rooms whose type folds to the source type moved to Normal."""
+    from app.services.bulk_import_policy import fold_text
+
+    return [
+        int(room_id)
+        for room_id, type_name in rows
+        if fold_text(str(type_name or "")) == _NORMAL_ROOM_SOURCE_TYPE
+    ]
+
+
+def summarize_snapshot_error(code: str, public_context: Mapping[str, Any] | None) -> str:
+    """Describe a snapshot configuration error with room issue counts only."""
+    message = f"Generation snapshot configuration error {code}"
+    issues = (public_context or {}).get("room_issues")
+    if isinstance(issues, Sequence) and issues:
+        by_reason: dict[str, int] = defaultdict(int)
+        by_type: dict[str, int] = defaultdict(int)
+        for issue in issues:
+            if not isinstance(issue, Mapping):
+                continue
+            by_reason[str(issue.get("reason", "UNKNOWN"))] += 1
+            by_type[str(issue.get("required_room_type_name", "UNKNOWN"))] += 1
+        message += (
+            f"; room_issues={len(issues)}"
+            f" by_reason={dict(sorted(by_reason.items()))}"
+            f" by_required_room_type_name={dict(sorted(by_type.items()))}"
+        )
+    return message
+
+
+def fold_dsd_minutes_by_class(rows: Sequence[tuple[str, int | None]]) -> dict[str, int]:
+    """Sum raw DSD required minutes per class name."""
+    totals: dict[str, int] = defaultdict(int)
+    for class_name, minutes in rows:
+        totals[class_name] += int(minutes or 0)
+    return dict(totals)
+
+
 def cross_check_progression_hours(
     progression_classes: Sequence[Any],
     dsd_minutes_by_class: Mapping[str, float],
@@ -624,10 +664,43 @@ def cross_check_progression_hours(
     *,
     tolerance: float = 1e-6,
 ) -> dict[str, Any]:
-    """Compare progression minutes with DSD required hours and Sumarios given hours."""
+    """Compare progression minutes with DSD required minutes and Sumarios given minutes."""
     mismatches: list[dict[str, Any]] = []
-    for class_row in progression_classes:
-        name = str(_field(class_row, "class_name"))
+    progression_by_name = {
+        str(_field(class_row, "class_name")): class_row for class_row in progression_classes
+    }
+    progression_names = set(progression_by_name)
+    for source_label, source_map in (
+        ("dsd", dsd_minutes_by_class),
+        ("sumarios", given_minutes_by_class),
+    ):
+        source_names = {str(name) for name in source_map}
+        for name in sorted(source_names - progression_names):
+            mismatches.append(
+                {
+                    "class_name": name,
+                    "field": "missing_from_progression",
+                    "source": source_label,
+                    "expected": "present",
+                    "actual": "missing",
+                }
+            )
+        for name in sorted(progression_names - source_names):
+            mismatches.append(
+                {
+                    "class_name": name,
+                    "field": f"missing_from_{source_label}",
+                    "expected": "present",
+                    "actual": "missing",
+                }
+            )
+    compared_names = (
+        progression_names
+        & {str(name) for name in dsd_minutes_by_class}
+        & {str(name) for name in given_minutes_by_class}
+    )
+    for name in sorted(compared_names):
+        class_row = progression_by_name[name]
         total = float(_field(class_row, "total_minutes"))
         executed = float(_field(class_row, "executed_minutes"))
         expected_total = float(dsd_minutes_by_class.get(name, 0.0))
@@ -1766,11 +1839,11 @@ class _LoadedSchool:
     cal_spec: CalendarSpec
     metrics: dict[str, Any]
     timings: dict[str, float]
-    dsd_minutes_by_class: dict[str, float]
+    dsd_minutes_by_class: dict[str, int]
     given_minutes_by_class: dict[str, float]
 
 
-async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, float]:
+async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, int]:
     from sqlalchemy import func, select
 
     from app import models
@@ -1809,10 +1882,52 @@ async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, 
                 .where(models.class_subject_module.c.organization_id == org_id)
             )
         ).all()
-    totals: dict[str, float] = defaultdict(float)
-    for class_name, minutes in rows:
-        totals[class_name] += float(minutes or 0) / 60.0
-    return dict(totals)
+    return fold_dsd_minutes_by_class([(row[0], row[1]) for row in rows])
+
+
+async def _retype_sala_rooms_to_normal(loaded: _LoadedSchool) -> int:
+    """Move active rooms typed ``Sala`` to the school's Normal type via the rooms service."""
+    from sqlalchemy import select
+
+    from app import models, schemas
+    from app.db.tenant import set_async_tenant_context
+    from app.services import room_service
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        normal_id = await db.scalar(
+            select(models.SchoolRoomType.id).where(
+                models.SchoolRoomType.organization_id == loaded.org_id,
+                models.SchoolRoomType.is_normal.is_(True),
+                models.SchoolRoomType.is_archived.is_(False),
+            )
+        )
+        _require(normal_id is not None, "The school has no active Normal room type.")
+        rows = (
+            await db.execute(
+                select(models.Room.id, models.SchoolRoomType.name)
+                .join(
+                    models.SchoolRoomType,
+                    (models.SchoolRoomType.id == models.Room.room_type_id)
+                    & (models.SchoolRoomType.organization_id == loaded.org_id),
+                )
+                .where(
+                    models.Room.organization_id == loaded.org_id,
+                    models.Room.is_archived.is_(False),
+                )
+            )
+        ).all()
+        room_ids = select_rooms_to_retype([(row.id, row.name) for row in rows])
+        for room_id in room_ids:
+            await room_service.update_room(
+                db,
+                room_id,
+                schemas.RoomUpdate(room_type_id=normal_id),
+                loaded.org_id,
+                changed_by_membership_id=loaded.membership_id,
+            )
+        await db.commit()
+    return len(room_ids)
 
 
 async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -> _LoadedSchool:
@@ -1867,9 +1982,13 @@ async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -
         await bootstrap_engine.dispose()
         raise
 
-    given_minutes_by_class: dict[str, float] = defaultdict(float)
+    given_minutes_by_class: dict[str, float] = {
+        class_name: 0.0 for class_name in dsd_minutes_by_class
+    }
     for (class_name, _subject, _module), hours in given_hours.items():
-        given_minutes_by_class[class_name] += hours * 60.0
+        given_minutes_by_class[class_name] = (
+            given_minutes_by_class.get(class_name, 0.0) + hours * 60.0
+        )
 
     metrics = {
         "timeslots_generated": timeslots_count,
@@ -1949,9 +2068,13 @@ async def _set_generation_dates(
             existing_preferred_end=year.preferred_end_date,
             existing_hard_end=year.hard_end_date,
         )
+        # No production setter exists for the year bounds; only the preferred date has one.
         year.start_date = start_date
-        year.preferred_end_date = preferred_end
         year.hard_end_date = hard_end
+        await db.flush()
+        from app.scheduler.infrastructure.progress import configure_school_year
+
+        await configure_school_year(db, loaded.org_id, year.id, preferred_end_date=preferred_end)
         await db.commit()
     return {
         "generation_start": start_date.isoformat(),
@@ -1968,16 +2091,20 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
     from app.db.tenant import set_async_tenant_context
     from app.scheduler.infrastructure.jobs import enqueue_generation
     from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
+    from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, loaded.org_id)
-        queued = await enqueue_generation(
-            db,
-            loaded.org_id,
-            idempotency_key=idempotency_key,
-            requested_by_membership_id=loaded.membership_id,
-            now_utc=datetime.now(UTC),
-        )
+        try:
+            queued = await enqueue_generation(
+                db,
+                loaded.org_id,
+                idempotency_key=idempotency_key,
+                requested_by_membership_id=loaded.membership_id,
+                now_utc=datetime.now(UTC),
+            )
+        except SnapshotConfigurationError as exc:
+            raise RuntimeError(summarize_snapshot_error(exc.code, exc.public_context)) from exc
         await db.commit()
         job_id = int(queued.job.id)
 
@@ -1985,6 +2112,7 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
     previous_engine_async = worker.engine_async
     worker.SessionLocal = loaded.session_factory
     worker.engine_async = loaded.engine
+    baseline_mib = peak_memory_mib()
     started = perf_counter()
     try:
         result = await worker.process_next_jobs()
@@ -2021,6 +2149,7 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
         "proposal_id": int(proposal.id),
         "version_id": int(proposal.version_id),
         "seconds": elapsed,
+        "baseline_mib": baseline_mib,
         "peak_mib": peak_mib,
     }
 
@@ -2171,18 +2300,14 @@ async def _authorize_classes(loaded: _LoadedSchool, class_ids: Sequence[int]) ->
         await db.commit()
 
 
-async def _lesson_teacher_check(
-    loaded: _LoadedSchool, *, version_id: int, only_teacher_id: int | None = None
-) -> dict[str, Any]:
+async def _load_expected_teacher_map(
+    loaded: _LoadedSchool, *, only_teacher_id: int | None = None
+) -> dict[tuple[int, int], int]:
     from sqlalchemy import select
 
     from app import models
     from app.db.tenant import set_async_tenant_context
-    from app.scheduler.infrastructure.models import (
-        CurricularAssignment,
-        SchedulerLessonSliceV1,
-        SchedulerLessonV1,
-    )
+    from app.scheduler.infrastructure.models import CurricularAssignment
 
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, loaded.org_id)
@@ -2221,6 +2346,29 @@ async def _lesson_teacher_check(
                 )
             )
         ).all()
+    expected: dict[tuple[int, int], int] = {}
+    for assignment_id, module_id, module_teacher, link_teacher in expected_rows:
+        teacher_id = module_teacher if module_teacher is not None else link_teacher
+        if teacher_id is not None:
+            expected[(int(assignment_id), int(module_id))] = int(teacher_id)
+    if only_teacher_id is not None:
+        expected = {
+            key: teacher_id for key, teacher_id in expected.items() if teacher_id == only_teacher_id
+        }
+    return expected
+
+
+async def _lesson_teacher_check(
+    loaded: _LoadedSchool, *, version_id: int, only_teacher_id: int | None = None
+) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import SchedulerLessonSliceV1, SchedulerLessonV1
+
+    expected = await _load_expected_teacher_map(loaded, only_teacher_id=only_teacher_id)
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
         lesson_rows = (
             await db.execute(
                 select(
@@ -2241,12 +2389,6 @@ async def _lesson_teacher_check(
             )
         ).all()
 
-    expected: dict[tuple[int, int], int] = {}
-    for assignment_id, module_id, module_teacher, link_teacher in expected_rows:
-        teacher_id = module_teacher if module_teacher is not None else link_teacher
-        if teacher_id is not None:
-            expected[(int(assignment_id), int(module_id))] = int(teacher_id)
-
     lessons = [
         {
             "teacher_id": int(teacher_id),
@@ -2256,13 +2398,11 @@ async def _lesson_teacher_check(
         for teacher_id, assignment_id, module_id in lesson_rows
     ]
     if only_teacher_id is not None:
-        teacher_keys = {key for key, tid in expected.items() if tid == only_teacher_id}
         lessons = [
             lesson
             for lesson in lessons
-            if (lesson["assignment_id"], lesson["module_id"]) in teacher_keys
+            if (lesson["assignment_id"], lesson["module_id"]) in expected
         ]
-        expected = {key: expected[key] for key in teacher_keys}
     return check_lesson_teachers(lessons, expected)
 
 
@@ -2272,11 +2412,13 @@ async def _unplaced_rows_for_teacher(
     from sqlalchemy import select
 
     from app.db.tenant import set_async_tenant_context
-    from app.scheduler.infrastructure.models import (
-        CurricularAssignment,
-        SchedulerVersionUnplacedV1,
-    )
+    from app.scheduler.infrastructure.models import SchedulerVersionUnplacedV1
 
+    expected = await _load_expected_teacher_map(loaded, only_teacher_id=teacher_id)
+    keys = set(expected)
+    if not keys:
+        return []
+    assignment_ids = sorted({assignment_id for assignment_id, _ in keys})
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, loaded.org_id)
         rows = (
@@ -2286,23 +2428,10 @@ async def _unplaced_rows_for_teacher(
                     SchedulerVersionUnplacedV1.module_id,
                     SchedulerVersionUnplacedV1.unplaced_minutes,
                     SchedulerVersionUnplacedV1.cause_code,
-                )
-                .join(
-                    CurricularAssignment,
-                    (CurricularAssignment.id == SchedulerVersionUnplacedV1.assignment_id)
-                    & (
-                        CurricularAssignment.organization_id
-                        == SchedulerVersionUnplacedV1.organization_id
-                    )
-                    & (
-                        CurricularAssignment.school_year_id
-                        == SchedulerVersionUnplacedV1.school_year_id
-                    ),
-                )
-                .where(
+                ).where(
                     SchedulerVersionUnplacedV1.organization_id == loaded.org_id,
                     SchedulerVersionUnplacedV1.version_id == version_id,
-                    CurricularAssignment.teacher_id == teacher_id,
+                    SchedulerVersionUnplacedV1.assignment_id.in_(assignment_ids),
                 )
             )
         ).all()
@@ -2314,6 +2443,7 @@ async def _unplaced_rows_for_teacher(
             "cause_code": cause_code,
         }
         for assignment_id, module_id, minutes, cause_code in rows
+        if (int(assignment_id), int(module_id)) in keys
     ]
 
 
@@ -2396,10 +2526,17 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     memory: dict[str, float] = {}
 
     metrics["generation_dates"] = await _set_generation_dates(loaded, config)
+    rooms_retyped = await _retype_sala_rooms_to_normal(loaded)
+    _require(
+        rooms_retyped > 0,
+        "No active rooms of type 'Sala' were found to retype to the school's Normal room type.",
+    )
+    metrics["rooms_retyped_to_normal"] = rooms_retyped
 
     round_1_job = await _run_generation(loaded, idempotency_key="phase2-round-1")
     timings["generation_round_1_s"] = round_1_job["seconds"]
-    memory["peak_after_round_1_mib"] = round_1_job["peak_mib"]
+    memory["round_1_baseline_mib"] = round_1_job["baseline_mib"]
+    memory["round_1_after_mib"] = round_1_job["peak_mib"]
     round_1_metrics = await _proposal_metrics(loaded, version_id=round_1_job["version_id"])
     round_1_metrics.update(
         {
@@ -2432,7 +2569,8 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         await _authorize_classes(loaded, unplaced_class_ids)
         round_2_job = await _run_generation(loaded, idempotency_key="phase2-round-2")
         timings["generation_round_2_s"] = round_2_job["seconds"]
-        memory["peak_after_round_2_mib"] = round_2_job["peak_mib"]
+        memory["round_2_baseline_mib"] = round_2_job["baseline_mib"]
+        memory["round_2_after_mib"] = round_2_job["peak_mib"]
         round_2_metrics = await _proposal_metrics(loaded, version_id=round_2_job["version_id"])
         round_2_metrics.update(
             {
@@ -2471,6 +2609,10 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     metrics["progression_sample"] = sample
     metrics["dsd_sumarios_cross_check"] = cross_check
     metrics["dsd_sumarios_mismatches"] = cross_check["mismatch_count"]
+    _require(
+        cross_check["mismatch_count"] == 0,
+        f"Progression hours mismatch DSD/Sumarios: {cross_check['mismatches'][:5]}",
+    )
 
     substitution = await _lesson_teacher_check(loaded, version_id=active_version_id)
     _require(
@@ -2488,6 +2630,10 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         (float(_field(row, "weeks_left") or 0.0) for row in progression.classes),
         default=0.0,
     )
+    baseline_teacher_rows = await _unplaced_rows_for_teacher(
+        loaded, version_id=active_version_id, teacher_id=teacher_id
+    )
+    teacher_unplaced_before = sum(int(row["unplaced_minutes"]) for row in baseline_teacher_rows)
     blackout = await _apply_teacher_blackout(
         loaded,
         teacher_id=teacher_id,
@@ -2501,7 +2647,8 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     )
     trial_job = await _run_generation(loaded, idempotency_key="phase2-ho03-trial-3")
     timings["ho03_trial_generation_s"] = trial_job["seconds"]
-    memory["peak_after_ho03_mib"] = trial_job["peak_mib"]
+    memory["ho03_baseline_mib"] = trial_job["baseline_mib"]
+    memory["ho03_after_mib"] = trial_job["peak_mib"]
     _require(
         trial_job["result_code"] == "PARTIAL",
         f"HO-03 trial 3 expected PARTIAL, got {trial_job['result_code']}",
@@ -2515,6 +2662,11 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     for row in teacher_rows:
         teacher_causes[row["cause_code"]] += 1
         teacher_unplaced_minutes += row["unplaced_minutes"]
+    _require(
+        teacher_unplaced_minutes > teacher_unplaced_before,
+        f"HO-03 trial 3 did not increase unplaced minutes for teacher {teacher_id}: "
+        f"before={teacher_unplaced_before}, after={teacher_unplaced_minutes}",
+    )
     teacher_related = {
         code
         for code in teacher_causes
@@ -2545,12 +2697,14 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
         "result_code": trial_job["result_code"],
         "strategy": trial_job["strategy"],
         "teacher_cause_counts": dict(sorted(teacher_causes.items())),
+        "teacher_unplaced_minutes_before": teacher_unplaced_before,
         "teacher_unplaced_minutes": teacher_unplaced_minutes,
         "lessons_checked": trial_substitution["checked"],
         "mismatches": trial_substitution["mismatch_count"],
         "unplaced": trial_proposal_metrics["unplaced"],
     }
     metrics["ho03_trial_result_code"] = trial_job["result_code"]
+    metrics["ho03_trial_teacher_unplaced_minutes_before"] = teacher_unplaced_before
     metrics["ho03_trial_teacher_unplaced_minutes"] = teacher_unplaced_minutes
     metrics["ho03_trial_lessons_checked"] = trial_substitution["checked"]
 

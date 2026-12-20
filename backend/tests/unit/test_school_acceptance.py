@@ -19,6 +19,7 @@ from scripts.school_acceptance import (
     csv_bytes,
     extract_calendar_spec,
     fill_opening_hours_template,
+    fold_dsd_minutes_by_class,
     parse_args,
     permute_workbook_rows,
     plan_teacher_blackout,
@@ -27,7 +28,9 @@ from scripts.school_acceptance import (
     rss_to_mib,
     run_phase_2,
     sample_progression,
+    select_rooms_to_retype,
     summarize_progression_risk,
+    summarize_snapshot_error,
     summarize_unplaced,
     validate_acceptance_database_urls,
     verify_expected_metrics,
@@ -780,7 +783,7 @@ def test_cross_check_progression_hours_reports_dsd_and_sumarios_mismatches():
     result = cross_check_progression_hours(
         classes,
         {"A": 1800.0, "B": 1200.0},
-        {"A": 300.0},
+        {"A": 300.0, "B": 0.0},
     )
     assert result == {
         "checked": 2,
@@ -802,6 +805,86 @@ def test_cross_check_progression_hours_reports_dsd_and_sumarios_mismatches():
     )
     assert mismatch["mismatch_count"] == 1
     assert mismatch["mismatches"][0]["field"] == "total_minutes"
+
+
+def test_cross_check_progression_hours_flags_classes_missing_from_either_side():
+    classes = [
+        {"class_name": "A", "total_minutes": 1800, "executed_minutes": 300},
+        {"class_name": "D", "total_minutes": 600, "executed_minutes": 0},
+    ]
+    result = cross_check_progression_hours(
+        classes,
+        {"A": 1800.0, "B": 1200.0},
+        {"A": 300.0, "B": 0.0},
+    )
+    fields = sorted((item["class_name"], item["field"]) for item in result["mismatches"])
+    assert fields == [
+        ("B", "missing_from_progression"),
+        ("B", "missing_from_progression"),
+        ("D", "missing_from_dsd"),
+        ("D", "missing_from_sumarios"),
+    ]
+    assert result["mismatch_count"] == 4
+
+
+def test_select_rooms_to_retype_folds_source_type_name():
+    rows = [
+        (1, "Sala"),
+        (2, " SALA "),
+        (3, "Pavilhão/Desporto"),
+        (4, "Normal"),
+        (5, "Exterior"),
+    ]
+    assert select_rooms_to_retype(rows) == [1, 2]
+
+
+def test_summarize_snapshot_error_reports_only_grouped_counts():
+    message = summarize_snapshot_error(
+        "NO_ELIGIBLE_ROOM",
+        {
+            "room_issues": [
+                {
+                    "class_id": 1,
+                    "class_name": "Turma Secreta",
+                    "subject_id": 9,
+                    "subject_name": "Disciplina Secreta",
+                    "required_room_type_name": "Normal",
+                    "reason": "NO_ROOM_OF_TYPE",
+                },
+                {
+                    "class_id": 2,
+                    "class_name": "Outra Turma",
+                    "subject_id": 9,
+                    "subject_name": "Disciplina Secreta",
+                    "required_room_type_name": "Normal",
+                    "reason": "NO_ROOM_OF_TYPE",
+                },
+                {
+                    "class_id": 3,
+                    "class_name": "Terceira",
+                    "subject_id": 8,
+                    "subject_name": "Outra Disciplina",
+                    "required_room_type_name": "Laboratório",
+                    "reason": "NO_ROOM_CAPACITY",
+                },
+            ]
+        },
+    )
+    assert "NO_ELIGIBLE_ROOM" in message
+    assert "room_issues=3" in message
+    assert "NO_ROOM_OF_TYPE" in message
+    assert "NO_ROOM_CAPACITY" in message
+    assert "'Normal': 2" in message
+    assert "'Laboratório': 1" in message
+    assert "Turma Secreta" not in message
+    assert "Disciplina Secreta" not in message
+
+
+def test_fold_dsd_minutes_by_class_sums_raw_minutes():
+    totals = fold_dsd_minutes_by_class(
+        [("Turma A", 1500), ("Turma A", 900), ("Turma B", 1200), ("Turma C", None)]
+    )
+    assert totals == {"Turma A": 2400, "Turma B": 1200, "Turma C": 0}
 
 
 def test_plan_teacher_blackout_marks_weekdays_until_capacity_below_demand():
