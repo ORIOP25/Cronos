@@ -1020,12 +1020,8 @@ async def test_run_phase_2_fails_fast_on_progression_hours_mismatch(
         raise AssertionError("generation must not run after an hours mismatch")
 
     monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
-    monkeypatch.setattr(
-        school_acceptance, "_set_generation_dates", fake_set_generation_dates
-    )
-    monkeypatch.setattr(
-        school_acceptance, "_retype_sala_rooms_to_normal", fake_retype_sala_rooms
-    )
+    monkeypatch.setattr(school_acceptance, "_set_generation_dates", fake_set_generation_dates)
+    monkeypatch.setattr(school_acceptance, "_retype_sala_rooms_to_normal", fake_retype_sala_rooms)
     monkeypatch.setattr(school_acceptance, "_read_progression", fake_read_progression)
     monkeypatch.setattr(school_acceptance, "_run_generation", forbidden_run_generation)
 
@@ -1075,9 +1071,7 @@ async def test_run_phase_2_persists_collected_metrics_when_a_step_fails(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
-    monkeypatch.setattr(
-        school_acceptance, "_set_generation_dates", fake_set_generation_dates
-    )
+    monkeypatch.setattr(school_acceptance, "_set_generation_dates", fake_set_generation_dates)
     monkeypatch.setattr(
         school_acceptance,
         "_retype_sala_rooms_to_normal",
@@ -1130,9 +1124,7 @@ async def test_run_phase_2_keeps_original_failure_when_report_write_fails(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(school_acceptance, "_load_school", fake_load_school)
-    monkeypatch.setattr(
-        school_acceptance, "_set_generation_dates", fake_set_generation_dates
-    )
+    monkeypatch.setattr(school_acceptance, "_set_generation_dates", fake_set_generation_dates)
     monkeypatch.setattr(
         school_acceptance,
         "_retype_sala_rooms_to_normal",
