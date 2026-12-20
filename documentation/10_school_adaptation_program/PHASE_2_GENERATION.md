@@ -196,6 +196,36 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 Nesta fase, o horário da escola piloto ainda não tem edifícios, cargos nem regras. Dizer isso ao responsável ao mostrar.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (ficheiros em `backend/app/`, PR #301–#313):
+
+- Resultado parcial: `allow_partial=True` no worker (`scheduler_v1_worker.py`). Construção em `scheduler/infrastructure/constructive.py` e `recovery_construction.py`. Causas em `scheduler/domain/diagnostics.py` (`DiagnosisCode`).
+- Horas por colocar: tabela `scheduler_version_unplaced_v1` (`SchedulerVersionUnplacedV1`), por atribuição e módulo, na versão.
+- Autorização de prazo: tabela `scheduler_class_deadline_authorization` e `services/scheduler_deadline_authorization_service.py`. Endpoints `GET/POST/DELETE /api/v1/scheduler/deadline-authorizations`. Última migração `0016_partial_and_deadline_auth`.
+- Progressão: regra pura `scheduler/domain/progression.py` (`compute_progression`), leitura em `services/progression_service.py`, `GET /api/v1/progression` (só administrador) e página `/progression`.
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 2` com `--generation-start`, `--preferred-end` e `--hard-end`.
+
+**Desvios:**
+
+- A Progressão lê as indisponibilidades dos professores sem as validações da geração. Uma regra inválida não derruba a página.
+- A aceitação muda as salas do tipo "Sala" da escola piloto para o tipo Normal antes de gerar. A importação cria "Sala" como tipo próprio e as disciplinas importadas pedem Normal (W14), por isso a geração para com `NO_ELIGIBLE_ROOM` (F2-D09).
+- `progression_service.py` importa dois auxiliares privados de `snapshot.py` (`_load_blocked_dates`, `_resolve_grid_blocks`).
+
+**Riscos abertos:**
+
+- O motor coloca as aulas dos módulos cujo professor está inativo. A Progressão diz "Não cabe — Módulo sem professor" nessas turmas (F2-R23). Nos dados reais são 85 módulos com horas por dar, em 21 das 36 turmas. Estas turmas escondem também as que precisam de mais dias, porque "Não cabe" se sobrepõe. Decidir se a geração deve deixar estas horas por colocar.
+- Uma escola tem de pôr as suas salas no tipo Normal, ou mudar o tipo das disciplinas, antes da primeira geração. Hoje é um passo manual em /rooms.
+- Os Sumários têm 22 h numa turma com um código de módulo que, na DSD, pertence a outra disciplina. O Cronos não as recebe.
+
+**Medições** (aceitação local, dados reais, base descartável, início 4 jan., data preferencial 2 jul., limite 30 jul.):
+
+- Ronda 1: `PARTIAL` em 630 s. 36 turmas com aulas. 470 h por colocar em 9 turmas (causas: 44 por falta de horas da turma e 62 por falta de horas em comum). 9 turmas acima de 35 h/semana. Aprovar: 4 s.
+- Ronda 2, com as 9 turmas autorizadas: `COMPLETE` em 978 s, 0 h por colocar, nenhuma turma acima de 35 h/semana. Aprovar: 30 s. Progressão: 0,5 s.
+- Conferência automática: 36 turmas, zero diferenças entre a Progressão, a DSD e as horas recebidas. 24 266 aulas com o professor certo.
+- Ensaio 3 de HO-03: dois dias sem disponibilidade para o professor mais carregado. Resultado `PARTIAL` em 145 s. 263 h desse professor por colocar (0 antes), causa "falta de horas do professor". Nenhum outro professor cobre as horas dele.
+- Memória máxima do processo: 381 MiB depois da ronda 1, 505 MiB depois da ronda 2, 516 MiB no fim. Total da fase 2: 30 min.
+
 ## Source Map
 
 - `backend/app/scheduler/application/generation.py`, `recovery.py`
