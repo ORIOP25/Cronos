@@ -349,6 +349,109 @@ def test_timeslots_of_grids_that_are_not_active_or_pending_are_not_converted(cle
     assert len(pending) == 10
 
 
+def _convert_teacher(seed):
+    """Upgrade seeded data and return ``(school, submitted, marks)`` of the teacher."""
+    try:
+        school, teacher_id, slots = _upgrade_from_previous(seed)
+        with sync_test_engine.connect() as connection:
+            submitted, marks = _teacher_marks(connection, teacher_id, slots)
+    finally:
+        command.upgrade(_alembic_config(), "head")
+    return school, submitted, marks
+
+
+def test_teacher_with_only_neutro_rows_is_not_submitted_and_loses_the_rows(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        teacher_id = school.add_teacher("neutro")
+        school.teacher_rows(teacher_id, dict.fromkeys(range(10), NEUTRAL))
+        return school, teacher_id, school.slots
+
+    _, submitted, marks = _convert_teacher(seed)
+    assert submitted is False
+    assert marks == {}
+
+
+def test_teacher_with_rows_only_on_the_pending_grid_is_converted(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        pending = school.add_grid("PENDING", "2027-09-01")
+        teacher_id = school.add_teacher("pending")
+        school.teacher_rows(teacher_id, {0: AVOID, 1: NEUTRAL}, pending)
+        return school, teacher_id, pending
+
+    _, submitted, marks = _convert_teacher(seed)
+    assert submitted is True
+    assert marks[0] == ADICIONAIS
+    assert [marks[i] for i in range(1, 10)] == [AULAS] * 9
+
+
+def test_teacher_preferred_only_on_a_dead_grid_is_submitted_with_adicionais(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        dead = school.add_grid("REJECTED", "2025-09-01")
+        teacher_id = school.add_teacher("dead")
+        school.teacher_rows(teacher_id, {1: PREFERRED}, dead)
+        school.teacher_rows(teacher_id, dict.fromkeys(range(10), NEUTRAL))
+        return school, teacher_id, school.slots
+
+    _, submitted, marks = _convert_teacher(seed)
+    assert submitted is True
+    assert marks == dict.fromkeys(range(10), ADICIONAIS)
+
+
+def test_avoid_and_impossible_on_preferred_constraint_slots(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        teacher_id = school.add_teacher("slots")
+        school.teacher_rows(teacher_id, {3: AVOID, 4: IMPOSSIBLE, 5: NEUTRAL})
+        school.preferred_constraint(teacher_id, 3)
+        school.preferred_constraint(teacher_id, 4)
+        return school, teacher_id, school.slots
+
+    _, submitted, marks = _convert_teacher(seed)
+    assert submitted is True
+    assert marks[3] == ADICIONAIS
+    assert 4 not in marks
+    assert marks[5] == ADICIONAIS
+
+
+def test_constraint_only_teacher_with_neutro_rows_is_submitted(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        teacher_id = school.add_teacher("constraintonly")
+        school.teacher_rows(teacher_id, dict.fromkeys(range(10), NEUTRAL))
+        school.preferred_constraint(teacher_id, 2)
+        return school, teacher_id, school.slots
+
+    _, submitted, marks = _convert_teacher(seed)
+    assert submitted is True
+    assert marks[2] == AULAS
+    assert [marks[i] for i in range(10) if i != 2] == [ADICIONAIS] * 9
+
+
+def test_class_on_the_pending_grid_is_converted_and_empty_class_is_not_submitted(clean_database):
+    def seed(connection):
+        school = _School(connection)
+        pending = school.add_grid("PENDING", "2027-09-01")
+        class_id = school.add_class("10P")
+        empty_class = school.add_class("10E")
+        school.class_rows(class_id, {0: AVOID}, pending)
+        return school, class_id, empty_class, pending
+
+    try:
+        school, class_id, empty_class, pending = _upgrade_from_previous(seed)
+        with sync_test_engine.connect() as connection:
+            submitted, marks = _class_marks(connection, class_id, pending)
+            empty = _class_marks(connection, empty_class, pending)
+    finally:
+        command.upgrade(_alembic_config(), "head")
+    assert submitted is True
+    assert marks[0] == ADICIONAIS
+    assert [marks[i] for i in range(1, 10)] == [AULAS] * 9
+    assert empty == (False, {})
+
+
 def test_new_schema_enforces_marks_and_tenant_contract(clean_database):
     config = _alembic_config()
     command.upgrade(config, "head")

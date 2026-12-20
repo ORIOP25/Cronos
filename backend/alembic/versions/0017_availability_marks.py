@@ -57,8 +57,11 @@ def _convert_to_marks(
 ) -> None:
     """Convert one resource kind per F3-D22 on the live grids.
 
-    A resource with no row on a live timeslot stays without proposal. For the
-    others every live timeslot is rewritten, a missing row counting as Neutro.
+    A resource is submitted only with a real proposal: a live row that is not
+    Neutro, or a Preferencial (a 2-row on any grid, or ``extra_preferred_sql``).
+    Rows kept only by member sync are all Neutro: they are dropped and the
+    resource stays without proposal. A submitted resource has every live
+    timeslot rewritten, a missing row counting as Neutro.
     ``extra_preferred_sql`` lists (organization_id, owner id, timeslot id)
     preferences kept outside the table; its timeslots turn Neutro into Aulas.
     """
@@ -67,21 +70,34 @@ def _convert_to_marks(
         f"""
         CREATE TEMP TABLE _marks_converted ON COMMIT DROP AS
         WITH live AS ({LIVE_SLOTS_SQL}),
-        submitted AS (
+        with_rows AS (
             SELECT DISTINCT a.organization_id, a.{owner_column} AS owner_id
             FROM public.{table} a
             JOIN live l ON l.organization_id = a.organization_id AND l.timeslot_id = a.timeslot_id
         ),
         extra_preferred AS ({extra_preferred_sql}),
         preferred AS (
-            SELECT organization_id, owner_id FROM submitted s
+            SELECT organization_id, owner_id FROM with_rows w
             WHERE EXISTS (
                 SELECT 1 FROM public.{table} a
-                WHERE a.organization_id = s.organization_id
-                  AND a.{owner_column} = s.owner_id AND a.score = 2
+                WHERE a.organization_id = w.organization_id
+                  AND a.{owner_column} = w.owner_id AND a.score = 2
             ) OR EXISTS (
                 SELECT 1 FROM extra_preferred e
-                WHERE e.organization_id = s.organization_id AND e.owner_id = s.owner_id
+                WHERE e.organization_id = w.organization_id AND e.owner_id = w.owner_id
+            )
+        ),
+        submitted AS (
+            SELECT w.organization_id, w.owner_id FROM with_rows w
+            WHERE EXISTS (
+                SELECT 1 FROM public.{table} a
+                JOIN live l ON l.organization_id = a.organization_id
+                           AND l.timeslot_id = a.timeslot_id
+                WHERE a.organization_id = w.organization_id
+                  AND a.{owner_column} = w.owner_id AND a.score <> 1
+            ) OR EXISTS (
+                SELECT 1 FROM preferred p
+                WHERE p.organization_id = w.organization_id AND p.owner_id = w.owner_id
             )
         ),
         cells AS (
