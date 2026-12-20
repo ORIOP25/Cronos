@@ -59,7 +59,7 @@ def test_a_blank_block_of_a_submitted_class_is_hard_for_every_matching_period():
     periods = (period(0), period(1))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(
+    hard, soft, _ = _preference_unavailability(
         UnavailableResource.CLASS, [(1, 11, 2, 1)], calendar, submitted={1: None}
     )
 
@@ -73,7 +73,7 @@ def test_an_additional_block_is_soft_unavailability():
     periods = (period(0), period(1))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(
+    hard, soft, _ = _preference_unavailability(
         UnavailableResource.CLASS, [(1, 10, 0, 1), (1, 11, 2, 1)], calendar, submitted={1: None}
     )
 
@@ -85,7 +85,7 @@ def test_lessons_marks_cover_the_preferred_blocks_and_the_others_are_soft():
     periods = (period(0), period(1), period(2))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(
+    hard, soft, _ = _preference_unavailability(
         UnavailableResource.CLASS,
         [(1, 10, 2, 1), (1, 11, 0, 1), (1, 12, 0, 1)],
         calendar,
@@ -100,7 +100,7 @@ def test_extra_preferred_timeslots_feed_the_preferred_rule():
     periods = (period(0), period(1), period(2))
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(
+    hard, soft, _ = _preference_unavailability(
         UnavailableResource.TEACHER, [], calendar, submitted={}, extra_preferred=[(3, 10)]
     )
 
@@ -113,7 +113,7 @@ def test_an_unknown_timeslot_is_ignored():
     periods = (period(0),)
     calendar = _calendar(periods, SIGNATURES)
 
-    hard, soft = _preference_unavailability(
+    hard, soft, _ = _preference_unavailability(
         UnavailableResource.CLASS, [(1, 99, 2, 1)], calendar, submitted={}
     )
 

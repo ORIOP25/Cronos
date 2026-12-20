@@ -535,6 +535,7 @@ class _RecoveryPass:
             self.minimum_teachers[teacher_id],
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
+            self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
         )
 
     def release_broken_presence_days(self, retained: Sequence[_Booking]) -> None:

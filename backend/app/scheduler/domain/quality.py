@@ -18,6 +18,7 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     incomplete_class_ids,
 )
+from app.scheduler.domain.teacher_presence import break_minutes_in
 
 QUALITY_POLICY_VERSION = "baseline-v1"
 
@@ -222,6 +223,7 @@ def _gap_minutes(
     occupied: Mapping[tuple[int, date], set[int]],
     lunch_rule: LunchRule | None = None,
     lunch_dispensed_resource_ids: frozenset[int] = frozenset(),
+    own_lunch_by_day: Mapping[tuple[int, date], Sequence[tuple[int, int]]] | None = None,
 ) -> int:
     total = 0
     for (resource_id, school_date), positions in occupied.items():
@@ -248,10 +250,13 @@ def _gap_minutes(
             for position in positions
             if 0 <= position < len(slots)
         ]
+        empty_minutes = sum(right - left for left, right in empty)
+        key = (resource_id, school_date)
+        if own_lunch_by_day is not None and key in own_lunch_by_day:
+            total += empty_minutes - break_minutes_in(empty, own_lunch_by_day[key])
+            continue
         resource_lunch_rule = None if resource_id in lunch_dispensed_resource_ids else lunch_rule
-        total += sum(right - left for left, right in empty) - lunch_minutes_in(
-            empty, resource_lunch_rule, occupied_intervals
-        )
+        total += empty_minutes - lunch_minutes_in(empty, resource_lunch_rule, occupied_intervals)
     return total
 
 
@@ -314,9 +319,16 @@ def measure_initial_quality(
             )
         if _is_dispreferred(snapshot, assignment, lesson):
             preference_cost += lesson.period.duration_minutes
+    own_lunch = {
+        key: snapshot.teacher_lunch_intervals(*key)
+        for key in teacher_days
+        if key in snapshot.teacher_lunch_days
+    }
     return InitialQualityMetrics(
         completion_dates=MappingProxyType(dict(sorted(completion_dates.items()))),
-        teacher_gap_minutes=_gap_minutes(snapshot.grid_slots, teacher_days),
+        teacher_gap_minutes=_gap_minutes(
+            snapshot.grid_slots, teacher_days, own_lunch_by_day=own_lunch
+        ),
         class_gap_minutes=_gap_minutes(snapshot.grid_slots, class_days),
         preference_cost_minutes=preference_cost,
         room_change_cost=sum(max(0, len(room_ids) - 1) for room_ids in rooms.values()),

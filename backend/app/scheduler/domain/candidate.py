@@ -668,6 +668,10 @@ class PlanningSnapshot:
     priority_weights: PriorityWeights | None = None
     authorized_after_preferred_class_ids: frozenset[int] | None = None
     teacher_lunch_days: frozenset[tuple[int, date]] = frozenset()
+    # Cargos periods: soft like Adicionais, yet outside the availability capacity (W06).
+    role_unavailable: tuple[Unavailability, ...] = ()
+    # The teacher's own lunch intervals (W08); also present in ``unavailable``.
+    teacher_lunch_blocks: tuple[Unavailability, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -708,6 +712,14 @@ class PlanningSnapshot:
             type(row) is not Unavailability for row in self.soft_unavailable
         ):
             raise ValueError("Soft unavailability must be a tuple of Unavailability values.")
+        if type(self.role_unavailable) is not tuple or any(
+            type(row) is not Unavailability for row in self.role_unavailable
+        ):
+            raise ValueError("Role unavailability must be a tuple of Unavailability values.")
+        if type(self.teacher_lunch_blocks) is not tuple or any(
+            type(row) is not Unavailability for row in self.teacher_lunch_blocks
+        ):
+            raise ValueError("Teacher lunch blocks must be a tuple of Unavailability values.")
         if any(type(day) is not date for day in self.blocked_dates):
             raise ValueError("Blocked dates must be dates.")
         if any(type(class_id) is not int or class_id <= 0 for class_id in self.class_blocked_dates):
@@ -804,6 +816,12 @@ class PlanningSnapshot:
         object.__setattr__(
             self, "_soft_unavailable_days", _unavailability_days(self.soft_unavailable)
         )
+        object.__setattr__(
+            self, "_role_unavailable_days", _unavailability_days(self.role_unavailable)
+        )
+        object.__setattr__(
+            self, "_teacher_lunch_blocks", _unavailability_days(self.teacher_lunch_blocks)
+        )
 
     @property
     def grid_weekdays(self) -> frozenset[int]:
@@ -850,6 +868,36 @@ class PlanningSnapshot:
         self, resource_type: UnavailableResource, resource_id: int, school_date: date
     ) -> tuple[Unavailability, ...]:
         return self._soft_unavailable_days.get((resource_type.value, resource_id, school_date), ())
+
+    def role_unavailable_on(
+        self, resource_type: UnavailableResource, resource_id: int, school_date: date
+    ) -> tuple[Unavailability, ...]:
+        return self._role_unavailable_days.get((resource_type.value, resource_id, school_date), ())
+
+    def teacher_lunch_on(self, teacher_id: int, school_date: date) -> tuple[Unavailability, ...]:
+        """The teacher's own lunch intervals on the date (W08).
+
+        A snapshot built by hand may list only ``teacher_lunch_days`` and keep the
+        interval in ``unavailable``; a loaded snapshot carries the explicit blocks.
+        """
+        rows = self._teacher_lunch_blocks.get(
+            (UnavailableResource.TEACHER.value, teacher_id, school_date), ()
+        )
+        if rows or (teacher_id, school_date) not in self.teacher_lunch_days:
+            return rows
+        return self.hard_unavailable_on(UnavailableResource.TEACHER, teacher_id, school_date)
+
+    def teacher_lunch_intervals(
+        self, teacher_id: int, school_date: date
+    ) -> tuple[tuple[int, int], ...]:
+        """Own lunch intervals of a teacher day in local minutes from midnight."""
+        return tuple(
+            (
+                row.period.start_local.hour * 60 + row.period.start_local.minute,
+                row.period.end_local.hour * 60 + row.period.end_local.minute,
+            )
+            for row in self.teacher_lunch_on(teacher_id, school_date)
+        )
 
     def assignment_end_date(self, assignment: Assignment) -> date:
         """Latest school date allowed for editable lessons of this assignment."""

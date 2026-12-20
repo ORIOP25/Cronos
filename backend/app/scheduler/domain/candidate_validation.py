@@ -412,6 +412,7 @@ def _check_teacher_presence(
             rule,
             lunch_rule=snapshot.lunch_rule,
             grid_slots=slots_by_weekday.get(school_date.weekday(), ()),
+            own_lunch=snapshot.teacher_lunch_intervals(teacher_id, school_date),
         ):
             violations.append(
                 ValidationViolation(

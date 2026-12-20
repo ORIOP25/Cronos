@@ -244,6 +244,11 @@ def measure_priority_metrics(
             teacher_occupied,
             snapshot.lunch_rule,
             snapshot.lunch_dispensed_teacher_ids,
+            {
+                key: snapshot.teacher_lunch_intervals(*key)
+                for key in teacher_occupied
+                if key in snapshot.teacher_lunch_days or snapshot.teacher_lunch_on(*key)
+            },
         ),
         "class_gaps": _gap_minutes(snapshot.grid_slots, class_occupied, snapshot.lunch_rule),
         "teacher_single_lessons": teacher_single,

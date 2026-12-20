@@ -47,7 +47,7 @@ from app.scheduler.domain.quality import (
     StageEvidence,
     measure_initial_quality,
 )
-from app.scheduler.domain.teacher_presence import lunch_options
+from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.annual_model import (
     QuotaDistribution,
@@ -214,6 +214,22 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
     if snapshot.teacher_lunch_days:
         days = ",".join(f"{teacher}:{day}" for teacher, day in sorted(snapshot.teacher_lunch_days))
         result = f"{result}|teacher_lunch:{days}"
+    if snapshot.teacher_lunch_blocks:
+        blocks = ",".join(
+            f"{row.resource_id}:{row.period.school_date.isoformat()}:"
+            f"{row.period.start_local.strftime('%H:%M')}-"
+            f"{row.period.end_local.strftime('%H:%M')}"
+            for row in sorted(
+                snapshot.teacher_lunch_blocks,
+                key=lambda row: (
+                    row.resource_id,
+                    row.period.school_date,
+                    row.period.start_local,
+                    row.period.end_local,
+                ),
+            )
+        )
+        result = f"{result}|teacher_lunch_blocks:{blocks}"
     return result
 
 
@@ -912,6 +928,7 @@ def _add_presence_segment(
     *,
     tag: str,
     enforce: Any | None,
+    lunch: Sequence[tuple[int, int]] = (),
 ) -> None:
     """Enforce the minimum minutes and grid-block gap of one presence segment.
 
@@ -957,13 +974,19 @@ def _add_presence_segment(
         after = _or_expressions(model, f"after_{tag}_{positions[index]}", occupied[index + 1 :])
         if (type(before) is int and before == 0) or (type(after) is int and after == 0):
             continue
+        slot = slots[positions[index]]
+        gap_minutes = _slot_duration_minutes(slot) - break_minutes_in(
+            ((_slot_start_minutes(slot), _slot_end_minutes(slot)),), lunch
+        )
+        if gap_minutes <= 0:
+            continue
         current = occupied[index]
         gap = model.NewBoolVar(f"gap_{tag}_{positions[index]}")
         model.Add(gap <= before)
         model.Add(gap <= after)
         model.Add(gap + current <= 1)
         model.Add(gap >= before + after - 1 - current)
-        gap_terms.append(_slot_duration_minutes(slots[positions[index]]) * gap)
+        gap_terms.append(gap_minutes * gap)
     if gap_terms:
         model.Add(sum(gap_terms) <= rule.max_gap_minutes).OnlyEnforceIf(active)
 
@@ -996,6 +1019,43 @@ def _add_teacher_presence(
         by_position = dict(editable.get((teacher_id, school_date), {}))
         protected_positions = protected.get((teacher_id, school_date), set())
         tag = f"tp_{teacher_id}_{school_date.isoformat()}"
+        own_lunch = state.snapshot.teacher_lunch_intervals(teacher_id, school_date)
+        if rule.lunch_required and own_lunch:
+            choices = [
+                (state.model.NewBoolVar(f"own_lunch_{tag}_{index}"), start, end)
+                for index, (start, end) in enumerate(own_lunch)
+            ]
+            state.model.Add(sum(choice for choice, _start, _end in choices) == 1)
+            starts = [_slot_start_minutes(slot) for slot in slots]
+            ends = [_slot_end_minutes(slot) for slot in slots]
+            for choice, option_start, option_end in choices:
+                morning = [position for position, end in enumerate(ends) if end <= option_start]
+                afternoon = [
+                    position for position, start in enumerate(starts) if start >= option_end
+                ]
+                _add_presence_segment(
+                    state,
+                    rule,
+                    slots,
+                    morning,
+                    by_position,
+                    protected_positions,
+                    tag=f"{tag}_{option_start}_own_am",
+                    enforce=choice,
+                    lunch=own_lunch,
+                )
+                _add_presence_segment(
+                    state,
+                    rule,
+                    slots,
+                    afternoon,
+                    by_position,
+                    protected_positions,
+                    tag=f"{tag}_{option_start}_own_pm",
+                    enforce=choice,
+                    lunch=own_lunch,
+                )
+            continue
         if not rule.lunch_required or state.snapshot.lunch_rule is None:
             _add_presence_segment(
                 state,
@@ -1006,6 +1066,7 @@ def _add_teacher_presence(
                 protected_positions,
                 tag=f"{tag}_day",
                 enforce=None,
+                lunch=own_lunch,
             )
             continue
         options = lunch_options_by_resource.get(("teacher", teacher_id, school_date), [])
@@ -1031,6 +1092,7 @@ def _add_teacher_presence(
                 protected_positions,
                 tag=f"{tag}_{option_start}_am",
                 enforce=choice,
+                lunch=own_lunch,
             )
             _add_presence_segment(
                 state,
@@ -1041,6 +1103,7 @@ def _add_teacher_presence(
                 protected_positions,
                 tag=f"{tag}_{option_start}_pm",
                 enforce=choice,
+                lunch=own_lunch,
             )
 
 
@@ -1169,11 +1232,22 @@ def _resource_gap_terms(state, kind, resource_id, school_date, by_position):
         )
         for position in range(len(slots))
     ]
+    own_lunch = (
+        state.snapshot.teacher_lunch_intervals(resource_id, school_date)
+        if kind == "teacher"
+        else ()
+    )
     for position in range(1, len(slots) - 1):
         prefix = f"{kind}_{resource_id}_{school_date.isoformat()}_{position}"
         before = _or_expressions(model, f"{prefix}_before", occupancies[:position])
         after = _or_expressions(model, f"{prefix}_after", occupancies[position + 1 :])
         if (type(before) is int and before == 0) or (type(after) is int and after == 0):
+            continue
+        slot = slots[position]
+        gap_minutes = _slot_duration_minutes(slot) - break_minutes_in(
+            ((_slot_start_minutes(slot), _slot_end_minutes(slot)),), own_lunch
+        )
+        if gap_minutes <= 0:
             continue
         occupied = occupancies[position]
         gap = model.NewBoolVar(f"{prefix}_gap")
@@ -1181,7 +1255,7 @@ def _resource_gap_terms(state, kind, resource_id, school_date, by_position):
         model.Add(gap <= after)
         model.Add(gap + occupied <= 1)
         model.Add(gap >= before + after - 1 - occupied)
-        terms.append(_slot_duration_minutes(slots[position]) * gap)
+        terms.append(gap_minutes * gap)
     return terms
 
 

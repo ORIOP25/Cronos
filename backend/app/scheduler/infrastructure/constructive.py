@@ -853,6 +853,7 @@ class _ConstructionPass:
             self.presence_rules[teacher_id],
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
+            self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
         )
 
     def open_rooms(

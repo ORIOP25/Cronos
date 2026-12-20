@@ -698,9 +698,17 @@ def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_
             ),
             {"o": school.organization_id},
         ).all()
-        return school, constrained, old_teacher_rows, old_class_rows, slots
+        return (
+            school,
+            constrained,
+            old_teacher_rows,
+            old_class_rows,
+            slots,
+            (pref, plain, constrained, neutral),
+            (class_pref, class_plain),
+        )
 
-    async def load_new(school, constrained, calendar):
+    async def load_new(school, constrained, calendar, teacher_ids, class_ids):
         async with TestingSessionLocal() as session:
             return await _load_unavailability(
                 session,
@@ -711,10 +719,20 @@ def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_
                 calendar=calendar,
                 lunch_rule=None,
                 timezone_name="Europe/Lisbon",
+                teacher_ids=frozenset(teacher_ids),
+                class_ids=frozenset(class_ids),
             )
 
     try:
-        school, constrained, old_teacher, old_class, slots = _upgrade_from_previous(seed)
+        (
+            school,
+            constrained,
+            old_teacher,
+            old_class,
+            slots,
+            teacher_ids,
+            class_ids,
+        ) = _upgrade_from_previous(seed)
         signatures = {row.id: (row.day_of_week, row.start_time, row.end_time) for row in slots}
         periods = tuple(
             normalize_period(
@@ -724,7 +742,9 @@ def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_
             for day, start, end in sorted(set(signatures.values()))
         )
         calendar = _calendar(periods, signatures)
-        new_hard, new_soft, lunch_days = asyncio.run(load_new(school, constrained, calendar))
+        new_hard, new_soft, _roles, lunch_days = asyncio.run(
+            load_new(school, constrained, calendar, teacher_ids, class_ids)
+        )
     finally:
         command.upgrade(_alembic_config(), "head")
 

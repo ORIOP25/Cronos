@@ -280,6 +280,14 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         payload["teacher_lunch_days"] = sorted(
             [teacher_id, day.isoformat()] for teacher_id, day in snapshot.teacher_lunch_days
         )
+    if snapshot.teacher_lunch_blocks:
+        payload["teacher_lunch_blocks"] = [
+            _unavailability_to_dict(row) for row in snapshot.teacher_lunch_blocks
+        ]
+    if snapshot.role_unavailable:
+        payload["role_unavailable"] = [
+            _unavailability_to_dict(row) for row in snapshot.role_unavailable
+        ]
     if snapshot.home_rooms:
         payload["home_rooms"] = [[row.class_id, row.room_id] for row in snapshot.home_rooms]
     if snapshot.authorized_after_preferred_class_ids is not None:
@@ -309,6 +317,9 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         soft_unavailable=tuple(
             _unavailability_from_dict(row) for row in data.get("soft_unavailable", ())
         ),
+        role_unavailable=tuple(
+            _unavailability_from_dict(row) for row in data.get("role_unavailable", ())
+        ),
         protected_lessons=tuple(lesson_from_dict(row) for row in data.get("protected_lessons", ())),
         baseline_lessons=tuple(lesson_from_dict(row) for row in data.get("baseline_lessons", ())),
         protected_dates=frozenset(date.fromisoformat(day) for day in data["protected_dates"]),
@@ -330,6 +341,9 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         home_rooms=tuple(HomeRoom(row[0], row[1]) for row in data.get("home_rooms", ())),
         teacher_lunch_days=frozenset(
             (row[0], date.fromisoformat(row[1])) for row in data.get("teacher_lunch_days", ())
+        ),
+        teacher_lunch_blocks=tuple(
+            _unavailability_from_dict(row) for row in data.get("teacher_lunch_blocks", ())
         ),
         lunch_rule=(
             None
