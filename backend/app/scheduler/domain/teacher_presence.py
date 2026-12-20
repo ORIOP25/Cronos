@@ -155,14 +155,12 @@ def _lunch_choices_from_intervals(
     return lunch_options(sorted(boundaries), end, rule.minimum_minutes)
 
 
-def _lunch_choices(lessons: Sequence[PresenceLesson], rule: LunchRule) -> list[tuple[int, int]]:
-    return _lunch_choices_from_intervals(
-        ((lesson.start_minute, lesson.end_minute) for lesson in lessons), rule
-    )
-
-
 def _free(lessons: Sequence[PresenceLesson], start: int, end: int) -> bool:
     return all(not (lesson.start_minute < end and start < lesson.end_minute) for lesson in lessons)
+
+
+def _intervals_free(intervals: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return all(not (left < end and start < right) for left, right in intervals)
 
 
 def _gap_minutes(
@@ -207,6 +205,7 @@ def teacher_day_complies(
     lunch_rule: LunchRule | None,
     grid_slots: Sequence[tuple[int, int]] = (),
     own_lunch: Sequence[tuple[int, int]] = (),
+    extra_occupied: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """True when some valid lunch split keeps every non-exempt presence compliant.
 
@@ -215,15 +214,18 @@ def teacher_day_complies(
     Without a required lunch the whole day is a single presence. Otherwise, with
     a configured window there must be a free lunch choice that splits the day
     into compliant presences; else the whole day is a single presence.
+    ``extra_occupied`` holds non-lesson intervals, such as travel between
+    buildings, that still block a free lunch choice (F3-R03).
     """
     if rule.minimum_minutes is None:
         return True
     own = tuple(own_lunch)
+    occupied = tuple(extra_occupied)
     if not rule.lunch_required:
         return _presence_complies(tuple(lessons), rule, grid_slots, own)
     if own:
         for start, end in own:
-            if not _free(lessons, start, end):
+            if not _free(lessons, start, end) or not _intervals_free(occupied, start, end):
                 continue
             morning = [lesson for lesson in lessons if lesson.end_minute <= start]
             afternoon = [lesson for lesson in lessons if lesson.start_minute >= end]
@@ -234,8 +236,10 @@ def teacher_day_complies(
         return False
     if lunch_rule is None:
         return _presence_complies(tuple(lessons), rule, grid_slots, own)
-    for start, end in _lunch_choices(lessons, lunch_rule):
-        if not _free(lessons, start, end):
+    intervals = [(lesson.start_minute, lesson.end_minute) for lesson in lessons]
+    intervals.extend(occupied)
+    for start, end in _lunch_choices_from_intervals(intervals, lunch_rule):
+        if not _free(lessons, start, end) or not _intervals_free(occupied, start, end):
             continue
         morning = [lesson for lesson in lessons if lesson.end_minute <= start]
         afternoon = [lesson for lesson in lessons if lesson.start_minute >= end]

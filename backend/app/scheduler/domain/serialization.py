@@ -18,8 +18,10 @@ from typing import Any
 
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
+    DEFAULT_TRAVEL_MINUTES,
     Assignment,
     CandidateSchedule,
+    ClassBuildingDayRule,
     GridSlot,
     HomeRoom,
     LunchRule,
@@ -86,13 +88,16 @@ def payload_digest(payload: Any) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def period_to_dict(period: Period) -> list[str]:
-    return [
+def period_to_dict(period: Period) -> list[Any]:
+    payload: list[Any] = [
         period.school_date.isoformat(),
         time_token(period.start_local),
         time_token(period.end_local),
         period.timezone_name,
     ]
+    if period.building_id is not None:
+        payload.append(period.building_id)
+    return payload
 
 
 def period_from_dict(data: list[Any]) -> Period:
@@ -101,6 +106,7 @@ def period_from_dict(data: list[Any]) -> Period:
         time.fromisoformat(data[1]),
         time.fromisoformat(data[2]),
         data[3],
+        building_id=data[4] if len(data) > 4 else None,
     )
 
 
@@ -222,6 +228,7 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         "timezone_name": snapshot.timezone_name,
         "grid_slots": [
             [slot.day_of_week, time_token(slot.start_local), time_token(slot.end_local)]
+            + ([] if slot.building_id is None else [slot.building_id])
             for slot in snapshot.grid_slots
         ],
         "assignments": [_assignment_to_dict(row) for row in snapshot.assignments],
@@ -267,6 +274,32 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         payload["reserved_lesson_ids"] = sorted(snapshot.reserved_lesson_ids)
     if snapshot.inactive_teacher_ids:
         payload["inactive_teacher_ids"] = sorted(snapshot.inactive_teacher_ids)
+    if snapshot.class_building_ids:
+        payload["class_building_ids"] = sorted(
+            [class_id, building_id] for class_id, building_id in snapshot.class_building_ids.items()
+        )
+    if snapshot.class_building_days:
+        payload["class_building_days"] = [
+            [
+                row.class_id,
+                row.weekday,
+                row.building_id,
+                None if row.valid_from is None else row.valid_from.isoformat(),
+                None if row.valid_until is None else row.valid_until.isoformat(),
+            ]
+            for row in snapshot.class_building_days
+        ]
+    if snapshot.room_building:
+        payload["room_building"] = sorted(
+            [room_id, building_id] for room_id, building_id in snapshot.room_building.items()
+        )
+    if snapshot.building_grid:
+        payload["building_grid"] = sorted(
+            [building_id, grid_building_id]
+            for building_id, grid_building_id in snapshot.building_grid.items()
+        )
+    if snapshot.travel_minutes != DEFAULT_TRAVEL_MINUTES:
+        payload["travel_minutes"] = snapshot.travel_minutes
     if snapshot.precedences:
         payload["precedences"] = [list(edge) for edge in snapshot.precedences]
     if snapshot.claim_classes:
@@ -307,7 +340,12 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         hard_end_date=date.fromisoformat(data["hard_end_date"]),
         timezone_name=data["timezone_name"],
         grid_slots=tuple(
-            GridSlot(row[0], time.fromisoformat(row[1]), time.fromisoformat(row[2]))
+            GridSlot(
+                row[0],
+                time.fromisoformat(row[1]),
+                time.fromisoformat(row[2]),
+                row[3] if len(row) > 3 else None,
+            )
             for row in data["grid_slots"]
         ),
         assignments=tuple(_assignment_from_dict(row) for row in data["assignments"]),
@@ -337,6 +375,20 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         active_version_id=data.get("active_version_id"),
         reserved_lesson_ids=frozenset(data.get("reserved_lesson_ids", ())),
         inactive_teacher_ids=frozenset(data.get("inactive_teacher_ids", ())),
+        class_building_ids=dict(data.get("class_building_ids", ())),
+        class_building_days=tuple(
+            ClassBuildingDayRule(
+                row[0],
+                row[1],
+                row[2],
+                None if row[3] is None else date.fromisoformat(row[3]),
+                None if row[4] is None else date.fromisoformat(row[4]),
+            )
+            for row in data.get("class_building_days", ())
+        ),
+        room_building=dict(data.get("room_building", ())),
+        building_grid=dict(data.get("building_grid", ())),
+        travel_minutes=data.get("travel_minutes", DEFAULT_TRAVEL_MINUTES),
         teacher_presence=tuple(
             TeacherPresenceRule(row[0], row[1], row[2], row[3])
             for row in data.get("teacher_presence", ())
