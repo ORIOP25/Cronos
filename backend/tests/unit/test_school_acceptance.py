@@ -298,7 +298,7 @@ def test_fill_opening_hours_template_populates_matching_rows():
             ["Turma B", "Disciplina 2", "MOD-3", "0"],
         ],
     )
-    filled_raw, matched_rows, matched_hours = fill_opening_hours_template(
+    filled_raw, matched_rows, matched_hours, unmatched = fill_opening_hours_template(
         template_raw,
         {
             ("Turma A", "Disciplina 1", "MOD-1"): 2.5,
@@ -308,12 +308,36 @@ def test_fill_opening_hours_template_populates_matching_rows():
 
     assert matched_rows == 1
     assert matched_hours == 2.5
+    assert unmatched == {("Turma C", "Disciplina 9", "MOD-9"): 5.0}
     rows = list(csv.reader(io.StringIO(filled_raw.decode("utf-8-sig")), delimiter=";"))
     assert rows == [
         ["Nome da turma", "Nome da disciplina", "Código do módulo", "Horas já dadas"],
         ["Turma A", "Disciplina 1", "MOD-1", "2.5"],
         ["Turma A", "Disciplina 1", "MOD-2", "0"],
         ["Turma B", "Disciplina 2", "MOD-3", "0"],
+    ]
+
+
+def test_fill_opening_hours_template_returns_only_matched_totals_and_unmatched_keys():
+    template_raw = csv_bytes(
+        ["Nome da turma", "Nome da disciplina", "Código do módulo", "Horas já dadas"],
+        [["Turma A", "Disciplina 1", "MOD-1", "0"]],
+    )
+    filled_raw, matched_rows, matched_hours, unmatched = fill_opening_hours_template(
+        template_raw,
+        {
+            ("Turma A", "Disciplina 1", "MOD-1"): 2.5,
+            ("Turma A", "Disciplina 2", "MOD-9"): 4.0,
+        },
+    )
+
+    assert matched_rows == 1
+    assert matched_hours == 2.5
+    assert unmatched == {("Turma A", "Disciplina 2", "MOD-9"): 4.0}
+    rows = list(csv.reader(io.StringIO(filled_raw.decode("utf-8-sig")), delimiter=";"))
+    assert rows == [
+        ["Nome da turma", "Nome da disciplina", "Código do módulo", "Horas já dadas"],
+        ["Turma A", "Disciplina 1", "MOD-1", "2.5"],
     ]
 
 

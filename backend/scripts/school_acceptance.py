@@ -349,8 +349,8 @@ def aggregate_given_hours(
 
 def fill_opening_hours_template(
     template_raw: bytes, given_hours: Mapping[tuple[str, str, str], float]
-) -> tuple[bytes, int, float]:
-    """Populate the ``Horas já dadas`` column of a Cronos opening-hours CSV template."""
+) -> tuple[bytes, int, float, dict[tuple[str, str, str], float]]:
+    """Populate ``Horas já dadas`` and return unmatched given-hour keys with their hours."""
     reader = csv.reader(io.StringIO(template_raw.decode("utf-8-sig")), delimiter=";")
     headers = next(reader)
     col_cls = headers.index("Nome da turma")
@@ -360,9 +360,11 @@ def fill_opening_hours_template(
 
     matched_rows = 0
     matched_hours = 0.0
+    template_keys: set[tuple[str, str, str]] = set()
     filled_rows: list[list[str]] = []
     for row in reader:
         key = (row[col_cls], row[col_subj], row[col_mod])
+        template_keys.add(key)
         hours = given_hours.get(key, 0.0)
         if hours > 0:
             row[col_given] = f"{hours:g}"
@@ -370,7 +372,12 @@ def fill_opening_hours_template(
             matched_hours += hours
         filled_rows.append(row)
 
-    return csv_bytes(headers, filled_rows), matched_rows, matched_hours
+    unmatched = {
+        key: float(hours)
+        for key, hours in given_hours.items()
+        if hours > 0 and key not in template_keys
+    }
+    return csv_bytes(headers, filled_rows), matched_rows, matched_hours, unmatched
 
 
 def _rewrite_sheet_rows(ws: Any, rows: Sequence[tuple[Any, ...]]) -> None:
@@ -1381,7 +1388,12 @@ async def _import_opening_hours(
     sources_dir: Path,
     cutoff_date: date | None,
     output_dir: Path,
-) -> tuple[dict[str, Any], dict[str, float], dict[tuple[str, str, str], float]]:
+) -> tuple[
+    dict[str, Any],
+    dict[str, float],
+    dict[tuple[str, str, str], float],
+    dict[tuple[str, str, str], float],
+]:
     from sqlalchemy import func, select
 
     from app import models, schemas
@@ -1404,7 +1416,12 @@ async def _import_opening_hours(
     given_hours, effective_cutoff = aggregate_given_hours(
         sources_dir / "Sumarios.xlsx", cutoff_date=cutoff_date
     )
-    filled_csv, matched_rows, matched_hours = fill_opening_hours_template(template_raw, given_hours)
+    filled_csv, matched_rows, matched_hours, unmatched_given_hours = fill_opening_hours_template(
+        template_raw, given_hours
+    )
+    matched_given_hours = {
+        key: hours for key, hours in given_hours.items() if key not in unmatched_given_hours
+    }
     (output_dir / "Cronos_HorasJaDadas_Filled.csv").write_bytes(filled_csv)
 
     oh_request = schemas.BulkImportFilesRequest(
@@ -1518,7 +1535,7 @@ async def _import_opening_hours(
         "opening_hours_validate_s": oh_val_s,
         "opening_hours_commit_s": oh_commit_s,
     }
-    return metrics, timings, given_hours
+    return metrics, timings, matched_given_hours, unmatched_given_hours
 
 
 async def _verify_four_week_settlement(
@@ -1847,6 +1864,8 @@ class _LoadedSchool:
     timings: dict[str, float]
     dsd_minutes_by_class: dict[str, int]
     given_minutes_by_class: dict[str, float]
+    opening_hours_unmatched_keys: int
+    opening_hours_unmatched_hours: float
 
 
 async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, int]:
@@ -1979,7 +1998,7 @@ async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -
         dsd_metrics, dsd_timings = await _import_dsd_and_verify_invariants(
             session_factory, org_id, membership_id, actor, sources_dir, cfg, cal_spec, output_dir
         )
-        oh_metrics, oh_timings, given_hours = await _import_opening_hours(
+        oh_metrics, oh_timings, given_hours, unmatched_given_hours = await _import_opening_hours(
             session_factory, org_id, actor, sources_dir, config.cutoff_date, output_dir
         )
         dsd_minutes_by_class = await _dsd_minutes_by_class(session_factory, org_id)
@@ -2020,6 +2039,8 @@ async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -
         timings={**dsd_timings, **oh_timings},
         dsd_minutes_by_class=dsd_minutes_by_class,
         given_minutes_by_class=dict(given_minutes_by_class),
+        opening_hours_unmatched_keys=len(unmatched_given_hours),
+        opening_hours_unmatched_hours=float(sum(unmatched_given_hours.values())),
     )
 
 
@@ -2537,6 +2558,8 @@ async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace)
     memory: dict[str, float] = {}
 
     metrics["generation_dates"] = await _set_generation_dates(loaded, config)
+    metrics["opening_hours_unmatched_keys"] = loaded.opening_hours_unmatched_keys
+    metrics["opening_hours_unmatched_hours"] = loaded.opening_hours_unmatched_hours
     rooms_retyped = await _retype_sala_rooms_to_normal(loaded)
     metrics["rooms_retyped_to_normal"] = rooms_retyped
 
