@@ -341,15 +341,16 @@ async def _plain_subject(db_session, joint, name: str, *module_minutes: int) -> 
     return assignment_ids
 
 
-# The digest the snapshot of the school below had before a module could have its own
-# teacher, hours and order. It was taken on main (7df5164b) with the same ids.
+# The snapshot of the school below with no module values. It equals the digest recorded
+# on main 7df5164b (15fdcf7d...) once the empty authorized_after_preferred_class_ids
+# field added later on main is removed; the snapshot carries no module values.
 SCHOOL_WITHOUT_MODULE_VALUES_DIGEST = (
-    "15fdcf7d9908f7351babc631c605eb98aa4a05f495c1cda4e60d8d346930eb8b"
+    "ec297578f72acf63f6778ca2a587ae186c70a7861528de406ebea9cf7b126e75"
 )
 
 
 async def test_a_school_with_no_module_values_keeps_its_snapshot_and_unit_keys(db_session):
-    """R17: nothing set per module, so the snapshot, its digest and the unit keys do not change."""
+    """R17: nothing set per module, so the snapshot and its unit keys stay without module values."""
     joint = await seed_joint_school(db_session, module_minutes=100)
     first = await _plain_subject(db_session, joint, "Alpha", 150, 90)
     second = await _plain_subject(db_session, joint, "Beta", 120)

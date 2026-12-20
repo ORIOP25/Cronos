@@ -21,10 +21,7 @@ from app.scheduler.domain.teacher_presence import (
 from app.scheduler.infrastructure.models import SchedulerProposalV1
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
 from app.services import grid_version_service
-from app.services.availability_matrix_service import (
-    AvailabilityMatrixInspector,
-    blank_slots_by_resource,
-)
+from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.progression_service import get_progression
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
@@ -167,16 +164,14 @@ async def _validate_teacher_availabilities(
     organization_id: int,
     teacher_ids: set[int],
     timeslot_ids: set[int],
+    blank: dict[int, frozenset[int]],
 ) -> str | None:
     if not teacher_ids or not timeslot_ids:
         return None
 
-    missing_availability_ids = await AvailabilityMatrixInspector.fully_impossible_teacher_ids(
-        db,
-        organization_id=organization_id,
-        teacher_ids=teacher_ids,
-        timeslot_ids=timeslot_ids,
-    )
+    missing_availability_ids = {
+        teacher_id for teacher_id, slots in blank.items() if slots == timeslot_ids
+    }
     if not missing_availability_ids:
         return None
 
@@ -390,19 +385,13 @@ async def _validate_teacher_availability_warnings(
     teacher_ids: set[int],
     timeslots: list[models.Timeslot],
     teacher_rows: list,
+    *,
+    submitted: set[int],
+    pace_applies: bool,
 ) -> list[schemas.PreflightIssue]:
     """Non-blocking W11 warnings: no proposal, or a proposal below the weekly pace."""
     if not teacher_ids:
         return []
-    submitted = set(
-        await db.scalars(
-            sa_select(models.Teacher.id).where(
-                models.Teacher.organization_id == organization_id,
-                models.Teacher.id.in_(teacher_ids),
-                models.Teacher.availability_submitted.is_(True),
-            )
-        )
-    )
     names = {row.id: row.name for row in teacher_rows}
     issues = [
         schemas.PreflightIssue(
@@ -417,7 +406,7 @@ async def _validate_teacher_availability_warnings(
         for teacher_id in sorted(teacher_ids - submitted, key=lambda tid: (names.get(tid, ""), tid))
         if teacher_id in names
     ]
-    if not submitted:
+    if not submitted or not pace_applies:
         return issues
     paces = {
         item.teacher_id: item.required_weekly_hours
@@ -766,10 +755,11 @@ class PreflightService:
 
         # Resolve the visible grid once: it answers both "is there a grid?" and
         # the teacher/class availability checks below.
+        today = await grid_version_service.school_today(self.db, organization_id)
         resolved_grid = await grid_version_service.resolve_grid(
             self.db,
             organization_id,
-            await grid_version_service.school_today(self.db, organization_id),
+            today,
         )
         timeslot_ids = {slot.id for slot in resolved_grid.blocks}
         if not timeslot_ids:
@@ -1028,11 +1018,19 @@ class PreflightService:
             )
 
         teacher_ids = await _collect_generation_teacher_ids(self.db, organization_id)
+        teacher_blank = await blank_slots_by_resource(
+            self.db,
+            organization_id,
+            resource="teacher",
+            timeslot_ids=timeslot_ids,
+            resource_ids=teacher_ids,
+        )
         teacher_error = await _validate_teacher_availabilities(
             self.db,
             organization_id,
             teacher_ids,
             timeslot_ids,
+            teacher_blank,
         )
         if teacher_error:
             issues.append(
@@ -1121,7 +1119,17 @@ class PreflightService:
         issues.extend(presence_issues)
         issues.extend(
             await _validate_teacher_availability_warnings(
-                self.db, organization_id, teacher_ids, resolved_grid.blocks, teacher_rows
+                self.db,
+                organization_id,
+                teacher_ids,
+                resolved_grid.blocks,
+                teacher_rows,
+                submitted=set(teacher_blank),
+                pace_applies=(
+                    org_settings is not None
+                    and org_settings.school_hard_end_date is not None
+                    and today <= org_settings.school_hard_end_date
+                ),
             )
         )
 

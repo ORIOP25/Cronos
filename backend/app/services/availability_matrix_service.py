@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Collection
 from typing import Literal
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -76,24 +76,35 @@ async def blank_slots_by_resource(
         if resource == "teacher"
         else (Class, Class.availability_submitted, ClassAvailability, ClassAvailability.class_id)
     )
-    submitted_query = select(owner.id).where(
+    submitted = select(owner.id.label("owner_id")).where(
         owner.organization_id == organization_id, flag.is_(True)
     )
     if resource_ids is not None:
-        submitted_query = submitted_query.where(owner.id.in_(resource_ids))
-    submitted_ids = set(await db.scalars(submitted_query))
-    if not submitted_ids:
-        return {}
-    marked: dict[int, set[int]] = defaultdict(set)
-    rows = await db.execute(
-        select(owner_column, table.timeslot_id).where(
-            table.organization_id == organization_id,
-            owner_column.in_(submitted_ids),
-            table.timeslot_id.in_(timeslot_ids),
+        ids = list(resource_ids)
+        if not ids:
+            return {}
+        submitted = submitted.where(owner.id.in_(ids))
+    submitted_rows = submitted.subquery()
+    rows = (
+        await db.execute(
+            select(submitted_rows.c.owner_id, table.timeslot_id).select_from(
+                submitted_rows.outerjoin(
+                    table,
+                    and_(
+                        table.organization_id == organization_id,
+                        owner_column == submitted_rows.c.owner_id,
+                        table.timeslot_id.in_(timeslot_ids),
+                    ),
+                )
+            )
         )
-    )
-    for resource_id, timeslot_id in rows.all():
-        marked[resource_id].add(timeslot_id)
+    ).all()
+    submitted_ids: set[int] = set()
+    marked: dict[int, set[int]] = defaultdict(set)
+    for resource_id, timeslot_id in rows:
+        submitted_ids.add(resource_id)
+        if timeslot_id is not None:
+            marked[resource_id].add(timeslot_id)
     all_slots = set(timeslot_ids)
     return {rid: frozenset(all_slots - marked[rid]) for rid in submitted_ids}
 

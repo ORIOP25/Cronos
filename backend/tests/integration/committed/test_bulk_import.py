@@ -1618,6 +1618,7 @@ async def test_bulk_import_commit_records_bulk_import_and_changes_the_fingerprin
         "teacher_id": teacher_id,
         "timeslot_id": monday_first_id,
         "score": 0,
+        "week": 1,
     } in fingerprint_after.snapshot["teacher_availability"]
     events = list(
         (

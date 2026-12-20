@@ -334,21 +334,7 @@ async def test_an_infeasible_worker_job_reads_the_class_diagnostic_with_its_name
     db_session, monkeypatch
 ):
     seed = await _minimal_school(db_session)
-    await db_session.commit()
-    timeslots = (
-        await db_session.scalars(
-            select(models.Timeslot).where(models.Timeslot.organization_id == seed.organization.id)
-        )
-    ).all()
-    for slot in timeslots:
-        db_session.add(
-            models.ClassAvailability(
-                organization_id=seed.organization.id,
-                class_id=seed.class_.id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    seed.class_.availability_submitted = True  # submitted with no row: every block is blank
     await db_session.commit()
     await _enqueue(db_session, seed)
     await db_session.commit()
@@ -531,20 +517,7 @@ async def test_a_deleted_class_keeps_its_diagnostic_id_without_a_name(db_session
     class_id = seed.class_.id
     class_name = seed.class_.name
     assignment_id = seed.assignment.id
-    timeslots = (
-        await db_session.scalars(
-            select(models.Timeslot).where(models.Timeslot.organization_id == seed.organization.id)
-        )
-    ).all()
-    for slot in timeslots:
-        db_session.add(
-            models.ClassAvailability(
-                organization_id=seed.organization.id,
-                class_id=class_id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    seed.class_.availability_submitted = True  # submitted with no row: every block is blank
     await db_session.commit()
     await _enqueue(db_session, seed)
     await db_session.commit()
