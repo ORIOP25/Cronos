@@ -496,6 +496,11 @@ def resolve_generation_dates(
     return resolved_start, resolved_preferred, resolved_hard
 
 
+def clamp_preferred_end(existing_preferred: date, start: date, hard_end: date) -> date:
+    """Keep the stored preferred end inside the year window during a bounds update."""
+    return min(max(existing_preferred, start), hard_end)
+
+
 def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Summarize unplaced demand rows with joint teaching units counted once in the total."""
     total_minutes = 0
@@ -2069,6 +2074,11 @@ async def _set_generation_dates(
             existing_hard_end=year.hard_end_date,
         )
         # No production setter exists for the year bounds; only the preferred date has one.
+        # Clamp the stored preferred end so the same flush respects the date-order check.
+        if year.preferred_end_date is not None:
+            year.preferred_end_date = clamp_preferred_end(
+                year.preferred_end_date, start_date, hard_end
+            )
         year.start_date = start_date
         year.hard_end_date = hard_end
         await db.flush()

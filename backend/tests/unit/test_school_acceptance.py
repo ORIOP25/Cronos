@@ -14,6 +14,7 @@ from scripts.school_acceptance import (
     aggregate_given_hours,
     build_rooms_csv,
     check_lesson_teachers,
+    clamp_preferred_end,
     corrupt_workbook_duplicate,
     cross_check_progression_hours,
     csv_bytes,
@@ -594,6 +595,14 @@ def test_resolve_generation_dates_prefers_cli_then_existing_and_validates():
             existing_preferred_end=None,
             existing_hard_end=None,
         )
+
+
+def test_clamp_preferred_end_keeps_it_inside_the_new_year_window():
+    start = date(2027, 1, 4)
+    hard_end = date(2027, 7, 30)
+    assert clamp_preferred_end(date(2026, 7, 1), start, hard_end) == start
+    assert clamp_preferred_end(date(2027, 9, 1), start, hard_end) == hard_end
+    assert clamp_preferred_end(date(2027, 6, 30), start, hard_end) == date(2027, 6, 30)
 
 
 def test_summarize_unplaced_reports_totals_per_class_and_cause_counts():
