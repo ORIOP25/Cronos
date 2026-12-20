@@ -455,6 +455,254 @@ def verify_expected_metrics(
     return mismatches
 
 
+def _field(item: Any, name: str) -> Any:
+    return item[name] if isinstance(item, Mapping) else getattr(item, name)
+
+
+def resolve_generation_dates(
+    *,
+    start: date | None,
+    preferred_end: date | None,
+    hard_end: date | None,
+    existing_start: date | None,
+    existing_preferred_end: date | None,
+    existing_hard_end: date | None,
+) -> tuple[date, date, date]:
+    """Resolve generation dates from CLI flags with the stored school-year dates as fallback."""
+    resolved_start = start if start is not None else existing_start
+    resolved_preferred = preferred_end if preferred_end is not None else existing_preferred_end
+    resolved_hard = hard_end if hard_end is not None else existing_hard_end
+    missing = [
+        name
+        for name, value in (
+            ("generation-start", resolved_start),
+            ("preferred-end", resolved_preferred),
+            ("hard-end", resolved_hard),
+        )
+        if value is None
+    ]
+    if missing:
+        raise ValueError(
+            "Missing generation dates (pass the CLI option or configure the school calendar): "
+            + ", ".join(missing)
+        )
+    if not (resolved_start <= resolved_preferred <= resolved_hard):
+        raise ValueError(
+            "Invalid generation dates: expected start <= preferred-end <= hard-end, got "
+            f"{resolved_start.isoformat()}, {resolved_preferred.isoformat()}, "
+            f"{resolved_hard.isoformat()}"
+        )
+    return resolved_start, resolved_preferred, resolved_hard
+
+
+def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize unplaced demand rows with joint teaching units counted once in the total."""
+    total_minutes = 0
+    classes_with_unplaced: set[str] = set()
+    minutes_by_class: dict[str, int] = defaultdict(int)
+    cause_counts: dict[str, int] = defaultdict(int)
+    seen_units: set[str] = set()
+    for row in rows:
+        minutes = int(row["unplaced_minutes"])
+        if minutes <= 0:
+            continue
+        class_key = str(row["class_id"])
+        minutes_by_class[class_key] += minutes
+        classes_with_unplaced.add(class_key)
+        cause_counts[str(row["cause_code"])] += 1
+        unit = row.get("teaching_unit_key")
+        if unit is None or unit not in seen_units:
+            total_minutes += minutes
+            if unit is not None:
+                seen_units.add(unit)
+    return {
+        "total_minutes": total_minutes,
+        "classes_with_unplaced": len(classes_with_unplaced),
+        "minutes_by_class": dict(sorted(minutes_by_class.items())),
+        "cause_counts": dict(sorted(cause_counts.items())),
+    }
+
+
+def summarize_progression_risk(progression: Any) -> dict[str, Any]:
+    """Count progression classes per risk status and hour-budget flags."""
+    by_status = {"DOES_NOT_FIT": 0, "NEEDS_EXTENSION": 0, "ON_TRACK": 0}
+    above_35 = 0
+    for class_row in _field(progression, "classes"):
+        status = str(_field(class_row, "risk_status"))
+        by_status[status] = by_status.get(status, 0) + 1
+        if _field(class_row, "above_35_hours"):
+            above_35 += 1
+    return {
+        "classes_by_risk_status": by_status,
+        "classes_above_35_hours": above_35,
+        "is_estimate": bool(_field(progression, "is_estimate")),
+    }
+
+
+def sample_progression(
+    classes: Sequence[Any], teachers: Sequence[Any]
+) -> dict[str, list[dict[str, Any]]]:
+    """Pick a small human-check sample of at-risk classes and the most loaded teachers."""
+    class_rows = list(classes)
+    at_risk = [
+        row
+        for row in class_rows
+        if _field(row, "risk_status") in ("DOES_NOT_FIT", "NEEDS_EXTENSION")
+    ]
+    non_at_risk = [
+        row
+        for row in class_rows
+        if _field(row, "risk_status") not in ("DOES_NOT_FIT", "NEEDS_EXTENSION")
+    ]
+    ordered_classes = at_risk + non_at_risk
+    class_sample = [
+        {
+            "class_id": _field(row, "class_id"),
+            "class_name": _field(row, "class_name"),
+            "risk_status": _field(row, "risk_status"),
+            "total_minutes": _field(row, "total_minutes"),
+            "executed_minutes": _field(row, "executed_minutes"),
+            "remaining_minutes": _field(row, "remaining_minutes"),
+            "required_weekly_hours": _field(row, "required_weekly_hours"),
+            "pace": _field(row, "required_weekly_hours"),
+            "weeks_left": _field(row, "weeks_left"),
+        }
+        for row in ordered_classes[:3]
+    ]
+    ranked_teachers = sorted(
+        list(teachers),
+        key=lambda row: (
+            _field(row, "required_weekly_hours") is None,
+            -float(_field(row, "required_weekly_hours") or 0.0),
+        ),
+    )
+    teacher_sample = [
+        {
+            "teacher_id": _field(row, "teacher_id"),
+            "teacher_name": _field(row, "teacher_name"),
+            "total_minutes": _field(row, "total_minutes"),
+            "executed_minutes": _field(row, "executed_minutes"),
+            "remaining_minutes": _field(row, "remaining_minutes"),
+            "required_weekly_hours": _field(row, "required_weekly_hours"),
+            "pace": _field(row, "required_weekly_hours"),
+        }
+        for row in ranked_teachers[:2]
+    ]
+    return {"classes": class_sample, "teachers": teacher_sample}
+
+
+def check_lesson_teachers(
+    lessons: Sequence[Mapping[str, Any]],
+    expected_by_assignment_module: Mapping[tuple[int, int], int],
+) -> dict[str, Any]:
+    """Verify each scheduled lesson slice is taught by the teacher of its module."""
+    mismatches: list[dict[str, Any]] = []
+    for lesson in lessons:
+        key = (int(lesson["assignment_id"]), int(lesson["module_id"]))
+        actual = lesson["teacher_id"]
+        expected = expected_by_assignment_module.get(key)
+        if expected is None or actual != expected:
+            mismatches.append(
+                {
+                    "assignment_id": key[0],
+                    "module_id": key[1],
+                    "expected_teacher_id": expected,
+                    "actual_teacher_id": actual,
+                }
+            )
+    return {
+        "checked": len(lessons),
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+    }
+
+
+def cross_check_progression_hours(
+    progression_classes: Sequence[Any],
+    dsd_minutes_by_class: Mapping[str, float],
+    given_minutes_by_class: Mapping[str, float],
+    *,
+    tolerance: float = 1e-6,
+) -> dict[str, Any]:
+    """Compare progression minutes with DSD required hours and Sumarios given hours."""
+    mismatches: list[dict[str, Any]] = []
+    for class_row in progression_classes:
+        name = str(_field(class_row, "class_name"))
+        total = float(_field(class_row, "total_minutes"))
+        executed = float(_field(class_row, "executed_minutes"))
+        expected_total = float(dsd_minutes_by_class.get(name, 0.0))
+        expected_executed = float(given_minutes_by_class.get(name, 0.0))
+        if not math.isclose(total, expected_total, rel_tol=0.0, abs_tol=tolerance):
+            mismatches.append(
+                {
+                    "class_name": name,
+                    "field": "total_minutes",
+                    "expected": expected_total,
+                    "actual": total,
+                }
+            )
+        if not math.isclose(executed, expected_executed, rel_tol=0.0, abs_tol=tolerance):
+            mismatches.append(
+                {
+                    "class_name": name,
+                    "field": "executed_minutes",
+                    "expected": expected_executed,
+                    "actual": executed,
+                }
+            )
+    return {
+        "checked": len(progression_classes),
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+    }
+
+
+def plan_teacher_blackout(
+    slots: Sequence[Mapping[str, Any]], *, remaining_minutes: float, weeks_left: float
+) -> dict[str, Any]:
+    """Mark whole weekdays impossible until the teacher's remaining capacity drops below demand."""
+    minutes_by_day: dict[int, int] = defaultdict(int)
+    slot_ids_by_day: dict[int, list[int]] = defaultdict(list)
+    for slot in slots:
+        day = int(slot["day_of_week"])
+        minutes_by_day[day] += int(slot["minutes"])
+        slot_ids_by_day[day].append(int(slot["slot_id"]))
+
+    effective_weeks = max(float(weeks_left), 0.0)
+    capacity = sum(minutes_by_day.values()) * effective_weeks
+    blackout_days: list[int] = []
+    blackout_slot_ids: list[int] = []
+    if remaining_minutes > 0:
+        for day in sorted(minutes_by_day, reverse=True):
+            if capacity < float(remaining_minutes):
+                break
+            blackout_days.append(day)
+            blackout_slot_ids.extend(sorted(slot_ids_by_day[day]))
+            capacity -= minutes_by_day[day] * effective_weeks
+    return {
+        "blackout_days": blackout_days,
+        "blackout_slot_ids": blackout_slot_ids,
+        "remaining_capacity_minutes": float(capacity),
+        "weekly_minutes_by_day": {str(day): minutes_by_day[day] for day in sorted(minutes_by_day)},
+        "weeks_left": effective_weeks,
+    }
+
+
+def rss_to_mib(raw_value: float, *, platform: str = sys.platform) -> float:
+    """Convert ``ru_maxrss`` (KiB on Linux, bytes on macOS) to MiB."""
+    if platform == "darwin":
+        return raw_value / (1024.0 * 1024.0)
+    return raw_value / 1024.0
+
+
+def peak_memory_mib() -> float:
+    try:
+        import resource
+    except ImportError as exc:
+        raise RuntimeError("Peak memory measurement requires the POSIX resource module.") from exc
+    return rss_to_mib(float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
+
+
 def _encode_b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
@@ -1054,7 +1302,7 @@ async def _import_opening_hours(
     sources_dir: Path,
     cutoff_date: date | None,
     output_dir: Path,
-) -> tuple[dict[str, Any], dict[str, float]]:
+) -> tuple[dict[str, Any], dict[str, float], dict[tuple[str, str, str], float]]:
     from sqlalchemy import func, select
 
     from app import models, schemas
@@ -1191,7 +1439,7 @@ async def _import_opening_hours(
         "opening_hours_validate_s": oh_val_s,
         "opening_hours_commit_s": oh_commit_s,
     }
-    return metrics, timings
+    return metrics, timings, given_hours
 
 
 async def _verify_four_week_settlement(
@@ -1503,8 +1751,72 @@ async def _verify_four_week_settlement(
     )
 
 
-async def run_phase_1(config: argparse.Namespace) -> dict[str, Any]:
-    """Run Phase 1 handover acceptance checks against a real PostgreSQL instance."""
+@dataclass
+class _LoadedSchool:
+    org_id: int
+    membership_id: int
+    actor: Any
+    session_factory: Any
+    bootstrap_factory: Any
+    engine: Any
+    bootstrap_engine: Any
+    sources_dir: Path
+    output_dir: Path
+    cfg: dict[str, Any]
+    cal_spec: CalendarSpec
+    metrics: dict[str, Any]
+    timings: dict[str, float]
+    dsd_minutes_by_class: dict[str, float]
+    given_minutes_by_class: dict[str, float]
+
+
+async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, float]:
+    from sqlalchemy import func, select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+
+    async with session_factory() as db:
+        await set_async_tenant_context(db, org_id)
+        rows = (
+            await db.execute(
+                select(
+                    models.Class.name,
+                    func.coalesce(
+                        models.class_subject_module.c.required_minutes,
+                        models.Module.required_minutes,
+                    ),
+                )
+                .select_from(models.class_subject_module)
+                .join(
+                    models.ClassSubjectLink,
+                    (
+                        models.ClassSubjectLink.id
+                        == models.class_subject_module.c.class_subject_link_id
+                    )
+                    & (models.ClassSubjectLink.organization_id == org_id),
+                )
+                .join(
+                    models.Class,
+                    (models.Class.id == models.ClassSubjectLink.class_id)
+                    & (models.Class.organization_id == org_id),
+                )
+                .join(
+                    models.Module,
+                    (models.Module.id == models.class_subject_module.c.module_id)
+                    & (models.Module.organization_id == org_id),
+                )
+                .where(models.class_subject_module.c.organization_id == org_id)
+            )
+        ).all()
+    totals: dict[str, float] = defaultdict(float)
+    for class_name, minutes in rows:
+        totals[class_name] += float(minutes or 0) / 60.0
+    return dict(totals)
+
+
+async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -> _LoadedSchool:
+    """Load the school through the phase 1 pipeline and return the live DB factories."""
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
 
@@ -1534,10 +1846,10 @@ async def run_phase_1(config: argparse.Namespace) -> dict[str, Any]:
         org_id, _, membership_id, actor = await _create_org_and_founder(
             bootstrap_factory,
             session_factory,
-            org_name="Escola Aceitacao P1",
-            clerk_org_id=f"org_p1_{uuid4().hex[:8]}",
-            clerk_user_id=f"user_p1_{uuid4().hex[:8]}",
-            email=f"admin.p1.{uuid4().hex[:8]}@example.invalid",
+            org_name=f"Escola Aceitacao {label}",
+            clerk_org_id=f"org_{prefix}_{uuid4().hex[:8]}",
+            clerk_user_id=f"user_{prefix}_{uuid4().hex[:8]}",
+            email=f"admin.{prefix}.{uuid4().hex[:8]}@example.invalid",
         )
         timeslots_count = await _configure_calendar(
             session_factory, org_id, membership_id, cal_spec
@@ -1546,28 +1858,61 @@ async def run_phase_1(config: argparse.Namespace) -> dict[str, Any]:
         dsd_metrics, dsd_timings = await _import_dsd_and_verify_invariants(
             session_factory, org_id, membership_id, actor, sources_dir, cfg, cal_spec, output_dir
         )
-        oh_metrics, oh_timings = await _import_opening_hours(
+        oh_metrics, oh_timings, given_hours = await _import_opening_hours(
             session_factory, org_id, actor, sources_dir, config.cutoff_date, output_dir
         )
-        settle_metrics, settle_timings = await _verify_four_week_settlement(
-            bootstrap_factory, session_factory, cal_spec
-        )
-    finally:
+        dsd_minutes_by_class = await _dsd_minutes_by_class(session_factory, org_id)
+    except BaseException:
         await engine.dispose()
         await bootstrap_engine.dispose()
+        raise
 
-    metrics: dict[str, Any] = {
+    given_minutes_by_class: dict[str, float] = defaultdict(float)
+    for (class_name, _subject, _module), hours in given_hours.items():
+        given_minutes_by_class[class_name] += hours * 60.0
+
+    metrics = {
         "timeslots_generated": timeslots_count,
         "calendar_breaks": len(cal_spec.breaks),
         "calendar_general_holidays": len(cal_spec.general_holidays),
         **room_metrics,
         **dsd_metrics,
         **oh_metrics,
-        **settle_metrics,
     }
-    timings: dict[str, float] = {**dsd_timings, **oh_timings, **settle_timings}
+    return _LoadedSchool(
+        org_id=org_id,
+        membership_id=membership_id,
+        actor=actor,
+        session_factory=session_factory,
+        bootstrap_factory=bootstrap_factory,
+        engine=engine,
+        bootstrap_engine=bootstrap_engine,
+        sources_dir=sources_dir,
+        output_dir=output_dir,
+        cfg=cfg,
+        cal_spec=cal_spec,
+        metrics=metrics,
+        timings={**dsd_timings, **oh_timings},
+        dsd_minutes_by_class=dsd_minutes_by_class,
+        given_minutes_by_class=dict(given_minutes_by_class),
+    )
+
+
+async def run_phase_1(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 1 handover acceptance checks against a real PostgreSQL instance."""
+    loaded = await _load_school(config, label="P1", prefix="p1")
+    try:
+        settle_metrics, settle_timings = await _verify_four_week_settlement(
+            loaded.bootstrap_factory, loaded.session_factory, loaded.cal_spec
+        )
+    finally:
+        await loaded.engine.dispose()
+        await loaded.bootstrap_engine.dispose()
+
+    metrics: dict[str, Any] = {**loaded.metrics, **settle_metrics}
+    timings: dict[str, float] = {**loaded.timings, **settle_timings}
     report = {"phase": config.phase, "metrics": metrics, "timings_s": timings}
-    report_path = output_dir / f"acceptance-phase-{config.phase}.json"
+    report_path = loaded.output_dir / f"acceptance-phase-{config.phase}.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if config.expected_json is not None:
@@ -1579,8 +1924,670 @@ async def run_phase_1(config: argparse.Namespace) -> dict[str, Any]:
     return report
 
 
+async def _set_generation_dates(
+    loaded: _LoadedSchool, config: argparse.Namespace
+) -> dict[str, str]:
+    from sqlalchemy import select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        year = await db.scalar(
+            select(models.SchedulerSchoolYear).where(
+                models.SchedulerSchoolYear.organization_id == loaded.org_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+        )
+        _require(year is not None, "Active school year is not configured.")
+        start_date, preferred_end, hard_end = resolve_generation_dates(
+            start=config.generation_start,
+            preferred_end=config.preferred_end,
+            hard_end=config.hard_end,
+            existing_start=year.start_date,
+            existing_preferred_end=year.preferred_end_date,
+            existing_hard_end=year.hard_end_date,
+        )
+        year.start_date = start_date
+        year.preferred_end_date = preferred_end
+        year.hard_end_date = hard_end
+        await db.commit()
+    return {
+        "generation_start": start_date.isoformat(),
+        "preferred_end_date": preferred_end.isoformat(),
+        "hard_end_date": hard_end.isoformat(),
+    }
+
+
+async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dict[str, Any]:
+    """Enqueue and run one generation through the worker entry point, in-process."""
+    from sqlalchemy import select
+
+    from app import scheduler_v1_worker as worker
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.jobs import enqueue_generation
+    from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        queued = await enqueue_generation(
+            db,
+            loaded.org_id,
+            idempotency_key=idempotency_key,
+            requested_by_membership_id=loaded.membership_id,
+            now_utc=datetime.now(UTC),
+        )
+        await db.commit()
+        job_id = int(queued.job.id)
+
+    previous_session_local = worker.SessionLocal
+    previous_engine_async = worker.engine_async
+    worker.SessionLocal = loaded.session_factory
+    worker.engine_async = loaded.engine
+    started = perf_counter()
+    try:
+        result = await worker.process_next_jobs()
+    finally:
+        worker.SessionLocal = previous_session_local
+        worker.engine_async = previous_engine_async
+    elapsed = perf_counter() - started
+    peak_mib = peak_memory_mib()
+
+    processed = list(result.get("processed", []))
+    entry = next((item for item in processed if item.get("job_id") == job_id), None)
+    _require(result.get("status") == "ok", f"Worker did not run generation: {result}")
+    _require(entry is not None, f"Generation job {job_id} was not processed: {result}")
+    _require(
+        entry.get("status") == "SUCCEEDED",
+        f"Generation job {job_id} did not succeed: {entry}",
+    )
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        job = await db.get(SchedulerJobV1, job_id)
+        proposal = await db.scalar(
+            select(SchedulerProposalV1).where(
+                SchedulerProposalV1.organization_id == loaded.org_id,
+                SchedulerProposalV1.job_id == job_id,
+            )
+        )
+    _require(job is not None and proposal is not None, f"Job/proposal missing for job {job_id}")
+    return {
+        "job_id": job_id,
+        "status": job.status,
+        "result_code": job.result_code,
+        "strategy": job.strategy,
+        "proposal_id": int(proposal.id),
+        "version_id": int(proposal.version_id),
+        "seconds": elapsed,
+        "peak_mib": peak_mib,
+    }
+
+
+async def _proposal_metrics(loaded: _LoadedSchool, *, version_id: int) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        CurricularAssignment,
+        SchedulerLessonV1,
+        SchedulerVersionUnplacedV1,
+    )
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        assignment_class = {
+            row.id: row.class_id
+            for row in (
+                await db.scalars(
+                    select(CurricularAssignment).where(
+                        CurricularAssignment.organization_id == loaded.org_id
+                    )
+                )
+            ).all()
+        }
+        lesson_assignments = (
+            await db.scalars(
+                select(SchedulerLessonV1.assignment_id)
+                .where(
+                    SchedulerLessonV1.organization_id == loaded.org_id,
+                    SchedulerLessonV1.version_id == version_id,
+                )
+                .distinct()
+            )
+        ).all()
+        unplaced_rows = (
+            await db.scalars(
+                select(SchedulerVersionUnplacedV1).where(
+                    SchedulerVersionUnplacedV1.organization_id == loaded.org_id,
+                    SchedulerVersionUnplacedV1.version_id == version_id,
+                )
+            )
+        ).all()
+
+    classes_with_lessons = sorted(
+        {
+            assignment_class[assignment_id]
+            for assignment_id in lesson_assignments
+            if assignment_id in assignment_class
+        }
+    )
+    unplaced = summarize_unplaced(
+        [
+            {
+                "class_id": assignment_class.get(row.assignment_id),
+                "unplaced_minutes": row.unplaced_minutes,
+                "cause_code": row.cause_code,
+                "teaching_unit_key": row.teaching_unit_key,
+            }
+            for row in unplaced_rows
+        ]
+    )
+    return {
+        "version_id": version_id,
+        "classes_with_lessons": len(classes_with_lessons),
+        "unplaced": unplaced,
+    }
+
+
+async def _approve_proposal(loaded: _LoadedSchool, proposal_id: int) -> dict[str, Any]:
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.proposals import approve_proposal
+
+    started = perf_counter()
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        approval = await approve_proposal(
+            db,
+            organization_id=loaded.org_id,
+            proposal_id=proposal_id,
+            decided_by_membership_id=loaded.membership_id,
+            now_utc=datetime.now(UTC),
+        )
+        await db.commit()
+    return {
+        "active_version_id": int(approval.active_version_id),
+        "seconds": perf_counter() - started,
+    }
+
+
+async def _read_progression(loaded: _LoadedSchool) -> tuple[Any, float]:
+    from app.db.tenant import set_async_tenant_context
+    from app.services import progression_service
+
+    started = perf_counter()
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        progression = await progression_service.get_progression(db, loaded.org_id)
+    return progression, perf_counter() - started
+
+
+async def _unplaced_class_ids(loaded: _LoadedSchool, *, version_id: int) -> list[int]:
+    from sqlalchemy import select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        CurricularAssignment,
+        SchedulerVersionUnplacedV1,
+    )
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        assignment_class = {
+            row.id: row.class_id
+            for row in (
+                await db.scalars(
+                    select(CurricularAssignment).where(
+                        CurricularAssignment.organization_id == loaded.org_id
+                    )
+                )
+            ).all()
+        }
+        assignment_ids = (
+            await db.scalars(
+                select(SchedulerVersionUnplacedV1.assignment_id).where(
+                    SchedulerVersionUnplacedV1.organization_id == loaded.org_id,
+                    SchedulerVersionUnplacedV1.version_id == version_id,
+                    SchedulerVersionUnplacedV1.unplaced_minutes > 0,
+                )
+            )
+        ).all()
+    return sorted({assignment_class[aid] for aid in assignment_ids if aid in assignment_class})
+
+
+async def _authorize_classes(loaded: _LoadedSchool, class_ids: Sequence[int]) -> None:
+    from app.db.tenant import set_async_tenant_context
+    from app.services import scheduler_deadline_authorization_service
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        await scheduler_deadline_authorization_service.grant_authorizations(
+            db,
+            loaded.org_id,
+            list(class_ids),
+            authorized_by_membership_id=loaded.membership_id,
+        )
+        await db.commit()
+
+
+async def _lesson_teacher_check(
+    loaded: _LoadedSchool, *, version_id: int, only_teacher_id: int | None = None
+) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        CurricularAssignment,
+        SchedulerLessonSliceV1,
+        SchedulerLessonV1,
+    )
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        year_id = await db.scalar(
+            select(models.SchedulerSchoolYear.id).where(
+                models.SchedulerSchoolYear.organization_id == loaded.org_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+        )
+        expected_rows = (
+            await db.execute(
+                select(
+                    CurricularAssignment.id,
+                    models.class_subject_module.c.module_id,
+                    models.class_subject_module.c.teacher_id,
+                    models.ClassSubjectLink.teacher_id,
+                )
+                .select_from(CurricularAssignment)
+                .join(
+                    models.ClassSubjectLink,
+                    (models.ClassSubjectLink.organization_id == loaded.org_id)
+                    & (models.ClassSubjectLink.class_id == CurricularAssignment.class_id)
+                    & (models.ClassSubjectLink.subject_id == CurricularAssignment.subject_id),
+                )
+                .join(
+                    models.class_subject_module,
+                    (models.class_subject_module.c.organization_id == loaded.org_id)
+                    & (
+                        models.class_subject_module.c.class_subject_link_id
+                        == models.ClassSubjectLink.id
+                    ),
+                )
+                .where(
+                    CurricularAssignment.organization_id == loaded.org_id,
+                    CurricularAssignment.school_year_id == year_id,
+                )
+            )
+        ).all()
+        lesson_rows = (
+            await db.execute(
+                select(
+                    SchedulerLessonV1.teacher_id,
+                    SchedulerLessonV1.assignment_id,
+                    SchedulerLessonSliceV1.module_id,
+                )
+                .join(
+                    SchedulerLessonSliceV1,
+                    (SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id)
+                    & (SchedulerLessonSliceV1.organization_id == loaded.org_id)
+                    & (SchedulerLessonSliceV1.school_year_id == SchedulerLessonV1.school_year_id),
+                )
+                .where(
+                    SchedulerLessonV1.organization_id == loaded.org_id,
+                    SchedulerLessonV1.version_id == version_id,
+                )
+            )
+        ).all()
+
+    expected: dict[tuple[int, int], int] = {}
+    for assignment_id, module_id, module_teacher, link_teacher in expected_rows:
+        teacher_id = module_teacher if module_teacher is not None else link_teacher
+        if teacher_id is not None:
+            expected[(int(assignment_id), int(module_id))] = int(teacher_id)
+
+    lessons = [
+        {
+            "teacher_id": int(teacher_id),
+            "assignment_id": int(assignment_id),
+            "module_id": int(module_id),
+        }
+        for teacher_id, assignment_id, module_id in lesson_rows
+    ]
+    if only_teacher_id is not None:
+        teacher_keys = {key for key, tid in expected.items() if tid == only_teacher_id}
+        lessons = [
+            lesson
+            for lesson in lessons
+            if (lesson["assignment_id"], lesson["module_id"]) in teacher_keys
+        ]
+        expected = {key: expected[key] for key in teacher_keys}
+    return check_lesson_teachers(lessons, expected)
+
+
+async def _unplaced_rows_for_teacher(
+    loaded: _LoadedSchool, *, version_id: int, teacher_id: int
+) -> list[dict[str, Any]]:
+    from sqlalchemy import select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        CurricularAssignment,
+        SchedulerVersionUnplacedV1,
+    )
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        rows = (
+            await db.execute(
+                select(
+                    SchedulerVersionUnplacedV1.assignment_id,
+                    SchedulerVersionUnplacedV1.module_id,
+                    SchedulerVersionUnplacedV1.unplaced_minutes,
+                    SchedulerVersionUnplacedV1.cause_code,
+                )
+                .join(
+                    CurricularAssignment,
+                    (CurricularAssignment.id == SchedulerVersionUnplacedV1.assignment_id)
+                    & (
+                        CurricularAssignment.organization_id
+                        == SchedulerVersionUnplacedV1.organization_id
+                    )
+                    & (
+                        CurricularAssignment.school_year_id
+                        == SchedulerVersionUnplacedV1.school_year_id
+                    ),
+                )
+                .where(
+                    SchedulerVersionUnplacedV1.organization_id == loaded.org_id,
+                    SchedulerVersionUnplacedV1.version_id == version_id,
+                    CurricularAssignment.teacher_id == teacher_id,
+                )
+            )
+        ).all()
+    return [
+        {
+            "assignment_id": int(assignment_id),
+            "module_id": int(module_id),
+            "unplaced_minutes": int(minutes),
+            "cause_code": cause_code,
+        }
+        for assignment_id, module_id, minutes, cause_code in rows
+    ]
+
+
+async def _apply_teacher_blackout(
+    loaded: _LoadedSchool, *, teacher_id: int, remaining_minutes: float, weeks_left: float
+) -> dict[str, Any]:
+    from app import schemas
+    from app.db.tenant import set_async_tenant_context
+    from app.models import PreferenceLevel
+    from app.services import grid_version_service, teacher_service
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        today = await grid_version_service.school_today(db, loaded.org_id)
+        grid = await grid_version_service.resolve_grid(db, loaded.org_id, today)
+        slot_rows = [
+            {
+                "slot_id": slot.id,
+                "day_of_week": slot.day_of_week,
+                "minutes": int(
+                    (
+                        datetime.combine(date.min, slot.end_time)
+                        - datetime.combine(date.min, slot.start_time)
+                    ).total_seconds()
+                    // 60
+                ),
+            }
+            for slot in grid.blocks
+        ]
+        _require(bool(slot_rows), "No visible grid slots to restrict teacher availability.")
+        plan = plan_teacher_blackout(
+            slot_rows, remaining_minutes=remaining_minutes, weeks_left=weeks_left
+        )
+        blackout_days = set(plan["blackout_days"])
+        availabilities = [
+            schemas.AvailabilitySelfCreate(
+                timeslot_id=row["slot_id"],
+                score=(
+                    PreferenceLevel.IMPOSSIBLE
+                    if row["day_of_week"] in blackout_days
+                    else PreferenceLevel.NEUTRAL
+                ),
+            )
+            for row in slot_rows
+        ]
+        await teacher_service.set_teacher_availability(
+            db,
+            teacher_id,
+            availabilities,
+            loaded.org_id,
+            changed_by_membership_id=loaded.membership_id,
+            on_date=today,
+        )
+        await db.commit()
+    return plan
+
+
+def _pick_trial_teacher(teachers: Sequence[Any]) -> Any:
+    candidates = [
+        row
+        for row in teachers
+        if _field(row, "required_weekly_hours") is not None
+        and float(_field(row, "required_weekly_hours") or 0.0) > 0
+        and int(_field(row, "remaining_minutes") or 0) > 0
+    ]
+    _require(bool(candidates), "No active teacher with remaining demand for HO-03 trial 3.")
+    return max(
+        candidates,
+        key=lambda row: (
+            float(_field(row, "required_weekly_hours") or 0.0),
+            int(_field(row, "remaining_minutes") or 0),
+        ),
+    )
+
+
+async def _run_phase_2_checks(loaded: _LoadedSchool, config: argparse.Namespace) -> dict[str, Any]:
+    phase_started = perf_counter()
+    metrics: dict[str, Any] = {}
+    timings: dict[str, float] = {}
+    memory: dict[str, float] = {}
+
+    metrics["generation_dates"] = await _set_generation_dates(loaded, config)
+
+    round_1_job = await _run_generation(loaded, idempotency_key="phase2-round-1")
+    timings["generation_round_1_s"] = round_1_job["seconds"]
+    memory["peak_after_round_1_mib"] = round_1_job["peak_mib"]
+    round_1_metrics = await _proposal_metrics(loaded, version_id=round_1_job["version_id"])
+    round_1_metrics.update(
+        {
+            "status": round_1_job["status"],
+            "result_code": round_1_job["result_code"],
+            "strategy": round_1_job["strategy"],
+        }
+    )
+    metrics["round_1"] = round_1_metrics
+    metrics["round_1_result_code"] = round_1_job["result_code"]
+    metrics["round_1_classes_with_lessons"] = round_1_metrics["classes_with_lessons"]
+    metrics["round_1_unplaced_minutes"] = round_1_metrics["unplaced"]["total_minutes"]
+    metrics["round_1_classes_with_unplaced"] = round_1_metrics["unplaced"]["classes_with_unplaced"]
+
+    approval_1 = await _approve_proposal(loaded, round_1_job["proposal_id"])
+    timings["approval_round_1_s"] = approval_1["seconds"]
+    active_version_id = approval_1["active_version_id"]
+
+    progression, progression_s = await _read_progression(loaded)
+    timings["progression_1_s"] = progression_s
+    risk_1 = summarize_progression_risk(progression)
+    metrics["progression_after_round_1"] = risk_1
+    metrics["progression_risk_after_round_1"] = risk_1["classes_by_risk_status"]
+    metrics["progression_above_35_hours_after_round_1"] = risk_1["classes_above_35_hours"]
+    metrics["progression_is_estimate_after_round_1"] = risk_1["is_estimate"]
+
+    unplaced_class_ids = await _unplaced_class_ids(loaded, version_id=active_version_id)
+    metrics["round_2_authorized_classes"] = len(unplaced_class_ids)
+    if unplaced_class_ids:
+        await _authorize_classes(loaded, unplaced_class_ids)
+        round_2_job = await _run_generation(loaded, idempotency_key="phase2-round-2")
+        timings["generation_round_2_s"] = round_2_job["seconds"]
+        memory["peak_after_round_2_mib"] = round_2_job["peak_mib"]
+        round_2_metrics = await _proposal_metrics(loaded, version_id=round_2_job["version_id"])
+        round_2_metrics.update(
+            {
+                "status": round_2_job["status"],
+                "result_code": round_2_job["result_code"],
+                "strategy": round_2_job["strategy"],
+                "authorized_class_ids": unplaced_class_ids,
+            }
+        )
+        approval_2 = await _approve_proposal(loaded, round_2_job["proposal_id"])
+        timings["approval_round_2_s"] = approval_2["seconds"]
+        active_version_id = approval_2["active_version_id"]
+        metrics["round_2"] = round_2_metrics
+        metrics["round_2_result_code"] = round_2_job["result_code"]
+        metrics["round_2_classes_with_lessons"] = round_2_metrics["classes_with_lessons"]
+        metrics["round_2_unplaced_minutes"] = round_2_metrics["unplaced"]["total_minutes"]
+        metrics["round_2_classes_with_unplaced"] = round_2_metrics["unplaced"][
+            "classes_with_unplaced"
+        ]
+        progression, progression_s = await _read_progression(loaded)
+        timings["progression_2_s"] = progression_s
+        risk_2 = summarize_progression_risk(progression)
+        metrics["progression_after_round_2"] = risk_2
+        metrics["progression_risk_after_round_2"] = risk_2["classes_by_risk_status"]
+        metrics["progression_above_35_hours_after_round_2"] = risk_2["classes_above_35_hours"]
+        metrics["progression_is_estimate_after_round_2"] = risk_2["is_estimate"]
+    else:
+        metrics["round_2"] = {"skipped": "no_unplaced_classes"}
+
+    sample = sample_progression(progression.classes, progression.teachers)
+    cross_check = cross_check_progression_hours(
+        progression.classes,
+        loaded.dsd_minutes_by_class,
+        loaded.given_minutes_by_class,
+    )
+    metrics["progression_sample"] = sample
+    metrics["dsd_sumarios_cross_check"] = cross_check
+    metrics["dsd_sumarios_mismatches"] = cross_check["mismatch_count"]
+
+    substitution = await _lesson_teacher_check(loaded, version_id=active_version_id)
+    _require(
+        substitution["mismatch_count"] == 0,
+        "Scheduled lessons assigned to a teacher of another module: "
+        f"{substitution['mismatches'][:5]}",
+    )
+    metrics["ho03_scheduled_lessons_checked"] = substitution["checked"]
+    metrics["ho03_scheduled_teacher_mismatches"] = substitution["mismatch_count"]
+
+    trial_teacher = _pick_trial_teacher(progression.teachers)
+    teacher_id = int(_field(trial_teacher, "teacher_id"))
+    remaining_minutes = int(_field(trial_teacher, "remaining_minutes"))
+    weeks_left = max(
+        (float(_field(row, "weeks_left") or 0.0) for row in progression.classes),
+        default=0.0,
+    )
+    blackout = await _apply_teacher_blackout(
+        loaded,
+        teacher_id=teacher_id,
+        remaining_minutes=remaining_minutes,
+        weeks_left=weeks_left,
+    )
+    _require(
+        bool(blackout["blackout_days"])
+        or blackout["remaining_capacity_minutes"] < remaining_minutes,
+        "HO-03 trial 3 could not reduce teacher capacity below demand.",
+    )
+    trial_job = await _run_generation(loaded, idempotency_key="phase2-ho03-trial-3")
+    timings["ho03_trial_generation_s"] = trial_job["seconds"]
+    memory["peak_after_ho03_mib"] = trial_job["peak_mib"]
+    _require(
+        trial_job["result_code"] == "PARTIAL",
+        f"HO-03 trial 3 expected PARTIAL, got {trial_job['result_code']}",
+    )
+    trial_proposal_metrics = await _proposal_metrics(loaded, version_id=trial_job["version_id"])
+    teacher_rows = await _unplaced_rows_for_teacher(
+        loaded, version_id=trial_job["version_id"], teacher_id=teacher_id
+    )
+    teacher_causes: dict[str, int] = defaultdict(int)
+    teacher_unplaced_minutes = 0
+    for row in teacher_rows:
+        teacher_causes[row["cause_code"]] += 1
+        teacher_unplaced_minutes += row["unplaced_minutes"]
+    teacher_related = {
+        code
+        for code in teacher_causes
+        if code in {"INSUFFICIENT_TEACHER_TIME", "TEACHER_PRESENCE_RULES"}
+    }
+    _require(
+        bool(teacher_related),
+        f"HO-03 trial 3 produced no teacher-related cause for teacher {teacher_id}: "
+        f"{dict(teacher_causes)}",
+    )
+    trial_substitution = await _lesson_teacher_check(
+        loaded, version_id=trial_job["version_id"], only_teacher_id=teacher_id
+    )
+    _require(
+        trial_substitution["mismatch_count"] == 0,
+        "HO-03 trial 3 gave a teacher's module to another teacher: "
+        f"{trial_substitution['mismatches'][:5]}",
+    )
+    metrics["ho03_trial"] = {
+        "teacher_id": teacher_id,
+        "teacher_name": _field(trial_teacher, "teacher_name"),
+        "required_weekly_hours": _field(trial_teacher, "required_weekly_hours"),
+        "remaining_minutes": remaining_minutes,
+        "weeks_left": weeks_left,
+        "blackout_days": blackout["blackout_days"],
+        "remaining_capacity_minutes": blackout["remaining_capacity_minutes"],
+        "status": trial_job["status"],
+        "result_code": trial_job["result_code"],
+        "strategy": trial_job["strategy"],
+        "teacher_cause_counts": dict(sorted(teacher_causes.items())),
+        "teacher_unplaced_minutes": teacher_unplaced_minutes,
+        "lessons_checked": trial_substitution["checked"],
+        "mismatches": trial_substitution["mismatch_count"],
+        "unplaced": trial_proposal_metrics["unplaced"],
+    }
+    metrics["ho03_trial_result_code"] = trial_job["result_code"]
+    metrics["ho03_trial_teacher_unplaced_minutes"] = teacher_unplaced_minutes
+    metrics["ho03_trial_lessons_checked"] = trial_substitution["checked"]
+
+    memory["peak_mib"] = peak_memory_mib()
+    timings["phase_2_total_s"] = perf_counter() - phase_started
+    return {
+        "phase": config.phase,
+        "metrics": metrics,
+        "timings_s": timings,
+        "memory_mib": memory,
+    }
+
+
+async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 2 generation acceptance checks against a real PostgreSQL instance."""
+    loaded = await _load_school(config, label="P2", prefix="p2")
+    try:
+        report = await _run_phase_2_checks(loaded, config)
+    finally:
+        await loaded.engine.dispose()
+        await loaded.bootstrap_engine.dispose()
+
+    report_path = loaded.output_dir / f"acceptance-phase-{config.phase}.json"
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if config.expected_json is not None:
+        expected = json.loads(config.expected_json.read_text(encoding="utf-8"))
+        mismatches = verify_expected_metrics(report["metrics"], expected)
+        if mismatches:
+            raise AssertionError("Expected metrics mismatch:\n" + "\n".join(mismatches))
+
+    return report
+
+
 PHASE_RUNNERS: dict[int, Callable[[argparse.Namespace], Awaitable[dict[str, Any]]]] = {
     1: run_phase_1,
+    2: run_phase_2,
 }
 
 
@@ -1590,6 +2597,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--handover-dir", type=Path, required=True)
     parser.add_argument("--phase", type=int, default=1, choices=sorted(PHASE_RUNNERS))
     parser.add_argument("--cutoff-date", type=date.fromisoformat, default=None)
+    parser.add_argument("--generation-start", type=date.fromisoformat, default=None)
+    parser.add_argument("--preferred-end", type=date.fromisoformat, default=None)
+    parser.add_argument("--hard-end", type=date.fromisoformat, default=None)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--expected-json", type=Path, default=None)
     return parser.parse_args(argv)

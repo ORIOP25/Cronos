@@ -13,13 +13,22 @@ from scripts.school_acceptance import (
     _require,
     aggregate_given_hours,
     build_rooms_csv,
+    check_lesson_teachers,
     corrupt_workbook_duplicate,
+    cross_check_progression_hours,
     csv_bytes,
     extract_calendar_spec,
     fill_opening_hours_template,
     parse_args,
     permute_workbook_rows,
+    plan_teacher_blackout,
+    resolve_generation_dates,
     resolve_sources_dir,
+    rss_to_mib,
+    run_phase_2,
+    sample_progression,
+    summarize_progression_risk,
+    summarize_unplaced,
     validate_acceptance_database_urls,
     verify_expected_metrics,
 )
@@ -516,3 +525,304 @@ def test_require_raises_assertion_error_when_false():
     _require(True, "should not raise")
     with pytest.raises(AssertionError, match="boom"):
         _require(False, "boom")
+
+
+def test_parse_args_accepts_phase_2_and_parses_generation_dates(tmp_path: Path):
+    assert PHASE_RUNNERS[2] is run_phase_2
+
+    args = parse_args(
+        [
+            "--handover-dir",
+            str(tmp_path),
+            "--phase",
+            "2",
+            "--generation-start",
+            "2030-09-01",
+            "--preferred-end",
+            "2030-07-01",
+            "--hard-end",
+            "2030-07-31",
+        ]
+    )
+    assert args.phase == 2
+    assert args.generation_start == date(2030, 9, 1)
+    assert args.preferred_end == date(2030, 7, 1)
+    assert args.hard_end == date(2030, 7, 31)
+
+
+def test_resolve_generation_dates_prefers_cli_then_existing_and_validates():
+    existing = (date(2026, 9, 1), date(2027, 6, 30), date(2027, 7, 31))
+    assert (
+        resolve_generation_dates(
+            start=None,
+            preferred_end=None,
+            hard_end=None,
+            existing_start=existing[0],
+            existing_preferred_end=existing[1],
+            existing_hard_end=existing[2],
+        )
+        == existing
+    )
+
+    assert resolve_generation_dates(
+        start=date(2026, 9, 15),
+        preferred_end=None,
+        hard_end=date(2027, 7, 15),
+        existing_start=existing[0],
+        existing_preferred_end=existing[1],
+        existing_hard_end=existing[2],
+    ) == (date(2026, 9, 15), date(2027, 6, 30), date(2027, 7, 15))
+
+    with pytest.raises(ValueError, match="preferred-end"):
+        resolve_generation_dates(
+            start=date(2026, 9, 1),
+            preferred_end=None,
+            hard_end=date(2027, 7, 31),
+            existing_start=None,
+            existing_preferred_end=None,
+            existing_hard_end=None,
+        )
+    with pytest.raises(ValueError, match="Invalid generation dates"):
+        resolve_generation_dates(
+            start=date(2027, 8, 1),
+            preferred_end=date(2027, 7, 1),
+            hard_end=date(2027, 7, 31),
+            existing_start=None,
+            existing_preferred_end=None,
+            existing_hard_end=None,
+        )
+
+
+def test_summarize_unplaced_reports_totals_per_class_and_cause_counts():
+    summary = summarize_unplaced(
+        [
+            {"class_id": 10, "unplaced_minutes": 60, "cause_code": "INSUFFICIENT_TEACHER_TIME"},
+            {"class_id": 10, "unplaced_minutes": 30, "cause_code": "INSUFFICIENT_CLASS_TIME"},
+            {"class_id": 20, "unplaced_minutes": 45, "cause_code": "INSUFFICIENT_TEACHER_TIME"},
+            {"class_id": 20, "unplaced_minutes": 0, "cause_code": "INSUFFICIENT_CLASS_TIME"},
+            {
+                "class_id": 30,
+                "unplaced_minutes": 50,
+                "cause_code": "JOINT_NO_COMMON_TIME",
+                "teaching_unit_key": "J:1",
+            },
+            {
+                "class_id": 40,
+                "unplaced_minutes": 50,
+                "cause_code": "JOINT_NO_COMMON_TIME",
+                "teaching_unit_key": "J:1",
+            },
+        ]
+    )
+    assert summary == {
+        "total_minutes": 185,
+        "classes_with_unplaced": 4,
+        "minutes_by_class": {"10": 90, "20": 45, "30": 50, "40": 50},
+        "cause_counts": {
+            "INSUFFICIENT_CLASS_TIME": 1,
+            "INSUFFICIENT_TEACHER_TIME": 2,
+            "JOINT_NO_COMMON_TIME": 2,
+        },
+    }
+
+
+def test_summarize_progression_risk_counts_statuses_flags_and_estimate():
+    progression = {
+        "is_estimate": True,
+        "classes": [
+            {"risk_status": "DOES_NOT_FIT", "above_35_hours": True},
+            {"risk_status": "DOES_NOT_FIT", "above_35_hours": False},
+            {"risk_status": "NEEDS_EXTENSION", "above_35_hours": True},
+            {"risk_status": "ON_TRACK", "above_35_hours": False},
+        ],
+    }
+    assert summarize_progression_risk(progression) == {
+        "classes_by_risk_status": {
+            "DOES_NOT_FIT": 2,
+            "NEEDS_EXTENSION": 1,
+            "ON_TRACK": 1,
+        },
+        "classes_above_35_hours": 2,
+        "is_estimate": True,
+    }
+
+
+def test_sample_progression_prefers_at_risk_classes_and_highest_teacher_load():
+    classes = [
+        {
+            "class_id": 1,
+            "class_name": "A",
+            "risk_status": "ON_TRACK",
+            "total_minutes": 100,
+            "executed_minutes": 10,
+            "remaining_minutes": 90,
+            "required_weekly_hours": 2.0,
+            "weeks_left": 10.0,
+        },
+        {
+            "class_id": 2,
+            "class_name": "B",
+            "risk_status": "NEEDS_EXTENSION",
+            "total_minutes": 200,
+            "executed_minutes": 20,
+            "remaining_minutes": 180,
+            "required_weekly_hours": 4.0,
+            "weeks_left": 9.0,
+        },
+        {
+            "class_id": 3,
+            "class_name": "C",
+            "risk_status": "ON_TRACK",
+            "total_minutes": 300,
+            "executed_minutes": 30,
+            "remaining_minutes": 270,
+            "required_weekly_hours": 6.0,
+            "weeks_left": 8.0,
+        },
+        {
+            "class_id": 4,
+            "class_name": "D",
+            "risk_status": "DOES_NOT_FIT",
+            "total_minutes": 400,
+            "executed_minutes": 40,
+            "remaining_minutes": 360,
+            "required_weekly_hours": 8.0,
+            "weeks_left": 7.0,
+        },
+    ]
+    teachers = [
+        {
+            "teacher_id": 1,
+            "teacher_name": "T1",
+            "total_minutes": 100,
+            "executed_minutes": 0,
+            "remaining_minutes": 100,
+            "required_weekly_hours": 5.0,
+        },
+        {
+            "teacher_id": 2,
+            "teacher_name": "T2",
+            "total_minutes": 100,
+            "executed_minutes": 0,
+            "remaining_minutes": 100,
+            "required_weekly_hours": None,
+        },
+        {
+            "teacher_id": 3,
+            "teacher_name": "T3",
+            "total_minutes": 200,
+            "executed_minutes": 20,
+            "remaining_minutes": 180,
+            "required_weekly_hours": 7.5,
+        },
+    ]
+
+    sample = sample_progression(classes, teachers)
+
+    assert [item["class_id"] for item in sample["classes"]] == [2, 4, 1]
+    assert sample["classes"][0]["pace"] == 4.0
+    assert [item["teacher_id"] for item in sample["teachers"]] == [3, 1]
+    assert sample["teachers"][0] == {
+        "teacher_id": 3,
+        "teacher_name": "T3",
+        "total_minutes": 200,
+        "executed_minutes": 20,
+        "remaining_minutes": 180,
+        "required_weekly_hours": 7.5,
+        "pace": 7.5,
+    }
+
+
+def test_sample_progression_falls_back_to_first_three_classes():
+    classes = [
+        {
+            "class_id": i,
+            "class_name": f"C{i}",
+            "risk_status": "ON_TRACK",
+            "total_minutes": 60,
+            "executed_minutes": 0,
+            "remaining_minutes": 60,
+            "required_weekly_hours": 1.0,
+            "weeks_left": 4.0,
+        }
+        for i in (1, 2, 3, 4)
+    ]
+    assert [c["class_id"] for c in sample_progression(classes, [])["classes"]] == [1, 2, 3]
+
+
+def test_check_lesson_teachers_flags_teacher_of_another_module():
+    expected = {(1, 101): 7, (2, 102): 8}
+    result = check_lesson_teachers(
+        [
+            {"teacher_id": 7, "assignment_id": 1, "module_id": 101},
+            {"teacher_id": 8, "assignment_id": 2, "module_id": 102},
+            {"teacher_id": 7, "assignment_id": 2, "module_id": 102},
+        ],
+        expected,
+    )
+    assert result["checked"] == 3
+    assert result["mismatch_count"] == 1
+    assert result["mismatches"] == [
+        {
+            "assignment_id": 2,
+            "module_id": 102,
+            "expected_teacher_id": 8,
+            "actual_teacher_id": 7,
+        }
+    ]
+
+
+def test_cross_check_progression_hours_reports_dsd_and_sumarios_mismatches():
+    classes = [
+        {"class_name": "A", "total_minutes": 1800, "executed_minutes": 300},
+        {"class_name": "B", "total_minutes": 1200, "executed_minutes": 120},
+    ]
+    result = cross_check_progression_hours(
+        classes,
+        {"A": 1800.0, "B": 1200.0},
+        {"A": 300.0},
+    )
+    assert result == {
+        "checked": 2,
+        "mismatch_count": 1,
+        "mismatches": [
+            {
+                "class_name": "B",
+                "field": "executed_minutes",
+                "expected": 0.0,
+                "actual": 120.0,
+            }
+        ],
+    }
+
+    mismatch = cross_check_progression_hours(
+        [{"class_name": "A", "total_minutes": 1700, "executed_minutes": 300}],
+        {"A": 1800.0},
+        {"A": 300.0},
+    )
+    assert mismatch["mismatch_count"] == 1
+    assert mismatch["mismatches"][0]["field"] == "total_minutes"
+
+
+def test_plan_teacher_blackout_marks_weekdays_until_capacity_below_demand():
+    slots = [
+        {"day_of_week": day, "minutes": 60, "slot_id": day * 10 + idx}
+        for day in (0, 1, 2, 3, 4)
+        for idx in range(3)
+    ]
+    plan = plan_teacher_blackout(slots, remaining_minutes=600, weeks_left=2.0)
+    # Each weekday provides 180 min/week -> 360 min over 2 weeks.
+    # Need capacity < 600: blacking out 2 weekdays leaves 3*360 = 1080 (still >=),
+    # 3 weekdays leaves 720 (>=), 4 leaves 360 (< 600).
+    assert plan["blackout_days"] == [4, 3, 2, 1]
+    assert plan["remaining_capacity_minutes"] == 360.0
+    assert plan["blackout_slot_ids"] == [40, 41, 42, 30, 31, 32, 20, 21, 22, 10, 11, 12]
+
+    relax = plan_teacher_blackout(slots, remaining_minutes=300, weeks_left=2.0)
+    assert relax["blackout_days"] == [4, 3, 2, 1, 0]
+    assert relax["remaining_capacity_minutes"] == 0.0
+
+
+def test_rss_to_mib_converts_linux_kib_and_macos_bytes():
+    assert rss_to_mib(2048, platform="linux") == 2.0
+    assert rss_to_mib(2 * 1024 * 1024, platform="darwin") == 2.0
