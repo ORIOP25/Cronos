@@ -233,6 +233,7 @@ export const useGrantDeadlineAuthorizations = () => {
         'scheduler-deadline-authorizations',
         'scheduler-status',
         'scheduler-current-draft',
+        'progression',
       ])
     },
   })
@@ -250,6 +251,7 @@ export const useRevokeDeadlineAuthorization = () => {
         'scheduler-deadline-authorizations',
         'scheduler-status',
         'scheduler-current-draft',
+        'progression',
       ])
     },
   })

@@ -143,6 +143,14 @@ describe('tutorial v3 local API adapter', () => {
     expect(response.data).toEqual({ lunch_required: true, minimum_hours: null, max_gap_hours: null })
   })
 
+  it('serves an empty progression estimate for the Progressão page', async () => {
+    const runtime = makeRuntime('schedule')
+    const response = await runtime.request('/progression')
+
+    expect(response.status).toBe(200)
+    expect(response.data).toMatchObject({ is_estimate: true, classes: [], teachers: [] })
+  })
+
   it('supports complete schedule generation and approval without network requests', async () => {
     const runtime = makeRuntime('schedule')
     expect((await runtime.request('/scheduler/status')).data).toMatchObject({

@@ -57,6 +57,7 @@ import {
   useTeacherScheduleHorizon,
   useWeekSchedule,
 } from '../features/scheduling/data'
+import { useProgression } from '../features/progression/data'
 import { useCompleteFoundation } from '../features/foundation/foundationData'
 import { usePrevalidation } from '../features/readiness/data'
 import {
@@ -1046,5 +1047,33 @@ describe('vertical feature data hooks', () => {
       ['scheduler-status', 'org-a'],
       ['scheduler-current-draft', 'org-a'],
     ]))
+  })
+
+  it('reads progression with a tenant-scoped key', async () => {
+    const payload = { is_estimate: true, classes: [], teachers: [] }
+    apiClient.get.mockResolvedValue(payload)
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(() => useProgression(), { wrapper })
+
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenCalledWith('/progression')
+    expect(queryClient.getQueryData(['progression', 'org-a'])).toEqual(payload)
+  })
+
+  it('refreshes progression when a class deadline authorization changes', async () => {
+    apiClient.post.mockResolvedValue({ items: [] })
+    apiClient.delete.mockResolvedValue(undefined)
+    const { queryClient, wrapper } = createHarness()
+    queryClient.setQueryData(['progression', 'org-a'], { classes: [] })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    const grant = renderHook(() => useGrantDeadlineAuthorizations(), { wrapper })
+    await act(() => grant.result.current.mutateAsync([10]))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['progression', 'org-a'] })
+
+    invalidate.mockClear()
+    const revoke = renderHook(() => useRevokeDeadlineAuthorization(), { wrapper })
+    await act(() => revoke.result.current.mutateAsync(10))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['progression', 'org-a'] })
   })
 })

@@ -441,6 +441,21 @@ function handleSchedulerStatusRoute(context) {
   return null
 }
 
+function handleProgressionRoute(context) {
+  const { method, path, scenario, read } = context
+  if (path !== '/progression') return null
+  if (method !== 'get') return methodNotAllowed(context)
+  return read({
+    school_year_id: null,
+    today: scenario.weekStart,
+    preferred_end_date: null,
+    hard_end_date: null,
+    is_estimate: true,
+    classes: [],
+    teachers: [],
+  })
+}
+
 function handleSchedulerDraftRoute(context) {
   const { method, path, scenario, read, fail } = context
   if (!/^\/scheduler\/drafts\/\d+\/diff$/.test(path)) return null
@@ -559,6 +574,7 @@ const TUTORIAL_ROUTE_HANDLERS = [
   handleMemberRoutes,
   handleAvailabilityRoute,
   handleSchedulerStatusRoute,
+  handleProgressionRoute,
   handleSchedulerDraftRoute,
   handleSchedulerJobRoute,
   handleScheduleRoutes,

@@ -56,6 +56,7 @@ test.describe('Real stack smoke', () => {
     for (const path of [
       '/dashboard',
       '/schedules',
+      '/progression',
       '/absences',
       '/lesson-approvals',
       '/courses',
