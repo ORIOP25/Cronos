@@ -241,3 +241,4 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 - [Fase 2 — Gerar o ano](PHASE_2_GENERATION.md)
 - [Fase 4 — Regras do horário](PHASE_4_SCHEDULE_RULES.md)
+- [WBS da fase 3](PHASE_3_BUILDINGS_AVAILABILITY_ROLES_WBS.md)
