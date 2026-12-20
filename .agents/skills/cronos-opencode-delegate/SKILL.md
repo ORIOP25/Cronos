@@ -22,7 +22,7 @@ Use this skill whenever the owner wants **Gemini Neon (Antigravity)** or **Claud
 
 ## Exact command
 
-Run from the repository root (or pass the absolute path to `scripts/delegate-opencode.mjs`):
+Run the script from `.claude/worktrees/program-runner`, which tracks `origin/main`; another checkout may not have it. Pass absolute paths. The script passes `--dir <worktree>` to the executor, and the report states how many commits landed in that worktree. Never discard its stdout or stderr: the status line and early errors print there.
 
 ```powershell
 node scripts/delegate-opencode.mjs --worktree <path-to-worktree> --brief <path-to-brief.md>

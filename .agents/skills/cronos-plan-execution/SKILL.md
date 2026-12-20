@@ -66,7 +66,7 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | :--- | :--- |
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
 | End of a slice with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
-| As soon as the slice is committed, beside its review | Each broad proof that the WBS names for the pull request, once, on that commit. Add the unfiltered `integration` run only for a migration or RLS change. |
+| As soon as the slice is committed, beside its review | Each broad proof that the WBS names for the pull request, once, on that commit. Add the unfiltered `integration` run only for a migration or RLS change. When the proof is a real local run, such as `school_acceptance.py`, start that run here, in the background. A script that has only passed unit tests has not been proven. |
 | After the review fixes, before the pull request opens | Format and lint, `tests/unit/test_backend_foundation_contracts.py` for a backend change, the `-k <area>` proofs, and each new or changed browser scenario. |
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 

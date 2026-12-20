@@ -249,7 +249,7 @@ As regras estão em [Delivery](../../.agents/skills/cronos-plan-execution/SKILL.
 3. **Escrever o WBS.** Criar `PHASE_<n>_<NOME>_WBS.md` nesta pasta, com o modelo da skill `cronos-planning`. Atualizar o inventário de ficheiros, porque as fases anteriores mudaram o código.
 4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim. Depois, juntar o WBS a `main`, num pull request só de documentação, e acabar a conversa.
 5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. A revisão e as provas completas começam ao mesmo tempo, logo que o slice tem a primeira versão. O pull request só abre quando as duas acabam. Na descrição do último pull request do grupo, escrever o que a conversa seguinte precisa de saber.
-6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local.
+6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local. Quando o slice muda o script de aceitação, a primeira corrida começa logo que o slice tem a primeira versão, ao lado da revisão. As falhas corrigem-se junto com os achados da revisão. Se a corrida falhar, o relatório JSON guarda o passo e as medições até à falha.
 7. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
 
 O WBS não vem feito de propósito. Um WBS escrito agora para a fase 4 estaria errado depois das fases 1 a 3.
@@ -424,7 +424,7 @@ Para ler código e correr testes, usa subagentes em Helium (com /swarm, modelo H
 Implementa através de subagentes em Helium (com /swarm, modelo Helium; sem /swarm, invoke_subagent com Model "flash" e Workspace "share" ou worktree própria). Nos slices [MOTOR], usa esforço High quando disponível.
 Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e uma revisão independente em Neon High sobre o diff final completo (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
 Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois abre o pull request. Só junta a main com tudo verde.
-Na aceitação local da fase, corre backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>.
+Na aceitação local da fase, corre backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>. Se o slice muda esse script, corre-o logo na primeira versão, ao lado da revisão.
 Após cada merge e no fecho do grupo, garante 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs com node scripts/test.mjs clean.
 
 Diz-me numa linha cada parte que entra em produção. No fim, diz-me em português simples o que mudou e o que posso experimentar.
