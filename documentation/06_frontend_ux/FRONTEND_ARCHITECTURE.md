@@ -31,6 +31,7 @@ React Query manages server state while component state handles form and view sta
 | Auth guards | `frontend/src/routeGuards.jsx`, `roleAccess.js` |
 | API transport | `frontend/src/apiClient.js` |
 | Server state | `frontend/src/queryClient.js`, `frontend/src/features/*/data.js` |
+| Progression data | `frontend/src/features/progression/data.js` (`useProgression`, `orgQueryKey('progression', orgId)`; deadline grant and revocation invalidate it) |
 | Feature directories | `frontend/src/features/` |
 | Authenticated layout | `frontend/src/components/DefaultLayout.jsx` |
 | Global transient feedback | `frontend/src/components/AppToaster.jsx` |

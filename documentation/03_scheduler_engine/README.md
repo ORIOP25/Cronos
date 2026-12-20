@@ -122,6 +122,16 @@ Endpoints under `/api/v1/scheduler` (`backend/app/api/v1/endpoints/scheduler.py`
 | `POST /drafts/{proposal_id}/approve` | Atomic approval with revalidation. |
 | `POST /drafts/{proposal_id}/reject` | Audited rejection. |
 
+## Progression
+
+`GET /api/v1/progression` is the read-only progression report for administrators.
+[`domain/progression.py`](../../backend/app/scheduler/domain/progression.py) owns the pure pace, weeks and risk rules.
+[`progression_service.py`](../../backend/app/services/progression_service.py) loads the active school-year state, executed minutes and published demand.
+[`endpoints/progression.py`](../../backend/app/api/v1/endpoints/progression.py) exposes the report.
+It lists per-class risk (`ON_TRACK`, `NEEDS_EXTENSION`, `DOES_NOT_FIT`), required weekly pace, subjects and modules, and one row per active teacher with joint lessons counted once.
+Executed minutes come from C04; without an active version the report is an estimate.
+Progression never starts a generation or changes state.
+
 ## Test fixtures and verification
 
 The retained `backend/app/scheduler/lab/` modules build deterministic minimal, scale, annual, recovery, and typology fixtures.

@@ -48,6 +48,11 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Presença** | Presence | A teacher's morning or afternoon, split by the lunch break the engine chooses that day; without lunch the whole day is one presence. Each presence has zero hours or at least the teacher's minimum. |
 | **Tempo máximo sem aulas** | Maximum gap | Maximum hours without a lesson allowed inside one presence, set per teacher together with the minimum hours per presence. The technical field remains `max_gap_hours`. |
 | **Prioridade do horário** | Schedule priority | One of ten organization-level criteria that administrators can rank from Ignorar to Prioridade máxima; it guides constructive schedule generation and is measured in the proposal summary. If construction cannot follow the priorities, the proposal says so without claiming it used recommended values. Mandatory rules remain binding. |
+| **Progressão** | Progression | Read-only page and API report of hours, pace and risk per class, subject, module and teacher. Without an active schedule version it is an estimate. |
+| **Autorização de prazo** | Deadline authorization | Per-class authorization that lets a class finish after the preferred end date, up to the hard end date. Grant and revocation record who acted and when. |
+| **Acaba a tempo** | On track | Progressão risk label (`ON_TRACK`) when remaining hours fit by the preferred end date. |
+| **Precisa de mais dias** | Needs extension | Progressão risk label (`NEEDS_EXTENSION`) when remaining hours fit only by the hard end date. |
+| **Não cabe** | Does not fit | Progressão risk label (`DOES_NOT_FIT`) when a remaining module has no active teacher, the class has no school days, an authorized class has published unplaced minutes, or capacity until the hard end date is short. |
 
 ## Technical Terms and Abbreviations
 
