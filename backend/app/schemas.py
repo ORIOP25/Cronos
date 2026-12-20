@@ -2758,3 +2758,82 @@ class SchedulerV1LessonLogResponse(BaseModel):
     debt_minutes: int = 0
     revision: int = 1
     classes: list[LessonLogClassRead] = Field(default_factory=list)
+
+
+class ProgressionModuleRead(BaseModel):
+    """Progression of one class module (F2-D18)."""
+
+    module_id: int
+    module_name: str
+    order: int
+    teacher_id: int | None = None
+    teacher_name: str | None = None
+    teacher_active: bool
+    total_minutes: int
+    executed_minutes: int
+    remaining_minutes: int
+    scheduled_minutes: int
+    missing_minutes: int | None = None
+    unplaced_minutes: int
+
+
+class ProgressionSubjectRead(BaseModel):
+    """Progression of one class subject and its modules."""
+
+    subject_id: int
+    subject_name: str
+    total_minutes: int
+    executed_minutes: int
+    remaining_minutes: int
+    scheduled_minutes: int
+    missing_minutes: int | None = None
+    unplaced_minutes: int
+    modules: list[ProgressionModuleRead] = Field(default_factory=list)
+
+
+class ProgressionClassRead(BaseModel):
+    """Progression and risk of one class of the active school year."""
+
+    class_id: int
+    class_name: str
+    course_id: int
+    risk_status: Literal["DOES_NOT_FIT", "NEEDS_EXTENSION", "ON_TRACK"]
+    risk_causes: list[str] = Field(default_factory=list)
+    deadline_authorized: bool
+    no_school_days: bool
+    above_35_hours: bool
+    total_minutes: int
+    executed_minutes: int
+    remaining_minutes: int
+    scheduled_minutes: int
+    missing_minutes: int | None = None
+    unplaced_minutes: int
+    school_days_left: int
+    weeks_left: float
+    required_weekly_hours: float | None = None
+    subjects: list[ProgressionSubjectRead] = Field(default_factory=list)
+
+
+class ProgressionTeacherRead(BaseModel):
+    """Progression of one active teacher, joint lessons counted once (F2-D25)."""
+
+    teacher_id: int
+    teacher_name: str
+    total_minutes: int
+    executed_minutes: int
+    remaining_minutes: int
+    required_weekly_hours: float | None = None
+    above_35_hours: bool
+    class_ids: list[int] = Field(default_factory=list)
+
+
+class ProgressionRead(BaseModel):
+    """Read-only progression report of the active school year."""
+
+    school_year_id: int | None = None
+    today: date
+    preferred_end_date: date | None = None
+    hard_end_date: date | None = None
+    is_estimate: bool
+    classes: list[ProgressionClassRead] = Field(default_factory=list)
+    teachers: list[ProgressionTeacherRead] = Field(default_factory=list)

@@ -16,6 +16,7 @@ from app.api.v1.endpoints import (
     members,
     occurrences,
     org_settings,
+    progression,
     public_timetable,
     readiness,
     room_types,
@@ -55,6 +56,7 @@ api_router.include_router(rooms.router, prefix="/rooms", tags=["Salas"])
 api_router.include_router(room_types.router, prefix="/room-types", tags=["Tipos de Sala"])
 api_router.include_router(timeslots.router, prefix="/timeslots", tags=["timeslots"])
 api_router.include_router(scheduler.router, prefix="/scheduler", tags=["Scheduler"])
+api_router.include_router(progression.router, prefix="/progression", tags=["Progressão"])
 
 api_router.include_router(schedule.router, prefix="/schedule", tags=["Gerador de Horários"])
 api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytics"])
