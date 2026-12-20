@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
+  buildExecutorPrompt,
   buildOpencodeArgs,
   countNewCommits,
   extractSessionAndReply,
   formatReport,
+  LEAF_EXECUTOR_DIRECTIVE,
   parseArgs,
   quoteForShell,
 } from './delegate-opencode.mjs'
@@ -187,6 +189,97 @@ test('CLI --dry-run writes report.md without invoking opencode', () => {
     assert.match(report, /Status: DRY_RUN/)
     assert.match(report, /ses_dry/)
     assert.match(report, /New commits in worktree:/)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+function writeFakeOpencode(tempDir, jsBody) {
+  const scriptFile = join(tempDir, 'fake-opencode.mjs')
+  writeFileSync(scriptFile, jsBody, 'utf8')
+  if (process.platform === 'win32') {
+    const cmdFile = join(tempDir, 'fake-opencode.cmd')
+    writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${scriptFile}" %*\r\n`, 'utf8')
+    return cmdFile
+  }
+  const shFile = join(tempDir, 'fake-opencode.sh')
+  writeFileSync(shFile, `#!/bin/sh\nexec "${process.execPath}" "${scriptFile}" "$@"\n`, 'utf8')
+  chmodSync(shFile, 0o755)
+  return shFile
+}
+
+test('buildExecutorPrompt prepends leaf-executor directive without dropping brief content', () => {
+  const prompt = buildExecutorPrompt('# Slice S5\nImplement W01.')
+  assert.ok(prompt.startsWith(LEAF_EXECUTOR_DIRECTIVE))
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /leaf executor/i)
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /do not/i)
+  assert.ok(prompt.endsWith('# Slice S5\nImplement W01.'))
+})
+
+test('CLI streams JSONL, prepends leaf directive on stdin, and emits no DEP0190 warning', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'cronos-delegate-ok-'))
+  try {
+    const briefPath = join(temp, 'brief.md')
+    const outDir = join(temp, 'out')
+    writeFileSync(briefPath, 'Implementar férias e almoço.\n', 'utf8')
+    const fakeBin = writeFakeOpencode(temp, `
+      import { readFileSync } from 'node:fs'
+      const input = readFileSync(0, 'utf8')
+      process.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_live_1' }) + '\\n')
+      process.stdout.write(JSON.stringify({ type: 'text', sessionID: 'ses_live_1', part: { text: input.includes('leaf executor') ? 'OK: férias e almoço' : 'MISSING_DIRECTIVE' } }) + '\\n')
+    `)
+
+    const res = spawnSync(process.execPath, [
+      SCRIPT_PATH,
+      '--worktree', temp,
+      '--brief', briefPath,
+      '--out', outDir,
+      '--opencode-bin', fakeBin,
+    ], { encoding: 'utf8' })
+
+    assert.equal(res.status, 0, res.stderr)
+    assert.doesNotMatch(res.stderr, /DEP0190/)
+    assert.match(res.stdout, /^OK \| exit=0 \| session=ses_live_1/)
+    const report = readFileSync(join(outDir, 'report.md'), 'utf8')
+    assert.match(report, /Status: OK \(exit 0\)/)
+    assert.match(report, /Session ID: `ses_live_1`/)
+    assert.match(report, /OK: férias e almoço/)
+    const log = readFileSync(join(outDir, 'log.txt'), 'utf8')
+    assert.match(log, /ses_live_1/)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('CLI timeout preserves streamed log, session ID, and partial reply in report.md', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'cronos-delegate-to-'))
+  try {
+    const briefPath = join(temp, 'brief.md')
+    const outDir = join(temp, 'out')
+    writeFileSync(briefPath, '# Slice S2\n', 'utf8')
+    const fakeBin = writeFakeOpencode(temp, `
+      process.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_partial_9' }) + '\\n')
+      process.stdout.write(JSON.stringify({ type: 'text', sessionID: 'ses_partial_9', part: { text: 'Edits done, running tests...' } }) + '\\n')
+      setTimeout(() => {}, 30000)
+    `)
+
+    const res = spawnSync(process.execPath, [
+      SCRIPT_PATH,
+      '--worktree', temp,
+      '--brief', briefPath,
+      '--out', outDir,
+      '--opencode-bin', fakeBin,
+      '--timeout-ms', '400',
+    ], { encoding: 'utf8', timeout: 15000 })
+
+    assert.equal(res.status, 124)
+    assert.match(res.stdout, /^TIMEOUT \| exit=124 \| session=ses_partial_9/)
+    const report = readFileSync(join(outDir, 'report.md'), 'utf8')
+    assert.match(report, /Status: TIMEOUT \(exit 124\)/)
+    assert.match(report, /Session ID: `ses_partial_9`/)
+    assert.match(report, /Edits done, running tests\.\.\./)
+    const log = readFileSync(join(outDir, 'log.txt'), 'utf8')
+    assert.match(log, /ses_partial_9/)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
