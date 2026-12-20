@@ -48,6 +48,36 @@ describe('GenerationStatusPanel', () => {
     expect(screen.getByText(/Reveja a proposta abaixo/i)).toBeInTheDocument()
   })
 
+  it('explains unplaced hours of inactive teachers on a partial success', () => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: {
+        status: 'SUCCEEDED',
+        result_code: 'PARTIAL',
+        diagnostics: [{ code: 'MODULE_WITHOUT_ACTIVE_TEACHER' }],
+      },
+      isLoading: false,
+    })
+
+    render(<GenerationStatusPanel jobId={131} />)
+
+    expect(screen.getByText(/professores inativos/i)).toBeInTheDocument()
+  })
+
+  it('explains an inactive teacher diagnostic in a terminal state', () => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'INFEASIBLE', diagnostics: [{ code: 'INACTIVE_TEACHER' }] },
+      isLoading: false,
+    })
+
+    render(
+      <MemoryRouter>
+        <GenerationStatusPanel jobId={132} />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText(/professor inativo/i)).toBeInTheDocument()
+  })
+
   it('explains an availability conflict with protected lessons and links to configuration', () => {
     useScheduleTaskStatus.mockReturnValue({
       data: {

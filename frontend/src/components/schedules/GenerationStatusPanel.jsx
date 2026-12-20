@@ -37,8 +37,18 @@ const TERMINAL_MESSAGES = {
 const JOINT_NO_COMMON_TIME = 'JOINT_NO_COMMON_TIME'
 const TEACHER_PRESENCE_RULES = 'TEACHER_PRESENCE_RULES'
 const INSUFFICIENT_TEACHER_TIME = 'INSUFFICIENT_TEACHER_TIME'
+const MODULE_WITHOUT_ACTIVE_TEACHER = 'MODULE_WITHOUT_ACTIVE_TEACHER'
+const INACTIVE_TEACHER = 'INACTIVE_TEACHER'
+const DIAGNOSIS_DESCRIPTIONS = {
+  [MODULE_WITHOUT_ACTIVE_TEACHER]:
+    'Há horas de módulos atribuídos a professores inativos que ficaram por colocar. Atribua um professor ativo para as poder colocar.',
+  [INACTIVE_TEACHER]: 'Uma aula nova foi atribuída a um professor inativo.',
+}
 // T09: the presence estimate is shown only in these no-schedule terminal states.
 const PRESENCE_ADVISORY_STATUSES = new Set(['INFEASIBLE', 'FAILED', 'INCONCLUSIVE'])
+
+const inactiveTeacherDiagnostic = (diagnostics) => (Array.isArray(diagnostics) ? diagnostics : [])
+  .find((item) => item.code === MODULE_WITHOUT_ACTIVE_TEACHER || item.code === INACTIVE_TEACHER)
 
 // The joint message names every member class and the subject only when the read
 // model resolved all of them. A deleted class or subject keeps the honest
@@ -146,6 +156,7 @@ const GenerationStatusPanel = ({ jobId }) => {
   const isActive = ACTIVE_STATUSES.has(status)
   if (status === 'SUCCEEDED') {
     const isPartial = job.result_code === 'PARTIAL'
+    const inactiveCause = isPartial ? inactiveTeacherDiagnostic(job.diagnostics) : null
     return (
       <div className="mb-4">
         <FeedbackBanner tone={isPartial ? 'warning' : 'success'}>
@@ -153,6 +164,13 @@ const GenerationStatusPanel = ({ jobId }) => {
             <>
               <strong>Horário gerado com horas por colocar.</strong>{' '}
               Reveja a proposta abaixo.
+              {inactiveCause && (
+                <>
+                  {' '}
+                  {DIAGNOSIS_DESCRIPTIONS[inactiveCause.code]
+                    || DIAGNOSIS_DESCRIPTIONS[MODULE_WITHOUT_ACTIVE_TEACHER]}
+                </>
+              )}
             </>
           ) : (
             <strong>{STATUS_LABELS.SUCCEEDED}</strong>
@@ -191,6 +209,7 @@ const GenerationStatusPanel = ({ jobId }) => {
     const teacherDiagnostics = status === 'INFEASIBLE' && !roomBlocked
       ? provenTeacherDiagnostics(job.diagnostics)
       : []
+    const inactiveDiagnostic = inactiveTeacherDiagnostic(job.diagnostics)
     return (
       <div className="mb-4" data-testid="generation-terminal">
         <FeedbackBanner tone={isStaleLike ? 'warning' : 'danger'}>
@@ -242,7 +261,18 @@ const GenerationStatusPanel = ({ jobId }) => {
                 </>
               )}
             </>
-          ) : (TERMINAL_MESSAGES[status] || '')}
+          ) : (
+            <>
+              {TERMINAL_MESSAGES[status] || ''}
+              {inactiveDiagnostic && (
+                <>
+                  {' '}
+                  {DIAGNOSIS_DESCRIPTIONS[inactiveDiagnostic.code]
+                    || DIAGNOSIS_DESCRIPTIONS[MODULE_WITHOUT_ACTIVE_TEACHER]}
+                </>
+              )}
+            </>
+          )}
           {presenceAdvisory.length > 0 && (
             <>
               {' '}

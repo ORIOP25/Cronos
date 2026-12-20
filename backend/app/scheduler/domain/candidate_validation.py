@@ -26,13 +26,14 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 
-VALIDATOR_VERSION = "v9"
+VALIDATOR_VERSION = "v10"
 
 
 class ValidationViolationCode(StrEnum):
     DUPLICATE_IDENTITY = "DUPLICATE_IDENTITY"
     UNKNOWN_ASSIGNMENT = "UNKNOWN_ASSIGNMENT"
     ASSIGNMENT_RESOURCE_MISMATCH = "ASSIGNMENT_RESOURCE_MISMATCH"
+    INACTIVE_TEACHER = "INACTIVE_TEACHER"
     INELIGIBLE_ROOM = "INELIGIBLE_ROOM"
     OUT_OF_CALENDAR = "OUT_OF_CALENDAR"
     NOT_IN_GRID = "NOT_IN_GRID"
@@ -534,6 +535,20 @@ def lesson_violations(
             )
         )
         return tuple(violations)
+    if lesson.lesson_id not in protected_ids and snapshot.teacher_is_inactive(
+        _teacher_for(lesson, assignment)
+    ):
+        teacher_id = _teacher_for(lesson, assignment)
+        violations.append(
+            ValidationViolation(
+                ValidationViolationCode.INACTIVE_TEACHER,
+                "A new lesson is assigned to an inactive teacher.",
+                assignment_id=assignment.assignment_id,
+                lesson_id=lesson.lesson_id,
+                resource_type="teacher",
+                resource_id=teacher_id,
+            )
+        )
     if lesson.lesson_id not in protected_ids and (
         lesson.teacher_id not in (None, assignment.teacher_id)
         or (lesson.class_ids is not None and lesson.class_ids != assignment.class_ids)

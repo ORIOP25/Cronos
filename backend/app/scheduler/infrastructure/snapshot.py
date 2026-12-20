@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Row, or_, select
+from sqlalchemy import Row, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
@@ -287,6 +287,11 @@ async def load_snapshot(
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
+    inactive_teacher_ids = await _load_inactive_teacher_ids(
+        db,
+        organization_id,
+        frozenset(row.teacher_id for row in domain_assignments),
+    )
     lunch_rule = await _load_lunch_rule(db, organization_id)
     loaded = await _load_unavailability(
         db,
@@ -387,6 +392,7 @@ async def load_snapshot(
             reserved_lesson_ids=frozenset(base_lesson_ids).difference(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
+            inactive_teacher_ids=inactive_teacher_ids,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -577,6 +583,41 @@ async def _load_lunch_rule(db: AsyncSession, organization_id: int) -> LunchRule 
         raise SnapshotConfigurationError(
             "INVALID_LUNCH_RULE", "A configuração de almoço da escola é inválida."
         ) from exc
+
+
+async def _load_inactive_teacher_ids(
+    db: AsyncSession,
+    organization_id: int,
+    teacher_ids: Set[int],
+) -> frozenset[int]:
+    """Teachers of the assignments that are archived or lost the teaching capability (W01)."""
+    if not teacher_ids:
+        return frozenset()
+    rows = (
+        await db.execute(
+            select(
+                models.Teacher.id,
+                models.OrganizationMembership.lifecycle_status,
+                models.OrganizationMembership.can_teach,
+            )
+            .outerjoin(
+                models.OrganizationMembership,
+                and_(
+                    models.OrganizationMembership.id == models.Teacher.organization_membership_id,
+                    models.OrganizationMembership.organization_id == organization_id,
+                ),
+            )
+            .where(
+                models.Teacher.organization_id == organization_id,
+                models.Teacher.id.in_(teacher_ids),
+            )
+        )
+    ).all()
+    return frozenset(
+        teacher_id
+        for teacher_id, lifecycle_status, can_teach in rows
+        if lifecycle_status != models.MembershipLifecycleStatus.active or not can_teach
+    )
 
 
 async def _load_teacher_presence(

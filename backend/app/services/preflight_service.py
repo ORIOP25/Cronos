@@ -877,20 +877,21 @@ class PreflightService:
 
             issues.extend(await _validate_room_requirements(self.db, organization_id))
 
-            # One row per live link and selected module drives both assignment blockers:
-            # an invalid teacher (the module's own or the link's) and a class/subject link
-            # with no selected module. Keeping both in a single statement preserves the
-            # dashboard query budget.
+            # One row per live link and selected module drives both assignment issues:
+            # an inactive teacher (or a module without a teacher) is a warning, while
+            # an active teacher who does not teach the subject blocks generation.
             module_teacher = _module_teacher()
-            teacher_invalid = or_(
-                module_teacher.is_(None),
-                models.Teacher.id.is_(None),
-                models.OrganizationMembership.id.is_(None),
-                models.Teacher.organization_id != organization_id,
-                models.OrganizationMembership.organization_id != organization_id,
+            teacher_present_active = and_(
+                module_teacher.is_not(None),
+                models.Teacher.id.is_not(None),
+                models.OrganizationMembership.id.is_not(None),
                 models.OrganizationMembership.lifecycle_status
-                != models.MembershipLifecycleStatus.active,
-                models.OrganizationMembership.can_teach.is_(False),
+                == models.MembershipLifecycleStatus.active,
+                models.OrganizationMembership.can_teach.is_(True),
+            )
+            teacher_inactive = ~teacher_present_active
+            teacher_unqualified = and_(
+                teacher_present_active,
                 ~sa_select(1)
                 .select_from(models.teacher_subject_link)
                 .where(
@@ -912,7 +913,8 @@ class PreflightService:
                         models.class_subject_module.c.module_id.label("module_id"),
                         models.class_subject_module.c.teacher_id.label("own_teacher_id"),
                         models.Module.name.label("module_name"),
-                        teacher_invalid.label("teacher_invalid"),
+                        teacher_inactive.label("teacher_inactive"),
+                        teacher_unqualified.label("teacher_unqualified"),
                     )
                     .select_from(models.ClassSubjectLink)
                     .join(models.Class, models.Class.id == models.ClassSubjectLink.class_id)
@@ -958,7 +960,7 @@ class PreflightService:
                 # teacher chosen for one module is reported with that module.
                 owned_module = row.own_teacher_id is not None
                 report_key = (row.class_id, row.subject_id, row.module_id if owned_module else None)
-                if row.teacher_invalid and report_key not in reported:
+                if row.teacher_inactive and report_key not in reported:
                     reported.add(report_key)
                     where = f"na turma {row.class_name} ({row.subject_name})"
                     if owned_module:
@@ -971,13 +973,29 @@ class PreflightService:
                     else:
                         message = (
                             f"Atribuição inválida: o professor {row.teacher_name} {where} "
-                            "não está ativo ou não tem qualificação na disciplina."
+                            "não está ativo ou não pode ensinar."
                         )
                     issues.append(
                         schemas.PreflightIssue(
                             code="INVALID_TEACHER_ASSIGNMENT",
-                            severity="BLOCKER",
+                            severity="WARNING",
                             message=message,
+                            route=route,
+                        )
+                    )
+                elif row.teacher_unqualified and report_key not in reported:
+                    reported.add(report_key)
+                    where = f"na turma {row.class_name} ({row.subject_name})"
+                    if owned_module:
+                        where += f", módulo {row.module_name},"
+                    issues.append(
+                        schemas.PreflightIssue(
+                            code="INVALID_TEACHER_ASSIGNMENT",
+                            severity="BLOCKER",
+                            message=(
+                                f"Atribuição inválida: o professor {row.teacher_name} {where} "
+                                "não tem qualificação na disciplina."
+                            ),
                             route=route,
                         )
                     )

@@ -24,6 +24,7 @@ from app.scheduler.domain.capacity import (
     available_rooms,
     canonical_periods,
     eligible_periods,
+    has_inactive_residual,
     residual_minutes,
 )
 from app.scheduler.domain.priorities import PriorityWeights
@@ -259,7 +260,12 @@ class _RecoveryPass:
     def initialize_progress(self):
         self.assignments = {row.assignment_id: row for row in self.snapshot.assignments}
         self.remaining = {
-            identity: residual_minutes(self.snapshot, identity) for identity in self.assignments
+            identity: (
+                0
+                if self.snapshot.teacher_is_inactive(row.teacher_id)
+                else residual_minutes(self.snapshot, identity)
+            )
+            for identity, row in self.assignments.items()
         }
         self.class_initial: dict[int, int] = defaultdict(int)
         for identity, assignment in self.assignments.items():
@@ -282,7 +288,12 @@ class _RecoveryPass:
             identity: sum(module.required_minutes for module in row.modules)
             for identity, row in self.assignments.items()
         }
-        self.pace_peers = _pace_peers(self.assignments) if self.weights is not None else {}
+        schedulable = {
+            identity: row
+            for identity, row in self.assignments.items()
+            if not self.snapshot.teacher_is_inactive(row.teacher_id)
+        }
+        self.pace_peers = _pace_peers(schedulable) if self.weights is not None else {}
 
     def initialize_reference(self):
         # Weekly stability compares a slot with the previous teaching day, as the metric does:
@@ -656,9 +667,9 @@ class _RecoveryPass:
         if self.interrupted() or (not self.allow_partial and has_remaining):
             return None, self._ledger.refused
         self.normalize_selections()
-        if self.allow_partial:
+        if self.allow_partial or has_inactive_residual(self.snapshot):
             candidate = _build_partial_candidate(self.snapshot, self.selections)
-            if not candidate.lessons and has_remaining:
+            if not candidate.lessons and (has_remaining or candidate.unplaced):
                 return None, self._ledger.refused
         else:
             candidate = _build_candidate(self.snapshot, self.selections)

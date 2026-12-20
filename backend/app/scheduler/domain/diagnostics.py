@@ -42,6 +42,7 @@ class DiagnosisCode(StrEnum):
     PROTECTED_AVAILABILITY_CONFLICT = "PROTECTED_AVAILABILITY_CONFLICT"
     TEACHER_PRESENCE_RULES = "TEACHER_PRESENCE_RULES"
     TEACHER_PRESENCE_IMPOSSIBLE = "TEACHER_PRESENCE_IMPOSSIBLE"
+    MODULE_WITHOUT_ACTIVE_TEACHER = "MODULE_WITHOUT_ACTIVE_TEACHER"
 
 
 class EvidenceKind(StrEnum):
@@ -197,7 +198,8 @@ def _isolated_joint_unit(
     blocked = [
         assignment
         for assignment in snapshot.assignments
-        if residual_minutes(snapshot, assignment.assignment_id) > 0
+        if not snapshot.teacher_is_inactive(assignment.teacher_id)
+        and residual_minutes(snapshot, assignment.assignment_id) > 0
         and not eligible_periods(snapshot, assignment, periods)
     ]
     if len(blocked) == 1 and len(blocked[0].class_ids) > 1:
@@ -362,6 +364,9 @@ def unplaced_cause_map(
         if assignment is None:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
             continue
+        if snapshot.teacher_is_inactive(assignment.teacher_id):
+            causes[key] = DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER
+            continue
         if len(assignment.class_ids) > 1:
             if assignment.assignment_id not in eligible_cache:
                 eligible_cache[assignment.assignment_id] = eligible_periods(
@@ -419,7 +424,25 @@ def diagnose_partial(
         if assignment is None:
             continue
         cause = causes[(entry.assignment_id, entry.module_id)]
-        if cause is DiagnosisCode.JOINT_NO_COMMON_TIME:
+        if cause is DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER:
+            scope = f"ASSIGNMENT:{assignment.assignment_id}"
+            if scope not in covered_scopes:
+                diagnoses.append(
+                    Diagnosis(
+                        code=DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER,
+                        evidence_kind=EvidenceKind.PROVEN_SCOPE,
+                        message=(
+                            "The assignment's teacher is inactive; its remaining minutes "
+                            "stay unplaced."
+                        ),
+                        scope=scope,
+                        affected_class_ids=assignment.class_ids,
+                        affected_subject_id=assignment.subject_id,
+                        affected_teacher_ids=(assignment.teacher_id,),
+                    )
+                )
+                covered_scopes.add(scope)
+        elif cause is DiagnosisCode.JOINT_NO_COMMON_TIME:
             if assignment.subject_id not in covered_joint_subjects:
                 diagnoses.append(joint_diagnosis(assignment))
                 covered_joint_subjects.add(assignment.subject_id)
@@ -496,7 +519,8 @@ def places_no_new_lesson(snapshot: PlanningSnapshot, candidate: CandidateSchedul
     """
     protected = {lesson.lesson_id for lesson in snapshot.protected_lessons}
     return all(lesson.lesson_id in protected for lesson in candidate.lessons) and any(
-        residual_minutes(snapshot, assignment.assignment_id) > 0
+        not snapshot.teacher_is_inactive(assignment.teacher_id)
+        and residual_minutes(snapshot, assignment.assignment_id) > 0
         for assignment in snapshot.assignments
     )
 
@@ -531,7 +555,7 @@ def estimate_extra_school_days_by_class(
     teachers_by_class: dict[int, set[int]] = {}
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
-        if assignment is None:
+        if assignment is None or snapshot.teacher_is_inactive(assignment.teacher_id):
             continue
         unplaced_by_teacher[assignment.teacher_id] = (
             unplaced_by_teacher.get(assignment.teacher_id, 0) + entry.minutes
@@ -542,7 +566,8 @@ def estimate_extra_school_days_by_class(
     relevant = [
         assignment
         for assignment in snapshot.assignments
-        if residual_minutes(snapshot, assignment.assignment_id) > 0
+        if not snapshot.teacher_is_inactive(assignment.teacher_id)
+        and residual_minutes(snapshot, assignment.assignment_id) > 0
         and (
             assignment.teacher_id in unplaced_by_teacher
             or any(class_id in unplaced_by_class for class_id in assignment.class_ids)

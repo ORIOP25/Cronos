@@ -265,6 +265,8 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         }
     if snapshot.reserved_lesson_ids:
         payload["reserved_lesson_ids"] = sorted(snapshot.reserved_lesson_ids)
+    if snapshot.inactive_teacher_ids:
+        payload["inactive_teacher_ids"] = sorted(snapshot.inactive_teacher_ids)
     if snapshot.precedences:
         payload["precedences"] = [list(edge) for edge in snapshot.precedences]
     if snapshot.claim_classes:
@@ -334,6 +336,7 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         claim_classes=dict(data.get("claim_classes", ())),
         active_version_id=data.get("active_version_id"),
         reserved_lesson_ids=frozenset(data.get("reserved_lesson_ids", ())),
+        inactive_teacher_ids=frozenset(data.get("inactive_teacher_ids", ())),
         teacher_presence=tuple(
             TeacherPresenceRule(row[0], row[1], row[2], row[3])
             for row in data.get("teacher_presence", ())

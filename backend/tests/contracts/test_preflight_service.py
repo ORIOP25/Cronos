@@ -717,17 +717,18 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
     )
     await db_session.flush()
 
-    # Step 1: A missing teacher blocks even when another assignment is valid.
+    # Step 1: A missing teacher warns even when another assignment is valid.
     from sqlalchemy import delete, insert
 
     service = PreflightService(db_session)
     report = await service.evaluate(organization_id=org.id, school_year_id=school_year.id)
-    assert report.status == "BLOCKED"
+    assert _blockers(report) == []
+    assert report.status == "READY_WITH_WARNINGS"
     missing_teacher_issue = next(
         (i for i in report.issues if i.code == "INVALID_TEACHER_ASSIGNMENT"), None
     )
     assert missing_teacher_issue is not None
-    assert missing_teacher_issue.severity == "BLOCKER"
+    assert missing_teacher_issue.severity == "WARNING"
     assert "não tem professor atribuído" in missing_teacher_issue.message
     assert missing_teacher_issue.route == (
         f"/courses/{course.id}/classes/{class_without_teacher.id}/subjects"
@@ -779,7 +780,7 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
     )
     await db_session.flush()
 
-    # Step 3: Archived teacher triggers BLOCKER with link to class-subject
+    # Step 3: Archived teacher warns, and the missing active teacher remains the blocker.
     teacher_membership = await db_session.get(
         models.OrganizationMembership, teacher.organization_membership_id
     )
@@ -788,7 +789,8 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
 
     report_archived = await service.evaluate(organization_id=org.id, school_year_id=school_year.id)
     assert report_archived.status == "BLOCKED"
-    blocker_archived = next(
+    assert "MISSING_TEACHERS" in {i.code for i in report_archived.issues if i.severity == "BLOCKER"}
+    warning_archived = next(
         (
             i
             for i in report_archived.issues
@@ -797,9 +799,9 @@ async def test_preflight_blocks_invalid_teacher_assignment_archived_or_unqualifi
         ),
         None,
     )
-    assert blocker_archived is not None
-    assert blocker_archived.severity == "BLOCKER"
-    assert blocker_archived.route == f"/courses/{course.id}/classes/{school_class.id}/subjects"
+    assert warning_archived is not None
+    assert warning_archived.severity == "WARNING"
+    assert warning_archived.route == f"/courses/{course.id}/classes/{school_class.id}/subjects"
 
     # Step 4: Archived teacher is excluded from generator input snapshot
     from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
