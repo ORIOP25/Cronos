@@ -108,11 +108,9 @@ function getClassSubjects(snapshot, scenario, classId) {
 }
 
 function getAvailability(snapshot, scenario) {
-  const values = new Map(scenario.availability.slots.map((slot) => [slot.timeslotId, slot.score]))
-  return snapshot.timeslots.map((timeslot, index) => ({
-    timeslot_id: timeslot.id,
-    score: values.get(scenario.timeslots[index].id) ?? 1,
-  }))
+  const apiIds = new Map(scenario.timeslots.map((timeslot, index) => [timeslot.id, snapshot.timeslots[index].id]))
+  const slots = scenario.availability.slots.map((slot) => ({ timeslot_id: apiIds.get(slot.timeslotId), week: 1, score: slot.score }))
+  return { submitted: slots.length > 0, alternation_start: null, slots, lunch: [] }
 }
 
 function getOccurrence(snapshot, scenario, occurrence) {
@@ -429,7 +427,7 @@ function handleAvailabilityRoute(context) {
   }
   if (path !== '/teachers/me/availability') return null
   if (method === 'get') return read(getAvailability(snapshot, scenario))
-  if (method === 'put') return write(TUTORIAL_ACTIONS.UPDATE_AVAILABILITY, { slots: Array.isArray(body) ? body : body.availability }, (_next, nextSnapshot) => getAvailability(nextSnapshot, _next))
+  if (method === 'put') return write(TUTORIAL_ACTIONS.UPDATE_AVAILABILITY, { slots: body.slots }, (_next, nextSnapshot) => getAvailability(nextSnapshot, _next))
   return methodNotAllowed(context)
 }
 

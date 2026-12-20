@@ -11,7 +11,7 @@ function MomentVisual({ momentId }) {
         <div className="cronos-teacher-preferences">
           {Array.from({ length: 15 }, (_, index) => <span className={index === 2 || index === 11 ? 'is-impossible' : index === 5 || index === 6 ? 'is-preferred' : ''} key={index} />)}
         </div>
-        <small>Preferencial · Neutro · Evitar · Impossível</small>
+        <small>Aulas · Adicionais · Cargos · Em branco</small>
       </div>
     )
   }

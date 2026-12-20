@@ -203,7 +203,7 @@ const GenerationStatusPanel = ({ jobId }) => {
             </>
           ) : protectedConflict ? (
             <>
-              Há aulas protegidas que coincidem com blocos marcados como Impossível.{' '}
+              Há aulas protegidas que coincidem com blocos em branco na disponibilidade.{' '}
               Reveja a disponibilidade ou a janela de proteção antes de voltar a gerar.{' '}
               <Link to="/config">Abrir Configuração</Link>.
             </>

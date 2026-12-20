@@ -44,7 +44,7 @@ describe('tutorial v3 domain', () => {
     expect(TUTORIAL_STEPS.every((step) => step.page && step.target && step.allowedActions)).toBe(true)
     expect(TUTORIAL_STEPS.find((step) => step.id === 'availability').description).toBe(
       'Antes de distribuir as aulas, conhecemos a disponibilidade dos professores. '
-      + 'Cada bloco fica Preferencial, Neutro, Evitar ou Impossível.',
+      + 'Cada bloco fica em Aulas, Adicionais ou Cargos, ou em branco quando não pode.',
     )
   })
 
@@ -139,10 +139,10 @@ describe('tutorial v3 domain', () => {
     const availabilityScenario = createTutorialScenario('availability')
     const editedAvailability = applyTutorialDemoAction(availabilityScenario, {
       type: TUTORIAL_ACTIONS.UPDATE_AVAILABILITY,
-      slots: [{ timeslot_id: 1, score: -1 }],
+      slots: [{ timeslot_id: 1, week: 1, score: 0 }],
     })
-    expect(editedAvailability.availability.slots[0].score).toBe(-1)
-    expect(availabilityScenario.availability.slots[0].score).toBe(1)
+    expect(editedAvailability.availability.slots).toEqual([{ timeslotId: 'demo-timeslot-1', score: 0 }])
+    expect(availabilityScenario.availability.slots).toEqual([])
   })
 
   it('accepts school-defined room type ids in the demo scenario', () => {

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PREFERENCE_LEVELS, DEFAULT_PREFERENCE, DAY_LABELS } from '../constants'
+import { markInfo, DAY_LABELS } from '../constants'
 import { normalizeTimeLabel } from '../utils/formatUtils'
 
-export default function AvailabilityGrid({ timeslots = [], availabilityMap, onChange, selectedMode }) {
+export default function AvailabilityGrid({ timeslots = [], availabilityMap, onChange, selectedMode, onFillDay, disabled = false }) {
   const [focusedId, setFocusedId] = useState(null)
   const paintSession = useRef({ active: false, lastPaintedId: null })
   const cellRefs = useRef(new Map())
@@ -16,7 +16,7 @@ export default function AvailabilityGrid({ timeslots = [], availabilityMap, onCh
 
   const effectiveFocusedId = timeslots.some((slot) => slot.id === focusedId) ? focusedId : timeslots[0]?.id ?? null
 
-  const getScore = (id) => availabilityMap[id] ?? DEFAULT_PREFERENCE
+  const getScore = (id) => availabilityMap[id] ?? null
   const applyPaint = (slot) => {
     if (!slot || paintSession.current.lastPaintedId === slot.id) return
     paintSession.current.lastPaintedId = slot.id
@@ -82,7 +82,25 @@ export default function AvailabilityGrid({ timeslots = [], availabilityMap, onCh
     >
       <div className="availability-grid" style={{ '--availability-days': model.days.length }}>
         <div className="availability-grid__header">Hora</div>
-        {model.days.map((day) => <div className="availability-grid__header" key={day}>{DAY_LABELS[day] ?? `Dia ${day + 1}`}</div>)}
+        {model.days.map((day) => {
+          const dayLabel = DAY_LABELS[day] ?? `Dia ${day + 1}`
+          return (
+            <div className="availability-grid__header" key={day}>
+              {dayLabel}
+              {onFillDay && (
+                <button
+                  type="button"
+                  className="availability-grid__fill-day"
+                  aria-label={`Dia completo ${dayLabel}`}
+                  disabled={disabled}
+                  onClick={() => onFillDay(day)}
+                >
+                  Dia completo
+                </button>
+              )}
+            </div>
+          )
+        })}
         {model.times.map((time) => (
           <div className="availability-grid__row" key={time}>
             <div className="availability-grid__time">{time}</div>
@@ -96,7 +114,7 @@ export default function AvailabilityGrid({ timeslots = [], availabilityMap, onCh
               )
               const dayLabel = DAY_LABELS[day] ?? `Dia ${day + 1}`
               const score = getScore(slot.id)
-              const preference = PREFERENCE_LEVELS[score]
+              const preference = markInfo(score)
               const selected = effectiveFocusedId === slot.id
               return (
                 <button
@@ -110,7 +128,7 @@ export default function AvailabilityGrid({ timeslots = [], availabilityMap, onCh
                   className="availability-grid__cell"
                   style={{ '--preference-color': preference.color }}
                   tabIndex={selected ? 0 : -1}
-                  aria-label={`${dayLabel}, ${time}, estado guardado: ${preference.label}, ferramenta ativa: ${PREFERENCE_LEVELS[selectedMode].label}`}
+                  aria-label={`${dayLabel}, ${time}, estado guardado: ${preference.label}, ferramenta ativa: ${markInfo(selectedMode).label}`}
                   onFocus={() => setFocusedId(slot.id)}
                   onKeyDown={(event) => handleKeyDown(event, slot)}
                   onPointerDown={(event) => {

@@ -461,14 +461,14 @@ describe('vertical feature data hooks', () => {
     read.unmount()
 
     const save = renderHook(() => useSaveClassAvailability(), { wrapper })
-    const payload = [{ timeslot_id: 11, score: 0 }]
+    const payload = { slots: [{ timeslot_id: 11, score: 0 }] }
     await act(() => save.result.current.mutateAsync({
       classId: 9, payload, onDate: '2031-01-01',
     }))
     expect(apiClient.put).toHaveBeenCalledWith('/classes/9/availability', payload, {
       params: { on_date: '2031-01-01' },
     })
-    expect(queryClient.getQueryData(['class-availability', 'org-a', 9, '2031-01-01'])).toEqual(payload)
+    expect(queryClient.getQueryData(['class-availability', 'org-a', 9, '2031-01-01'])).toEqual({ ...payload, submitted: true })
     expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
       ['class-availability', 'org-a'],
       ['dashboard', 'org-a'],

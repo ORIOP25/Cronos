@@ -1,16 +1,18 @@
-import { PREFERENCE_LEVELS } from '../constants'
+import { AVAILABILITY_SCORES, markInfo } from '../constants'
 
-const TOOL_SCORES = [2, 1, 0, -1]
+const { AULAS, ADICIONAIS, CARGOS, BLANK } = AVAILABILITY_SCORES
 
-export default function AvailabilityToolbar({ selectedScore, onSelect, changedCount, disabled, children }) {
+/** Cargos só existe nas grelhas dos professores. */
+export default function AvailabilityToolbar({ selectedScore, onSelect, changedCount, disabled, includeCargos = false, children }) {
+  const toolScores = includeCargos ? [AULAS, ADICIONAIS, CARGOS, BLANK] : [AULAS, ADICIONAIS, BLANK]
   return (
     <div className="availability-toolbar" role="toolbar" aria-label="Ferramentas de disponibilidade">
       <div className="availability-toolbar__tools">
-        {TOOL_SCORES.map((score) => {
-          const info = PREFERENCE_LEVELS[score]
+        {toolScores.map((score) => {
+          const info = markInfo(score)
           return (
             <button
-              key={score}
+              key={score ?? 'blank'}
               type="button"
               className={`availability-tool${selectedScore === score ? ' is-selected' : ''}`}
               aria-pressed={selectedScore === score}

@@ -125,7 +125,8 @@ describe('bulk import file utilities', () => {
       'O modelo já traz os professores ativos, as horas da grelha e a disponibilidade atual.',
       'Cada linha é um professor num dia. Cada coluna de hora é um bloco.',
       'O email identifica o professor; sem email, escreva o número de processo. O nome serve só para ler o ficheiro.',
-      'Escreva Impossível, Evitar, Neutro ou Preferencial. Uma célula vazia conta como Neutro.',
+      'Escreva Aulas, Adicionais ou Cargos. Uma célula vazia fica em branco: o professor não pode nesse bloco.',
+      'Com a alternância de 15 em 15 dias ligada, acrescente a coluna semana (1 ou 2).',
       'Cada professor do ficheiro fica com a grelha do ficheiro. Os professores que não aparecem ficam iguais.',
       'Não apague colunas de hora. Se a grelha mudar, descarregue um modelo novo.',
     ])

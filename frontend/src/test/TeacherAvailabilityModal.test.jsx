@@ -11,19 +11,25 @@ const mocks = vi.hoisted(() => ({
   availability: vi.fn(),
   presence: vi.fn(),
   presenceState: vi.fn(),
+  availabilityData: vi.fn(),
+  gridSettings: vi.fn(),
 }))
 
 vi.mock('../features/catalog/data', () => ({
   useTimeslots: (options) => { mocks.timeslots(options); return {
-    data: [{ id: 11, day_of_week: 0, start_time: '09:00', end_time: '09:50' }],
+    data: TIMESLOTS,
     isLoading: false,
     error: null,
   } },
 }))
 
+vi.mock('../features/schoolConfig/data', () => ({
+  useGridSettings: () => ({ data: mocks.gridSettings(), isLoading: false }),
+}))
+
 vi.mock('../features/operations/data', () => ({
   useTeacherAvailability: (options) => { mocks.availability(options); return {
-    data: [{ timeslot_id: 11, score: 0 }],
+    data: mocks.availabilityData(),
     isLoading: false,
     error: null,
   } },
@@ -32,12 +38,21 @@ vi.mock('../features/operations/data', () => ({
   useSaveTeacherPresence: () => ({ mutateAsync: mocks.savePresence, isPending: false }),
 }))
 
+const TIMESLOTS = [
+  { id: 11, day_of_week: 0, start_time: '09:00', end_time: '09:50' },
+  { id: 12, day_of_week: 0, start_time: '10:00', end_time: '10:50' },
+  { id: 13, day_of_week: 1, start_time: '09:00', end_time: '09:50' },
+]
+const SAVED_GRID = { submitted: true, alternation_start: null, slots: [{ timeslot_id: 11, week: 1, score: 0 }], lunch: [] }
+const LUNCH_ON = { lunch_window_start: '12:00:00', lunch_window_end: '14:00:00', lunch_min_duration_minutes: 60 }
 const DEFAULT_PRESENCE = { lunch_required: true, minimum_hours: null, max_gap_hours: null }
 
 describe('TeacherAvailabilityModal', () => {
   beforeEach(() => {
     mocks.save.mockReset()
     mocks.savePresence.mockReset()
+    mocks.availabilityData.mockReset().mockReturnValue(SAVED_GRID)
+    mocks.gridSettings.mockReset().mockReturnValue(LUNCH_ON)
     mocks.presenceState.mockReset().mockReturnValue({
       data: DEFAULT_PRESENCE,
       isLoading: false,
@@ -54,7 +69,7 @@ describe('TeacherAvailabilityModal', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 09:00/i }))
     fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
-      teacherId: 7, onDate: '2031-01-01', payload: [{ timeslot_id: 11, score: 1 }],
+      teacherId: 7, onDate: '2031-01-01', payload: { alternation_start: null, slots: [{ timeslot_id: 11, week: 1, score: 2 }], lunch: [] },
     }))
   })
   it('lets the direction edit availability without sending an invite', async () => {
@@ -74,7 +89,7 @@ describe('TeacherAvailabilityModal', () => {
     await waitFor(() => {
       expect(mocks.save).toHaveBeenCalledWith({
         teacherId: 7,
-        payload: [{ timeslot_id: 11, score: 1 }],
+        payload: { alternation_start: null, slots: [{ timeslot_id: 11, week: 1, score: 2 }], lunch: [] },
       })
     })
     expect(await within(document.querySelector('[data-rht-toaster]')).findByText(/Disponibilidade guardada/i)).toBeInTheDocument()
@@ -305,5 +320,129 @@ describe('TeacherAvailabilityModal', () => {
 
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
     expect(mocks.savePresence).not.toHaveBeenCalled()
+  })
+  describe('school marks', () => {
+    const open = () => renderWithProviders(
+      <TeacherAvailabilityModal teacher={{ id: 7, name: 'Prof. QA' }} onClose={vi.fn()} />,
+    )
+    const savedBody = () => mocks.save.mock.calls.at(-1)[0].payload
+
+    it('says explicitly that a teacher with no proposal is available at any hour', () => {
+      mocks.availabilityData.mockReturnValue({ submitted: false, alternation_start: null, slots: [], lunch: [] })
+      open()
+      expect(screen.getByText(/Sem proposta: disponível a qualquer hora/)).toBeInTheDocument()
+    })
+
+    it('does not show the no-proposal message once the grid was submitted', () => {
+      open()
+      expect(screen.queryByText(/Sem proposta/)).not.toBeInTheDocument()
+    })
+
+    it('offers the school marks and no old level names', () => {
+      open()
+      const toolbar = screen.getByRole('toolbar', { name: /ferramentas de disponibilidade/i })
+      expect(within(toolbar).getAllByRole('button').map((button) => button.textContent.trim()))
+        .toEqual(['Aulas', 'Adicionais', 'Cargos', 'Em branco'])
+      expect(document.body.textContent).not.toMatch(/Preferencial|Neutro|Evitar|Impossível/)
+    })
+
+    it('shows the start date and week tabs only while the alternation switch is on', () => {
+      open()
+      const alternation = screen.getByLabelText('Alterna de 15 em 15 dias')
+      expect(alternation).not.toBeChecked()
+      expect(screen.queryByLabelText('Início da alternância')).not.toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'Semana 1' })).not.toBeInTheDocument()
+
+      fireEvent.click(alternation)
+      expect(screen.getByLabelText('Início da alternância')).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: 'Semana 1' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Semana 2' })).toHaveAttribute('aria-selected', 'false')
+
+      fireEvent.click(alternation)
+      expect(screen.queryByRole('tab', { name: 'Semana 2' })).not.toBeInTheDocument()
+    })
+
+    it('saves week 2 edits without touching week 1 and sends the exact body', async () => {
+      mocks.availabilityData.mockReturnValue({
+        submitted: true,
+        alternation_start: '2031-01-06',
+        slots: [{ timeslot_id: 11, week: 1, score: 2 }, { timeslot_id: 11, week: 2, score: 0 }],
+        lunch: [{ weekday: 0, week: 1, start_time: '12:30:00' }],
+      })
+      mocks.save.mockResolvedValue({ status: 'success', count: 3 })
+      open()
+      fireEvent.click(screen.getByRole('tab', { name: 'Semana 2' }))
+      expect(screen.getByRole('button', { name: /Segunda, 09:00, estado guardado: Adicionais/ })).toBeInTheDocument()
+      fireEvent.pointerDown(screen.getByRole('button', { name: /Segunda, 10:00/ }))
+      fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+      expect(savedBody()).toEqual({
+        alternation_start: '2031-01-06',
+        slots: [
+          { timeslot_id: 11, week: 1, score: 2 },
+          { timeslot_id: 11, week: 2, score: 0 },
+          { timeslot_id: 12, week: 2, score: 2 },
+        ],
+        lunch: [{ weekday: 0, week: 1, start_time: '12:30' }],
+      })
+      fireEvent.click(screen.getByRole('tab', { name: 'Semana 1' }))
+      expect(screen.getByRole('button', { name: /Segunda, 10:00, estado guardado: Em branco/ })).toBeInTheDocument()
+    })
+
+    it('sends no week 2 data when the alternation is switched off', async () => {
+      mocks.availabilityData.mockReturnValue({
+        submitted: true,
+        alternation_start: '2031-01-06',
+        slots: [{ timeslot_id: 11, week: 1, score: 2 }, { timeslot_id: 11, week: 2, score: 0 }],
+        lunch: [{ weekday: 0, week: 2, start_time: '12:30:00' }],
+      })
+      mocks.save.mockResolvedValue({ status: 'success', count: 1 })
+      open()
+      fireEvent.click(screen.getByLabelText('Alterna de 15 em 15 dias'))
+      fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+      expect(savedBody()).toEqual({
+        alternation_start: null,
+        slots: [{ timeslot_id: 11, week: 1, score: 2 }],
+        lunch: [],
+      })
+    })
+
+    it('picks a lunch start per day and sends it', async () => {
+      mocks.save.mockResolvedValue({ status: 'success', count: 1 })
+      open()
+      fireEvent.change(screen.getByLabelText('Almoço de Terça'), { target: { value: '12:30' } })
+      fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+      expect(savedBody()).toEqual({
+        alternation_start: null,
+        slots: [{ timeslot_id: 11, week: 1, score: 0 }],
+        lunch: [{ weekday: 1, week: 1, start_time: '12:30' }],
+      })
+    })
+
+    it('explains and disables lunch when the school lunch rule is off', () => {
+      mocks.gridSettings.mockReturnValue({ lunch_window_start: null, lunch_window_end: null, lunch_min_duration_minutes: null })
+      open()
+      expect(screen.getByText(/regra de almoço da escola está desligada/i)).toBeInTheDocument()
+      expect(screen.getByLabelText('Almoço de Segunda')).toBeDisabled()
+    })
+
+    it('Dia completo marks Aulas on every slot of that day in the current week only', async () => {
+      mocks.availabilityData.mockReturnValue({
+        submitted: true, alternation_start: '2031-01-06', slots: [{ timeslot_id: 13, week: 1, score: 3 }], lunch: [],
+      })
+      mocks.save.mockResolvedValue({ status: 'success', count: 3 })
+      open()
+      fireEvent.click(screen.getByRole('tab', { name: 'Semana 2' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Dia completo Segunda' }))
+      fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+      expect(savedBody().slots).toEqual([
+        { timeslot_id: 13, week: 1, score: 3 },
+        { timeslot_id: 11, week: 2, score: 2 },
+        { timeslot_id: 12, week: 2, score: 2 },
+      ])
+    })
   })
 })

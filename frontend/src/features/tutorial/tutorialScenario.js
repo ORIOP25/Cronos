@@ -186,7 +186,7 @@ function createBaseScenario(stepId) {
     ],
     availability: {
       teacherId: 'demo-teacher-programming',
-      slots: timeslots.map((slot) => ({ timeslotId: slot.id, score: 1 })),
+      slots: [],
     },
     blocks,
     occurrences: [],
@@ -399,18 +399,18 @@ function applyClassSubjectTeacherUpdate(next, action) {
 }
 
 function applyAvailabilityUpdate(next, action) {
-  const slots = action.slots ?? action.data ?? action
+  const slots = action.slots
   if (!Array.isArray(slots)) throw new TutorialScenarioError('A disponibilidade deve ser um array.')
   const validIds = new Set(next.timeslots.map((slot) => numericId(next.timeslots, slot.id)))
   const seen = new Set()
   const normalized = slots.map((slot) => {
     const id = Number(slot.timeslot_id ?? slot.timeslotId)
     const score = Number(slot.score)
-    if (!validIds.has(id) || seen.has(id) || ![-1, 0, 1, 2].includes(score)) throw new TutorialScenarioError('A grelha de disponibilidade contém um período inválido.')
+    if (!validIds.has(id) || seen.has(id) || ![0, 2, 3].includes(score)) throw new TutorialScenarioError('A grelha de disponibilidade contém um período inválido.')
     seen.add(id)
     return { timeslotId: internalId(next.timeslots, id), score }
   })
-  next.availability.slots = next.timeslots.map((slot) => normalized.find((entry) => entry.timeslotId === slot.id) ?? { timeslotId: slot.id, score: 1 })
+  next.availability.slots = normalized
 }
 
 function applyGenerate(next) {

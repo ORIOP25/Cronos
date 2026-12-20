@@ -42,19 +42,16 @@ const getProgressColor = (pct) => {
   return 'var(--rs-progress-red)'
 }
 
-/** Resumo dos níveis diferentes de Neutro. Omite os níveis com zero. */
-const summarizeClassAvailability = (rows) => {
-  const counts = { impossible: 0, avoid: 0, preferred: 0 }
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (row.score === -1) counts.impossible += 1
-    else if (row.score === 0) counts.avoid += 1
-    else if (row.score === 2) counts.preferred += 1
-  }
+/** Resumo das marcas da turma. Sem proposta, a turma está disponível a qualquer hora. */
+const summarizeClassAvailability = (availability) => {
+  if (!availability?.submitted) return 'Sem proposta: disponível a qualquer hora.'
+  const slots = availability.slots ?? []
+  const aulas = slots.filter((row) => row.score === 2).length
+  const adicionais = slots.filter((row) => row.score === 0).length
   const parts = []
-  if (counts.impossible) parts.push(`${counts.impossible} impossíveis`)
-  if (counts.avoid) parts.push(`${counts.avoid} a evitar`)
-  if (counts.preferred) parts.push(`${counts.preferred} preferenciais`)
-  return parts.length ? parts.join(' · ') : 'Sem restrições. Todos os blocos estão em Neutro.'
+  if (aulas) parts.push(`${aulas} em Aulas`)
+  if (adicionais) parts.push(`${adicionais} em Adicionais`)
+  return parts.join(' · ')
 }
 
 const AUTOMATIC_HOME_ROOM = ''

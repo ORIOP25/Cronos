@@ -32,21 +32,21 @@ const DEFAULTS = {
 
 const WARNINGS = {
   'Evitar tempos livres dos professores.': 'Atenção: Em Prioridade máxima, muitos mais professores podem vir à escola para uma só aula.',
-  'Respeitar Evitar e Preferencial dos professores.': 'Atenção: Numa escola com o horário muito cheio, Muito importante e Prioridade máxima podem dar o mesmo horário.',
+  'Respeitar Aulas e Adicionais dos professores.': 'Atenção: Numa escola com o horário muito cheio, Muito importante e Prioridade máxima podem dar o mesmo horário.',
   'Manter o horário igual de semana para semana.': 'Atenção: Em Prioridade máxima, os tempos livres dos professores podem duplicar, os das turmas aumentam, e o ano acaba mais tarde.',
-  'Avançar as disciplinas ao mesmo ritmo.': 'Atenção: Em Ignorar, o horário tende a piorar noutros critérios: mais tempos livres e mais blocos Evitar dos professores, e o ano acaba mais tarde.',
+  'Avançar as disciplinas ao mesmo ritmo.': 'Atenção: Em Ignorar, o horário tende a piorar noutros critérios: mais tempos livres e mais blocos Adicionais dos professores, e o ano acaba mais tarde.',
 }
 
 const INTRO =
-  'Escolha a importância de cada critério. O Cronos equilibra-os segundo estes valores. As regras obrigatórias (Impossível, presença mínima, almoço, tipo de sala e datas do ano letivo) nunca se quebram. O Cronos acaba sempre os módulos o mais cedo possível, para deixar margem para recuperar faltas e ocorrências. Os critérios abaixo decidem como, e alguns podem atrasar o fim do ano.'
+  'Escolha a importância de cada critério. O Cronos equilibra-os segundo estes valores. As regras obrigatórias (blocos em branco, presença mínima, almoço, tipo de sala e datas do ano letivo) nunca se quebram. O Cronos acaba sempre os módulos o mais cedo possível, para deixar margem para recuperar faltas e ocorrências. Os critérios abaixo decidem como, e alguns podem atrasar o fim do ano.'
 
 const CRITERIA = [
   'Evitar tempos livres dos professores.',
   'Evitar tempos livres das turmas.',
   'Evitar que um professor venha à escola para uma só aula.',
   'Evitar que uma turma venha à escola para uma só aula.',
-  'Respeitar Evitar e Preferencial dos professores.',
-  'Respeitar Evitar e Preferencial das turmas.',
+  'Respeitar Aulas e Adicionais dos professores.',
+  'Respeitar Aulas e Adicionais das turmas.',
   'Manter a turma na mesma sala.',
   'Manter o horário igual de semana para semana.',
   'Avançar as disciplinas ao mesmo ritmo.',
@@ -92,7 +92,7 @@ describe('Schedule priorities configuration', () => {
     }
     expect(screen.getAllByRole('radio')).toHaveLength(50)
     expect(screen.getByText(/O professor pode ficar com muitas horas vazias entre aulas/)).toBeInTheDocument()
-    expect(screen.getByText(/O Cronos só usa um bloco Evitar quando o horário não caberia de outra forma/)).toBeInTheDocument()
+    expect(screen.getByText(/O Cronos só usa um bloco Adicionais quando o horário não caberia de outra forma/)).toBeInTheDocument()
     expect(screen.getAllByText(/^Nível recomendado: /)).toHaveLength(10)
     expect(within(screen.getByText(CRITERIA[0]).closest('fieldset')).getByText('Nível recomendado: Importante'))
       .toBeInTheDocument()
