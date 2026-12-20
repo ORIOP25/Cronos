@@ -70,6 +70,7 @@ PRIVACY_TABLES = {
     "timeslot": "delete",
     "availability": "delete",
     "class_availability": "delete",
+    "teacher_lunch_preference": "delete",
     "class": "delete",
     "course_subject_link": "delete",
     "member_access_operation": "delete",

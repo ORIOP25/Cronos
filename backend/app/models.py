@@ -471,9 +471,11 @@ class Availability(Base):
     teacher_id: Mapped[int] = mapped_column(ForeignKey(FK_TEACHER_ID), index=True)
     timeslot_id: Mapped[int] = mapped_column(ForeignKey(FK_TIMESLOT_ID), index=True)
 
-    # O Score (-1 a 2)
-    score: Mapped[int] = mapped_column(
-        Integer, default=PreferenceLevel.NEUTRAL.value, nullable=False
+    # Marca da escola: Aulas 2, Adicionais 0, Cargos 3 (ver availability_marks).
+    score: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Semana 1 ou 2 da alternância do professor (1 sem alternância).
+    week: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
     )
 
     # Relacionamentos (Ajusta os nomes se as tuas classes Teacher/Timeslot forem diferentes)
@@ -482,13 +484,22 @@ class Availability(Base):
 
     __table_args__ = (
         UniqueConstraint(
-            "organization_id", "teacher_id", "timeslot_id", name="uq_teacher_timeslot_availability"
+            "organization_id",
+            "teacher_id",
+            "timeslot_id",
+            "week",
+            name="uq_teacher_timeslot_week_availability",
         ),
+        CheckConstraint("score IN (0, 2, 3)", name="ck_availability_score"),
+        CheckConstraint("week IN (1, 2)", name="ck_availability_week"),
     )
 
 
 class ClassAvailability(Base):
-    """Weekly preference of a class. A missing row means NEUTRAL.
+    """Weekly availability marks of a class: Aulas 2 or Adicionais 0.
+
+    A missing row is blank (not available) once ``Class.availability_submitted`` is true;
+    a class that has not submitted is free everywhere.
 
     The composed primary key and tenant-scoped foreign keys keep every row inside
     one organization. The service replaces rows with explicit ``insert`` and
@@ -517,8 +528,41 @@ class ClassAvailability(Base):
             name="fk_class_availability_timeslot_tenant_scoped",
             ondelete="CASCADE",
         ),
-        CheckConstraint("score IN (-1, 0, 2)", name="ck_class_availability_score"),
+        CheckConstraint("score IN (0, 2)", name="ck_class_availability_score"),
         Index("ix_class_availability_org_timeslot", "organization_id", "timeslot_id"),
+    )
+
+
+class TeacherLunchPreference(Base):
+    """Lunch start a teacher chose for one weekday of one alternation week."""
+
+    __tablename__ = "teacher_lunch_preference"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), nullable=False
+    )
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    weekday: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    week: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_teacher_lunch_preference_teacher_org",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "teacher_id",
+            "weekday",
+            "week",
+            name="uq_teacher_lunch_preference_slot",
+        ),
+        CheckConstraint("weekday BETWEEN 0 AND 6", name="ck_teacher_lunch_preference_weekday"),
+        CheckConstraint("week IN (1, 2)", name="ck_teacher_lunch_preference_week"),
     )
 
 
@@ -726,6 +770,12 @@ class Teacher(Base):
     maximum_presence_gap_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     # Text so leading zeros survive; identifies the teacher in the school's files.
     process_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Sem proposta (false) o professor está livre; com proposta, uma célula sem linha é branco.
+    availability_submitted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Segunda-feira de referência da semana 1; nula é sem alternância.
+    availability_alternation_start: Mapped[date_type | None] = mapped_column(Date, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("organization_id", "process_number", name="uq_teacher_org_process_number"),
@@ -1097,6 +1147,9 @@ class Class(Base):
 
     projected_end_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    availability_submitted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     # Code of the school's other system (eSchooling); optional, never blank.
     external_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
