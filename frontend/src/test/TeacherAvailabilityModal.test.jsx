@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   presence: vi.fn(),
   presenceState: vi.fn(),
   availabilityData: vi.fn(),
-  gridSettings: vi.fn(),
+  useGridSettings: vi.fn(),
 }))
 
 vi.mock('../features/catalog/data', () => ({
@@ -24,7 +24,7 @@ vi.mock('../features/catalog/data', () => ({
 }))
 
 vi.mock('../features/schoolConfig/data', () => ({
-  useGridSettings: () => ({ data: mocks.gridSettings(), isLoading: false }),
+  useGridSettings: (...args) => mocks.useGridSettings(...args),
 }))
 
 vi.mock('../features/operations/data', () => ({
@@ -43,16 +43,22 @@ const TIMESLOTS = [
   { id: 12, day_of_week: 0, start_time: '10:00', end_time: '10:50' },
   { id: 13, day_of_week: 1, start_time: '09:00', end_time: '09:50' },
 ]
-const SAVED_GRID = { submitted: true, alternation_start: null, slots: [{ timeslot_id: 11, week: 1, score: 0 }], lunch: [] }
 const LUNCH_ON = { lunch_window_start: '12:00:00', lunch_window_end: '14:00:00', lunch_min_duration_minutes: 60 }
+const SAVED_GRID = {
+  submitted: true,
+  alternation_start: null,
+  slots: [{ timeslot_id: 11, week: 1, score: 0 }],
+  lunch: [],
+  ...LUNCH_ON,
+}
 const DEFAULT_PRESENCE = { lunch_required: true, minimum_hours: null, max_gap_hours: null }
 
 describe('TeacherAvailabilityModal', () => {
   beforeEach(() => {
     mocks.save.mockReset()
     mocks.savePresence.mockReset()
+    mocks.useGridSettings.mockReset()
     mocks.availabilityData.mockReset().mockReturnValue(SAVED_GRID)
-    mocks.gridSettings.mockReset().mockReturnValue(LUNCH_ON)
     mocks.presenceState.mockReset().mockReturnValue({
       data: DEFAULT_PRESENCE,
       isLoading: false,
@@ -422,10 +428,64 @@ describe('TeacherAvailabilityModal', () => {
     })
 
     it('explains and disables lunch when the school lunch rule is off', () => {
-      mocks.gridSettings.mockReturnValue({ lunch_window_start: null, lunch_window_end: null, lunch_min_duration_minutes: null })
+      mocks.availabilityData.mockReturnValue({
+        ...SAVED_GRID,
+        lunch_window_start: null,
+        lunch_window_end: null,
+        lunch_min_duration_minutes: null,
+      })
       open()
       expect(screen.getByText(/regra de almoço da escola está desligada/i)).toBeInTheDocument()
       expect(screen.getByLabelText('Almoço de Segunda')).toBeDisabled()
+      expect(mocks.useGridSettings).not.toHaveBeenCalled()
+    })
+
+    it('enables lunch from the teacher availability without reading admin grid settings', () => {
+      open()
+      const lunch = screen.getByLabelText('Almoço de Segunda')
+      expect(lunch).toBeEnabled()
+      expect(lunch).toHaveAttribute('min', '12:00')
+      expect(lunch).toHaveAttribute('max', '14:00')
+      expect(mocks.useGridSettings).not.toHaveBeenCalled()
+    })
+
+    it('clears week 2 edits when alternation is switched off', () => {
+      open()
+      const alternation = screen.getByLabelText('Alterna de 15 em 15 dias')
+      fireEvent.click(alternation)
+      expect(screen.getByText(/1 bloco alterado/i)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('tab', { name: 'Semana 2' }))
+      fireEvent.change(screen.getByLabelText('Almoço de Terça'), { target: { value: '12:30' } })
+      fireEvent.click(alternation)
+
+      expect(screen.getByText(/0 blocos alterados/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeDisabled()
+
+      fireEvent.click(alternation)
+      fireEvent.click(screen.getByRole('tab', { name: 'Semana 2' }))
+      expect(screen.getByLabelText('Almoço de Terça')).toHaveValue('')
+    })
+
+    it('marks an empty alternation start as invalid and links the hint', () => {
+      open()
+      fireEvent.click(screen.getByLabelText('Alterna de 15 em 15 dias'))
+      const start = screen.getByLabelText('Início da alternância')
+      expect(start).not.toHaveAttribute('aria-invalid')
+      expect(screen.queryByText('Indique a data de início da alternância.')).not.toBeInTheDocument()
+
+      fireEvent.change(start, { target: { value: '' } })
+      const hint = screen.getByText('Indique a data de início da alternância.')
+      expect(hint).toBeVisible()
+      expect(hint).toHaveAttribute('id', 'availability-alternation-start-hint')
+      expect(start).toHaveAttribute('aria-invalid', 'true')
+      expect(start).toHaveAttribute('aria-describedby', 'availability-alternation-start-hint')
+      expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeDisabled()
+
+      fireEvent.change(start, { target: { value: '2031-01-06' } })
+      expect(start).not.toHaveAttribute('aria-invalid')
+      expect(start).not.toHaveAttribute('aria-describedby')
+      expect(screen.queryByText('Indique a data de início da alternância.')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeEnabled()
     })
 
     it('Dia completo marks Aulas on every slot of that day in the current week only', async () => {

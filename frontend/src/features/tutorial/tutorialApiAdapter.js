@@ -110,7 +110,15 @@ function getClassSubjects(snapshot, scenario, classId) {
 function getAvailability(snapshot, scenario) {
   const apiIds = new Map(scenario.timeslots.map((timeslot, index) => [timeslot.id, snapshot.timeslots[index].id]))
   const slots = scenario.availability.slots.map((slot) => ({ timeslot_id: apiIds.get(slot.timeslotId), week: 1, score: slot.score }))
-  return { submitted: slots.length > 0, alternation_start: null, slots, lunch: [] }
+  return {
+    submitted: slots.length > 0,
+    alternation_start: null,
+    slots,
+    lunch: [],
+    lunch_window_start: null,
+    lunch_window_end: null,
+    lunch_min_duration_minutes: null,
+  }
 }
 
 function getOccurrence(snapshot, scenario, occurrence) {

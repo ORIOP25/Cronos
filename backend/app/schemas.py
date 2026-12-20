@@ -953,6 +953,9 @@ class TeacherAvailabilityWrite(_TeacherAvailabilityBase):
 
 class TeacherAvailabilityRead(_TeacherAvailabilityBase):
     submitted: bool
+    lunch_window_start: time | None = None
+    lunch_window_end: time | None = None
+    lunch_min_duration_minutes: int | None = None
 
 
 class ClassAvailabilitySlot(BaseModel):

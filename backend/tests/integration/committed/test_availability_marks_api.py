@@ -11,7 +11,7 @@ from app import models, schemas
 from app.config import settings
 from app.schemas import TeacherAvailabilityRead
 from app.services import timeslot_service
-from tests._support.db_fixtures import create_teacher_profile
+from tests._support.db_fixtures import create_teacher_profile, create_teacher_user
 
 pytestmark = pytest.mark.postgresql
 
@@ -117,6 +117,9 @@ async def test_teacher_grid_round_trips_weeks_alternation_and_lunch(
             {"timeslot_id": ids[0], "week": 2, "score": 0},
         ],
         "lunch": body["lunch"],
+        "lunch_window_start": None,
+        "lunch_window_end": None,
+        "lunch_min_duration_minutes": None,
     }
 
 
@@ -135,7 +138,47 @@ async def test_a_teacher_that_never_saved_is_not_submitted_and_has_no_rows(
         "alternation_start": None,
         "slots": [],
         "lunch": [],
+        "lunch_window_start": None,
+        "lunch_window_end": None,
+        "lunch_min_duration_minutes": None,
     }
+
+
+async def test_teacher_self_service_reads_the_school_lunch_rule(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    await _regenerate(async_client, clerk_admin_headers, [0])
+    saved = await async_client.post(
+        f"{API}/school/grid-settings/",
+        json={
+            "lunch_window_start": "12:00",
+            "lunch_window_end": "14:00",
+            "lunch_min_duration_minutes": 60,
+        },
+        headers=clerk_admin_headers,
+    )
+    assert saved.status_code == 200
+    teacher = await _teacher(db_session, "Lunch Rule")
+    clerk_user_id = f"teacher_lunch_{uuid4().hex[:8]}"
+    await create_teacher_user(
+        db_session,
+        clerk_user_id=clerk_user_id,
+        email=f"{clerk_user_id}@escola.pt",
+        org_id=await _org_id(db_session),
+        teacher_id=teacher.id,
+    )
+    await db_session.commit()
+
+    read = await async_client.get(
+        f"{API}/teachers/me/availability",
+        headers={"Authorization": f"Bearer test_{clerk_user_id}"},
+    )
+
+    assert read.status_code == 200
+    data = read.json()
+    assert data["lunch_window_start"] == "12:00:00"
+    assert data["lunch_window_end"] == "14:00:00"
+    assert data["lunch_min_duration_minutes"] == 60
 
 
 @pytest.mark.parametrize(

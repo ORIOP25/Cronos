@@ -1825,7 +1825,11 @@ def _validate_availability(
             for block in visible_blocks
             if entry.scores.get((block.id, week)) != current.get((block.id, week))
         )
-        if visible_blocks and not entry.scores:
+        resulting = {
+            **{key: score for key, score in current.items() if key[1] not in entry.weeks},
+            **entry.scores,
+        }
+        if visible_blocks and not resulting:
             issues.append(
                 _issue(resource, "all_blocks_blank", all_blank_message, severity="warning")
             )

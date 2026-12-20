@@ -188,7 +188,7 @@ Cada item traz `changed_blocks`: o número de blocos (por semana) da versão vis
 Uma marca em falta é branco nos dois lados; um recurso que ainda não entregou conta como `Aulas` em todo o lado.
 As turmas aparecem por `changed_blocks` decrescente, depois sigla e turma.
 Os professores aparecem por `changed_blocks` decrescente, depois nome sem distinguir maiúsculas e email.
-Uma grelha toda em branco dá o aviso `all_blocks_blank`; a importação continua.
+Uma grelha que fica toda em branco depois da importação (contando as semanas que o ficheiro não substitui) dá o aviso `all_blocks_blank`; a importação continua.
 
 ## Pedido e respostas
 

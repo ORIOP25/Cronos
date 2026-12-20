@@ -463,6 +463,55 @@ def test_f3_r28_construction_and_exact_placement_respect_own_lunch_presence():
     assert placed is not None and validate_candidate(snapshot, placed).valid
 
 
+def test_f3_r28_own_lunch_blocked_by_a_protected_lesson_is_not_a_choice():
+    from app.scheduler.infrastructure.placement_model import solve_placement
+
+    grid = _hour_slots(9, 10, 11, 12, 13, 14, 15, 16)
+    periods = tuple(lunch_period(MONDAY, time(hour), time(hour + 1)) for hour in range(9, 17))
+    free_lunch = Unavailability(TEACHER, 100, lunch_period(MONDAY, time(12), time(13)))
+    blocked_lunch = Unavailability(TEACHER, 100, lunch_period(MONDAY, time(13), time(14)))
+    blocked_class = Unavailability(CLASS, 1, lunch_period(MONDAY, time(14), time(15)))
+    protected = ScheduledLesson(
+        lesson_id=1,
+        assignment_id=2,
+        period=lunch_period(MONDAY, time(13), time(14)),
+        room_id=501,
+        credit_minutes=60,
+        slices=(ModuleSlice(1, 20, 0, 60),),
+    )
+    snapshot = lunch_snapshot(
+        grid_slots=grid,
+        assignments=(
+            Assignment(
+                assignment_id=1,
+                class_ids=(1,),
+                subject_id=10,
+                teacher_id=100,
+                eligible_room_ids=frozenset({500}),
+                modules=(ModuleRequirement(1, 1, 240),),
+            ),
+            Assignment(
+                assignment_id=2,
+                class_ids=(1,),
+                subject_id=10,
+                teacher_id=100,
+                eligible_room_ids=frozenset({501}),
+                modules=(ModuleRequirement(20, 1, 60),),
+            ),
+        ),
+        unavailable=(free_lunch, blocked_lunch, blocked_class),
+        lunch_rule=LunchRule(time(12), time(14), 60),
+        teacher_presence=(TeacherPresenceRule(100, True, 120, 0),),
+        teacher_lunch_days=frozenset({(100, MONDAY)}),
+        teacher_lunch_blocks=(free_lunch, blocked_lunch),
+        protected_lessons=(protected,),
+    )
+
+    placed = solve_placement(snapshot, periods, time_limit_seconds=10)
+
+    assert placed.candidate is None
+
+
 # --- F3-R33: the legacy four levels and the converted marks give the same schedule ---
 
 OLD_IMPOSSIBLE, OLD_AVOID, OLD_NEUTRAL, OLD_PREFERRED = -1, 0, 1, 2

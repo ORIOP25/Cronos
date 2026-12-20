@@ -1021,13 +1021,25 @@ def _add_teacher_presence(
         tag = f"tp_{teacher_id}_{school_date.isoformat()}"
         own_lunch = state.snapshot.teacher_lunch_intervals(teacher_id, school_date)
         if rule.lunch_required and own_lunch:
-            choices = [
-                (state.model.NewBoolVar(f"own_lunch_{tag}_{index}"), start, end)
-                for index, (start, end) in enumerate(own_lunch)
-            ]
-            state.model.Add(sum(choice for choice, _start, _end in choices) == 1)
             starts = [_slot_start_minutes(slot) for slot in slots]
             ends = [_slot_end_minutes(slot) for slot in slots]
+            free_own_lunch = [
+                (start, end)
+                for start, end in own_lunch
+                if not any(
+                    starts[position] < end and start < ends[position]
+                    for position in protected_positions
+                )
+            ]
+            if not free_own_lunch:
+                # A blocked own lunch is not free for teacher_presence._free; leave
+                # the day to that check instead of forcing an infeasible split.
+                continue
+            choices = [
+                (state.model.NewBoolVar(f"own_lunch_{tag}_{index}"), start, end)
+                for index, (start, end) in enumerate(free_own_lunch)
+            ]
+            state.model.Add(sum(choice for choice, _start, _end in choices) == 1)
             for choice, option_start, option_end in choices:
                 morning = [position for position, end in enumerate(ends) if end <= option_start]
                 afternoon = [

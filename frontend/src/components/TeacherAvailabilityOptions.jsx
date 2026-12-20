@@ -1,4 +1,3 @@
-import { useGridSettings } from '../features/schoolConfig/data'
 import { DAY_LABELS } from '../constants'
 import { normalizeTimeLabel } from '../utils/formatUtils'
 
@@ -7,6 +6,7 @@ const WEEKS = [1, 2]
 /** Alternância de 15 em 15 dias: interruptor, data de início e separadores das semanas. */
 export function AlternationControls({ draft, disabled }) {
   const alternating = draft.alternationStart !== null
+  const missingStart = alternating && !draft.alternationStart
   return (
     <div className="availability-options mb-3">
       <div className="form-check form-switch">
@@ -23,17 +23,26 @@ export function AlternationControls({ draft, disabled }) {
       </div>
       {alternating && (
         <>
-          <div className="d-flex align-items-center gap-2 mt-2">
-            <label className="form-label mb-0" htmlFor="availability-alternation-start">Início da alternância</label>
-            <input
-              id="availability-alternation-start"
-              type="date"
-              className="form-control w-auto"
-              value={draft.alternationStart}
-              disabled={disabled}
-              required
-              onChange={(event) => draft.setAlternationStart(event.target.value)}
-            />
+          <div className="mt-2">
+            <div className="d-flex align-items-center gap-2">
+              <label className="form-label mb-0" htmlFor="availability-alternation-start">Início da alternância</label>
+              <input
+                id="availability-alternation-start"
+                type="date"
+                className="form-control w-auto"
+                value={draft.alternationStart}
+                disabled={disabled}
+                required
+                aria-invalid={missingStart ? 'true' : undefined}
+                aria-describedby={missingStart ? 'availability-alternation-start-hint' : undefined}
+                onChange={(event) => draft.setAlternationStart(event.target.value)}
+              />
+            </div>
+            {missingStart && (
+              <p id="availability-alternation-start-hint" className="small text-danger mt-1 mb-0">
+                Indique a data de início da alternância.
+              </p>
+            )}
           </div>
           <div className="nav nav-tabs mt-3" role="tablist" aria-label="Semana da grelha">
             {WEEKS.map((week) => (
@@ -56,8 +65,7 @@ export function AlternationControls({ draft, disabled }) {
 }
 
 /** Início do almoço do professor em cada dia; só se aplica com a regra de almoço da escola ligada. */
-export function LunchPerDay({ draft, timeslots, disabled }) {
-  const settings = useGridSettings().data
+export function LunchPerDay({ draft, timeslots, disabled, settings }) {
   const minutes = settings?.lunch_min_duration_minutes
   const ruleOn = Boolean(minutes && settings?.lunch_window_start && settings?.lunch_window_end)
   const days = [...new Set(timeslots.map((slot) => slot.day_of_week))].sort((a, b) => a - b)

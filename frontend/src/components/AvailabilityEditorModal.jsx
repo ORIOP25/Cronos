@@ -152,6 +152,7 @@ export default function AvailabilityEditorModal({
                 kind={kind}
                 submitted={availability?.submitted}
                 disabled={isSaving}
+                lunchRule={availability}
               />
             </>
           )

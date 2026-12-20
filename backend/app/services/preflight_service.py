@@ -414,7 +414,7 @@ async def _validate_teacher_availability_warnings(
             ),
             route=f"/members?teacher_id={teacher_id}&panel=availability",
         )
-        for teacher_id in sorted(teacher_ids - submitted, key=lambda tid: (names[tid], tid))
+        for teacher_id in sorted(teacher_ids - submitted, key=lambda tid: (names.get(tid, ""), tid))
         if teacher_id in names
     ]
     if not submitted:

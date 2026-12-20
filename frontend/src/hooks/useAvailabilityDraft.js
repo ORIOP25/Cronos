@@ -7,6 +7,9 @@ const { AULAS } = AVAILABILITY_SCORES
 // Chaves "semana:id" (marcas) e "semana:dia" (almoço) mantêm cada semana separada.
 const cellKey = (week, id) => `${week}:${id}`
 const parseKey = (key) => key.split(':').map(Number)
+const withoutWeekTwo = (edits) => Object.fromEntries(
+  Object.entries(edits).filter(([key]) => parseKey(key)[0] !== 2)
+)
 const todayIso = () => new Date().toLocaleDateString('sv-SE')
 
 const countDifferences = (edits, persisted) => (
@@ -89,6 +92,8 @@ export function useAvailabilityDraft({ timeslots, availability, disabled, kind =
     if (!enabled) {
       setAlternationEdit(null)
       setSelectedWeek(1)
+      setMarkEdits((current) => withoutWeekTwo(current))
+      setLunchEdits((current) => withoutWeekTwo(current))
       return
     }
     setAlternationEdit(persistedAlternation ?? todayIso())

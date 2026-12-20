@@ -97,6 +97,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
         kind="teacher"
         submitted={availabilityQuery.data?.submitted}
         disabled={!canSave || saveMutation.isPending}
+        lunchRule={availabilityQuery.data}
         toolbarChildren={isDirty && <button type="button" className="btn btn-outline-secondary" onClick={draft.reset} disabled={!canSave || saveMutation.isPending}>{TXT.DISCARD_CHANGES}</button>}
       />
       <div className="d-flex justify-content-end mt-4">

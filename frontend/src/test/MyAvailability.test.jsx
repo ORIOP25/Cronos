@@ -16,6 +16,7 @@ const TIMESLOTS = [
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   presence: vi.fn(),
+  useGridSettings: vi.fn(),
   timeslots: { data: [], isLoading: false, error: null },
   availability: { data: [], isLoading: false, error: null },
 }))
@@ -32,7 +33,7 @@ vi.mock('../features/catalog/data', () => ({
 }))
 
 vi.mock('../features/schoolConfig/data', () => ({
-  useGridSettings: () => ({ data: null, isLoading: false }),
+  useGridSettings: (...args) => mocks.useGridSettings(...args),
 }))
 
 vi.mock('../features/operations/data', () => ({
@@ -44,12 +45,21 @@ vi.mock('../features/operations/data', () => ({
   }),
 }))
 
-const SAVED_GRID = { submitted: true, alternation_start: null, slots: [{ timeslot_id: 1, week: 1, score: 0 }], lunch: [] }
+const SAVED_GRID = {
+  submitted: true,
+  alternation_start: null,
+  slots: [{ timeslot_id: 1, week: 1, score: 0 }],
+  lunch: [],
+  lunch_window_start: null,
+  lunch_window_end: null,
+  lunch_min_duration_minutes: null,
+}
 const DEFAULT_PRESENCE = { lunch_required: true, minimum_hours: null, max_gap_hours: null }
 
 describe('MyAvailability', () => {
   beforeEach(() => {
     mocks.save.mockReset()
+    mocks.useGridSettings.mockReset()
     mocks.timeslots = { data: TIMESLOTS, isLoading: false, error: null }
     mocks.availability = { data: SAVED_GRID, isLoading: false, error: null }
     mocks.presence.mockReset().mockReturnValue({
@@ -204,6 +214,34 @@ describe('MyAvailability', () => {
     renderWithProviders(<MyAvailability />)
 
     expect(screen.getByText(/Sem proposta: disponível a qualquer hora/)).toBeInTheDocument()
+  })
+
+  it('enables the lunch time from the availability rule without reading admin grid settings', () => {
+    mocks.availability = {
+      data: {
+        ...SAVED_GRID,
+        lunch_window_start: '12:00:00',
+        lunch_window_end: '14:00:00',
+        lunch_min_duration_minutes: 60,
+      },
+      isLoading: false,
+      error: null,
+    }
+    renderWithProviders(<MyAvailability />)
+
+    const lunch = screen.getByLabelText('Almoço de Segunda')
+    expect(lunch).toBeEnabled()
+    expect(lunch).toHaveAttribute('min', '12:00')
+    expect(lunch).toHaveAttribute('max', '14:00')
+    expect(mocks.useGridSettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps the lunch time disabled when the availability has no school lunch rule', () => {
+    renderWithProviders(<MyAvailability />)
+
+    expect(screen.getByLabelText('Almoço de Segunda')).toBeDisabled()
+    expect(screen.getByText(/regra de almoço da escola está desligada/i)).toBeInTheDocument()
+    expect(mocks.useGridSettings).not.toHaveBeenCalled()
   })
 
   it('hides the presence card for the default rule', () => {

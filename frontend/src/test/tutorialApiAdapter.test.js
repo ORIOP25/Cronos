@@ -125,7 +125,15 @@ describe('tutorial v3 local API adapter', () => {
   it('serves a teacher with no proposal, then the marks written with the live page body', async () => {
     const runtime = makeRuntime('availability')
     expect((await runtime.request('/teachers/me/availability')).data)
-      .toEqual({ submitted: false, alternation_start: null, slots: [], lunch: [] })
+      .toEqual({
+        submitted: false,
+        alternation_start: null,
+        slots: [],
+        lunch: [],
+        lunch_window_start: null,
+        lunch_window_end: null,
+        lunch_min_duration_minutes: null,
+      })
 
     const response = await runtime.request('/teachers/me/availability', {
       method: 'put',
@@ -140,6 +148,9 @@ describe('tutorial v3 local API adapter', () => {
       alternation_start: null,
       slots: [{ timeslot_id: 1, week: 1, score: 0 }, { timeslot_id: 2, week: 1, score: 2 }],
       lunch: [],
+      lunch_window_start: null,
+      lunch_window_end: null,
+      lunch_min_duration_minutes: null,
     }
     expect(response.data).toEqual(expected)
     expect((await runtime.request('/teachers/me/availability')).data).toEqual(expected)

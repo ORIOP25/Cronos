@@ -1355,6 +1355,44 @@ def test_week_column_is_read_for_teachers_with_alternation_and_defaults_to_week_
     assert bea.weeks == (1,)
 
 
+def test_blank_alternating_week_does_not_warn_while_the_other_week_keeps_marks():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Ana;ana@escola.pt;Segunda;2;\r\n"
+        ),
+    )
+    snapshot = _teacher_alternation_snapshot()
+    snapshot.teacher_availability = {1: {(10, 1): 2}}
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert result.can_commit is True
+    assert [issue.code for issue in result.issues if issue.code == "all_blocks_blank"] == []
+
+
+def test_both_blank_alternating_weeks_still_warn_that_the_teacher_is_blank():
+    parsed = parse_resource_file(
+        TEACHER_AVAILABILITY,
+        "disponibilidade.csv",
+        encoded(
+            "Nome do professor;Email do professor;Dia;Semana;08:30\r\n"
+            "Ana;ana@escola.pt;Segunda;1;\r\n"
+            "Ana;ana@escola.pt;Segunda;2;\r\n"
+        ),
+    )
+    snapshot = _teacher_alternation_snapshot()
+    snapshot.teacher_availability = {1: {(10, 1): 2, (10, 2): 0}}
+
+    result = validate_import({TEACHER_AVAILABILITY: parsed}, snapshot)
+
+    assert [issue.code for issue in result.issues if issue.code == "all_blocks_blank"] == [
+        "all_blocks_blank"
+    ]
+
+
 def test_week_two_without_alternation_and_invalid_weeks_are_row_errors():
     parsed = parse_resource_file(
         TEACHER_AVAILABILITY,

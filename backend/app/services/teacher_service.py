@@ -10,7 +10,7 @@ from app import models, schemas
 from app.core.exceptions import AppError
 from app.models import Availability
 from app.scheduler.infrastructure.operations import class_progress_map
-from app.services import grid_version_service
+from app.services import grid_version_service, settings_service
 from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.scheduler_state_service import record_scheduler_change
 
@@ -174,6 +174,7 @@ async def get_teacher_availability(
         lunch,
         submitted=teacher.availability_submitted,
     )
+    grid_settings = await settings_service.get_grid_settings(db, organization_id)
     return schemas.TeacherAvailabilityRead(
         submitted=teacher.availability_submitted,
         alternation_start=teacher.availability_alternation_start,
@@ -182,6 +183,11 @@ async def get_teacher_availability(
             {**item, "start_time": time.fromisoformat(item["start_time"])}
             for item in state["lunch"]
         ],
+        lunch_window_start=grid_settings.lunch_window_start if grid_settings else None,
+        lunch_window_end=grid_settings.lunch_window_end if grid_settings else None,
+        lunch_min_duration_minutes=(
+            grid_settings.lunch_min_duration_minutes if grid_settings else None
+        ),
     )
 
 
