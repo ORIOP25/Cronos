@@ -9,8 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import time
 
 from app.scheduler.domain.candidate import PlanningSnapshot, ScheduledLesson
+
+
+def _minute_of_day(value: time) -> int:
+    return value.hour * 60 + value.minute
 
 
 def lesson_building(snapshot: PlanningSnapshot, lesson: ScheduledLesson) -> int | None:
@@ -88,18 +93,31 @@ def day_travel_violation(
     return None
 
 
+def travel_occupied_options(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
+) -> tuple[tuple[tuple[int, int], ...], ...]:
+    """Candidate travel placements for one teacher day (F3-D14, F3-R03).
+
+    A valid single switch allows travel right after the previous lesson or right
+    before the next one, so lunch may come before or after the trip. Days without
+    a valid switch keep no occupied interval: a short gap already raises a travel
+    violation and must not also shrink the lunch break.
+    """
+    minutes = snapshot.travel_minutes
+    switches = building_switches(snapshot, lessons)
+    if minutes <= 0 or len(switches) != 1 or switches[0].gap_minutes < minutes:
+        return ((),)
+    switch = switches[0]
+    early = _minute_of_day(switch.previous.period.end_local)
+    late = _minute_of_day(switch.following.period.start_local) - minutes
+    options = [((early, early + minutes),)]
+    if late != early:
+        options.append(((late, late + minutes),))
+    return tuple(options)
+
+
 def travel_occupied_intervals(
     snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
 ) -> tuple[tuple[int, int], ...]:
-    """Local-minute intervals occupied by travel between buildings on one day."""
-    minutes = snapshot.travel_minutes
-    if minutes <= 0:
-        return ()
-    intervals: list[tuple[int, int]] = []
-    for switch in building_switches(snapshot, lessons):
-        if switch.gap_minutes < 0:
-            continue
-        end = switch.previous.period.end_local
-        start_minute = end.hour * 60 + end.minute
-        intervals.append((start_minute, start_minute + minutes))
-    return tuple(intervals)
+    """Default (earliest) travel placement intervals for one teacher day."""
+    return travel_occupied_options(snapshot, lessons)[0]

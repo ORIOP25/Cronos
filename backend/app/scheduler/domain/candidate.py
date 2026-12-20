@@ -517,6 +517,11 @@ class GridSlot:
             self.day_of_week == period.school_date.weekday()
             and self.start_local == period.start_local
             and self.end_local == period.end_local
+            and (
+                self.building_id is None
+                or period.building_id is None
+                or self.building_id == period.building_id
+            )
         )
 
 
@@ -947,7 +952,9 @@ class PlanningSnapshot:
         if not self.building_grid:
             return building_id
         home = self.class_building_ids.get(class_id)
-        return home if home is not None else building_id
+        if home is None:
+            return building_id
+        return self.building_grid.get(home, home)
 
     def blocked_on(self, class_id: int, school_date: date) -> bool:
         """True when the school or this class has no lessons on the date."""

@@ -198,29 +198,15 @@ def _presence_complies(
     return _gap_minutes(lessons, grid_slots, own_lunch) <= rule.max_gap_minutes
 
 
-def teacher_day_complies(
+def _day_complies_with_occupied(
     lessons: Sequence[PresenceLesson],
     rule: TeacherPresenceRule,
     *,
     lunch_rule: LunchRule | None,
-    grid_slots: Sequence[tuple[int, int]] = (),
-    own_lunch: Sequence[tuple[int, int]] = (),
-    extra_occupied: Sequence[tuple[int, int]] = (),
+    grid_slots: Sequence[tuple[int, int]],
+    own: tuple[tuple[int, int], ...],
+    occupied: tuple[tuple[int, int], ...],
 ) -> bool:
-    """True when some valid lunch split keeps every non-exempt presence compliant.
-
-    Without a minimum the presence rule imposes nothing. The teacher's own lunch
-    (W08) replaces the school window and splits the day on days it applies.
-    Without a required lunch the whole day is a single presence. Otherwise, with
-    a configured window there must be a free lunch choice that splits the day
-    into compliant presences; else the whole day is a single presence.
-    ``extra_occupied`` holds non-lesson intervals, such as travel between
-    buildings, that still block a free lunch choice (F3-R03).
-    """
-    if rule.minimum_minutes is None:
-        return True
-    own = tuple(own_lunch)
-    occupied = tuple(extra_occupied)
     if not rule.lunch_required:
         return _presence_complies(tuple(lessons), rule, grid_slots, own)
     if own:
@@ -248,6 +234,48 @@ def teacher_day_complies(
         ):
             return True
     return False
+
+
+def teacher_day_complies(
+    lessons: Sequence[PresenceLesson],
+    rule: TeacherPresenceRule,
+    *,
+    lunch_rule: LunchRule | None,
+    grid_slots: Sequence[tuple[int, int]] = (),
+    own_lunch: Sequence[tuple[int, int]] = (),
+    extra_occupied: Sequence[tuple[int, int]] = (),
+    extra_occupied_options: Sequence[Sequence[tuple[int, int]]] | None = None,
+) -> bool:
+    """True when some valid lunch split keeps every non-exempt presence compliant.
+
+    Without a minimum the presence rule imposes nothing. The teacher's own lunch
+    (W08) replaces the school window and splits the day on days it applies.
+    Without a required lunch the whole day is a single presence. Otherwise, with
+    a configured window there must be a free lunch choice that splits the day
+    into compliant presences; else the whole day is a single presence.
+    ``extra_occupied`` holds non-lesson intervals, such as travel between
+    buildings, that still block a free lunch choice (F3-R03).
+    ``extra_occupied_options`` lists alternative placements of those intervals;
+    the day complies when any placement leaves a valid split.
+    """
+    if rule.minimum_minutes is None:
+        return True
+    own = tuple(own_lunch)
+    if extra_occupied_options is None:
+        options: tuple[tuple[tuple[int, int], ...], ...] = (tuple(extra_occupied),)
+    else:
+        options = tuple(tuple(option) for option in extra_occupied_options) or ((),)
+    return any(
+        _day_complies_with_occupied(
+            lessons,
+            rule,
+            lunch_rule=lunch_rule,
+            grid_slots=grid_slots,
+            own=own,
+            occupied=occupied,
+        )
+        for occupied in options
+    )
 
 
 def longest_presence_minutes(

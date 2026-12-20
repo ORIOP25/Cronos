@@ -27,8 +27,9 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.capacity import period_in_building, rooms_for
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
+    building_switches,
     day_travel_violation,
-    travel_occupied_intervals,
+    travel_occupied_options,
 )
 
 VALIDATOR_VERSION = "v11"
@@ -333,6 +334,10 @@ def _local_minutes(value) -> int:
     return value.hour * 60 + value.minute
 
 
+def _free_interval(intervals: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return all(not (left < end and start < right) for left, right in intervals)
+
+
 def _check_lunch(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
@@ -340,9 +345,11 @@ def _check_lunch(
 ) -> None:
     """Reject any class or teacher without a continuous break inside the window.
 
-    A teacher whose presence rule dispenses the lunch break, or who chose their own
-    lunch for that day (W08), is exempt; classes always keep the school lunch rule
-    (D06).
+    A teacher whose presence rule dispenses the lunch break is exempt. A teacher
+    who chose their own lunch for that day (W08) keeps that break whole: on a
+    travel day the chosen interval must stay clear of lessons and of one travel
+    placement. Travel may happen before or after lunch (F3-R03). Classes always
+    keep the school lunch rule (D06).
     """
     rule = snapshot.lunch_rule
     if rule is None:
@@ -363,14 +370,31 @@ def _check_lunch(
             occupied[("class", class_id, lesson.period.school_date)].append(interval)
         occupied[("teacher", teacher_id, lesson.period.school_date)].append(interval)
         teacher_lessons[(teacher_id, lesson.period.school_date)].append(lesson)
-    for (teacher_id, school_date), lessons in teacher_lessons.items():
-        occupied[("teacher", teacher_id, school_date)].extend(
-            travel_occupied_intervals(snapshot, lessons)
-        )
     for (resource_type, resource_id, school_date), intervals in sorted(occupied.items()):
-        if resource_type == "teacher" and snapshot.lunch_waived(resource_id, school_date):
-            continue
-        if continuous_break_minutes(intervals, rule) < rule.minimum_minutes:
+        if resource_type == "teacher":
+            if resource_id in snapshot.lunch_dispensed_teacher_ids:
+                continue
+            lessons = teacher_lessons[(resource_id, school_date)]
+            options = travel_occupied_options(snapshot, lessons)
+            if (resource_id, school_date) in snapshot.teacher_lunch_days:
+                own = snapshot.teacher_lunch_intervals(resource_id, school_date)
+                ok = (
+                    not own
+                    or not building_switches(snapshot, lessons)
+                    or any(
+                        _free_interval(intervals, start, end)
+                        and any(_free_interval(option, start, end) for option in options)
+                        for start, end in own
+                    )
+                )
+            else:
+                ok = any(
+                    continuous_break_minutes(intervals + list(option), rule) >= rule.minimum_minutes
+                    for option in options
+                )
+        else:
+            ok = continuous_break_minutes(intervals, rule) >= rule.minimum_minutes
+        if not ok:
             violations.append(
                 ValidationViolation(
                     ValidationViolationCode.LUNCH_BREAK_VIOLATION,
@@ -428,7 +452,7 @@ def _check_teacher_presence(
             lunch_rule=snapshot.lunch_rule,
             grid_slots=slots_by_weekday.get(school_date.weekday(), ()),
             own_lunch=snapshot.teacher_lunch_intervals(teacher_id, school_date),
-            extra_occupied=travel_occupied_intervals(snapshot, scheduled),
+            extra_occupied_options=travel_occupied_options(snapshot, scheduled),
         ):
             violations.append(
                 ValidationViolation(

@@ -115,7 +115,15 @@ def canonical_periods(periods: tuple[Period, ...]) -> tuple[Period, ...]:
     """Chronological order with duplicate UTC intervals collapsed per building."""
     seen: set[tuple] = set()
     canonical = []
-    for period in sorted(periods, key=lambda row: (row.start_utc, row.end_utc)):
+    for period in sorted(
+        periods,
+        key=lambda row: (
+            row.start_utc,
+            row.end_utc,
+            row.building_id is not None,
+            row.building_id or 0,
+        ),
+    ):
         key = (period.start_utc, period.end_utc, period.building_id)
         if key in seen:
             continue
@@ -128,10 +136,9 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
     """True when the period belongs to the class building on the date (W16).
 
     A joint unit only accepts a period when all its classes are in the same
-    building (F3-D11). Missing building information keeps the legacy behavior.
+    building (F3-D11). A period without a building is only legacy when the grid
+    carries no buildings; a building-tagged grid requires the period's building.
     """
-    if period.building_id is None:
-        return True
     buildings = {
         snapshot.class_building_on(class_id, period.school_date)
         for class_id in assignment.class_ids
@@ -141,7 +148,11 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
     if len(buildings) > 1:
         return False
     grid_building = snapshot.grid_building_for_class_on(assignment.class_ids[0], period.school_date)
-    return grid_building is None or period.building_id == grid_building
+    if grid_building is None:
+        return True
+    if period.building_id is not None:
+        return period.building_id == grid_building
+    return not any(slot.building_id is not None for slot in snapshot.grid_slots)
 
 
 def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:

@@ -14,12 +14,15 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
+    TeacherPresenceRule,
+    Unavailability,
+    UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
     validate_candidate,
 )
-from app.scheduler.domain.capacity import eligible_periods, rooms_for
+from app.scheduler.domain.capacity import canonical_periods, eligible_periods, rooms_for
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.serialization import (
     payload_digest,
@@ -28,6 +31,7 @@ from app.scheduler.domain.serialization import (
     snapshot_from_dict,
     snapshot_to_dict,
 )
+from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 
 TZ = "Europe/Lisbon"
 ORIGIN = date(2026, 9, 21)  # Monday
@@ -587,3 +591,199 @@ def test_travel_helpers_expose_switches_and_occupied_intervals() -> None:
     assert travel.lesson_building(snapshot, lessons[1]) == 2
     assert travel.travel_occupied_intervals(snapshot, lessons) == ((600, 630),)
     assert travel.day_travel_violation(snapshot, lessons) is None
+
+
+def test_lunch_then_travel_is_accepted_alongside_travel_then_lunch() -> None:
+    from app.scheduler.domain import travel
+
+    rule = LunchRule(
+        window_start=time(12, 0),
+        window_end=time(13, 30),
+        minimum_minutes=60,
+    )
+    morning = _period(MONDAY, time(11, 15), time(12, 15), building_id=1)
+    afternoon = _period(MONDAY, time(13, 45), time(14, 45), building_id=2)
+    snapshot, candidate = _two_building_setup(morning, afternoon, lunch_rule=rule)
+    lessons = candidate.lessons
+
+    report = validate_candidate(snapshot, candidate)
+
+    assert report.valid, report.violations
+    assert travel.travel_occupied_options(snapshot, lessons) == (
+        ((735, 765),),
+        ((795, 825),),
+    )
+    presence_lessons = (
+        PresenceLesson(start_minute=675, end_minute=735, protected=False),
+        PresenceLesson(start_minute=825, end_minute=885, protected=False),
+    )
+    presence_rule = TeacherPresenceRule(teacher_id=201, minimum_minutes=30, max_gap_minutes=30)
+    assert teacher_day_complies(
+        presence_lessons,
+        presence_rule,
+        lunch_rule=rule,
+        extra_occupied_options=travel.travel_occupied_options(snapshot, lessons),
+    )
+
+
+def test_own_lunch_with_travel_requires_a_free_lunch_placement() -> None:
+    rule = LunchRule(
+        window_start=time(12, 0),
+        window_end=time(14, 30),
+        minimum_minutes=60,
+    )
+    own_block = Unavailability(
+        UnavailableResource.TEACHER,
+        201,
+        normalize_period(MONDAY, time(12, 30), time(13, 30), TZ),
+    )
+    own_fields = {
+        "lunch_rule": rule,
+        "teacher_lunch_days": frozenset({(201, MONDAY)}),
+        "teacher_lunch_blocks": (own_block,),
+    }
+    morning = _period(MONDAY, time(11, 25), time(12, 25), building_id=1)
+    too_early = _period(MONDAY, time(13, 30), time(14, 30), building_id=2)
+    snapshot, candidate = _two_building_setup(morning, too_early, **own_fields)
+
+    report = validate_candidate(snapshot, candidate)
+
+    assert not report.valid
+    assert any(
+        violation.code is ValidationViolationCode.LUNCH_BREAK_VIOLATION
+        and violation.resource_type == "teacher"
+        and violation.resource_id == 201
+        for violation in report.violations
+    )
+
+    lunch_first = _period(MONDAY, time(14, 0), time(15, 0), building_id=2)
+    snapshot_ok, candidate_ok = _two_building_setup(morning, lunch_first, **own_fields)
+
+    report_ok = validate_candidate(snapshot_ok, candidate_ok)
+
+    assert report_ok.valid, report_ok.violations
+
+
+def test_grid_slot_matches_requires_the_same_building_when_both_name_one() -> None:
+    period_b2 = _period(MONDAY, time(9), time(10), building_id=2)
+    period_b1 = _period(MONDAY, time(9), time(10), building_id=1)
+    slot_b1 = GridSlot(0, time(9), time(10), 1)
+
+    assert not slot_b1.matches(period_b2)
+    assert slot_b1.matches(period_b1)
+    assert GridSlot(0, time(9), time(10)).matches(period_b2)
+
+
+def test_period_outside_the_building_grid_is_rejected() -> None:
+    assignment = _assignment(1, class_ids=(10,), room_ids=frozenset({301}))
+    snapshot = _snapshot(
+        (assignment,),
+        slots=(GridSlot(0, time(9), time(10), 1),),
+        class_building_ids={10: 1},
+        room_building={301: 1},
+        building_grid={1: 1},
+    )
+    wrong_building = _period(MONDAY, time(9), time(10), building_id=2)
+    wrong_report = validate_candidate(
+        snapshot, CandidateSchedule((_lesson(1, 1, wrong_building, room_id=301),))
+    )
+    assert not wrong_report.valid
+    assert ValidationViolationCode.NOT_IN_GRID in _codes(wrong_report)
+
+    untagged = _period(MONDAY, time(9), time(10))
+    untagged_report = validate_candidate(
+        snapshot, CandidateSchedule((_lesson(2, 1, untagged, room_id=301),))
+    )
+    assert not untagged_report.valid
+    assert ValidationViolationCode.NOT_IN_GRID in _codes(untagged_report)
+
+
+def test_zero_travel_minutes_allows_back_to_back_but_still_one_switch_per_day() -> None:
+    first = _period(MONDAY, time(9), time(10), building_id=1)
+    second = _period(MONDAY, time(10), time(11), building_id=2)
+    snapshot, candidate = _two_building_setup(first, second, travel_minutes=0)
+
+    report = validate_candidate(snapshot, candidate)
+
+    assert report.valid, report.violations
+
+    periods = (
+        _period(MONDAY, time(9), time(10), building_id=1),
+        _period(MONDAY, time(10), time(11), building_id=2),
+        _period(MONDAY, time(11), time(12), building_id=1),
+    )
+    assignments = (
+        _assignment(1, class_ids=(10,), room_ids=frozenset({301}), module_id=1),
+        _assignment(2, class_ids=(11,), room_ids=frozenset({302}), subject_id=102, module_id=2),
+        _assignment(3, class_ids=(12,), room_ids=frozenset({303}), subject_id=103, module_id=3),
+    )
+    round_trip = _snapshot(
+        assignments,
+        slots=_grid_slots(*periods),
+        class_building_ids={10: 1, 11: 2, 12: 1},
+        room_building={301: 1, 302: 2, 303: 1},
+        building_grid={1: 1, 2: 2},
+        travel_minutes=0,
+    )
+    lessons = (
+        _lesson(1, 1, periods[0], room_id=301, module_id=1),
+        _lesson(2, 2, periods[1], room_id=302, module_id=2),
+        _lesson(3, 3, periods[2], room_id=303, module_id=3),
+    )
+
+    round_trip_report = validate_candidate(round_trip, CandidateSchedule(lessons))
+
+    assert not round_trip_report.valid
+    assert any(
+        violation.code is ValidationViolationCode.TRAVEL_VIOLATION and violation.resource_id == 201
+        for violation in round_trip_report.violations
+    )
+
+
+def test_protected_to_editable_short_gap_reports_travel_without_spurious_lunch() -> None:
+    rule = LunchRule(
+        window_start=time(12, 0),
+        window_end=time(13, 20),
+        minimum_minutes=55,
+    )
+    protected_period = _period(MONDAY, time(11, 30), time(12, 0), building_id=1)
+    editable_period = _period(MONDAY, time(12, 10), time(12, 25), building_id=2)
+    protected = _lesson(1, 1, protected_period, room_id=301, module_id=1)
+    editable = _lesson(2, 2, editable_period, room_id=302, module_id=2)
+    snapshot = _snapshot(
+        (
+            _assignment(1, class_ids=(10,), room_ids=frozenset({301}), module_id=1, minutes=30),
+            _assignment(
+                2,
+                class_ids=(11,),
+                room_ids=frozenset({302}),
+                subject_id=102,
+                module_id=2,
+                minutes=15,
+            ),
+        ),
+        slots=_grid_slots(protected_period, editable_period),
+        class_building_ids={10: 1, 11: 2},
+        room_building={301: 1, 302: 2},
+        building_grid={1: 1, 2: 2},
+        lunch_rule=rule,
+        protected_lessons=(protected,),
+    )
+
+    report = validate_candidate(snapshot, CandidateSchedule((protected, editable)))
+
+    assert not report.valid
+    assert ValidationViolationCode.TRAVEL_VIOLATION in _codes(report)
+    assert ValidationViolationCode.LUNCH_BREAK_VIOLATION not in _codes(report)
+
+
+def test_canonical_periods_orders_same_instant_buildings_deterministically() -> None:
+    first = _period(MONDAY, time(9), time(10), building_id=1)
+    second = _period(MONDAY, time(9), time(10), building_id=2)
+    untagged = _period(MONDAY, time(9), time(10))
+
+    forward = canonical_periods((untagged, first, second))
+    backward = canonical_periods((second, first, untagged))
+
+    assert forward == backward == (untagged, first, second)
+    assert [period.building_id for period in backward] == [None, 1, 2]
