@@ -215,6 +215,19 @@ There is no separate proposal-lesson listing route.
 The API has no observability summary routes, no `POST /api/v1/occurrences/` create route, and no `GET /api/v1/scheduler/drafts/{id}/lessons` route.
 `POST /api/v1/schedule/constraints/` remains because the E2E adaptive repair test triggers it.
 
+### Progression
+
+| Method | Route | Access |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/progression` | Admin |
+
+`GET /api/v1/progression` returns the read-only progression report of the active school year for one school.
+Each class carries hours, school days left, weeks left, required weekly pace, and its risk status and causes, all defined in [`domain/progression.py`](../../backend/app/scheduler/domain/progression.py).
+Subjects and modules carry their own hours and missing minutes.
+Each active teacher appears once, with joint lessons counted once.
+`is_estimate` is `true` when no active schedule version exists.
+A school configuration error returns `422` with the snapshot error code.
+
 ### Occurrences, lesson approvals, and webhooks
 
 | Method | Route | Access |
@@ -300,6 +313,8 @@ Important error codes are `FOUNDATION_DRAFT_VERSION_CONFLICT`, `FOUNDATION_INCOM
 
 - Protected routes derive `organization_id` from the active membership.
 - The API does not accept a client-supplied tenant ID as authority.
+- `GET /api/v1/progression` is read-only and reports only the active school year of the caller's organization.
+  A snapshot configuration error returns `422` with its original code.
 - The contact route returns `204` on accepted or honeypot submissions.
 - Production hides FastAPI documentation routes through settings.
 
@@ -467,6 +482,7 @@ Do not infer state names from UI labels.
 
 - Router assembly: `backend/app/api/api.py`
 - Endpoint source: `backend/app/api/v1/endpoints/`
+- Progression rules: `backend/app/scheduler/domain/progression.py`, service: `backend/app/services/progression_service.py`, endpoint: `backend/app/api/v1/endpoints/progression.py`
 - Schemas: `backend/app/schemas.py`
 - API tests: `backend/tests/`
 

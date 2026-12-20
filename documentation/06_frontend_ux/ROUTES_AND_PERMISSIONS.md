@@ -33,6 +33,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/guide` | `Guide.jsx` | Admin | Optional tutorial guide |
 | `/dashboard` | `Dashboard.jsx` | Admin | Administrative command center |
 | `/schedules` | `Schedules.jsx` | Admin | Timetable view, read-only proposal preview, and solver trigger |
+| `/progression` | `Progression.jsx` | Admin | Per-class risk and pace, expandable subject and module hours, per-teacher pace, and deadline authorization grant or revocation; "Progressão" in the admin navigation after "Horários" |
 | `/courses` | `Courses.jsx` | Admin | Course catalog management |
 | `/courses/:id` | `CourseDetails.jsx` | Admin | Course details and classes list |
 | `/courses/:courseId/classes/:classId` | `ClassDetails.jsx` | Admin | Class details view |
