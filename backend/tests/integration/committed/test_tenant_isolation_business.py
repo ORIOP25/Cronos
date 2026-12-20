@@ -208,7 +208,7 @@ class TestTenantIsolation:
         assert get_resp.status_code == 404
 
         put_resp = await async_client.put(
-            f"{API}/classes/{class_b.id}/availability", json=[], headers=headers
+            f"{API}/classes/{class_b.id}/availability", json={"slots": []}, headers=headers
         )
         assert put_resp.status_code == 404
 

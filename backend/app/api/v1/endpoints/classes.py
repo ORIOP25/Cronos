@@ -262,7 +262,7 @@ async def get_eligible_teachers(
 
 @router.get(
     "/{class_id}/availability",
-    response_model=list[schemas.AvailabilitySelfRead],
+    response_model=schemas.ClassAvailabilityRead,
     responses={403: {"description": "Sem permissões"}, 404: {"description": CLASS_NOT_FOUND_MSG}},
 )
 async def read_class_availability(
@@ -271,7 +271,7 @@ async def read_class_availability(
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
 ):
-    """Lê a disponibilidade da turma; um bloco sem linha é Neutro."""
+    """Lê a disponibilidade da turma; um bloco sem linha é branco (turma que já submeteu)."""
     return await class_availability_service.get_class_availability(
         db,
         class_id=class_id,
@@ -290,7 +290,7 @@ async def read_class_availability(
 )
 async def update_class_availability(
     class_id: int,
-    availability_data: schemas.WeeklyAvailabilityPayload,
+    availability_data: schemas.ClassAvailabilityWrite,
     db: deps.DbSession,
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
@@ -299,7 +299,7 @@ async def update_class_availability(
     return await class_availability_service.replace_class_availability(
         db,
         class_id=class_id,
-        availabilities=availability_data,
+        payload=availability_data,
         organization_id=current_user.organization_id,
         changed_by_membership_id=current_user.membership_id,
         on_date=on_date,

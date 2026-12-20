@@ -553,7 +553,7 @@ async def test_class_subject_requirements_include_scheduler_inputs_and_ignore_ot
         organization_id=organization.id,
         teacher_id=teacher.id,
         timeslot_id=slot.id,
-        score=1,
+        score=2,
     )
     old_event = models.SchoolCalendarEvent(
         organization_id=organization.id,
@@ -583,7 +583,7 @@ async def test_class_subject_requirements_include_scheduler_inputs_and_ignore_ot
     ]
     assert first.snapshot["module_accounting"][0]["id"] == module.id
     assert first.snapshot["teacher_availability"] == [
-        {"teacher_id": teacher.id, "timeslot_id": slot.id, "score": 1}
+        {"teacher_id": teacher.id, "timeslot_id": slot.id, "score": 2}
     ]
     assert first.snapshot["calendar_events"] == []
 
@@ -664,7 +664,7 @@ async def test_fingerprint_tracks_class_availability_and_ignores_archived_classe
         organization_id=organization.id,
         class_id=class_.id,
         timeslot_id=slot.id,
-        score=models.PreferenceLevel.IMPOSSIBLE.value,
+        score=2,
     )
     db_session.add(row)
     await db_session.flush()
@@ -683,15 +683,15 @@ async def test_fingerprint_tracks_class_availability_and_ignores_archived_classe
         {
             "class_id": class_.id,
             "timeslot_id": slot.id,
-            "score": models.PreferenceLevel.IMPOSSIBLE.value,
+            "score": 2,
         }
     ]
 
-    row.score = models.PreferenceLevel.AVOID.value
+    row.score = 0
     await db_session.flush()
     changed = await fingerprint()
     assert changed.value != first.value
-    assert changed.snapshot["class_availability"][0]["score"] == models.PreferenceLevel.AVOID.value
+    assert changed.snapshot["class_availability"][0]["score"] == 0
 
     class_.is_archived = True
     await db_session.flush()

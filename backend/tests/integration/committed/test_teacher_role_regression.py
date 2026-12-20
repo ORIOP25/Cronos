@@ -131,7 +131,7 @@ class TestTeacherRoleRegressionContracts:
         )
         write_resp = await async_client.put(
             f"{API}/teachers/me/availability",
-            json=[{"timeslot_id": slot["id"], "score": 2} for slot in slot_rows],
+            json={"slots": [{"timeslot_id": slot["id"], "score": 2} for slot in slot_rows]},
             headers=teacher_headers,
         )
         assert write_resp.status_code == 200
@@ -140,10 +140,10 @@ class TestTeacherRoleRegressionContracts:
         )
         assert read_resp.status_code == 200
         payload_data = read_resp.json()
-        assert isinstance(payload_data, list)
-        assert len(payload_data) == len(slot_rows)
-        assert payload_data[0]["timeslot_id"] == slot_rows[0]["id"]
-        assert payload_data[0]["score"] == 2
+        assert payload_data["submitted"] is True
+        assert len(payload_data["slots"]) == len(slot_rows)
+        assert payload_data["slots"][0]["timeslot_id"] == slot_rows[0]["id"]
+        assert payload_data["slots"][0]["score"] == 2
 
     async def test_teacher_self_availability_contract_403(
         self, async_client: AsyncClient, clerk_admin_headers: dict, db_session
@@ -370,16 +370,18 @@ class TestTeacherRoleRegressionContracts:
         )
         baseline_resp = await async_client.put(
             f"{API}/teachers/me/availability",
-            json=[{"timeslot_id": slot["id"], "score": 2} for slot in slot_rows],
+            json={"slots": [{"timeslot_id": slot["id"], "score": 2} for slot in slot_rows]},
             headers=teacher_headers,
         )
         assert baseline_resp.status_code == 200
         duplicate_resp = await async_client.put(
             f"{API}/teachers/me/availability",
-            json=[
-                {"timeslot_id": slot_rows[0]["id"], "score": 1},
-                {"timeslot_id": slot_rows[0]["id"], "score": 0},
-            ],
+            json={
+                "slots": [
+                    {"timeslot_id": slot_rows[0]["id"], "score": 2},
+                    {"timeslot_id": slot_rows[0]["id"], "score": 0},
+                ]
+            },
             headers=teacher_headers,
         )
         assert duplicate_resp.status_code == 400
@@ -388,7 +390,7 @@ class TestTeacherRoleRegressionContracts:
             cid, teacher_headers, f"{API}/teachers/me/availability", async_client
         )
         assert persisted_resp.status_code == 200
-        persisted_rows = persisted_resp.json()
+        persisted_rows = persisted_resp.json()["slots"]
         assert len(persisted_rows) == len(slot_rows)
         assert persisted_rows[0]["timeslot_id"] == slot_rows[0]["id"]
         assert persisted_rows[0]["score"] == 2
@@ -425,7 +427,7 @@ class TestTeacherRoleRegressionContracts:
 
         write_resp = await async_client.put(
             f"{API}/classes/{class_row.id}/availability",
-            json=[{"timeslot_id": 1, "score": 1}],
+            json={"slots": [{"timeslot_id": 1, "score": 2}]},
             headers=teacher_headers,
         )
         assert write_resp.status_code == 403

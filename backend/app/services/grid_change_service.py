@@ -323,6 +323,7 @@ async def analyze_grid_change(
                     models.Availability.teacher_id,
                     models.Availability.score,
                     models.Availability.timeslot_id,
+                    models.Availability.week,
                 ).where(
                     models.Availability.organization_id == organization_id,
                     models.Availability.timeslot_id.in_(current_by_id.keys()),
@@ -379,7 +380,7 @@ async def analyze_grid_change(
 
     for row in availability_rows:
         _entry_for(current_by_id[row.timeslot_id])["teachers"].append(
-            {"teacher_id": row.teacher_id, "score": row.score}
+            {"teacher_id": row.teacher_id, "week": row.week, "score": row.score}
         )
     for row in class_availability_rows:
         _entry_for(current_by_id[row.timeslot_id])["classes"].append(
@@ -685,6 +686,7 @@ async def propose_grid_change(
                     organization_id=organization_id,
                     teacher_id=teacher["teacher_id"],
                     timeslot_id=target_id,
+                    week=teacher["week"],
                     score=teacher["score"],
                 )
             )

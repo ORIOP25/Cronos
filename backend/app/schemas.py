@@ -25,7 +25,6 @@ from .models import (
     LessonLogStatus,
     LessonOccurrenceStatus,
     OrganizationFoundationStatus,
-    PreferenceLevel,
 )
 from .scheduler.domain.priorities import validate_school_levels
 from .scheduler.domain.timetable import BreakOverride, build_daily_slots
@@ -914,23 +913,60 @@ class ConstraintRead(ConstraintBase):
 MAX_WEEKLY_TIMETABLE_SLOTS = 7 * 24 * 60
 
 
-class AvailabilityBase(BaseModel):
-    teacher_id: int
-    timeslot_id: int
-    # O Pydantic valida se é um dos valores do Enum (-1, 0, 1, 2)
-    score: PreferenceLevel = PreferenceLevel.NEUTRAL
-
-
-class AvailabilitySelfCreate(BaseModel):
-    """Disponibilidade sem teacher_id (usa ID do path/autenticacao)."""
+class TeacherAvailabilitySlot(BaseModel):
+    """One mark of a teacher: Aulas (2), Adicionais (0) or Cargos (3) in a week."""
 
     timeslot_id: int
-    score: PreferenceLevel = PreferenceLevel.NEUTRAL
+    week: Literal[1, 2] = 1
+    score: Literal[0, 2, 3]
 
 
-WeeklyAvailabilityPayload = Annotated[
-    list[AvailabilitySelfCreate], Field(max_length=MAX_WEEKLY_TIMETABLE_SLOTS)
-]
+class TeacherLunchPreferenceItem(BaseModel):
+    """Lunch start a teacher prefers on one weekday (0 = Monday) of one week."""
+
+    weekday: int = Field(ge=0, le=6)
+    week: Literal[1, 2] = 1
+    start_time: time
+
+
+class TeacherAvailabilityWrite(BaseModel):
+    """Full replacement of a teacher grid; ``alternation_start`` null means no alternation."""
+
+    alternation_start: date | None = None
+    slots: Annotated[
+        list[TeacherAvailabilitySlot], Field(max_length=2 * MAX_WEEKLY_TIMETABLE_SLOTS)
+    ]
+    lunch: Annotated[list[TeacherLunchPreferenceItem], Field(max_length=14 * 24)] = Field(
+        default_factory=list
+    )
+
+    @model_validator(mode="after")
+    def _week_two_needs_alternation(self):
+        if self.alternation_start is None and (
+            any(slot.week == 2 for slot in self.slots) or any(it.week == 2 for it in self.lunch)
+        ):
+            raise ValueError("Semana 2 exige a alternância de 15 em 15 dias.")
+        return self
+
+
+class TeacherAvailabilityRead(TeacherAvailabilityWrite):
+    submitted: bool
+
+
+class ClassAvailabilitySlot(BaseModel):
+    """One mark of a class: Aulas (2) or Adicionais (0). Classes have no Cargos."""
+
+    timeslot_id: int
+    score: Literal[0, 2]
+
+
+class ClassAvailabilityWrite(BaseModel):
+    slots: Annotated[list[ClassAvailabilitySlot], Field(max_length=MAX_WEEKLY_TIMETABLE_SLOTS)]
+
+
+class ClassAvailabilityRead(ClassAvailabilityWrite):
+    submitted: bool
+
 
 MAX_CLASS_AVAILABILITY_COPY_TARGETS = 500
 
@@ -942,19 +978,6 @@ class ClassAvailabilityCopyRequest(BaseModel):
         list[StrictPositiveInt],
         Field(min_length=1, max_length=MAX_CLASS_AVAILABILITY_COPY_TARGETS),
     ]
-
-
-class AvailabilitySelfRead(BaseModel):
-    """Leitura self-service de disponibilidade do professor autenticado."""
-
-    timeslot_id: int
-    score: PreferenceLevel = PreferenceLevel.NEUTRAL
-
-
-class AvailabilityRead(AvailabilityBase):
-    id: int
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 # --- CURSOS ---

@@ -155,13 +155,21 @@ async def test_protected_class_availability_conflict_releases_the_joint_lesson(
             == first.starts_at.astimezone(ZoneInfo("Europe/Lisbon")).weekday(),
         )
     )
-    db_session.add(
+    seed.second_class.availability_submitted = True
+    other_slot_ids = await db_session.scalars(
+        select(models.Timeslot.id).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.id != slot.id,
+        )
+    )
+    db_session.add_all(
         models.ClassAvailability(
             organization_id=organization_id,
             class_id=seed.second_class.id,
-            timeslot_id=slot.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            timeslot_id=other_slot_id,
+            score=2,
         )
+        for other_slot_id in other_slot_ids.all()
     )
     seed.base.state.input_revision += 1
     seed.base.state.planning_revision += 1
@@ -193,20 +201,7 @@ async def test_protected_class_availability_conflict_releases_the_joint_lesson(
 
 async def test_a_generic_deficit_keeps_the_generic_job_code(db_session, monkeypatch):
     seed = await seed_generatable_school(db_session, module_minutes=100000)
-    timeslots = (
-        await db_session.scalars(
-            select(models.Timeslot).where(models.Timeslot.organization_id == seed.organization.id)
-        )
-    ).all()
-    for slot in timeslots:
-        db_session.add(
-            models.ClassAvailability(
-                organization_id=seed.organization.id,
-                class_id=seed.class_.id,
-                timeslot_id=slot.id,
-                score=models.PreferenceLevel.IMPOSSIBLE.value,
-            )
-        )
+    seed.class_.availability_submitted = True  # submitted with no row: every block is blank
     await db_session.flush()
     queued = await _enqueue(db_session, seed, key="generic-deficit")
 

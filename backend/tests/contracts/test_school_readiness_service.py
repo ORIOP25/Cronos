@@ -1,12 +1,12 @@
 from datetime import date, time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app import models
 from app.services.availability_matrix_service import (
     AvailabilityMatrixInspector,
-    AvailabilityMatrixRepairService,
+    blank_slots_by_resource,
 )
 from app.services.school_readiness_service import SchoolReadinessService
 from tests._support.db_fixtures import (
@@ -20,13 +20,18 @@ pytestmark = pytest.mark.postgresql
 
 
 @pytest.mark.asyncio
-async def test_availability_matrix_repairs_set_and_preserves_impossible_cells(db_session):
+async def test_blank_slots_are_reported_only_for_submitted_resources(db_session):
     organization, _ = await create_org_and_user(
         db_session,
         clerk_user_id="availability-matrix-user",
         clerk_org_id="availability-matrix-org",
     )
-    teacher = await create_teacher_profile(db_session, organization_id=organization.id)
+    submitted = await create_teacher_profile(
+        db_session, organization_id=organization.id, name="Professor Proposto"
+    )
+    silent = await create_teacher_profile(
+        db_session, organization_id=organization.id, name="Professor Sem Proposta"
+    )
     timeslots = [
         models.Timeslot(
             organization_id=organization.id,
@@ -38,37 +43,33 @@ async def test_availability_matrix_repairs_set_and_preserves_impossible_cells(db
     ]
     db_session.add_all(timeslots)
     await db_session.flush()
+    submitted.availability_submitted = True
     db_session.add(
         models.Availability(
             organization_id=organization.id,
-            teacher_id=teacher.id,
+            teacher_id=submitted.id,
             timeslot_id=timeslots[0].id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            score=2,
         )
     )
     await db_session.flush()
+    slot_ids = [slot.id for slot in timeslots]
 
-    repaired = await AvailabilityMatrixRepairService.repair(
+    blank = await blank_slots_by_resource(
         db_session,
-        organization_id=organization.id,
+        organization.id,
+        resource="teacher",
+        timeslot_ids=slot_ids,
+        resource_ids=[submitted.id, silent.id],
     )
-    assert repaired == 1
 
-    inspection = await AvailabilityMatrixInspector.inspect(
-        db_session,
-        organization_id=organization.id,
-        teacher_ids=[teacher.id],
-        timeslot_ids=[slot.id for slot in timeslots],
-    )
-    assert inspection.get_score(teacher.id, timeslots[0].id) == models.PreferenceLevel.IMPOSSIBLE
-    assert inspection.get_score(teacher.id, timeslots[1].id) == models.PreferenceLevel.NEUTRAL
-    assert inspection.anomalies == []
+    assert blank == {submitted.id: frozenset({timeslots[1].id})}
     assert (
         await AvailabilityMatrixInspector.fully_impossible_teacher_ids(
             db_session,
             organization_id=organization.id,
-            teacher_ids=[teacher.id],
-            timeslot_ids=[slot.id for slot in timeslots],
+            teacher_ids=[submitted.id, silent.id],
+            timeslot_ids=slot_ids,
         )
         == set()
     )
@@ -565,45 +566,42 @@ async def test_readiness_mixed_and_fully_impossible_availability(db_session):
     )
     db_session.add(other_slot)
     await db_session.flush()
-    db_session.add(
-        models.Availability(
-            organization_id=other_organization.id,
-            teacher_id=other_teacher.id,
-            timeslot_id=other_slot.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
-        )
-    )
+    # Submitted with no mark: fully blank, but in another school.
+    other_teacher.availability_submitted = True
     await db_session.flush()
 
     service = SchoolReadinessService(db_session)
 
-    # Case 1: Neutral availability (no explicit availability records) -> 100%
+    # Case 1: not submitted (free everywhere) -> 100%
     neutral_report = await service.evaluate_bases(organization.id)
     assert neutral_report.depth == 6
     assert neutral_report.complete is True
     assert neutral_report.percentage == 100
 
-    preferred = models.Availability(
+    # Case 2: submitted with one Aulas block -> 100%
+    teacher.availability_submitted = True
+    lessons = models.Availability(
         organization_id=organization.id,
         teacher_id=teacher.id,
         timeslot_id=slot2.id,
-        score=models.PreferenceLevel.PREFERRED.value,
+        score=2,
     )
-    db_session.add(preferred)
+    db_session.add(lessons)
     await db_session.flush()
     preferred_report = await service.evaluate_bases(organization.id)
     assert preferred_report.depth == 6
     assert preferred_report.complete is True
     assert preferred_report.percentage == 100
 
-    # Case 3: Mixed availability (1 impossible slot, 1 preferred slot) -> MUST reach 100%
-    avail_impossible = models.Availability(
-        organization_id=organization.id,
-        teacher_id=teacher.id,
-        timeslot_id=slot1.id,
-        score=models.PreferenceLevel.IMPOSSIBLE.value,
+    # Case 3: Aulas on one block, Adicionais on the other -> MUST reach 100%
+    db_session.add(
+        models.Availability(
+            organization_id=organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=slot1.id,
+            score=0,
+        )
     )
-    db_session.add(avail_impossible)
     await db_session.flush()
 
     mixed_report = await service.evaluate_bases(organization.id)
@@ -611,8 +609,10 @@ async def test_readiness_mixed_and_fully_impossible_availability(db_session):
     assert mixed_report.complete is True
     assert mixed_report.percentage == 100
 
-    # Case 4: Fully impossible availability (both slots impossible) -> blocks level 6 (depth 5)
-    preferred.score = models.PreferenceLevel.IMPOSSIBLE.value
+    # Case 4: submitted with no mark on any block -> blocks level 6 (depth 5)
+    await db_session.execute(
+        delete(models.Availability).where(models.Availability.teacher_id == teacher.id)
+    )
     await db_session.flush()
 
     blocked_report = await service.evaluate_bases(organization.id)
@@ -621,7 +621,7 @@ async def test_readiness_mixed_and_fully_impossible_availability(db_session):
     assert blocked_report.percentage == 83
     assert blocked_report.issues[0].code == "TEACHER_AVAILABILITY_REQUIRED"
     assert blocked_report.issues[0].message == (
-        "Marque pelo menos um bloco como Neutro, Evitar ou Preferencial "
+        "Marque pelo menos um bloco como Aulas ou Adicionais "
         "na disponibilidade dos professores atribuídos."
     )
 

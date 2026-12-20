@@ -2484,7 +2484,7 @@ async def _apply_teacher_blackout(
 ) -> dict[str, Any]:
     from app import schemas
     from app.db.tenant import set_async_tenant_context
-    from app.models import PreferenceLevel
+    from app.scheduler.domain.availability_marks import LESSONS_SCORE
     from app.services import grid_version_service, teacher_service
 
     async with loaded.session_factory() as db:
@@ -2510,21 +2510,17 @@ async def _apply_teacher_blackout(
             slot_rows, remaining_minutes=remaining_minutes, weeks_left=weeks_left
         )
         blackout_days = set(plan["blackout_days"])
-        availabilities = [
-            schemas.AvailabilitySelfCreate(
-                timeslot_id=row["slot_id"],
-                score=(
-                    PreferenceLevel.IMPOSSIBLE
-                    if row["day_of_week"] in blackout_days
-                    else PreferenceLevel.NEUTRAL
-                ),
-            )
-            for row in slot_rows
-        ]
+        availability = schemas.TeacherAvailabilityWrite(
+            slots=[
+                {"timeslot_id": row["slot_id"], "score": LESSONS_SCORE}
+                for row in slot_rows
+                if row["day_of_week"] not in blackout_days
+            ]
+        )
         await teacher_service.set_teacher_availability(
             db,
             teacher_id,
-            availabilities,
+            availability,
             loaded.org_id,
             changed_by_membership_id=loaded.membership_id,
             on_date=today,

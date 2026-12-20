@@ -12,6 +12,9 @@ from app.scheduler.infrastructure.curriculum import sync_curricular_projection
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from tests._support.scheduler_v1 import MOMENT, seed_generatable_school
 
+AULAS = 2
+ADDITIONAL = 0
+
 
 async def _monday_timeslot(db, seed):
     return await db.scalar(
@@ -32,23 +35,38 @@ async def _class_snapshot(db, seed):
     )
 
 
-async def _set_class_score(db, seed, timeslot_id, score):
-    db.add(
-        models.ClassAvailability(
-            organization_id=seed.organization.id,
-            class_id=seed.class_.id,
-            timeslot_id=timeslot_id,
-            score=score,
+async def _submit_class_grid(db, organization_id, class_, timeslot_id, mark=None):
+    """Submit the class grid with Aulas everywhere; ``timeslot_id`` is blank or carries ``mark``."""
+    class_.availability_submitted = True
+    timeslot_ids = (
+        await db.scalars(
+            select(models.Timeslot.id).where(models.Timeslot.organization_id == organization_id)
         )
-    )
+    ).all()
+    for current_id in timeslot_ids:
+        if current_id == timeslot_id and mark is None:
+            continue
+        db.add(
+            models.ClassAvailability(
+                organization_id=organization_id,
+                class_id=class_.id,
+                timeslot_id=current_id,
+                score=mark if current_id == timeslot_id else AULAS,
+            )
+        )
     await db.commit()
+
+
+async def _set_class_score(db, seed, timeslot_id, score):
+    """``None`` leaves the block blank (formerly Impossível); 0 is Adicionais."""
+    await _submit_class_grid(db, seed.organization.id, seed.class_, timeslot_id, score)
 
 
 async def test_an_impossible_class_block_is_a_hard_class_unavailability(db_session):
     seed = await seed_generatable_school(db_session, clerk_org_id="class_avail_hard")
     await db_session.commit()
     monday = await _monday_timeslot(db_session, seed)
-    await _set_class_score(db_session, seed, monday.id, models.PreferenceLevel.IMPOSSIBLE.value)
+    await _set_class_score(db_session, seed, monday.id, None)
 
     bundle = await _class_snapshot(db_session, seed)
 
@@ -68,7 +86,7 @@ async def test_an_avoid_class_block_is_a_soft_class_unavailability(db_session):
     seed = await seed_generatable_school(db_session, clerk_org_id="class_avail_avoid")
     await db_session.commit()
     monday = await _monday_timeslot(db_session, seed)
-    await _set_class_score(db_session, seed, monday.id, models.PreferenceLevel.AVOID.value)
+    await _set_class_score(db_session, seed, monday.id, ADDITIONAL)
 
     bundle = await _class_snapshot(db_session, seed)
 
@@ -88,7 +106,7 @@ async def test_an_archived_class_keeps_its_grid_out_of_the_snapshot(db_session):
     seed = await seed_generatable_school(db_session, clerk_org_id="class_avail_archived")
     await db_session.commit()
     monday = await _monday_timeslot(db_session, seed)
-    await _set_class_score(db_session, seed, monday.id, models.PreferenceLevel.IMPOSSIBLE.value)
+    await _set_class_score(db_session, seed, monday.id, None)
     seed.class_.is_archived = True
     await db_session.commit()
 
@@ -105,7 +123,7 @@ async def test_generation_never_places_a_class_lesson_in_its_impossible_block(db
     )
     await db_session.commit()
     monday = await _monday_timeslot(db_session, seed)
-    await _set_class_score(db_session, seed, monday.id, models.PreferenceLevel.IMPOSSIBLE.value)
+    await _set_class_score(db_session, seed, monday.id, None)
 
     bundle = await _class_snapshot(db_session, seed)
     result = generate_schedule(bundle.snapshot, bundle.periods, time_limit_seconds=5)
@@ -129,15 +147,7 @@ async def test_class_availability_applies_to_every_joint_member(db_session):
             models.Timeslot.day_of_week == 0,
         )
     )
-    db_session.add(
-        models.ClassAvailability(
-            organization_id=seed.base.organization.id,
-            class_id=seed.second_class.id,
-            timeslot_id=monday.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
-        )
-    )
-    await db_session.commit()
+    await _submit_class_grid(db_session, seed.base.organization.id, seed.second_class, monday.id)
 
     bundle = await load_snapshot(
         db_session,

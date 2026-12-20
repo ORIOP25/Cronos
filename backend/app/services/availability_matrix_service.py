@@ -1,31 +1,35 @@
-"""Availability matrix inspection (pure read-only) and repair (explicit transactional mutation)."""
+"""Availability readers: which timeslots a submitted teacher or class left blank (W05).
+
+A resource that has not submitted its availability is free everywhere, so it never
+appears here. A submitted resource is blank on every timeslot without a row, in
+every week (a timeslot marked in either alternation week is not blank).
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import defaultdict
+from collections.abc import Collection
+from typing import Literal
 
-import structlog
-from sqlalchemy import Select, exists, func, literal, or_, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Availability,
+    Class,
+    ClassAvailability,
     MembershipLifecycleStatus,
     OrganizationMembership,
-    PreferenceLevel,
     Teacher,
     Timeslot,
 )
 from app.services import grid_version_service
 
-logger = structlog.get_logger(__name__)
-
 
 async def _effective_timeslot_ids(
     db: AsyncSession,
     organization_id: int,
-    timeslot_ids: list[int] | set[int] | None,
+    timeslot_ids: Collection[int] | None,
 ) -> list[int]:
     """Explicit ids win; otherwise use the blocks of the visible grid version."""
     if timeslot_ids is not None:
@@ -38,7 +42,7 @@ async def _effective_timeslot_ids(
     return [slot.id for slot in resolved.blocks]
 
 
-def _teaching_member_ids(organization_id: int, teacher_ids: list[int] | set[int] | None) -> Select:
+def _teaching_member_ids(organization_id: int, teacher_ids: Collection[int] | None) -> Select:
     """Teachers whose membership is active and allowed to teach."""
     query = (
         select(Teacher.id)
@@ -58,109 +62,44 @@ def _teaching_member_ids(organization_id: int, teacher_ids: list[int] | set[int]
     return query
 
 
-async def _timeslot_ids_query(
-    db: AsyncSession, organization_id: int, timeslot_ids: list[int] | set[int] | None
-) -> Select:
-    return select(Timeslot.id).where(
-        Timeslot.organization_id == organization_id,
-        Timeslot.id.in_(await _effective_timeslot_ids(db, organization_id, timeslot_ids)),
+async def blank_slots_by_resource(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    resource: Literal["teacher", "class"],
+    timeslot_ids: Collection[int],
+    resource_ids: Collection[int] | None = None,
+) -> dict[int, frozenset[int]]:
+    """Map each submitted teacher or class to its blank timeslots among ``timeslot_ids``."""
+    owner, flag, table, owner_column = (
+        (Teacher, Teacher.availability_submitted, Availability, Availability.teacher_id)
+        if resource == "teacher"
+        else (Class, Class.availability_submitted, ClassAvailability, ClassAvailability.class_id)
     )
-
-
-@dataclass(frozen=True)
-class AvailabilityAnomaly:
-    teacher_id: int
-    timeslot_id: int
-
-
-@dataclass(frozen=True)
-class AvailabilityMatrixInspection:
-    matrix: dict[tuple[int, int], int]  # (teacher_id, timeslot_id) -> score
-    anomalies: list[AvailabilityAnomaly]
-
-    def get_score(self, teacher_id: int, timeslot_id: int) -> int:
-        return self.matrix.get((teacher_id, timeslot_id), PreferenceLevel.NEUTRAL.value)
+    submitted_query = select(owner.id).where(
+        owner.organization_id == organization_id, flag.is_(True)
+    )
+    if resource_ids is not None:
+        submitted_query = submitted_query.where(owner.id.in_(resource_ids))
+    submitted_ids = set(await db.scalars(submitted_query))
+    if not submitted_ids:
+        return {}
+    marked: dict[int, set[int]] = defaultdict(set)
+    rows = await db.execute(
+        select(owner_column, table.timeslot_id).where(
+            table.organization_id == organization_id,
+            owner_column.in_(submitted_ids),
+            table.timeslot_id.in_(timeslot_ids),
+        )
+    )
+    for resource_id, timeslot_id in rows.all():
+        marked[resource_id].add(timeslot_id)
+    all_slots = set(timeslot_ids)
+    return {rid: frozenset(all_slots - marked[rid]) for rid in submitted_ids}
 
 
 class AvailabilityMatrixInspector:
-    """
-    Pure read-only inspector for teacher-timeslot availability.
-    Missing database rows are synthesized in-memory as PreferenceLevel.NEUTRAL (1).
-    ZERO database writes, flushes, or commits.
-    """
-
-    @classmethod
-    async def inspect(
-        cls,
-        db: AsyncSession,
-        *,
-        organization_id: int,
-        teacher_ids: list[int] | set[int] | None = None,
-        timeslot_ids: list[int] | set[int] | None = None,
-    ) -> AvailabilityMatrixInspection:
-        # 1. Fetch active teachers of the org
-        t_stmt = (
-            select(Teacher.id)
-            .join(
-                OrganizationMembership,
-                OrganizationMembership.id == Teacher.organization_membership_id,
-            )
-            .where(
-                Teacher.organization_id == organization_id,
-                OrganizationMembership.organization_id == organization_id,
-                OrganizationMembership.lifecycle_status == MembershipLifecycleStatus.active,
-                OrganizationMembership.can_teach.is_(True),
-            )
-        )
-        if teacher_ids is not None:
-            t_stmt = t_stmt.where(Teacher.id.in_(teacher_ids))
-        t_result = await db.execute(t_stmt)
-        valid_teacher_ids = set(t_result.scalars().all())
-
-        # 2. Fetch active timeslots of the org (visible version when unspecified)
-        effective_ids = await _effective_timeslot_ids(db, organization_id, timeslot_ids)
-        ts_result = await db.execute(
-            select(Timeslot.id).where(
-                Timeslot.organization_id == organization_id,
-                Timeslot.id.in_(effective_ids),
-            )
-        )
-        valid_timeslot_ids = set(ts_result.scalars().all())
-
-        if not valid_teacher_ids or not valid_timeslot_ids:
-            return AvailabilityMatrixInspection(matrix={}, anomalies=[])
-
-        # 3. Fetch persisted availability rows
-        av_stmt = select(
-            Availability.teacher_id, Availability.timeslot_id, Availability.score
-        ).where(
-            Availability.organization_id == organization_id,
-            Availability.teacher_id.in_(valid_teacher_ids),
-            Availability.timeslot_id.in_(valid_timeslot_ids),
-        )
-        av_result = await db.execute(av_stmt)
-        persisted = {(r.teacher_id, r.timeslot_id): r.score for r in av_result.all()}
-
-        # 4. Build full matrix and track missing cells as anomalies
-        matrix: dict[tuple[int, int], int] = {}
-        anomalies: list[AvailabilityAnomaly] = []
-
-        for tid in valid_teacher_ids:
-            for tsid in valid_timeslot_ids:
-                if (tid, tsid) in persisted:
-                    matrix[(tid, tsid)] = persisted[(tid, tsid)]
-                else:
-                    matrix[(tid, tsid)] = PreferenceLevel.NEUTRAL.value
-                    anomalies.append(AvailabilityAnomaly(teacher_id=tid, timeslot_id=tsid))
-
-        if anomalies:
-            logger.info(
-                "availability_matrix_missing_cells_synthesized",
-                organization_id=organization_id,
-                anomalies_count=len(anomalies),
-            )
-
-        return AvailabilityMatrixInspection(matrix=matrix, anomalies=anomalies)
+    """Read-only checks over teacher availability. ZERO writes."""
 
     @classmethod
     async def fully_impossible_teacher_ids(
@@ -168,77 +107,26 @@ class AvailabilityMatrixInspector:
         db: AsyncSession,
         *,
         organization_id: int,
-        teacher_ids: list[int] | set[int] | None = None,
-        timeslot_ids: list[int] | set[int] | None = None,
+        teacher_ids: Collection[int] | None = None,
+        timeslot_ids: Collection[int] | None = None,
     ) -> set[int]:
-        teachers = _teaching_member_ids(organization_id, teacher_ids).subquery("teachers")
-        timeslots = (await _timeslot_ids_query(db, organization_id, timeslot_ids)).subquery(
-            "timeslots"
-        )
-        possible_slot = (
-            select(literal(1))
-            .select_from(timeslots)
-            .outerjoin(
-                Availability,
-                (Availability.organization_id == organization_id)
-                & (Availability.teacher_id == teachers.c.id)
-                & (Availability.timeslot_id == timeslots.c.id),
-            )
-            .where(
-                or_(
-                    Availability.id.is_(None),
-                    Availability.score != PreferenceLevel.IMPOSSIBLE.value,
+        """Active teachers that submitted a grid with no mark on any given timeslot."""
+        all_slots = set(await _effective_timeslot_ids(db, organization_id, timeslot_ids))
+        existing = set(
+            await db.scalars(
+                select(Timeslot.id).where(
+                    Timeslot.organization_id == organization_id, Timeslot.id.in_(all_slots)
                 )
             )
-            .correlate(teachers)
         )
-        impossible_rows = await db.scalars(select(teachers.c.id).where(~exists(possible_slot)))
-        return set(impossible_rows.all())
-
-
-class AvailabilityMatrixRepairService:
-    """
-    Explicit transactional repair for missing availability rows.
-    Inserts missing (teacher, timeslot) cells as NEUTRAL with ON CONFLICT DO NOTHING.
-    Never commits; only flushes.
-    """
-
-    @classmethod
-    async def repair(
-        cls,
-        db: AsyncSession,
-        *,
-        organization_id: int,
-        teacher_ids: list[int] | set[int] | None = None,
-        timeslot_ids: list[int] | set[int] | None = None,
-    ) -> int:
-        valid_teachers = _teaching_member_ids(organization_id, teacher_ids).subquery(
-            "valid_teachers"
+        if not existing:
+            return set()
+        teachers = set(await db.scalars(_teaching_member_ids(organization_id, teacher_ids)))
+        blank = await blank_slots_by_resource(
+            db,
+            organization_id,
+            resource="teacher",
+            timeslot_ids=existing,
+            resource_ids=teachers,
         )
-        valid_timeslots = (await _timeslot_ids_query(db, organization_id, timeslot_ids)).subquery(
-            "valid_timeslots"
-        )
-
-        candidate_rows = select(
-            literal(organization_id).label("organization_id"),
-            valid_teachers.c.id.label("teacher_id"),
-            valid_timeslots.c.id.label("timeslot_id"),
-            literal(PreferenceLevel.NEUTRAL.value).label("score"),
-        ).select_from(valid_teachers.join(valid_timeslots, literal(True)))
-        insert_stmt = (
-            pg_insert(Availability)
-            .from_select(["organization_id", "teacher_id", "timeslot_id", "score"], candidate_rows)
-            .on_conflict_do_nothing(index_elements=["organization_id", "teacher_id", "timeslot_id"])
-        )
-        inserted_rows = insert_stmt.returning(Availability.id).cte("inserted_availability")
-        result = await db.scalar(select(func.count()).select_from(inserted_rows))
-        await db.flush()
-        inserted_count = int(result or 0)
-
-        if inserted_count:
-            logger.warning(
-                "availability_matrix_integrity_repaired",
-                organization_id=organization_id,
-                repaired_count=inserted_count,
-            )
-        return inserted_count
+        return {teacher_id for teacher_id, slots in blank.items() if slots == existing}

@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app import models, schemas
 from app.api import deps
@@ -110,12 +110,13 @@ async def test_proposal_creates_pending_version_and_pinned_v1_job(db_session):
     published_ids = sorted(block.id for block in published_blocks)
     first_block = published_blocks[0]
     teacher = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    teacher.availability_submitted = True
     db_session.add(
         models.Availability(
             organization_id=seed.organization.id,
             teacher_id=teacher.id,
             timeslot_id=first_block.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            score=2,
         )
     )
     db_session.add(
@@ -173,7 +174,7 @@ async def test_proposal_creates_pending_version_and_pinned_v1_job(db_session):
             )
         )
     ).all()
-    assert [row.score for row in copied_availability] == [models.PreferenceLevel.IMPOSSIBLE.value]
+    assert [row.score for row in copied_availability] == [2]
     copied_constraint = await db_session.scalar(
         select(models.Constraint).where(
             models.Constraint.organization_id == seed.organization.id,
@@ -193,12 +194,13 @@ async def test_proposal_requires_decisions_for_moved_associations(db_session):
         )
     )[0]
     teacher = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    teacher.availability_submitted = True
     db_session.add(
         models.Availability(
             organization_id=seed.organization.id,
             teacher_id=teacher.id,
             timeslot_id=block.id,
-            score=models.PreferenceLevel.IMPOSSIBLE.value,
+            score=2,
         )
     )
     await db_session.flush()
@@ -691,12 +693,7 @@ async def _first_published_class_block(db_session, seed, *, score):
             db_session, seed.organization.id, published.id
         )
     )[0]
-    # Regeneration seeds neutral teacher rows; drop them so the block is class-only.
-    await db_session.execute(
-        delete(models.Availability).where(
-            models.Availability.organization_id == seed.organization.id
-        )
-    )
+    seed.class_.availability_submitted = True
     db_session.add(
         models.ClassAvailability(
             organization_id=seed.organization.id,
@@ -725,9 +722,7 @@ async def _new_version_class_rows(db_session, seed, grid_version_id):
 
 async def test_proposal_copies_class_availability_with_copy(db_session):
     seed = await _published_grid_org(db_session)
-    block = await _first_published_class_block(
-        db_session, seed, score=models.PreferenceLevel.IMPOSSIBLE.value
-    )
+    block = await _first_published_class_block(db_session, seed, score=2)
 
     payload = _bulk(slot_duration_minutes=55, break_duration_minutes=5)
     preview = await grid_change_service.preview_grid_change(
@@ -737,9 +732,7 @@ async def test_proposal_copies_class_availability_with_copy(db_session):
         item for item in preview.affected_availabilities if item.current_timeslot_id == block.id
     )
     assert entry.requires_decision is True
-    assert entry.classes == [
-        {"class_id": seed.class_.id, "score": models.PreferenceLevel.IMPOSSIBLE.value}
-    ]
+    assert entry.classes == [{"class_id": seed.class_.id, "score": 2}]
 
     with pytest.raises(grid_change_service.GridChangeError) as excinfo:
         await grid_change_service.propose_grid_change(
@@ -762,14 +755,12 @@ async def test_proposal_copies_class_availability_with_copy(db_session):
         ],
     )
     copied = await _new_version_class_rows(db_session, seed, response.grid_version_id)
-    assert [row.score for row in copied] == [models.PreferenceLevel.IMPOSSIBLE.value]
+    assert [row.score for row in copied] == [2]
 
 
 async def test_proposal_discards_class_availability_when_decided(db_session):
     seed = await _published_grid_org(db_session)
-    block = await _first_published_class_block(
-        db_session, seed, score=models.PreferenceLevel.AVOID.value
-    )
+    block = await _first_published_class_block(db_session, seed, score=0)
 
     _, response = await _propose(
         db_session,

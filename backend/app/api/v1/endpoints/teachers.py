@@ -24,7 +24,7 @@ def _require_teacher_profile(current_user: deps.Actor) -> int:
 
 @router.get(
     "/me/availability",
-    response_model=list[schemas.AvailabilitySelfRead],
+    response_model=schemas.TeacherAvailabilityRead,
     responses={403: {"description": "Sem permissões"}, 404: {"description": TEACHER_NOT_FOUND_MSG}},
 )
 async def read_my_availability(
@@ -67,7 +67,7 @@ async def read_my_presence(
 @limiter.limit("30/minute")
 async def update_my_availability(
     request: Request,
-    availability_data: schemas.WeeklyAvailabilityPayload,
+    availability_data: schemas.TeacherAvailabilityWrite,
     db: deps.DbSession,
     current_user: deps.ActiveActor,
 ):
@@ -91,7 +91,7 @@ async def update_my_availability(
 )
 async def update_teacher_availability(
     teacher_id: int,
-    availability_data: schemas.WeeklyAvailabilityPayload,
+    availability_data: schemas.TeacherAvailabilityWrite,
     db: deps.DbSession,
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
@@ -109,7 +109,7 @@ async def update_teacher_availability(
 
 @router.get(
     "/{teacher_id}/availability",
-    response_model=list[schemas.AvailabilitySelfRead],
+    response_model=schemas.TeacherAvailabilityRead,
     responses={403: {"description": "Sem permissões"}, 404: {"description": TEACHER_NOT_FOUND_MSG}},
 )
 async def read_teacher_availability(

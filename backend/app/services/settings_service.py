@@ -656,10 +656,6 @@ async def save_and_regenerate_grid(
         plan,
         changed_by_membership_id,
     )
-    if plan.changed:
-        from app.services.availability_matrix_service import AvailabilityMatrixRepairService
-
-        await AvailabilityMatrixRepairService.repair(db, organization_id=organization_id)
     await db.flush()
 
     changed = settings_changed or plan.changed or plan.configuration_changed

@@ -659,11 +659,6 @@ async def _sync_teacher_profile(
         )
         db.add(teacher)
         await db.flush()
-        from app.services.availability_matrix_service import AvailabilityMatrixRepairService
-
-        await AvailabilityMatrixRepairService.repair(
-            db, organization_id=member.organization_id, teacher_ids=[teacher.id]
-        )
         member.teacher_profile = teacher
         teacher_was_created = True
     elif not wants_teacher and teacher is not None:
