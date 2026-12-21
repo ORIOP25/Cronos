@@ -342,7 +342,10 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     last_week_by_assignment: dict[int, Any] = {}
     load_terms: dict[tuple[str, int, int], list[Any]] = defaultdict(list)
     room_set_terms: dict[tuple[frozenset[int], int], list[Any]] = defaultdict(list)
-    week_iso_weeks: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
+    role_load_terms: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
+    has_role_cap = snapshot is not None and any(
+        not role.protected for role in snapshot.teacher_roles
+    )
     max_week = max((week for _, _, groups in demands for week, _ in groups), default=0)
     for assignment, remaining, groups in demands:
         if monotonic() >= deadline:
@@ -365,9 +368,29 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
-            week_iso_weeks[(assignment.teacher_id, week)].update(
-                iso_week_of(period.school_date) for period in rows
-            )
+            if has_role_cap:
+                iso_rows: dict[tuple[int, int], list[Period]] = defaultdict(list)
+                for period in rows:
+                    iso_rows[iso_week_of(period.school_date)].append(period)
+                if len(iso_rows) == 1:
+                    ((iso_year, iso_week),) = iso_rows
+                    role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
+                        (duration, q[key])
+                    )
+                else:
+                    split_vars = []
+                    for (iso_year, iso_week), iso_periods in sorted(iso_rows.items()):
+                        split_var = model.NewIntVar(
+                            0,
+                            len(iso_periods),
+                            f"qiso_{assignment.assignment_id}_{week}_{duration}_"
+                            f"{iso_year}_{iso_week}",
+                        )
+                        split_vars.append(split_var)
+                        role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
+                            (duration, split_var)
+                        )
+                    model.Add(q[key] == sum(split_vars))
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
             room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
@@ -389,7 +412,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] + capacity * after <= capacity)
 
     _add_teacher_minimum_load(model, snapshot, load_terms)
-    _add_role_capacity(model, snapshot, load_terms, week_iso_weeks)
+    _add_role_capacity(model, snapshot, role_load_terms)
 
     return (
         q,
@@ -429,32 +452,33 @@ def _add_teacher_minimum_load(model, snapshot, load_terms) -> None:
         model.Add(sum(terms) == 0).OnlyEnforceIf(has_load.Not())
 
 
-def _add_role_capacity(model, snapshot, load_terms, week_iso_weeks) -> None:
-    """W22: the editable weekly load fits available minutes minus the role reserve."""
-    if snapshot is None or not snapshot.teacher_roles:
+def _add_role_capacity(model, snapshot, role_load_terms) -> None:
+    """W22: editable minutes per ISO week fit available minutes minus the role reserve."""
+    if snapshot is None or not any(not role.protected for role in snapshot.teacher_roles):
         return
-    protected_by_teacher_week: dict[tuple[int, int], int] = defaultdict(int)
+    protected_by_teacher_iso: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
     for lesson in snapshot.protected_lessons:
         assignment = snapshot.assignment_for(lesson.assignment_id)
         if assignment is None:
             continue
         teacher_id = lesson.teacher_id or assignment.teacher_id
-        week = week_index(snapshot.origin, lesson.period)
-        protected_by_teacher_week[(teacher_id, week)] += lesson.period.duration_minutes
-    for (kind, teacher_id, week), terms in sorted(load_terms.items()):
-        if kind != "teacher" or not terms:
+        protected_by_teacher_iso[(teacher_id, iso_week_of(lesson.period.school_date))] += (
+            lesson.period.duration_minutes
+        )
+    for (teacher_id, iso), terms in sorted(role_load_terms.items()):
+        if not terms:
             continue
-        iso_weeks = week_iso_weeks.get((teacher_id, week))
-        if not iso_weeks:
+        iso_year, iso_week = iso
+        cap = snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
+        if cap is None:
             continue
-        caps = [
-            snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
-            for iso_year, iso_week in sorted(iso_weeks)
-        ]
-        if any(cap is None for cap in caps):
-            continue
-        protected = protected_by_teacher_week.get((teacher_id, week), 0)
-        model.Add(sum(terms) + protected <= sum(caps))
+        protected = protected_by_teacher_iso.get((teacher_id, iso), 0)
+        budget = cap - protected
+        if budget <= 0:
+            for _duration, variable in terms:
+                model.Add(variable == 0)
+        else:
+            model.Add(sum(duration * variable for duration, variable in terms) <= budget)
 
 
 def _protected_teacher_weeks(snapshot: PlanningSnapshot) -> set[tuple[int, int]]:

@@ -953,12 +953,13 @@ class PlanningSnapshot:
             "_meetings_by_teacher_day",
             MappingProxyType({key: tuple(rows) for key, rows in meetings_by_teacher_day.items()}),
         )
-        slots_by_weekday: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        slots_by_weekday: dict[int, list[tuple[int, int, int | None]]] = defaultdict(list)
         for slot in self.grid_slots:
             slots_by_weekday[slot.day_of_week].append(
                 (
                     slot.start_local.hour * 60 + slot.start_local.minute,
                     slot.end_local.hour * 60 + slot.end_local.minute,
+                    slot.building_id,
                 )
             )
         object.__setattr__(
@@ -1093,28 +1094,37 @@ class PlanningSnapshot:
 
     def _teacher_forbidden_intervals_on(
         self, teacher_id: int, school_date: date
-    ) -> tuple[tuple[int, int], ...]:
-        """Local-minute intervals the teacher cannot teach on the date (W22)."""
-        intervals: list[tuple[int, int]] = []
+    ) -> tuple[tuple[int, int, int | None], ...]:
+        """Local-minute intervals the teacher cannot teach on the date (W22).
+
+        Building-scoped unavailability keeps its building; teacher-wide facts
+        (own lunch, protected role slots, meetings) apply to every building.
+        """
+        intervals: list[tuple[int, int, int | None]] = []
         for row in self.hard_unavailable_on(UnavailableResource.TEACHER, teacher_id, school_date):
             intervals.append(
                 (
                     row.period.start_local.hour * 60 + row.period.start_local.minute,
                     row.period.end_local.hour * 60 + row.period.end_local.minute,
+                    row.period.building_id,
                 )
             )
-        intervals.extend(self.teacher_lunch_intervals(teacher_id, school_date))
+        intervals.extend(
+            (start, end, None)
+            for start, end in self.teacher_lunch_intervals(teacher_id, school_date)
+        )
         for slot in self.protected_role_slots_for(teacher_id):
             if slot.applies_on(school_date):
-                intervals.append(slot.interval)
+                start, end = slot.interval
+                intervals.append((start, end, None))
         for meeting in self.teacher_meetings_on(teacher_id, school_date):
-            intervals.append(meeting.interval)
+            start, end = meeting.interval
+            intervals.append((start, end, None))
         return tuple(intervals)
 
     def teacher_available_minutes(self, teacher_id: int, iso_year: int, iso_week: int) -> int:
         """Union of grid minutes in the ISO week that the teacher may teach (W22)."""
         return role_available_minutes(
-            teacher_id,
             iso_year,
             iso_week,
             grid_intervals_by_weekday=self._grid_intervals_by_weekday,

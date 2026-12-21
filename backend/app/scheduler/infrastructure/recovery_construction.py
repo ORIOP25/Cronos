@@ -288,6 +288,7 @@ class _RecoveryPass:
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+        self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
         self.protected_intervals: dict[tuple, set[tuple[int, int]]] = defaultdict(set)
         self.selections: dict[int, list[tuple[Period, int, int]]] = defaultdict(list)
         self.protected_ids = {row.lesson_id for row in self.snapshot.protected_lessons}
@@ -474,6 +475,13 @@ class _RecoveryPass:
                 class_id, period.school_date, period.start_local, period.end_local
             )
 
+    def teaching_cap(self, teacher_id: int, period: Period) -> int | None:
+        week = iso_week_of(period.school_date)
+        key = (teacher_id, week)
+        if key not in self._weekly_cap_cache:
+            self._weekly_cap_cache[key] = self.snapshot.weekly_teaching_cap(teacher_id, *week)
+        return self._weekly_cap_cache[key]
+
     def free_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
         school_date = period.school_date
         lunch = self.snapshot.lunch_rule
@@ -495,7 +503,7 @@ class _RecoveryPass:
             for row in self.busy[teacher_key]
         ):
             return ()
-        cap = self.snapshot.teaching_cap_for_period(assignment.teacher_id, period)
+        cap = self.teaching_cap(assignment.teacher_id, period)
         if cap is not None and (
             self._teacher_week_minutes[(assignment.teacher_id, iso_week_of(school_date))]
             + period.duration_minutes

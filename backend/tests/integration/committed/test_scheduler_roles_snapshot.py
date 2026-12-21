@@ -7,7 +7,7 @@ diagnostics exclude candidates with `role` and `meeting` reasons (F3-R14, F3-R15
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -22,6 +22,7 @@ from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
+    SchedulerLessonLogV1,
     SchedulerLessonV1,
 )
 from app.scheduler.infrastructure.operations import record_lesson_log
@@ -30,6 +31,7 @@ from app.services.scheduler_fingerprint_service import SchedulerFingerprintServi
 from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import (
     MOMENT,
+    add_lesson,
     seed_generatable_school,
     seed_published_baseline,
 )
@@ -352,7 +354,7 @@ async def _occurrence_school(db_session, *, suffix: str):
         module_minutes=100,
     )
     await db_session.commit()
-    await seed_published_baseline(db_session, seed)
+    version = await seed_published_baseline(db_session, seed)
     lesson = await db_session.scalar(
         select(SchedulerLessonV1)
         .where(SchedulerLessonV1.organization_id == seed.organization.id)
@@ -409,12 +411,18 @@ async def _occurrence_school(db_session, *, suffix: str):
         planning_relevant=True,
     )
     await db_session.commit()
-    return seed, lesson, teacher
+    return seed, version, lesson, teacher, assignment
 
 
-async def _candidate_diagnostics(db_session, seed) -> tuple[dict, dict]:
+async def _candidate_diagnostics(
+    db_session, seed, *, lesson_db_id: int | None = None
+) -> tuple[dict, dict]:
     page = await occurrences_v1.list_occurrences(db_session, seed.organization.id)
-    item = page["items"][0]
+    item = (
+        next(row for row in page["items"] if row["lesson_db_id"] == lesson_db_id)
+        if lesson_db_id is not None
+        else page["items"][0]
+    )
     diagnostics = await occurrences_v1.get_substitute_diagnostics(
         db_session, seed.organization.id, item["id"]
     )
@@ -429,7 +437,9 @@ def _lesson_local_times(lesson: SchedulerLessonV1, timezone: str) -> tuple[time,
 
 
 async def test_f3_r15_meeting_excludes_the_participating_substitute(db_session):
-    seed, lesson, teacher = await _occurrence_school(db_session, suffix="_meeting")
+    seed, _version, lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix="_meeting"
+    )
     diagnostics, candidate = await _candidate_diagnostics(db_session, seed)
     assert candidate["teacher_id"] == teacher.id
     assert candidate["eligible"] is True
@@ -454,7 +464,9 @@ async def test_f3_r15_meeting_excludes_the_participating_substitute(db_session):
 
 
 async def test_protected_role_slot_excludes_the_substitute_with_role_reason(db_session):
-    seed, lesson, teacher = await _occurrence_school(db_session, suffix="_slot")
+    seed, _version, lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix="_slot"
+    )
     start, end = _lesson_local_times(lesson, seed.year.timezone)
     role_type = await _role_type(db_session, seed.organization.id, name="Direção", code="D")
     role = models.TeacherRole(
@@ -500,7 +512,9 @@ async def test_protected_role_slot_excludes_the_substitute_with_role_reason(db_s
 
 
 async def test_weekly_role_capacity_excludes_the_substitute_with_role_reason(db_session):
-    seed, _lesson, teacher = await _occurrence_school(db_session, suffix="_cap")
+    seed, _version, _lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix="_cap"
+    )
     role_type = await _role_type(
         db_session, seed.organization.id, name="Direção de curso", code="DC"
     )
@@ -519,3 +533,206 @@ async def test_weekly_role_capacity_excludes_the_substitute_with_role_reason(db_
 
     assert candidate["eligible"] is False
     assert {row["code"] for row in candidate["exclusions"]} == {"role"}
+
+
+def _local_utc_interval(
+    school_date: date, start: time, end: time, timezone: str
+) -> tuple[datetime, datetime]:
+    zone = ZoneInfo(timezone)
+    return (
+        datetime.combine(school_date, start, tzinfo=zone).astimezone(UTC),
+        datetime.combine(school_date, end, tzinfo=zone).astimezone(UTC),
+    )
+
+
+async def test_occurrence_role_cap_does_not_double_count_joint_lesson_siblings(db_session):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_joint_siblings"
+    )
+    organization_id = seed.organization.id
+    role_type = await _role_type(db_session, organization_id, name="Direção de turma", code="DT")
+    db_session.add(
+        models.OrganizationGridSettings(
+            organization_id=organization_id,
+            role_weeks_per_year=40,
+            role_margin_percent=100,
+        )
+    )
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=1600,
+            protected=False,
+        )
+    )
+    second_class = models.Class(
+        organization_id=organization_id,
+        name="Turma conjunta S15",
+        size=20,
+        start_year=seed.class_.start_year,
+        end_year=seed.class_.end_year,
+        grade_level=seed.class_.grade_level,
+        course_id=seed.course.id,
+        building_id=seed.class_.building_id,
+    )
+    db_session.add(second_class)
+    await db_session.flush()
+    second_assignment = CurricularAssignment(
+        organization_id=organization_id,
+        school_year_id=seed.year.id,
+        class_id=second_class.id,
+        subject_id=assignment.subject_id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(second_assignment)
+    await db_session.flush()
+    start, end = _local_utc_interval(
+        lesson.school_date, time(11, 0), time(11, 50), seed.year.timezone
+    )
+    for sibling_assignment_id in (assignment.id, second_assignment.id):
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="joint-candidate-sibling",
+            school_date=lesson.school_date,
+            start=start,
+            end=end,
+            room_id=seed.room.id,
+            assignment_id=sibling_assignment_id,
+        )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    # Available week: Monday and Tuesday 50 minutes = 100; margin 100% -> cap 100.
+    # The two joint sibling rows are one 50-minute lesson; with the 50-minute
+    # proposed lesson the week uses exactly 100 minutes and must stay eligible.
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+
+async def test_occurrence_role_cap_counts_an_active_substitute_block(db_session):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_active_block"
+    )
+    organization_id = seed.organization.id
+    _diagnostics, baseline = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+    assert baseline["eligible"] is True
+    role_type = await _role_type(db_session, organization_id, name="Direção de curso", code="DC")
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=1600,
+            protected=False,
+        )
+    )
+    slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(models.Timeslot.organization_id == organization_id)
+        .order_by(models.Timeslot.id)
+    )
+    assert slot is not None
+    block_date = lesson.school_date + timedelta(days=1)
+    source_start, source_end = _local_utc_interval(
+        block_date, time(11, 0), time(11, 50), seed.year.timezone
+    )
+    source = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="block-source",
+        school_date=block_date,
+        start=source_start,
+        end=source_end,
+        room_id=seed.room.id,
+    )
+    await record_lesson_log(
+        db_session,
+        organization_id,
+        membership_id=seed.membership.id,
+        lesson_id=source.id,
+        status="OCCURRENCE",
+        summary="Aula substituída.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    log_id = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id == source.id,
+        )
+    )
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=log_id,
+            substitute_curricular_assignment_id=assignment.id,
+            date=block_date,
+            timeslot_id=slot.id,
+            room_id=seed.room.id,
+            class_id=seed.class_.id,
+            teacher_id=teacher.id,
+            subject_id=assignment.subject_id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    # Reserve 20 (80 cap); the active block (50) plus the proposal (50) exceeds it.
+    assert candidate["eligible"] is False
+    assert "role" in {row["code"] for row in candidate["exclusions"]}
+
+
+async def test_occurrence_role_cap_counts_hard_teacher_constraints(db_session):
+    seed, _version, lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix="_constraint"
+    )
+    organization_id = seed.organization.id
+    _diagnostics, baseline = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+    assert baseline["eligible"] is True
+    role_type = await _role_type(db_session, organization_id, name="Direção", code="D")
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=1600,
+            protected=False,
+        )
+    )
+    start, end = _lesson_local_times(lesson, seed.year.timezone)
+    slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == lesson.school_date.weekday(),
+            models.Timeslot.start_time == start,
+            models.Timeslot.end_time == end,
+        )
+    )
+    assert slot is not None
+    db_session.add(
+        models.Constraint(
+            organization_id=organization_id,
+            rule_type=models.ConstraintType.teacher_unavailable,
+            teacher_id=teacher.id,
+            timeslot_id=slot.id,
+        )
+    )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    # The constraint blocks the 50-minute slot: available 50 - reserve 20 = cap 30,
+    # so the 50-minute proposal cannot fit.
+    assert candidate["eligible"] is False
+    assert "role" in {row["code"] for row in candidate["exclusions"]}

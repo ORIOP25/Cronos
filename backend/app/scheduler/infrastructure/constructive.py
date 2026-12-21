@@ -681,6 +681,7 @@ class _ConstructionPass:
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+        self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
         self.preview_buildings: list[tuple[Period, int | None]] = []
         self.weekly_pattern: dict[tuple, tuple[int, int]] = {}
         # Weighted weekly stability compares with the previous teaching day, as the metric
@@ -832,6 +833,13 @@ class _ConstructionPass:
             period.duration_minutes
         )
 
+    def teaching_cap(self, teacher_id: int, period: Period) -> int | None:
+        week = iso_week_of(period.school_date)
+        key = (teacher_id, week)
+        if key not in self._weekly_cap_cache:
+            self._weekly_cap_cache[key] = self.snapshot.weekly_teaching_cap(teacher_id, *week)
+        return self._weekly_cap_cache[key]
+
     def ready(self, identity: int, period: Period) -> bool:
         """All predecessor units are finished before the period (WBS 3.3.2)."""
         return _predecessors_ready(
@@ -917,7 +925,7 @@ class _ConstructionPass:
             for occupied in booked(key)
         ):
             return ()
-        cap = self.snapshot.teaching_cap_for_period(assignment.teacher_id, period)
+        cap = self.teaching_cap(assignment.teacher_id, period)
         if cap is not None:
             week = iso_week_of(school_date)
             used = self._teacher_week_minutes[(assignment.teacher_id, week)]

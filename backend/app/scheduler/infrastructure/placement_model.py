@@ -761,7 +761,7 @@ def _add_role_capacity(
 ) -> None:
     """One linear weekly cap per (teacher, ISO week) with non-protected roles (W22)."""
     snapshot = state.snapshot
-    if not snapshot.teacher_roles:
+    if not any(not role.protected for role in snapshot.teacher_roles):
         return
     protected_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
     for lesson in snapshot.protected_lessons:
@@ -772,11 +772,13 @@ def _add_role_capacity(
         protected_minutes[(teacher_id, iso_week_of(lesson.period.school_date))] += (
             lesson.period.duration_minutes
         )
-    terms_by_teacher_week: dict[tuple[int, tuple[int, int]], list[Any]] = defaultdict(list)
+    terms_by_teacher_week: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(
+        list
+    )
     for (assignment_id, period), variable in state.x.items():
         assignment = state.assignment_by_id[assignment_id]
         terms_by_teacher_week[(assignment.teacher_id, iso_week_of(period.school_date))].append(
-            period.duration_minutes * variable
+            (period.duration_minutes, variable)
         )
     for (teacher_id, (iso_year, iso_week)), terms in sorted(terms_by_teacher_week.items()):
         cap = snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
@@ -784,7 +786,12 @@ def _add_role_capacity(
             continue
         protected = protected_minutes.get((teacher_id, (iso_year, iso_week)), 0)
         used = role_usage.get((teacher_id, (iso_year, iso_week)), 0)
-        state.model.Add(sum(terms) + protected + used <= cap)
+        budget = cap - protected - used
+        if budget <= 0:
+            for _duration, variable in terms:
+                state.model.Add(variable == 0)
+        else:
+            state.model.Add(sum(duration * variable for duration, variable in terms) <= budget)
 
 
 def _absolute_minutes(snapshot: PlanningSnapshot, period: Period) -> tuple[int, int]:
@@ -2257,9 +2264,12 @@ def solve_placement(
     global_stop = STOP_OPTIMAL
     incomplete = False
     optimize_room_continuity = len(scopes) == 1 and not stop_at_first_complete
-    if snapshot.teacher_roles:
-        # Ascending order carries the role-cap usage of the earlier part of an ISO
-        # week that straddles two week windows; legacy schools keep their order.
+    has_role_cap = any(not role.protected for role in snapshot.teacher_roles)
+    if has_role_cap:
+        # ponytail: forward greedy role_usage across week windows that straddle an
+        # ISO week can pick an earlier selection that starves a later window in the
+        # same ISO week; search retries other distributions. Upgrade to shared
+        # ISO-week variables across windows if a school hits that ceiling.
         ordered_scopes = sorted(
             scopes, key=lambda row: (row.week is None, row.week if row.week is not None else 0)
         )
@@ -2269,7 +2279,7 @@ def solve_placement(
     reserve = min(2.0, max(0.0, deadline - start) * 0.1)
 
     def remember_role_usage(selections: Mapping[int, Sequence]) -> None:
-        if not snapshot.teacher_roles:
+        if not has_role_cap:
             return
         assignments = {row.assignment_id: row for row in snapshot.assignments}
         for assignment_id, rows in selections.items():
@@ -2301,8 +2311,20 @@ def solve_placement(
                 break
             window_deadline = now + remaining / (len(ordered_scopes) - index)
             scope_salt = _lunch_cache_salt(snapshot, cache_salt)
-            if snapshot.teacher_roles:
-                scope_salt = f"{scope_salt}|role_usage:{sorted(role_usage.items())}"
+            if has_role_cap:
+                scope_weeks = {
+                    (row.assignment.teacher_id, iso_week_of(period.school_date))
+                    for row in scope.assignments.values()
+                    for period in row.periods
+                }
+                relevant_usage = tuple(
+                    sorted(
+                        (key, value)
+                        for key, value in role_usage.items()
+                        if key in scope_weeks and value
+                    )
+                )
+                scope_salt = f"{scope_salt}|role_usage:{relevant_usage}"
             cache_key = _scope_cache_key(scope, scope_salt)
             cached = cache.get(cache_key)
             if (
@@ -2332,7 +2354,11 @@ def solve_placement(
                 )
             build_start = monotonic()
             diagnostics.phase_started("PLACEMENT", window=scope.week)
-            state = _build_scope_state(snapshot, scope, role_usage)
+            state = (
+                _build_scope_state(snapshot, scope, role_usage)
+                if role_usage
+                else _build_scope_state(snapshot, scope)
+            )
             diagnostics.model_built("PLACEMENT", state.model, window=scope.week)
             statistics["build_ms"] += int((monotonic() - build_start) * 1000)
             statistics["variables"] += len(state.model.Proto().variables)

@@ -781,6 +781,7 @@ class SchedulerFingerprintService:
                     )
                     .where(
                         models.TeacherRoleSlot.organization_id == organization_id,
+                        models.TeacherRole.protected.is_(True),
                     )
                     .order_by(
                         models.TeacherRole.teacher_id,

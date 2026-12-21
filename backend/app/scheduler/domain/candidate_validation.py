@@ -781,18 +781,30 @@ def _check_role_capacity(
     assignments: Mapping[int, Assignment],
     violations: list[ValidationViolation],
 ) -> None:
-    """Reject a teacher-week whose scheduled teaching minutes exceed the role cap."""
-    if not snapshot.teacher_roles:
+    """Reject a teacher-week whose scheduled minutes exceed the role cap.
+
+    Protected or already started lessons are facts: a week with no editable
+    non-started lesson is never reported, so a lowered cap cannot invalidate a
+    past/published candidate on its own.
+    """
+    if not any(not role.protected for role in snapshot.teacher_roles):
         return
+    protected_ids = frozenset(lesson.lesson_id for lesson in snapshot.protected_lessons)
     minutes: dict[tuple[int, int, int], int] = defaultdict(int)
+    checkable: set[tuple[int, int, int]] = set()
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             continue
         teacher_id = _teacher_for(lesson, assignment)
         iso_year, iso_week = iso_week_of(lesson.period.school_date)
-        minutes[(teacher_id, iso_year, iso_week)] += lesson.period.duration_minutes
+        key = (teacher_id, iso_year, iso_week)
+        minutes[key] += lesson.period.duration_minutes
+        if lesson.lesson_id not in protected_ids and not _has_started(snapshot, lesson):
+            checkable.add(key)
     for (teacher_id, iso_year, iso_week), scheduled in sorted(minutes.items()):
+        if (teacher_id, iso_year, iso_week) not in checkable:
+            continue
         cap = snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
         if cap is None or scheduled <= cap:
             continue

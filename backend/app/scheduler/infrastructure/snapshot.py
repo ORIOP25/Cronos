@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from types import MappingProxyType
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -339,8 +339,8 @@ async def load_snapshot(
         timezone_name=year.timezone,
         teacher_ids=frozenset(row.teacher_id for row in domain_assignments),
         class_ids=frozenset(class_id for row in domain_assignments for class_id in row.class_ids),
-        meeting_start=year.start_date,
-        meeting_end=year.hard_end_date,
+        meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
+        meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
     unavailable = (*loaded.hard, *operational_unavailable)
     open_debt, raw_claim_assignments = await load_open_debt(
@@ -1973,6 +1973,7 @@ async def _load_roles_and_meetings(
                 .where(
                     models.TeacherRoleSlot.organization_id == organization_id,
                     models.TeacherRoleSlot.teacher_role_id.in_([row.id for row in role_rows]),
+                    models.TeacherRole.protected.is_(True),
                 )
                 .order_by(models.TeacherRoleSlot.id)
             )
@@ -1980,17 +1981,22 @@ async def _load_roles_and_meetings(
         if role_rows
         else []
     )
-    slots = tuple(
-        ProtectedRoleSlot(
-            teacher_id=teacher_id,
-            weekday=weekday,
-            start_local=start_time,
-            end_local=end_time,
-            week=week,
-            alternation_start=alternation_starts.get(teacher_id),
+    try:
+        slots = tuple(
+            ProtectedRoleSlot(
+                teacher_id=teacher_id,
+                weekday=weekday,
+                start_local=start_time,
+                end_local=end_time,
+                week=week,
+                alternation_start=alternation_starts.get(teacher_id),
+            )
+            for teacher_id, week, weekday, start_time, end_time in slot_rows
         )
-        for teacher_id, week, weekday, start_time, end_time in slot_rows
-    )
+    except ValueError as exc:
+        raise SnapshotConfigurationError(
+            "INVALID_ROLE_SLOT", "A configuração de cargos protegidos é inválida."
+        ) from exc
     meeting_query = select(models.SchoolMeeting).where(
         models.SchoolMeeting.organization_id == organization_id
     )
@@ -2039,15 +2045,20 @@ async def _load_roles_and_meetings(
                 "INVALID_MEETING", "Existe uma reunião com um modo de participantes inválido."
             )
         for teacher_id in participants:
-            meeting_blocks.append(
-                TeacherMeeting(
-                    teacher_id=teacher_id,
-                    school_date=meeting.date,
-                    start_local=meeting.start_time,
-                    end_local=meeting.end_time,
-                    role_type_id=meeting.role_type_id,
+            try:
+                meeting_blocks.append(
+                    TeacherMeeting(
+                        teacher_id=teacher_id,
+                        school_date=meeting.date,
+                        start_local=meeting.start_time,
+                        end_local=meeting.end_time,
+                        role_type_id=meeting.role_type_id,
+                    )
                 )
-            )
+            except ValueError as exc:
+                raise SnapshotConfigurationError(
+                    "INVALID_MEETING", "A configuração de reuniões é inválida."
+                ) from exc
     meetings = tuple(
         sorted(
             meeting_blocks,

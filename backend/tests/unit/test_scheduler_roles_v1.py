@@ -6,7 +6,7 @@ the validator, both constructors and the exact annual and placement models.
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 
 from app.scheduler.application.generation import generate_complete
@@ -18,6 +18,8 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
+    Unavailability,
+    UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
@@ -39,6 +41,7 @@ from app.scheduler.infrastructure.annual_model import (
     plan_annual_quotas,
 )
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.placement_model import STATUS_COMPLETE as PLACEMENT_COMPLETE
 from app.scheduler.infrastructure.placement_model import STATUS_INFEASIBLE as PLACEMENT_INFEASIBLE
 from app.scheduler.infrastructure.placement_model import solve_placement
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
@@ -447,6 +450,283 @@ def test_f3_r31_a_meeting_counts_toward_the_role_without_double_counting() -> No
             margin_percent=50,
         )
         == 60
+    )
+
+
+def test_multi_building_available_minutes_preserves_the_building_with_a_mark() -> None:
+    monday_b1 = normalize_period(ORIGIN, time(9), time(10), TZ, building_id=1)
+    monday_b2 = normalize_period(ORIGIN, time(9), time(10), TZ, building_id=2)
+    snapshot = _snapshot(
+        (_assignment(minutes=60),),
+        grid_slots=(
+            GridSlot(0, time(9), time(10), 1),
+            GridSlot(0, time(9), time(10), 2),
+        ),
+        preferred_end_date=ORIGIN,
+        hard_end_date=ORIGIN,
+        class_building_ids={10: 1},
+        room_building={301: 1},
+        building_grid={1: 1, 2: 2},
+        unavailable=(Unavailability(UnavailableResource.TEACHER, TEACHER, monday_b2),),
+    )
+
+    assert snapshot.teacher_available_minutes(TEACHER, *iso_week_of(ORIGIN)) == 60
+
+    swapped = _snapshot(
+        (_assignment(minutes=60),),
+        grid_slots=(
+            GridSlot(0, time(9), time(10), 1),
+            GridSlot(0, time(9), time(10), 2),
+        ),
+        preferred_end_date=ORIGIN,
+        hard_end_date=ORIGIN,
+        class_building_ids={10: 1},
+        room_building={301: 1},
+        building_grid={1: 1, 2: 2},
+        unavailable=(Unavailability(UnavailableResource.TEACHER, TEACHER, monday_b1),),
+    )
+    assert swapped.teacher_available_minutes(TEACHER, *iso_week_of(ORIGIN)) == 60
+
+    with_meeting = _snapshot(
+        (_assignment(minutes=60),),
+        grid_slots=(
+            GridSlot(0, time(9), time(10), 1),
+            GridSlot(0, time(9), time(10), 2),
+        ),
+        preferred_end_date=ORIGIN,
+        hard_end_date=ORIGIN,
+        teacher_meetings=(TeacherMeeting(TEACHER, ORIGIN, time(9), time(10)),),
+    )
+    assert with_meeting.teacher_available_minutes(TEACHER, *iso_week_of(ORIGIN)) == 0
+
+
+def test_non_monday_origin_role_caps_are_strictly_per_iso_week_in_annual_model() -> None:
+    tuesday = date(2026, 9, 22)
+    monday = date(2026, 9, 28)
+    periods = (
+        normalize_period(tuesday, time(9), time(10), TZ),
+        normalize_period(monday, time(9), time(10), TZ),
+    )
+    snapshot = _snapshot(
+        (_assignment(minutes=60),),
+        origin=tuesday,
+        preferred_end_date=monday,
+        hard_end_date=monday,
+        grid_slots=(GridSlot(0, time(9), time(10)), GridSlot(1, time(9), time(10))),
+        # 2400 / 40 = 60 weekly; 50% margin -> 30 reserve per ISO week.
+        teacher_roles=(_role(annual_minutes=2400),),
+    )
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(tuesday)) == 30
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(monday)) == 30
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=5)
+
+    assert plan.status == STATUS_INFEASIBLE
+
+
+def test_non_monday_origin_straddling_weeks_stay_capped_in_placement_model() -> None:
+    tuesday = date(2026, 9, 22)
+    next_tuesday = date(2026, 9, 29)
+    periods = tuple(
+        normalize_period(day, time(9), time(10), TZ)
+        for day in (tuesday, date(2026, 9, 28), next_tuesday)
+    )
+    snapshot = _snapshot(
+        (_assignment(minutes=60),),
+        origin=tuesday,
+        preferred_end_date=next_tuesday,
+        hard_end_date=next_tuesday,
+        grid_slots=(GridSlot(0, time(9), time(10)), GridSlot(1, time(9), time(10))),
+        teacher_roles=(_role(annual_minutes=4800),),
+    )
+
+    outcome = solve_placement(snapshot, periods, time_limit_seconds=5)
+
+    assert outcome.status == PLACEMENT_COMPLETE
+    assert outcome.candidate is not None
+    placed = outcome.candidate.lessons
+    assert len(placed) == 1
+    assert iso_week_of(placed[0].period.school_date) == iso_week_of(date(2026, 9, 28))
+
+
+def test_past_protected_lessons_over_a_lowered_cap_do_not_raise_role_capacity_alone() -> None:
+    monday = _period(ORIGIN, 9, 10)
+    protected = _lesson(1, monday, module_id=1, offset=0, credit=60)
+    now = datetime(2026, 9, 21, 8, 30, tzinfo=UTC)
+    snapshot = _snapshot(
+        (_assignment(minutes=60),),
+        grid_slots=(GridSlot(0, time(9), time(10)),),
+        preferred_end_date=ORIGIN,
+        hard_end_date=ORIGIN,
+        teacher_roles=(_role(annual_minutes=4800),),
+        now_utc=now,
+        protected_lessons=(protected,),
+    )
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(ORIGIN)) == 0
+
+    report = validate_candidate(snapshot, CandidateSchedule((protected,)))
+
+    assert ValidationViolationCode.ROLE_CAPACITY not in {row.code for row in report.violations}
+    assert report.valid, report.violations
+
+
+def test_an_editable_lesson_over_the_lowered_cap_still_raises_role_capacity() -> None:
+    monday = _period(ORIGIN, 9, 10)
+    tuesday = _period(ORIGIN + timedelta(days=1), 9, 10)
+    protected = _lesson(1, monday, module_id=1, offset=0, credit=60)
+    editable = _lesson(2, tuesday, module_id=1, offset=60, credit=60)
+    now = datetime(2026, 9, 21, 8, 30, tzinfo=UTC)
+    snapshot = _snapshot(
+        (_assignment(minutes=120),),
+        grid_slots=(GridSlot(0, time(9), time(10)), GridSlot(1, time(9), time(10))),
+        preferred_end_date=FRIDAY,
+        hard_end_date=HARD,
+        teacher_roles=(_role(annual_minutes=4800),),
+        now_utc=now,
+        protected_lessons=(protected,),
+    )
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(ORIGIN)) == 60
+
+    report = validate_candidate(snapshot, CandidateSchedule((protected, editable)))
+
+    violations = [
+        row for row in report.violations if row.code is ValidationViolationCode.ROLE_CAPACITY
+    ]
+    assert len(violations) == 1
+    assert violations[0].resource_id == TEACHER
+
+
+def test_placement_forces_editable_terms_to_zero_when_protected_exceeds_the_cap() -> None:
+    wednesday = date(2026, 9, 23)
+    next_monday = date(2026, 9, 28)
+    next_wednesday = date(2026, 9, 30)
+    grid_days = (0, 2)
+    grid_slots = (
+        GridSlot(0, time(9), time(10)),
+        GridSlot(0, time(10), time(11)),
+        GridSlot(0, time(11), time(12)),
+        GridSlot(2, time(9), time(10)),
+    )
+    periods = (
+        _period(ORIGIN, 9, 10),
+        _period(ORIGIN, 10, 11),
+        _period(ORIGIN, 11, 12),
+        _period(wednesday, 9, 10),
+        _period(next_monday, 9, 10),
+        _period(next_monday, 10, 11),
+        _period(next_monday, 11, 12),
+        _period(next_wednesday, 9, 10),
+    )
+    assert grid_days == (0, 2)
+    protected = (
+        _lesson(10, periods[0], module_id=1, offset=0, credit=60),
+        _lesson(11, periods[1], module_id=1, offset=60, credit=60),
+    )
+    blocked = Unavailability(
+        UnavailableResource.TEACHER,
+        TEACHER,
+        normalize_period(wednesday, time(9), time(10), TZ),
+    )
+    snapshot = _snapshot(
+        (_assignment(minutes=180),),
+        grid_slots=grid_slots,
+        preferred_end_date=next_wednesday,
+        hard_end_date=next_wednesday,
+        unavailable=(blocked,),
+        teacher_roles=(_role(annual_minutes=7200),),
+        protected_lessons=protected,
+    )
+    # Week 39: 3 Monday slots available (Wednesday blocked) -> reserve 90 -> cap 90,
+    # below the 120 protected minutes. Week 40: 4 slots -> cap 150.
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(ORIGIN)) == 90
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(next_monday)) == 150
+
+    outcome = solve_placement(snapshot, periods, time_limit_seconds=5)
+
+    assert outcome.status == PLACEMENT_COMPLETE
+    assert outcome.candidate is not None
+    editable = [row for row in outcome.candidate.lessons if row.lesson_id not in {10, 11}]
+    assert len(editable) == 1
+    assert editable[0].period.school_date in {next_monday, next_wednesday}
+    assert iso_week_of(editable[0].period.school_date) == iso_week_of(next_monday)
+    assert validate_candidate(snapshot, outcome.candidate).valid
+
+
+def test_annual_model_forces_editable_terms_to_zero_when_protected_exceeds_the_cap() -> None:
+    wednesday = date(2026, 9, 23)
+    next_monday = date(2026, 9, 28)
+    next_wednesday = date(2026, 9, 30)
+    grid_slots = (
+        GridSlot(0, time(9), time(10)),
+        GridSlot(0, time(10), time(11)),
+        GridSlot(0, time(11), time(12)),
+        GridSlot(2, time(9), time(10)),
+    )
+    periods = (
+        _period(ORIGIN, 9, 10),
+        _period(ORIGIN, 10, 11),
+        _period(ORIGIN, 11, 12),
+        _period(wednesday, 9, 10),
+        _period(next_monday, 9, 10),
+        _period(next_monday, 10, 11),
+        _period(next_monday, 11, 12),
+        _period(next_wednesday, 9, 10),
+    )
+    protected = (
+        _lesson(10, periods[0], module_id=1, offset=0, credit=60),
+        _lesson(11, periods[1], module_id=1, offset=60, credit=60),
+    )
+    blocked = Unavailability(
+        UnavailableResource.TEACHER,
+        TEACHER,
+        normalize_period(wednesday, time(9), time(10), TZ),
+    )
+    snapshot = _snapshot(
+        (_assignment(minutes=180),),
+        grid_slots=grid_slots,
+        preferred_end_date=next_wednesday,
+        hard_end_date=next_wednesday,
+        unavailable=(blocked,),
+        teacher_roles=(_role(annual_minutes=7200),),
+        protected_lessons=protected,
+    )
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=5)
+
+    assert plan.status == STATUS_FEASIBLE
+    assert plan.distribution is not None
+    assert plan.distribution.counts
+    assert all(week == 1 for _, week, _ in plan.distribution.counts)
+
+
+def test_non_yielding_minutes_rounds_up_and_sums_each_role_type() -> None:
+    roles = (
+        TeacherRole(TEACHER, 1, 1001, False),
+        TeacherRole(TEACHER, 2, 1001, False),
+        TeacherRole(TEACHER, 3, 4800, True),
+    )
+    iso_year, iso_week = iso_week_of(ORIGIN)
+
+    # 1001 / 40 = 25.025 weekly; 50% margin -> ceil(12.5125) = 13 per type.
+    assert (
+        non_yielding_minutes(
+            TEACHER, roles, (), iso_year, iso_week, weeks_per_year=40, margin_percent=50
+        )
+        == 26
+    )
+    meeting = TeacherMeeting(TEACHER, ORIGIN, time(9, 0), time(9, 5), role_type_id=1)
+    overlapping = TeacherMeeting(TEACHER, ORIGIN, time(9, 3), time(9, 10), role_type_id=1)
+    assert (
+        non_yielding_minutes(
+            TEACHER,
+            roles,
+            (meeting, overlapping),
+            iso_year,
+            iso_week,
+            weeks_per_year=40,
+            margin_percent=50,
+        )
+        == (13 - 10) + 13
     )
 
 

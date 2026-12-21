@@ -137,14 +137,6 @@ def iso_week_of(day: date) -> tuple[int, int]:
     return iso.year, iso.week
 
 
-def _overlaps_interval(first: tuple[int, int], second: tuple[int, int]) -> bool:
-    return first[0] < second[1] and second[0] < first[1]
-
-
-def interval_forbidden(interval: tuple[int, int], forbidden: Sequence[tuple[int, int]]) -> bool:
-    return any(_overlaps_interval(interval, row) for row in forbidden)
-
-
 def union_minutes(intervals: Sequence[tuple[int, int]]) -> int:
     """Total minutes of the union, merging overlapping and touching intervals."""
     total = 0
@@ -190,14 +182,20 @@ def non_yielding_minutes(
             annual_by_type[role.role_type_id] += role.annual_minutes
     if not annual_by_type:
         return None
-    meeting_minutes_by_type: dict[int, int] = defaultdict(int)
+    meeting_intervals: dict[int, dict[date, list[tuple[int, int]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     for meeting in meetings:
         if (
             meeting.teacher_id == teacher_id
             and meeting.role_type_id is not None
             and iso_week_of(meeting.school_date) == (iso_year, iso_week)
         ):
-            meeting_minutes_by_type[meeting.role_type_id] += meeting.duration_minutes
+            meeting_intervals[meeting.role_type_id][meeting.school_date].append(meeting.interval)
+    meeting_minutes_by_type = {
+        role_type_id: sum(union_minutes(intervals) for intervals in by_day.values())
+        for role_type_id, by_day in meeting_intervals.items()
+    }
     kept_fraction = Fraction(100 - margin_percent, 100)
     total = 0
     for role_type_id, annual_minutes in annual_by_type.items():
@@ -222,22 +220,36 @@ def period_forbidden(
     ) or any(meeting.teacher_id == teacher_id and meeting.overlaps(period) for meeting in meetings)
 
 
+def _interval_blocked_by_building(
+    start: int,
+    end: int,
+    building_id: int | None,
+    forbidden: Sequence[tuple[int, int, int | None]],
+) -> bool:
+    return any(
+        start < forbidden_end
+        and forbidden_start < end
+        and (building_id is None or forbidden_building is None or building_id == forbidden_building)
+        for forbidden_start, forbidden_end, forbidden_building in forbidden
+    )
+
+
 def available_minutes(
-    teacher_id: int,
     iso_year: int,
     iso_week: int,
     *,
-    grid_intervals_by_weekday: Mapping[int, Sequence[tuple[int, int]]],
+    grid_intervals_by_weekday: Mapping[int, Sequence[tuple[int, int, int | None]]],
     blocked_dates: Collection[date],
     origin: date,
     hard_end_date: date,
-    forbidden_intervals: Callable[[date], Sequence[tuple[int, int]]],
+    forbidden_intervals: Callable[[date], Sequence[tuple[int, int, int | None]]],
 ) -> int:
     """Union of the grid periods of the ISO week that are not forbidden (W22).
 
-    Periods of different buildings that overlap in time count once. A period that
-    overlaps any forbidden interval of the teacher (hard unavailability, own
-    lunch, protected role slot or meeting) cannot host a lesson and is left out.
+    Grid intervals and forbidden intervals carry the building they belong to.
+    A building-scoped unavailability only removes that building's slots; a
+    teacher-wide interval (``None``) removes every building's slot. Periods of
+    different buildings that overlap in time count once.
     """
     monday = date.fromisocalendar(iso_year, iso_week, 1)
     total = 0
@@ -249,6 +261,10 @@ def available_minutes(
         if not slots:
             continue
         forbidden = forbidden_intervals(day)
-        usable = [interval for interval in slots if not interval_forbidden(interval, forbidden)]
+        usable = [
+            (start, end)
+            for start, end, building_id in slots
+            if not _interval_blocked_by_building(start, end, building_id, forbidden)
+        ]
         total += union_minutes(usable)
     return total
