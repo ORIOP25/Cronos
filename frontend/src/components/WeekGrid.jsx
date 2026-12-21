@@ -45,7 +45,7 @@ function jointOtherClassNames(slot) {
     .join(', ')
 }
 
-function buildTooltipLines(slot) {
+function buildTooltipLines(slot, showBuilding = false) {
   const classNames = slotClassNames(slot)
   const jointNames = jointOtherClassNames(slot)
   return [
@@ -53,19 +53,20 @@ function buildTooltipLines(slot) {
     slot.teacher ? `Professor: ${slot.teacher.name}` : '',
     slot.room ? `Sala: ${slot.room.name}` : '',
     classNames ? `Turma: ${classNames}` : '',
+    showBuilding && slot.building ? `Edifício: ${slot.building.name}` : '',
     jointNames ? `Em conjunto com: ${jointNames}` : '',
     slot.hours_given == null ? '' : `Horas dadas: ${slot.hours_given}h`,
   ].filter(Boolean)
 }
 
-function buildCellTitle(slotEntries) {
+function buildCellTitle(slotEntries, showBuilding = false) {
   if (slotEntries.length <= 1) {
-    return buildTooltipLines(slotEntries[0]).join('\n')
+    return buildTooltipLines(slotEntries[0], showBuilding).join('\n')
   }
 
   const sections = slotEntries.map((entry, idx) => {
     const lessonLabel = entry.subject?.name ?? `Aula ${idx + 1}`
-    const details = buildTooltipLines(entry)
+    const details = buildTooltipLines(entry, showBuilding)
     return [`[${idx + 1}] ${lessonLabel}`, ...details].join('\n')
   })
   return sections.join('\n\n')
@@ -146,7 +147,7 @@ function getCellVisuals(slot) {
 // ---------------------------------------------------------------------------
 // SlotCell — individual table cell
 // ---------------------------------------------------------------------------
-const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, perspective }) => {
+const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, perspective, showBuilding = false }) => {
   if (!slotEntries || slotEntries.length === 0) {
     return (
       <td className="week-grid__cell week-grid__empty">
@@ -200,7 +201,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
     statusLabel = 'Ocorrência'
   }
 
-  const titleText = buildCellTitle(slotEntries)
+  const titleText = buildCellTitle(slotEntries, showBuilding)
 
   const handleOpenOperationalAction = () => {
     if (!canOpenOperationalAction) {
@@ -237,6 +238,14 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
         <span className="week-grid__secondary">
           {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
         </span>
+        {showBuilding && slot.building ? (
+          <span
+            className="badge text-bg-light week-grid__building-badge"
+            title={slot.building.name}
+          >
+            {slot.building.code || slot.building.name}
+          </span>
+        ) : null}
         {statusLabel ? (
           <span className={`week-grid__action${slot.lesson_log_status === 'COMPLETED' ? ' week-grid__action--completed' : ''}`}>
             {statusLabel}
@@ -271,8 +280,9 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
 
   const jointClassNames = jointOtherClassNames(slot)
   const ariaClassNames = showsClass ? '' : multiClassNames
+  const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}, ` : ''
   const ariaLabel = slot
-    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
+    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
     : 'Célula vazia'
 
   return (
@@ -312,6 +322,7 @@ const WeekGrid = ({
   emptyTitle = 'Sem aulas nesta seleção',
   emptyDescription = 'Escolha outra turma, professor ou semana para consultar o horário.',
   perspective = 'class',
+  showBuilding = false,
 }) => {
   const {
     slotMap,
@@ -438,6 +449,7 @@ const WeekGrid = ({
                     isOperationalEnabled={isOperationalEnabled}
                     onOpenOperationalAction={onOpenOperationalAction}
                     perspective={perspective}
+                    showBuilding={showBuilding}
                   />
                 ))}
               </tr>

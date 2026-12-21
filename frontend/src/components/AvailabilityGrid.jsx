@@ -2,6 +2,33 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { markInfo, DAY_LABELS } from '../constants'
 import { normalizeTimeLabel } from '../utils/formatUtils'
 
+export function AvailabilityBuildingTabs({ buildings = [], selectedBuildingId, onChange, disabled = false, disabledHint = '' }) {
+  if (buildings.length < 2) return null
+  return (
+    <>
+      <div role="tablist" aria-label="Edifícios" className="d-flex flex-wrap gap-2 mb-3">
+        {buildings.map((building) => {
+          const active = building.id === selectedBuildingId
+          return (
+            <button
+              key={building.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`btn btn-sm ${active ? 'btn-primary' : 'btn-outline-primary'}`}
+              disabled={disabled}
+              onClick={() => onChange(building.id)}
+            >
+              {building.name}
+            </button>
+          )
+        })}
+      </div>
+      {disabled && disabledHint ? <p className="small text-muted" role="note">{disabledHint}</p> : null}
+    </>
+  )
+}
+
 export default function AvailabilityGrid({ timeslots = [], availabilityMap, onChange, selectedMode, onFillDay, disabled = false }) {
   const [focusedId, setFocusedId] = useState(null)
   const paintSession = useRef({ active: false, lastPaintedId: null })

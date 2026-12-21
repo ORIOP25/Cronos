@@ -14,6 +14,10 @@ const hooks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
+  useClassBuildingDays: () => ({ data: [], isLoading: false }),
+  useCreateClassBuildingDay: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteClassBuildingDay: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useClassDetails: (classId) => hooks.classDetails(classId),
   useClassSubjects: (classId) => hooks.classSubjects(classId),
   useUpdateCourseClass: () => hooks.updateClass(),

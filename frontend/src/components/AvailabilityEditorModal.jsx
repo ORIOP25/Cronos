@@ -48,6 +48,7 @@ export default function AvailabilityEditorModal({
   bodyOverride,
   footerOverride,
   beforeGrid,
+  buildingTabs,
   extraPart,
   gridMessages = { failureMessage: 'A grelha não foi guardada.', savedMessage: 'A grelha ficou guardada.' },
 }) {
@@ -122,6 +123,11 @@ export default function AvailabilityEditorModal({
       <CModalBody>
         {intro && <p className="small text-muted">{intro}</p>}
         {blockMessage && <div className="mb-3"><FeedbackBanner tone="danger">{blockMessage}</FeedbackBanner></div>}
+        {buildingTabs && (
+          <div className="mb-3">
+            {typeof buildingTabs === 'function' ? buildingTabs({ isDirty: draft.isDirty || extraDirty }) : buildingTabs}
+          </div>
+        )}
         {onDate && <p className="small">Grelha válida em {onDate.split('-').reverse().join('/')}.</p>}
         {beforeGrid && <div className="mb-3">{beforeGrid}</div>}
         {bodyOverride || (

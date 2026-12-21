@@ -15,6 +15,7 @@ vi.mock('../components/WeekGrid', () => ({
 vi.mock('../components/LessonLogModal', () => ({ default: (props) => { state.modalProps = props; return null } }))
 vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: state.member }) }))
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useTimeslots: () => ({ data: [] }),
   useWeekGridVersions: () => ({ data: null }),
 }))

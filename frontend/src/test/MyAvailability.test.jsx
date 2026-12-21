@@ -29,6 +29,7 @@ vi.mock('../features/members/data', () => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useTimeslots: () => mocks.timeslots,
 }))
 

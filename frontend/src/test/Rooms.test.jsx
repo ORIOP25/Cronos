@@ -9,6 +9,7 @@ const hooks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useRooms: () => hooks.rooms(),
   useCreateRoom: () => ({ isPending: false, mutateAsync: vi.fn() }),
   useUpdateRoom: () => ({ isPending: false, mutateAsync: vi.fn() }),

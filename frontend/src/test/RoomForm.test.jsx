@@ -5,6 +5,7 @@ import RoomForm from '../components/Forms/RoomForm'
 const { useRoomTypesMock, createType } = vi.hoisted(() => ({ useRoomTypesMock: vi.fn(), createType: vi.fn() }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useRoomTypes: useRoomTypesMock,
   useCreateRoomType: () => ({ mutateAsync: createType, isPending: false }),
   useUpdateRoomType: () => ({ isPending: false }),

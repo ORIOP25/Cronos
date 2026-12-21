@@ -38,9 +38,52 @@ const JOINT_NO_COMMON_TIME = 'JOINT_NO_COMMON_TIME'
 const TEACHER_PRESENCE_RULES = 'TEACHER_PRESENCE_RULES'
 const INSUFFICIENT_TEACHER_TIME = 'INSUFFICIENT_TEACHER_TIME'
 const MODULE_WITHOUT_ACTIVE_TEACHER = 'MODULE_WITHOUT_ACTIVE_TEACHER'
+const TRAVEL_BETWEEN_BUILDINGS = 'TRAVEL_BETWEEN_BUILDINGS'
+const TEACHER_NO_MARKS_IN_BUILDING = 'TEACHER_NO_MARKS_IN_BUILDING'
+
+const SCHEDULER_DIAGNOSIS_LABELS = {
+  [TRAVEL_BETWEEN_BUILDINGS]: 'Viagem entre edifícios',
+  [TEACHER_NO_MARKS_IN_BUILDING]: 'Professor sem disponibilidade marcada num edifício',
+}
+
 const DIAGNOSIS_DESCRIPTIONS = {
   [MODULE_WITHOUT_ACTIVE_TEACHER]:
     'Há horas de módulos atribuídos a professores inativos que ficaram por colocar. Atribua um professor ativo para as poder colocar.',
+}
+
+const DIAGNOSIS_DETAILS = {
+  [TRAVEL_BETWEEN_BUILDINGS]:
+    ': o tempo de viagem entre edifícios impediu colocar algumas horas. Reveja a disponibilidade e os dias noutro edifício.',
+  [TEACHER_NO_MARKS_IN_BUILDING]:
+    ': peça ao professor que marque a disponibilidade nesse edifício.',
+}
+
+const extraDiagnosisLines = (diagnostics, codes = []) => {
+  const found = new Set()
+  for (const code of codes) {
+    if (Object.hasOwn(SCHEDULER_DIAGNOSIS_LABELS, code)) found.add(code)
+  }
+  for (const item of Array.isArray(diagnostics) ? diagnostics : []) {
+    if (item?.code && Object.hasOwn(SCHEDULER_DIAGNOSIS_LABELS, item.code)) {
+      found.add(item.code)
+    }
+  }
+  return [...found].map((code) => ({
+    code,
+    label: SCHEDULER_DIAGNOSIS_LABELS[code],
+    detail: DIAGNOSIS_DETAILS[code],
+  }))
+}
+
+const ExtraDiagnosisList = ({ lines }) => {
+  if (lines.length === 0) return null
+  return (
+    <ul className="mb-0 mt-1 ps-3">
+      {lines.map((line) => (
+        <li key={line.code}><strong>{line.label}</strong>{line.detail}</li>
+      ))}
+    </ul>
+  )
 }
 // T09: the presence estimate is shown only in these no-schedule terminal states.
 const PRESENCE_ADVISORY_STATUSES = new Set(['INFEASIBLE', 'FAILED', 'INCONCLUSIVE'])
@@ -155,6 +198,7 @@ const GenerationStatusPanel = ({ jobId }) => {
   if (status === 'SUCCEEDED') {
     const isPartial = job.result_code === 'PARTIAL'
     const inactiveCause = isPartial ? inactiveTeacherDiagnostic(job.diagnostics) : null
+    const extraLines = isPartial ? extraDiagnosisLines(job.diagnostics, [job.result_code]) : []
     return (
       <div className="mb-4">
         <FeedbackBanner tone={isPartial ? 'warning' : 'success'}>
@@ -168,6 +212,7 @@ const GenerationStatusPanel = ({ jobId }) => {
                   {DIAGNOSIS_DESCRIPTIONS[MODULE_WITHOUT_ACTIVE_TEACHER]}
                 </>
               )}
+              <ExtraDiagnosisList lines={extraLines} />
             </>
           ) : (
             <strong>{STATUS_LABELS.SUCCEEDED}</strong>
@@ -207,6 +252,7 @@ const GenerationStatusPanel = ({ jobId }) => {
       ? provenTeacherDiagnostics(job.diagnostics)
       : []
     const inactiveDiagnostic = inactiveTeacherDiagnostic(job.diagnostics)
+    const extraLines = !isStaleLike ? extraDiagnosisLines(job.diagnostics, jobCodes) : []
     return (
       <div className="mb-4" data-testid="generation-terminal">
         <FeedbackBanner tone={isStaleLike ? 'warning' : 'danger'}>
@@ -269,6 +315,7 @@ const GenerationStatusPanel = ({ jobId }) => {
               )}
             </>
           )}
+          <ExtraDiagnosisList lines={extraLines} />
           {presenceAdvisory.length > 0 && (
             <>
               {' '}

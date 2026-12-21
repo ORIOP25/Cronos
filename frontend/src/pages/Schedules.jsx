@@ -17,7 +17,7 @@ import {
   useRevokeDeadlineAuthorization,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
-import { useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
+import { useBuildings, useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCalendarEvents } from '../features/schoolConfig/data'
 import { useCurrentMember, useTeachers } from '../features/members/data'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
@@ -216,6 +216,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const { data: currentMember } = useCurrentMember()
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
+  const { data: buildings = [] } = useBuildings()
 
   // Apply URL query params for cross-navigation
   useEffect(() => {
@@ -424,6 +425,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         onOpenOperationalAction={showingProposal ? undefined : openCreateOccurrenceModal}
         internshipDays={internshipDays}
         perspective={viewMode}
+        showBuilding={buildings.length >= 2}
         fitViewport
       />
     )

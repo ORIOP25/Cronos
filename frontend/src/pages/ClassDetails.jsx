@@ -13,7 +13,11 @@ import {
 } from '@coreui/icons'
 
 import {
+  useBuildings,
+  useClassBuildingDays,
   useClassDetails,
+  useCreateClassBuildingDay,
+  useDeleteClassBuildingDay,
   useUpdateCourseClass,
   useUpdateClassProgress,
   useClassSubjects,
@@ -21,10 +25,12 @@ import {
   useRooms,
 } from '../features/catalog/data'
 import Breadcrumbs from '../components/Breadcrumbs'
+import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
 import RoomTypeBadge from '../components/RoomTypeBadge'
 import ClassAvailabilityModal from '../components/ClassAvailabilityModal'
-import { getApiErrorMessage, getClassHomeRoomErrorMessage, joinNames } from '../utils/apiErrors'
+import { DAY_LABELS } from '../constants'
+import { getApiErrorCode, getApiErrorMessage, getClassHomeRoomErrorMessage, joinNames } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatDate, formatDurationHours } from '../utils/formatUtils'
 import { TXT } from '../utils/terminology'
@@ -72,11 +78,33 @@ const homeRoomChoices = (rooms, { classSize, currentHomeRoom }) => {
  * Corpo do PATCH da turma. A sala só entra quando muda: a sala guardada que
  * ficou pequena não pode bloquear o aumento da turma (D13).
  */
-const classHeaderPayload = ({ name, size, homeRoomId, currentHomeRoomId }) => (
-  homeRoomId === currentHomeRoomId
+const classHeaderPayload = ({
+  name,
+  size,
+  homeRoomId,
+  currentHomeRoomId,
+  buildingId,
+  currentBuildingId,
+}) => ({
+  ...(buildingId !== undefined && buildingId !== currentBuildingId ? { building_id: buildingId } : {}),
+  ...(homeRoomId === currentHomeRoomId
     ? { name, size }
-    : { name, size, home_room_id: homeRoomId }
-)
+    : { name, size, home_room_id: homeRoomId }),
+})
+
+const buildingDayErrorMessage = (error) => {
+  if (getApiErrorCode(error) === 'building_day_overlap') {
+    return 'Já existe outro dia noutro edifício para esta turma e dia da semana neste período.'
+  }
+  return getApiErrorMessage(error, 'Não foi possível guardar o dia noutro edifício. Tente novamente.')
+}
+
+const buildingDayRange = (day) => {
+  if (day.valid_from && day.valid_until) return `de ${formatDate(day.valid_from)} a ${formatDate(day.valid_until)}`
+  if (day.valid_from) return `a partir de ${formatDate(day.valid_from)}`
+  if (day.valid_until) return `até ${formatDate(day.valid_until)}`
+  return ''
+}
 
 const homeRoomOptionLabel = (room, classId) => {
   const otherClasses = (room.home_classes ?? []).filter(turma => turma.id !== classId).map(turma => turma.name)
@@ -249,14 +277,34 @@ const ClassDetails = () => {
   const { data: classSubjects } = useClassSubjects(numClassId)
   const classAvailabilityQuery = useClassAvailability({ classId: numClassId })
   const { data: rooms = [], isLoading: roomsLoading, isError: roomsError, refetch: refetchRooms } = useRooms()
+  const { data: buildings = [] } = useBuildings()
+  const multiBuilding = buildings.length >= 2
+  const classBuildingDaysQuery = useClassBuildingDays(numClassId, { enabled: multiBuilding })
+  const createClassBuildingDay = useCreateClassBuildingDay()
+  const deleteClassBuildingDay = useDeleteClassBuildingDay()
   const updateClass = useUpdateCourseClass()
   const updateProgress = useUpdateClassProgress()
   const attemptScope = useAttemptScope()
 
   // --- STATE: Edição do header ---
   const [editingHeader, setEditingHeader] = useState(false)
-  const [headerForm, setHeaderForm] = useState({ name: '', size: 25, homeRoomId: AUTOMATIC_HOME_ROOM })
+  const [headerForm, setHeaderForm] = useState({
+    name: '',
+    size: 25,
+    homeRoomId: AUTOMATIC_HOME_ROOM,
+    buildingId: '',
+  })
   const [homeRoomError, setHomeRoomError] = useState('')
+
+  // --- STATE: Dias noutro edifício ---
+  const [buildingDayForm, setBuildingDayForm] = useState({
+    buildingId: '',
+    weekday: '0',
+    validFrom: '',
+    validUntil: '',
+  })
+  const [buildingDayError, setBuildingDayError] = useState('')
+  const [buildingDayToDelete, setBuildingDayToDelete] = useState(null)
 
   // --- STATE: Disponibilidade da turma ---
   const [availabilityOpen, setAvailabilityOpen] = useState(false)
@@ -300,6 +348,7 @@ const ClassDetails = () => {
       name: classData.name,
       size: classData.size,
       homeRoomId: String(classData.home_room?.id ?? AUTOMATIC_HOME_ROOM),
+      buildingId: String(classData.building_id ?? ''),
     })
     setHomeRoomError('')
     setEditingHeader(true)
@@ -320,6 +369,8 @@ const ClassDetails = () => {
       size,
       homeRoomId,
       currentHomeRoomId: classData.home_room?.id ?? null,
+      buildingId: multiBuilding && headerForm.buildingId !== '' ? Number(headerForm.buildingId) : undefined,
+      currentBuildingId: classData.building_id ?? null,
     })
 
     updateClass.mutate(
@@ -397,6 +448,51 @@ const ClassDetails = () => {
   }
 
   // ==========================================
+  //  HANDLERS: Dias noutro edifício
+  // ==========================================
+  const buildingName = (id) => buildings.find((building) => building.id === id)?.name ?? '—'
+  const classBuildingDays = classBuildingDaysQuery.data ?? []
+  const selectedBuildingDayBuildingId = buildingDayForm.buildingId === ''
+    ? String(buildings[0]?.id ?? '')
+    : String(buildingDayForm.buildingId)
+
+  const addBuildingDay = async () => {
+    const buildingId = Number(selectedBuildingDayBuildingId)
+    if (!buildingId) {
+      setBuildingDayError('Escolha um edifício.')
+      return
+    }
+    setBuildingDayError('')
+    try {
+      await createClassBuildingDay.mutateAsync({
+        classId: numClassId,
+        payload: {
+          building_id: buildingId,
+          weekday: Number(buildingDayForm.weekday),
+          valid_from: buildingDayForm.validFrom || null,
+          valid_until: buildingDayForm.validUntil || null,
+        },
+      })
+      setBuildingDayForm({ buildingId: '', weekday: '0', validFrom: '', validUntil: '' })
+      toast.success('Dia noutro edifício adicionado.')
+    } catch (error) {
+      setBuildingDayError(buildingDayErrorMessage(error))
+    }
+  }
+
+  const confirmDeleteBuildingDay = async () => {
+    if (!buildingDayToDelete) return
+    try {
+      await deleteClassBuildingDay.mutateAsync({ classId: numClassId, dayId: buildingDayToDelete.id })
+      setBuildingDayToDelete(null)
+      toast.success('Dia noutro edifício removido.')
+    } catch (error) {
+      setBuildingDayToDelete(null)
+      toast.error(getApiErrorMessage(error, 'Não foi possível remover o dia noutro edifício.'))
+    }
+  }
+
+  // ==========================================
   //  RENDER: Loading / Error
   // ==========================================
   if (isLoading) {
@@ -468,6 +564,20 @@ const ClassDetails = () => {
                   onChange={(e) => setHeaderForm(prev => ({ ...prev, size: e.target.value }))}
                 />
               </CCol>
+              {multiBuilding && (
+                <CCol md={3}>
+                  <CFormSelect
+                    id="header-building"
+                    label="Edifício"
+                    value={headerForm.buildingId}
+                    onChange={(e) => setHeaderForm(prev => ({ ...prev, buildingId: e.target.value }))}
+                  >
+                    {buildings.map((building) => (
+                      <option key={building.id} value={building.id}>{building.name}</option>
+                    ))}
+                  </CFormSelect>
+                </CCol>
+              )}
               <CCol md={3}>
                 <CFormSelect
                   id="header-home-room"
@@ -537,6 +647,11 @@ const ClassDetails = () => {
                   <div className="d-flex align-items-center gap-1 text-muted">
                     <span>{homeRoom ? homeRoomHeading(homeRoom.name) : 'Sala automática'}</span>
                   </div>
+                  {multiBuilding && (
+                    <div className="d-flex align-items-center gap-1 text-muted">
+                      <span>{`Edifício: ${buildingName(classData.building_id)}`}</span>
+                    </div>
+                  )}
                 </div>
                 {homeRoomTooSmall && (
                   <div className="mt-2">
@@ -580,6 +695,107 @@ const ClassDetails = () => {
           <p className="text-muted mb-0">{availabilitySummary}</p>
         </CCardBody>
       </CCard>
+
+      {/* ==== DIAS NOUTRO EDIFÍCIO ==== */}
+      {multiBuilding && (
+        <CCard className="mb-4 border-0 shadow-sm">
+          <CCardHeader className="bg-transparent d-flex align-items-center gap-2">
+            <CIcon icon={cilCalendar} className="text-primary" />
+            <strong>Dias noutro edifício</strong>
+          </CCardHeader>
+          <CCardBody>
+            {buildingDayError && (
+              <div className="mb-3"><FeedbackBanner tone="danger">{buildingDayError}</FeedbackBanner></div>
+            )}
+            {classBuildingDaysQuery.isLoading ? (
+              <p className="text-muted mb-3" role="status">A carregar dias…</p>
+            ) : classBuildingDays.length === 0 ? (
+              <p className="text-muted mb-3">Esta turma está sempre no seu edifício.</p>
+            ) : (
+              <ul className="list-unstyled mb-3">
+                {classBuildingDays.map((day) => (
+                  <li
+                    key={day.id}
+                    className="d-flex justify-content-between align-items-center gap-2 py-2 border-bottom"
+                  >
+                    <span>
+                      <strong>{DAY_LABELS[day.weekday] ?? day.weekday}</strong>
+                      {' · '}
+                      {buildingName(day.building_id)}
+                      {buildingDayRange(day) && (
+                        <span className="text-muted">{` · ${buildingDayRange(day)}`}</span>
+                      )}
+                    </span>
+                    <CButton
+                      color="danger"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`Remover ${DAY_LABELS[day.weekday] ?? ''} em ${buildingName(day.building_id)}`}
+                      onClick={() => setBuildingDayToDelete(day)}
+                    >
+                      Remover
+                    </CButton>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <CRow className="g-3 align-items-end">
+              <CCol md={3}>
+                <CFormSelect
+                  id="class-building-day-building"
+                  label="Edifício"
+                  value={selectedBuildingDayBuildingId}
+                  onChange={(e) => setBuildingDayForm(prev => ({ ...prev, buildingId: e.target.value }))}
+                >
+                  {buildings.map((building) => (
+                    <option key={building.id} value={building.id}>{building.name}</option>
+                  ))}
+                </CFormSelect>
+              </CCol>
+              <CCol md={2}>
+                <CFormSelect
+                  id="class-building-day-weekday"
+                  label="Dia da semana"
+                  value={buildingDayForm.weekday}
+                  onChange={(e) => setBuildingDayForm(prev => ({ ...prev, weekday: e.target.value }))}
+                >
+                  {DAY_LABELS.map((label, index) => (
+                    <option key={label} value={index}>{label}</option>
+                  ))}
+                </CFormSelect>
+              </CCol>
+              <CCol md={2}>
+                <CFormInput
+                  id="class-building-day-valid-from"
+                  type="date"
+                  label="Data de início"
+                  value={buildingDayForm.validFrom}
+                  onChange={(e) => setBuildingDayForm(prev => ({ ...prev, validFrom: e.target.value }))}
+                />
+              </CCol>
+              <CCol md={2}>
+                <CFormInput
+                  id="class-building-day-valid-until"
+                  type="date"
+                  label="Data de fim"
+                  value={buildingDayForm.validUntil}
+                  onChange={(e) => setBuildingDayForm(prev => ({ ...prev, validUntil: e.target.value }))}
+                />
+              </CCol>
+              <CCol md={3}>
+                <CButton
+                  color="primary"
+                  variant="outline"
+                  onClick={() => { void addBuildingDay() }}
+                  disabled={createClassBuildingDay.isPending}
+                >
+                  {createClassBuildingDay.isPending ? 'A adicionar…' : 'Adicionar dia'}
+                </CButton>
+              </CCol>
+            </CRow>
+          </CCardBody>
+        </CCard>
+      )}
 
       {/* ==== RESUMO DISCIPLINAS & PROFESSORES (inline) ==== */}
       <CCard className="mb-4 border-0 shadow-sm">
@@ -754,6 +970,19 @@ const ClassDetails = () => {
           onClose={() => setAvailabilityOpen(false)}
         />
       )}
+
+      <ConfirmationModal
+        visible={Boolean(buildingDayToDelete)}
+        onClose={() => setBuildingDayToDelete(null)}
+        onConfirm={() => { void confirmDeleteBuildingDay() }}
+        title="Remover dia noutro edifício"
+        message={buildingDayToDelete
+          ? `Remover ${DAY_LABELS[buildingDayToDelete.weekday] ?? ''} em ${buildingName(buildingDayToDelete.building_id)}?`
+          : ''}
+        confirmText="Remover"
+        pendingText="A remover…"
+        isLoading={deleteClassBuildingDay.isPending}
+      />
     </div>
   )
 }

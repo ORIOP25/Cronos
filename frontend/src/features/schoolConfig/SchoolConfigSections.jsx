@@ -29,7 +29,14 @@ import ConfirmationModal from '../../components/ConfirmationModal'
 import PortugueseDateInput from '../../components/PortugueseDateInput'
 import { TimeField } from '../../components/TimeField'
 import { GENERATION_STATUS_LABELS } from '../../utils/presentation'
-import { useClasses, useTimeslots } from '../catalog/data'
+import {
+  useBuildings,
+  useClasses,
+  useCreateBuilding,
+  useDeleteBuilding,
+  useTimeslots,
+  useUpdateBuilding,
+} from '../catalog/data'
 import { useGenerateSchedule, useSchedulerStatus } from '../scheduling/data'
 import { normalizeBreakOverrides, validateBreakOverrides } from '../timetable/breakTimeline'
 import { BreakTimelineModal } from './BreakTimelineModal'
@@ -857,23 +864,131 @@ const SettingsEditor = ({ settings }) => {
   )
 }
 
+const BUILDING_ERROR_MESSAGES = {
+  building_name_taken: 'Já existe um edifício com este nome.',
+  building_code_taken: 'Já existe um edifício com este código.',
+  building_last: 'A escola tem de manter pelo menos um edifício.',
+  resource_in_use: 'Este edifício está a ser usado por turmas, salas ou aulas e não pode ser removido.',
+}
+
+const buildingErrorMessage = (error) => {
+  const code = getApiErrorCode(error)
+  if (code && Object.hasOwn(BUILDING_ERROR_MESSAGES, code)) return BUILDING_ERROR_MESSAGES[code]
+  return getApiErrorMessage(error, 'Não foi possível guardar o edifício. Tente novamente.')
+}
+
+const BuildingFormModal = ({ building, isSaving, error, onClose, onSubmit }) => {
+  const [name, setName] = useState(building?.name ?? '')
+  const [code, setCode] = useState(building?.code ?? '')
+  const [hasOwnGrid, setHasOwnGrid] = useState(building?.has_own_grid ?? true)
+  const [validation, setValidation] = useState('')
+
+  const submit = () => {
+    const trimmedName = name.trim()
+    const trimmedCode = code.trim()
+    if (!trimmedName || !trimmedCode) {
+      setValidation('Indique o nome e o código do edifício.')
+      return
+    }
+    setValidation('')
+    onSubmit({ name: trimmedName, code: trimmedCode, has_own_grid: hasOwnGrid })
+  }
+
+  return (
+    <CModal
+      className="confirmation-modal"
+      visible
+      onClose={isSaving ? undefined : onClose}
+      backdrop="static"
+      keyboard={!isSaving}
+      scrollable
+    >
+      <CModalHeader onClose={isSaving ? undefined : onClose}>
+        <CModalTitle>{building ? 'Editar edifício' : 'Criar edifício'}</CModalTitle>
+      </CModalHeader>
+      <CModalBody>
+        {(validation || error) && (
+          <div className="mb-3"><FeedbackBanner tone="danger">{validation || error}</FeedbackBanner></div>
+        )}
+        <CForm onSubmit={(event) => { event.preventDefault(); submit() }}>
+          <div className="mb-3">
+            <CFormInput
+              id="building-name"
+              label="Nome"
+              value={name}
+              maxLength={100}
+              onChange={(event) => { setName(event.target.value); setValidation('') }}
+              required
+            />
+          </div>
+          <div className="mb-3">
+            <CFormInput
+              id="building-code"
+              label="Código"
+              value={code}
+              maxLength={20}
+              onChange={(event) => { setCode(event.target.value); setValidation('') }}
+              required
+            />
+          </div>
+          <CFormCheck
+            id="building-own-grid"
+            label="Tem grelha horária própria"
+            checked={hasOwnGrid}
+            onChange={(event) => setHasOwnGrid(event.target.checked)}
+          />
+          <div className="form-text">
+            Desmarque para locais sem grelha própria, como a piscina ou o ginásio. Estes locais usam a grelha do edifício da turma.
+          </div>
+        </CForm>
+      </CModalBody>
+      <CModalFooter>
+        <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>
+          {TXT.CANCEL}
+        </CButton>
+        <CButton color="primary" type="button" onClick={submit} disabled={isSaving}>
+          {isSaving ? 'A guardar…' : building ? TXT.SAVE_CHANGES : 'Criar edifício'}
+        </CButton>
+      </CModalFooter>
+    </CModal>
+  )
+}
+
 export const GridSection = () => {
   const orgId = useOrganization().organization?.id
-  const configurationQuery = useGridConfiguration()
-  const settingsQuery = useGridSettings()
-  const timeslotsQuery = useTimeslots()
+  const buildingsQuery = useBuildings()
+  const buildings = buildingsQuery.data ?? []
+  const multiBuilding = buildings.length >= 2
+  const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
+  const [selectedBuildingId, setSelectedBuildingId] = useState(null)
+  const activeGridBuilding = gridBuildings.find((building) => building.id === selectedBuildingId)
+    ?? gridBuildings[0]
+    ?? null
+  const buildingId = multiBuilding ? activeGridBuilding?.id : undefined
+  const configurationQuery = useGridConfiguration(buildingId)
+  const settingsQuery = useGridSettings(buildingId)
+  const timeslotsQuery = useTimeslots({ buildingId })
   const statusQuery = useSchedulerStatus()
-  const pendingQuery = useGridChangePending()
+  const pendingQuery = useGridChangePending(buildingId)
+  const createBuilding = useCreateBuilding()
+  const updateBuilding = useUpdateBuilding()
+  const deleteBuilding = useDeleteBuilding()
+  const attemptScope = useAttemptScope()
+  const [buildingModal, setBuildingModal] = useState(null)
+  const [buildingFormError, setBuildingFormError] = useState('')
+  const [buildingToDelete, setBuildingToDelete] = useState(null)
+  const [buildingDeleteError, setBuildingDeleteError] = useState('')
 
   if (
     configurationQuery.isLoading
     || settingsQuery.isLoading
     || timeslotsQuery.isLoading
     || statusQuery.isLoading
+    || buildingsQuery.isLoading
   ) {
     return <div className="school-config-skeleton" aria-busy="true"><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /></div>
   }
-  const queryError = configurationQuery.error || settingsQuery.error || timeslotsQuery.error
+  const queryError = configurationQuery.error || settingsQuery.error || timeslotsQuery.error || buildingsQuery.error
   if (queryError) {
     return <FeedbackBanner tone="danger">{getApiErrorMessage(queryError, 'Não foi possível carregar a grelha.')}</FeedbackBanner>
   }
@@ -901,17 +1016,146 @@ export const GridSection = () => {
     lunch_window_start: normalizeTimeLabel(data?.lunch_window_start) || '12:00',
     lunch_window_end: normalizeTimeLabel(data?.lunch_window_end) || '14:00',
     lunch_min_duration_minutes: data?.lunch_min_duration_minutes ?? 60,
+    ...(multiBuilding ? { travel_minutes: data?.travel_minutes ?? 30 } : {}),
+  }
+
+  const buildingSaving = createBuilding.isPending || updateBuilding.isPending
+
+  const openBuildingModal = (building) => {
+    setBuildingFormError('')
+    setBuildingModal({ building })
+  }
+
+  const closeBuildingModal = () => {
+    if (buildingSaving) return
+    setBuildingModal(null)
+    setBuildingFormError('')
+  }
+
+  const handleBuildingSubmit = async (payload) => {
+    const attempt = attemptScope.capture()
+    setBuildingFormError('')
+    const editing = buildingModal?.building ?? null
+    try {
+      if (editing) {
+        await updateBuilding.mutateAsync({ id: editing.id, ...payload })
+      } else {
+        await createBuilding.mutateAsync(payload)
+      }
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.success(editing ? 'Edifício atualizado.' : 'Edifício criado.')
+      setBuildingModal(null)
+    } catch (error) {
+      if (!attemptScope.isCurrent(attempt)) return
+      setBuildingFormError(buildingErrorMessage(error))
+    }
+  }
+
+  const confirmDeleteBuilding = async () => {
+    if (!buildingToDelete) return
+    setBuildingDeleteError('')
+    try {
+      await deleteBuilding.mutateAsync(buildingToDelete.id)
+      setBuildingToDelete(null)
+      toast.success('Edifício removido.')
+    } catch (error) {
+      setBuildingToDelete(null)
+      setBuildingDeleteError(buildingErrorMessage(error))
+    }
   }
 
   return (
-    <GridEditor
-      key={orgId}
-      orgId={orgId}
-      initialFormData={initialFormData}
-      initialGridSettings={initialGridSettings}
-      schoolYearPublished={statusQuery.data?.school_year_publication_state === 'PUBLISHED'}
-      pendingProposal={pendingQuery.data}
-    />
+    <div>
+      <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+        {multiBuilding && gridBuildings.length > 0 ? (
+          <div role="tablist" aria-label="Edifícios" className="d-flex flex-wrap gap-2">
+            {gridBuildings.map((building) => {
+              const active = activeGridBuilding?.id === building.id
+              return (
+                <button
+                  key={building.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`btn btn-sm ${active ? 'btn-primary' : 'btn-outline-primary'}`}
+                  onClick={() => setSelectedBuildingId(building.id)}
+                >
+                  {building.name}
+                </button>
+              )
+            })}
+          </div>
+        ) : <span />}
+        <CButton color="primary" variant="outline" size="sm" onClick={() => openBuildingModal(null)}>
+          Criar edifício
+        </CButton>
+      </div>
+
+      {multiBuilding && (
+        <div className="d-flex flex-wrap gap-2 align-items-center mb-3">
+          {buildings.map((building) => (
+            <span key={building.id} className="d-inline-flex align-items-center gap-1 small border rounded px-2 py-1">
+              <span>{building.has_own_grid === false ? `${building.name} (sem grelha própria)` : building.name}</span>
+              <CButton
+                color="secondary"
+                variant="ghost"
+                size="sm"
+                aria-label={`Editar ${building.name}`}
+                onClick={() => openBuildingModal(building)}
+              >
+                <CIcon icon={cilPencil} size="sm" />
+              </CButton>
+              <CButton
+                color="danger"
+                variant="ghost"
+                size="sm"
+                aria-label={`Remover ${building.name}`}
+                onClick={() => { setBuildingDeleteError(''); setBuildingToDelete(building) }}
+              >
+                <CIcon icon={cilTrash} size="sm" />
+              </CButton>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {buildingDeleteError && (
+        <div className="mb-3"><FeedbackBanner tone="danger">{buildingDeleteError}</FeedbackBanner></div>
+      )}
+
+      <GridEditor
+        key={`${orgId}:${buildingId ?? 'default'}`}
+        orgId={orgId}
+        buildingId={buildingId}
+        multiBuilding={multiBuilding}
+        initialFormData={initialFormData}
+        initialGridSettings={initialGridSettings}
+        schoolYearPublished={statusQuery.data?.school_year_publication_state === 'PUBLISHED'}
+        pendingProposal={pendingQuery.data}
+      />
+
+      {buildingModal && (
+        <BuildingFormModal
+          key={buildingModal.building?.id ?? 'new'}
+          building={buildingModal.building}
+          isSaving={buildingSaving}
+          error={buildingFormError}
+          onClose={closeBuildingModal}
+          onSubmit={handleBuildingSubmit}
+        />
+      )}
+
+      <ConfirmationModal
+        visible={Boolean(buildingToDelete)}
+        onClose={() => setBuildingToDelete(null)}
+        onConfirm={() => { void confirmDeleteBuilding() }}
+        title="Remover edifício"
+        message={`Remover o edifício ${buildingToDelete?.name ?? ''}? Só é possível remover um edifício sem turmas, salas ou aulas.`}
+        confirmText="Remover"
+        pendingText="A remover…"
+        isLoading={deleteBuilding.isPending}
+      />
+    </div>
   )
 }
 
@@ -1073,6 +1317,8 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
 
 const GridEditor = ({
   orgId,
+  buildingId,
+  multiBuilding,
   initialFormData,
   initialGridSettings,
   schoolYearPublished,
@@ -1133,6 +1379,19 @@ const GridEditor = ({
       return 'Preencha uma grelha válida, com pelo menos um dia de funcionamento.'
     }
     if (lunchDuration > lunchEnd - lunchStart) return 'A duração mínima do almoço não pode exceder a janela configurada.'
+    if (multiBuilding) {
+      const rawTravel = gridSettings.travel_minutes
+      const travelMinutes = Number(rawTravel)
+      if (
+        rawTravel === undefined
+        || rawTravel === null
+        || String(rawTravel).trim() === ''
+        || !Number.isInteger(travelMinutes)
+        || travelMinutes < 0
+      ) {
+        return 'Indique um tempo de viagem entre edifícios válido.'
+      }
+    }
     return validateBreakOverrides(timeslotValues) || null
   }
 
@@ -1146,7 +1405,10 @@ const GridEditor = ({
     setStaleProposalMessage('')
     previewMutation.reset()
     setProposal(null)
-    previewMutation.mutate({ timeslots: toGridTimeslotsPayload(formData) }, attemptScope.guard({
+    previewMutation.mutate({
+      timeslots: toGridTimeslotsPayload(formData),
+      ...(buildingId ? { buildingId } : {}),
+    }, attemptScope.guard({
       onSuccess: (data) => {
         setPreview(data)
         setDecisions({})
@@ -1169,6 +1431,7 @@ const GridEditor = ({
       timeslots: toGridTimeslotsPayload(formData),
       fingerprint: preview.fingerprint,
       decisions: decisionsPayload,
+      ...(buildingId ? { buildingId } : {}),
     }, attemptScope.guard({
       onSuccess: (data) => {
         setProposal(data)
@@ -1201,7 +1464,10 @@ const GridEditor = ({
       return
     }
     setValidationMessage('')
-    regenerateMutation.mutate(toGridConfigurationPayload({ formData, gridSettings }), attemptScope.guard({
+    regenerateMutation.mutate({
+      ...toGridConfigurationPayload({ formData, gridSettings }),
+      ...(buildingId ? { buildingId } : {}),
+    }, attemptScope.guard({
       onSuccess: (payload) => {
         toast.success(payload.message)
       },
@@ -1298,6 +1564,21 @@ const GridEditor = ({
             </CInputGroup>
           </CCol>
         </CRow>
+
+        {multiBuilding && (
+          <CRow className="mb-4 align-items-start">
+            <CCol md={4}>
+              <CFormLabel htmlFor="travelMinutes">Tempo de viagem entre edifícios (minutos)</CFormLabel>
+              <CFormInput
+                id="travelMinutes"
+                type="number"
+                min="0"
+                value={gridSettings.travel_minutes ?? 30}
+                onChange={(event) => setGridSettings({ ...gridSettings, travel_minutes: event.target.value })}
+              />
+            </CCol>
+          </CRow>
+        )}
 
         <CRow className="mb-4 align-items-end">
           <CCol md={8}>
