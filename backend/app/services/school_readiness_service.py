@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import structlog
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import Date, Integer, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app import models, schemas
 from app.models import ScheduleGenerationStrategy
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
-from app.services.scheduler_state_service import SchedulerStateService
 
 COURSES_ROUTE = "/courses"
 ROOMS_ROUTE = "/rooms"
@@ -298,16 +297,118 @@ class SchoolReadinessService:
                 models.Availability.timeslot_id == models.Timeslot.id,
             )
         ).correlate(link_alias, models.Timeslot)
+        school_timezone = (
+            select(models.SchedulerSchoolYear.timezone)
+            .where(
+                models.SchedulerSchoolYear.organization_id == organization_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        school_today = cast(
+            func.timezone(func.coalesce(school_timezone, "UTC"), func.now()),
+            Date,
+        )
+        school_weekday = cast(func.extract("isodow", school_today) - 1, Integer)
+        first_building_id = (
+            select(models.SchoolBuilding.id)
+            .where(models.SchoolBuilding.organization_id == organization_id)
+            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        class_day_override = (
+            select(models.ClassBuildingDay.building_id)
+            .join(
+                models.SchoolBuilding,
+                and_(
+                    models.SchoolBuilding.organization_id
+                    == models.ClassBuildingDay.organization_id,
+                    models.SchoolBuilding.id == models.ClassBuildingDay.building_id,
+                ),
+            )
+            .where(
+                models.ClassBuildingDay.organization_id == organization_id,
+                models.ClassBuildingDay.class_id == class_alias.id,
+                models.ClassBuildingDay.weekday == school_weekday,
+                or_(
+                    models.ClassBuildingDay.valid_from.is_(None),
+                    models.ClassBuildingDay.valid_from <= school_today,
+                ),
+                or_(
+                    models.ClassBuildingDay.valid_until.is_(None),
+                    models.ClassBuildingDay.valid_until >= school_today,
+                ),
+                models.SchoolBuilding.has_own_grid.is_(True),
+            )
+            .order_by(models.ClassBuildingDay.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        effective_building_id = func.coalesce(class_day_override, class_alias.building_id)
+        eligible_version_id = (
+            select(models.GridVersion.id)
+            .where(
+                models.GridVersion.organization_id == organization_id,
+                models.GridVersion.building_id == effective_building_id,
+                models.GridVersion.state == models.GridVersionState.ACTIVE,
+                models.GridVersion.effective_date <= school_today,
+            )
+            .order_by(models.GridVersion.effective_date.desc(), models.GridVersion.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        earliest_version_id = (
+            select(models.GridVersion.id)
+            .where(
+                models.GridVersion.organization_id == organization_id,
+                models.GridVersion.building_id == effective_building_id,
+                models.GridVersion.state == models.GridVersionState.ACTIVE,
+            )
+            .order_by(models.GridVersion.effective_date.asc(), models.GridVersion.id.asc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        effective_version_id = func.coalesce(eligible_version_id, earliest_version_id)
+        block_alias = aliased(models.Timeslot)
+        effective_version_has_blocks = exists(
+            select(1).where(
+                block_alias.organization_id == organization_id,
+                block_alias.grid_version_id == effective_version_id,
+            )
+        )
+        timeslot_in_class_grid = or_(
+            and_(
+                effective_version_id.is_not(None),
+                models.Timeslot.grid_version_id == effective_version_id,
+            ),
+            and_(
+                models.Timeslot.grid_version_id.is_(None),
+                effective_building_id == first_building_id,
+                or_(effective_version_id.is_(None), ~effective_version_has_blocks),
+            ),
+        )
         possible_timeslot = exists(
             select(1)
             .select_from(models.Timeslot)
             .where(
                 models.Timeslot.organization_id == organization_id,
+                timeslot_in_class_grid,
                 or_(free_teacher, marked_in_timeslot),
             )
-            .correlate(link_alias)
+            .correlate(link_alias, class_alias)
         )
 
+        active_school_year_id = (
+            select(models.SchedulerSchoolYear.id)
+            .where(
+                models.SchedulerSchoolYear.organization_id == organization_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
         facts_query = select(
             exists(
                 select(1).where(
@@ -348,6 +449,7 @@ class SchoolReadinessService:
                 .where(compatible_link & possible_timeslot)
             ).label("teacher_availability"),
             joint_invalid.label("joint_invalid"),
+            active_school_year_id.label("active_school_year_id"),
         )
         facts = (await self._db.execute(facts_query)).one()._mapping
 
@@ -386,10 +488,8 @@ class SchoolReadinessService:
 
         fingerprint = None
         if depth == len(STEPS_METADATA):
-            active_school_year = await SchedulerStateService(self._db).get_active_school_year(
-                organization_id
-            )
-            if active_school_year is None:
+            active_school_year_id = facts["active_school_year_id"]
+            if active_school_year_id is None:
                 return self._build_response(
                     depth,
                     [
@@ -407,7 +507,7 @@ class SchoolReadinessService:
                 fingerprint = (
                     await SchedulerFingerprintService(self._db).generation_input_fingerprint(
                         organization_id=organization_id,
-                        school_year_id=active_school_year.id,
+                        school_year_id=active_school_year_id,
                         strategy=ScheduleGenerationStrategy.COMPLETE_GENERATION,
                     )
                 ).value

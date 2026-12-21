@@ -34,6 +34,7 @@ from app.services.bulk_import_policy import (
     TEACHER_PRESENCE,
     BulkImportIssue,
     ExistingAssignment,
+    ExistingBuilding,
     ExistingClass,
     ExistingCourse,
     ExistingRoom,
@@ -73,28 +74,62 @@ def _teacher_is_active(membership: models.OrganizationMembership) -> bool:
     )
 
 
-async def _visible_timeslots(db: AsyncSession, organization_id: int) -> list[models.Timeslot]:
-    today = await grid_version_service.school_today(db, organization_id)
-    resolved = await grid_version_service.resolve_grid(db, organization_id, today)
-    return sorted(
-        resolved.blocks, key=lambda block: (block.day_of_week, block.start_time, block.id)
+async def _organization_buildings(
+    db: AsyncSession, organization_id: int
+) -> list[models.SchoolBuilding]:
+    return list(
+        (
+            await db.scalars(
+                select(models.SchoolBuilding)
+                .where(models.SchoolBuilding.organization_id == organization_id)
+                .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            )
+        ).all()
     )
 
 
-async def _require_visible_timeslots(
-    db: AsyncSession, organization_id: int
-) -> list[models.Timeslot]:
-    timeslots = await _visible_timeslots(db, organization_id)
-    if not timeslots:
-        raise AppError(
-            kind="bad_request",
-            code="bad_request",
-            detail=NO_GRID_BLOCKS_MESSAGE,
-            # Whitelisted reason: the client maps it to a fixed local message and
-            # never echoes raw server text.
-            public_context={"reason": "no_grid_blocks"},
+async def _visible_timeslots_by_building(
+    db: AsyncSession, organization_id: int, buildings: list[models.SchoolBuilding]
+) -> list[tuple[models.Timeslot, int | None]]:
+    """The visible blocks of every grid building, paired with their building id."""
+    today = await grid_version_service.school_today(db, organization_id)
+    grid_buildings = [building for building in buildings if building.has_own_grid]
+    pairs: list[tuple[models.Timeslot, int | None]] = []
+    if len(grid_buildings) > 1:
+        for building in grid_buildings:
+            resolved = await grid_version_service.resolve_grid(
+                db, organization_id, today, building_id=building.id
+            )
+            pairs.extend((block, building.id) for block in resolved.blocks)
+    else:
+        building_id = grid_buildings[0].id if grid_buildings else None
+        resolved = await grid_version_service.resolve_grid(
+            db, organization_id, today, building_id=building_id
         )
-    return timeslots
+        pairs.extend((block, building_id) for block in resolved.blocks)
+    pairs.sort(key=lambda item: (item[0].day_of_week, item[0].start_time, item[0].id))
+    return pairs
+
+
+def _no_grid_blocks_error() -> AppError:
+    return AppError(
+        kind="bad_request",
+        code="bad_request",
+        detail=NO_GRID_BLOCKS_MESSAGE,
+        # Whitelisted reason: the client maps it to a fixed local message and
+        # never echoes raw server text.
+        public_context={"reason": "no_grid_blocks"},
+    )
+
+
+async def _require_visible_grid(
+    db: AsyncSession, organization_id: int
+) -> tuple[list[models.SchoolBuilding], list[tuple[models.Timeslot, int | None]]]:
+    buildings = await _organization_buildings(db, organization_id)
+    pairs = await _visible_timeslots_by_building(db, organization_id, buildings)
+    if not pairs:
+        raise _no_grid_blocks_error()
+    return buildings, pairs
 
 
 async def _availability_scores(
@@ -158,12 +193,16 @@ async def _teacher_scores(db: AsyncSession, organization_id: int, timeslots):
     )
 
 
-def _existing_timeslots(timeslots: list[models.Timeslot]) -> list[ExistingTimeslot]:
-    return [ExistingTimeslot(block.id, block.day_of_week, block.start_time) for block in timeslots]
+def _existing_timeslots(pairs: list[tuple[models.Timeslot, int | None]]) -> list[ExistingTimeslot]:
+    return [
+        ExistingTimeslot(block.id, block.day_of_week, block.start_time, building_id)
+        for block, building_id in pairs
+    ]
 
 
 async def _class_availability_template(db: AsyncSession, organization_id: int) -> bytes:
-    timeslots = await _require_visible_timeslots(db, organization_id)
+    buildings, pairs = await _require_visible_grid(db, organization_id)
+    timeslots = [block for block, _building_id in pairs]
     class_rows = (
         await db.execute(
             select(models.Class, models.Course.abbreviation)
@@ -177,17 +216,19 @@ async def _class_availability_template(db: AsyncSession, organization_id: int) -
     scores = await _class_scores(db, organization_id, timeslots)
     return render_availability_template(
         CLASS_AVAILABILITY,
-        _existing_timeslots(timeslots),
+        _existing_timeslots(pairs),
         [
             ExistingClass(item.id, item.course_id, abbreviation, item.name)
             for item, abbreviation in class_rows
         ],
         scores,
+        buildings=[ExistingBuilding(item.id, item.code, item.has_own_grid) for item in buildings],
     )
 
 
 async def _teacher_availability_template(db: AsyncSession, organization_id: int) -> bytes:
-    timeslots = await _require_visible_timeslots(db, organization_id)
+    buildings, pairs = await _require_visible_grid(db, organization_id)
+    timeslots = [block for block, _building_id in pairs]
     teacher_rows = (
         await db.scalars(
             select(models.Teacher)
@@ -202,7 +243,7 @@ async def _teacher_availability_template(db: AsyncSession, organization_id: int)
     scores = await _teacher_scores(db, organization_id, timeslots)
     return render_availability_template(
         TEACHER_AVAILABILITY,
-        _existing_timeslots(timeslots),
+        _existing_timeslots(pairs),
         [
             ExistingTeacher(
                 item.id,
@@ -215,6 +256,7 @@ async def _teacher_availability_template(db: AsyncSession, organization_id: int)
             if _teacher_is_active(item.organization_membership)
         ],
         scores,
+        buildings=[ExistingBuilding(item.id, item.code, item.has_own_grid) for item in buildings],
     )
 
 
@@ -399,7 +441,9 @@ async def load_snapshot(
             .where(models.ClassSubjectLink.organization_id == organization_id)
         )
     ).all()
-    timeslots = await _visible_timeslots(db, organization_id)
+    buildings = await _organization_buildings(db, organization_id)
+    time_pairs = await _visible_timeslots_by_building(db, organization_id, buildings)
+    timeslots = [block for block, _building_id in time_pairs]
     class_availability: dict[int, dict[tuple[int, int], int]] = {}
     teacher_availability: dict[int, dict[tuple[int, int], int]] = {}
     if include_availability:
@@ -415,6 +459,7 @@ async def load_snapshot(
         subjects=[ExistingSubject(item.id, item.name) for item in subjects],
         room_types=[ExistingRoomType(item.id, item.name) for item in room_types],
         courses=[ExistingCourse(item.id, item.abbreviation, item.name) for item in courses],
+        buildings=[ExistingBuilding(item.id, item.code, item.has_own_grid) for item in buildings],
         classes=[
             ExistingClass(item.id, item.course_id, abbreviation, item.name)
             for item, abbreviation in class_rows
@@ -437,9 +482,7 @@ async def load_snapshot(
             ExistingAssignment(course, class_name, subject)
             for course, class_name, subject in assignment_rows
         ],
-        timeslots=[
-            ExistingTimeslot(block.id, block.day_of_week, block.start_time) for block in timeslots
-        ],
+        timeslots=_existing_timeslots(time_pairs),
         class_availability=class_availability,
         teacher_availability=teacher_availability,
         opening_year_id=opening_year_id,
@@ -665,6 +708,7 @@ async def commit_import(
             ),
             organization_id,
             changed_by_membership_id=current_admin.membership_id,
+            building_id=item.building_id,
         )
         created_counts[CLASS_AVAILABILITY] += 1
 
@@ -674,7 +718,9 @@ async def commit_import(
     existing_teacher_ids = {_email(item.identifier): item.id for item in snapshot.teachers}
     for item in result.teacher_availability:
         teacher_id = teacher_ids.get(item.teacher_email) or existing_teacher_ids[item.teacher_email]
-        stored = await teacher_service.get_teacher_availability(db, teacher_id, organization_id)
+        stored = await teacher_service.get_teacher_availability(
+            db, teacher_id, organization_id, building_id=item.building_id
+        )
         kept = [slot for slot in stored.slots if slot.week not in item.weeks]
         imported = [
             schemas.TeacherAvailabilitySlot(timeslot_id=timeslot_id, week=week, score=score)
@@ -690,6 +736,7 @@ async def commit_import(
             ),
             organization_id,
             changed_by_membership_id=current_admin.membership_id,
+            building_id=item.building_id,
         )
         created_counts[TEACHER_AVAILABILITY] += 1
 

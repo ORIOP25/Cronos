@@ -270,6 +270,9 @@ async def read_class_availability(
     db: deps.DbSession,
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da grelha de disponibilidade")
+    ] = None,
 ):
     """Lê a disponibilidade da turma; um bloco sem linha é branco (turma que já submeteu)."""
     return await class_availability_service.get_class_availability(
@@ -277,6 +280,7 @@ async def read_class_availability(
         class_id=class_id,
         organization_id=current_user.organization_id,
         on_date=on_date,
+        building_id=building_id,
     )
 
 
@@ -294,6 +298,9 @@ async def update_class_availability(
     db: deps.DbSession,
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da grelha de disponibilidade")
+    ] = None,
 ):
     """Substitui a disponibilidade da turma nos blocos da versão visível."""
     return await class_availability_service.replace_class_availability(
@@ -303,6 +310,7 @@ async def update_class_availability(
         organization_id=current_user.organization_id,
         changed_by_membership_id=current_user.membership_id,
         on_date=on_date,
+        building_id=building_id,
     )
 
 
@@ -320,6 +328,9 @@ async def copy_class_availability(
     db: deps.DbSession,
     current_user: deps.AdminActor,
     on_date: Annotated[date | None, Query(description="Data da grelha de disponibilidade")] = None,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da grelha de disponibilidade")
+    ] = None,
 ):
     """Aplica a grelha da turma de origem a todas as turmas de destino."""
     return await class_availability_service.copy_class_availability(
@@ -329,4 +340,5 @@ async def copy_class_availability(
         organization_id=current_user.organization_id,
         changed_by_membership_id=current_user.membership_id,
         on_date=on_date,
+        building_id=building_id,
     )

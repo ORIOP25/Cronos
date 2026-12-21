@@ -30,14 +30,22 @@ async def _effective_timeslot_ids(
     db: AsyncSession,
     organization_id: int,
     timeslot_ids: Collection[int] | None,
+    *,
+    building_id: int | None = None,
 ) -> list[int]:
     """Explicit ids win; otherwise use the blocks of the visible grid version."""
+    if building_id is not None:
+        building = await grid_version_service.resolve_grid_building(
+            db, organization_id, building_id
+        )
+        building_id = building.id
     if timeslot_ids is not None:
         return list(timeslot_ids)
     resolved = await grid_version_service.resolve_grid(
         db,
         organization_id,
         await grid_version_service.school_today(db, organization_id),
+        building_id=building_id,
     )
     return [slot.id for slot in resolved.blocks]
 
@@ -120,9 +128,14 @@ class AvailabilityMatrixInspector:
         organization_id: int,
         teacher_ids: Collection[int] | None = None,
         timeslot_ids: Collection[int] | None = None,
+        building_id: int | None = None,
     ) -> set[int]:
         """Active teachers that submitted a grid with no mark on any given timeslot."""
-        all_slots = set(await _effective_timeslot_ids(db, organization_id, timeslot_ids))
+        all_slots = set(
+            await _effective_timeslot_ids(
+                db, organization_id, timeslot_ids, building_id=building_id
+            )
+        )
         existing = set(
             await db.scalars(
                 select(Timeslot.id).where(

@@ -13,7 +13,7 @@ from app import models
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.domain.public_timetable import public_week_slots
 from app.scheduler.infrastructure import operations
-from app.services import timeslot_service
+from app.services import grid_version_service
 
 
 class PublicTimetableUnavailable(Exception):
@@ -35,6 +35,35 @@ async def _school_for(db: AsyncSession, token: str) -> int:
     return organization_id
 
 
+async def _school_timeslots(db: AsyncSession, organization_id: int) -> list[models.Timeslot]:
+    """Every distinct block of the school's grid buildings (F3-R26)."""
+    today = await grid_version_service.school_today(db, organization_id)
+    building_ids = (
+        await db.scalars(
+            select(models.SchoolBuilding.id)
+            .where(
+                models.SchoolBuilding.organization_id == organization_id,
+                models.SchoolBuilding.has_own_grid.is_(True),
+            )
+            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+        )
+    ).all()
+    seen = set()
+    timeslots = []
+    for building_id in list(building_ids) or [None]:
+        resolved = await grid_version_service.resolve_grid(
+            db, organization_id, today, building_id=building_id
+        )
+        for slot in resolved.blocks:
+            signature = (slot.day_of_week, slot.start_time, slot.end_time)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            timeslots.append(slot)
+    timeslots.sort(key=lambda slot: (slot.day_of_week, slot.start_time, slot.end_time))
+    return timeslots
+
+
 async def timetable_summary(db: AsyncSession, token: str) -> dict:
     organization_id = await _school_for(db, token)
     school_name = await db.scalar(
@@ -51,7 +80,7 @@ async def timetable_summary(db: AsyncSession, token: str) -> dict:
             .order_by(models.Class.name, models.Class.id)
         )
     ).all()
-    timeslots = await timeslot_service.get_timeslots_by_org(db, organization_id)
+    timeslots = await _school_timeslots(db, organization_id)
     return {
         "school_name": school_name,
         "start_date": year.start_date if year else None,

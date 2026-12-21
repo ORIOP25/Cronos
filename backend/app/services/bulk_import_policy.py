@@ -206,6 +206,10 @@ OPENING_NO_TEACHER_MESSAGE = (
 
 MAX_ROOM_TYPE_NAME_LENGTH = 60
 WEEK_HEADER = "Semana"
+BUILDING_HEADER = "Edifício"
+BUILDING_REQUIRED_MESSAGE = "Indique o edifício (código) em cada linha."
+BUILDING_UNKNOWN_MESSAGE = "Edifício não encontrado. Escreva o código de um edifício da escola."
+BUILDING_NO_GRID_MESSAGE = "Este edifício não tem grelha própria."
 _HOUR_PATTERN = re.compile(r"^(\d{1,2}):([0-5]\d)(?::[0-5]\d)?$")
 # School marks: Aulas 2, Adicionais 0, Cargos 3. A blank cell has no score.
 _MARK_SCORES = {"aulas": LESSONS_SCORE, "adicionais": ADDITIONAL_SCORE, "cargos": ROLES_SCORE}
@@ -259,6 +263,8 @@ class ParsedResourceFile:
     # original column titles, in header order.
     hours: tuple[str, ...] = ()
     hour_titles: tuple[str, ...] = ()
+    # Optional availability columns present in the file, in header order.
+    optional_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -392,10 +398,18 @@ class ExistingAssignment:
 
 
 @dataclass(frozen=True)
+class ExistingBuilding:
+    id: int
+    code: str
+    has_own_grid: bool = True
+
+
+@dataclass(frozen=True)
 class ExistingTimeslot:
     id: int
     day_of_week: int
     start_time: time
+    building_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -405,6 +419,7 @@ class ClassAvailabilityImport:
     line: int
     scores: dict[tuple[int, int], int]
     changed_blocks: int = 0
+    building_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -417,6 +432,7 @@ class TeacherAvailabilityImport:
     changed_blocks: int = 0
     # Alternation weeks the file speaks about; the other week keeps its stored marks.
     weeks: tuple[int, ...] = (1,)
+    building_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -474,6 +490,7 @@ class ImportSnapshot:
     classes: list[ExistingClass] = field(default_factory=list)
     teachers: list[ExistingTeacher] = field(default_factory=list)
     assignments: list[ExistingAssignment] = field(default_factory=list)
+    buildings: list[ExistingBuilding] = field(default_factory=list)
     timeslots: list[ExistingTimeslot] = field(default_factory=list)
     # Current stored levels per class and teacher, loaded only for availability files.
     class_availability: dict[int, dict[tuple[int, int], int]] = field(default_factory=dict)
@@ -684,20 +701,67 @@ def render_availability_template(
     timeslots: list[ExistingTimeslot] | tuple[ExistingTimeslot, ...],
     entities: list[ExistingClass | ExistingTeacher] | tuple[ExistingClass | ExistingTeacher, ...],
     scores: dict[int, dict[tuple[int, int], int]],
+    *,
+    buildings: list[ExistingBuilding] | tuple[ExistingBuilding, ...] = (),
 ) -> bytes:
     """Render a weekly availability model from the visible grid, its entities and marks.
 
     A teacher file gets a ``Semana`` column, with one line per week, once any teacher alternates.
+    With more than one grid building the file gets an ``Edifício`` column and one group of
+    lines per building.
     """
     definition = AVAILABILITY_RESOURCES[resource]
+    grid_buildings = [building for building in buildings if building.has_own_grid]
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+    weekly = definition.week_column and any(item.alternation for item in entities)
+    if len(grid_buildings) > 1:
+        hours = sorted({block.start_time.strftime("%H:%M") for block in timeslots})
+        writer.writerow(
+            [
+                *definition.fixed_headers,
+                BUILDING_HEADER,
+                *([WEEK_HEADER] if weekly else []),
+                *hours,
+            ]
+        )
+        for item in sorted(entities, key=definition.sort_key):
+            item_scores = scores.get(item.id, {})
+            weeks = (1, 2) if weekly and item.alternation else (1,)
+            for building in grid_buildings:
+                blocks = [block for block in timeslots if block.building_id == building.id]
+                if not blocks:
+                    continue
+                building_hours = {block.start_time.strftime("%H:%M") for block in blocks}
+                timeslot_by_day_hour = {
+                    (block.day_of_week, block.start_time.strftime("%H:%M")): block.id
+                    for block in blocks
+                }
+                for day in sorted({block.day_of_week for block in blocks}):
+                    for week in weeks:
+                        cells = [
+                            _MARK_LABELS.get(
+                                item_scores.get((timeslot_by_day_hour.get((day, hour)), week)), ""
+                            )
+                            if hour in building_hours
+                            else ""
+                            for hour in hours
+                        ]
+                        writer.writerow(
+                            [
+                                *definition.values(item),
+                                _DAY_LABELS[day],
+                                building.code,
+                                *([str(week)] if weekly else []),
+                                *cells,
+                            ]
+                        )
+        return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
     hours = sorted({block.start_time.strftime("%H:%M") for block in timeslots})
     timeslot_by_day_hour = {
         (block.day_of_week, block.start_time.strftime("%H:%M")): block.id for block in timeslots
     }
     days = sorted({block.day_of_week for block in timeslots})
-    output = io.StringIO(newline="")
-    writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    weekly = definition.week_column and any(item.alternation for item in entities)
     writer.writerow([*definition.fixed_headers, *([WEEK_HEADER] if weekly else []), *hours])
     for item in sorted(entities, key=definition.sort_key):
         item_scores = scores.get(item.id, {})
@@ -955,14 +1019,24 @@ def _parse_availability_file(
         )
 
     fixed_count = len(definition.fixed_headers)
-    has_week = (
-        definition.week_column
-        and len(headers) > fixed_count
-        and fold_text(headers[fixed_count]) == fold_text(WEEK_HEADER)
-    )
+    optional_fields: list[str] = []
+    cursor = fixed_count
+    while cursor < len(headers):
+        folded = fold_text(headers[cursor])
+        if folded == fold_text(BUILDING_HEADER) and "building_code" not in optional_fields:
+            optional_fields.append("building_code")
+        elif (
+            definition.week_column
+            and folded == fold_text(WEEK_HEADER)
+            and "week" not in optional_fields
+        ):
+            optional_fields.append("week")
+        else:
+            break
+        cursor += 1
     hours: list[str] = []
     hour_titles: list[str] = []
-    for title in headers[fixed_count + has_week :]:
+    for title in headers[cursor:]:
         cleaned = _clean(title)
         hour = normalize_hour(cleaned)
         if hour is None or hour in hours:
@@ -979,7 +1053,7 @@ def _parse_availability_file(
     next(reader, None)
     rows: list[dict[str, str | int]] = []
     issues: list[BulkImportIssue] = []
-    field_names = (*definition.fields, "week") if has_week else definition.fields
+    field_names = (*definition.fields, *optional_fields)
     for values in reader:
         line = reader.line_num
         if not any(_clean(value) for value in values):
@@ -1011,6 +1085,7 @@ def _parse_availability_file(
         decoded_bytes,
         tuple(hours),
         tuple(hour_titles),
+        tuple(optional_fields),
     )
 
 
@@ -1668,6 +1743,8 @@ class _MergedAvailability:
     scores: dict[tuple[int, int], int]
     changed_blocks: int = 0
     weeks: set[int] = field(default_factory=set)
+    building_id: int | None = None
+    building_code: str | None = None
 
 
 def _row_week(
@@ -1700,6 +1777,34 @@ def _row_week(
     return int(raw or 1)
 
 
+def _grid_buildings(snapshot: ImportSnapshot) -> list[ExistingBuilding]:
+    return [building for building in snapshot.buildings if building.has_own_grid]
+
+
+def _building_by_code(snapshot: ImportSnapshot, code: str) -> ExistingBuilding | None:
+    folded = fold_text(code)
+    for building in snapshot.buildings:
+        if fold_text(building.code) == folded:
+            return building
+    return None
+
+
+def _timeslots_for_building(
+    snapshot: ImportSnapshot, building_id: int | None
+) -> list[ExistingTimeslot]:
+    if building_id is None:
+        return list(snapshot.timeslots)
+    tagged = [block for block in snapshot.timeslots if block.building_id == building_id]
+    if tagged:
+        return tagged
+    if (
+        not any(block.building_id is not None for block in snapshot.timeslots)
+        and len(_grid_buildings(snapshot)) <= 1
+    ):
+        return list(snapshot.timeslots)
+    return tagged
+
+
 def _validate_availability(
     resource: str,
     parsed: ParsedResourceFile,
@@ -1719,12 +1824,21 @@ def _validate_availability(
     reference errors. Hours, days, weeks, cells, duplicates, the merged grid,
     changed blocks and the all-blank warning are shared by both resources.
     """
+    grid_buildings = _grid_buildings(snapshot)
+    requires_building = len(grid_buildings) > 1
+    has_building_column = "building_code" in parsed.optional_fields
+    if requires_building and not has_building_column:
+        issues.append(
+            _issue(
+                resource,
+                "building_required",
+                BUILDING_REQUIRED_MESSAGE,
+                line=1,
+                field="building_code",
+            )
+        )
+        return []
     grid_hours = sorted({block.start_time.strftime("%H:%M") for block in snapshot.timeslots})
-    days_with_blocks = {block.day_of_week for block in snapshot.timeslots}
-    timeslot_by_day_hour = {
-        (block.day_of_week, block.start_time.strftime("%H:%M")): block.id
-        for block in snapshot.timeslots
-    }
     header_hours = set(parsed.hours)
     for hour, title in zip(parsed.hours, parsed.hour_titles, strict=True):
         if hour not in grid_hours:
@@ -1755,6 +1869,61 @@ def _validate_availability(
     for row in parsed.rows:
         line = int(row["line"])
         target = resolve(row, issues)
+        building_id: int | None = None
+        building_code: str | None = None
+        if target is not None:
+            if has_building_column:
+                raw_code = _value(row, "building_code")
+                if not raw_code:
+                    if requires_building:
+                        issues.append(
+                            _issue(
+                                resource,
+                                "building_required",
+                                BUILDING_REQUIRED_MESSAGE,
+                                line=line,
+                                field="building_code",
+                            )
+                        )
+                        continue
+                    if len(grid_buildings) == 1:
+                        building_id = grid_buildings[0].id
+                        building_code = grid_buildings[0].code
+                else:
+                    building = _building_by_code(snapshot, raw_code)
+                    if building is None:
+                        issues.append(
+                            _issue(
+                                resource,
+                                "building_unknown",
+                                BUILDING_UNKNOWN_MESSAGE,
+                                line=line,
+                                field="building_code",
+                            )
+                        )
+                        continue
+                    if not building.has_own_grid:
+                        issues.append(
+                            _issue(
+                                resource,
+                                "building_no_grid",
+                                BUILDING_NO_GRID_MESSAGE,
+                                line=line,
+                                field="building_code",
+                            )
+                        )
+                        continue
+                    building_id = building.id
+                    building_code = building.code
+            elif len(grid_buildings) == 1:
+                building_id = grid_buildings[0].id
+                building_code = grid_buildings[0].code
+        row_blocks = _timeslots_for_building(snapshot, building_id)
+        days_with_blocks = {block.day_of_week for block in row_blocks}
+        timeslot_by_day_hour = {
+            (block.day_of_week, block.start_time.strftime("%H:%M")): block.id
+            for block in row_blocks
+        }
         day = normalize_day(_value(row, "day"))
         day_valid = day is not None and day in days_with_blocks
         if not day_valid:
@@ -1769,7 +1938,11 @@ def _validate_availability(
             )
         week = _row_week(resource, row, target, issues) if target is not None else None
         if target is not None:
-            row_key = (target.duplicate_key, day if day is not None else -1, week or 0)
+            row_key = (
+                (target.duplicate_key, building_id),
+                day if day is not None else -1,
+                week or 0,
+            )
             if row_key in seen:
                 issues.append(_issue(resource, duplicate_code, duplicate_message, line=line))
             seen.add(row_key)
@@ -1777,10 +1950,13 @@ def _validate_availability(
         # errors are already recorded, so skip cell lookups to avoid block noise.
         if target is None or not day_valid or week is None:
             continue
-        entry = entries.get(target.duplicate_key)
+        entry_key = (target.duplicate_key, building_id)
+        entry = entries.get(entry_key)
         if entry is None:
-            entry = _MergedAvailability(target, line, {})
-            entries[target.duplicate_key] = entry
+            entry = _MergedAvailability(
+                target, line, {}, building_id=building_id, building_code=building_code
+            )
+            entries[entry_key] = entry
         entry.weeks.add(week)
         for title, hour in zip(parsed.hour_titles, parsed.hours, strict=True):
             cell = _value(row, title)
@@ -1812,8 +1988,8 @@ def _validate_availability(
                 continue
             entry.scores[(timeslot_id, week)] = score
 
-    visible_blocks = snapshot.timeslots
     for entry in entries.values():
+        visible_blocks = _timeslots_for_building(snapshot, entry.building_id)
         current = (
             current_scores.get(entry.target.current_key, {})
             if entry.target.current_key is not None
@@ -1825,8 +2001,13 @@ def _validate_availability(
             for block in visible_blocks
             if entry.scores.get((block.id, week)) != current.get((block.id, week))
         )
+        visible_ids = {block.id for block in visible_blocks}
         resulting = {
-            **{key: score for key, score in current.items() if key[1] not in entry.weeks},
+            **{
+                key: score
+                for key, score in current.items()
+                if key[1] not in entry.weeks or key[0] not in visible_ids
+            },
             **entry.scores,
         }
         if visible_blocks and not resulting:
@@ -1882,6 +2063,7 @@ def _validate_class_availability(
             entry.line,
             entry.scores,
             entry.changed_blocks,
+            entry.building_id,
         )
         for entry in merged
     )
@@ -1954,6 +2136,7 @@ def _validate_teacher_availability(
             entry.scores,
             entry.changed_blocks,
             tuple(sorted(entry.weeks)),
+            entry.building_id,
         )
         for entry in merged
     )

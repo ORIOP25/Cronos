@@ -208,7 +208,7 @@ async def resolve_grid(
         return ResolvedGrid(version=None, blocks=())
     versions = await _versions_for_building(db, organization_id, building)
     version = _select_version(versions, on_date, pending_version_id)
-    default_building = await is_first_building(db, organization_id, building)
+    default_building = building_id is None or await is_first_building(db, organization_id, building)
     if version is not None:
         blocks = await _blocks_of_version(db, organization_id, version.id)
         if not blocks and pending_version_id is None and default_building:

@@ -152,11 +152,22 @@ async def get_teachers_by_org(
     return final_list
 
 
+async def _grid_building_id(
+    db: AsyncSession, organization_id: int, building_id: int | None
+) -> int | None:
+    """Explicit building must belong to the school and own a grid."""
+    if building_id is None:
+        return None
+    building = await grid_version_service.resolve_grid_building(db, organization_id, building_id)
+    return building.id
+
+
 async def get_teacher_availability(
     db: AsyncSession,
     teacher_id: int,
     organization_id: int,
     on_date: date | None = None,
+    building_id: int | None = None,
 ) -> schemas.TeacherAvailabilityRead:
     """Stored marks of a teacher in the visible grid; a blank timeslot has no entry."""
     teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
@@ -164,6 +175,7 @@ async def get_teacher_availability(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
+        building_id=await _grid_building_id(db, organization_id, building_id),
     )
     slots, lunch = await _teacher_grid_state(
         db, organization_id, teacher, {ts.id for ts in resolved.blocks}
@@ -198,6 +210,7 @@ async def set_teacher_availability(
     organization_id: int,
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
+    building_id: int | None = None,
 ):
     """Replace the teacher grid (marks, alternation, lunch) and mark it submitted."""
     teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
@@ -206,6 +219,7 @@ async def set_teacher_availability(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
+        building_id=await _grid_building_id(db, organization_id, building_id),
     )
     visible_ids = {slot.id for slot in resolved.blocks}
     keys = [(item.timeslot_id, item.week) for item in payload.slots]
@@ -246,13 +260,14 @@ async def set_teacher_availability(
         )
     )
     if payload.alternation_start is None:
-        await db.execute(
-            delete(Availability).where(
-                Availability.organization_id == organization_id,
-                Availability.teacher_id == teacher_id,
-                Availability.week == 2,
-            )
-        )
+        conditions = [
+            Availability.organization_id == organization_id,
+            Availability.teacher_id == teacher_id,
+            Availability.week == 2,
+        ]
+        if building_id is not None:
+            conditions.append(Availability.timeslot_id.in_(visible_ids))
+        await db.execute(delete(Availability).where(*conditions))
     await db.execute(
         delete(models.TeacherLunchPreference).where(
             models.TeacherLunchPreference.organization_id == organization_id,
