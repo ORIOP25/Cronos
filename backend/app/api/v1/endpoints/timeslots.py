@@ -20,9 +20,13 @@ async def read_timeslots(
         date | None,
         Query(description="Data escolar cuja versão da grelha deve ser usada"),
     ] = None,
+    building_id: Annotated[
+        int | None,
+        Query(description="Edifício cuja grelha deve ser usada; por omissão o primeiro"),
+    ] = None,
 ):
     return await timeslot_service.get_timeslots_by_org(
-        db, current_user.organization_id, on_date=on_date
+        db, current_user.organization_id, on_date=on_date, building_id=building_id
     )
 
 
@@ -33,10 +37,14 @@ async def read_timeslots_range(
     current_user: deps.ActiveActor,
     from_date: Annotated[date, Query(description="Primeira data do intervalo")],
     to_date: Annotated[date, Query(description="Última data do intervalo")],
+    building_id: Annotated[
+        int | None,
+        Query(description="Edifício cuja grelha deve ser usada; por omissão o primeiro"),
+    ] = None,
 ):
     try:
         payload = await grid_version_service.week_grid_versions(
-            db, current_user.organization_id, from_date, to_date
+            db, current_user.organization_id, from_date, to_date, building_id=building_id
         )
     except ValueError as exc:
         raise AppError(kind="validation", code="grid_range_invalid", detail=str(exc)) from exc
