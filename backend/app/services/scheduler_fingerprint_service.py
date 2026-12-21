@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.core.task_keys import resolve_repair_window_days
 from app.scheduler.domain.calendar import first_editable_grid_date
+from app.scheduler.domain.candidate import DEFAULT_TRAVEL_MINUTES
+from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.serialization import (
     canonical_json,
@@ -65,10 +67,11 @@ def _teacher_snapshot(row) -> dict:
     return entry
 
 
-def _class_snapshot(row) -> dict:
+def _class_snapshot(row, *, include_building_id: bool = False) -> dict:
     """Serialize one class, adding its home room only when it has one.
 
     Automática keeps the legacy shape, so a school without home rooms keeps its digest.
+    The building enters only for a multi-building school, keeping single-building digests.
     """
     entry: dict = {
         "id": row.id,
@@ -78,6 +81,8 @@ def _class_snapshot(row) -> dict:
         "end_year": row.end_year,
         "course_id": row.course_id,
     }
+    if include_building_id:
+        entry["building_id"] = row.building_id
     if row.home_room_id is not None:
         entry["home_room_id"] = row.home_room_id
     return entry
@@ -212,6 +217,7 @@ class SchedulerFingerprintService:
                     models.Class.end_year,
                     models.Class.course_id,
                     models.Class.home_room_id,
+                    models.Class.building_id,
                 ).where(
                     models.Class.organization_id == organization_id,
                     models.Class.is_archived.is_(False),
@@ -219,6 +225,27 @@ class SchedulerFingerprintService:
             )
         ).all()
         class_ids = {row.id for row in class_rows}
+        building_rows = (
+            await self._db.scalars(
+                select(models.SchoolBuilding)
+                .where(models.SchoolBuilding.organization_id == organization_id)
+                .order_by(models.SchoolBuilding.id)
+            )
+        ).all()
+        multi_building = len(building_rows) > 1
+        building_day_rows = (
+            await self._db.scalars(
+                select(models.ClassBuildingDay)
+                .where(models.ClassBuildingDay.organization_id == organization_id)
+                .order_by(
+                    models.ClassBuildingDay.class_id,
+                    models.ClassBuildingDay.weekday,
+                    models.ClassBuildingDay.building_id,
+                    models.ClassBuildingDay.valid_from.nullsfirst(),
+                    models.ClassBuildingDay.id,
+                )
+            )
+        ).all()
 
         assignment_rows = (
             (
@@ -438,7 +465,15 @@ class SchedulerFingerprintService:
                 for row in joint_group_rows
             ]
 
-        versions = await grid_version_service.list_grid_versions(self._db, organization_id)
+        versions = list(
+            (
+                await self._db.scalars(
+                    select(models.GridVersion)
+                    .where(models.GridVersion.organization_id == organization_id)
+                    .order_by(models.GridVersion.effective_date, models.GridVersion.id)
+                )
+            ).all()
+        )
         included = [
             version
             for version in versions
@@ -450,39 +485,86 @@ class SchedulerFingerprintService:
         ):
             raise SchedulerFingerprintError("Grid version was not found.")
         included.sort(key=lambda version: (version.effective_date, version.id))
-
-        grid_rows: list[dict] = []
-        for index, version in enumerate(included):
-            next_effective = (
-                included[index + 1].effective_date if index + 1 < len(included) else None
-            )
-            valid_to = (
-                (next_effective - timedelta(days=1)).isoformat()
-                if next_effective is not None
-                else None
-            )
-            blocks = await grid_version_service.get_version_blocks(
+        today = await grid_version_service.school_today(self._db, organization_id)
+        blocks_by_version = {
+            version.id: await grid_version_service.get_version_blocks(
                 self._db, organization_id, version.id
             )
-            for block in blocks:
-                grid_rows.append(
-                    {
-                        "id": block.id,
-                        "day_of_week": block.day_of_week,
-                        "start_time": block.start_time,
-                        "end_time": block.end_time,
-                        "grid_version_id": version.id,
-                        "valid_from": version.effective_date.isoformat(),
-                        "valid_to": valid_to,
-                    }
-                )
-        if not grid_rows and grid_version_id is None:
-            # ponytail: legacy orgs without versioned blocks keep the flat grid.
-            resolved = await grid_version_service.resolve_grid(
-                self._db, organization_id, school_year.start_date
+            for version in included
+        }
+        versions_by_building: dict[int, list[models.GridVersion]] = {}
+        for version in included:
+            versions_by_building.setdefault(version.building_id, []).append(version)
+        grid_rows: list[dict] = []
+        for building_id in sorted(versions_by_building):
+            building_versions = sorted(
+                versions_by_building[building_id],
+                key=lambda version: (version.effective_date, version.id),
             )
-            grid_version = resolved.version
-            grid_rows = [
+            for index, version in enumerate(building_versions):
+                next_effective = (
+                    building_versions[index + 1].effective_date
+                    if index + 1 < len(building_versions)
+                    else None
+                )
+                valid_to = (
+                    (next_effective - timedelta(days=1)).isoformat()
+                    if next_effective is not None
+                    else None
+                )
+                for block in blocks_by_version[version.id]:
+                    grid_rows.append(
+                        {
+                            "id": block.id,
+                            "day_of_week": block.day_of_week,
+                            "start_time": block.start_time,
+                            "end_time": block.end_time,
+                            "grid_version_id": version.id,
+                            "valid_from": version.effective_date.isoformat(),
+                            "valid_to": valid_to,
+                        }
+                    )
+        first_building = (
+            min(building_rows, key=lambda building: (building.sort_order, building.id))
+            if building_rows
+            else None
+        )
+        first_building_versions = (
+            [
+                version
+                for version in versions
+                if version.building_id == first_building.id
+                and version.state == models.GridVersionState.ACTIVE
+            ]
+            if first_building is not None
+            else []
+        )
+        first_references = [
+            GridVersionRef(
+                id=version.id,
+                effective_date=version.effective_date,
+                state=version.state.value,
+            )
+            for version in first_building_versions
+        ]
+        selected_first_id = (
+            select_effective_grid_version(first_references, today) if first_references else None
+        )
+        first_building_blocks = (
+            blocks_by_version.get(selected_first_id, ()) if selected_first_id is not None else ()
+        )
+        if grid_version_id is None and not first_building_blocks:
+            legacy_blocks = (
+                await self._db.scalars(
+                    select(models.Timeslot)
+                    .where(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.grid_version_id.is_(None),
+                    )
+                    .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time)
+                )
+            ).all()
+            grid_rows.extend(
                 {
                     "id": block.id,
                     "day_of_week": block.day_of_week,
@@ -492,15 +574,13 @@ class SchedulerFingerprintService:
                     "valid_from": None,
                     "valid_to": None,
                 }
-                for block in resolved.blocks
-            ]
-        elif grid_version_id is not None:
+                for block in legacy_blocks
+            )
+        if grid_version_id is not None:
             grid_version = next(version for version in included if version.id == grid_version_id)
         else:
             grid_version = await grid_version_service.resolve_grid_version(
-                self._db,
-                organization_id,
-                await grid_version_service.school_today(self._db, organization_id),
+                self._db, organization_id, today
             )
         availability_rows = (
             (
@@ -587,6 +667,7 @@ class SchedulerFingerprintService:
                     models.Room.id,
                     models.Room.capacity,
                     models.Room.room_type_id,
+                    models.Room.building_id,
                 ).where(
                     models.Room.organization_id == organization_id,
                     models.Room.is_archived.is_(False),
@@ -684,6 +765,7 @@ class SchedulerFingerprintService:
             "grid_versions": [
                 {
                     "id": version.id,
+                    "building_id": version.building_id,
                     "effective_date": version.effective_date,
                     "state": version.state.value,
                 }
@@ -693,9 +775,32 @@ class SchedulerFingerprintService:
             if grid_version is None
             else {
                 "id": grid_version.id,
+                "building_id": grid_version.building_id,
                 "effective_date": grid_version.effective_date,
                 "state": grid_version.state.value,
             },
+            "buildings": [
+                {
+                    "id": building.id,
+                    "code": building.code,
+                    "has_own_grid": building.has_own_grid,
+                    "sort_order": building.sort_order,
+                }
+                for building in building_rows
+            ],
+            "class_building_days": [
+                {
+                    "class_id": row.class_id,
+                    "weekday": row.weekday,
+                    "building_id": row.building_id,
+                    "valid_from": row.valid_from,
+                    "valid_until": row.valid_until,
+                }
+                for row in building_day_rows
+            ],
+            "travel_minutes": DEFAULT_TRAVEL_MINUTES
+            if grid_settings is None
+            else grid_settings.travel_minutes,
             "calendar_events": [
                 {
                     "start_date": row.start_date,
@@ -736,7 +841,10 @@ class SchedulerFingerprintService:
                 "window_end": grid_settings.lunch_window_end,
                 "minimum_minutes": grid_settings.lunch_min_duration_minutes,
             },
-            "classes": [_class_snapshot(row) for row in sorted(class_rows, key=lambda row: row.id)],
+            "classes": [
+                _class_snapshot(row, include_building_id=multi_building)
+                for row in sorted(class_rows, key=lambda row: row.id)
+            ],
             "subjects": [
                 {"id": row.id, "room_type_id": row.room_type_id}
                 for row in sorted(subject_rows, key=lambda row: row.id)
@@ -834,7 +942,12 @@ class SchedulerFingerprintService:
                 )
             ],
             "rooms": [
-                {"id": row.id, "capacity": row.capacity, "room_type_id": row.room_type_id}
+                {
+                    "id": row.id,
+                    "capacity": row.capacity,
+                    "room_type_id": row.room_type_id,
+                    **({"building_id": row.building_id} if multi_building else {}),
+                }
                 for row in sorted(room_rows, key=lambda row: row.id)
             ],
             "module_accounting": [

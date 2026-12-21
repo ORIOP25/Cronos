@@ -1,4 +1,6 @@
-from datetime import UTC, datetime
+from collections import defaultdict
+from collections.abc import Mapping
+from datetime import UTC, date, datetime
 
 import structlog
 from sqlalchemy import and_, func, or_
@@ -13,6 +15,7 @@ from app.scheduler.domain.constraint_policy import (
     SchoolConstraintPolicy,
     assess_room_eligibility,
 )
+from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.teacher_presence import (
     PresenceSlot,
     impossible_presence_teacher_ids,
@@ -38,24 +41,35 @@ CONFIG_ROUTE = "/config"
 async def _get_latest_settings_with_dates(
     db: AsyncSession,
     organization_id: int,
-) -> tuple[models.OrganizationSettings | None, tuple | None]:
-    """Calendar settings plus the lunch values, in one tenant query.
+) -> tuple[
+    models.OrganizationSettings | None,
+    tuple | None,
+    tuple[models.SchoolBuilding, ...],
+]:
+    """Calendar settings, lunch values and buildings, in one tenant query.
 
-    The lunch window lives on ``organization_grid_settings``. Carrying its three
-    columns here keeps the preflight free of a second settings round trip while
-    preserving the "no grid row means no configured window" behaviour.
+    The lunch window lives on ``organization_grid_settings`` and the buildings on
+    ``school_building``. Carrying them here keeps the preflight free of extra
+    round trips while preserving the "no grid row means no configured window"
+    behaviour.
     """
-    row = (
+    rows = (
         await db.execute(
             sa_select(
                 models.OrganizationSettings,
                 models.OrganizationGridSettings.lunch_window_start,
                 models.OrganizationGridSettings.lunch_window_end,
                 models.OrganizationGridSettings.lunch_min_duration_minutes,
+                models.SchoolBuilding,
             )
             .outerjoin(
                 models.OrganizationGridSettings,
                 models.OrganizationGridSettings.organization_id
+                == models.OrganizationSettings.organization_id,
+            )
+            .outerjoin(
+                models.SchoolBuilding,
+                models.SchoolBuilding.organization_id
                 == models.OrganizationSettings.organization_id,
             )
             .where(
@@ -63,11 +77,14 @@ async def _get_latest_settings_with_dates(
                 models.OrganizationSettings.school_start_date.isnot(None),
                 models.OrganizationSettings.school_hard_end_date.isnot(None),
             )
+            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
         )
-    ).first()
-    if row is None:
-        return None, None
-    return row[0], (row[1], row[2], row[3])
+    ).all()
+    if not rows:
+        return None, None, ()
+    first = rows[0]
+    buildings = tuple(dict.fromkeys(row[4] for row in rows if row[4] is not None))
+    return first[0], (first[1], first[2], first[3]), buildings
 
 
 async def _get_generation_workload_counts(
@@ -246,6 +263,129 @@ async def _validate_class_availability(
         )
         for row in rows
     ]
+
+
+def _building_day_applies(
+    day: models.ClassBuildingDay,
+    today: date,
+    school_hard_end_date: date | None,
+) -> bool:
+    """A class building day matters only when its date range meets the school calendar."""
+    if day.valid_until is not None and day.valid_until < today:
+        return False
+    return not (
+        day.valid_from is not None
+        and school_hard_end_date is not None
+        and day.valid_from > school_hard_end_date
+    )
+
+
+def _no_marks_in_building_issue(
+    teacher_id: int,
+    teacher_name: str,
+    building: models.SchoolBuilding,
+) -> schemas.PreflightIssue:
+    return schemas.PreflightIssue(
+        code="TEACHER_NO_MARKS_IN_BUILDING",
+        severity="WARNING",
+        message=(
+            f"O professor {teacher_name} tem aulas no edifício {building.name} mas não marcou "
+            "nenhum bloco nessa grelha. Marque pelo menos um bloco como Aulas ou Adicionais."
+        ),
+        route=f"/members?teacher_id={teacher_id}&panel=availability",
+        context={
+            "teacher_id": teacher_id,
+            "building_id": building.id,
+            "building_name": building.name,
+        },
+    )
+
+
+async def _validate_teacher_no_marks_in_building(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    buildings: tuple[models.SchoolBuilding, ...],
+    building_days: tuple[models.ClassBuildingDay, ...],
+    building_blocks: Mapping[int, tuple[models.Timeslot, ...]],
+    teacher_rows,
+    assignment_rows,
+    visible_timeslot_ids: set[int],
+    teacher_blank: dict[int, frozenset[int]],
+    today: date,
+    school_hard_end_date: date | None,
+) -> list[schemas.PreflightIssue]:
+    """Warn for a submitted active teacher with modules in a building where they marked nothing."""
+    own_grid_buildings = {building.id: building for building in buildings if building.has_own_grid}
+    if not own_grid_buildings:
+        return []
+    teacher_names = {row.id: row.name for row in teacher_rows}
+    submitted = {row.id for row in teacher_rows if row.availability_submitted}
+    days_by_class: dict[int, list[models.ClassBuildingDay]] = defaultdict(list)
+    for day in building_days:
+        if _building_day_applies(day, today, school_hard_end_date):
+            days_by_class[day.class_id].append(day)
+    targets: dict[int, set[int]] = defaultdict(set)
+    for row in assignment_rows:
+        teacher_id = row.teacher_id
+        if row.module_id is None or teacher_id not in teacher_names or teacher_id not in submitted:
+            continue
+        class_buildings = {row.class_building_id}
+        class_buildings.update(rule.building_id for rule in days_by_class.get(row.class_id, ()))
+        targets[teacher_id].update(
+            building_id for building_id in class_buildings if building_id in own_grid_buildings
+        )
+    if not targets:
+        return []
+    issues: list[schemas.PreflightIssue] = []
+    if len(buildings) <= 1:
+        visible = frozenset(visible_timeslot_ids)
+        if not visible:
+            return []
+        for teacher_id in sorted(targets, key=lambda tid: (teacher_names.get(tid, ""), tid)):
+            if teacher_blank.get(teacher_id) != visible:
+                continue
+            for building_id in sorted(targets[teacher_id]):
+                issues.append(
+                    _no_marks_in_building_issue(
+                        teacher_id, teacher_names[teacher_id], own_grid_buildings[building_id]
+                    )
+                )
+        return issues
+    slots_by_building = {
+        building_id: {slot.id for slot in blocks}
+        for building_id, blocks in building_blocks.items()
+        if blocks and building_id in own_grid_buildings
+    }
+    if not slots_by_building:
+        return []
+    active_teachers = {
+        teacher_id
+        for teacher_id, building_ids in targets.items()
+        if any(building_id in slots_by_building for building_id in building_ids)
+    }
+    all_slots = set().union(*slots_by_building.values())
+    availability_rows = (
+        await db.execute(
+            sa_select(models.Availability.teacher_id, models.Availability.timeslot_id).where(
+                models.Availability.organization_id == organization_id,
+                models.Availability.teacher_id.in_(active_teachers),
+                models.Availability.timeslot_id.in_(all_slots),
+            )
+        )
+    ).all()
+    marked: dict[int, set[int]] = defaultdict(set)
+    for teacher_id, timeslot_id in availability_rows:
+        marked[teacher_id].add(timeslot_id)
+    for teacher_id in sorted(active_teachers, key=lambda tid: (teacher_names.get(tid, ""), tid)):
+        for building_id in sorted(bid for bid in targets[teacher_id] if bid in slots_by_building):
+            if marked[teacher_id].isdisjoint(slots_by_building[building_id]):
+                issues.append(
+                    _no_marks_in_building_issue(
+                        teacher_id, teacher_names[teacher_id], own_grid_buildings[building_id]
+                    )
+                )
+    return issues
 
 
 def _minutes_of_day(value) -> int:
@@ -516,24 +656,187 @@ def _room_issue_message(issue: dict[str, object]) -> str:
     )
 
 
+WEEKDAY_NAMES = (
+    "segunda-feira",
+    "terça-feira",
+    "quarta-feira",
+    "quinta-feira",
+    "sexta-feira",
+    "sábado",
+    "domingo",
+)
+
+
+async def _resolve_visible_grid(
+    db: AsyncSession,
+    organization_id: int,
+    buildings: tuple[models.SchoolBuilding, ...],
+    today,
+) -> tuple[models.Timeslot, ...]:
+    """Resolve the visible (first building) grid in two queries, without extra lookups."""
+    building_id = buildings[0].id if buildings else None
+    versions = (
+        await db.scalars(
+            sa_select(models.GridVersion)
+            .where(
+                models.GridVersion.organization_id == organization_id,
+                *(
+                    (models.GridVersion.building_id == building_id,)
+                    if building_id is not None
+                    else ()
+                ),
+            )
+            .order_by(models.GridVersion.effective_date, models.GridVersion.id)
+        )
+    ).all()
+    references = [
+        GridVersionRef(
+            id=version.id,
+            effective_date=version.effective_date,
+            state=version.state.value,
+        )
+        for version in versions
+    ]
+    selected_id = select_effective_grid_version(references, today)
+    blocks: list[models.Timeslot] = []
+    if selected_id is not None:
+        blocks = list(
+            (
+                await db.scalars(
+                    sa_select(models.Timeslot)
+                    .where(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.grid_version_id == selected_id,
+                    )
+                    .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time)
+                )
+            ).all()
+        )
+    if not blocks:
+        blocks = list(
+            (
+                await db.scalars(
+                    sa_select(models.Timeslot)
+                    .where(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.grid_version_id.is_(None),
+                    )
+                    .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time)
+                )
+            ).all()
+        )
+    return tuple(blocks)
+
+
+async def _load_preflight_buildings(
+    db: AsyncSession, organization_id: int
+) -> tuple[models.SchoolBuilding, ...]:
+    return tuple(
+        (
+            await db.scalars(
+                sa_select(models.SchoolBuilding)
+                .where(models.SchoolBuilding.organization_id == organization_id)
+                .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            )
+        ).all()
+    )
+
+
+async def _load_preflight_building_days(
+    db: AsyncSession, organization_id: int
+) -> tuple[models.ClassBuildingDay, ...]:
+    return tuple(
+        (
+            await db.scalars(
+                sa_select(models.ClassBuildingDay)
+                .where(models.ClassBuildingDay.organization_id == organization_id)
+                .order_by(
+                    models.ClassBuildingDay.class_id,
+                    models.ClassBuildingDay.weekday,
+                    models.ClassBuildingDay.building_id,
+                    models.ClassBuildingDay.valid_from.nullsfirst(),
+                    models.ClassBuildingDay.id,
+                )
+            )
+        ).all()
+    )
+
+
+def _building_room_issue_message(
+    context: dict[str, str | int | None],
+    *,
+    building_name: str,
+    weekday: int | None,
+    valid_from,
+    valid_until,
+) -> str:
+    class_name = context["class_name"]
+    subject_name = context["subject_name"]
+    room_type_name = context["required_room_type_name"]
+    reason = context["reason"]
+    day_phrase = " em todos os dias letivos"
+    if weekday is not None:
+        day_phrase = f" às {WEEKDAY_NAMES[weekday]}"
+        if valid_from is not None and valid_until is not None:
+            day_phrase += f" (de {valid_from} a {valid_until})"
+        elif valid_from is not None:
+            day_phrase += f" (a partir de {valid_from})"
+        elif valid_until is not None:
+            day_phrase += f" (até {valid_until})"
+    location = f" no edifício {building_name}{day_phrase}"
+    if reason == RoomEligibilityReason.NO_ROOM_OF_TYPE.value:
+        return (
+            f"A turma {class_name} / {subject_name}{location}: não existe uma sala do tipo "
+            f"«{room_type_name}» nesse edifício. Adicione uma sala desse tipo em Salas."
+        )
+    if reason == RoomEligibilityReason.INSUFFICIENT_CAPACITY.value:
+        return (
+            f"A turma {class_name} / {subject_name} ({context['required_capacity']} alunos)"
+            f"{location}: a maior sala do tipo «{room_type_name}» nesse edifício tem "
+            f"{context['max_available_capacity']} lugares. Aumente a lotação em Salas."
+        )
+    return (
+        f"A turma {class_name} / {subject_name} ({context['required_capacity']} alunos)"
+        f"{location}: as salas permitidas pelas regras nesse edifício não têm lugares "
+        "suficientes. Ajuste as regras ou as salas em Salas."
+    )
+
+
 async def _validate_room_requirements(
     db: AsyncSession,
     organization_id: int,
+    *,
+    buildings: tuple[models.SchoolBuilding, ...] | None = None,
+    building_days: tuple[models.ClassBuildingDay, ...] | None = None,
+    today: date | None = None,
+    school_hard_end_date: date | None = None,
 ) -> list[schemas.PreflightIssue]:
-    """One structured NO_ELIGIBLE_ROOM diagnosis per active class/subject pair."""
-    rooms = [
-        (room.id, room.room_type_id, room.capacity)
-        for room in (
-            await db.scalars(
-                sa_select(models.Room)
-                .where(
-                    models.Room.organization_id == organization_id,
-                    models.Room.is_archived.is_(False),
-                )
-                .order_by(models.Room.id)
+    """One structured NO_ELIGIBLE_ROOM diagnosis per active class/subject pair.
+
+    With several buildings each target building of the class (its own building
+    and every class-building-day target) is assessed with that building's rooms,
+    naming the class, day and building in the blocker.
+    """
+    room_rows = (
+        await db.scalars(
+            sa_select(models.Room)
+            .where(
+                models.Room.organization_id == organization_id,
+                models.Room.is_archived.is_(False),
             )
-        ).all()
+            .order_by(models.Room.id)
+        )
+    ).all()
+    rooms = [(room.id, room.room_type_id, room.capacity) for room in room_rows]
+    room_data = [
+        (room.id, room.room_type_id, room.capacity, room.building_id) for room in room_rows
     ]
+    if buildings is None:
+        buildings = await _load_preflight_buildings(db, organization_id)
+    multi_building = len(buildings) > 1
+    if multi_building and building_days is None:
+        building_days = await _load_preflight_building_days(db, organization_id)
+    days = tuple(building_days or ())
     constraint_rows = (
         await db.scalars(
             sa_select(models.Constraint).where(models.Constraint.organization_id == organization_id)
@@ -550,6 +853,7 @@ async def _validate_room_requirements(
                 models.Class.size.label("class_size"),
                 models.Class.is_archived.label("is_archived"),
                 models.Class.course_id.label("course_id"),
+                models.Class.building_id.label("class_building_id"),
                 models.Subject.id.label("subject_id"),
                 models.Subject.name.label("subject_name"),
                 models.Subject.room_type_id.label("required_room_type_id"),
@@ -588,36 +892,103 @@ async def _validate_room_requirements(
     ).all()
 
     issues: list[schemas.PreflightIssue] = []
-    for row in rows:
-        eligibility = assess_room_eligibility(
-            rooms,
-            required_room_type=row.required_room_type_id,
-            required_capacity=row.class_size,
-            allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
-            home_room_ids=_home_room_ids([row]),
-            subject_is_normal=row.required_room_type_is_normal,
-        )
-        if eligibility.reason is None:
-            continue
-        context = {
-            "class_id": row.class_id,
-            "class_name": row.class_name,
-            "subject_id": row.subject_id,
-            "subject_name": row.subject_name,
-            "required_room_type_name": row.required_room_type_name,
-            "required_capacity": row.class_size,
-            "max_available_capacity": eligibility.max_available_capacity,
-            "reason": eligibility.reason.value,
-        }
-        issues.append(
-            schemas.PreflightIssue(
-                code="NO_ELIGIBLE_ROOM",
-                severity="BLOCKER",
-                message=_room_issue_message(context),
-                route=ROOMS_ROUTE,
-                context=context,
+    if not multi_building:
+        for row in rows:
+            eligibility = assess_room_eligibility(
+                rooms,
+                required_room_type=row.required_room_type_id,
+                required_capacity=row.class_size,
+                allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
+                home_room_ids=_home_room_ids([row]),
+                subject_is_normal=row.required_room_type_is_normal,
             )
-        )
+            if eligibility.reason is None:
+                continue
+            context = {
+                "class_id": row.class_id,
+                "class_name": row.class_name,
+                "subject_id": row.subject_id,
+                "subject_name": row.subject_name,
+                "required_room_type_name": row.required_room_type_name,
+                "required_capacity": row.class_size,
+                "max_available_capacity": eligibility.max_available_capacity,
+                "reason": eligibility.reason.value,
+            }
+            issues.append(
+                schemas.PreflightIssue(
+                    code="NO_ELIGIBLE_ROOM",
+                    severity="BLOCKER",
+                    message=_room_issue_message(context),
+                    route=ROOMS_ROUTE,
+                    context=context,
+                )
+            )
+        issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
+        return issues
+
+    building_names = {building.id: building.name for building in buildings}
+    reference_day = date.today() if today is None else today
+    days_by_class: dict[int, list[models.ClassBuildingDay]] = defaultdict(list)
+    for day in days:
+        if _building_day_applies(day, reference_day, school_hard_end_date):
+            days_by_class[day.class_id].append(day)
+    for row in rows:
+        targets: list[tuple[int, int | None, object, object]] = [
+            (row.class_building_id, None, None, None)
+        ]
+        for rule in days_by_class.get(row.class_id, ()):
+            if rule.building_id == row.class_building_id:
+                continue
+            targets.append((rule.building_id, rule.weekday, rule.valid_from, rule.valid_until))
+        for building_id, weekday, valid_from, valid_until in targets:
+            building_rooms = [
+                (room_id, room_type_id, capacity)
+                for room_id, room_type_id, capacity, room_building_id in room_data
+                if room_building_id == building_id
+            ]
+            eligibility = assess_room_eligibility(
+                building_rooms,
+                required_room_type=row.required_room_type_id,
+                required_capacity=row.class_size,
+                allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
+                home_room_ids=_home_room_ids([row]),
+                subject_is_normal=row.required_room_type_is_normal,
+            )
+            if eligibility.reason is None:
+                continue
+            building_name = building_names.get(building_id, f"Edifício {building_id}")
+            from_iso = None if valid_from is None else valid_from.isoformat()
+            until_iso = None if valid_until is None else valid_until.isoformat()
+            context = {
+                "class_id": row.class_id,
+                "class_name": row.class_name,
+                "subject_id": row.subject_id,
+                "subject_name": row.subject_name,
+                "required_room_type_name": row.required_room_type_name,
+                "required_capacity": row.class_size,
+                "max_available_capacity": eligibility.max_available_capacity,
+                "reason": eligibility.reason.value,
+                "building_id": building_id,
+                "building_name": building_name,
+                "weekday": weekday,
+                "valid_from": from_iso,
+                "valid_until": until_iso,
+            }
+            issues.append(
+                schemas.PreflightIssue(
+                    code="NO_ELIGIBLE_ROOM",
+                    severity="BLOCKER",
+                    message=_building_room_issue_message(
+                        context,
+                        building_name=building_name,
+                        weekday=weekday,
+                        valid_from=from_iso,
+                        valid_until=until_iso,
+                    ),
+                    route=ROOMS_ROUTE,
+                    context=context,
+                )
+            )
     issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
     return issues
 
@@ -742,7 +1113,9 @@ class PreflightService:
                 )
             )
 
-        org_settings, lunch_values = await _get_latest_settings_with_dates(self.db, organization_id)
+        org_settings, lunch_values, buildings = await _get_latest_settings_with_dates(
+            self.db, organization_id
+        )
         if org_settings is None:
             issues.append(
                 schemas.PreflightIssue(
@@ -756,12 +1129,24 @@ class PreflightService:
         # Resolve the visible grid once: it answers both "is there a grid?" and
         # the teacher/class availability checks below.
         today = await grid_version_service.school_today(self.db, organization_id)
-        resolved_grid = await grid_version_service.resolve_grid(
-            self.db,
-            organization_id,
-            today,
+        building_days = (
+            await _load_preflight_building_days(self.db, organization_id)
+            if len(buildings) > 1
+            else ()
         )
-        timeslot_ids = {slot.id for slot in resolved_grid.blocks}
+        building_blocks: dict[int, tuple[models.Timeslot, ...]] = {}
+        if len(buildings) > 1:
+            for building in buildings:
+                if not building.has_own_grid:
+                    continue
+                resolved = await grid_version_service.resolve_grid(
+                    self.db, organization_id, today, building_id=building.id
+                )
+                building_blocks[building.id] = tuple(resolved.blocks)
+            visible_blocks = tuple(slot for blocks in building_blocks.values() for slot in blocks)
+        else:
+            visible_blocks = await _resolve_visible_grid(self.db, organization_id, buildings, today)
+        timeslot_ids = {slot.id for slot in visible_blocks}
         if not timeslot_ids:
             issues.append(
                 schemas.PreflightIssue(
@@ -784,6 +1169,7 @@ class PreflightService:
                     models.Teacher.lunch_required,
                     models.Teacher.minimum_presence_hours,
                     models.Teacher.maximum_presence_gap_hours,
+                    models.Teacher.availability_submitted,
                 )
                 .join(
                     models.OrganizationMembership,
@@ -851,6 +1237,7 @@ class PreflightService:
             self.db, organization_id
         )
         allocations_ready = (class_subject_count > 0) or (lesson_count > 0)
+        assignment_rows: list = []
         if not allocations_ready:
             issues.append(
                 schemas.PreflightIssue(
@@ -875,7 +1262,18 @@ class PreflightService:
                     )
                 )
 
-            issues.extend(await _validate_room_requirements(self.db, organization_id))
+            issues.extend(
+                await _validate_room_requirements(
+                    self.db,
+                    organization_id,
+                    buildings=buildings,
+                    building_days=building_days,
+                    today=today,
+                    school_hard_end_date=(
+                        None if org_settings is None else org_settings.school_hard_end_date
+                    ),
+                )
+            )
 
             # One row per live link and selected module drives both assignment issues:
             # an inactive teacher (or a module without a teacher) is a warning, while
@@ -907,9 +1305,11 @@ class PreflightService:
                         models.Class.course_id,
                         models.Class.id.label("class_id"),
                         models.Class.name.label("class_name"),
+                        models.Class.building_id.label("class_building_id"),
                         models.Subject.id.label("subject_id"),
                         models.Subject.name.label("subject_name"),
                         models.Teacher.name.label("teacher_name"),
+                        module_teacher.label("teacher_id"),
                         models.class_subject_module.c.module_id.label("module_id"),
                         models.class_subject_module.c.teacher_id.label("own_teacher_id"),
                         models.Module.name.label("module_name"),
@@ -1065,7 +1465,7 @@ class PreflightService:
         presence_issues = await _validate_teacher_presence(
             self.db,
             organization_id,
-            resolved_grid.blocks,
+            visible_blocks,
             teacher_ids,
             lunch_rule,
             teacher_rows,
@@ -1129,7 +1529,7 @@ class PreflightService:
                 presence_issues = await _validate_teacher_presence(
                     self.db,
                     organization_id,
-                    resolved_grid.blocks,
+                    visible_blocks,
                     teacher_ids & impossible_ids,
                     lunch_rule,
                     teacher_rows,
@@ -1140,13 +1540,30 @@ class PreflightService:
                 self.db,
                 organization_id,
                 teacher_ids,
-                resolved_grid.blocks,
+                visible_blocks,
                 teacher_rows,
                 submitted=set(teacher_blank),
                 pace_applies=(
                     org_settings is not None
                     and org_settings.school_hard_end_date is not None
                     and today <= org_settings.school_hard_end_date
+                ),
+            )
+        )
+        issues.extend(
+            await _validate_teacher_no_marks_in_building(
+                self.db,
+                organization_id,
+                buildings=buildings,
+                building_days=building_days,
+                building_blocks=building_blocks,
+                teacher_rows=teacher_rows,
+                assignment_rows=assignment_rows,
+                visible_timeslot_ids=timeslot_ids,
+                teacher_blank=teacher_blank,
+                today=today,
+                school_hard_end_date=(
+                    None if org_settings is None else org_settings.school_hard_end_date
                 ),
             )
         )

@@ -150,7 +150,7 @@ def test_extra_preferred_adds_to_the_aulas_coverage_of_a_submitted_teacher():
 
 ALTERNATION_START = date(2027, 1, 4)
 EASTER_MONDAY = date(2027, 3, 29)
-MONDAY_9_10 = (0, time(9), time(10))
+MONDAY_9_10 = (None, 0, time(9), time(10))
 
 
 def _mondays(first, count):
@@ -406,7 +406,7 @@ def test_f3_i04_a_lesson_on_a_blank_hour_of_a_submitted_teacher_is_rejected():
     tuesday = lunch_period(MONDAY + timedelta(days=1), time(12), time(12, 50))
     calendar = _calendar(
         (monday, tuesday),
-        {10: (0, time(12), time(12, 50)), 11: (1, time(12), time(12, 50))},
+        {10: (None, 0, time(12), time(12, 50)), 11: (None, 1, time(12), time(12, 50))},
     )
     hard, _, _ = _preference_unavailability(
         TEACHER, [(100, 10, AULAS, FIRST_WEEK)], calendar, submitted={100: None}
@@ -541,7 +541,7 @@ def _legacy_unavailability(resource_type, rows, calendar, extra_preferred=()):
             )
     for resource_id, timeslot_ids in sorted(preferred.items()):
         for row in calendar.periods:
-            signature = (row.school_date.weekday(), row.start_local, row.end_local)
+            signature = (row.building_id, row.school_date.weekday(), row.start_local, row.end_local)
             matching = calendar.timeslots_by_signature.get(signature)
             if matching and matching.isdisjoint(timeslot_ids):
                 soft.append(Unavailability(resource_type, resource_id, row))
@@ -563,7 +563,7 @@ def _marks_calendar(periods):
         (day, hour) for day in range(MARKS_DAYS) for hour in MARKS_HOURS
     ):
         timeslot_id = 100 + index
-        signatures[timeslot_id] = (day, time(hour), time(hour + 1))
+        signatures[timeslot_id] = (None, day, time(hour), time(hour + 1))
         ids[(day, hour)] = timeslot_id
     return _calendar(periods, signatures), ids
 
@@ -673,4 +673,4 @@ def test_f3_r33_the_converted_marks_produce_the_same_candidate_digest_as_the_fou
 
 
 def test_the_validator_version_moves_with_the_new_rule():
-    assert VALIDATOR_VERSION == "v11"
+    assert VALIDATOR_VERSION == "v12"

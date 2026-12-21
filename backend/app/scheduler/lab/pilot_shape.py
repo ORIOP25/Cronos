@@ -21,6 +21,7 @@ from math import ceil
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
+    GridSlot,
     PlanningSnapshot,
     SchedulingStrategy,
     UnavailableResource,
@@ -188,3 +189,184 @@ def build_pilot_shape(class_count: int = 36) -> PilotShape:
         precedences=unit_plan.precedences,
     )
     return PilotShape(snapshot, periods, joint_pairs, overloaded)
+
+
+# Two-building pilot shape (F3-R34). Generic identifiers only: no real pilot data (I06).
+BUILDING_ONE, BUILDING_TWO = 1, 2
+CLASSES_IN_BUILDING_TWO = 2
+BUILDING_ONE_STARTS = (
+    time(9, 0),
+    time(10, 10),
+    time(11, 20),
+    time(12, 30),
+    time(13, 40),
+    time(14, 50),
+    time(16, 0),
+    time(17, 10),
+)
+BUILDING_TWO_STARTS = (
+    time(8, 30),
+    time(9, 40),
+    time(10, 50),
+    time(12, 0),
+    time(13, 10),
+    time(14, 20),
+    time(15, 30),
+    time(16, 40),
+)
+TWO_BUILDING_SUBJECTS = tuple(range(1, 9))
+TWO_BUILDING_SHARED_TEACHERS = 7
+TWO_BUILDING_TRAVEL_MINUTES = 30
+TWO_BUILDING_CLASSES_PER_TEACHER = 4
+GYM_SUBJECTS = frozenset({4})
+LAB_SUBJECTS_TWO_BUILDINGS = frozenset({6, 7, 8})
+
+
+@dataclass(frozen=True)
+class BuildingsPilotShape:
+    """The two-building pilot shape: 34 classes at 09:00 and 2 at 08:30."""
+
+    snapshot: PlanningSnapshot
+    periods: tuple[Period, ...]
+    shared_teacher_ids: tuple[int, ...]
+
+
+def _two_building_modules(subject: int) -> tuple[ModuleRequirement, ...]:
+    """Six modules per subject: 1 050 hours per class per year (I08)."""
+    return tuple(
+        ModuleRequirement(
+            module_id=module,
+            sequence=module,
+            required_minutes=21 * 60 if subject <= 6 and module == 1 else 22 * 60,
+        )
+        for module in range(1, 7)
+    )
+
+
+def _two_building_teacher(
+    class_id: int,
+    subject: int,
+    *,
+    building_one_classes: int,
+    shared_teachers: int,
+) -> int:
+    if subject <= shared_teachers:
+        if class_id > building_one_classes:
+            return subject
+        if (class_id - subject) % TWO_BUILDING_SHARED_TEACHERS == 0:
+            return subject
+    building = BUILDING_TWO if class_id > building_one_classes else BUILDING_ONE
+    group = (class_id - 1) // TWO_BUILDING_CLASSES_PER_TEACHER
+    return 1000 + subject * 100 + building * 10 + group
+
+
+def _two_building_grid(
+    days: tuple[date, ...],
+    starts: tuple[time, ...],
+    building_id: int,
+) -> tuple[GridSlot, ...]:
+    return tuple(
+        dict.fromkeys(
+            GridSlot(day.weekday(), start, time(start.hour + 1, start.minute), building_id)
+            for day in days
+            for start in starts
+        )
+    )
+
+
+def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
+    """Deterministic two-building pilot fixture with ~1 050 h per class (F3-R34)."""
+    if class_count < 4:
+        raise ValueError("A two-building pilot shape needs at least four classes.")
+    building_one_classes = class_count - CLASSES_IN_BUILDING_TWO
+    shared_teachers = min(TWO_BUILDING_SHARED_TEACHERS, building_one_classes)
+    days = tuple(day for day in _school_days(YEAR_START, HARD_END) if not _blocked(day))
+    window_days = sum(1 for day in days if day <= PREFERRED_END)
+    room_hours = window_days * len(BUILDING_ONE_STARTS) * ROOM_PLANNING_SHARE
+    class_building_ids = {
+        class_id: BUILDING_TWO if class_id > building_one_classes else BUILDING_ONE
+        for class_id in range(1, class_count + 1)
+    }
+    rooms_by_building: dict[int, dict[str, tuple[int, ...]]] = {}
+    room_building: dict[int, int] = {}
+    next_room = 1
+    for building_id in (BUILDING_ONE, BUILDING_TWO):
+        classes = [
+            class_id for class_id, assigned in class_building_ids.items() if assigned == building_id
+        ]
+        count = len(classes)
+        lab_count = max(1, ceil(count * 395 / room_hours))
+        gym_count = max(1, ceil(count * 131 / room_hours))
+        kinds = (
+            ("normal", count),
+            ("lab", lab_count),
+            ("gym", gym_count),
+        )
+        for kind, amount in kinds:
+            ids = tuple(range(next_room, next_room + amount))
+            next_room += amount
+            rooms_by_building.setdefault(building_id, {})[kind] = ids
+            for room_id in ids:
+                room_building[room_id] = building_id
+
+    def rooms_for(class_id: int, subject: int) -> frozenset[int]:
+        building_rooms = rooms_by_building[class_building_ids[class_id]]
+        if subject in GYM_SUBJECTS:
+            return frozenset(building_rooms["gym"])
+        if subject in LAB_SUBJECTS_TWO_BUILDINGS:
+            return frozenset(building_rooms["lab"])
+        return frozenset(building_rooms["normal"])
+
+    assignments = tuple(
+        Assignment(
+            assignment_id=class_id * 100 + subject,
+            class_ids=(class_id,),
+            subject_id=subject,
+            teacher_id=_two_building_teacher(
+                class_id,
+                subject,
+                building_one_classes=building_one_classes,
+                shared_teachers=shared_teachers,
+            ),
+            eligible_room_ids=rooms_for(class_id, subject),
+            modules=_two_building_modules(subject),
+            needs_special_room=subject in GYM_SUBJECTS | LAB_SUBJECTS_TWO_BUILDINGS,
+        )
+        for class_id in range(1, class_count + 1)
+        for subject in TWO_BUILDING_SUBJECTS
+    )
+    grid_slots = _two_building_grid(days, BUILDING_ONE_STARTS, BUILDING_ONE) + _two_building_grid(
+        days, BUILDING_TWO_STARTS, BUILDING_TWO
+    )
+    periods = tuple(
+        normalize_period(day, start, time(start.hour + 1, start.minute), TIMEZONE, building_id)
+        for building_id, starts in (
+            (BUILDING_ONE, BUILDING_ONE_STARTS),
+            (BUILDING_TWO, BUILDING_TWO_STARTS),
+        )
+        for day in days
+        for start in starts
+    )
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=YEAR_START,
+        preferred_end_date=PREFERRED_END,
+        hard_end_date=HARD_END,
+        timezone_name=TIMEZONE,
+        grid_slots=grid_slots,
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(
+            day for day in _school_days(YEAR_START, HARD_END) if day.weekday() < 5 and _blocked(day)
+        ),
+        unavailable=(),
+        class_building_ids=class_building_ids,
+        room_building=room_building,
+        building_grid={BUILDING_ONE: BUILDING_ONE, BUILDING_TWO: BUILDING_TWO},
+        travel_minutes=TWO_BUILDING_TRAVEL_MINUTES,
+    )
+    return BuildingsPilotShape(
+        snapshot,
+        periods,
+        tuple(range(1, shared_teachers + 1)),
+    )

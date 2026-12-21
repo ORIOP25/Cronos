@@ -35,8 +35,10 @@ from app.scheduler.domain.calendar import (
     protected_grid_dates,
 )
 from app.scheduler.domain.candidate import (
+    DEFAULT_TRAVEL_MINUTES,
     Assignment,
     CandidateSchedule,
+    ClassBuildingDayRule,
     GridSlot,
     HomeRoom,
     LunchRule,
@@ -163,10 +165,12 @@ class _CalendarData:
     periods: tuple[Period, ...]
     blocked_dates: frozenset[date]
     class_blocked_dates: Mapping[int, frozenset[date]]
-    periods_by_signature: Mapping[tuple[int, time, time], tuple[Period, ...]]
+    periods_by_signature: Mapping[tuple[int | None, int, time, time], tuple[Period, ...]]
     periods_by_date: Mapping[date, tuple[Period, ...]]
-    signature_by_timeslot: Mapping[int, tuple[int, time, time]]
-    timeslots_by_signature: Mapping[tuple[int, time, time], frozenset[int]]
+    signature_by_timeslot: Mapping[int, tuple[int | None, int, time, time]]
+    timeslots_by_signature: Mapping[tuple[int | None, int, time, time], frozenset[int]]
+    # Resolved blocks of each building with its own grid, for building-aware readers.
+    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]] = field(default_factory=dict)
 
 
 async def load_snapshot(
@@ -233,6 +237,8 @@ async def load_snapshot(
             )
         ).all()
     )
+    buildings = await _load_buildings(db, organization_id)
+    legacy_buildings = len(buildings) <= 1
     calendar = await _load_calendar(
         db,
         organization_id,
@@ -241,8 +247,19 @@ async def load_snapshot(
         school_today=now_utc.astimezone(zone).date(),
         grid_version_id=grid_version_id,
         has_authorized_classes=bool(authorized_ids),
+        buildings=buildings,
+        legacy_buildings=legacy_buildings,
     )
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
+    building_days = () if legacy_buildings else await _load_class_building_days(db, organization_id)
+    class_building_ids, room_building = await _load_building_maps(
+        db, organization_id, {row.class_id for row in assignments}, legacy_buildings
+    )
+    building_grid = (
+        {}
+        if legacy_buildings
+        else {building.id: building.id for building in buildings if building.has_own_grid}
+    )
     constraints = await _load_constraint_policy(db, organization_id)
     active_version = await db.scalar(
         select(SchedulerVersionV1).where(
@@ -265,7 +282,15 @@ async def load_snapshot(
             "Já existe um horário publicado. A primeira geração não o pode substituir.",
         )
     operational_unavailable, operational_demand = await _load_operational_reservations(
-        db, organization_id, year.id, year.timezone
+        db,
+        organization_id,
+        year.id,
+        year.timezone,
+        class_building_ids=class_building_ids,
+        class_building_days=building_days,
+        building_grid=building_grid,
+        blocks_by_building=calendar.blocks_by_building,
+        legacy_buildings=legacy_buildings,
     )
     executed = _apply_operational_demand(executed, requirements, operational_demand)
     groups = await _load_joint_groups(
@@ -292,7 +317,7 @@ async def load_snapshot(
         organization_id,
         frozenset(row.teacher_id for row in domain_assignments),
     )
-    lunch_rule = await _load_lunch_rule(db, organization_id)
+    lunch_rule, travel_minutes = await _load_grid_settings(db, organization_id)
     loaded = await _load_unavailability(
         db,
         organization_id,
@@ -393,6 +418,11 @@ async def load_snapshot(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
             inactive_teacher_ids=inactive_teacher_ids,
+            class_building_ids=class_building_ids,
+            class_building_days=building_days,
+            room_building=room_building,
+            building_grid=building_grid,
+            travel_minutes=travel_minutes,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -452,18 +482,29 @@ async def _load_operational_reservations(
     organization_id: int,
     school_year_id: int,
     timezone_name: str,
+    *,
+    class_building_ids: Mapping[int, int] | None = None,
+    class_building_days: Sequence[ClassBuildingDayRule] = (),
+    building_grid: Mapping[int, int] | None = None,
+    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]] | None = None,
+    legacy_buildings: bool = True,
 ) -> tuple[list[Unavailability], dict[int, dict[int, int]]]:
     """Pending active v1 substitute blocks as physical reservations and planned demand.
 
     A planned substitution occupies the teacher, the room and the class in its
     period. Its minutes consume the substitute subject demand without entering
     the execution ledger. Once counted (``COMPLETED``), it stops reserving
-    resources and demand (F1-R27).
+    resources and demand (F1-R27). With buildings, the block uses the grid of
+    the class's building on its date (W15).
     """
+    class_buildings = dict(class_building_ids or {})
+    grids = dict(building_grid or {})
+    blocks_for_building = dict(blocks_by_building or {})
     rows = (
         await db.execute(
             select(
                 models.OperationalScheduleBlock,
+                models.Timeslot.day_of_week,
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
                 SchedulerLessonV1.credit_minutes,
@@ -502,8 +543,19 @@ async def _load_operational_reservations(
     ).all()
     unavailable: list[Unavailability] = []
     demand: dict[int, dict[int, int]] = defaultdict(dict)
-    for block, start_time, end_time, credit_minutes in rows:
-        period = normalize_period(block.date, start_time, end_time, timezone_name)
+    for block, slot_weekday, start_time, end_time, credit_minutes in rows:
+        period = _reservation_period(
+            block,
+            slot_weekday,
+            start_time,
+            end_time,
+            timezone_name,
+            class_buildings=class_buildings,
+            class_building_days=class_building_days,
+            building_grid=grids,
+            blocks_by_building=blocks_for_building,
+            legacy_buildings=legacy_buildings,
+        )
         for resource_type, resource_id in (
             (UnavailableResource.TEACHER, block.teacher_id),
             (UnavailableResource.ROOM, block.room_id),
@@ -518,6 +570,81 @@ async def _load_operational_reservations(
             demand[assignment_id].get(block.module_id, 0) + credit_minutes
         )
     return unavailable, {key: dict(value) for key, value in demand.items()}
+
+
+def _class_building_on(
+    class_id: int,
+    day: date,
+    class_building_ids: Mapping[int, int],
+    class_building_days: Sequence[ClassBuildingDayRule],
+) -> int | None:
+    """Building of a class on a date; mirrors ``PlanningSnapshot.class_building_on``."""
+    for rule in class_building_days:
+        if (
+            rule.class_id == class_id
+            and rule.weekday == day.weekday()
+            and (rule.valid_from is None or rule.valid_from <= day)
+            and (rule.valid_until is None or day <= rule.valid_until)
+        ):
+            return rule.building_id
+    return class_building_ids.get(class_id)
+
+
+def _grid_building_for(
+    building_id: int | None,
+    home_building_id: int | None,
+    building_grid: Mapping[int, int],
+) -> int | None:
+    """Building whose grid a class follows; mirrors ``grid_building_for_class_on``."""
+    if building_id is None:
+        return None
+    if building_id in building_grid:
+        return building_grid[building_id]
+    if not building_grid:
+        return building_id
+    if home_building_id is None:
+        return building_id
+    return building_grid.get(home_building_id, home_building_id)
+
+
+def _reservation_period(
+    block: models.OperationalScheduleBlock,
+    slot_weekday: int,
+    start_time: time,
+    end_time: time,
+    timezone_name: str,
+    *,
+    class_buildings: Mapping[int, int],
+    class_building_days: Sequence[ClassBuildingDayRule],
+    building_grid: Mapping[int, int],
+    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]],
+    legacy_buildings: bool,
+) -> Period:
+    """Period of a reservation in the grid of the class's building on its date (W15)."""
+    if legacy_buildings or not building_grid:
+        return normalize_period(block.date, start_time, end_time, timezone_name)
+    building_id = _class_building_on(
+        block.class_id, block.date, class_buildings, class_building_days
+    )
+    grid_building = _grid_building_for(
+        building_id, class_buildings.get(block.class_id), building_grid
+    )
+    blocks = blocks_by_building.get(grid_building, ()) if grid_building is not None else ()
+    slot = next(
+        (
+            row
+            for row in blocks
+            if row.day_of_week == slot_weekday
+            and row.start_time == start_time
+            and row.end_time == end_time
+        ),
+        None,
+    )
+    if slot is None:
+        return normalize_period(block.date, start_time, end_time, timezone_name)
+    return normalize_period(
+        block.date, slot.start_time, slot.end_time, timezone_name, grid_building
+    )
 
 
 def _apply_operational_demand(
@@ -551,12 +678,15 @@ def _apply_operational_demand(
     return result
 
 
-async def _load_lunch_rule(db: AsyncSession, organization_id: int) -> LunchRule | None:
-    """Read the mandatory lunch rule, or fail loudly on a partial configuration.
+async def _load_grid_settings(
+    db: AsyncSession, organization_id: int
+) -> tuple[LunchRule | None, int]:
+    """Read the mandatory lunch rule and travel minutes, failing on a partial lunch rule.
 
     A school without a grid-settings row never configured a lunch window, so the
-    rule is absent. A row with some but not all fields is an incomplete
-    configuration and is reported instead of silently ignored.
+    rule is absent and travel keeps the school default. A row with some but not
+    all lunch fields is an incomplete configuration and is reported instead of
+    silently ignored.
     """
     settings = await db.scalar(
         select(models.OrganizationGridSettings).where(
@@ -564,21 +694,24 @@ async def _load_lunch_rule(db: AsyncSession, organization_id: int) -> LunchRule 
         )
     )
     if settings is None:
-        return None
+        return None, DEFAULT_TRAVEL_MINUTES
+    travel_minutes = (
+        DEFAULT_TRAVEL_MINUTES if settings.travel_minutes is None else settings.travel_minutes
+    )
     values = (
         settings.lunch_window_start,
         settings.lunch_window_end,
         settings.lunch_min_duration_minutes,
     )
     if all(value is None for value in values):
-        return None
+        return None, travel_minutes
     if any(value is None for value in values):
         raise SnapshotConfigurationError(
             "LUNCH_CONFIGURATION_INCOMPLETE",
             "A configuração de almoço da escola está incompleta.",
         )
     try:
-        return LunchRule(values[0], values[1], values[2])
+        return LunchRule(values[0], values[1], values[2]), travel_minutes
     except ValueError as exc:
         raise SnapshotConfigurationError(
             "INVALID_LUNCH_RULE", "A configuração de almoço da escola é inválida."
@@ -707,6 +840,73 @@ def _stability_protected_dates(
     return frozenset(protected_grid_dates(dates, school_today, window))
 
 
+async def _load_buildings(
+    db: AsyncSession, organization_id: int
+) -> tuple[models.SchoolBuilding, ...]:
+    rows = await db.scalars(
+        select(models.SchoolBuilding)
+        .where(models.SchoolBuilding.organization_id == organization_id)
+        .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+    )
+    return tuple(rows.all())
+
+
+async def _load_class_building_days(
+    db: AsyncSession, organization_id: int
+) -> tuple[ClassBuildingDayRule, ...]:
+    rows = await db.scalars(
+        select(models.ClassBuildingDay)
+        .where(models.ClassBuildingDay.organization_id == organization_id)
+        .order_by(
+            models.ClassBuildingDay.class_id,
+            models.ClassBuildingDay.weekday,
+            models.ClassBuildingDay.building_id,
+            models.ClassBuildingDay.valid_from.nullsfirst(),
+            models.ClassBuildingDay.id,
+        )
+    )
+    return tuple(
+        ClassBuildingDayRule(
+            row.class_id, row.weekday, row.building_id, row.valid_from, row.valid_until
+        )
+        for row in rows.all()
+    )
+
+
+async def _load_building_maps(
+    db: AsyncSession,
+    organization_id: int,
+    class_ids: Set[int],
+    legacy_buildings: bool,
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Class and room building maps; empty for the legacy single-building shape."""
+    if legacy_buildings:
+        return {}, {}
+    class_buildings: dict[int, int] = {}
+    if class_ids:
+        class_rows = await db.execute(
+            select(models.Class.id, models.Class.building_id).where(
+                models.Class.organization_id == organization_id,
+                models.Class.id.in_(class_ids),
+            )
+        )
+        class_buildings = {
+            class_id: building_id
+            for class_id, building_id in class_rows.all()
+            if building_id is not None
+        }
+    room_rows = await db.execute(
+        select(models.Room.id, models.Room.building_id).where(
+            models.Room.organization_id == organization_id,
+            models.Room.is_archived.is_(False),
+        )
+    )
+    room_buildings = {
+        room_id: building_id for room_id, building_id in room_rows.all() if building_id is not None
+    }
+    return class_buildings, room_buildings
+
+
 async def _load_calendar(
     db: AsyncSession,
     organization_id: int,
@@ -716,19 +916,29 @@ async def _load_calendar(
     school_today: date,
     grid_version_id: int | None = None,
     has_authorized_classes: bool = False,
+    buildings: Sequence[models.SchoolBuilding] = (),
+    legacy_buildings: bool = True,
 ) -> _CalendarData:
-    timeslots = await _resolve_grid_blocks(
+    resolved = await _resolve_building_grids(
         db,
         organization_id,
         school_today=school_today,
         pinned_version_id=grid_version_id,
+        buildings=buildings,
+        legacy_buildings=legacy_buildings,
     )
+    timeslots = [row for _building_id, blocks in resolved for row in blocks]
     if not timeslots:
         raise SnapshotConfigurationError(
             "GRID_NOT_CONFIGURED", "A grelha semanal da escola não está configurada."
         )
-    _reject_overlapping_slots(timeslots)
-    slots = tuple(GridSlot(row.day_of_week, row.start_time, row.end_time) for row in timeslots)
+    for _building_id, blocks in resolved:
+        _reject_overlapping_slots(blocks)
+    slots = tuple(
+        GridSlot(row.day_of_week, row.start_time, row.end_time, building_id)
+        for building_id, blocks in resolved
+        for row in blocks
+    )
     blocked, class_blocked = await _load_blocked_dates(db, organization_id, year.start_date.year)
     limit = (
         year.hard_end_date
@@ -742,21 +952,28 @@ async def _load_calendar(
         )
     dates = grid_dates(year.start_date, limit, {slot.day_of_week for slot in slots})
     periods = [
-        normalize_period(day, slot.start_local, slot.end_local, year.timezone)
+        normalize_period(day, slot.start_local, slot.end_local, year.timezone, slot.building_id)
         for day in dates
         if day not in blocked
         for slot in slots
+        if legacy_buildings or slot.day_of_week == day.weekday()
     ]
-    by_signature: dict[tuple[int, time, time], list[Period]] = defaultdict(list)
+    by_signature: dict[tuple[int | None, int, time, time], list[Period]] = defaultdict(list)
     by_date: dict[date, list[Period]] = defaultdict(list)
-    signature_by_timeslot: dict[int, tuple[int, time, time]] = {}
-    timeslots_by_signature: dict[tuple[int, time, time], set[int]] = defaultdict(set)
-    for row in timeslots:
-        signature = (row.day_of_week, row.start_time, row.end_time)
-        signature_by_timeslot[row.id] = signature
-        timeslots_by_signature[signature].add(row.id)
+    signature_by_timeslot: dict[int, tuple[int | None, int, time, time]] = {}
+    timeslots_by_signature: dict[tuple[int | None, int, time, time], set[int]] = defaultdict(set)
+    for building_id, blocks in resolved:
+        for row in blocks:
+            signature = (building_id, row.day_of_week, row.start_time, row.end_time)
+            signature_by_timeslot[row.id] = signature
+            timeslots_by_signature[signature].add(row.id)
     for period in periods:
-        signature = (period.school_date.weekday(), period.start_local, period.end_local)
+        signature = (
+            period.building_id,
+            period.school_date.weekday(),
+            period.start_local,
+            period.end_local,
+        )
         by_signature[signature].append(period)
         by_date[period.school_date].append(period)
     return _CalendarData(
@@ -772,6 +989,13 @@ async def _load_calendar(
         timeslots_by_signature=MappingProxyType(
             {key: frozenset(value) for key, value in timeslots_by_signature.items()}
         ),
+        blocks_by_building=MappingProxyType(
+            {
+                building_id: tuple(blocks)
+                for building_id, blocks in resolved
+                if building_id is not None
+            }
+        ),
     )
 
 
@@ -782,13 +1006,98 @@ async def _resolve_grid_blocks(
     school_today: date,
     pinned_version_id: int | None,
 ) -> list[models.Timeslot]:
-    """Resolve the weekly blocks of the pinned pending version or the active one.
+    """Resolve the school's weekly blocks for readers outside the snapshot."""
+    return await _legacy_grid_blocks(
+        db, organization_id, school_today=school_today, pinned_version_id=pinned_version_id
+    )
 
-    A pinned version that is no longer pending invalidates the snapshot: the
-    proposal behind it was rejected or activated elsewhere. Without a pin, the
-    active version effective on the school date applies, falling back to the
-    unversioned legacy blocks.
+
+async def _resolve_building_grids(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    school_today: date,
+    pinned_version_id: int | None,
+    buildings: Sequence[models.SchoolBuilding],
+    legacy_buildings: bool,
+) -> list[tuple[int | None, list[models.Timeslot]]]:
+    """Resolve the weekly blocks of each building with its own grid.
+
+    A single-building school keeps the legacy shape: its resolved blocks are
+    untagged so the snapshot digest does not change (F3-I08). With several
+    buildings, each building with its own grid resolves the pinned pending
+    version or the active version effective on the school date, falling back to
+    the legacy unversioned blocks only for the first building.
     """
+    if legacy_buildings:
+        blocks = await _legacy_grid_blocks(
+            db, organization_id, school_today=school_today, pinned_version_id=pinned_version_id
+        )
+        return [(None, blocks)]
+    pinned_version = None
+    if pinned_version_id is not None:
+        pinned_version = await db.scalar(
+            select(models.GridVersion).where(
+                models.GridVersion.organization_id == organization_id,
+                models.GridVersion.id == pinned_version_id,
+            )
+        )
+        if pinned_version is None or pinned_version.state != models.GridVersionState.PENDING:
+            raise SnapshotConfigurationError(
+                "GRID_VERSION_CHANGED",
+                "A proposta de alteração da grelha já não está pendente.",
+            )
+    first_building_id = buildings[0].id if buildings else None
+    resolved: list[tuple[int | None, list[models.Timeslot]]] = []
+    for building in buildings:
+        if not building.has_own_grid:
+            continue
+        if pinned_version is not None and pinned_version.building_id == building.id:
+            blocks = await _version_blocks(db, organization_id, pinned_version.id)
+            if not blocks:
+                raise SnapshotConfigurationError(
+                    "GRID_VERSION_EMPTY", "A grelha proposta não tem períodos definidos."
+                )
+            resolved.append((building.id, blocks))
+            continue
+        versions = (
+            await db.scalars(
+                select(models.GridVersion)
+                .where(
+                    models.GridVersion.organization_id == organization_id,
+                    models.GridVersion.building_id == building.id,
+                )
+                .order_by(models.GridVersion.effective_date, models.GridVersion.id)
+            )
+        ).all()
+        references = [
+            GridVersionRef(
+                id=version.id,
+                effective_date=version.effective_date,
+                state=version.state.value,
+            )
+            for version in versions
+        ]
+        selected_id = select_effective_grid_version(references, school_today)
+        blocks = (
+            await _version_blocks(db, organization_id, selected_id)
+            if selected_id is not None
+            else []
+        )
+        if not blocks and building.id == first_building_id:
+            blocks = await _unversioned_blocks(db, organization_id)
+        resolved.append((building.id, blocks))
+    return resolved
+
+
+async def _legacy_grid_blocks(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    school_today: date,
+    pinned_version_id: int | None,
+) -> list[models.Timeslot]:
+    """Resolve the weekly blocks of the legacy single-building school."""
     if pinned_version_id is not None:
         version = await db.scalar(
             select(models.GridVersion).where(
@@ -1582,7 +1891,12 @@ def _preference_unavailability(
     for resource_id, alternation_start in sorted(submitted.items()):
         for period in calendar.periods:
             week = alternation_week(period.school_date, alternation_start)
-            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            signature = (
+                period.building_id,
+                period.school_date.weekday(),
+                period.start_local,
+                period.end_local,
+            )
             weighing = weighs.get((resource_id, week), {}).get(signature)
             if weighing is None:
                 hard.append(Unavailability(resource_type, resource_id, period))
@@ -1592,7 +1906,12 @@ def _preference_unavailability(
                     roles.append(Unavailability(resource_type, resource_id, period))
     for resource_id, timeslot_ids in sorted(preferred.items()):
         for period in calendar.periods:
-            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            signature = (
+                period.building_id,
+                period.school_date.weekday(),
+                period.start_local,
+                period.end_local,
+            )
             matching = calendar.timeslots_by_signature.get(signature)
             if matching and matching.isdisjoint(timeslot_ids):
                 soft.append(Unavailability(resource_type, resource_id, period))

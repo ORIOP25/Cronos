@@ -163,6 +163,19 @@ def _intervals_free(intervals: Sequence[tuple[int, int]], start: int, end: int) 
     return all(not (left < end and start < right) for left, right in intervals)
 
 
+def _merged_intervals(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Union of the intervals, so overlapping buildings are not double counted."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(intervals):
+        if start >= end:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _gap_minutes(
     lessons: Sequence[PresenceLesson],
     grid_slots: Sequence[tuple[int, int]],
@@ -170,16 +183,24 @@ def _gap_minutes(
 ) -> int:
     first = min(lesson.start_minute for lesson in lessons)
     last = max(lesson.end_minute for lesson in lessons)
-    gap = 0
-    for slot_start, slot_end in grid_slots:
-        if slot_end <= first or slot_start >= last:
-            continue
-        if any(
-            lesson.start_minute < slot_end and slot_start < lesson.end_minute for lesson in lessons
-        ):
-            continue
-        gap += (slot_end - slot_start) - break_minutes_in(((slot_start, slot_end),), own_lunch)
-    return gap
+    grid = _merged_intervals(
+        (max(start, first), min(end, last))
+        for start, end in grid_slots
+        if end > first and start < last
+    )
+    removed = _merged_intervals(
+        [(lesson.start_minute, lesson.end_minute) for lesson in lessons] + list(own_lunch)
+    )
+    total = sum(end - start for start, end in grid)
+    overlap = 0
+    for grid_start, grid_end in grid:
+        for cut_start, cut_end in removed:
+            if cut_end <= grid_start:
+                continue
+            if cut_start >= grid_end:
+                break
+            overlap += min(grid_end, cut_end) - max(grid_start, cut_start)
+    return total - overlap
 
 
 def _presence_complies(
