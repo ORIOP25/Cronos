@@ -157,6 +157,7 @@ async def get_teacher_availability(
     teacher_id: int,
     organization_id: int,
     on_date: date | None = None,
+    building_id: int | None = None,
 ) -> schemas.TeacherAvailabilityRead:
     """Stored marks of a teacher in the visible grid; a blank timeslot has no entry."""
     teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
@@ -164,6 +165,7 @@ async def get_teacher_availability(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
+        building_id=building_id,
     )
     slots, lunch = await _teacher_grid_state(
         db, organization_id, teacher, {ts.id for ts in resolved.blocks}
@@ -198,6 +200,7 @@ async def set_teacher_availability(
     organization_id: int,
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
+    building_id: int | None = None,
 ):
     """Replace the teacher grid (marks, alternation, lunch) and mark it submitted."""
     teacher = await _get_teacher_or_404(db, teacher_id, organization_id)
@@ -206,6 +209,7 @@ async def set_teacher_availability(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
+        building_id=building_id,
     )
     visible_ids = {slot.id for slot in resolved.blocks}
     keys = [(item.timeslot_id, item.week) for item in payload.slots]

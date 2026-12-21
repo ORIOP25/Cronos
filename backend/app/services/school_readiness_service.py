@@ -298,14 +298,53 @@ class SchoolReadinessService:
                 models.Availability.timeslot_id == models.Timeslot.id,
             )
         ).correlate(link_alias, models.Timeslot)
+        first_building_id = (
+            select(models.SchoolBuilding.id)
+            .where(models.SchoolBuilding.organization_id == organization_id)
+            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        class_day_buildings = select(models.ClassBuildingDay.building_id).where(
+            models.ClassBuildingDay.organization_id == organization_id,
+            models.ClassBuildingDay.class_id == class_alias.id,
+        )
+        timeslot_in_class_grid = or_(
+            exists(
+                select(1)
+                .select_from(models.GridVersion)
+                .where(
+                    models.GridVersion.organization_id == organization_id,
+                    models.GridVersion.id == models.Timeslot.grid_version_id,
+                    or_(
+                        models.GridVersion.building_id == class_alias.building_id,
+                        models.GridVersion.building_id.in_(class_day_buildings),
+                    ),
+                )
+            ),
+            and_(
+                models.Timeslot.grid_version_id.is_(None),
+                or_(
+                    class_alias.building_id == first_building_id,
+                    exists(
+                        select(1).where(
+                            models.ClassBuildingDay.organization_id == organization_id,
+                            models.ClassBuildingDay.class_id == class_alias.id,
+                            models.ClassBuildingDay.building_id == first_building_id,
+                        )
+                    ),
+                ),
+            ),
+        )
         possible_timeslot = exists(
             select(1)
             .select_from(models.Timeslot)
             .where(
                 models.Timeslot.organization_id == organization_id,
+                timeslot_in_class_grid,
                 or_(free_teacher, marked_in_timeslot),
             )
-            .correlate(link_alias)
+            .correlate(link_alias, class_alias)
         )
 
         facts_query = select(

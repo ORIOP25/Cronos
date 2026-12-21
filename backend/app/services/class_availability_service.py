@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.core.exceptions import AppError
 from app.models import ClassAvailability
+from app.scheduler.infrastructure import operations
 from app.schemas import ClassAvailabilityRead, ClassAvailabilityWrite
 from app.services import grid_version_service
 from app.services.scheduler_state_service import record_scheduler_change
@@ -54,13 +55,35 @@ async def _class_is_scheduled(db: AsyncSession, organization_id: int, class_id: 
     return assignment_id is not None
 
 
+async def _grid_building_id(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+    on_date: date | None,
+    building_id: int | None,
+) -> int | None:
+    """Explicit building wins; otherwise the class's building on the date (F3-D19)."""
+    if building_id is not None:
+        return building_id
+    return await operations.class_grid_building_id(
+        db,
+        organization_id,
+        class_id,
+        on_date or await grid_version_service.school_today(db, organization_id),
+    )
+
+
 async def _visible_blocks(
-    db: AsyncSession, organization_id: int, on_date: date | None
+    db: AsyncSession,
+    organization_id: int,
+    on_date: date | None,
+    building_id: int | None,
 ) -> list[models.Timeslot]:
     resolved = await grid_version_service.resolve_grid(
         db,
         organization_id,
         on_date or await grid_version_service.school_today(db, organization_id),
+        building_id=building_id,
     )
     return sorted(resolved.blocks, key=lambda ts: (ts.day_of_week, ts.start_time, ts.id))
 
@@ -89,10 +112,14 @@ async def get_class_availability(
     class_id: int,
     organization_id: int,
     on_date: date | None = None,
+    building_id: int | None = None,
 ) -> ClassAvailabilityRead:
     """Read the class grid: only stored marks, a blank block has no entry."""
     db_class = await _get_class(db, class_id, organization_id)
-    blocks = await _visible_blocks(db, organization_id, on_date)
+    resolved_building_id = await _grid_building_id(
+        db, organization_id, class_id, on_date, building_id
+    )
+    blocks = await _visible_blocks(db, organization_id, on_date, resolved_building_id)
     rows = await _visible_rows(db, organization_id, class_id, {block.id for block in blocks})
     return ClassAvailabilityRead(submitted=db_class.availability_submitted, slots=rows)
 
@@ -105,6 +132,7 @@ async def replace_class_availability(
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
     submitted: bool = True,
+    building_id: int | None = None,
 ) -> dict:
     """Replace the class grid in the visible version and set its submitted flag."""
     db_class = await _get_class(db, class_id, organization_id)
@@ -115,8 +143,14 @@ async def replace_class_availability(
             detail=f"Class {class_id} is archived and cannot change availability.",
         )
     active_resource = await _class_is_scheduled(db, organization_id, class_id)
+    resolved_building_id = await _grid_building_id(
+        db, organization_id, class_id, on_date, building_id
+    )
 
-    visible_ids = {block.id for block in await _visible_blocks(db, organization_id, on_date)}
+    visible_ids = {
+        block.id
+        for block in await _visible_blocks(db, organization_id, on_date, resolved_building_id)
+    }
     timeslot_ids = [item.timeslot_id for item in payload.slots]
     if len(timeslot_ids) != len(set(timeslot_ids)):
         raise AppError(
@@ -180,6 +214,7 @@ async def copy_class_availability(
     organization_id: int,
     changed_by_membership_id: int | None = None,
     on_date: date | None = None,
+    building_id: int | None = None,
 ) -> dict:
     """Copy the origin grid to every target after validating all of them first."""
     await _get_class(db, class_id, organization_id)
@@ -224,7 +259,9 @@ async def copy_class_availability(
                 detail=f"Class {target_id} is archived and cannot change availability.",
             )
 
-    source = await get_class_availability(db, class_id, organization_id, on_date)
+    source = await get_class_availability(
+        db, class_id, organization_id, on_date, building_id=building_id
+    )
     source_payload = ClassAvailabilityWrite(slots=source.slots)
 
     updated_class_ids: list[int] = []
@@ -237,6 +274,7 @@ async def copy_class_availability(
             changed_by_membership_id=changed_by_membership_id,
             on_date=on_date,
             submitted=source.submitted,
+            building_id=building_id,
         )
         updated_class_ids.append(target_id)
     return {"updated_class_ids": updated_class_ids}

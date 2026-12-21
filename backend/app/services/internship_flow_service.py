@@ -257,24 +257,26 @@ async def compute_impact(
     ).all()
     if not rows:
         return FlowImpact(lessons=(), fingerprint=None)
-    slots = (
-        await db.scalars(
-            select(models.Timeslot).where(models.Timeslot.organization_id == organization_id)
-        )
-    ).all()
+    slot_cache: dict[tuple[int, date], dict[tuple[int, Any], int]] = {}
     lessons = []
     for lesson, assignment, class_name, subject_name, timezone_name, log in rows:
         local_start = lesson.starts_at.astimezone(ZoneInfo(timezone_name))
-        slot = next(
+        cache_key = (assignment.class_id, lesson.school_date)
+        if cache_key not in slot_cache:
+            grid_slots = await operations.class_grid_timeslot_ids(
+                db, organization_id, assignment.class_id, lesson.school_date
+            )
+            slot_cache[cache_key] = {
+                (day_of_week, start_time): slot_id
+                for (day_of_week, start_time, _end_time), slot_id in grid_slots.items()
+            }
+        slot_id = slot_cache[cache_key].get(
             (
-                slot
-                for slot in slots
-                if slot.day_of_week == lesson.school_date.weekday()
-                and slot.start_time == local_start.time().replace(tzinfo=None)
-            ),
-            None,
+                lesson.school_date.weekday(),
+                local_start.time().replace(tzinfo=None),
+            )
         )
-        if slot is None:
+        if slot_id is None:
             raise InternshipFlowError("A aula publicada não tem um bloco horário correspondente.")
         lessons.append(
             AffectedLesson(
@@ -284,7 +286,7 @@ async def compute_impact(
                 subject_id=assignment.subject_id,
                 subject_name=subject_name,
                 date=lesson.school_date,
-                timeslot_id=slot.id,
+                timeslot_id=slot_id,
                 duration_minutes=lesson.physical_minutes,
                 log_id=log.id if log else None,
                 log_status=log.status if log else None,
