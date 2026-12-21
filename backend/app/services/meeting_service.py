@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.serialization import payload_digest
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
@@ -28,6 +29,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.planned_credit import settle_past_lessons
 from app.services import building_service, grid_version_service
 from app.services.internship_flow_service import AffectedLesson, remove_affected_blocks
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
@@ -91,6 +93,17 @@ def _role_type_not_found() -> AppError:
 
 def _invalid_value(detail: str) -> AppError:
     return AppError(kind="validation", code="validation_error", detail=detail)
+
+
+async def _lock_role_catalogue(db: AsyncSession, organization_id: int) -> None:
+    """Serialize meeting writes with role-type catalogue changes of the school."""
+    locked = await db.scalar(
+        select(models.Organization.id)
+        .where(models.Organization.id == organization_id)
+        .with_for_update()
+    )
+    if locked is None:
+        raise AppError(kind="not_found", code="resource_not_found", detail="Organization not found")
 
 
 async def active_teacher_ids(db: AsyncSession, organization_id: int) -> list[int]:
@@ -306,6 +319,7 @@ async def _compute_impact(
     start_time: time,
     end_time: time,
     participant_ids: list[int],
+    now_utc: datetime,
 ) -> MeetingImpact:
     if not participant_ids:
         return MeetingImpact(lessons=(), fingerprint=None)
@@ -327,64 +341,66 @@ async def _compute_impact(
         )
         .exists()
     )
-    rows = (
-        await db.execute(
-            select(
-                SchedulerLessonV1,
-                CurricularAssignment,
-                models.Class.name,
-                models.Subject.name,
-                models.SchedulerSchoolYear.timezone,
-                SchedulerLessonLogV1,
-            )
-            .join(
-                SchedulerVersionV1,
-                (SchedulerVersionV1.id == SchedulerLessonV1.version_id)
-                & (SchedulerVersionV1.organization_id == organization_id),
-            )
-            .join(
-                models.SchedulerSchoolYear,
-                (models.SchedulerSchoolYear.id == SchedulerLessonV1.school_year_id)
-                & (models.SchedulerSchoolYear.organization_id == organization_id),
-            )
-            .join(
-                CurricularAssignment,
-                (CurricularAssignment.id == SchedulerLessonV1.assignment_id)
-                & (CurricularAssignment.organization_id == organization_id),
-            )
-            .join(
-                models.Class,
-                (models.Class.id == CurricularAssignment.class_id)
-                & (models.Class.organization_id == organization_id),
-            )
-            .join(
-                models.Subject,
-                (models.Subject.id == CurricularAssignment.subject_id)
-                & (models.Subject.organization_id == organization_id),
-            )
-            .outerjoin(
-                SchedulerLessonLogV1,
-                (SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id)
-                & (SchedulerLessonLogV1.organization_id == organization_id),
-            )
-            .where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerVersionV1.status == "ACTIVE",
-                models.SchedulerSchoolYear.is_active.is_(True),
-                SchedulerLessonV1.school_date == meeting_date,
-                SchedulerLessonV1.teacher_id.in_(participant_ids),
-                SchedulerLessonLogV1.withdrawn_at.is_(None),
-                (SchedulerLessonLogV1.id.is_(None) | (SchedulerLessonLogV1.status != "COMPLETED")),
-                ~given_substitute,
-            )
-            .order_by(SchedulerLessonV1.starts_at, SchedulerLessonV1.id)
+    lessons_query = (
+        select(
+            SchedulerLessonV1,
+            CurricularAssignment,
+            models.Class.name,
+            models.Subject.name,
+            models.SchedulerSchoolYear.timezone,
+            SchedulerLessonLogV1,
         )
+        .join(
+            SchedulerVersionV1,
+            (SchedulerVersionV1.id == SchedulerLessonV1.version_id)
+            & (SchedulerVersionV1.organization_id == organization_id),
+        )
+        .join(
+            models.SchedulerSchoolYear,
+            (models.SchedulerSchoolYear.id == SchedulerLessonV1.school_year_id)
+            & (models.SchedulerSchoolYear.organization_id == organization_id),
+        )
+        .join(
+            CurricularAssignment,
+            (CurricularAssignment.id == SchedulerLessonV1.assignment_id)
+            & (CurricularAssignment.organization_id == organization_id),
+        )
+        .join(
+            models.Class,
+            (models.Class.id == CurricularAssignment.class_id)
+            & (models.Class.organization_id == organization_id),
+        )
+        .join(
+            models.Subject,
+            (models.Subject.id == CurricularAssignment.subject_id)
+            & (models.Subject.organization_id == organization_id),
+        )
+        .outerjoin(
+            SchedulerLessonLogV1,
+            (SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id)
+            & (SchedulerLessonLogV1.organization_id == organization_id),
+        )
+        .where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerVersionV1.status == "ACTIVE",
+            models.SchedulerSchoolYear.is_active.is_(True),
+            SchedulerLessonV1.school_date == meeting_date,
+            SchedulerLessonV1.teacher_id.in_(participant_ids),
+            SchedulerLessonLogV1.withdrawn_at.is_(None),
+            (SchedulerLessonLogV1.id.is_(None) | (SchedulerLessonLogV1.status != "COMPLETED")),
+            ~given_substitute,
+        )
+    )
+    if meeting_date == today:
+        # I03: same-day lessons that already started are never withdrawn.
+        lessons_query = lessons_query.where(SchedulerLessonV1.starts_at > now_utc)
+    rows = (
+        await db.execute(lessons_query.order_by(SchedulerLessonV1.starts_at, SchedulerLessonV1.id))
     ).all()
-    if not rows:
-        return MeetingImpact(lessons=(), fingerprint=None)
 
     slot_cache: dict[tuple[int, date], dict[tuple[int, Any], int]] = {}
     lessons: list[AffectedLesson] = []
+    seen: set[tuple[int, int]] = set()
     for lesson, assignment, class_name, subject_name, timezone_name, log in rows:
         zone = ZoneInfo(timezone_name)
         lesson_start_local = lesson.starts_at.astimezone(zone)
@@ -424,6 +440,104 @@ async def _compute_impact(
                 occurrence_status=log.decision if log else None,
             )
         )
+        seen.add((lesson.id, assignment.class_id))
+
+    block_rows = (
+        await db.execute(
+            select(
+                models.OperationalScheduleBlock,
+                models.Timeslot,
+                SchedulerLessonLogV1,
+                SchedulerLessonV1,
+                models.Class.name,
+                models.Subject.name,
+                models.SchedulerSchoolYear.timezone,
+            )
+            .join(
+                models.Timeslot,
+                (models.Timeslot.id == models.OperationalScheduleBlock.timeslot_id)
+                & (models.Timeslot.organization_id == organization_id),
+            )
+            .join(
+                SchedulerLessonLogV1,
+                (SchedulerLessonLogV1.id == models.OperationalScheduleBlock.source_v1_lesson_log_id)
+                & (SchedulerLessonLogV1.organization_id == organization_id),
+            )
+            .join(
+                SchedulerLessonV1,
+                (SchedulerLessonV1.id == SchedulerLessonLogV1.lesson_id)
+                & (SchedulerLessonV1.organization_id == organization_id),
+            )
+            .join(
+                SchedulerVersionV1,
+                (SchedulerVersionV1.id == SchedulerLessonV1.version_id)
+                & (SchedulerVersionV1.organization_id == organization_id),
+            )
+            .join(
+                models.SchedulerSchoolYear,
+                (models.SchedulerSchoolYear.id == SchedulerLessonV1.school_year_id)
+                & (models.SchedulerSchoolYear.organization_id == organization_id),
+            )
+            .join(
+                models.Class,
+                (models.Class.id == models.OperationalScheduleBlock.class_id)
+                & (models.Class.organization_id == organization_id),
+            )
+            .join(
+                models.Subject,
+                (models.Subject.id == models.OperationalScheduleBlock.subject_id)
+                & (models.Subject.organization_id == organization_id),
+            )
+            .where(
+                models.OperationalScheduleBlock.organization_id == organization_id,
+                models.OperationalScheduleBlock.date == meeting_date,
+                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+                models.OperationalScheduleBlock.execution_status
+                != models.OperationalBlockExecutionStatus.COMPLETED,
+                models.OperationalScheduleBlock.teacher_id.in_(participant_ids),
+                SchedulerVersionV1.status == "ACTIVE",
+                models.SchedulerSchoolYear.is_active.is_(True),
+                SchedulerLessonLogV1.withdrawn_at.is_(None),
+            )
+            .order_by(
+                models.OperationalScheduleBlock.timeslot_id,
+                models.OperationalScheduleBlock.id,
+            )
+        )
+    ).all()
+    for block, timeslot, source_log, lesson, class_name, subject_name, timezone_name in block_rows:
+        if timeslot.start_time >= end_time or timeslot.end_time <= start_time:
+            continue
+        zone = ZoneInfo(timezone_name)
+        block_start = datetime.combine(meeting_date, timeslot.start_time, tzinfo=zone)
+        if meeting_date == today and block_start <= now_utc:
+            continue
+        key = (lesson.id, block.class_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        duration = (timeslot.end_time.hour * 60 + timeslot.end_time.minute) - (
+            timeslot.start_time.hour * 60 + timeslot.start_time.minute
+        )
+        lessons.append(
+            AffectedLesson(
+                lesson_id=lesson.id,
+                class_id=block.class_id,
+                class_name=class_name,
+                subject_id=block.subject_id,
+                subject_name=subject_name,
+                date=block.date,
+                timeslot_id=block.timeslot_id,
+                duration_minutes=duration if duration > 0 else lesson.physical_minutes,
+                log_id=source_log.id,
+                log_status=source_log.status,
+                occurrence_id=source_log.id if source_log.status == "OCCURRENCE" else None,
+                occurrence_status=source_log.decision,
+            )
+        )
+
+    if not lessons:
+        return MeetingImpact(lessons=(), fingerprint=None)
     result = tuple(lessons)
     return MeetingImpact(
         lessons=result,
@@ -454,6 +568,61 @@ async def _lock_scheduler_state(
     return school_year
 
 
+async def _lock_affected_occurrences(
+    db: AsyncSession, organization_id: int, lesson_ids: list[int]
+) -> None:
+    ids = sorted(set(lesson_ids))
+    if not ids:
+        return
+    await db.execute(
+        select(SchedulerLessonLogV1.id)
+        .where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id.in_(ids),
+        )
+        .order_by(SchedulerLessonLogV1.id)
+        .with_for_update()
+    )
+
+
+async def _stable_impact(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    meeting_date: date,
+    start_time: time,
+    end_time: time,
+    participant_ids: list[int],
+    now_utc: datetime,
+) -> MeetingImpact:
+    """Recompute the impact while holding the affected logs so confirmation stays exact."""
+    impact = await _compute_impact(
+        db,
+        organization_id,
+        meeting_date=meeting_date,
+        start_time=start_time,
+        end_time=end_time,
+        participant_ids=participant_ids,
+        now_utc=now_utc,
+    )
+    for _ in range(3):
+        ids = [lesson.lesson_id for lesson in impact.lessons]
+        await _lock_affected_occurrences(db, organization_id, ids)
+        refreshed = await _compute_impact(
+            db,
+            organization_id,
+            meeting_date=meeting_date,
+            start_time=start_time,
+            end_time=end_time,
+            participant_ids=participant_ids,
+            now_utc=now_utc,
+        )
+        if [lesson.lesson_id for lesson in refreshed.lessons] == ids:
+            return refreshed
+        impact = refreshed
+    raise MeetingStale(STALE_MESSAGE)
+
+
 async def _record_meeting_occurrences(
     db: AsyncSession,
     organization_id: int,
@@ -474,6 +643,7 @@ async def _record_meeting_occurrences(
             summary=None,
             notes=MEETING_OCCURRENCE_REASON,
             now_utc=datetime.now(UTC),
+            include_siblings=False,
         )
         log = await db.scalar(
             select(SchedulerLessonLogV1).where(
@@ -565,6 +735,7 @@ async def preview_change(
         role_type_id = data.role_type_id
     assert date_value is not None and start_time is not None and end_time is not None
     assert participant_mode is not None
+    effective_teacher_ids = [] if participant_mode == "ALL" else teacher_ids
     await _validate_inputs(
         db,
         organization_id,
@@ -576,7 +747,7 @@ async def preview_change(
         role_type_id=role_type_id,
     )
     participants = await _meeting_participant_ids(
-        db, organization_id, participant_mode, teacher_ids
+        db, organization_id, participant_mode, effective_teacher_ids
     )
     impact = await _compute_impact(
         db,
@@ -585,6 +756,7 @@ async def preview_change(
         start_time=start_time,
         end_time=end_time,
         participant_ids=participants,
+        now_utc=scheduler_jobs.scheduler_now(),
     )
     return _preview_response(impact, participants)
 
@@ -595,6 +767,7 @@ async def create_meeting(
     data: schemas.SchoolMeetingCreate,
     changed_by_membership_id: int | None = None,
 ) -> schemas.SchoolMeetingRead:
+    await _lock_role_catalogue(db, organization_id)
     await _validate_inputs(
         db,
         organization_id,
@@ -605,17 +778,22 @@ async def create_meeting(
         building_id=data.building_id,
         role_type_id=data.role_type_id,
     )
-    await _lock_scheduler_state(db, organization_id)
+    year = await _lock_scheduler_state(db, organization_id)
+    now_utc = scheduler_jobs.scheduler_now()
+    if year is not None:
+        await settle_past_lessons(db, organization_id, year, now_utc)
+    stored_teacher_ids = [] if data.participant_mode == "ALL" else data.teacher_ids
     participants = await _meeting_participant_ids(
-        db, organization_id, data.participant_mode, data.teacher_ids
+        db, organization_id, data.participant_mode, stored_teacher_ids
     )
-    impact = await _compute_impact(
+    impact = await _stable_impact(
         db,
         organization_id,
         meeting_date=data.date,
         start_time=data.start_time,
         end_time=data.end_time,
         participant_ids=participants,
+        now_utc=now_utc,
     )
     _require_confirmation(impact, data.confirmation_fingerprint)
 
@@ -631,7 +809,7 @@ async def create_meeting(
     )
     db.add(meeting)
     await db.flush()
-    for teacher_id in data.teacher_ids:
+    for teacher_id in stored_teacher_ids:
         db.add(
             models.SchoolMeetingTeacher(
                 organization_id=organization_id,
@@ -649,7 +827,7 @@ async def create_meeting(
         entity_id=meeting.id,
         operation=models.SchedulerStateChangeOperation.CREATE,
         before=None,
-        after=_meeting_snapshot(meeting, data.teacher_ids),
+        after=_meeting_snapshot(meeting, stored_teacher_ids),
         changed_by_membership_id=changed_by_membership_id,
         metadata={"removed_lesson_count": len(impact.lessons), "title": meeting.title},
     )
@@ -664,7 +842,11 @@ async def update_meeting(
     data: schemas.SchoolMeetingUpdate,
     changed_by_membership_id: int | None = None,
 ) -> schemas.SchoolMeetingRead:
-    await _lock_scheduler_state(db, organization_id)
+    await _lock_role_catalogue(db, organization_id)
+    year = await _lock_scheduler_state(db, organization_id)
+    now_utc = scheduler_jobs.scheduler_now()
+    if year is not None:
+        await settle_past_lessons(db, organization_id, year, now_utc)
     meeting = await _load_meeting(db, organization_id, meeting_id, for_update=True)
     stored_before = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(
         meeting.id, []
@@ -679,7 +861,8 @@ async def update_meeting(
     participant_mode = (
         data.participant_mode if data.participant_mode is not None else meeting.participant_mode
     )
-    teacher_ids = data.teacher_ids if data.teacher_ids is not None else stored_before
+    requested_teacher_ids = data.teacher_ids if data.teacher_ids is not None else stored_before
+    teacher_ids = [] if participant_mode == "ALL" else requested_teacher_ids
     building_id = data.building_id if "building_id" in fields else meeting.building_id
     role_type_id = data.role_type_id if "role_type_id" in fields else meeting.role_type_id
     await _validate_inputs(
@@ -688,20 +871,21 @@ async def update_meeting(
         start_time=start_time,
         end_time=end_time,
         participant_mode=participant_mode,
-        teacher_ids=teacher_ids,
+        teacher_ids=requested_teacher_ids,
         building_id=building_id,
         role_type_id=role_type_id,
     )
     participants = await _meeting_participant_ids(
         db, organization_id, participant_mode, teacher_ids
     )
-    impact = await _compute_impact(
+    impact = await _stable_impact(
         db,
         organization_id,
         meeting_date=meeting_date,
         start_time=start_time,
         end_time=end_time,
         participant_ids=participants,
+        now_utc=now_utc,
     )
     _require_confirmation(impact, data.confirmation_fingerprint)
 
@@ -714,7 +898,10 @@ async def update_meeting(
         meeting.building_id = data.building_id
     if "role_type_id" in fields:
         meeting.role_type_id = data.role_type_id
-    if "teacher_ids" in fields and data.teacher_ids is not None:
+    replace_links = (
+        participant_mode == "ALL" or "teacher_ids" in fields or "participant_mode" in fields
+    )
+    if replace_links:
         await db.execute(
             delete(models.SchoolMeetingTeacher).where(
                 models.SchoolMeetingTeacher.organization_id == organization_id,
@@ -756,6 +943,8 @@ async def delete_meeting(
     meeting_id: int,
     changed_by_membership_id: int | None = None,
 ) -> None:
+    await _lock_role_catalogue(db, organization_id)
+    await _lock_scheduler_state(db, organization_id)
     meeting = await _load_meeting(db, organization_id, meeting_id, for_update=True)
     stored = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(meeting.id, [])
     before = _meeting_snapshot(meeting, stored)

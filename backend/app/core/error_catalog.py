@@ -68,6 +68,20 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "room_type_fixed": {
         "message": "O tipo Normal é fixo: não pode mudar de nome nem ser removido.",
     },
+    "role_type_fixed": {
+        "message": "Os tipos de cargo do sistema não podem ser alterados nem removidos.",
+    },
+    "role_type_name_taken": {"message": "Já existe um tipo de cargo com este nome."},
+    "role_type_code_taken": {"message": "Já existe um tipo de cargo com este código."},
+    "MEETING_CONFIRMATION_REQUIRED": {
+        "message": "A reunião ocupa aulas publicadas. Pré-visualize e confirme a alteração.",
+    },
+    "MEETING_STALE": {
+        "message": (
+            "As aulas afetadas mudaram desde a pré-visualização. Repita a pré-visualização."
+        ),
+    },
+    "MEETING_INVALID": {"message": "Verifique os dados da reunião e tente novamente."},
     "building_code_taken": {"message": "Já existe um edifício com este código."},
     "building_name_taken": {"message": "Já existe um edifício com este nome."},
     "building_last": {"message": "A escola tem de manter pelo menos um edifício."},

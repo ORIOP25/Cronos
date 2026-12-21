@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import date, time, timedelta
+from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -562,6 +563,7 @@ async def create_teacher_role(
     data: schemas.TeacherRoleCreate,
     changed_by_membership_id: int | None = None,
 ) -> schemas.TeacherRoleRead:
+    await _lock_catalogue(db, organization_id)
     await _require_teacher(db, organization_id, teacher_id)
     role_type = await _load_active_role_type(db, organization_id, data.role_type_id)
     if data.class_id is not None:
@@ -617,6 +619,7 @@ async def update_teacher_role(
     data: schemas.TeacherRoleUpdate,
     changed_by_membership_id: int | None = None,
 ) -> schemas.TeacherRoleRead:
+    await _lock_catalogue(db, organization_id)
     await _require_teacher(db, organization_id, teacher_id)
     role = await _load_teacher_role(db, organization_id, teacher_id, role_id, for_update=True)
     before_slots = await _load_slots(db, organization_id, role.id)
@@ -670,6 +673,7 @@ async def delete_teacher_role(
     role_id: int,
     changed_by_membership_id: int | None = None,
 ) -> None:
+    await _lock_catalogue(db, organization_id)
     await _require_teacher(db, organization_id, teacher_id)
     role = await _load_teacher_role(db, organization_id, teacher_id, role_id, for_update=True)
     slots = await _load_slots(db, organization_id, role.id)
@@ -706,6 +710,30 @@ def _minutes_between(start: time, end: time) -> int:
 
 def _hhmm(value: time) -> str:
     return value.strftime("%H:%M")
+
+
+def _parse_hhmm(value: Any) -> time | None:
+    try:
+        return time.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _intervals_overlap(start_a: time, end_a: time, start_b: time, end_b: time) -> bool:
+    return start_a < end_b and start_b < end_a
+
+
+def _is_occupied(
+    day_of_week: int,
+    start_time: time,
+    end_time: time,
+    occupied: list[tuple[int, time, time]],
+) -> bool:
+    return any(
+        occupied_day == day_of_week
+        and _intervals_overlap(start_time, end_time, occupied_start, occupied_end)
+        for occupied_day, occupied_start, occupied_end in occupied
+    )
 
 
 async def _week_timeslots(
@@ -792,6 +820,7 @@ async def teacher_role_week(
     week_start: date,
 ) -> schemas.TeacherRoleWeekRead:
     teacher = await _require_teacher(db, organization_id, teacher_id)
+    week_start = week_start - timedelta(days=week_start.weekday())
     week = alternation_week(week_start, teacher.availability_alternation_start)
     timeslots = await _week_timeslots(db, organization_id, week_start)
 
@@ -819,7 +848,7 @@ async def teacher_role_week(
     )
 
     protected_entries: list[schemas.TeacherRoleWeekEntry] = []
-    occupied_timeslots: set[int] = set()
+    occupied_intervals: list[tuple[int, time, time]] = []
     protected_slots = (
         await db.execute(
             select(models.TeacherRoleSlot, models.Timeslot)
@@ -853,7 +882,7 @@ async def teacher_role_week(
         if role is None:
             continue
         role_type = role_types.get(role.role_type_id)
-        occupied_timeslots.add(timeslot.id)
+        occupied_intervals.append((timeslot.day_of_week, timeslot.start_time, timeslot.end_time))
         protected_entries.append(
             schemas.TeacherRoleWeekEntry(
                 kind="protected_role",
@@ -891,6 +920,16 @@ async def teacher_role_week(
         for meeting, _participants in meetings
     ]
 
+    for meeting, _participants in meetings:
+        occupied_intervals.append((meeting.date.weekday(), meeting.start_time, meeting.end_time))
+    meeting_minutes_remaining: dict[int, int] = {}
+    for meeting, _participants in meetings:
+        if meeting.role_type_id is None:
+            continue
+        meeting_minutes_remaining[meeting.role_type_id] = meeting_minutes_remaining.get(
+            meeting.role_type_id, 0
+        ) + _minutes_between(meeting.start_time, meeting.end_time)
+
     lessons = (
         await operations.week_schedule(
             db,
@@ -901,19 +940,13 @@ async def teacher_role_week(
         )
         or []
     )
-    occupied_keys: set[tuple[int, str, str]] = set()
     for lesson in lessons:
         info = lesson.get("timeslot") or {}
-        slot_id = info.get("id")
-        if slot_id:
-            occupied_timeslots.add(int(slot_id))
-        occupied_keys.add(
-            (
-                int(info.get("day_of_week", -1)),
-                str(info.get("start_time", "")),
-                str(info.get("end_time", "")),
-            )
-        )
+        lesson_start = _parse_hhmm(info.get("start_time"))
+        lesson_end = _parse_hhmm(info.get("end_time"))
+        if lesson_start is None or lesson_end is None:
+            continue
+        occupied_intervals.append((int(info.get("day_of_week", -1)), lesson_start, lesson_end))
 
     availability = {
         timeslot_id: score
@@ -929,20 +962,12 @@ async def teacher_role_week(
     }
 
     def is_occupied(timeslot: models.Timeslot) -> bool:
-        if timeslot.id in occupied_timeslots:
-            return True
-        if (
+        return _is_occupied(
             timeslot.day_of_week,
-            _hhmm(timeslot.start_time),
-            _hhmm(timeslot.end_time),
-        ) in occupied_keys:
-            return True
-        for meeting, _participants in meetings:
-            if meeting.date.weekday() != timeslot.day_of_week:
-                continue
-            if meeting.start_time < timeslot.end_time and meeting.end_time > timeslot.start_time:
-                return True
-        return False
+            timeslot.start_time,
+            timeslot.end_time,
+            occupied_intervals,
+        )
 
     def priority(timeslot: models.Timeslot) -> int | None:
         if not teacher.availability_submitted:
@@ -970,23 +995,34 @@ async def teacher_role_week(
         )
     )
     weeks_per_year = int(weeks_per_year or 40)
-    used_timeslots: set[int] = set()
     role_entries: list[schemas.TeacherRoleWeekEntry] = []
     for role in roles:
         if role.protected:
             continue
         target_minutes = math.ceil(role.annual_minutes / weeks_per_year)
+        remaining_meeting = meeting_minutes_remaining.get(role.role_type_id, 0)
+        if remaining_meeting > 0:
+            deducted = min(target_minutes, remaining_meeting)
+            target_minutes -= deducted
+            meeting_minutes_remaining[role.role_type_id] = remaining_meeting - deducted
         placed = 0
         role_type = role_types.get(role.role_type_id)
         for _rank, timeslot in candidates:
             if placed >= target_minutes:
                 break
-            if timeslot.id in used_timeslots:
-                continue
             minutes = _minutes_between(timeslot.start_time, timeslot.end_time)
             if minutes <= 0 or placed + minutes > target_minutes:
                 continue
-            used_timeslots.add(timeslot.id)
+            if _is_occupied(
+                timeslot.day_of_week,
+                timeslot.start_time,
+                timeslot.end_time,
+                occupied_intervals,
+            ):
+                continue
+            occupied_intervals.append(
+                (timeslot.day_of_week, timeslot.start_time, timeslot.end_time)
+            )
             placed += minutes
             role_entries.append(
                 schemas.TeacherRoleWeekEntry(

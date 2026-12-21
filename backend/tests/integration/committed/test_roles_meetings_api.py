@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select
 
 from app import models
 from app.config import settings
+from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonLogV1,
@@ -599,6 +600,252 @@ async def test_teacher_role_week_projection_uses_protected_slots_meetings_and_ca
     assert sum(entry["minutes"] for entry in role_entries) == 180
 
 
+async def test_teacher_role_week_projection_never_double_books_overlapping_multi_building_grids(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="roles_overlap_admin", clerk_org_id="roles_overlap_org"
+    )
+    await foundation_service.ensure_default_role_types(db_session, seed.organization.id)
+    headers = {"Authorization": "Bearer test_roles_overlap_admin"}
+    teacher_id = seed.assignment.teacher_id
+    dt_type = await _role_type_id(db_session, seed.organization.id, "DT")
+    dc_type = await _role_type_id(db_session, seed.organization.id, "DC")
+    outros_type = await _role_type_id(db_session, seed.organization.id, "OUTROS")
+    week_start = date(2026, 9, 7)  # Monday
+    requested_week_start = date(2026, 9, 9)  # Wednesday normalises to the Monday
+
+    first_building = await db_session.scalar(
+        select(models.SchoolBuilding)
+        .where(models.SchoolBuilding.organization_id == seed.organization.id)
+        .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+        .limit(1)
+    )
+    assert first_building is not None
+    second_building = models.SchoolBuilding(
+        organization_id=seed.organization.id,
+        name="Polo",
+        code="PL",
+        has_own_grid=True,
+        sort_order=1,
+    )
+    db_session.add(second_building)
+    await db_session.flush()
+    first_version = models.GridVersion(
+        organization_id=seed.organization.id,
+        building_id=first_building.id,
+        effective_date=date(2026, 9, 1),
+        state=models.GridVersionState.ACTIVE,
+    )
+    second_version = models.GridVersion(
+        organization_id=seed.organization.id,
+        building_id=second_building.id,
+        effective_date=date(2026, 9, 1),
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add_all([first_version, second_version])
+    await db_session.flush()
+    slot_a = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(10),
+        end_time=time(10, 50),
+        grid_version_id=first_version.id,
+    )
+    slot_b = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(10),
+        end_time=time(11),
+        grid_version_id=second_version.id,
+    )
+    slot_c = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(11),
+        end_time=time(12),
+        grid_version_id=second_version.id,
+    )
+    slot_d = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(11, 30),
+        end_time=time(12, 30),
+        grid_version_id=second_version.id,
+    )
+    slot_e = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(12, 30),
+        end_time=time(13, 30),
+        grid_version_id=second_version.id,
+    )
+    db_session.add_all([slot_a, slot_b, slot_c, slot_d, slot_e])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                timeslot_id=slot.id,
+                week=1,
+                score=3,
+            )
+            for slot in (slot_a, slot_b, slot_c, slot_d, slot_e)
+        ]
+    )
+    teacher = await db_session.get(models.Teacher, teacher_id)
+    teacher.availability_submitted = True
+    protected_role = models.TeacherRole(
+        organization_id=seed.organization.id,
+        teacher_id=teacher_id,
+        role_type_id=dc_type,
+        annual_minutes=4800,
+        protected=True,
+    )
+    db_session.add(protected_role)
+    await db_session.flush()
+    db_session.add(
+        models.TeacherRoleSlot(
+            organization_id=seed.organization.id,
+            teacher_role_id=protected_role.id,
+            timeslot_id=slot_a.id,
+            week=1,
+        )
+    )
+    db_session.add_all(
+        [
+            models.TeacherRole(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                role_type_id=dt_type,
+                annual_minutes=2400,  # 60 weekly minutes
+                protected=False,
+            ),
+            models.TeacherRole(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                role_type_id=outros_type,
+                annual_minutes=2400,  # 60 weekly minutes
+                protected=False,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    response = await async_client.get(
+        f"{API}/teachers/{teacher_id}/roles/week",
+        params={"week_start": requested_week_start.isoformat()},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["week_start"] == week_start.isoformat()
+    entries = data["entries"]
+    protected = [entry for entry in entries if entry["kind"] == "protected_role"]
+    roles = [entry for entry in entries if entry["kind"] == "role"]
+    assert [entry["timeslot_id"] for entry in protected] == [slot_a.id]
+    # B overlaps the protected 10:00-10:50 slot; D overlaps the 11:00-12:00 role.
+    assert [entry["timeslot_id"] for entry in roles] == [slot_c.id, slot_e.id]
+    assert all(entry["minutes"] == 60 for entry in roles)
+
+
+async def test_teacher_role_week_deducts_matching_meeting_minutes_without_double_counting(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="roles_meeting_admin", clerk_org_id="roles_meeting_org"
+    )
+    await foundation_service.ensure_default_role_types(db_session, seed.organization.id)
+    headers = {"Authorization": "Bearer test_roles_meeting_admin"}
+    teacher_id = seed.assignment.teacher_id
+    dt_type = await _role_type_id(db_session, seed.organization.id, "DT")
+    week_start = date(2026, 9, 7)
+    slots = [
+        models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=0,
+            start_time=time(9),
+            end_time=time(10),
+        ),
+        models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=0,
+            start_time=time(10),
+            end_time=time(11),
+        ),
+    ]
+    db_session.add_all(slots)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                timeslot_id=slot.id,
+                week=1,
+                score=3,
+            )
+            for slot in slots
+        ]
+    )
+    teacher = await db_session.get(models.Teacher, teacher_id)
+    teacher.availability_submitted = True
+    db_session.add_all(
+        [
+            models.TeacherRole(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                role_type_id=dt_type,
+                annual_minutes=2400,  # 60 weekly minutes
+                protected=False,
+            ),
+            models.TeacherRole(
+                organization_id=seed.organization.id,
+                teacher_id=teacher_id,
+                role_type_id=dt_type,
+                annual_minutes=2400,  # 60 weekly minutes
+                protected=False,
+            ),
+        ]
+    )
+    meeting = models.SchoolMeeting(
+        organization_id=seed.organization.id,
+        title="Reunião DT",
+        date=date(2026, 9, 8),
+        start_time=time(9),
+        end_time=time(10),
+        role_type_id=dt_type,
+        participant_mode="LISTED",
+    )
+    db_session.add(meeting)
+    await db_session.flush()
+    db_session.add(
+        models.SchoolMeetingTeacher(
+            organization_id=seed.organization.id,
+            meeting_id=meeting.id,
+            teacher_id=teacher_id,
+        )
+    )
+    await db_session.commit()
+
+    response = await async_client.get(
+        f"{API}/teachers/{teacher_id}/roles/week",
+        params={"week_start": week_start.isoformat()},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    entries = response.json()["entries"]
+    meetings = [entry for entry in entries if entry["kind"] == "meeting"]
+    roles = [entry for entry in entries if entry["kind"] == "role"]
+    assert [(entry["meeting_id"], entry["role_type_id"]) for entry in meetings] == [
+        (meeting.id, dt_type)
+    ]
+    # Two 60-minute DT roles share one 60-minute DT meeting: 120 - 60 = 60 total.
+    assert [entry["minutes"] for entry in roles] == [60]
+    assert sum(entry["minutes"] for entry in roles) == 60
+
+
 # ============================================================
 # ROLE SETTINGS (W19, F3-D32, F3-D33)
 # ============================================================
@@ -648,7 +895,9 @@ async def test_role_settings_update_validates_and_records_future_impacting_chang
 # ============================================================
 
 
-async def _add_teacher_lesson(db_session, seed, version, *, teacher_id: int, day: date, key: str):
+async def _add_teacher_lesson(
+    db_session, seed, version, *, teacher_id: int, day: date, key: str, hour: int = 10
+):
     school_class = models.Class(
         name=f"T-{key}",
         size=20,
@@ -669,7 +918,7 @@ async def _add_teacher_lesson(db_session, seed, version, *, teacher_id: int, day
     )
     db_session.add(assignment)
     await db_session.flush()
-    start = datetime_on(day, time(10), LISBON)
+    start = datetime_on(day, time(hour), LISBON)
     return await add_lesson(
         db_session,
         seed,
@@ -921,6 +1170,301 @@ async def test_meeting_time_validation_returns_422(
     assert invalid_mode.status_code == 422
 
 
+async def test_meeting_today_keeps_started_lesson_and_affects_future_lesson(
+    async_client: AsyncClient, db_session, monkeypatch
+):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="meeting_today_admin", clerk_org_id="meeting_today_org"
+    )
+    headers = {"Authorization": "Bearer test_meeting_today_admin"}
+    today = datetime.now(LISBON).date()
+    noon = datetime.combine(today, time(12), tzinfo=LISBON).astimezone(UTC)
+    monkeypatch.setattr(scheduler_jobs, "scheduler_now", lambda: noon)
+    for hour, end_hour in ((9, 10), (14, 15)):
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed.organization.id,
+                day_of_week=today.weekday(),
+                start_time=time(hour),
+                end_time=time(end_hour),
+            )
+        )
+    await db_session.flush()
+    seed_teacher = seed.assignment.teacher_id
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    started = await _add_teacher_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=seed_teacher,
+        day=today,
+        key="today-started",
+        hour=9,
+    )
+    future = await _add_teacher_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=seed_teacher,
+        day=today,
+        key="today-future",
+        hour=14,
+    )
+    org_id = seed.organization.id
+    started_id = started.id
+    future_id = future.id
+    await db_session.commit()
+
+    payload = {
+        "title": "Reunião de hoje",
+        "date": today.isoformat(),
+        "start_time": "08:00",
+        "end_time": "18:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [seed_teacher],
+    }
+    preview = await async_client.post(
+        f"{API}/meetings/preview", json={"operation": "create", **payload}, headers=headers
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["requires_confirmation"] is True
+    assert [row["lesson_id"] for row in preview_data["affected_lessons"]] == [future_id]
+
+    created = await async_client.post(
+        f"{API}/meetings",
+        json={**payload, "confirmation_fingerprint": preview_data["confirmation_fingerprint"]},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    started_log = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(
+            SchedulerLessonLogV1.organization_id == org_id,
+            SchedulerLessonLogV1.lesson_id == started_id,
+        )
+    )
+    assert started_log is None or started_log.decision != "GAP"
+    assert started_log is None or started_log.withdrawn_at is None
+    future_log = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(
+            SchedulerLessonLogV1.organization_id == org_id,
+            SchedulerLessonLogV1.lesson_id == future_id,
+        )
+    )
+    assert future_log is not None
+    assert future_log.decision == "GAP"
+    assert future_log.withdrawn_at is not None
+
+
+async def test_meeting_affects_active_substitute_block_of_participating_teacher(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="meeting_block_admin", clerk_org_id="meeting_block_org"
+    )
+    headers = {"Authorization": "Bearer test_meeting_block_admin"}
+    future_date = date.today() + timedelta(days=30)
+    timeslot = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=future_date.weekday(),
+        start_time=time(10),
+        end_time=time(11),
+    )
+    db_session.add(timeslot)
+    await db_session.flush()
+    substitute = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Substituto"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    start = datetime_on(future_date, time(10), LISBON)
+    original = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="block-original",
+        school_date=future_date,
+        start=start,
+        end=start + timedelta(hours=1),
+    )
+    substitute_assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=seed.subject.id,
+        teacher_id=substitute.id,
+    )
+    db_session.add(substitute_assignment)
+    await db_session.flush()
+    now = datetime.now(UTC)
+    source_log = SchedulerLessonLogV1(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        lesson_id=original.id,
+        status="OCCURRENCE",
+        decision="SUBSTITUTED",
+        decided_at=now,
+        decided_by_membership_id=seed.membership.id,
+        logged_by_membership_id=seed.membership.id,
+        logged_at=now,
+        revision=1,
+        notes="Substituição planeada",
+        created_at=now,
+        updated_at=now,
+    )
+    db_session.add(source_log)
+    await db_session.flush()
+    block = models.OperationalScheduleBlock(
+        organization_id=seed.organization.id,
+        source_occurrence_revision=1,
+        origin_kind=models.OperationalBlockOrigin.V1,
+        source_v1_lesson_log_id=source_log.id,
+        substitute_curricular_assignment_id=substitute_assignment.id,
+        date=future_date,
+        timeslot_id=timeslot.id,
+        room_id=seed.room.id,
+        class_id=seed.class_.id,
+        teacher_id=substitute.id,
+        subject_id=seed.subject.id,
+        module_id=seed.module.id,
+        status=models.OperationalBlockStatus.ACTIVE,
+        execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        created_by_membership_id=seed.membership.id,
+        created_at=now,
+    )
+    db_session.add(block)
+    await db_session.flush()
+    original_id = original.id
+    block_id = block.id
+    source_log_id = source_log.id
+    await db_session.commit()
+
+    payload = {
+        "title": "Reunião do substituto",
+        "date": future_date.isoformat(),
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [substitute.id],
+    }
+    preview = await async_client.post(
+        f"{API}/meetings/preview", json={"operation": "create", **payload}, headers=headers
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["requires_confirmation"] is True
+    assert [row["lesson_id"] for row in preview_data["affected_lessons"]] == [original_id]
+
+    created = await async_client.post(
+        f"{API}/meetings",
+        json={**payload, "confirmation_fingerprint": preview_data["confirmation_fingerprint"]},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    stored_block = await db_session.get(models.OperationalScheduleBlock, block_id)
+    assert stored_block.status == models.OperationalBlockStatus.CANCELLED
+    assert stored_block.execution_status == models.OperationalBlockExecutionStatus.CANCELLED
+    stored_log = await db_session.get(SchedulerLessonLogV1, source_log_id)
+    assert stored_log.decision == "GAP"
+    assert stored_log.withdrawn_at is not None
+
+
+async def test_meeting_all_clears_stored_participant_links_on_create_and_update(
+    async_client: AsyncClient, db_session, clerk_admin_headers: dict
+):
+    org_id = await _organization_id(db_session)
+    first = await create_teacher_profile(db_session, organization_id=org_id, name="Prof. Todos A")
+    second = await create_teacher_profile(db_session, organization_id=org_id, name="Prof. Todos B")
+    await db_session.commit()
+    first_date = (date.today() + timedelta(days=10)).isoformat()
+    second_date = (date.today() + timedelta(days=11)).isoformat()
+
+    created_all = await async_client.post(
+        f"{API}/meetings",
+        json={
+            "title": "Reunião de todos",
+            "date": first_date,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "participant_mode": "ALL",
+            "teacher_ids": [first.id],
+        },
+        headers=clerk_admin_headers,
+    )
+    assert created_all.status_code == 201, created_all.text
+    all_data = created_all.json()
+    assert all_data["teacher_ids"] == []
+    assert sorted(all_data["participant_teacher_ids"]) == sorted([first.id, second.id])
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(models.SchoolMeetingTeacher)
+            .where(models.SchoolMeetingTeacher.meeting_id == all_data["id"])
+        )
+        == 0
+    )
+
+    created_listed = await async_client.post(
+        f"{API}/meetings",
+        json={
+            "title": "Reunião de alguns",
+            "date": second_date,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "participant_mode": "LISTED",
+            "teacher_ids": [first.id],
+        },
+        headers=clerk_admin_headers,
+    )
+    assert created_listed.status_code == 201, created_listed.text
+    listed_data = created_listed.json()
+    assert listed_data["teacher_ids"] == [first.id]
+
+    patched = await async_client.patch(
+        f"{API}/meetings/{listed_data['id']}",
+        json={"participant_mode": "ALL"},
+        headers=clerk_admin_headers,
+    )
+    assert patched.status_code == 200, patched.text
+    patched_data = patched.json()
+    assert patched_data["participant_mode"] == "ALL"
+    assert patched_data["teacher_ids"] == []
+    assert sorted(patched_data["participant_teacher_ids"]) == sorted([first.id, second.id])
+    db_session.expire_all()
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(models.SchoolMeetingTeacher)
+            .where(models.SchoolMeetingTeacher.meeting_id == listed_data["id"])
+        )
+        == 0
+    )
+
+
+def test_role_and_meeting_error_catalog_messages():
+    from app.core.error_catalog import PUBLIC_ERROR_CATALOG
+
+    expected = {
+        "role_type_fixed": "Os tipos de cargo do sistema não podem ser alterados nem removidos.",
+        "role_type_name_taken": "Já existe um tipo de cargo com este nome.",
+        "role_type_code_taken": "Já existe um tipo de cargo com este código.",
+        "MEETING_CONFIRMATION_REQUIRED": (
+            "A reunião ocupa aulas publicadas. Pré-visualize e confirme a alteração."
+        ),
+        "MEETING_STALE": (
+            "As aulas afetadas mudaram desde a pré-visualização. Repita a pré-visualização."
+        ),
+        "MEETING_INVALID": "Verifique os dados da reunião e tente novamente.",
+    }
+    for code, message in expected.items():
+        assert PUBLIC_ERROR_CATALOG[code]["message"] == message
+
+
 # ============================================================
 # DIRECTORS (F3-R32, F3-D38)
 # ============================================================
@@ -968,6 +1512,9 @@ async def test_directors_assign_clear_and_survive_teacher_removal(
     )
     assert assigned_class.status_code == 200, assigned_class.text
     assert assigned_class.json()["director_teacher_id"] == teacher.id
+    class_detail = await async_client.get(f"{API}/classes/{class_id}", headers=clerk_admin_headers)
+    assert class_detail.status_code == 200, class_detail.text
+    assert class_detail.json()["director_teacher_id"] == teacher.id
 
     cleared_course = await async_client.patch(
         f"{API}/courses/{course_id}",

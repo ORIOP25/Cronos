@@ -565,6 +565,13 @@ async def update_role_settings(
     changed_by_membership_id: int | None = None,
 ) -> schemas.RoleSettingsRead:
     """Update role parameters and make pending proposals stale (W19)."""
+    locked = await db.scalar(
+        select(models.Organization.id)
+        .where(models.Organization.id == organization_id)
+        .with_for_update()
+    )
+    if locked is None:
+        raise AppError(kind="not_found", code="resource_not_found", detail="Organization not found")
     settings = await get_grid_settings(db, organization_id)
     if settings is None:
         settings = models.OrganizationGridSettings(

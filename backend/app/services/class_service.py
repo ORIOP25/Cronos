@@ -750,6 +750,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "course_id": db_class.course_id,
         "course": db_class.course,
         "building_id": db_class.building_id,
+        "director_teacher_id": db_class.director_teacher_id,
         "home_room_id": db_class.home_room_id,
         "home_room": db_class.home_room,
         "subjects": [],
