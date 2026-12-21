@@ -587,7 +587,10 @@ async def _idempotent_proposal(
     if version is None:
         return None
     if building_id is not None and version.building_id != building_id:
-        return None
+        raise GridChangeError(
+            "GRID_CHANGE_IDEMPOTENCY_CONFLICT",
+            "A chave de idempotência já foi usada noutro edifício.",
+        )
     return schemas.GridChangeProposalResponse(
         grid_version_id=version.id,
         job_id=job.id,

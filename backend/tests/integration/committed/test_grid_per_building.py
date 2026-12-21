@@ -1072,3 +1072,238 @@ async def test_w25_new_building_starts_blank_for_submitted_resources(db_session)
     assert await _class_marks(db_session, org_id, seed.class_.id, sede_ids) == {
         sede_blocks[0].id: 2
     }
+
+
+async def test_reused_idempotency_key_across_buildings_is_a_conflict(async_client, db_session):
+    seed, _schedule_version = await _grid_school(db_session, key="idem")
+    org_id = seed.organization.id
+    polo = await _add_building(db_session, org_id, name="Polo", code="P")
+    await settings_service.save_and_regenerate_grid(
+        db_session,
+        org_id,
+        _command(
+            _bulk(
+                start_time="14:00",
+                end_time="14:50",
+                break_duration_minutes=0,
+                days_of_week=[1],
+            )
+        ),
+        building_id=polo.id,
+    )
+
+    proposed = _bulk(days_of_week=[0, 1])
+    preview = await grid_change_service.preview_grid_change(
+        db_session,
+        org_id,
+        schemas.GridChangePreviewRequest(timeslots=proposed),
+    )
+    first = await grid_change_service.propose_grid_change(
+        db_session,
+        org_id,
+        schemas.GridChangeProposeRequest(
+            timeslots=proposed,
+            fingerprint=preview.fingerprint,
+            idempotency_key="shared-key",
+        ),
+        membership_id=seed.membership.id,
+    )
+    assert first.created is True
+
+    response = await async_client.post(
+        f"{API}/school/grid-changes",
+        params={"building_id": polo.id},
+        json={
+            "timeslots": _bulk_json(
+                start_time="14:00",
+                end_time="14:50",
+                break_duration_minutes=0,
+                days_of_week=[1, 2],
+            ),
+            "fingerprint": "0" * 64,
+            "decisions": [],
+            "idempotency_key": "shared-key",
+        },
+        headers={"Authorization": "Bearer test_idem-admin"},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "GRID_CHANGE_IDEMPOTENCY_CONFLICT"
+    assert (
+        await db_session.scalar(
+            select(models.GridVersion.id).where(
+                models.GridVersion.organization_id == org_id,
+                models.GridVersion.building_id == polo.id,
+                models.GridVersion.state == models.GridVersionState.PENDING,
+            )
+        )
+        is None
+    )
+
+
+async def test_w25_alternating_teacher_without_week_two_marks_stays_blank_in_week_two(db_session):
+    seed, _schedule_version = await _grid_school(db_session, key="w25alt")
+    org_id = seed.organization.id
+    sede = await grid_version_service.read_building(db_session, org_id, None)
+    assert sede is not None
+    _sede_version, sede_blocks = await _active_blocks(db_session, org_id, sede.id)
+    teacher = await _submitted_teacher(
+        db_session,
+        org_id,
+        name="Week One Only",
+        alternation_start=date(2026, 9, 1),
+    )
+    db_session.add(
+        models.Availability(
+            organization_id=org_id,
+            teacher_id=teacher.id,
+            timeslot_id=sede_blocks[0].id,
+            week=1,
+            score=2,
+        )
+    )
+    await db_session.flush()
+
+    proposed = _bulk(days_of_week=[0, 1])
+    preview = await grid_change_service.preview_grid_change(
+        db_session,
+        org_id,
+        schemas.GridChangePreviewRequest(timeslots=proposed),
+        building_id=sede.id,
+    )
+    response = await grid_change_service.propose_grid_change(
+        db_session,
+        org_id,
+        schemas.GridChangeProposeRequest(timeslots=proposed, fingerprint=preview.fingerprint),
+        membership_id=seed.membership.id,
+        building_id=sede.id,
+    )
+    new_blocks = await grid_version_service.get_version_blocks(
+        db_session, org_id, response.grid_version_id
+    )
+    new_ids = {block.id for block in new_blocks if block.day_of_week == 1}
+    assert await _teacher_marks(db_session, org_id, teacher.id, new_ids) == {
+        (slot_id, 1): 0 for slot_id in new_ids
+    }
+
+
+async def test_external_venue_reads_no_blocks_even_when_ordered_first(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="ext-admin",
+        clerk_org_id="ext-org",
+    )
+    org_id = seed.organization.id
+    external = await _add_building(
+        db_session,
+        org_id,
+        name="Piscina",
+        code="PISC",
+        sort_order=-1,
+        has_own_grid=False,
+    )
+    first = await grid_version_service.read_building(db_session, org_id, None)
+    assert first is not None
+    assert first.id == external.id
+
+    resolved = await grid_version_service.resolve_grid(
+        db_session, org_id, date(2026, 10, 5), building_id=external.id
+    )
+    assert resolved.version is None
+    assert resolved.blocks == ()
+
+    week = await grid_version_service.week_grid_versions(
+        db_session,
+        org_id,
+        date(2026, 9, 21),
+        date(2026, 9, 27),
+        building_id=external.id,
+    )
+    assert len(week["days"]) == 7
+    assert week["transition_date"] is None
+    assert all(day["version_id"] is None and day["blocks"] == [] for day in week["days"])
+
+
+async def test_create_timeslot_reads_sibling_marks_from_the_active_version_of_its_building(
+    db_session,
+):
+    seed, _schedule_version = await _grid_school(db_session, key="w25create")
+    org_id = seed.organization.id
+    sede = await grid_version_service.read_building(db_session, org_id, None)
+    assert sede is not None
+    _sede_version, sede_blocks = await _active_blocks(db_session, org_id, sede.id)
+    polo = await _add_building(db_session, org_id, name="Polo", code="P")
+    await settings_service.save_and_regenerate_grid(
+        db_session,
+        org_id,
+        _command(
+            _bulk(
+                start_time="10:00",
+                end_time="10:50",
+                break_duration_minutes=0,
+                days_of_week=[2],
+            )
+        ),
+        building_id=polo.id,
+    )
+    future = models.GridVersion(
+        organization_id=org_id,
+        building_id=polo.id,
+        effective_date=date(2030, 1, 1),
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add(future)
+    await db_session.flush()
+    sibling = models.Timeslot(
+        organization_id=org_id,
+        grid_version_id=future.id,
+        day_of_week=0,
+        start_time=time(14, 0),
+        end_time=time(14, 50),
+    )
+    db_session.add(sibling)
+    await db_session.flush()
+
+    polo_aulas = await _submitted_teacher(db_session, org_id, name="Polo Aulas")
+    polo_additional = await _submitted_teacher(db_session, org_id, name="Polo Adicionais")
+    sede_only = await _submitted_teacher(db_session, org_id, name="Sede Only")
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=org_id,
+                teacher_id=polo_aulas.id,
+                timeslot_id=sibling.id,
+                week=1,
+                score=2,
+            ),
+            models.Availability(
+                organization_id=org_id,
+                teacher_id=polo_additional.id,
+                timeslot_id=sibling.id,
+                week=1,
+                score=0,
+            ),
+            models.Availability(
+                organization_id=org_id,
+                teacher_id=sede_only.id,
+                timeslot_id=sede_blocks[0].id,
+                week=1,
+                score=2,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    created = await timeslot_service.create_timeslot(
+        db_session,
+        schemas.TimeslotCreate(day_of_week=4, start_time=time(9, 0), end_time=time(9, 50)),
+        org_id,
+        building_id=polo.id,
+    )
+    assert created.grid_version_id == future.id
+    assert await _teacher_marks(db_session, org_id, polo_aulas.id, {created.id}) == {
+        (created.id, 1): 0
+    }
+    assert await _teacher_marks(db_session, org_id, polo_additional.id, {created.id}) == {
+        (created.id, 1): 2
+    }
+    assert await _teacher_marks(db_session, org_id, sede_only.id, {created.id}) == {}

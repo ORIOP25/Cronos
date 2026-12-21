@@ -66,6 +66,11 @@ async def create_timeslot(
     version = await grid_version_service.ensure_active_grid_version(
         db, organization_id, building_id=building.id
     )
+    sibling_blocks = await grid_version_service.get_version_blocks(db, organization_id, version.id)
+    if not sibling_blocks and await grid_version_service.is_first_building(
+        db, organization_id, building
+    ):
+        sibling_blocks = tuple(await grid_version_service.unversioned_blocks(db, organization_id))
     db_item = models.Timeslot(
         **item.model_dump(),
         organization_id=organization_id,
@@ -73,13 +78,7 @@ async def create_timeslot(
     )
     db.add(db_item)
     await db.flush()
-    resolved = await grid_version_service.resolve_grid(
-        db,
-        organization_id,
-        await grid_version_service.school_today(db, organization_id),
-        building_id=building.id,
-    )
-    visible_ids = {block.id for block in resolved.blocks if block.id != db_item.id}
+    visible_ids = {block.id for block in sibling_blocks if block.id != db_item.id}
     await add_marks_for_new_blocks(
         db,
         organization_id,

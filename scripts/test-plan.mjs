@@ -86,6 +86,7 @@ export const AREAS = {
       ...['class', 'course', 'subject', 'room', 'room_type', 'teacher', 'timeslot', 'settings',
         'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours']
         .map((name) => `${SERVICES}${name}_`),
+      `${SERVICES}availability_grid_marks.py`,
       `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
       ...['classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
         'imports', 'joint_lesson_groups'].map((name) => `${ENDPOINTS}${name}.py`),

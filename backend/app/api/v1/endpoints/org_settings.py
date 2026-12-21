@@ -390,6 +390,7 @@ async def create_grid_change(
             in {
                 "GRID_CHANGE_STALE",
                 "GRID_CHANGE_BLOCKED",
+                "GRID_CHANGE_IDEMPOTENCY_CONFLICT",
                 "pending_draft_replacement_required",
                 "grid_change_requires_published_schedule",
                 "grid_change_unavailable",

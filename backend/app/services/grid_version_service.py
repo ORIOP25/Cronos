@@ -83,13 +83,8 @@ async def is_first_building(
     """Legacy unversioned blocks belong only to the school's first building."""
     if building is None:
         return True
-    first_id = await db.scalar(
-        select(models.SchoolBuilding.id)
-        .where(models.SchoolBuilding.organization_id == organization_id)
-        .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
-        .limit(1)
-    )
-    return first_id is None or first_id == building.id
+    first = await _first_building(db, organization_id)
+    return first is None or first.id == building.id
 
 
 async def _versions_for_building(
@@ -183,7 +178,8 @@ async def get_version_blocks(
     return tuple(await _blocks_of_version(db, organization_id, version_id))
 
 
-async def _unversioned_blocks(db: AsyncSession, organization_id: int) -> list[models.Timeslot]:
+async def unversioned_blocks(db: AsyncSession, organization_id: int) -> list[models.Timeslot]:
+    """Legacy blocks without a grid version (they belong to the first building)."""
     result = await db.execute(
         select(models.Timeslot)
         .where(
@@ -208,6 +204,8 @@ async def resolve_grid(
     references it can use it, and an empty proposal must fail explicitly.
     """
     building = await read_building(db, organization_id, building_id)
+    if building is not None and not building.has_own_grid:
+        return ResolvedGrid(version=None, blocks=())
     versions = await _versions_for_building(db, organization_id, building)
     version = _select_version(versions, on_date, pending_version_id)
     default_building = await is_first_building(db, organization_id, building)
@@ -215,9 +213,9 @@ async def resolve_grid(
         blocks = await _blocks_of_version(db, organization_id, version.id)
         if not blocks and pending_version_id is None and default_building:
             # ponytail: legacy null-version rows belong to the initial version.
-            blocks = await _unversioned_blocks(db, organization_id)
+            blocks = await unversioned_blocks(db, organization_id)
         return ResolvedGrid(version=version, blocks=tuple(blocks))
-    legacy = await _unversioned_blocks(db, organization_id) if default_building else []
+    legacy = await unversioned_blocks(db, organization_id) if default_building else []
     return ResolvedGrid(version=None, blocks=tuple(legacy))
 
 
@@ -285,6 +283,20 @@ async def week_grid_versions(
         raise ValueError("O intervalo não pode exceder 31 dias.")
 
     building = await read_building(db, organization_id, building_id)
+    if building is not None and not building.has_own_grid:
+        days = []
+        current = from_date
+        while current <= to_date:
+            days.append(
+                {
+                    "date": current,
+                    "version_id": None,
+                    "effective_date": None,
+                    "blocks": [],
+                }
+            )
+            current += timedelta(days=1)
+        return {"days": days, "transition_date": None}
     versions = await _versions_for_building(db, organization_id, building)
     default_building = await is_first_building(db, organization_id, building)
     references = [
@@ -319,7 +331,7 @@ async def week_grid_versions(
         if version is None or not blocks:
             if default_building:
                 if unversioned is None:
-                    unversioned = tuple(await _unversioned_blocks(db, organization_id))
+                    unversioned = tuple(await unversioned_blocks(db, organization_id))
                 blocks = unversioned
             else:
                 blocks = ()
