@@ -1,0 +1,521 @@
+"""Phase 3 S15: database snapshot, fingerprint and substitute exclusions for roles (W22).
+
+The snapshot loads roles, protected slots, meetings and the school role parameters;
+the readiness fingerprint tracks every scheduling-relevant role fact; substitute
+diagnostics exclude candidates with `role` and `meeting` reasons (F3-R14, F3-R15).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from app import models
+from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import SchedulingStrategy
+from app.scheduler.domain.capacity import eligible_periods
+from app.scheduler.domain.role_capacity import ProtectedRoleSlot, TeacherMeeting
+from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonV1,
+)
+from app.scheduler.infrastructure.operations import record_lesson_log
+from app.scheduler.infrastructure.snapshot import load_snapshot
+from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
+from tests._support.db_fixtures import create_teacher_profile
+from tests._support.scheduler_v1 import (
+    MOMENT,
+    seed_generatable_school,
+    seed_published_baseline,
+)
+
+pytestmark = pytest.mark.postgresql
+
+TZ = "Europe/Lisbon"
+MEETING_DATE = date(2026, 9, 21)  # Monday, ISO week 39 of 2026
+
+
+async def _role_type(db_session, organization_id: int, *, name: str, code: str):
+    row = models.SchoolRoleType(
+        organization_id=organization_id,
+        name=name,
+        code=code,
+    )
+    db_session.add(row)
+    await db_session.flush()
+    return row
+
+
+async def _meeting(
+    db_session,
+    organization_id: int,
+    *,
+    meeting_date: date,
+    start: time,
+    end: time,
+    mode: str,
+    excluded_teacher_ids: tuple[int, ...] = (),
+    role_type_id: int | None = None,
+):
+    meeting = models.SchoolMeeting(
+        organization_id=organization_id,
+        title="Reunião escolar",
+        date=meeting_date,
+        start_time=start,
+        end_time=end,
+        role_type_id=role_type_id,
+        participant_mode=mode,
+    )
+    db_session.add(meeting)
+    await db_session.flush()
+    for teacher_id in excluded_teacher_ids:
+        db_session.add(
+            models.SchoolMeetingTeacher(
+                organization_id=organization_id,
+                meeting_id=meeting.id,
+                teacher_id=teacher_id,
+            )
+        )
+    await db_session.flush()
+    return meeting
+
+
+async def test_snapshot_loads_roles_protected_slots_meetings_and_role_parameters(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s15_snapshot_admin",
+        clerk_org_id="s15_snapshot_org",
+        module_minutes=120,
+    )
+    organization_id = seed.organization.id
+    teacher_id = seed.assignment.teacher_id
+    role_type = await _role_type(db_session, organization_id, name="Direção de turma", code="DT")
+    protected_type = await _role_type(db_session, organization_id, name="Direção", code="D")
+    tuesday_slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == 1,
+            models.Timeslot.start_time == time(9, 0),
+        )
+    )
+    wednesday_slot = models.Timeslot(
+        organization_id=organization_id,
+        day_of_week=2,
+        start_time=time(10, 0),
+        end_time=time(10, 50),
+    )
+    db_session.add(wednesday_slot)
+    await db_session.flush()
+    role = models.TeacherRole(
+        organization_id=organization_id,
+        teacher_id=teacher_id,
+        role_type_id=role_type.id,
+        annual_minutes=1600,
+        protected=False,
+    )
+    protected_role = models.TeacherRole(
+        organization_id=organization_id,
+        teacher_id=teacher_id,
+        role_type_id=protected_type.id,
+        annual_minutes=2400,
+        protected=True,
+    )
+    db_session.add_all((role, protected_role))
+    await db_session.flush()
+    db_session.add(
+        models.TeacherRoleSlot(
+            organization_id=organization_id,
+            teacher_role_id=protected_role.id,
+            timeslot_id=tuesday_slot.id,
+            week=1,
+        )
+    )
+    excluded_teachers = [
+        await create_teacher_profile(
+            db_session, organization_id=organization_id, name=f"Prof. Excluído {index}"
+        )
+        for index in range(3)
+    ]
+    await _meeting(
+        db_session,
+        organization_id,
+        meeting_date=MEETING_DATE,
+        start=time(9, 0),
+        end=time(9, 50),
+        mode="ALL_EXCEPT",
+        excluded_teacher_ids=tuple(row.id for row in excluded_teachers),
+    )
+    db_session.add(
+        models.OrganizationGridSettings(
+            organization_id=organization_id,
+            role_weeks_per_year=32,
+            role_margin_percent=50,
+        )
+    )
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        organization_id,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        now_utc=datetime(2026, 9, 1, tzinfo=UTC),
+        school_year_id=seed.year.id,
+    )
+    snapshot = bundle.snapshot
+
+    assert snapshot.role_weeks_per_year == 32
+    assert snapshot.role_margin_percent == 50
+    role_row = next(
+        row
+        for row in snapshot.teacher_roles
+        if row.teacher_id == teacher_id and row.role_type_id == role_type.id
+    )
+    assert (role_row.annual_minutes, role_row.protected) == (1600, False)
+    assert any(
+        row.teacher_id == teacher_id and row.role_type_id == protected_type.id and row.protected
+        for row in snapshot.teacher_roles
+    )
+    assert (
+        ProtectedRoleSlot(
+            teacher_id=teacher_id,
+            weekday=1,
+            start_local=time(9, 0),
+            end_local=time(9, 50),
+            week=1,
+            alternation_start=None,
+        )
+        in snapshot.protected_role_slots
+    )
+    assert (
+        TeacherMeeting(
+            teacher_id=teacher_id,
+            school_date=MEETING_DATE,
+            start_local=time(9, 0),
+            end_local=time(9, 50),
+            role_type_id=None,
+        )
+        in snapshot.teacher_meetings
+    )
+    assert not any(
+        row.teacher_id in {teacher.id for teacher in excluded_teachers}
+        for row in snapshot.teacher_meetings
+    )
+
+    monday_period = normalize_period(MEETING_DATE, time(9, 0), time(9, 50), TZ)
+    tuesday_period = normalize_period(date(2026, 9, 22), time(9, 0), time(9, 50), TZ)
+    assert snapshot.teacher_forbidden(teacher_id, monday_period)
+    assert snapshot.teacher_forbidden(teacher_id, tuesday_period)
+    eligible = eligible_periods(snapshot, snapshot.assignments[0], bundle.periods)
+    assert eligible
+    assert monday_period not in eligible
+    assert tuesday_period not in eligible
+    assert not any(
+        period.school_date == tuesday_period.school_date and period.start_local == time(9, 0)
+        for period in eligible
+    )
+    assert not any(period.school_date.weekday() == 1 for period in eligible)
+
+    # 1600 / 32 = 50 weekly; 50% margin -> 25 non-yielding. Available minutes in
+    # the meeting week: Wednesday 10:00-10:50 only (Monday and Tuesday are blocked).
+    assert snapshot.teacher_available_minutes(teacher_id, 2026, 39) == 50
+    assert snapshot.weekly_teaching_cap(teacher_id, 2026, 39) == 25
+
+
+async def test_fingerprint_tracks_roles_slots_meetings_and_role_parameters(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s15_fp_admin",
+        clerk_org_id="s15_fp_org",
+    )
+    organization_id = seed.organization.id
+    teacher_id = seed.assignment.teacher_id
+    await db_session.commit()
+    service = SchedulerFingerprintService(db_session)
+
+    async def fingerprint():
+        return await service.generation_input_fingerprint(
+            organization_id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+
+    baseline = await fingerprint()
+    assert "teacher_roles" not in baseline.snapshot
+    assert "teacher_role_slots" not in baseline.snapshot
+    assert "school_meetings" not in baseline.snapshot
+    assert "role_weeks_per_year" not in baseline.snapshot
+
+    role_type = await _role_type(db_session, organization_id, name="Direção de turma", code="DT")
+    role = models.TeacherRole(
+        organization_id=organization_id,
+        teacher_id=teacher_id,
+        role_type_id=role_type.id,
+        annual_minutes=4800,
+        protected=True,
+    )
+    db_session.add(role)
+    await db_session.flush()
+    with_role = await fingerprint()
+    assert with_role.value != baseline.value
+    assert with_role.snapshot["teacher_roles"] == [
+        {
+            "teacher_id": teacher_id,
+            "role_type_id": role_type.id,
+            "annual_minutes": 4800,
+            "protected": True,
+        }
+    ]
+
+    slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == 1,
+        )
+    )
+    role_slot = models.TeacherRoleSlot(
+        organization_id=organization_id,
+        teacher_role_id=role.id,
+        timeslot_id=slot.id,
+        week=1,
+    )
+    db_session.add(role_slot)
+    await db_session.flush()
+    with_slot = await fingerprint()
+    assert with_slot.value != with_role.value
+    assert with_slot.snapshot["teacher_role_slots"] == [
+        {"teacher_id": teacher_id, "timeslot_id": slot.id, "week": 1}
+    ]
+
+    meeting = await _meeting(
+        db_session,
+        organization_id,
+        meeting_date=MEETING_DATE,
+        start=time(9, 0),
+        end=time(10, 0),
+        mode="LISTED",
+    )
+    db_session.add(
+        models.SchoolMeetingTeacher(
+            organization_id=organization_id,
+            meeting_id=meeting.id,
+            teacher_id=teacher_id,
+        )
+    )
+    await db_session.flush()
+    with_meeting = await fingerprint()
+    assert with_meeting.value != with_slot.value
+    assert with_meeting.snapshot["school_meetings"] == [
+        {
+            "date": "2026-09-21",
+            "start_time": "09:00:00",
+            "end_time": "10:00:00",
+            "role_type_id": None,
+            "participant_mode": "LISTED",
+            "teacher_ids": [teacher_id],
+        }
+    ]
+
+    settings = models.OrganizationGridSettings(
+        organization_id=organization_id,
+        role_weeks_per_year=40,
+        role_margin_percent=50,
+    )
+    db_session.add(settings)
+    await db_session.flush()
+    with_defaults = await fingerprint()
+    assert with_defaults.snapshot["role_weeks_per_year"] == 40
+    assert with_defaults.snapshot["role_margin_percent"] == 50
+
+    settings.role_margin_percent = 25
+    await db_session.flush()
+    with_margin = await fingerprint()
+    assert with_margin.value != with_defaults.value
+    assert with_margin.snapshot["role_margin_percent"] == 25
+
+    settings.role_weeks_per_year = 32
+    await db_session.flush()
+    with_weeks = await fingerprint()
+    assert with_weeks.value != with_margin.value
+    assert with_weeks.snapshot["role_weeks_per_year"] == 32
+
+
+async def _occurrence_school(db_session, *, suffix: str):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id=f"s15_occ_a{suffix}",
+        clerk_org_id=f"s15_occ_org{suffix}",
+        module_minutes=100,
+    )
+    await db_session.commit()
+    await seed_published_baseline(db_session, seed)
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1)
+        .where(SchedulerLessonV1.organization_id == seed.organization.id)
+        .order_by(SchedulerLessonV1.school_date, SchedulerLessonV1.id)
+        .limit(1)
+    )
+    assert lesson is not None
+    subject = models.Subject(
+        name="Matemática S15",
+        organization_id=seed.organization.id,
+        room_type_id=seed.subject.room_type_id,
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=subject.id,
+        name="Módulo S15",
+        required_minutes=100,
+        order=1,
+    )
+    teacher = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Candidato S15"
+    )
+    db_session.add(module)
+    await db_session.flush()
+    assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(assignment)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=assignment.id,
+            module_id=module.id,
+            sequence=3,
+            required_minutes=100,
+        )
+    )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="OCCURRENCE",
+        summary="Falta registada.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+    return seed, lesson, teacher
+
+
+async def _candidate_diagnostics(db_session, seed) -> tuple[dict, dict]:
+    page = await occurrences_v1.list_occurrences(db_session, seed.organization.id)
+    item = page["items"][0]
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+    return diagnostics, diagnostics["candidates"][0]
+
+
+def _lesson_local_times(lesson: SchedulerLessonV1, timezone: str) -> tuple[time, time]:
+    zone = ZoneInfo(timezone)
+    start = lesson.starts_at.astimezone(zone)
+    end = lesson.ends_at.astimezone(zone)
+    return start.time(), end.time()
+
+
+async def test_f3_r15_meeting_excludes_the_participating_substitute(db_session):
+    seed, lesson, teacher = await _occurrence_school(db_session, suffix="_meeting")
+    diagnostics, candidate = await _candidate_diagnostics(db_session, seed)
+    assert candidate["teacher_id"] == teacher.id
+    assert candidate["eligible"] is True
+
+    start, end = _lesson_local_times(lesson, seed.year.timezone)
+    await _meeting(
+        db_session,
+        seed.organization.id,
+        meeting_date=lesson.school_date,
+        start=start,
+        end=end,
+        mode="ALL",
+    )
+    await db_session.commit()
+
+    diagnostics, candidate = await _candidate_diagnostics(db_session, seed)
+
+    assert candidate["eligible"] is False
+    assert {row["code"] for row in candidate["exclusions"]} == {"meeting"}
+    assert diagnostics["eligible_count"] == 0
+    assert diagnostics["setup_actions"] == ["availability"]
+
+
+async def test_protected_role_slot_excludes_the_substitute_with_role_reason(db_session):
+    seed, lesson, teacher = await _occurrence_school(db_session, suffix="_slot")
+    start, end = _lesson_local_times(lesson, seed.year.timezone)
+    role_type = await _role_type(db_session, seed.organization.id, name="Direção", code="D")
+    role = models.TeacherRole(
+        organization_id=seed.organization.id,
+        teacher_id=teacher.id,
+        role_type_id=role_type.id,
+        annual_minutes=4800,
+        protected=True,
+    )
+    db_session.add(role)
+    await db_session.flush()
+    timeslot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.Timeslot.day_of_week == lesson.school_date.weekday(),
+            models.Timeslot.start_time == start,
+            models.Timeslot.end_time == end,
+        )
+    )
+    if timeslot is None:
+        timeslot = models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=lesson.school_date.weekday(),
+            start_time=start,
+            end_time=end,
+        )
+        db_session.add(timeslot)
+        await db_session.flush()
+    db_session.add(
+        models.TeacherRoleSlot(
+            organization_id=seed.organization.id,
+            teacher_role_id=role.id,
+            timeslot_id=timeslot.id,
+            week=1,
+        )
+    )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed)
+
+    assert candidate["eligible"] is False
+    assert {row["code"] for row in candidate["exclusions"]} == {"role"}
+
+
+async def test_weekly_role_capacity_excludes_the_substitute_with_role_reason(db_session):
+    seed, _lesson, teacher = await _occurrence_school(db_session, suffix="_cap")
+    role_type = await _role_type(
+        db_session, seed.organization.id, name="Direção de curso", code="DC"
+    )
+    db_session.add(
+        models.TeacherRole(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=1_000_000,
+            protected=False,
+        )
+    )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed)
+
+    assert candidate["eligible"] is False
+    assert {row["code"] for row in candidate["exclusions"]} == {"role"}

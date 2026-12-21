@@ -27,6 +27,7 @@ from ortools.sat.python import cp_model
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
@@ -341,6 +342,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     last_week_by_assignment: dict[int, Any] = {}
     load_terms: dict[tuple[str, int, int], list[Any]] = defaultdict(list)
     room_set_terms: dict[tuple[frozenset[int], int], list[Any]] = defaultdict(list)
+    week_iso_weeks: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
     max_week = max((week for _, _, groups in demands for week, _ in groups), default=0)
     for assignment, remaining, groups in demands:
         if monotonic() >= deadline:
@@ -363,6 +365,9 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
+            week_iso_weeks[(assignment.teacher_id, week)].update(
+                iso_week_of(period.school_date) for period in rows
+            )
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
             room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
@@ -384,6 +389,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] + capacity * after <= capacity)
 
     _add_teacher_minimum_load(model, snapshot, load_terms)
+    _add_role_capacity(model, snapshot, load_terms, week_iso_weeks)
 
     return (
         q,
@@ -421,6 +427,34 @@ def _add_teacher_minimum_load(model, snapshot, load_terms) -> None:
         has_load = model.NewBoolVar(f"tmin_{resource_id}_{week}")
         model.Add(sum(terms) >= minimums[resource_id]).OnlyEnforceIf(has_load)
         model.Add(sum(terms) == 0).OnlyEnforceIf(has_load.Not())
+
+
+def _add_role_capacity(model, snapshot, load_terms, week_iso_weeks) -> None:
+    """W22: the editable weekly load fits available minutes minus the role reserve."""
+    if snapshot is None or not snapshot.teacher_roles:
+        return
+    protected_by_teacher_week: dict[tuple[int, int], int] = defaultdict(int)
+    for lesson in snapshot.protected_lessons:
+        assignment = snapshot.assignment_for(lesson.assignment_id)
+        if assignment is None:
+            continue
+        teacher_id = lesson.teacher_id or assignment.teacher_id
+        week = week_index(snapshot.origin, lesson.period)
+        protected_by_teacher_week[(teacher_id, week)] += lesson.period.duration_minutes
+    for (kind, teacher_id, week), terms in sorted(load_terms.items()):
+        if kind != "teacher" or not terms:
+            continue
+        iso_weeks = week_iso_weeks.get((teacher_id, week))
+        if not iso_weeks:
+            continue
+        caps = [
+            snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
+            for iso_year, iso_week in sorted(iso_weeks)
+        ]
+        if any(cap is None for cap in caps):
+            continue
+        protected = protected_by_teacher_week.get((teacher_id, week), 0)
+        model.Add(sum(terms) + protected <= sum(caps))
 
 
 def _protected_teacher_weeks(snapshot: PlanningSnapshot) -> set[tuple[int, int]]:

@@ -13,6 +13,10 @@ from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.candidate import DEFAULT_TRAVEL_MINUTES
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.priorities import school_priority_weights
+from app.scheduler.domain.role_capacity import (
+    DEFAULT_ROLE_MARGIN_PERCENT,
+    DEFAULT_ROLE_WEEKS_PER_YEAR,
+)
 from app.scheduler.domain.serialization import (
     canonical_json,
     canonical_json_value,
@@ -747,6 +751,101 @@ class SchedulerFingerprintService:
                 )
             )
         ).all()
+        role_rows = (
+            await self._db.execute(
+                select(
+                    models.TeacherRole.id,
+                    models.TeacherRole.teacher_id,
+                    models.TeacherRole.role_type_id,
+                    models.TeacherRole.annual_minutes,
+                    models.TeacherRole.protected,
+                )
+                .where(models.TeacherRole.organization_id == organization_id)
+                .order_by(models.TeacherRole.id)
+            )
+        ).all()
+        role_slot_rows = (
+            (
+                await self._db.execute(
+                    select(
+                        models.TeacherRole.teacher_id,
+                        models.TeacherRoleSlot.timeslot_id,
+                        models.TeacherRoleSlot.week,
+                    )
+                    .join(
+                        models.TeacherRole,
+                        and_(
+                            models.TeacherRole.organization_id == organization_id,
+                            models.TeacherRole.id == models.TeacherRoleSlot.teacher_role_id,
+                        ),
+                    )
+                    .where(
+                        models.TeacherRoleSlot.organization_id == organization_id,
+                    )
+                    .order_by(
+                        models.TeacherRole.teacher_id,
+                        models.TeacherRoleSlot.timeslot_id,
+                        models.TeacherRoleSlot.week,
+                    )
+                )
+            ).all()
+            if role_rows
+            else []
+        )
+        meeting_rows = (
+            await self._db.execute(
+                select(
+                    models.SchoolMeeting.id,
+                    models.SchoolMeeting.date,
+                    models.SchoolMeeting.start_time,
+                    models.SchoolMeeting.end_time,
+                    models.SchoolMeeting.role_type_id,
+                    models.SchoolMeeting.participant_mode,
+                )
+                .where(models.SchoolMeeting.organization_id == organization_id)
+                .order_by(
+                    models.SchoolMeeting.date,
+                    models.SchoolMeeting.start_time,
+                    models.SchoolMeeting.end_time,
+                    models.SchoolMeeting.id,
+                )
+            )
+        ).all()
+        meeting_teacher_rows = (
+            (
+                await self._db.execute(
+                    select(
+                        models.SchoolMeetingTeacher.meeting_id,
+                        models.SchoolMeetingTeacher.teacher_id,
+                    )
+                    .where(
+                        models.SchoolMeetingTeacher.organization_id == organization_id,
+                        models.SchoolMeetingTeacher.meeting_id.in_(
+                            [row.id for row in meeting_rows]
+                        ),
+                    )
+                    .order_by(
+                        models.SchoolMeetingTeacher.meeting_id,
+                        models.SchoolMeetingTeacher.teacher_id,
+                    )
+                )
+            ).all()
+            if meeting_rows
+            else []
+        )
+        teachers_by_meeting: dict[int, list[int]] = {}
+        for meeting_id, teacher_id in meeting_teacher_rows:
+            teachers_by_meeting.setdefault(meeting_id, []).append(teacher_id)
+        role_weeks_per_year = (
+            DEFAULT_ROLE_WEEKS_PER_YEAR
+            if grid_settings is None
+            else grid_settings.role_weeks_per_year
+        )
+        role_margin_percent = (
+            DEFAULT_ROLE_MARGIN_PERCENT
+            if grid_settings is None
+            else grid_settings.role_margin_percent
+        )
 
         snapshot = {
             "organization_id": organization_id,
@@ -974,5 +1073,52 @@ class SchedulerFingerprintService:
 
         if joint_lesson_groups:
             snapshot["joint_lesson_groups"] = joint_lesson_groups
+        if role_rows:
+            snapshot["role_weeks_per_year"] = role_weeks_per_year
+            snapshot["role_margin_percent"] = role_margin_percent
+            snapshot["teacher_roles"] = [
+                {
+                    "teacher_id": row.teacher_id,
+                    "role_type_id": row.role_type_id,
+                    "annual_minutes": row.annual_minutes,
+                    "protected": row.protected,
+                }
+                for row in role_rows
+            ]
+            snapshot["teacher_role_slots"] = [
+                {
+                    "teacher_id": row[0],
+                    "timeslot_id": row[1],
+                    "week": row[2],
+                }
+                for row in role_slot_rows
+            ]
+        else:
+            if role_weeks_per_year != DEFAULT_ROLE_WEEKS_PER_YEAR:
+                snapshot["role_weeks_per_year"] = role_weeks_per_year
+            if role_margin_percent != DEFAULT_ROLE_MARGIN_PERCENT:
+                snapshot["role_margin_percent"] = role_margin_percent
+        if meeting_rows:
+            snapshot["school_meetings"] = sorted(
+                (
+                    {
+                        "date": row.date,
+                        "start_time": row.start_time,
+                        "end_time": row.end_time,
+                        "role_type_id": row.role_type_id,
+                        "participant_mode": row.participant_mode,
+                        "teacher_ids": teachers_by_meeting.get(row.id, []),
+                    }
+                    for row in meeting_rows
+                ),
+                key=lambda row: (
+                    row["date"],
+                    row["start_time"],
+                    row["end_time"],
+                    row["role_type_id"] or 0,
+                    row["participant_mode"],
+                    tuple(row["teacher_ids"]),
+                ),
+            )
 
         return canonical_json_value(snapshot)

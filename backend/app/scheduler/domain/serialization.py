@@ -36,6 +36,13 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.role_capacity import (
+    DEFAULT_ROLE_MARGIN_PERCENT,
+    DEFAULT_ROLE_WEEKS_PER_YEAR,
+    ProtectedRoleSlot,
+    TeacherMeeting,
+    TeacherRole,
+)
 
 
 def time_token(value: time) -> str:
@@ -300,6 +307,38 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         )
     if snapshot.travel_minutes != DEFAULT_TRAVEL_MINUTES:
         payload["travel_minutes"] = snapshot.travel_minutes
+    if snapshot.role_weeks_per_year != DEFAULT_ROLE_WEEKS_PER_YEAR:
+        payload["role_weeks_per_year"] = snapshot.role_weeks_per_year
+    if snapshot.role_margin_percent != DEFAULT_ROLE_MARGIN_PERCENT:
+        payload["role_margin_percent"] = snapshot.role_margin_percent
+    if snapshot.teacher_roles:
+        payload["teacher_roles"] = [
+            [row.teacher_id, row.role_type_id, row.annual_minutes, row.protected]
+            for row in snapshot.teacher_roles
+        ]
+    if snapshot.protected_role_slots:
+        payload["protected_role_slots"] = [
+            [
+                row.teacher_id,
+                row.weekday,
+                time_token(row.start_local),
+                time_token(row.end_local),
+                row.week,
+                None if row.alternation_start is None else row.alternation_start.isoformat(),
+            ]
+            for row in snapshot.protected_role_slots
+        ]
+    if snapshot.teacher_meetings:
+        payload["teacher_meetings"] = [
+            [
+                row.teacher_id,
+                row.school_date.isoformat(),
+                time_token(row.start_local),
+                time_token(row.end_local),
+                row.role_type_id,
+            ]
+            for row in snapshot.teacher_meetings
+        ]
     if snapshot.precedences:
         payload["precedences"] = [list(edge) for edge in snapshot.precedences]
     if snapshot.claim_classes:
@@ -389,6 +428,33 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         room_building=dict(data.get("room_building", ())),
         building_grid=dict(data.get("building_grid", ())),
         travel_minutes=data.get("travel_minutes", DEFAULT_TRAVEL_MINUTES),
+        role_weeks_per_year=data.get("role_weeks_per_year", DEFAULT_ROLE_WEEKS_PER_YEAR),
+        role_margin_percent=data.get("role_margin_percent", DEFAULT_ROLE_MARGIN_PERCENT),
+        teacher_roles=tuple(
+            TeacherRole(row[0], row[1], row[2], row[3] if len(row) > 3 else False)
+            for row in data.get("teacher_roles", ())
+        ),
+        protected_role_slots=tuple(
+            ProtectedRoleSlot(
+                row[0],
+                row[1],
+                time.fromisoformat(row[2]),
+                time.fromisoformat(row[3]),
+                row[4],
+                None if len(row) <= 5 or row[5] is None else date.fromisoformat(row[5]),
+            )
+            for row in data.get("protected_role_slots", ())
+        ),
+        teacher_meetings=tuple(
+            TeacherMeeting(
+                row[0],
+                date.fromisoformat(row[1]),
+                time.fromisoformat(row[2]),
+                time.fromisoformat(row[3]),
+                row[4] if len(row) > 4 else None,
+            )
+            for row in data.get("teacher_meetings", ())
+        ),
         teacher_presence=tuple(
             TeacherPresenceRule(row[0], row[1], row[2], row[3])
             for row in data.get("teacher_presence", ())

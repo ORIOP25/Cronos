@@ -217,6 +217,8 @@ def is_released_from_window(
 
 
 def _is_unavailable(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> bool:
+    if snapshot.teacher_forbidden(assignment.teacher_id, period):
+        return True
     resources = [(UnavailableResource.TEACHER, assignment.teacher_id)]
     resources.extend((UnavailableResource.CLASS, class_id) for class_id in assignment.class_ids)
     for resource_type, resource_id in resources:

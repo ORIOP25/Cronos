@@ -40,10 +40,12 @@ const INSUFFICIENT_TEACHER_TIME = 'INSUFFICIENT_TEACHER_TIME'
 const MODULE_WITHOUT_ACTIVE_TEACHER = 'MODULE_WITHOUT_ACTIVE_TEACHER'
 const TRAVEL_BETWEEN_BUILDINGS = 'TRAVEL_BETWEEN_BUILDINGS'
 const TEACHER_NO_MARKS_IN_BUILDING = 'TEACHER_NO_MARKS_IN_BUILDING'
+const ROLE_CAPACITY = 'ROLE_CAPACITY'
 
 const SCHEDULER_DIAGNOSIS_LABELS = {
   [TRAVEL_BETWEEN_BUILDINGS]: 'Viagem entre edifícios',
   [TEACHER_NO_MARKS_IN_BUILDING]: 'Professor sem disponibilidade marcada num edifício',
+  [ROLE_CAPACITY]: 'Capacidade semanal reservada para cargos',
 }
 
 const DIAGNOSIS_DESCRIPTIONS = {
@@ -56,6 +58,8 @@ const DIAGNOSIS_DETAILS = {
     ': o tempo de viagem entre edifícios impediu colocar algumas horas. Reveja a disponibilidade e os dias noutro edifício.',
   [TEACHER_NO_MARKS_IN_BUILDING]:
     ': peça ao professor que marque a disponibilidade nesse edifício.',
+  [ROLE_CAPACITY]:
+    ': as horas reservadas para cargos limitaram as aulas desta semana.',
 }
 
 const extraDiagnosisLines = (diagnostics, codes = []) => {

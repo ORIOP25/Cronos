@@ -47,6 +47,11 @@ from app.scheduler.domain.quality import (
     StageEvidence,
     measure_initial_quality,
 )
+from app.scheduler.domain.role_capacity import (
+    DEFAULT_ROLE_MARGIN_PERCENT,
+    DEFAULT_ROLE_WEEKS_PER_YEAR,
+    iso_week_of,
+)
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.domain.travel import (
     lesson_building,
@@ -257,6 +262,48 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
             f"{result}|buildings:{sorted(snapshot.class_building_ids.items())}"
             f":{sorted(snapshot.room_building.items())}:{sorted(snapshot.building_grid.items())}"
             f":{building_days}:{snapshot.travel_minutes}"
+        )
+    if (
+        snapshot.teacher_roles
+        or snapshot.protected_role_slots
+        or snapshot.teacher_meetings
+        or snapshot.role_weeks_per_year != DEFAULT_ROLE_WEEKS_PER_YEAR
+        or snapshot.role_margin_percent != DEFAULT_ROLE_MARGIN_PERCENT
+    ):
+        roles = tuple(
+            sorted(
+                (row.teacher_id, row.role_type_id, row.annual_minutes, row.protected)
+                for row in snapshot.teacher_roles
+            )
+        )
+        slots = tuple(
+            sorted(
+                (
+                    row.teacher_id,
+                    row.weekday,
+                    row.start_local.strftime("%H:%M"),
+                    row.end_local.strftime("%H:%M"),
+                    row.week,
+                    "" if row.alternation_start is None else row.alternation_start.isoformat(),
+                )
+                for row in snapshot.protected_role_slots
+            )
+        )
+        meetings = tuple(
+            sorted(
+                (
+                    row.teacher_id,
+                    row.school_date.isoformat(),
+                    row.start_local.strftime("%H:%M"),
+                    row.end_local.strftime("%H:%M"),
+                    row.role_type_id or 0,
+                )
+                for row in snapshot.teacher_meetings
+            )
+        )
+        result = (
+            f"{result}|roles:{snapshot.role_weeks_per_year}:{snapshot.role_margin_percent}"
+            f":{roles}:{slots}:{meetings}"
         )
     return result
 
@@ -687,7 +734,11 @@ def _estimated_variables(scope: _WindowScope) -> int:
     )
 
 
-def _build_scope_state(snapshot: PlanningSnapshot, scope: _WindowScope) -> _ScopeState:
+def _build_scope_state(
+    snapshot: PlanningSnapshot,
+    scope: _WindowScope,
+    role_usage: Mapping[tuple[int, tuple[int, int]], int] | None = None,
+) -> _ScopeState:
     state = _ScopeState(model=cp_model.CpModel(), snapshot=snapshot, scope=scope)
     state.assignment_by_id = {row.assignment_id: row for row in snapshot.assignments}
     state.slots_by_day = _sorted_slots(snapshot)
@@ -695,6 +746,7 @@ def _build_scope_state(snapshot: PlanningSnapshot, scope: _WindowScope) -> _Scop
         _add_assignment_options(state, assignment_id, row)
         _add_assignment_credit(state, assignment_id, row)
     _add_conflicts(state)
+    _add_role_capacity(state, role_usage or {})
     travel_options_by_day = _travel_building_options(state)
     lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
     _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
@@ -702,6 +754,37 @@ def _build_scope_state(snapshot: PlanningSnapshot, scope: _WindowScope) -> _Scop
     _add_completion_measure(state)
     _add_precedence_constraints(state)
     return state
+
+
+def _add_role_capacity(
+    state: _ScopeState, role_usage: Mapping[tuple[int, tuple[int, int]], int]
+) -> None:
+    """One linear weekly cap per (teacher, ISO week) with non-protected roles (W22)."""
+    snapshot = state.snapshot
+    if not snapshot.teacher_roles:
+        return
+    protected_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    for lesson in snapshot.protected_lessons:
+        assignment = state.assignment_by_id.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        teacher_id = lesson.teacher_id or assignment.teacher_id
+        protected_minutes[(teacher_id, iso_week_of(lesson.period.school_date))] += (
+            lesson.period.duration_minutes
+        )
+    terms_by_teacher_week: dict[tuple[int, tuple[int, int]], list[Any]] = defaultdict(list)
+    for (assignment_id, period), variable in state.x.items():
+        assignment = state.assignment_by_id[assignment_id]
+        terms_by_teacher_week[(assignment.teacher_id, iso_week_of(period.school_date))].append(
+            period.duration_minutes * variable
+        )
+    for (teacher_id, (iso_year, iso_week)), terms in sorted(terms_by_teacher_week.items()):
+        cap = snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
+        if cap is None:
+            continue
+        protected = protected_minutes.get((teacher_id, (iso_year, iso_week)), 0)
+        used = role_usage.get((teacher_id, (iso_year, iso_week)), 0)
+        state.model.Add(sum(terms) + protected + used <= cap)
 
 
 def _absolute_minutes(snapshot: PlanningSnapshot, period: Period) -> tuple[int, int]:
@@ -2174,8 +2257,30 @@ def solve_placement(
     global_stop = STOP_OPTIMAL
     incomplete = False
     optimize_room_continuity = len(scopes) == 1 and not stop_at_first_complete
-    ordered_scopes = sorted(scopes, key=lambda row: -(row.week or 0))
+    if snapshot.teacher_roles:
+        # Ascending order carries the role-cap usage of the earlier part of an ISO
+        # week that straddles two week windows; legacy schools keep their order.
+        ordered_scopes = sorted(
+            scopes, key=lambda row: (row.week is None, row.week if row.week is not None else 0)
+        )
+    else:
+        ordered_scopes = sorted(scopes, key=lambda row: -(row.week or 0))
+    role_usage: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
     reserve = min(2.0, max(0.0, deadline - start) * 0.1)
+
+    def remember_role_usage(selections: Mapping[int, Sequence]) -> None:
+        if not snapshot.teacher_roles:
+            return
+        assignments = {row.assignment_id: row for row in snapshot.assignments}
+        for assignment_id, rows in selections.items():
+            assignment = assignments.get(assignment_id)
+            if assignment is None:
+                continue
+            for period, _room, _credit in rows:
+                role_usage[(assignment.teacher_id, iso_week_of(period.school_date))] += (
+                    period.duration_minutes
+                )
+
     try:
         for index, scope in enumerate(ordered_scopes):
             if should_cancel is not None and should_cancel():
@@ -2195,7 +2300,10 @@ def solve_placement(
                 incomplete = True
                 break
             window_deadline = now + remaining / (len(ordered_scopes) - index)
-            cache_key = _scope_cache_key(scope, _lunch_cache_salt(snapshot, cache_salt))
+            scope_salt = _lunch_cache_salt(snapshot, cache_salt)
+            if snapshot.teacher_roles:
+                scope_salt = f"{scope_salt}|role_usage:{sorted(role_usage.items())}"
+            cache_key = _scope_cache_key(scope, scope_salt)
             cached = cache.get(cache_key)
             if (
                 cached is not None
@@ -2203,6 +2311,7 @@ def solve_placement(
                 and all(record.proven for record in cached.records)
             ):
                 records.extend(replace(record, reused=True) for record in cached.records)
+                remember_role_usage(cached.selections)
                 for assignment_id, rows in cached.selections.items():
                     combined[assignment_id].extend(rows)
                 continue
@@ -2223,7 +2332,7 @@ def solve_placement(
                 )
             build_start = monotonic()
             diagnostics.phase_started("PLACEMENT", window=scope.week)
-            state = _build_scope_state(snapshot, scope)
+            state = _build_scope_state(snapshot, scope, role_usage)
             diagnostics.model_built("PLACEMENT", state.model, window=scope.week)
             statistics["build_ms"] += int((monotonic() - build_start) * 1000)
             statistics["variables"] += len(state.model.Proto().variables)
@@ -2282,6 +2391,7 @@ def solve_placement(
                 global_stop = STOP_SAFETY
             elif stop_reason != STOP_OPTIMAL and global_stop == STOP_OPTIMAL:
                 global_stop = stop_reason
+            remember_role_usage(selections)
             for assignment_id, rows in selections.items():
                 combined[assignment_id].extend(rows)
             del state, solver

@@ -45,6 +45,7 @@ from app.scheduler.domain.projection import (
     UnplacedModule,
     project_module_slices,
 )
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.travel import (
     option_building,
     teacher_day_lunch_complies,
@@ -286,6 +287,7 @@ class _RecoveryPass:
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
+        self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self.protected_intervals: dict[tuple, set[tuple[int, int]]] = defaultdict(set)
         self.selections: dict[int, list[tuple[Period, int, int]]] = defaultdict(list)
         self.protected_ids = {row.lesson_id for row in self.snapshot.protected_lessons}
@@ -444,6 +446,9 @@ class _RecoveryPass:
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
+        self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
+            period.duration_minutes
+        )
         for class_id in assignment.class_ids:
             self.weekly_history.record(
                 class_id,
@@ -460,6 +465,9 @@ class _RecoveryPass:
                 self.occupancy[key].remove(_local_interval(period))
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].remove(
             (period, option_building(self.snapshot, assignment, room, period))
+        )
+        self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] -= (
+            period.duration_minutes
         )
         for class_id in assignment.class_ids:
             self.weekly_history.release(
@@ -485,6 +493,13 @@ class _RecoveryPass:
         if any(
             period.start_utc < row.end_utc and row.start_utc < period.end_utc
             for row in self.busy[teacher_key]
+        ):
+            return ()
+        cap = self.snapshot.teaching_cap_for_period(assignment.teacher_id, period)
+        if cap is not None and (
+            self._teacher_week_minutes[(assignment.teacher_id, iso_week_of(school_date))]
+            + period.duration_minutes
+            > cap
         ):
             return ()
         teacher_day = list(self.teacher_day_buildings[teacher_key])
