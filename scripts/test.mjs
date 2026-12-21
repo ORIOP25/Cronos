@@ -1269,10 +1269,6 @@ async function startWarmStack(context, release) {
 // Resolves to null when the run needs a disposable environment.
 async function reuseWarmStack(forwarded, context) {
   if (!usesWarmStack(forwarded, context.artifactDir)) return null
-  return claimWarmStack(context)
-}
-
-async function claimWarmStack(context) {
   const release = await acquireWarmStack(warmStackIdentity().project)
   if (release) return startWarmStack(context, release)
   console.log('[test] another run holds the warm test stack: using a disposable environment')
@@ -1847,7 +1843,7 @@ async function criticalPythonSpec(args, env, context) {
 async function runCriticalBackend(context) {
   const manifest = await loadCriticalManifest()
   // `main` releases the stack after the run, because the coverage files live in it.
-  if (criticalNeedsStack()) await claimWarmStack(context) ?? await startTestStack(context)
+  if (criticalNeedsStack()) await reuseWarmStack(['critical'], context) ?? await startTestStack(context)
   const coverageStartedAt = monotonicMs()
   const parallelStartedAt = monotonicMs()
   const settled = await Promise.allSettled(manifest.groups.map(async (group) => {

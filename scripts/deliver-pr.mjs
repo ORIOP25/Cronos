@@ -18,11 +18,12 @@ const POLL_MS = 30_000
 const REGISTRATION_MS = 3 * MINUTE
 const CI_DEADLINE_MS = 60 * MINUTE
 const DEPLOY_DEADLINE_MS = 35 * MINUTE
+const COMMAND_TIMEOUT_MS = 5 * MINUTE
 const FAILED_LOG_LINES = 40
 
 export function parseArgs(argv) {
-  const parsed = { worktree: null, title: null, bodyFile: null, acceptSonar: false }
-  const options = { '--worktree': 'worktree', '--title': 'title', '--body-file': 'bodyFile' }
+  const parsed = { worktree: null, branch: null, title: null, bodyFile: null, acceptSonar: false }
+  const options = { '--worktree': 'worktree', '--branch': 'branch', '--title': 'title', '--body-file': 'bodyFile' }
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
     if (flag === '--accept-sonar') {
@@ -36,6 +37,7 @@ export function parseArgs(argv) {
     index += 1
   }
   if (!parsed.worktree) throw new Error('Required flag missing: --worktree <path>')
+  if (!parsed.branch) throw new Error('Required flag missing: --branch <name>')
   return parsed
 }
 
@@ -43,6 +45,8 @@ export function parseArgs(argv) {
 // or a cancelled plan skips them all without any proof. Returns why a completed
 // run proves too little, or null when it is green.
 export function missingProof(run, jobs) {
+  // The workflow skips `e2e-browser` for Dependabot, whatever the plan says.
+  if (run.actor?.login === 'dependabot[bot]') return 'Dependabot runs have no browser proof'
   const conclusionOf = (name) => jobs.find((job) => job.name === name)?.conclusion ?? 'missing'
   const unproven = [
     ...(conclusionOf('plan') === 'success' ? [] : ['plan']),
@@ -60,24 +64,26 @@ export function judgeSonar(checkRuns, accepted) {
   return { blocks: result === 'failure' && !accepted, result }
 }
 
-export async function deliver({ worktree, title, bodyFile, acceptSonar }, { run, log, now, sleep }) {
+export async function deliver({ worktree, branch, title, bodyFile, acceptSonar }, { run, log, now, sleep }) {
   const git = (...args) => run('git', args, { cwd: worktree })
   const gh = (...args) => run('gh', args, { cwd: worktree })
   const api = async (path) => JSON.parse(await gh('api', `${API}/${path}`))
   const PR_FIELDS = 'number,state,headRefOid,isDraft,mergeCommit'
 
-  const requireCurrentMain = async () => {
+  // The worktree may move to the next slice during the wait, so every check
+  // names the commit of this delivery and never the live HEAD.
+  const requireCurrentMain = async (head) => {
     await git('fetch', 'origin', 'main')
     try {
-      await git('merge-base', '--is-ancestor', 'origin/main', 'HEAD')
+      await git('merge-base', '--is-ancestor', 'origin/main', head)
     } catch {
-      throw new Error('origin/main is not in this branch: bring it in, repeat the proofs of the area, and run again')
+      throw new Error('origin/main is not in this branch: merge it in, repeat the proofs of the area, and run again')
     }
   }
 
   // The most recent pull request of the branch that is open, or that ended at this commit.
-  const findPullRequest = async (branch, head) => {
-    const found = JSON.parse(await gh('pr', 'list', '--head', branch, '--state', 'all', '--limit', '10', '--json', PR_FIELDS))
+  const findPullRequest = async (head) => {
+    const found = JSON.parse(await gh('pr', 'list', '--base', 'main', '--head', branch, '--state', 'all', '--limit', '10', '--json', PR_FIELDS))
     return found.find((pr) => pr.state === 'OPEN') ?? found.find((pr) => pr.headRefOid === head)
   }
 
@@ -130,21 +136,22 @@ export async function deliver({ worktree, title, bodyFile, acceptSonar }, { run,
 
   const dirty = (await git('status', '--porcelain')).trim()
   if (dirty) throw new Error(`the worktree has uncommitted files:\n${dirty}`)
-  const branch = (await git('branch', '--show-current')).trim()
-  if (!branch || branch === 'main') throw new Error(`check out the branch of the slice first (now: ${branch || 'no branch'}; main is never pushed)`)
+  if (branch === 'main') throw new Error('main is never pushed: deliver the branch of the slice')
+  const current = (await git('branch', '--show-current')).trim()
+  if (current !== branch) throw new Error(`the worktree is on ${current || 'no branch'}, not on the branch ${branch}`)
   const head = (await git('rev-parse', 'HEAD')).trim()
 
-  let pullRequest = await findPullRequest(branch, head)
+  let pullRequest = await findPullRequest(head)
   if (pullRequest?.state === 'MERGED') return confirmDeployment(pullRequest)
   if (pullRequest?.state === 'CLOSED') throw new Error(`pull request ${pullRequest.number} was closed without a merge`)
   if (pullRequest?.isDraft) throw new Error(`pull request ${pullRequest.number} is a draft: CI runs no job`)
   if (!pullRequest && (!title || !bodyFile)) throw new Error('a new pull request needs --title and --body-file')
 
-  await requireCurrentMain()
-  await git('push', '-u', 'origin', `HEAD:refs/heads/${branch}`)
+  await requireCurrentMain(head)
+  await git('push', '-u', 'origin', `${head}:refs/heads/${branch}`)
   if (!pullRequest) {
     await gh('pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body-file', bodyFile)
-    pullRequest = await findPullRequest(branch, head)
+    pullRequest = await findPullRequest(head)
     if (!pullRequest) throw new Error('GitHub does not list the new pull request yet: run again')
   }
   log(`pull request ${pullRequest.number}: waiting for CI of ${head.slice(0, 8)}`)
@@ -167,7 +174,7 @@ export async function deliver({ worktree, title, bodyFile, acceptSonar }, { run,
   const otherFailures = checkRuns.filter((check) => check.conclusion === 'failure' && !check.name.startsWith('SonarCloud'))
   if (otherFailures.length) log(`Failed checks that are not required: ${otherFailures.map((check) => check.name).join(', ')}`)
 
-  await requireCurrentMain()
+  await requireCurrentMain(head)
   await gh('pr', 'merge', String(pullRequest.number), '--squash', '--match-head-commit', head)
   const result = JSON.parse(await gh('pr', 'view', String(pullRequest.number), '--json', PR_FIELDS))
   if (result.state !== 'MERGED') throw new Error(`pull request ${pullRequest.number} is ${result.state} after the merge command`)
@@ -179,7 +186,7 @@ const execFileAsync = promisify(execFile)
 
 async function runCommand(command, args, { cwd }) {
   try {
-    const { stdout } = await execFileAsync(command, args, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true }) // NOSONAR - git and gh from PATH, as in the runner
+    const { stdout } = await execFileAsync(command, args, { cwd, timeout: COMMAND_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true }) // NOSONAR - git and gh from PATH, as in the runner
     return stdout
   } catch (error) {
     throw new Error(`${command} ${args.slice(0, 2).join(' ')}: ${(error.stderr || error.message).trim()}`)
