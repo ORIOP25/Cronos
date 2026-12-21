@@ -266,6 +266,23 @@ export const useDeleteRoom = () => useDeleteEntity('rooms', ['room-types'])
 export const useCreateRoomType = () => useCreateEntity('room-types', ['rooms', 'subjects'])
 export const useUpdateRoomType = () => useUpdateEntity('room-types', ['rooms', 'subjects'])
 export const useDeleteRoomType = () => useDeleteEntity('room-types', ['rooms', 'subjects'])
+
+export const useMergeRoomType = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async ({ id, targetId }) => (
+      apiClient.post(`/room-types/${id}/merge`, { target_id: targetId })
+    ),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, ['room-types', 'rooms', 'subjects'])
+      void invalidatePreparationQueries(queryClient, orgId)
+    },
+  })
+}
+
 export const useCreateSubject = () => useCreateEntity('subjects', ['courses', 'room-types'])
 export const useUpdateSubject = () => useUpdateEntity('subjects', ['courses', 'room-types'])
 export const useDeleteSubject = () => useDeleteEntity('subjects', ['courses', 'room-types'])

@@ -28,6 +28,7 @@ import FeedbackBanner from '../../components/FeedbackBanner'
 import StatePanel from '../../components/StatePanel'
 import ConfirmationModal from '../../components/ConfirmationModal'
 import PortugueseDateInput from '../../components/PortugueseDateInput'
+import RoomTypesModal from '../../components/RoomTypesModal'
 import { TimeField } from '../../components/TimeField'
 import { GENERATION_STATUS_LABELS } from '../../utils/presentation'
 import {
@@ -955,6 +956,8 @@ const BuildingFormModal = ({ building, isSaving, error, onClose, onSubmit }) => 
     </CModal>
   )
 }
+
+export const RoomTypesSection = () => <RoomTypesModal embedded />
 
 export const GridSection = () => {
   const orgId = useOrganization().organization?.id
