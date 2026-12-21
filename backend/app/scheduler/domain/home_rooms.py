@@ -17,6 +17,7 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
 )
+from app.scheduler.domain.capacity import rooms_for
 
 
 def _home_room_by_class(snapshot: PlanningSnapshot) -> dict[int, int]:
@@ -39,7 +40,7 @@ def home_room_misses(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -
         assignment = assignments[lesson.assignment_id]
         for class_id in assignment.class_ids:
             home = homes.get(class_id)
-            if home is None or home not in assignment.eligible_room_ids:
+            if home is None or home not in rooms_for(snapshot, assignment, lesson.period):
                 continue
             if lesson.room_id != home:
                 misses += 1
@@ -135,11 +136,21 @@ class ForeignClaims:
     class_room_counts: Mapping[tuple[int, int], int]
 
     @classmethod
-    def of(cls, homes: Mapping[int, int], assignments: Sequence[Assignment]) -> "ForeignClaims":
+    def of(
+        cls,
+        homes: Mapping[int, int],
+        assignments: Sequence[Assignment],
+        rooms_by_assignment: Sequence[frozenset[int]] | None = None,
+    ) -> "ForeignClaims":
         room_totals: Counter[int] = Counter()
         class_room_counts: Counter[tuple[int, int]] = Counter()
-        for assignment in assignments:
-            for room_id in assignment.eligible_room_ids:
+        for index, assignment in enumerate(assignments):
+            rooms = (
+                assignment.eligible_room_ids
+                if rooms_by_assignment is None
+                else rooms_by_assignment[index]
+            )
+            for room_id in rooms:
                 for class_id in assignment.class_ids:
                     if homes.get(class_id) == room_id:
                         room_totals[room_id] += 1
@@ -163,6 +174,7 @@ def room_choice_costs(
     *,
     foreign_claims: int,
     published_change: int,
+    eligible_room_ids: frozenset[int] | None = None,
 ) -> tuple[int, ...]:
     """Priority costs of putting one lesson in one room.
 
@@ -171,11 +183,13 @@ def room_choice_costs(
     a flexible lesson without a home room, or of a special-room subject (D07); 5. leaving
     the published room, zero when justified (recovery only, T09). The published room
     only breaks ties, so a class keeps one room even when a lesson changes room (B1).
+    ``eligible_room_ids`` overrides the assignment rooms with the rooms of the date (W17).
     """
+    allowed = assignment.eligible_room_ids if eligible_room_ids is None else eligible_room_ids
     misses = sum(
         1
         for class_id in assignment.class_ids
-        if homes.get(class_id) in assignment.eligible_room_ids and homes[class_id] != room_id
+        if homes.get(class_id) in allowed and homes[class_id] != room_id
     )
     avoidable = 0
     if not assignment.needs_special_room:

@@ -31,6 +31,13 @@ from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, Pr
 from app.scheduler.domain.priority_metrics import _preference_minutes
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
+from app.scheduler.domain.travel import (
+    lesson_building,
+    option_building,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
+    travel_violation_for_placements,
+)
 from app.scheduler.infrastructure.construction_support import _slots_by_day
 
 logger = structlog.get_logger(__name__)
@@ -153,14 +160,22 @@ class _Compaction:
             return None
         assignment = self._assignments[lesson.assignment_id]
         school_date = lesson.period.school_date
+        grid_building = self._snapshot.grid_building_for_class_on(
+            assignment.class_ids[0], school_date
+        )
         period = normalize_period(
-            school_date, slot.start_local, slot.end_local, lesson.period.timezone_name
+            school_date,
+            slot.start_local,
+            slot.end_local,
+            lesson.period.timezone_name,
+            building_id=grid_building,
         )
         new_interval = _local_interval(period)
-        if not self._feasible(lesson, assignment, period, new_interval):
-            return None
         room_id = self._free_room(lesson, assignment, period)
         if room_id is None:
+            return None
+        building = option_building(self._snapshot, assignment, room_id, period)
+        if not self._feasible(lesson, assignment, period, new_interval, building):
             return None
         moved = replace(lesson, period=period, room_id=room_id)
         if lesson_violations(
@@ -189,12 +204,25 @@ class _Compaction:
         evitar_after = _preference_minutes(self._snapshot, assignment, moved)[0]
         return gap_change, evitar_after - evitar_before
 
+    def _teacher_day_placements(
+        self, teacher_id: int, school_date: date, lesson_id: int, replacement
+    ):
+        placements = []
+        for other_id in self._occupancy[(TEACHER, teacher_id, school_date)]:
+            if other_id == lesson_id:
+                placements.append(replacement)
+            else:
+                other = self._lessons[other_id]
+                placements.append((other.period, lesson_building(self._snapshot, other)))
+        return placements
+
     def _feasible(
         self,
         lesson: ScheduledLesson,
         assignment: Assignment,
         period,
         new_interval: tuple[int, int],
+        building: int | None,
     ) -> bool:
         school_date = period.school_date
         teacher_id = _teacher_for(lesson, assignment)
@@ -209,10 +237,15 @@ class _Compaction:
                 return False
         if not self._order_kept(lesson, assignment, new_interval):
             return False
+        placements = self._teacher_day_placements(
+            teacher_id, school_date, lesson.lesson_id, (period, building)
+        )
+        if travel_violation_for_placements(self._snapshot, placements) is not None:
+            return False
         for kind, identity in self._resources(lesson, assignment):
-            if not self._lunch_kept(kind, identity, lesson, new_interval):
+            if not self._lunch_kept(kind, identity, lesson, new_interval, placements):
                 return False
-        return self._presence_kept(lesson, teacher_id, new_interval)
+        return self._presence_kept(lesson, teacher_id, new_interval, placements)
 
     def _resources(self, lesson: ScheduledLesson, assignment: Assignment):
         yield TEACHER, _teacher_for(lesson, assignment)
@@ -245,18 +278,29 @@ class _Compaction:
         return True
 
     def _lunch_kept(
-        self, kind: str, identity: int, lesson: ScheduledLesson, new_interval: tuple[int, int]
+        self,
+        kind: str,
+        identity: int,
+        lesson: ScheduledLesson,
+        new_interval: tuple[int, int],
+        placements=(),
     ) -> bool:
+        if kind == TEACHER:
+            return teacher_day_lunch_complies(
+                self._snapshot, identity, lesson.period.school_date, placements
+            )
         rule = self._snapshot.lunch_rule
-        if rule is None or (
-            kind == TEACHER and self._snapshot.lunch_waived(identity, lesson.period.school_date)
-        ):
+        if rule is None:
             return True
         intervals = self._intervals_after(kind, identity, lesson, new_interval)
         return continuous_break_minutes(intervals, rule) >= rule.minimum_minutes
 
     def _presence_kept(
-        self, lesson: ScheduledLesson, teacher_id: int, new_interval: tuple[int, int]
+        self,
+        lesson: ScheduledLesson,
+        teacher_id: int,
+        new_interval: tuple[int, int],
+        placements=(),
     ) -> bool:
         rule = next(
             (row for row in self._snapshot.teacher_presence if row.teacher_id == teacher_id),
@@ -279,6 +323,7 @@ class _Compaction:
             lunch_rule=self._snapshot.lunch_rule,
             grid_slots=grid,
             own_lunch=self._snapshot.teacher_lunch_intervals(teacher_id, school_date),
+            extra_occupied_options=travel_options_for_placements(self._snapshot, placements),
         )
 
     def _free_room(self, lesson: ScheduledLesson, assignment: Assignment, period) -> int | None:

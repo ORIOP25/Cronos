@@ -48,6 +48,11 @@ from app.scheduler.domain.quality import (
     measure_initial_quality,
 )
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
+from app.scheduler.domain.travel import (
+    lesson_building,
+    option_building,
+    rooms_in_current_building,
+)
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.annual_model import (
     QuotaDistribution,
@@ -230,6 +235,29 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
             )
         )
         result = f"{result}|teacher_lunch_blocks:{blocks}"
+    if (
+        snapshot.class_building_ids
+        or snapshot.class_building_days
+        or snapshot.room_building
+        or snapshot.building_grid
+    ):
+        building_days = tuple(
+            sorted(
+                (
+                    row.class_id,
+                    row.weekday,
+                    row.building_id,
+                    row.valid_from.isoformat() if row.valid_from is not None else "",
+                    row.valid_until.isoformat() if row.valid_until is not None else "",
+                )
+                for row in snapshot.class_building_days
+            )
+        )
+        result = (
+            f"{result}|buildings:{sorted(snapshot.class_building_ids.items())}"
+            f":{sorted(snapshot.room_building.items())}:{sorted(snapshot.building_grid.items())}"
+            f":{building_days}:{snapshot.travel_minutes}"
+        )
     return result
 
 
@@ -667,7 +695,9 @@ def _build_scope_state(snapshot: PlanningSnapshot, scope: _WindowScope) -> _Scop
         _add_assignment_options(state, assignment_id, row)
         _add_assignment_credit(state, assignment_id, row)
     _add_conflicts(state)
-    lunch_options_by_resource = _add_lunch(state)
+    travel_options_by_day = _travel_building_options(state)
+    lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
+    _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
     _add_teacher_presence(state, lunch_options_by_resource)
     _add_completion_measure(state)
     _add_precedence_constraints(state)
@@ -779,6 +809,190 @@ def _add_conflicts(state: _ScopeState) -> None:
         _add_resource_exclusivity(model, rows)
 
 
+@dataclass(frozen=True)
+class _BuildingOption:
+    """One period option with a known building: literals (or a protected constant)."""
+
+    period: Period
+    building: int
+    literals: tuple[Any, ...] = ()
+    always: bool = False
+
+
+def _building_literals(
+    state: _ScopeState, assignment_id: int, period: Period
+) -> list[tuple[Any, int]]:
+    """Building-presence literals of one decision: one x, or per-room literals when rooms split."""
+    assignment = state.assignment_by_id[assignment_id]
+    groups: dict[int, list[Any]] = defaultdict(list)
+    for room_id in state.rooms_of[(assignment_id, period)]:
+        building = option_building(state.snapshot, assignment, room_id, period)
+        if building is not None:
+            groups[building].append(state.room_choice[(assignment_id, period, room_id)])
+    if not groups:
+        return []
+    if len(groups) == 1:
+        return [(state.x[(assignment_id, period)], next(iter(groups)))]
+    return [(literal, building) for building, literals in groups.items() for literal in literals]
+
+
+def _travel_building_options(
+    state: _ScopeState,
+) -> dict[tuple[int, date], list[_BuildingOption]]:
+    """Building options per teacher-day for the teacher-day decisions of one scope."""
+    snapshot = state.snapshot
+    if not (
+        snapshot.class_building_ids
+        or snapshot.class_building_days
+        or snapshot.room_building
+        or snapshot.building_grid
+    ):
+        return {}
+    dates = {period.school_date for _assignment_id, period in state.x}
+    if not dates:
+        return {}
+    options_by_day: dict[tuple[int, date], list[_BuildingOption]] = defaultdict(list)
+    for (assignment_id, period), _variable in state.x.items():
+        assignment = state.assignment_by_id[assignment_id]
+        for literal, building in _building_literals(state, assignment_id, period):
+            options_by_day[(assignment.teacher_id, period.school_date)].append(
+                _BuildingOption(period, building, (literal,))
+            )
+    for lesson in snapshot.protected_lessons:
+        if lesson.period.school_date not in dates:
+            continue
+        assignment = state.assignment_by_id.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        building = lesson_building(snapshot, lesson)
+        if building is None:
+            continue
+        teacher_id = lesson.teacher_id or assignment.teacher_id
+        options_by_day[(teacher_id, lesson.period.school_date)].append(
+            _BuildingOption(lesson.period, building, (), always=True)
+        )
+    return options_by_day
+
+
+def _forbid_combination(
+    model: cp_model.CpModel,
+    literals: Sequence[Any],
+    options_count: int,
+    constants: int = 0,
+) -> None:
+    """Forbid choosing all ``options_count`` options at once (constants are always chosen)."""
+    bound = options_count - 1 - constants
+    if bound < 0:
+        model.AddBoolOr([])
+        return
+    if literals:
+        model.Add(sum(literals) <= bound)
+
+
+def _forbid_at_once(model: cp_model.CpModel, options: Sequence[_BuildingOption]) -> None:
+    literals = [literal for option in options for literal in option.literals]
+    constants = sum(1 for option in options if option.always)
+    _forbid_combination(model, literals, len(options), constants)
+
+
+def _overlaps(first: tuple[int, int], second: tuple[int, int]) -> bool:
+    return first[0] < second[1] and second[0] < first[1]
+
+
+def _travel_window(earlier: _BuildingOption, following: _BuildingOption, travel: int):
+    start = _period_minutes(earlier.period)[1]
+    end = _period_minutes(following.period)[0]
+    return (start, start + travel), (end - travel, end)
+
+
+def _add_travel_constraints(
+    state: _ScopeState,
+    options_by_day: Mapping[tuple[int, date], list[_BuildingOption]],
+    lunch_options_by_resource: Mapping[tuple[str, int, date], list[tuple[Any, int, int]]],
+) -> None:
+    """Forbid overlapping or too-close cross-building pairs and two building switches.
+
+    Only teacher-days with options in two or more known buildings get constraints, so a
+    single-building or legacy snapshot builds exactly the same model as before (F3-I08).
+    Teacher lunch options are tied to cross-building pairs so travel can never occupy
+    the chosen break, and own-lunch days forbid any pair whose travel always overlaps
+    every chosen lunch interval (F3-R03).
+    """
+    snapshot = state.snapshot
+    if not options_by_day:
+        return
+    travel = snapshot.travel_minutes
+    travel_seconds = travel * 60
+    rule = snapshot.lunch_rule
+    model = state.model
+    for (teacher_id, school_date), options in sorted(
+        options_by_day.items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        if len({option.building for option in options}) <= 1:
+            continue
+        ordered = sorted(
+            options,
+            key=lambda option: (
+                option.period.start_utc,
+                option.period.end_utc,
+                option.building,
+            ),
+        )
+        dispensed = teacher_id in snapshot.lunch_dispensed_teacher_ids
+        own_day = (teacher_id, school_date) in snapshot.teacher_lunch_days
+        own_intervals = (
+            snapshot.teacher_lunch_intervals(teacher_id, school_date)
+            if rule is not None and not dispensed and own_day
+            else ()
+        )
+        tie_standard = rule is not None and not dispensed and not own_day
+        teacher_lunch_flags = lunch_options_by_resource.get(
+            ("teacher", teacher_id, school_date), ()
+        )
+        for index, earlier in enumerate(ordered):
+            for following in ordered[index + 1 :]:
+                if earlier.period == following.period:
+                    continue
+                if earlier.building == following.building:
+                    continue
+                gap_seconds = (following.period.start_utc - earlier.period.end_utc).total_seconds()
+                if gap_seconds < travel_seconds:
+                    _forbid_at_once(model, (earlier, following))
+                    continue
+                early_travel, late_travel = _travel_window(earlier, following, travel)
+                if own_intervals and all(
+                    _overlaps(early_travel, own) and _overlaps(late_travel, own)
+                    for own in own_intervals
+                ):
+                    _forbid_at_once(model, (earlier, following))
+                if tie_standard:
+                    for flag, option_start, option_end in teacher_lunch_flags:
+                        option = (option_start, option_end)
+                        if _overlaps(early_travel, option) and _overlaps(late_travel, option):
+                            _forbid_combination(
+                                model,
+                                [flag, *earlier.literals, *following.literals],
+                                3,
+                                int(earlier.always) + int(following.always),
+                            )
+        for index, middle in enumerate(ordered):
+            earlier = [
+                option
+                for option in ordered[:index]
+                if option.building != middle.building and option.period != middle.period
+            ]
+            later = [
+                option
+                for option in ordered[index + 1 :]
+                if option.building != middle.building and option.period != middle.period
+            ]
+            for first in earlier:
+                for last in later:
+                    if first.period == last.period:
+                        continue
+                    _forbid_at_once(model, (first, middle, last))
+
+
 def _period_minutes(period: Period) -> tuple[int, int]:
     return (
         period.start_local.hour * 60 + period.start_local.minute,
@@ -824,13 +1038,49 @@ def _lunch_overlap_terms(rows, option_start, option_end):
     return terms, blocked
 
 
-def _add_resource_lunch(state, resource, rows, *, required=True) -> list[tuple[Any, int, int]]:
+def _teacher_travel_boundaries(
+    snapshot: PlanningSnapshot, options: Sequence[_BuildingOption]
+) -> tuple[int, ...]:
+    """Travel-interval endpoints inside the lunch window for one multi-building day."""
+    if len({option.building for option in options}) <= 1:
+        return ()
+    rule = snapshot.lunch_rule
+    if rule is None:
+        return ()
+    window_start = rule.window_start_minutes
+    window_end = rule.window_end_minutes
+    travel = snapshot.travel_minutes
+    ordered = sorted(
+        options,
+        key=lambda option: (option.period.start_utc, option.period.end_utc, option.building),
+    )
+    values: set[int] = set()
+    for index, earlier in enumerate(ordered):
+        for following in ordered[index + 1 :]:
+            if earlier.period == following.period or earlier.building == following.building:
+                continue
+            if earlier.period.end_utc > following.period.start_utc:
+                continue
+            if (following.period.start_utc - earlier.period.end_utc).total_seconds() < travel * 60:
+                continue
+            end = _period_minutes(earlier.period)[1]
+            start = _period_minutes(following.period)[0]
+            for value in (end, end + travel, start - travel, start):
+                if window_start < value < window_end:
+                    values.add(value)
+    return tuple(sorted(values))
+
+
+def _add_resource_lunch(
+    state, resource, rows, *, required=True, extra_boundaries=()
+) -> list[tuple[Any, int, int]]:
     """Add one free-option per resource and return ``(flag, start, end)`` options.
 
     The presence minimum reuses these options to designate one free lunch choice
     that splits the day; a required resource with no free option is infeasible.
     A resource that is not required (a teacher on a day with their own lunch) only
-    exposes the options to the presence minimum.
+    exposes the options to the presence minimum. ``extra_boundaries`` adds travel
+    endpoints so lunch can sit before or after the trip (F3-R03).
     """
     model = state.model
     rule = state.snapshot.lunch_rule
@@ -838,6 +1088,9 @@ def _add_resource_lunch(state, resource, rows, *, required=True) -> list[tuple[A
     window_end = rule.window_end_minutes
     kind, resource_id, school_date = resource
     boundaries = {window_start, window_end}
+    for value in extra_boundaries:
+        if window_start < value < window_end:
+            boundaries.add(value)
     for period, _variable in rows:
         period_start, period_end = _period_minutes(period)
         if window_start < period_start < window_end:
@@ -866,7 +1119,10 @@ def _add_resource_lunch(state, resource, rows, *, required=True) -> list[tuple[A
     return options
 
 
-def _add_lunch(state: _ScopeState) -> dict[tuple[str, int, date], list[tuple[Any, int, int]]]:
+def _add_lunch(
+    state: _ScopeState,
+    options_by_day: Mapping[tuple[int, date], list[_BuildingOption]],
+) -> dict[tuple[str, int, date], list[tuple[Any, int, int]]]:
     """Require one continuous lunch window per class and teacher on active days.
 
     Each option is a boolean "this interval is free". It is forced off whenever
@@ -887,8 +1143,17 @@ def _add_lunch(state: _ScopeState) -> dict[tuple[str, int, date], list[tuple[Any
         if kind == "teacher" and resource_id in dispensed:
             continue
         own_lunch = kind == "teacher" and (resource_id, school_date) in snapshot.teacher_lunch_days
+        extra_boundaries = (
+            _teacher_travel_boundaries(snapshot, options_by_day.get((resource_id, school_date), ()))
+            if kind == "teacher"
+            else ()
+        )
         lunch_options_by_resource[(kind, resource_id, school_date)] = _add_resource_lunch(
-            state, (kind, resource_id, school_date), rows, required=not own_lunch
+            state,
+            (kind, resource_id, school_date),
+            rows,
+            required=not own_lunch,
+            extra_boundaries=extra_boundaries,
         )
     return lunch_options_by_resource
 
@@ -1569,6 +1834,10 @@ def _optimize_rooms(
             continue
         assignment = assignment_by_id.get(lesson.assignment_id)
         rooms = available_rooms(snapshot, assignment, lesson.period) if assignment else ()
+        if assignment is not None:
+            rooms = rooms_in_current_building(
+                snapshot, assignment, lesson.period, rooms, lesson.room_id
+            )
         if lesson.room_id not in rooms:
             return candidate, _StageRecord(
                 stage=STAGE_ROOM_CHANGES,

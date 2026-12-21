@@ -126,11 +126,19 @@ def _presence_day_complies(
     lunch_rule: LunchRule | None,
     grid_slots: Sequence[tuple[int, int]],
     own_lunch: Sequence[tuple[int, int]] = (),
+    extra_occupied: Sequence[tuple[int, int]] = (),
+    extra_occupied_options: Sequence[Sequence[tuple[int, int]]] | None = None,
 ) -> bool:
     """True when a teacher's booked intervals on one day meet the presence rule."""
     lessons = [PresenceLesson(start, end, (start, end) in protected) for start, end in intervals]
     return teacher_day_complies(
-        lessons, rule, lunch_rule=lunch_rule, grid_slots=grid_slots, own_lunch=own_lunch
+        lessons,
+        rule,
+        lunch_rule=lunch_rule,
+        grid_slots=grid_slots,
+        own_lunch=own_lunch,
+        extra_occupied=extra_occupied,
+        extra_occupied_options=extra_occupied_options,
     )
 
 

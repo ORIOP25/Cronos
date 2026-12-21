@@ -26,6 +26,7 @@ from app.scheduler.domain.capacity import (
     eligible_periods,
     has_inactive_residual,
     residual_minutes,
+    rooms_for,
 )
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
@@ -43,6 +44,12 @@ from app.scheduler.domain.projection import (
     FutureLesson,
     UnplacedModule,
     project_module_slices,
+)
+from app.scheduler.domain.travel import (
+    option_building,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
+    travel_violation_for_placements,
 )
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
@@ -278,6 +285,7 @@ class _RecoveryPass:
         self.eligible = {}
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+        self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self.protected_intervals: dict[tuple, set[tuple[int, int]]] = defaultdict(set)
         self.selections: dict[int, list[tuple[Period, int, int]]] = defaultdict(list)
         self.protected_ids = {row.lesson_id for row in self.snapshot.protected_lessons}
@@ -399,7 +407,7 @@ class _RecoveryPass:
                     assignment, row.period, row.room_id if row.room_id in rooms else rooms[0]
                 )
             )
-        self.release_broken_presence_days(retained)
+        self.release_broken_days(retained)
         return True
 
     def initialize_options(self):
@@ -433,6 +441,9 @@ class _RecoveryPass:
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
+            (period, option_building(self.snapshot, assignment, room, period))
+        )
         for class_id in assignment.class_ids:
             self.weekly_history.record(
                 class_id,
@@ -447,55 +458,58 @@ class _RecoveryPass:
             self.busy[key].remove(period)
             if key[0] != "room":
                 self.occupancy[key].remove(_local_interval(period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].remove(
+            (period, option_building(self.snapshot, assignment, room, period))
+        )
         for class_id in assignment.class_ids:
             self.weekly_history.release(
                 class_id, period.school_date, period.start_local, period.end_local
             )
 
     def free_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
-        for kind, identity in (
-            *(("class", class_id) for class_id in assignment.class_ids),
-            ("teacher", assignment.teacher_id),
-        ):
-            key = (kind, identity, period.school_date)
+        school_date = period.school_date
+        lunch = self.snapshot.lunch_rule
+        for class_id in assignment.class_ids:
+            key = ("class", class_id, school_date)
             if any(
                 period.start_utc < row.end_utc and row.start_utc < period.end_utc
                 for row in self.busy[key]
             ):
                 return ()
-            lunch = self.snapshot.lunch_rule
-            if (
-                lunch is not None
-                and not (
-                    kind == "teacher"
-                    and (
-                        identity in self.dispensed_teachers
-                        or (identity, period.school_date) in self.snapshot.teacher_lunch_days
-                    )
-                )
-                and continuous_break_minutes(
-                    (*self.occupancy[key], _local_interval(period)),
-                    lunch,
-                )
+            if lunch is not None and (
+                continuous_break_minutes((*self.occupancy[key], _local_interval(period)), lunch)
                 < lunch.minimum_minutes
             ):
                 return ()
+        teacher_key = ("teacher", assignment.teacher_id, school_date)
+        if any(
+            period.start_utc < row.end_utc and row.start_utc < period.end_utc
+            for row in self.busy[teacher_key]
+        ):
+            return ()
+        teacher_day = list(self.teacher_day_buildings[teacher_key])
+        allowed_rooms = []
+        for room in available_rooms(self.snapshot, assignment, period):
+            if any(
+                period.start_utc < row.end_utc and row.start_utc < period.end_utc
+                for row in self.busy[("room", room, school_date)]
+            ):
+                continue
+            trial = [
+                *teacher_day,
+                (period, option_building(self.snapshot, assignment, room, period)),
+            ]
+            if travel_violation_for_placements(self.snapshot, trial) is not None:
+                continue
+            if not teacher_day_lunch_complies(
+                self.snapshot, assignment.teacher_id, school_date, trial
+            ):
+                continue
+            allowed_rooms.append(room)
         preferred = self.patterns.get(
-            (assignment.assignment_id, period.school_date.weekday(), period.start_local)
+            (assignment.assignment_id, school_date.weekday(), period.start_local)
         )
-        return tuple(
-            sorted(
-                (
-                    room
-                    for room in available_rooms(self.snapshot, assignment, period)
-                    if not any(
-                        period.start_utc < row.end_utc and row.start_utc < period.end_utc
-                        for row in self.busy[("room", room, period.school_date)]
-                    )
-                ),
-                key=lambda room: (room != preferred, room),
-            )
-        )
+        return tuple(sorted(allowed_rooms, key=lambda room: (room != preferred, room)))
 
     def retain(self, assignment: Assignment, period: Period, room: int) -> _Booking:
         identity = assignment.assignment_id
@@ -537,29 +551,41 @@ class _RecoveryPass:
         self.release(assignment, period, room, assignment.teacher_id)
         self.refresh_last_end(identity)
 
-    def complies(self, teacher_id: int, school_date: date, extra: Sequence[Period] = ()) -> bool:
-        """True when the teacher's day, with the extra periods booked, meets the presence rule."""
+    def complies(
+        self,
+        teacher_id: int,
+        school_date: date,
+        extra: Sequence[tuple[Period, int | None]] = (),
+    ) -> bool:
+        """True when the teacher's day, with the extra placements, meets the presence rule."""
         key = ("teacher", teacher_id, school_date)
+        placements = [*self.teacher_day_buildings[key], *extra]
         return _presence_day_complies(
-            (*self.occupancy[key], *(_local_interval(period) for period in extra)),
+            (*self.occupancy[key], *(_local_interval(period) for period, _building in extra)),
             self.protected_intervals[key],
             self.minimum_teachers[teacher_id],
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
+            extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )
 
-    def release_broken_presence_days(self, retained: Sequence[_Booking]) -> None:
-        """Undo the retained lessons of a minimum teacher's day that breaks the rule.
+    def release_broken_days(self, retained: Sequence[_Booking]) -> None:
+        """Undo the retained lessons of a day that breaks travel, lunch or presence.
 
-        The main loop books them again, so a short retained presence cannot block a full one.
+        The main loop books them again, so a broken retained day cannot block a valid one.
         """
-        days = {
-            (booking.assignment.teacher_id, booking.period.school_date)
-            for booking in retained
-            if booking.assignment.teacher_id in self.minimum_teachers
-        }
-        broken = {day for day in days if not self.complies(*day)}
+        days = {(booking.assignment.teacher_id, booking.period.school_date) for booking in retained}
+        broken: set[tuple[int, date]] = set()
+        for teacher_id, school_date in days:
+            key = ("teacher", teacher_id, school_date)
+            placements = self.teacher_day_buildings[key]
+            if travel_violation_for_placements(self.snapshot, placements) is not None:
+                broken.add((teacher_id, school_date))
+            elif not teacher_day_lunch_complies(self.snapshot, teacher_id, school_date, placements):
+                broken.add((teacher_id, school_date))
+            elif teacher_id in self.minimum_teachers and not self.complies(teacher_id, school_date):
+                broken.add((teacher_id, school_date))
         for booking in reversed(retained):
             if (booking.assignment.teacher_id, booking.period.school_date) in broken:
                 self.undo(booking)
@@ -637,7 +663,8 @@ class _RecoveryPass:
         teacher_id = assignment.teacher_id
         if teacher_id not in self.minimum_teachers:
             return [self.retain(assignment, period, room)]
-        if not self.complies(teacher_id, period.school_date, (period,)):
+        placement = (period, option_building(self.snapshot, assignment, room, period))
+        if not self.complies(teacher_id, period.school_date, (placement,)):
             return self.plan_presence_run(assignment, period, room)
         # Extending a compliant presence must not strand minutes that no split into
         # valid presences could ever teach.
@@ -824,8 +851,16 @@ class _RecoveryPass:
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)
+        option_rooms = rooms_for(self.snapshot, assignment, period)
         for room in rooms:
-            value = _room_value(base_value, same_room_value, assignment, room, self.home_rooms)
+            value = _room_value(
+                base_value,
+                same_room_value,
+                assignment,
+                room,
+                self.home_rooms,
+                eligible_room_ids=option_rooms,
+            )
             if necessary or _fills_hour(
                 value + scarcity, preference_value, strict=self.strict, fill=self.fill
             ):

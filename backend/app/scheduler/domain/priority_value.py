@@ -269,16 +269,18 @@ def _room_value(
     assignment: Assignment,
     room: int,
     home_rooms: Mapping[int, int],
+    *,
+    eligible_room_ids: frozenset[int] | None = None,
 ) -> int:
     """T06: the option value in one room; only the home-room measure depends on it.
 
     ``base_value`` is the option value without that measure, and ``same_room_value``
     is the measure's value when the room is not the class's home room.
+    ``eligible_room_ids`` overrides the assignment rooms with the rooms of the date (W17).
     """
+    allowed = assignment.eligible_room_ids if eligible_room_ids is None else eligible_room_ids
     if not assignment.needs_special_room and any(
-        class_id in home_rooms
-        and home_rooms[class_id] in assignment.eligible_room_ids
-        and home_rooms[class_id] != room
+        class_id in home_rooms and home_rooms[class_id] in allowed and home_rooms[class_id] != room
         for class_id in assignment.class_ids
     ):
         return base_value + same_room_value

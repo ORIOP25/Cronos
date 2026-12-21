@@ -23,7 +23,7 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
 )
-from app.scheduler.domain.capacity import available_rooms
+from app.scheduler.domain.capacity import available_rooms, rooms_for
 from app.scheduler.domain.home_rooms import (
     ForeignClaims,
     RoomHabits,
@@ -34,6 +34,7 @@ from app.scheduler.domain.home_rooms import (
     room_choice_costs,
 )
 from app.scheduler.domain.recovery import RecoveryPolicy
+from app.scheduler.domain.travel import rooms_in_current_building
 
 PositionKey = tuple[int, datetime, datetime]
 
@@ -199,19 +200,30 @@ def _choose_rooms(
     editable: Sequence[ScheduledLesson],
 ) -> dict[int, int] | None:
     """Best rooms for the editable lessons of one period; None when they cannot all get one."""
-    domains = {
-        row.lesson_id: sorted(
-            {
-                *available_rooms(
-                    context.snapshot, context.assignments[row.assignment_id], row.period
+    domains = {}
+    date_rooms = {}
+    for row in editable:
+        assignment = context.assignments[row.assignment_id]
+        allowed = rooms_for(context.snapshot, assignment, row.period)
+        date_rooms[row.lesson_id] = allowed
+        domains[row.lesson_id] = sorted(
+            rooms_in_current_building(
+                context.snapshot,
+                assignment,
+                row.period,
+                sorted(
+                    {
+                        *available_rooms(context.snapshot, assignment, row.period),
+                        *(room for room in (row.room_id,) if room in allowed),
+                    }
                 ),
                 row.room_id,
-            }
+            )
         )
-        for row in editable
-    }
     claims = ForeignClaims.of(
-        context.homes, [context.assignments[row.assignment_id] for row in editable]
+        context.homes,
+        [context.assignments[row.assignment_id] for row in editable],
+        [date_rooms[row.lesson_id] for row in editable],
     )
     components: dict[tuple[int, int], tuple[int, ...]] = {}
     for row in editable:
@@ -233,6 +245,7 @@ def _choose_rooms(
                     room,
                     foreign_claims=claims.for_lesson(assignment, room),
                     published_change=context.published_change(row, assignment, room),
+                    eligible_room_ids=date_rooms[row.lesson_id],
                 ),
                 int(keeps_room and room != row.room_id),
                 room,

@@ -40,6 +40,7 @@ from app.scheduler.domain.capacity import (
     canonical_periods,
     eligible_periods,
     residual_minutes,
+    rooms_for,
 )
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
@@ -77,6 +78,12 @@ from app.scheduler.domain.priority_value import (
     _room_value as _room_value,
 )
 from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
+from app.scheduler.domain.travel import (
+    option_building,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
+    travel_violation_for_placements,
+)
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence as _continues_open_presence,
 )
@@ -671,6 +678,8 @@ class _ConstructionPass:
     def initialize_weekly_reference(self):
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+        self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
+        self.preview_buildings: list[tuple[Period, int | None]] = []
         self.weekly_pattern: dict[tuple, tuple[int, int]] = {}
         # Weighted weekly stability compares with the previous teaching day, as the metric
         # does; the unweighted ordering keeps its first-week pattern (I02).
@@ -737,6 +746,7 @@ class _ConstructionPass:
     def prepare_options(self):
         self.options_by_period: dict[Period, list[Assignment]] = defaultdict(list)
         self.eligible_by_assignment: dict[int, tuple[Period, ...]] = {}
+        self.room_domain: dict[int, frozenset[int]] = {}
         self.room_pressure: dict[int, Fraction] = defaultdict(Fraction)
         self.class_remaining: dict[int, int] = defaultdict(int)
         self.teacher_remaining: dict[int, int] = defaultdict(int)
@@ -752,10 +762,12 @@ class _ConstructionPass:
             for class_id in assignment.class_ids:
                 self.class_remaining[class_id] += self.remaining[identity]
             self.teacher_remaining[assignment.teacher_id] += self.remaining[identity]
-            for room in assignment.eligible_room_ids:
-                self.room_pressure[room] += Fraction(
-                    self.remaining[identity], len(assignment.eligible_room_ids)
-                )
+            domain = frozenset().union(
+                *(rooms_for(self.snapshot, assignment, period) for period in eligible)
+            )
+            self.room_domain[identity] = domain
+            for room in domain:
+                self.room_pressure[room] += Fraction(self.remaining[identity], len(domain))
         self.class_initial: dict[int, int] = dict(self.class_remaining)
         return True
 
@@ -811,6 +823,9 @@ class _ConstructionPass:
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
+            (period, option_building(self.snapshot, assignment, room, period))
+        )
 
     def ready(self, identity: int, period: Period) -> bool:
         """All predecessor units are finished before the period (WBS 3.3.2)."""
@@ -854,17 +869,22 @@ class _ConstructionPass:
         return True
 
     def presence_complies(
-        self, teacher_id: int, school_date: date, booked: Sequence[Period]
+        self,
+        teacher_id: int,
+        school_date: date,
+        booked: Sequence[tuple[Period, int | None]],
     ) -> bool:
-        """True when the teacher's day, with the booked periods, meets the presence rule."""
+        """True when the teacher's day, with the booked placements, meets the presence rule."""
         key = ("teacher", teacher_id, school_date)
+        placements = [*self.teacher_day_buildings[key], *booked]
         return _presence_day_complies(
-            (*self.occupancy[key], *(_local_interval(period) for period in booked)),
+            (*self.occupancy[key], *(_local_interval(period) for period, _building in booked)),
             self.protected_intervals[key],
             self.presence_rules[teacher_id],
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
+            extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )
 
     def open_rooms(
@@ -884,26 +904,22 @@ class _ConstructionPass:
         def booked(key: tuple) -> list[Period]:
             return [*self.busy[key], *pending.get(key, ())]
 
-        keys = (
-            ("teacher", assignment.teacher_id, school_date),
-            *(("class", class_id, school_date) for class_id in assignment.class_ids),
-        )
-        if any(period.overlaps(occupied) for key in keys for occupied in booked(key)):
+        teacher_key = ("teacher", assignment.teacher_id, school_date)
+        class_keys = tuple(("class", class_id, school_date) for class_id in assignment.class_ids)
+        if any(
+            period.overlaps(occupied)
+            for key in (teacher_key, *class_keys)
+            for occupied in booked(key)
+        ):
             return ()
-        if self.snapshot.lunch_rule is not None and any(
+        lunch_rule = self.snapshot.lunch_rule
+        if lunch_rule is not None and any(
             continuous_break_minutes(
                 [*(_local_interval(occupied) for occupied in booked(key)), _local_interval(period)],
-                self.snapshot.lunch_rule,
+                lunch_rule,
             )
-            < self.snapshot.lunch_rule.minimum_minutes
-            for key in keys
-            if not (
-                key[0] == "teacher"
-                and (
-                    key[1] in self.dispensed_teachers
-                    or (key[1], school_date) in self.snapshot.teacher_lunch_days
-                )
-            )
+            < lunch_rule.minimum_minutes
+            for key in class_keys
         ):
             return ()
         rooms = tuple(
@@ -913,6 +929,24 @@ class _ConstructionPass:
                 period.overlaps(occupied) for occupied in booked(("room", room, school_date))
             )
         )
+        if rooms:
+            teacher_day = [*self.teacher_day_buildings[teacher_key]]
+            if pending:
+                teacher_day.extend(self.preview_buildings)
+            allowed = []
+            for room in rooms:
+                trial = [
+                    *teacher_day,
+                    (period, option_building(self.snapshot, assignment, room, period)),
+                ]
+                if travel_violation_for_placements(self.snapshot, trial) is not None:
+                    continue
+                if not teacher_day_lunch_complies(
+                    self.snapshot, assignment.teacher_id, school_date, trial
+                ):
+                    continue
+                allowed.append(room)
+            rooms = tuple(allowed)
         preference_avoided = (
             self.weights is None
             or (
@@ -951,6 +985,7 @@ class _ConstructionPass:
         self.preview_booked = []
         self.preview_pending = defaultdict(list)
         self.preview_planned = []
+        self.preview_buildings = []
         self.preview_credited = defaultdict(int)
         self.add_preview((assignment, period, room), teacher_id)
         for later in self.periods_by_date[school_date]:
@@ -973,16 +1008,21 @@ class _ConstructionPass:
         )
         self.preview_credited[identity] += credit
         self.preview_planned.append((assignment, credit))
+        self.preview_buildings.append(
+            (period, option_building(self.snapshot, assignment, room, period))
+        )
         for key in _resource_keys(assignment, room, teacher_id, period.school_date):
             self.preview_pending[key].append(period)
 
     def preview_complete(self, teacher_id, school_date):
         left = self.teacher_remaining[teacher_id] - sum(self.preview_credited.values())
-        return self.presence_complies(
-            teacher_id,
-            school_date,
-            [period for _a, period, _r in self.preview_booked],
-        ) and self.left_fits(teacher_id, left)
+        booked = [
+            (period, option_building(self.snapshot, assignment, room, period))
+            for assignment, period, room in self.preview_booked
+        ]
+        return self.presence_complies(teacher_id, school_date, booked) and self.left_fits(
+            teacher_id, left
+        )
 
     def left_fits(self, teacher_id: int, left: int) -> bool:
         """Minutes left must still split into valid presences, unless the teacher is in deficit."""
@@ -1025,7 +1065,8 @@ class _ConstructionPass:
         teacher_id = assignment.teacher_id
         if teacher_id not in self.presence_rules:
             return [(assignment, period, room)]
-        if not self.presence_complies(teacher_id, period.school_date, [period]):
+        building = option_building(self.snapshot, assignment, room, period)
+        if not self.presence_complies(teacher_id, period.school_date, [(period, building)]):
             return self.plan_presence_run(assignment, period, room)
         credit = min(self.remaining[assignment.assignment_id], period.duration_minutes)
         left = self.teacher_remaining[teacher_id] - credit
@@ -1195,7 +1236,7 @@ class _ConstructionPass:
                 -adjacent,
                 -self.teacher_remaining[assignment.teacher_id],
                 -sum(self.class_remaining[class_id] for class_id in assignment.class_ids),
-                len(assignment.eligible_room_ids),
+                len(self.room_domain.get(identity, assignment.eligible_room_ids)),
                 identity,
             )
         return (
@@ -1217,7 +1258,7 @@ class _ConstructionPass:
             not repeats,
             -self.teacher_remaining[assignment.teacher_id],
             -sum(self.class_remaining[class_id] for class_id in assignment.class_ids),
-            len(assignment.eligible_room_ids),
+            len(self.room_domain.get(identity, assignment.eligible_room_ids)),
             identity,
         )
 
@@ -1257,8 +1298,16 @@ class _ConstructionPass:
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)
+        option_rooms = rooms_for(self.snapshot, assignment, period)
         for room in rooms:
-            value = _room_value(base_value, same_room_value, assignment, room, self.home_rooms)
+            value = _room_value(
+                base_value,
+                same_room_value,
+                assignment,
+                room,
+                self.home_rooms,
+                eligible_room_ids=option_rooms,
+            )
             if necessary or _fills_hour(
                 value + scarcity, preference_value, strict=self.strict, fill=self.fill
             ):
