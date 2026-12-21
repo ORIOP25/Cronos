@@ -180,6 +180,28 @@ test('availability grid marks runs the availability area instead of everything',
   assert.match(plan.reason, /catalogo/)
 })
 
+test('a building screen change runs the multi-building browser journey in catalogo', () => {
+  const plan = planFor({ changedPaths: ['frontend/src/features/schoolConfig/SchoolConfigSections.jsx'] })
+  assert.equal(plan.backend, false)
+  assert.equal(plan.frontend, true)
+  assert.ok(plan.browserSpecs.includes('e2e/config/buildings.spec.js'))
+  assert.match(plan.reason, /catalogo/)
+})
+
+test('a building backend change runs the catalogo area instead of everything', () => {
+  for (const path of [
+    'backend/app/services/building_service.py',
+    'backend/app/api/v1/endpoints/buildings.py',
+  ]) {
+    const plan = planFor({ changedPaths: [path] })
+    assert.equal(plan.backend, true)
+    assert.equal(plan.frontend, false)
+    assert.notEqual(plan.browserSpecs, 'all')
+    assert.ok(plan.browserSpecs.includes('e2e/config/buildings.spec.js'))
+    assert.match(plan.reason, /catalogo/)
+  }
+})
+
 test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))
