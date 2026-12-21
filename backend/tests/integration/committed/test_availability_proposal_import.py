@@ -346,7 +346,7 @@ async def test_without_an_active_school_year_validate_and_commit_return_the_same
     org_id = await _org_id(db_session)
     teacher = await _teacher(db_session, org_id, "P001", "Ana Exemplo")
     proposal = _proposal("P001", "A", mode="total")
-    expected_message = "Configure o ano letivo em /config antes de importar o plano da escola."
+    expected_message = "Configure o ano letivo em /config antes de importar as propostas."
 
     validated = await async_client.post(
         VALIDATE, json=_body([proposal]), headers=clerk_admin_headers

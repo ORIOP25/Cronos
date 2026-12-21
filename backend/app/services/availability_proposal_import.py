@@ -36,9 +36,7 @@ from app.services.workbook_reader import WorkbookReadError, read_workbook, sheet
 KIND = policy.KIND
 EMPTY_STORED = policy.StoredAvailability(False, None, (), ())
 ENTITY_TYPE = "AVAILABILITY_PROPOSALS"
-SCHOOL_YEAR_REQUIRED_MESSAGE = (
-    "Configure o ano letivo em /config antes de importar o plano da escola."
-)
+SCHOOL_YEAR_REQUIRED_MESSAGE = "Configure o ano letivo em /config antes de importar as propostas."
 
 
 @dataclass
