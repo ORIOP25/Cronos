@@ -96,7 +96,7 @@ export const AREAS = {
     ],
     specs: [
       'e2e/foundation/teacher-self-service-availability.spec.js', ...specsIn('e2e/availability'),
-      ...specsIn('e2e/config'),
+      ...specsIn('e2e/config'), ...specsIn('e2e/roles'),
       'e2e/readiness/class-availability.spec.js', 'e2e/readiness/class-module-selection.spec.js',
       'e2e/readiness/joint-lessons.spec.js', 'e2e/readiness/school-plan-import.spec.js',
       'e2e/readiness/opening-hours-import.spec.js', 'e2e/smoke/bulk-removal.spec.js',
