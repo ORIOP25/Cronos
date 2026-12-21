@@ -50,6 +50,30 @@ async def update_room_type(
     )
 
 
+@router.post(
+    "/{room_type_id}/merge",
+    response_model=schemas.RoomTypeMergeResult,
+    responses={
+        404: {"description": "Tipo de sala não encontrado"},
+        409: {"description": "Tipo fixo"},
+        422: {"description": "Tipo de origem igual ao destino"},
+    },
+)
+async def merge_room_type(
+    room_type_id: int,
+    merge_in: schemas.RoomTypeMerge,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+):
+    return await room_type_service.merge_room_type(
+        db,
+        room_type_id,
+        merge_in,
+        current_user.organization_id,
+        changed_by_membership_id=current_user.membership_id,
+    )
+
+
 @router.delete(
     "/{room_type_id}",
     responses={

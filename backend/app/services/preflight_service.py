@@ -641,7 +641,8 @@ def _room_issue_message(issue: dict[str, object]) -> str:
     if reason == RoomEligibilityReason.NO_ROOM_OF_TYPE.value:
         return (
             f"{class_name} / {subject_name}: não existe uma sala do tipo «{room_type_name}». "
-            "Adicione uma sala desse tipo em Salas."
+            "Adicione uma sala desse tipo em Salas ou use «Mover salas e disciplinas para…» "
+            "em Configuração da escola."
         )
     if reason == RoomEligibilityReason.INSUFFICIENT_CAPACITY.value:
         return (
@@ -787,7 +788,8 @@ def _building_room_issue_message(
     if reason == RoomEligibilityReason.NO_ROOM_OF_TYPE.value:
         return (
             f"A turma {class_name} / {subject_name}{location}: não existe uma sala do tipo "
-            f"«{room_type_name}» nesse edifício. Adicione uma sala desse tipo em Salas."
+            f"«{room_type_name}» nesse edifício. Adicione uma sala desse tipo em Salas ou use "
+            "«Mover salas e disciplinas para…» em Configuração da escola."
         )
     if reason == RoomEligibilityReason.INSUFFICIENT_CAPACITY.value:
         return (

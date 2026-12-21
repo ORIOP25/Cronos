@@ -730,6 +730,18 @@ class RoomTypeUpdate(BaseModel):
     name: str = Field(..., min_length=1, max_length=60)
 
 
+class RoomTypeMerge(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_id: int
+
+
+class RoomTypeMergeResult(BaseModel):
+    target: RoomTypeRead
+    moved_rooms: int
+    moved_subjects: int
+    remove_effect: str
+
+
 # --- SUBJECT ---
 class SubjectBase(BaseModel):
     name: str
