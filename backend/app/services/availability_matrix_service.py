@@ -34,6 +34,11 @@ async def _effective_timeslot_ids(
     building_id: int | None = None,
 ) -> list[int]:
     """Explicit ids win; otherwise use the blocks of the visible grid version."""
+    if building_id is not None:
+        building = await grid_version_service.resolve_grid_building(
+            db, organization_id, building_id
+        )
+        building_id = building.id
     if timeslot_ids is not None:
         return list(timeslot_ids)
     resolved = await grid_version_service.resolve_grid(

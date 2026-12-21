@@ -62,9 +62,12 @@ async def _grid_building_id(
     on_date: date | None,
     building_id: int | None,
 ) -> int | None:
-    """Explicit building wins; otherwise the class's building on the date (F3-D19)."""
+    """Explicit building wins and must own a grid; otherwise the class's building (F3-D19)."""
     if building_id is not None:
-        return building_id
+        building = await grid_version_service.resolve_grid_building(
+            db, organization_id, building_id
+        )
+        return building.id
     return await operations.class_grid_building_id(
         db,
         organization_id,
@@ -107,6 +110,18 @@ def _record_metadata(item_count: int, on_date: date | None) -> dict:
     return {"item_count": item_count, **({"on_date": on_date.isoformat()} if on_date else {})}
 
 
+async def _read_at_building(
+    db: AsyncSession,
+    db_class: models.Class,
+    organization_id: int,
+    on_date: date | None,
+    building_id: int | None,
+) -> ClassAvailabilityRead:
+    blocks = await _visible_blocks(db, organization_id, on_date, building_id)
+    rows = await _visible_rows(db, organization_id, db_class.id, {block.id for block in blocks})
+    return ClassAvailabilityRead(submitted=db_class.availability_submitted, slots=rows)
+
+
 async def get_class_availability(
     db: AsyncSession,
     class_id: int,
@@ -119,23 +134,21 @@ async def get_class_availability(
     resolved_building_id = await _grid_building_id(
         db, organization_id, class_id, on_date, building_id
     )
-    blocks = await _visible_blocks(db, organization_id, on_date, resolved_building_id)
-    rows = await _visible_rows(db, organization_id, class_id, {block.id for block in blocks})
-    return ClassAvailabilityRead(submitted=db_class.availability_submitted, slots=rows)
+    return await _read_at_building(db, db_class, organization_id, on_date, resolved_building_id)
 
 
-async def replace_class_availability(
+async def _replace_at_building(
     db: AsyncSession,
-    class_id: int,
+    db_class: models.Class,
     payload: ClassAvailabilityWrite,
     organization_id: int,
-    changed_by_membership_id: int | None = None,
-    on_date: date | None = None,
-    submitted: bool = True,
-    building_id: int | None = None,
+    *,
+    changed_by_membership_id: int | None,
+    on_date: date | None,
+    submitted: bool,
+    building_id: int | None,
 ) -> dict:
-    """Replace the class grid in the visible version and set its submitted flag."""
-    db_class = await _get_class(db, class_id, organization_id)
+    class_id = db_class.id
     if db_class.is_archived:
         raise AppError(
             kind="bad_request",
@@ -143,13 +156,9 @@ async def replace_class_availability(
             detail=f"Class {class_id} is archived and cannot change availability.",
         )
     active_resource = await _class_is_scheduled(db, organization_id, class_id)
-    resolved_building_id = await _grid_building_id(
-        db, organization_id, class_id, on_date, building_id
-    )
 
     visible_ids = {
-        block.id
-        for block in await _visible_blocks(db, organization_id, on_date, resolved_building_id)
+        block.id for block in await _visible_blocks(db, organization_id, on_date, building_id)
     }
     timeslot_ids = [item.timeslot_id for item in payload.slots]
     if len(timeslot_ids) != len(set(timeslot_ids)):
@@ -207,6 +216,33 @@ async def replace_class_availability(
     return {"status": "success", "count": len(rows)}
 
 
+async def replace_class_availability(
+    db: AsyncSession,
+    class_id: int,
+    payload: ClassAvailabilityWrite,
+    organization_id: int,
+    changed_by_membership_id: int | None = None,
+    on_date: date | None = None,
+    submitted: bool = True,
+    building_id: int | None = None,
+) -> dict:
+    """Replace the class grid in the visible version and set its submitted flag."""
+    db_class = await _get_class(db, class_id, organization_id)
+    resolved_building_id = await _grid_building_id(
+        db, organization_id, class_id, on_date, building_id
+    )
+    return await _replace_at_building(
+        db,
+        db_class,
+        payload,
+        organization_id,
+        changed_by_membership_id=changed_by_membership_id,
+        on_date=on_date,
+        submitted=submitted,
+        building_id=resolved_building_id,
+    )
+
+
 async def copy_class_availability(
     db: AsyncSession,
     class_id: int,
@@ -217,7 +253,10 @@ async def copy_class_availability(
     building_id: int | None = None,
 ) -> dict:
     """Copy the origin grid to every target after validating all of them first."""
-    await _get_class(db, class_id, organization_id)
+    source_class = await _get_class(db, class_id, organization_id)
+    resolved_building_id = await _grid_building_id(
+        db, organization_id, class_id, on_date, building_id
+    )
     if len(target_class_ids) != len(set(target_class_ids)):
         raise AppError(
             kind="bad_request",
@@ -259,22 +298,22 @@ async def copy_class_availability(
                 detail=f"Class {target_id} is archived and cannot change availability.",
             )
 
-    source = await get_class_availability(
-        db, class_id, organization_id, on_date, building_id=building_id
+    source = await _read_at_building(
+        db, source_class, organization_id, on_date, resolved_building_id
     )
     source_payload = ClassAvailabilityWrite(slots=source.slots)
 
     updated_class_ids: list[int] = []
     for target_id in target_class_ids:
-        await replace_class_availability(
+        await _replace_at_building(
             db,
-            target_id,
+            targets_by_id[target_id],
             source_payload,
             organization_id,
             changed_by_membership_id=changed_by_membership_id,
             on_date=on_date,
             submitted=source.submitted,
-            building_id=building_id,
+            building_id=resolved_building_id,
         )
         updated_class_ids.append(target_id)
     return {"updated_class_ids": updated_class_ids}

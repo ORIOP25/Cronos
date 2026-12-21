@@ -8,7 +8,7 @@ column (W10) and substitute travel exclusions (W18, F3-R20).
 from __future__ import annotations
 
 import base64
-from datetime import date, time
+from datetime import date, time, timedelta
 from uuid import uuid4
 
 import pytest
@@ -20,7 +20,11 @@ from app.config import settings
 from app.core.exceptions import AppError
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.infrastructure import occurrences as occurrences_v1
-from app.scheduler.infrastructure.models import CurricularAssignment, CurricularRequirement
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonLogV1,
+)
 from app.scheduler.infrastructure.operations import record_lesson_log, week_schedule
 from app.services import (
     availability_matrix_service,
@@ -279,16 +283,18 @@ async def test_readiness_requires_teacher_marks_in_a_grid_building_of_the_class(
         clerk_org_id="readiness-s11-org",
     )
     organization_id = seed.organization.id
+    today = await grid_version_service.school_today(db_session, organization_id)
+    weekday = today.weekday()
     sede = await grid_version_service.read_building(db_session, organization_id, None)
     assert sede is not None
     polo = await _add_building(db_session, organization_id, name="Polo", code="P")
     seed.class_.building_id = polo.id
     seed.room.building_id = sede.id
     _sede_version, sede_slots = await _add_grid(
-        db_session, organization_id, sede.id, {"mon": (0, time(9, 0), time(10, 0))}
+        db_session, organization_id, sede.id, {"mon": (weekday, time(9, 0), time(10, 0))}
     )
     _polo_version, polo_slots = await _add_grid(
-        db_session, organization_id, polo.id, {"mon": (0, time(9, 0), time(10, 0))}
+        db_session, organization_id, polo.id, {"mon": (weekday, time(9, 0), time(10, 0))}
     )
     teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
     await db_session.execute(
@@ -315,12 +321,12 @@ async def test_readiness_requires_teacher_marks_in_a_grid_building_of_the_class(
     assert wrong_building.depth == 5
     assert wrong_building.issues[0].code == "TEACHER_AVAILABILITY_REQUIRED"
 
-    # A ClassBuildingDay override to Sede makes Sede one of the class's grids.
+    # An active ClassBuildingDay override to Sede makes Sede the class's grid on the date.
     day_rule = models.ClassBuildingDay(
         organization_id=organization_id,
         class_id=seed.class_.id,
         building_id=sede.id,
-        weekday=0,
+        weekday=weekday,
     )
     db_session.add(day_rule)
     await db_session.flush()
@@ -333,6 +339,143 @@ async def test_readiness_requires_teacher_marks_in_a_grid_building_of_the_class(
     await db_session.flush()
     own_building = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
     assert own_building.depth == 6
+
+
+async def test_readiness_ignores_expired_class_building_day_override(db_session):
+    seed = await seed_v1_assignment(
+        db_session,
+        clerk_user_id="readiness-expired-admin",
+        clerk_org_id="readiness-expired-org",
+    )
+    organization_id = seed.organization.id
+    today = await grid_version_service.school_today(db_session, organization_id)
+    weekday = today.weekday()
+    sede = await grid_version_service.read_building(db_session, organization_id, None)
+    assert sede is not None
+    polo = await _add_building(db_session, organization_id, name="Polo", code="P")
+    seed.class_.building_id = sede.id
+    seed.room.building_id = sede.id
+    _sede_version, _sede_slots = await _add_grid(
+        db_session, organization_id, sede.id, {"day": (weekday, time(9, 0), time(10, 0))}
+    )
+    _polo_version, polo_slots = await _add_grid(
+        db_session, organization_id, polo.id, {"day": (weekday, time(9, 0), time(10, 0))}
+    )
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    await db_session.execute(
+        models.teacher_subject_link.insert().values(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            subject_id=seed.subject.id,
+        )
+    )
+    teacher.availability_submitted = True
+    mark = models.Availability(
+        organization_id=organization_id,
+        teacher_id=teacher.id,
+        timeslot_id=polo_slots["day"].id,
+        week=1,
+        score=2,
+    )
+    day_rule = models.ClassBuildingDay(
+        organization_id=organization_id,
+        class_id=seed.class_.id,
+        building_id=polo.id,
+        weekday=weekday,
+        valid_until=today - timedelta(days=1),
+    )
+    db_session.add_all([mark, day_rule])
+    await db_session.flush()
+    service = school_readiness_service.SchoolReadinessService(db_session)
+
+    expired = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
+    assert expired.depth == 5
+    assert expired.issues[0].code == "TEACHER_AVAILABILITY_REQUIRED"
+
+    # The same override ending today is still active and makes Polo the class's grid.
+    day_rule.valid_until = today
+    await db_session.flush()
+    active = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
+    assert active.depth == 6
+
+
+async def test_readiness_ignores_pending_grid_version_and_legacy_slots_under_active_blocks(
+    db_session,
+):
+    seed = await seed_v1_assignment(
+        db_session,
+        clerk_user_id="readiness-version-admin",
+        clerk_org_id="readiness-version-org",
+    )
+    organization_id = seed.organization.id
+    today = await grid_version_service.school_today(db_session, organization_id)
+    weekday = today.weekday()
+    sede = await grid_version_service.read_building(db_session, organization_id, None)
+    assert sede is not None
+    seed.class_.building_id = sede.id
+    seed.room.building_id = sede.id
+    _active_version, active_slots = await _add_grid(
+        db_session, organization_id, sede.id, {"active": (weekday, time(9, 0), time(10, 0))}
+    )
+    pending = models.GridVersion(
+        organization_id=organization_id,
+        building_id=sede.id,
+        effective_date=date(2030, 1, 1),
+        state=models.GridVersionState.PENDING,
+    )
+    db_session.add(pending)
+    await db_session.flush()
+    pending_slot = models.Timeslot(
+        organization_id=organization_id,
+        grid_version_id=pending.id,
+        day_of_week=weekday,
+        start_time=time(10, 0),
+        end_time=time(11, 0),
+    )
+    legacy_slot = models.Timeslot(
+        organization_id=organization_id,
+        grid_version_id=None,
+        day_of_week=weekday,
+        start_time=time(11, 0),
+        end_time=time(12, 0),
+    )
+    db_session.add_all([pending_slot, legacy_slot])
+    await db_session.flush()
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    await db_session.execute(
+        models.teacher_subject_link.insert().values(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            subject_id=seed.subject.id,
+        )
+    )
+    teacher.availability_submitted = True
+    mark = models.Availability(
+        organization_id=organization_id,
+        teacher_id=teacher.id,
+        timeslot_id=pending_slot.id,
+        week=1,
+        score=2,
+    )
+    db_session.add(mark)
+    await db_session.flush()
+    service = school_readiness_service.SchoolReadinessService(db_session)
+
+    pending_only = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
+    assert pending_only.depth == 5
+    assert pending_only.issues[0].code == "TEACHER_AVAILABILITY_REQUIRED"
+
+    mark.timeslot_id = active_slots["active"].id
+    await db_session.flush()
+    active_mark = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
+    assert active_mark.depth == 6
+
+    # The active version has blocks, so legacy unversioned slots do not apply.
+    mark.timeslot_id = legacy_slot.id
+    await db_session.flush()
+    legacy_mark = await service.evaluate_bases(organization_id, resolve_fingerprint=False)
+    assert legacy_mark.depth == 5
+    assert legacy_mark.issues[0].code == "TEACHER_AVAILABILITY_REQUIRED"
 
 
 # ============================================================
@@ -575,6 +718,182 @@ async def test_availability_is_saved_per_building_and_foreign_building_is_404(
             db_session, organization_id=org.id, building_id=foreign_id
         )
     assert error.value.kind == "not_found"
+
+
+async def test_availability_rejects_external_venue_building(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    await _prepare_admin_school_settings(async_client, clerk_admin_headers)
+    sede = await async_client.post(
+        f"{API}/school/grid-settings/regenerate",
+        json=_grid_json("08:00", "10:00", [0]),
+        headers=clerk_admin_headers,
+    )
+    assert sede.status_code == 200, sede.text
+    venue = await async_client.post(
+        f"{API}/buildings/",
+        json={"name": "Piscina", "code": "PISC", "has_own_grid": False, "sort_order": 2},
+        headers=clerk_admin_headers,
+    )
+    assert venue.status_code == 201, venue.text
+    venue_id = venue.json()["id"]
+    org = await _admin_org(db_session)
+    building_sede = await grid_version_service.read_building(db_session, org.id, None)
+    klass = await _seed_admin_class(db_session, org.id, building_id=building_sede.id)
+    teacher = await create_teacher_profile(db_session, organization_id=org.id, name="Prof. Piscina")
+    await db_session.commit()
+
+    requests = (
+        (
+            "get",
+            f"{API}/classes/{klass.id}/availability",
+            {"params": {"building_id": venue_id}},
+        ),
+        (
+            "put",
+            f"{API}/classes/{klass.id}/availability",
+            {"params": {"building_id": venue_id}, "json": {"slots": []}},
+        ),
+        (
+            "get",
+            f"{API}/teachers/{teacher.id}/availability",
+            {"params": {"building_id": venue_id}},
+        ),
+        (
+            "put",
+            f"{API}/teachers/{teacher.id}/availability",
+            {
+                "params": {"building_id": venue_id},
+                "json": {"alternation_start": None, "slots": [], "lunch": []},
+            },
+        ),
+    )
+    for method, url, kwargs in requests:
+        response = await async_client.request(method, url, headers=clerk_admin_headers, **kwargs)
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "building_has_no_grid"
+    with pytest.raises(AppError) as error:
+        await availability_matrix_service.AvailabilityMatrixInspector.fully_impossible_teacher_ids(
+            db_session, organization_id=org.id, building_id=venue_id
+        )
+    assert error.value.code == "building_has_no_grid"
+
+
+async def test_saving_building_b_keeps_week_two_marks_in_building_a(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    grids = await _prepare_two_building_grids(async_client, clerk_admin_headers)
+    org = await _admin_org(db_session)
+    sede = await grid_version_service.read_building(db_session, org.id, None)
+    assert sede is not None
+    polo_id = grids["polo_id"]
+    sede_slot = sorted(grids["sede_blocks"], key=lambda row: row["id"])[0]["id"]
+    polo_slot = sorted(grids["polo_blocks"], key=lambda row: row["id"])[0]["id"]
+    teacher = await create_teacher_profile(
+        db_session, organization_id=org.id, name="Prof. Semana 2"
+    )
+    teacher_id = teacher.id
+    teacher.availability_submitted = True
+    teacher.availability_alternation_start = date(2026, 9, 1)
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=org.id,
+                teacher_id=teacher_id,
+                timeslot_id=sede_slot,
+                week=2,
+                score=2,
+            ),
+            models.Availability(
+                organization_id=org.id,
+                teacher_id=teacher_id,
+                timeslot_id=sede_slot,
+                week=1,
+                score=2,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    response = await async_client.put(
+        f"{API}/teachers/{teacher_id}/availability",
+        params={"building_id": polo_id},
+        json={
+            "alternation_start": None,
+            "slots": [{"timeslot_id": polo_slot, "week": 1, "score": 0}],
+            "lunch": [],
+        },
+        headers=clerk_admin_headers,
+    )
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    rows = (
+        await db_session.execute(
+            select(
+                models.Availability.timeslot_id,
+                models.Availability.week,
+                models.Availability.score,
+            ).where(models.Availability.teacher_id == teacher_id)
+        )
+    ).all()
+    assert {(int(slot_id), int(week)): int(score) for slot_id, week, score in rows} == {
+        (sede_slot, 1): 2,
+        (sede_slot, 2): 2,
+        (polo_slot, 1): 0,
+    }
+
+
+async def test_copy_class_availability_uses_source_building_when_building_is_omitted(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    grids = await _prepare_two_building_grids(async_client, clerk_admin_headers)
+    org = await _admin_org(db_session)
+    sede = await grid_version_service.read_building(db_session, org.id, None)
+    assert sede is not None
+    polo_id = grids["polo_id"]
+    sede_slot = sorted(grids["sede_blocks"], key=lambda row: row["id"])[0]["id"]
+    source = await _seed_admin_class(db_session, org.id, building_id=sede.id, name="Turma Origem")
+    target = models.Class(
+        name="Turma Destino",
+        size=20,
+        start_year=2025,
+        end_year=2028,
+        grade_level=10,
+        course_id=source.course_id,
+        organization_id=org.id,
+        building_id=polo_id,
+    )
+    db_session.add(target)
+    await db_session.flush()
+    target_id = target.id
+    source_id = source.id
+    await db_session.commit()
+    first = await async_client.put(
+        f"{API}/classes/{source_id}/availability",
+        params={"building_id": sede.id},
+        json={"slots": [{"timeslot_id": sede_slot, "score": 2}]},
+        headers=clerk_admin_headers,
+    )
+    assert first.status_code == 200, first.text
+
+    response = await async_client.post(
+        f"{API}/classes/{source_id}/availability/copy",
+        json={"target_class_ids": [target_id]},
+        headers=clerk_admin_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    rows = (
+        await db_session.execute(
+            select(models.ClassAvailability.timeslot_id, models.ClassAvailability.score).where(
+                models.ClassAvailability.class_id == target_id
+            )
+        )
+    ).all()
+    assert {int(slot_id): int(score) for slot_id, score in rows} == {sede_slot: 2}
+    refreshed = await db_session.get(models.Class, target_id)
+    assert refreshed.availability_submitted is True
 
 
 # ============================================================
@@ -868,6 +1187,135 @@ async def test_csv_availability_without_edificio_still_works_with_one_building(
     assert {int(slot_id): int(score) for slot_id, score in rows} == {first["id"]: 0}
 
 
+async def test_csv_import_resolves_blocks_when_external_venue_is_first_building(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    org = await _admin_org(db_session)
+    first = await grid_version_service.read_building(db_session, org.id, None)
+    assert first is not None
+    first.has_own_grid = False
+    first.sort_order = 0
+    first.name = "Piscina"
+    first.code = "PISC"
+    await db_session.flush()
+    grid_building = models.SchoolBuilding(
+        organization_id=org.id,
+        name="Sede",
+        code="E1",
+        has_own_grid=True,
+        sort_order=1,
+    )
+    db_session.add(grid_building)
+    await db_session.commit()
+    await _prepare_admin_school_settings(async_client, clerk_admin_headers)
+    regenerate = await async_client.post(
+        f"{API}/school/grid-settings/regenerate",
+        params={"building_id": grid_building.id},
+        json=_grid_json("08:00", "10:00", [0]),
+        headers=clerk_admin_headers,
+    )
+    assert regenerate.status_code == 200, regenerate.text
+    template = await async_client.get(
+        f"{API}/imports/templates/class_availability", headers=clerk_admin_headers
+    )
+    assert template.status_code == 200, template.text
+    header = template.content.decode("utf-8-sig").splitlines()[0]
+    assert header.startswith("Sigla do curso;Nome da turma;Dia;")
+    hours = header.split(";")[3:]
+    assert "08:00" in hours
+    klass = await _seed_admin_class(db_session, org.id, building_id=grid_building.id)
+    await db_session.commit()
+    content = (
+        header
+        + "\r\n"
+        + "TGEI;Turma Edifícios;Segunda;"
+        + ";".join(["Adicionais"] + [""] * (len(hours) - 1))
+        + "\r\n"
+    )
+    commit = await async_client.post(
+        f"{API}/imports/commit",
+        json={
+            "files": {
+                "class_availability": _csv_payload(
+                    "Cronos_DisponibilidadeTurmas_Template.csv", content
+                )
+            }
+        },
+        headers=clerk_admin_headers,
+    )
+    assert commit.status_code == 201, commit.text
+    blocks = (
+        await async_client.get(
+            f"{API}/timeslots/",
+            params={"building_id": grid_building.id},
+            headers=clerk_admin_headers,
+        )
+    ).json()
+    first_block = next(
+        block
+        for block in blocks
+        if block["day_of_week"] == 0 and block["start_time"].startswith("08:00")
+    )
+    rows = (
+        await db_session.execute(
+            select(models.ClassAvailability.timeslot_id, models.ClassAvailability.score).where(
+                models.ClassAvailability.class_id == klass.id
+            )
+        )
+    ).all()
+    assert {int(slot_id): int(score) for slot_id, score in rows} == {first_block["id"]: 0}
+
+
+async def test_csv_validation_does_not_warn_all_blank_when_another_building_has_marks(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session
+):
+    grids = await _prepare_two_building_grids(async_client, clerk_admin_headers)
+    org = await _admin_org(db_session)
+    teacher = await create_teacher_profile(db_session, organization_id=org.id, name="Prof. CSV")
+    teacher.availability_submitted = True
+    sede_first = sorted(grids["sede_blocks"], key=lambda row: row["id"])[0]
+    db_session.add(
+        models.Availability(
+            organization_id=org.id,
+            teacher_id=teacher.id,
+            timeslot_id=sede_first["id"],
+            week=1,
+            score=2,
+        )
+    )
+    await db_session.commit()
+
+    template = await async_client.get(
+        f"{API}/imports/templates/teacher_availability", headers=clerk_admin_headers
+    )
+    assert template.status_code == 200, template.text
+    lines = template.content.decode("utf-8-sig").splitlines()
+    header = lines[0]
+    assert "Edifício" in header
+    polo_line = next(line for line in lines[1:] if line.split(";")[3] == "P")
+    cells = polo_line.split(";")
+    blank_row = ";".join([*cells[:4], *([""] * (len(cells) - 4))])
+    content = header + "\r\n" + blank_row + "\r\n"
+
+    validation = await async_client.post(
+        f"{API}/imports/validate",
+        json={
+            "files": {
+                "teacher_availability": _csv_payload(
+                    "Cronos_DisponibilidadeProfessores_Template.csv", content
+                )
+            }
+        },
+        headers=clerk_admin_headers,
+    )
+
+    assert validation.status_code == 200, validation.text
+    payload = validation.json()
+    assert payload["can_commit"] is True
+    assert payload["preview"]["counts"]["teacher_availability"] == 1
+    assert "all_blocks_blank" not in {issue["code"] for issue in payload["issues"]}
+
+
 # ============================================================
 # W18 / F3-R20 - SUBSTITUTE TRAVEL EXCLUSION
 # ============================================================
@@ -995,13 +1443,15 @@ async def _travel_school(
         "version": version,
         "room_sede": room_sede,
         "room_polo": seed.room,
+        "class_sede": class_sede,
+        "subject_own": subject_own,
         "candidate": candidate,
         "assignment_substitute": assignment_substitute,
         "assignment_own": assignment_own,
     }
 
 
-async def _diagnose_candidate(school: dict) -> dict:
+async def _create_occurrence(school: dict) -> tuple:
     seed = school["seed"]
     occurrence_start, occurrence_end = school["occurrence"]
     occurrence_lesson = await add_lesson(
@@ -1012,19 +1462,22 @@ async def _diagnose_candidate(school: dict) -> dict:
         school_date=school["date"],
         start=occurrence_start,
         end=occurrence_end,
-        room_id=school["room_polo"].id,
+        room_id=school.get("occurrence_room_id", school["room_polo"].id),
     )
+    own_lessons = []
     for index, (start, end) in enumerate(school["own_lessons"]):
-        await add_lesson(
-            db_session=school["db"],
-            seed=seed,
-            version=school["version"],
-            stable_key=f"own-{index}",
-            school_date=school["date"],
-            start=start,
-            end=end,
-            room_id=school["room_sede"].id,
-            assignment_id=school["assignment_own"].id,
+        own_lessons.append(
+            await add_lesson(
+                db_session=school["db"],
+                seed=seed,
+                version=school["version"],
+                stable_key=f"own-{index}",
+                school_date=school["date"],
+                start=start,
+                end=end,
+                room_id=school.get("own_room_id", school["room_sede"].id),
+                assignment_id=school["assignment_own"].id,
+            )
         )
     await record_lesson_log(
         school["db"],
@@ -1037,13 +1490,50 @@ async def _diagnose_candidate(school: dict) -> dict:
         now_utc=MOMENT,
         planning_relevant=True,
     )
-    item = (await occurrences_v1.list_occurrences(school["db"], school["org_id"]))["items"][0]
+    return occurrence_lesson, own_lessons
+
+
+async def _diagnose_occurrence(school: dict, occurrence_lesson) -> tuple:
+    seed = school["seed"]
+    page = await occurrences_v1.list_occurrences(
+        school["db"], school["org_id"], class_id=seed.class_.id
+    )
+    item = next(row for row in page["items"] if row["lesson_db_id"] == occurrence_lesson.id)
     diagnostics = await occurrences_v1.get_substitute_diagnostics(
         school["db"], school["org_id"], item["id"]
     )
-    return next(
+    candidate = next(
         row for row in diagnostics["candidates"] if row["teacher_id"] == school["candidate"].id
     )
+    return item, candidate
+
+
+async def _diagnose_candidate(school: dict) -> dict:
+    occurrence_lesson, _own_lessons = await _create_occurrence(school)
+    _item, candidate = await _diagnose_occurrence(school, occurrence_lesson)
+    return candidate
+
+
+async def _lesson_log_id(db_session, lesson_id: int) -> int:
+    return await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(SchedulerLessonLogV1.lesson_id == lesson_id)
+    )
+
+
+async def _other_teacher_assignment(db_session, school: dict) -> tuple:
+    other = await create_teacher_profile(
+        db_session, organization_id=school["org_id"], name="Prof. Outro"
+    )
+    assignment = CurricularAssignment(
+        organization_id=school["org_id"],
+        school_year_id=school["seed"].year.id,
+        class_id=school["class_sede"].id,
+        subject_id=school["subject_own"].id,
+        teacher_id=other.id,
+    )
+    db_session.add(assignment)
+    await db_session.flush()
+    return other, assignment
 
 
 async def test_substitute_candidate_without_travel_time_is_excluded(db_session):
@@ -1111,3 +1601,128 @@ async def test_substitute_candidate_with_two_building_switches_is_excluded(db_se
 
     assert candidate["eligible"] is False
     assert "travel" in {row["code"] for row in candidate["exclusions"]}
+
+
+async def test_substitute_candidate_overlapping_active_substitution_in_other_building_is_excluded(
+    db_session,
+):
+    school = await _travel_school(db_session, key="travel-active-overlap")
+    school["db"] = db_session
+    school["date"] = MONDAY
+    school["own_lessons"] = []
+    school["occurrence"] = _local_interval(MONDAY, time(11, 30), time(12, 30))
+    school["seed"].class_.building_id = school["sede"].id
+    school["occurrence_room_id"] = school["room_sede"].id
+    await db_session.flush()
+    _sede_version, _sede_slots = await _add_grid(
+        db_session,
+        school["org_id"],
+        school["sede"].id,
+        {"proposed": (0, time(11, 30), time(12, 30))},
+    )
+    _polo_version, polo_slots = await _add_grid(
+        db_session,
+        school["org_id"],
+        school["polo"].id,
+        {"block": (0, time(11, 0), time(12, 0))},
+    )
+    _other, assignment_other = await _other_teacher_assignment(db_session, school)
+    source_start, source_end = _local_interval(MONDAY, time(14, 0), time(15, 0))
+    source_lesson = await add_lesson(
+        db_session,
+        school["seed"],
+        school["version"],
+        stable_key="source",
+        school_date=MONDAY,
+        start=source_start,
+        end=source_end,
+        room_id=school["room_sede"].id,
+        assignment_id=assignment_other.id,
+    )
+    await record_lesson_log(
+        db_session,
+        school["org_id"],
+        membership_id=school["seed"].membership.id,
+        lesson_id=source_lesson.id,
+        status="OCCURRENCE",
+        summary="Aula substituída.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    source_log_id = await _lesson_log_id(db_session, source_lesson.id)
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=school["org_id"],
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=source_log_id,
+            substitute_curricular_assignment_id=school["assignment_own"].id,
+            date=MONDAY,
+            timeslot_id=polo_slots["block"].id,
+            room_id=school["room_polo"].id,
+            class_id=school["class_sede"].id,
+            teacher_id=school["candidate"].id,
+            subject_id=school["subject_own"].id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.flush()
+    occurrence_lesson, _own_lessons = await _create_occurrence(school)
+
+    _item, candidate = await _diagnose_occurrence(school, occurrence_lesson)
+
+    assert candidate["eligible"] is False
+    assert {row["code"] for row in candidate["exclusions"]} == {"operational_conflict"}
+
+
+async def test_substitute_candidate_ignores_replaced_planned_lesson_in_other_building(db_session):
+    school = await _travel_school(db_session, key="travel-replaced")
+    school["db"] = db_session
+    school["date"] = MONDAY
+    school["own_lessons"] = [_local_interval(MONDAY, time(9, 0), time(10, 0))]
+    school["occurrence"] = _local_interval(MONDAY, time(10, 15), time(11, 15))
+    _sede_version, sede_slots = await _add_grid(
+        db_session,
+        school["org_id"],
+        school["sede"].id,
+        {"own": (0, time(9, 0), time(10, 0))},
+    )
+    occurrence_lesson, own_lessons = await _create_occurrence(school)
+    await record_lesson_log(
+        db_session,
+        school["org_id"],
+        membership_id=school["seed"].membership.id,
+        lesson_id=own_lessons[0].id,
+        status="OCCURRENCE",
+        summary="Substituída por outro docente.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    own_log_id = await _lesson_log_id(db_session, own_lessons[0].id)
+    other, assignment_other = await _other_teacher_assignment(db_session, school)
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=school["org_id"],
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=own_log_id,
+            substitute_curricular_assignment_id=assignment_other.id,
+            date=MONDAY,
+            timeslot_id=sede_slots["own"].id,
+            room_id=school["room_sede"].id,
+            class_id=school["class_sede"].id,
+            teacher_id=other.id,
+            subject_id=school["subject_own"].id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.flush()
+
+    _item, candidate = await _diagnose_occurrence(school, occurrence_lesson)
+
+    assert candidate["eligible"] is True
+    assert candidate["exclusions"] == []

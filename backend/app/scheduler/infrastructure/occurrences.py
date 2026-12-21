@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -1317,6 +1317,28 @@ async def _travel_rule_settings(
         return travel_minutes, None
 
 
+def _lesson_has_active_substitution(organization_id: int):
+    """A lesson replaced by an active substitute block no longer uses its teacher."""
+    return exists(
+        select(1)
+        .select_from(models.OperationalScheduleBlock)
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id
+                == models.OperationalScheduleBlock.organization_id,
+                SchedulerLessonLogV1.id == models.OperationalScheduleBlock.source_v1_lesson_log_id,
+            ),
+        )
+        .where(
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+        )
+    )
+
+
 async def _travel_exclusions(
     db: AsyncSession,
     organization_id: int,
@@ -1325,6 +1347,8 @@ async def _travel_exclusions(
     lesson: SchedulerLessonV1,
     item: Mapping,
     zone: ZoneInfo,
+    *,
+    member_log_ids: Sequence[int],
 ) -> list[dict]:
     """Exclude a substitute whose day with this lesson breaks the travel rule (F3-R20)."""
     year, version, _ = context
@@ -1359,6 +1383,7 @@ async def _travel_exclusions(
                 LESSON_TEACHER_ID == teacher.id,
                 SchedulerLessonV1.school_date == school_date,
                 SchedulerLessonV1.id.not_in(withdrawn),
+                ~_lesson_has_active_substitution(organization_id),
             )
         )
     ).all()
@@ -1395,9 +1420,14 @@ async def _travel_exclusions(
                 models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
                 models.OperationalScheduleBlock.teacher_id == teacher.id,
                 models.OperationalScheduleBlock.date == school_date,
+                or_(
+                    models.OperationalScheduleBlock.source_v1_lesson_log_id.is_(None),
+                    models.OperationalScheduleBlock.source_v1_lesson_log_id.not_in(member_log_ids),
+                ),
             )
         )
     ).all()
+    block_placements = []
     for block, slot_start, slot_end, room_building_id in block_rows:
         building_id = room_building_id
         if building_id is None:
@@ -1408,6 +1438,7 @@ async def _travel_exclusions(
             building_id = class_building_cache[block.class_id]
         period = normalize_period(school_date, slot_start, slot_end, year.timezone)
         placements.append((period, building_id))
+        block_placements.append((period, building_id))
     proposed_building_id = await db.scalar(
         select(models.Room.building_id).where(
             models.Room.organization_id == organization_id,
@@ -1419,18 +1450,22 @@ async def _travel_exclusions(
             db, organization_id, item["class_id"], school_date
         )
     start_local, end_local = local_times(lesson, zone)
-    placements.append(
-        (
-            normalize_period(
-                school_date,
-                start_local,
-                end_local,
-                year.timezone,
-                building_id=proposed_building_id,
-            ),
-            proposed_building_id,
-        )
+    proposed_period = normalize_period(
+        school_date,
+        start_local,
+        end_local,
+        year.timezone,
+        building_id=proposed_building_id,
     )
+    if any(period.overlaps(proposed_period) for period, _building_id in block_placements):
+        return [
+            _substitution_exclusion(
+                "operational_conflict",
+                "Candidato em conflito com uma substituição já planeada.",
+                "availability",
+            )
+        ]
+    placements.append((proposed_period, proposed_building_id))
     distinct_buildings = {
         building_id for _period, building_id in placements if building_id is not None
     }
@@ -1559,9 +1594,24 @@ async def _substitute_exclusions(
                 )
             ]
         assignment = by_class[class_ids[0]]
+    member_log_ids = [
+        member["log"].id
+        for member in (
+            await _joint_members_for_keys(
+                db, organization_id, year.id, version.id, {lesson.stable_key}
+            )
+        ).get(lesson.stable_key, [])
+        if member["log"] is not None
+    ]
+    if item["id"] not in member_log_ids:
+        member_log_ids.append(item["id"])
     exclusions: list[dict] = []
     exclusions.extend(
         await _availability_exclusions(db, organization_id, teacher, lesson, item, zone)
+    )
+    withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
+        SchedulerLessonLogV1.organization_id == organization_id,
+        SchedulerLessonLogV1.withdrawn_at.is_not(None),
     )
     schedule_conflict = await db.scalar(
         select(SchedulerLessonV1.id)
@@ -1581,6 +1631,8 @@ async def _substitute_exclusions(
             SchedulerLessonV1.school_date == lesson.school_date,
             SchedulerLessonV1.starts_at < lesson.ends_at,
             lesson.starts_at < SchedulerLessonV1.ends_at,
+            SchedulerLessonV1.id.not_in(withdrawn),
+            ~_lesson_has_active_substitution(organization_id),
         )
         .limit(1)
     )
@@ -1593,19 +1645,17 @@ async def _substitute_exclusions(
             )
         )
     exclusions.extend(
-        await _travel_exclusions(db, organization_id, context, teacher, lesson, item, zone)
+        await _travel_exclusions(
+            db,
+            organization_id,
+            context,
+            teacher,
+            lesson,
+            item,
+            zone,
+            member_log_ids=member_log_ids,
+        )
     )
-    member_log_ids = [
-        member["log"].id
-        for member in (
-            await _joint_members_for_keys(
-                db, organization_id, year.id, version.id, {lesson.stable_key}
-            )
-        ).get(lesson.stable_key, [])
-        if member["log"] is not None
-    ]
-    if item["id"] not in member_log_ids:
-        member_log_ids.append(item["id"])
     block_conflict = await db.scalar(
         select(models.OperationalScheduleBlock.id)
         .where(

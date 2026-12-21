@@ -2001,8 +2001,13 @@ def _validate_availability(
             for block in visible_blocks
             if entry.scores.get((block.id, week)) != current.get((block.id, week))
         )
+        visible_ids = {block.id for block in visible_blocks}
         resulting = {
-            **{key: score for key, score in current.items() if key[1] not in entry.weeks},
+            **{
+                key: score
+                for key, score in current.items()
+                if key[1] not in entry.weeks or key[0] not in visible_ids
+            },
             **entry.scores,
         }
         if visible_blocks and not resulting:

@@ -102,8 +102,10 @@ async def _visible_timeslots_by_building(
             )
             pairs.extend((block, building.id) for block in resolved.blocks)
     else:
-        resolved = await grid_version_service.resolve_grid(db, organization_id, today)
         building_id = grid_buildings[0].id if grid_buildings else None
+        resolved = await grid_version_service.resolve_grid(
+            db, organization_id, today, building_id=building_id
+        )
         pairs.extend((block, building_id) for block in resolved.blocks)
     pairs.sort(key=lambda item: (item[0].day_of_week, item[0].start_time, item[0].id))
     return pairs
