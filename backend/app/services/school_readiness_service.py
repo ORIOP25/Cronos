@@ -10,7 +10,6 @@ from sqlalchemy.orm import aliased
 from app import models, schemas
 from app.models import ScheduleGenerationStrategy
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
-from app.services.scheduler_state_service import SchedulerStateService
 
 COURSES_ROUTE = "/courses"
 ROOMS_ROUTE = "/rooms"
@@ -401,6 +400,15 @@ class SchoolReadinessService:
             .correlate(link_alias, class_alias)
         )
 
+        active_school_year_id = (
+            select(models.SchedulerSchoolYear.id)
+            .where(
+                models.SchedulerSchoolYear.organization_id == organization_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
         facts_query = select(
             exists(
                 select(1).where(
@@ -441,6 +449,7 @@ class SchoolReadinessService:
                 .where(compatible_link & possible_timeslot)
             ).label("teacher_availability"),
             joint_invalid.label("joint_invalid"),
+            active_school_year_id.label("active_school_year_id"),
         )
         facts = (await self._db.execute(facts_query)).one()._mapping
 
@@ -479,10 +488,8 @@ class SchoolReadinessService:
 
         fingerprint = None
         if depth == len(STEPS_METADATA):
-            active_school_year = await SchedulerStateService(self._db).get_active_school_year(
-                organization_id
-            )
-            if active_school_year is None:
+            active_school_year_id = facts["active_school_year_id"]
+            if active_school_year_id is None:
                 return self._build_response(
                     depth,
                     [
@@ -500,7 +507,7 @@ class SchoolReadinessService:
                 fingerprint = (
                     await SchedulerFingerprintService(self._db).generation_input_fingerprint(
                         organization_id=organization_id,
-                        school_year_id=active_school_year.id,
+                        school_year_id=active_school_year_id,
                         strategy=ScheduleGenerationStrategy.COMPLETE_GENERATION,
                     )
                 ).value
