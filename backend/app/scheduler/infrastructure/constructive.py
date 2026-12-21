@@ -80,7 +80,8 @@ from app.scheduler.domain.priority_value import (
 from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
 from app.scheduler.domain.travel import (
     option_building,
-    travel_intervals_for_placements,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
     travel_violation_for_placements,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -883,7 +884,7 @@ class _ConstructionPass:
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
-            extra_occupied=travel_intervals_for_placements(self.snapshot, placements),
+            extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )
 
     def open_rooms(
@@ -932,11 +933,6 @@ class _ConstructionPass:
             teacher_day = [*self.teacher_day_buildings[teacher_key]]
             if pending:
                 teacher_day.extend(self.preview_buildings)
-            teacher_intervals = [
-                *(_local_interval(occupied) for occupied in booked(teacher_key)),
-                _local_interval(period),
-            ]
-            waived = self.snapshot.lunch_waived(assignment.teacher_id, school_date)
             allowed = []
             for room in rooms:
                 trial = [
@@ -945,19 +941,8 @@ class _ConstructionPass:
                 ]
                 if travel_violation_for_placements(self.snapshot, trial) is not None:
                     continue
-                if (
-                    lunch_rule is not None
-                    and not waived
-                    and (
-                        continuous_break_minutes(
-                            [
-                                *teacher_intervals,
-                                *travel_intervals_for_placements(self.snapshot, trial),
-                            ],
-                            lunch_rule,
-                        )
-                        < lunch_rule.minimum_minutes
-                    )
+                if not teacher_day_lunch_complies(
+                    self.snapshot, assignment.teacher_id, school_date, trial
                 ):
                     continue
                 allowed.append(room)

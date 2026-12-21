@@ -19,6 +19,7 @@ from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
     PlanningSnapshot,
+    ScheduledLesson,
     incomplete_class_ids,
 )
 from app.scheduler.domain.candidate_validation import ValidationViolationCode, lesson_violations
@@ -33,6 +34,7 @@ from app.scheduler.domain.teacher_presence import impossible_presence_teacher_id
 from app.scheduler.domain.travel import (
     lesson_building,
     option_building,
+    teacher_day_lunch_complies,
     travel_violation_for_placements,
 )
 
@@ -359,27 +361,30 @@ def _travel_blocked_unplaced(
     periods: tuple[Period, ...],
     assignment: Assignment,
 ) -> bool:
-    """True when a free eligible period exists that only the travel rule rules out."""
+    """True when a free eligible period exists that only travel or travel-lunch rules out."""
     eligible = eligible_periods(snapshot, assignment, periods)
     if not eligible:
         return False
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    teacher_day: dict[date, list[tuple[Period, int | None]]] = defaultdict(list)
+    lessons_by_day: dict[date, list[ScheduledLesson]] = defaultdict(list)
+    teacher_days: dict[date, list[tuple[Period, int | None]]] = defaultdict(list)
     for lesson in candidate.lessons:
+        lessons_by_day[lesson.period.school_date].append(lesson)
         owner = assignments.get(lesson.assignment_id)
         if owner is None:
             continue
         teacher_id = lesson.teacher_id or owner.teacher_id
         if teacher_id == assignment.teacher_id:
-            teacher_day[lesson.period.school_date].append(
+            teacher_days[lesson.period.school_date].append(
                 (lesson.period, lesson_building(snapshot, lesson))
             )
     opportunities = 0
     for period in eligible:
         day = period.school_date
+        day_lessons = lessons_by_day.get(day, ())
         free = True
-        for lesson in candidate.lessons:
-            if lesson.period.school_date != day or not period.overlaps(lesson.period):
+        for lesson in day_lessons:
+            if not period.overlaps(lesson.period):
                 continue
             owner = assignments.get(lesson.assignment_id)
             teacher_id = lesson.teacher_id or (owner.teacher_id if owner is not None else None)
@@ -394,22 +399,26 @@ def _travel_blocked_unplaced(
             room_id
             for room_id in available_rooms(snapshot, assignment, period)
             if not any(
-                lesson.room_id == room_id
-                and lesson.period.school_date == day
-                and period.overlaps(lesson.period)
-                for lesson in candidate.lessons
+                lesson.room_id == room_id and period.overlaps(lesson.period)
+                for lesson in day_lessons
             )
         ]
         if not rooms:
             continue
-        existing = teacher_day.get(day, [])
-        if any(
-            travel_violation_for_placements(
-                snapshot, [*existing, (period, option_building(snapshot, assignment, room, period))]
-            )
-            is None
-            for room in rooms
-        ):
+        existing = teacher_days.get(day, [])
+        for room in rooms:
+            trial = [*existing, (period, option_building(snapshot, assignment, room, period))]
+            if travel_violation_for_placements(snapshot, trial) is not None:
+                continue
+            if not teacher_day_lunch_complies(snapshot, assignment.teacher_id, day, trial):
+                if not teacher_day_lunch_complies(
+                    snapshot,
+                    assignment.teacher_id,
+                    day,
+                    [(day_period, None) for day_period, _building in trial],
+                ):
+                    return False
+                continue
             return False
         opportunities += 1
     return opportunities > 0

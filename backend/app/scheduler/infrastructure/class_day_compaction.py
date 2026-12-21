@@ -34,7 +34,8 @@ from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_co
 from app.scheduler.domain.travel import (
     lesson_building,
     option_building,
-    travel_intervals_for_placements,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
     travel_violation_for_placements,
 )
 from app.scheduler.infrastructure.construction_support import _slots_by_day
@@ -284,14 +285,14 @@ class _Compaction:
         new_interval: tuple[int, int],
         placements=(),
     ) -> bool:
+        if kind == TEACHER:
+            return teacher_day_lunch_complies(
+                self._snapshot, identity, lesson.period.school_date, placements
+            )
         rule = self._snapshot.lunch_rule
-        if rule is None or (
-            kind == TEACHER and self._snapshot.lunch_waived(identity, lesson.period.school_date)
-        ):
+        if rule is None:
             return True
         intervals = self._intervals_after(kind, identity, lesson, new_interval)
-        if kind == TEACHER:
-            intervals = [*intervals, *travel_intervals_for_placements(self._snapshot, placements)]
         return continuous_break_minutes(intervals, rule) >= rule.minimum_minutes
 
     def _presence_kept(
@@ -322,7 +323,7 @@ class _Compaction:
             lunch_rule=self._snapshot.lunch_rule,
             grid_slots=grid,
             own_lunch=self._snapshot.teacher_lunch_intervals(teacher_id, school_date),
-            extra_occupied=travel_intervals_for_placements(self._snapshot, placements),
+            extra_occupied_options=travel_options_for_placements(self._snapshot, placements),
         )
 
     def _free_room(self, lesson: ScheduledLesson, assignment: Assignment, period) -> int | None:

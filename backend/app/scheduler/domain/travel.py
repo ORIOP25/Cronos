@@ -9,11 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, time
 from itertools import pairwise
 
 from app.scheduler.domain.calendar import Period
-from app.scheduler.domain.candidate import Assignment, PlanningSnapshot, ScheduledLesson
+from app.scheduler.domain.candidate import (
+    Assignment,
+    PlanningSnapshot,
+    ScheduledLesson,
+    continuous_break_minutes,
+)
 
 
 def option_building(
@@ -93,21 +98,104 @@ def travel_violation_for_placements(
 def travel_intervals_for_placements(
     snapshot: PlanningSnapshot, placements: Sequence[tuple[Period, int | None]]
 ) -> tuple[tuple[int, int], ...]:
-    """Local-minute intervals occupied by travel between buildings on one day."""
+    """Default (earliest) travel placement intervals for one teacher day."""
+    return travel_options_for_placements(snapshot, placements)[0]
+
+
+def travel_options_for_placements(
+    snapshot: PlanningSnapshot, placements: Sequence[tuple[Period, int | None]]
+) -> tuple[tuple[tuple[int, int], ...], ...]:
+    """Candidate travel placements for one teacher day (F3-D14, F3-R03).
+
+    A valid single switch allows travel right after the previous lesson or right
+    before the next one, so lunch may come before or after the trip. Days without
+    a valid switch keep no occupied interval: a short gap already raises a travel
+    violation and must not also shrink the lunch break.
+    """
     minutes = snapshot.travel_minutes
     if minutes <= 0:
-        return ()
+        return ((),)
     known = _ordered_known(placements)
-    intervals: list[tuple[int, int]] = []
-    for (previous, previous_building), (following, following_building) in pairwise(known):
-        if previous_building == following_building:
-            continue
-        if _switch_gap_minutes(previous, following) < 0:
-            continue
-        end = previous.end_local
-        start_minute = end.hour * 60 + end.minute
-        intervals.append((start_minute, start_minute + minutes))
-    return tuple(intervals)
+    switches = [
+        (previous, following)
+        for (previous, previous_building), (following, following_building) in pairwise(known)
+        if previous_building != following_building
+    ]
+    if len(switches) != 1:
+        return ((),)
+    previous, following = switches[0]
+    if _switch_gap_minutes(previous, following) < minutes:
+        return ((),)
+    early = _minute_of_day(previous.end_local)
+    late = _minute_of_day(following.start_local) - minutes
+    options = [((early, early + minutes),)]
+    if late != early:
+        options.append(((late, late + minutes),))
+    return tuple(options)
+
+
+def _interval_free(intervals: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return all(not (left < end and start < right) for left, right in intervals)
+
+
+def teacher_day_lunch_complies(
+    snapshot: PlanningSnapshot,
+    teacher_id: int,
+    school_date: date,
+    placements: Sequence[tuple[Period, int | None]],
+) -> bool:
+    """True when the teacher's day keeps a valid lunch under the school or own-lunch rule.
+
+    Standard days require a continuous free window alongside at least one valid travel
+    placement. Own-lunch days keep the teacher's chosen interval whole: it must be clear
+    of every lesson and of at least one travel placement (W18, F3-R03).
+    """
+    rule = snapshot.lunch_rule
+    if rule is None or teacher_id in snapshot.lunch_dispensed_teacher_ids:
+        return True
+    day = [placement for placement in placements if placement[0].school_date == school_date]
+    lessons = [
+        (_minute_of_day(period.start_local), _minute_of_day(period.end_local))
+        for period, _building in day
+    ]
+    options = travel_options_for_placements(snapshot, day)
+    if (teacher_id, school_date) in snapshot.teacher_lunch_days:
+        if options == ((),):
+            return True
+        own = snapshot.teacher_lunch_intervals(teacher_id, school_date)
+        if not own:
+            return True
+        return any(
+            _interval_free(lessons, start, end)
+            and any(_interval_free(option, start, end) for option in options)
+            for start, end in own
+        )
+    return any(
+        continuous_break_minutes([*lessons, *option], rule) >= rule.minimum_minutes
+        for option in options
+    )
+
+
+def rooms_in_current_building(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    rooms: Sequence[int],
+    current_room: int,
+) -> tuple[int, ...]:
+    """Eligible rooms restricted to the current building when the class has no building.
+
+    Without a class building on the date, two rooms of different buildings would let a
+    room change move the lesson between buildings and create a travel conflict (F3-R03).
+    """
+    ordered = tuple(rooms)
+    if snapshot.class_building_on(assignment.class_ids[0], period.school_date) is not None:
+        return ordered
+    if len({snapshot.room_building.get(room_id) for room_id in ordered}) <= 1:
+        return ordered
+    building = snapshot.room_building.get(current_room)
+    pinned = tuple(room for room in ordered if snapshot.room_building.get(room) == building)
+    return pinned or ordered
 
 
 def pair_breaks_lunch(snapshot: PlanningSnapshot, earlier: Period, later: Period) -> bool:
@@ -211,24 +299,10 @@ def day_travel_violation(
 def travel_occupied_options(
     snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
 ) -> tuple[tuple[tuple[int, int], ...], ...]:
-    """Candidate travel placements for one teacher day (F3-D14, F3-R03).
-
-    A valid single switch allows travel right after the previous lesson or right
-    before the next one, so lunch may come before or after the trip. Days without
-    a valid switch keep no occupied interval: a short gap already raises a travel
-    violation and must not also shrink the lunch break.
-    """
-    minutes = snapshot.travel_minutes
-    switches = building_switches(snapshot, lessons)
-    if minutes <= 0 or len(switches) != 1 or switches[0].gap_minutes < minutes:
-        return ((),)
-    switch = switches[0]
-    early = _minute_of_day(switch.previous.period.end_local)
-    late = _minute_of_day(switch.following.period.start_local) - minutes
-    options = [((early, early + minutes),)]
-    if late != early:
-        options.append(((late, late + minutes),))
-    return tuple(options)
+    """Candidate travel placements for one teacher day (F3-D14, F3-R03)."""
+    return travel_options_for_placements(
+        snapshot, [(lesson.period, lesson_building(snapshot, lesson)) for lesson in lessons]
+    )
 
 
 def travel_occupied_intervals(

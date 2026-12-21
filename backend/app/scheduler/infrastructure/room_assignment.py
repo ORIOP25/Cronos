@@ -34,6 +34,7 @@ from app.scheduler.domain.home_rooms import (
     room_choice_costs,
 )
 from app.scheduler.domain.recovery import RecoveryPolicy
+from app.scheduler.domain.travel import rooms_in_current_building
 
 PositionKey = tuple[int, datetime, datetime]
 
@@ -206,10 +207,18 @@ def _choose_rooms(
         allowed = rooms_for(context.snapshot, assignment, row.period)
         date_rooms[row.lesson_id] = allowed
         domains[row.lesson_id] = sorted(
-            {
-                *available_rooms(context.snapshot, assignment, row.period),
-                *(room for room in (row.room_id,) if room in allowed),
-            }
+            rooms_in_current_building(
+                context.snapshot,
+                assignment,
+                row.period,
+                sorted(
+                    {
+                        *available_rooms(context.snapshot, assignment, row.period),
+                        *(room for room in (row.room_id,) if room in allowed),
+                    }
+                ),
+                row.room_id,
+            )
         )
     claims = ForeignClaims.of(
         context.homes,

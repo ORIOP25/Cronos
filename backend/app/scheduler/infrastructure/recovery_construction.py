@@ -47,7 +47,8 @@ from app.scheduler.domain.projection import (
 )
 from app.scheduler.domain.travel import (
     option_building,
-    travel_intervals_for_placements,
+    teacher_day_lunch_complies,
+    travel_options_for_placements,
     travel_violation_for_placements,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -487,8 +488,6 @@ class _RecoveryPass:
         ):
             return ()
         teacher_day = list(self.teacher_day_buildings[teacher_key])
-        teacher_intervals = (*self.occupancy[teacher_key], _local_interval(period))
-        waived = self.snapshot.lunch_waived(assignment.teacher_id, school_date)
         allowed_rooms = []
         for room in available_rooms(self.snapshot, assignment, period):
             if any(
@@ -502,19 +501,8 @@ class _RecoveryPass:
             ]
             if travel_violation_for_placements(self.snapshot, trial) is not None:
                 continue
-            if (
-                lunch is not None
-                and not waived
-                and (
-                    continuous_break_minutes(
-                        (
-                            *teacher_intervals,
-                            *travel_intervals_for_placements(self.snapshot, trial),
-                        ),
-                        lunch,
-                    )
-                    < lunch.minimum_minutes
-                )
+            if not teacher_day_lunch_complies(
+                self.snapshot, assignment.teacher_id, school_date, trial
             ):
                 continue
             allowed_rooms.append(room)
@@ -579,11 +567,11 @@ class _RecoveryPass:
             self.snapshot.lunch_rule,
             self.grid_intervals.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
-            extra_occupied=travel_intervals_for_placements(self.snapshot, placements),
+            extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )
 
     def release_broken_days(self, retained: Sequence[_Booking]) -> None:
-        """Undo the retained lessons of a day that breaks travel or a presence rule.
+        """Undo the retained lessons of a day that breaks travel, lunch or presence.
 
         The main loop books them again, so a broken retained day cannot block a valid one.
         """
@@ -591,10 +579,10 @@ class _RecoveryPass:
         broken: set[tuple[int, date]] = set()
         for teacher_id, school_date in days:
             key = ("teacher", teacher_id, school_date)
-            if (
-                travel_violation_for_placements(self.snapshot, self.teacher_day_buildings[key])
-                is not None
-            ):
+            placements = self.teacher_day_buildings[key]
+            if travel_violation_for_placements(self.snapshot, placements) is not None:
+                broken.add((teacher_id, school_date))
+            elif not teacher_day_lunch_complies(self.snapshot, teacher_id, school_date, placements):
                 broken.add((teacher_id, school_date))
             elif teacher_id in self.minimum_teachers and not self.complies(teacher_id, school_date):
                 broken.add((teacher_id, school_date))

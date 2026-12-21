@@ -32,7 +32,7 @@ from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.serialization import candidate_digest
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
-from app.scheduler.infrastructure.placement_model import solve_placement
+from app.scheduler.infrastructure.placement_model import _lunch_cache_salt, solve_placement
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
 
@@ -767,3 +767,312 @@ def test_f3_i08_legacy_snapshot_keeps_candidate_digest_and_zero_extra_constraint
     assert candidate_digest(exact) == (
         "8edb141ba31d59a88b4feb7531988ca1d386c32e30f71db86f0847c49f865791"
     )
+
+
+# ---------------------------------------------------------------------------
+# S8 review fixes: exact travel-lunch, own lunch, cache salt, lunch-then-travel
+# ---------------------------------------------------------------------------
+
+
+def test_exact_model_forbids_three_lessons_whose_travel_leaves_no_lunch() -> None:
+    rule = LunchRule(time(12), time(14, 30), 60)
+    first = _period(MONDAY, time(11), time(12), building_id=1)
+    second = _period(MONDAY, time(13), time(13, 30), building_id=2)
+    third = _period(MONDAY, time(14), time(14, 30), building_id=2)
+    assignments = (
+        _assignment(1, class_ids=(10,), room_ids=frozenset({301}), module_id=1, minutes=60),
+        _assignment(
+            2, class_ids=(11,), room_ids=frozenset({302}), subject_id=102, module_id=2, minutes=30
+        ),
+        _assignment(
+            3, class_ids=(12,), room_ids=frozenset({303}), subject_id=103, module_id=3, minutes=30
+        ),
+    )
+    periods = (first, second, third)
+    snapshot = _snapshot(
+        assignments,
+        slots=_slots(*periods),
+        lunch_rule=rule,
+        class_building_ids={10: 1, 11: 2, 12: 2},
+        room_building={301: 1, 302: 2, 303: 2},
+        building_grid={1: 1, 2: 2},
+    )
+
+    outcome = _exact(snapshot, periods)
+
+    assert outcome.status == "INFEASIBLE"
+    assert outcome.candidate is None
+
+
+def _own_lunch_setup(
+    *, valid: bool, strategy: SchedulingStrategy = SchedulingStrategy.COMPLETE_GENERATION
+):
+    rule = LunchRule(time(12), time(14, 30), 60)
+    morning = _period(MONDAY, time(11, 15), time(12, 15), building_id=1)
+    afternoon = (
+        _period(MONDAY, time(14), time(15), building_id=2)
+        if valid
+        else _period(MONDAY, time(13, 30), time(14, 30), building_id=2)
+    )
+    periods = (morning, afternoon)
+    own_block = Unavailability(
+        UnavailableResource.TEACHER,
+        201,
+        normalize_period(MONDAY, time(12, 30), time(13, 30), TZ),
+    )
+    snapshot = _snapshot(
+        _two_building_assignments(),
+        slots=_slots(*periods),
+        strategy=strategy,
+        lunch_rule=rule,
+        teacher_lunch_days=frozenset({(201, MONDAY)}),
+        teacher_lunch_blocks=(own_block,),
+        **_building_maps(),
+    )
+    return snapshot, periods
+
+
+def test_own_lunch_with_travel_is_rejected_by_every_path_and_lunch_then_travel_accepted() -> None:
+    invalid_snapshot, invalid_periods = _own_lunch_setup(valid=False)
+
+    outcome = _exact(invalid_snapshot, invalid_periods)
+    assert outcome.status == "INFEASIBLE"
+    assert outcome.candidate is None
+    assert construct_schedule(invalid_snapshot, invalid_periods) is None
+    partial = construct_schedule(invalid_snapshot, invalid_periods, allow_partial=True)
+    assert partial is not None
+    assert validate_candidate(invalid_snapshot, partial).valid
+    assert _lesson_starts(partial) == [(1, time(11, 15))]
+    recovery, recovery_periods = _own_lunch_setup(
+        valid=False, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
+    )
+    assert construct_recovery(recovery, recovery_periods, deadline=monotonic() + 10) is None
+
+    valid_snapshot, valid_periods = _own_lunch_setup(valid=True)
+    constructed = construct_schedule(valid_snapshot, valid_periods)
+    assert constructed is not None
+    assert validate_candidate(valid_snapshot, constructed).valid
+    assert _lesson_starts(constructed) == [(1, time(11, 15)), (2, time(14))]
+    exact = _exact(valid_snapshot, valid_periods)
+    assert exact.status == "COMPLETE"
+    assert exact.candidate is not None
+    assert validate_candidate(valid_snapshot, exact.candidate).valid
+    recovery_valid, recovery_valid_periods = _own_lunch_setup(
+        valid=True, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
+    )
+    recovered = construct_recovery(
+        recovery_valid, recovery_valid_periods, deadline=monotonic() + 10
+    )
+    assert recovered is not None
+    assert validate_candidate(recovery_valid, recovered).valid
+    assert _lesson_starts(recovered) == [(1, time(11, 15)), (2, time(14))]
+
+
+def _own_lunch_compaction_snapshot():
+    hours = (9, 10, 11, 12, 13, 14, 15)
+    period = {hour: normalize_period(MONDAY, time(hour), time(hour + 1), TZ) for hour in hours}
+    assignments = (
+        _assignment(1, class_ids=(1,), teacher_id=201, room_ids=frozenset({102}), module_id=1),
+        _assignment(2, class_ids=(1,), teacher_id=202, room_ids=frozenset({101}), module_id=2),
+        _assignment(3, class_ids=(2,), teacher_id=202, room_ids=frozenset({202}), module_id=3),
+    )
+    protected = _lesson(1, 1, period[15], room_id=102, module_id=1)
+    candidate = CandidateSchedule(
+        (
+            protected,
+            _lesson(2, 2, period[9], room_id=101, module_id=2),
+            _lesson(3, 3, period[13], room_id=202, module_id=3),
+        )
+    )
+    own_block = Unavailability(
+        UnavailableResource.TEACHER,
+        202,
+        normalize_period(MONDAY, time(12), time(13), TZ),
+    )
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=MONDAY,
+        preferred_end_date=MONDAY,
+        hard_end_date=MONDAY,
+        timezone_name=TZ,
+        grid_slots=tuple(GridSlot(0, time(hour), time(hour + 1)) for hour in hours),
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(),
+        protected_lessons=(protected,),
+        lunch_rule=LunchRule(time(12), time(14, 30), 60),
+        teacher_lunch_days=frozenset({(202, MONDAY)}),
+        teacher_lunch_blocks=(own_block,),
+        class_building_ids={1: 1, 2: 2},
+        room_building={101: 1, 102: 1, 202: 2},
+        building_grid={1: 1, 2: 2},
+    )
+    return snapshot, candidate
+
+
+def test_compaction_rejects_own_lunch_travel_move_and_accepts_valid_one() -> None:
+    snapshot, candidate = _own_lunch_compaction_snapshot()
+    assert validate_candidate(snapshot, candidate).valid
+
+    result = compact_class_days(snapshot, candidate, PriorityWeights(dict(DEFAULT_LEVELS)))
+
+    assert validate_candidate(snapshot, result).valid
+    by_id = {row.lesson_id: row for row in result.lessons}
+    assert by_id[2].period.start_local == time(10)
+    assert by_id[1].period.start_local == time(15)
+
+
+def _lunch_then_travel_setup(
+    *, strategy: SchedulingStrategy = SchedulingStrategy.COMPLETE_GENERATION
+):
+    rule = LunchRule(time(12), time(13), 60)
+    morning = _period(MONDAY, time(11), time(12), building_id=1)
+    afternoon = _period(MONDAY, time(13, 30), time(14, 30), building_id=2)
+    periods = (morning, afternoon)
+    snapshot = _snapshot(
+        _two_building_assignments(),
+        slots=_slots(*periods),
+        strategy=strategy,
+        lunch_rule=rule,
+        **_building_maps(),
+    )
+    return snapshot, periods
+
+
+def test_lunch_then_travel_is_accepted_by_construction_recovery_and_exact() -> None:
+    snapshot, periods = _lunch_then_travel_setup()
+
+    constructed = construct_schedule(snapshot, periods)
+    assert constructed is not None
+    assert validate_candidate(snapshot, constructed).valid
+    assert _lesson_starts(constructed) == [(1, time(11)), (2, time(13, 30))]
+    outcome = _exact(snapshot, periods)
+    assert outcome.status == "COMPLETE"
+    assert outcome.candidate is not None
+    assert validate_candidate(snapshot, outcome.candidate).valid
+    assert _lesson_starts(outcome.candidate) == [(1, time(11)), (2, time(13, 30))]
+    recovery_snapshot, recovery_periods = _lunch_then_travel_setup(
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
+    )
+    recovered = construct_recovery(recovery_snapshot, recovery_periods, deadline=monotonic() + 10)
+    assert recovered is not None
+    assert validate_candidate(recovery_snapshot, recovered).valid
+    assert _lesson_starts(recovered) == [(1, time(11)), (2, time(13, 30))]
+
+
+def _lunch_then_travel_compaction_snapshot():
+    grid = tuple(GridSlot(0, time(hour), time(hour + 1)) for hour in (9, 10, 11, 12)) + (
+        GridSlot(0, time(13, 30), time(14, 30)),
+    )
+    start = normalize_period(MONDAY, time(9), time(10), TZ)
+    noon = normalize_period(MONDAY, time(13, 30), time(14, 30), TZ)
+    assignments = (
+        _assignment(1, class_ids=(1,), teacher_id=201, room_ids=frozenset({102}), module_id=1),
+        _assignment(2, class_ids=(1,), teacher_id=202, room_ids=frozenset({101}), module_id=2),
+        _assignment(3, class_ids=(2,), teacher_id=202, room_ids=frozenset({202}), module_id=3),
+    )
+    protected = _lesson(1, 1, noon, room_id=102, module_id=1)
+    candidate = CandidateSchedule(
+        (
+            protected,
+            _lesson(2, 2, start, room_id=101, module_id=2),
+            _lesson(3, 3, noon, room_id=202, module_id=3),
+        )
+    )
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=MONDAY,
+        preferred_end_date=MONDAY,
+        hard_end_date=MONDAY,
+        timezone_name=TZ,
+        grid_slots=grid,
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(),
+        protected_lessons=(protected,),
+        lunch_rule=LunchRule(time(12), time(13), 60),
+        class_building_ids={1: 1, 2: 2},
+        room_building={101: 1, 102: 1, 202: 2},
+        building_grid={1: 1, 2: 2},
+    )
+    return snapshot, candidate
+
+
+def test_compaction_accepts_lunch_then_travel_move() -> None:
+    snapshot, candidate = _lunch_then_travel_compaction_snapshot()
+    assert validate_candidate(snapshot, candidate).valid
+
+    result = compact_class_days(snapshot, candidate, PriorityWeights(dict(DEFAULT_LEVELS)))
+
+    assert validate_candidate(snapshot, result).valid
+    by_id = {row.lesson_id: row for row in result.lessons}
+    assert by_id[2].period.start_local == time(11)
+
+
+def test_lunch_cache_salt_includes_class_building_days() -> None:
+    when = _period(WEDNESDAY, time(9), time(10), building_id=1)
+    assignment = _assignment(1, class_ids=(10,), room_ids=frozenset({301}))
+    without = _snapshot(
+        (assignment,),
+        slots=_slots(when),
+        class_building_ids={10: 1},
+        room_building={301: 1},
+        building_grid={1: 1},
+    )
+    with_rule = _snapshot(
+        (assignment,),
+        slots=_slots(when),
+        class_building_ids={10: 1},
+        class_building_days=(ClassBuildingDayRule(10, 2, 2, valid_from=CUTOFF_WEDNESDAY),),
+        room_building={301: 1},
+        building_grid={1: 1},
+    )
+
+    assert _lunch_cache_salt(without, "salt") != _lunch_cache_salt(with_rule, "salt")
+
+
+def test_unplaced_cause_recognizes_travel_lunch_block() -> None:
+    rule = LunchRule(time(12), time(14, 30), 60)
+    morning = _period(MONDAY, time(11, 25), time(12, 25), building_id=1)
+    afternoon = _period(MONDAY, time(13, 30), time(14, 30), building_id=2)
+    periods = (morning, afternoon)
+    snapshot = _snapshot(
+        _two_building_assignments(),
+        slots=_slots(*periods),
+        lunch_rule=rule,
+        **_building_maps(),
+    )
+
+    candidate = construct_schedule(snapshot, periods, allow_partial=True)
+
+    assert candidate is not None
+    assert validate_candidate(snapshot, candidate).valid
+    assert _lesson_starts(candidate) == [(1, time(11, 25))]
+    assert [(row.assignment_id, row.module_id) for row in candidate.unplaced] == [(2, 2)]
+    causes = unplaced_cause_map(snapshot, candidate, periods)
+    assert causes[(2, 2)] is DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
+
+
+def test_single_building_unplaced_module_is_not_a_travel_cause() -> None:
+    when = _period(MONDAY, time(9), time(10))
+    assignments = (
+        _assignment(1, class_ids=(10,), teacher_id=201, room_ids=frozenset({301}), module_id=1),
+        _assignment(
+            2,
+            class_ids=(11,),
+            teacher_id=201,
+            room_ids=frozenset({302}),
+            subject_id=102,
+            module_id=2,
+        ),
+    )
+    snapshot = _snapshot(assignments, slots=(GridSlot(0, time(9), time(10)),))
+
+    candidate = construct_schedule(snapshot, (when,), allow_partial=True)
+
+    assert candidate is not None
+    assert validate_candidate(snapshot, candidate).valid
+    causes = unplaced_cause_map(snapshot, candidate, (when,))
+    assert DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS not in causes.values()
