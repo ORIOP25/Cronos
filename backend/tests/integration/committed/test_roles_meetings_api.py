@@ -1374,6 +1374,166 @@ async def test_meeting_affects_active_substitute_block_of_participating_teacher(
     assert stored_log.withdrawn_at is not None
 
 
+async def _seed_active_substitution(db_session, *, suffix: str) -> dict:
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id=f"{suffix}_admin", clerk_org_id=f"{suffix}_org"
+    )
+    headers = {"Authorization": f"Bearer test_{suffix}_admin"}
+    future_date = date.today() + timedelta(days=30)
+    timeslot = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=future_date.weekday(),
+        start_time=time(10),
+        end_time=time(11),
+    )
+    db_session.add(timeslot)
+    await db_session.flush()
+    substitute = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name=f"Prof. Substituto {suffix}"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    start = datetime_on(future_date, time(10), LISBON)
+    original = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key=f"{suffix}-original",
+        school_date=future_date,
+        start=start,
+        end=start + timedelta(hours=1),
+    )
+    substitute_assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=seed.subject.id,
+        teacher_id=substitute.id,
+    )
+    db_session.add(substitute_assignment)
+    await db_session.flush()
+    now = datetime.now(UTC)
+    source_log = SchedulerLessonLogV1(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        lesson_id=original.id,
+        status="OCCURRENCE",
+        decision="SUBSTITUTED",
+        decided_at=now,
+        decided_by_membership_id=seed.membership.id,
+        logged_by_membership_id=seed.membership.id,
+        logged_at=now,
+        revision=1,
+        notes="Substituição planeada",
+        created_at=now,
+        updated_at=now,
+    )
+    db_session.add(source_log)
+    await db_session.flush()
+    block = models.OperationalScheduleBlock(
+        organization_id=seed.organization.id,
+        source_occurrence_revision=1,
+        origin_kind=models.OperationalBlockOrigin.V1,
+        source_v1_lesson_log_id=source_log.id,
+        substitute_curricular_assignment_id=substitute_assignment.id,
+        date=future_date,
+        timeslot_id=timeslot.id,
+        room_id=seed.room.id,
+        class_id=seed.class_.id,
+        teacher_id=substitute.id,
+        subject_id=seed.subject.id,
+        module_id=seed.module.id,
+        status=models.OperationalBlockStatus.ACTIVE,
+        execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        created_by_membership_id=seed.membership.id,
+        created_at=now,
+    )
+    db_session.add(block)
+    await db_session.flush()
+    data = {
+        "headers": headers,
+        "original_teacher_id": seed.assignment.teacher_id,
+        "substitute_id": substitute.id,
+        "future_date": future_date,
+        "original_id": original.id,
+        "block_id": block.id,
+        "source_log_id": source_log.id,
+    }
+    await db_session.commit()
+    return data
+
+
+async def test_meeting_ignores_a_lesson_covered_by_a_non_participant_substitute(
+    async_client: AsyncClient, db_session
+):
+    ctx = await _seed_active_substitution(db_session, suffix="meeting_block_guard")
+    payload = {
+        "title": "Reunião do professor ausente",
+        "date": ctx["future_date"].isoformat(),
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [ctx["original_teacher_id"]],
+    }
+    preview = await async_client.post(
+        f"{API}/meetings/preview",
+        json={"operation": "create", **payload},
+        headers=ctx["headers"],
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["requires_confirmation"] is False
+    assert preview_data["affected_lessons"] == []
+
+    created = await async_client.post(f"{API}/meetings", json=payload, headers=ctx["headers"])
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    stored_block = await db_session.get(models.OperationalScheduleBlock, ctx["block_id"])
+    assert stored_block.status == models.OperationalBlockStatus.ACTIVE
+    assert stored_block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
+    assert stored_block.cancelled_at is None
+    stored_log = await db_session.get(SchedulerLessonLogV1, ctx["source_log_id"])
+    assert stored_log.decision == "SUBSTITUTED"
+    assert stored_log.withdrawn_at is None
+
+
+async def test_meeting_lists_substituted_lesson_once_when_both_teachers_participate(
+    async_client: AsyncClient, db_session
+):
+    ctx = await _seed_active_substitution(db_session, suffix="meeting_block_both")
+    payload = {
+        "title": "Reunião com ambos",
+        "date": ctx["future_date"].isoformat(),
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [ctx["original_teacher_id"], ctx["substitute_id"]],
+    }
+    preview = await async_client.post(
+        f"{API}/meetings/preview",
+        json={"operation": "create", **payload},
+        headers=ctx["headers"],
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["requires_confirmation"] is True
+    assert [row["lesson_id"] for row in preview_data["affected_lessons"]] == [ctx["original_id"]]
+
+    created = await async_client.post(
+        f"{API}/meetings",
+        json={**payload, "confirmation_fingerprint": preview_data["confirmation_fingerprint"]},
+        headers=ctx["headers"],
+    )
+    assert created.status_code == 201, created.text
+    db_session.expire_all()
+    stored_block = await db_session.get(models.OperationalScheduleBlock, ctx["block_id"])
+    assert stored_block.status == models.OperationalBlockStatus.CANCELLED
+    stored_log = await db_session.get(SchedulerLessonLogV1, ctx["source_log_id"])
+    assert stored_log.decision == "GAP"
+    assert stored_log.withdrawn_at is not None
+
+
 async def test_meeting_all_clears_stored_participant_links_on_create_and_update(
     async_client: AsyncClient, db_session, clerk_admin_headers: dict
 ):

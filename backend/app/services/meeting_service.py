@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app import models, schemas
 from app.core.exceptions import AppError
@@ -341,6 +342,23 @@ async def _compute_impact(
         )
         .exists()
     )
+    substitute_log = aliased(SchedulerLessonLogV1)
+    active_substitute = (
+        select(models.OperationalScheduleBlock.id)
+        .select_from(models.OperationalScheduleBlock)
+        .join(
+            substitute_log,
+            (substitute_log.organization_id == models.OperationalScheduleBlock.organization_id)
+            & (substitute_log.id == models.OperationalScheduleBlock.source_v1_lesson_log_id),
+        )
+        .where(
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+            substitute_log.organization_id == organization_id,
+            substitute_log.lesson_id == SchedulerLessonV1.id,
+        )
+        .exists()
+    )
     lessons_query = (
         select(
             SchedulerLessonV1,
@@ -389,6 +407,7 @@ async def _compute_impact(
             SchedulerLessonLogV1.withdrawn_at.is_(None),
             (SchedulerLessonLogV1.id.is_(None) | (SchedulerLessonLogV1.status != "COMPLETED")),
             ~given_substitute,
+            ~active_substitute,
         )
     )
     if meeting_date == today:
