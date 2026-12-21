@@ -32,6 +32,7 @@ from app.services import (
     joint_lesson_service,
     opening_hours_service,
     resource_removal,
+    role_service,
 )
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
@@ -469,6 +470,11 @@ async def update_class_in_course(
             detail="The class end year must be greater than its start year.",
         )
 
+    if update_data.get("director_teacher_id") is not None:
+        await role_service.resolve_active_teacher_id(
+            db, organization_id, update_data["director_teacher_id"]
+        )
+
     home_room_id = update_data.get("home_room_id")
     if home_room_id is not None:
         home_room = await _active_room_of_school(db, home_room_id, organization_id)
@@ -744,6 +750,7 @@ async def get_class_full_details(db: AsyncSession, class_id: int, organization_i
         "course_id": db_class.course_id,
         "course": db_class.course,
         "building_id": db_class.building_id,
+        "director_teacher_id": db_class.director_teacher_id,
         "home_room_id": db_class.home_room_id,
         "home_room": db_class.home_room,
         "subjects": [],

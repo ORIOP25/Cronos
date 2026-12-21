@@ -543,6 +543,68 @@ async def get_grid_settings(
     return result.scalar_one_or_none()
 
 
+def _role_settings_snapshot(settings: models.OrganizationGridSettings) -> dict:
+    return {
+        "role_weeks_per_year": settings.role_weeks_per_year,
+        "role_margin_percent": settings.role_margin_percent,
+    }
+
+
+async def get_role_settings(db: AsyncSession, organization_id: int) -> schemas.RoleSettingsRead:
+    """Role parameters of the school; defaults apply before a grid row exists."""
+    settings = await get_grid_settings(db, organization_id)
+    if settings is None:
+        return schemas.RoleSettingsRead(role_weeks_per_year=40, role_margin_percent=50)
+    return schemas.RoleSettingsRead(**_role_settings_snapshot(settings))
+
+
+async def update_role_settings(
+    db: AsyncSession,
+    organization_id: int,
+    data: schemas.RoleSettingsUpdate,
+    changed_by_membership_id: int | None = None,
+) -> schemas.RoleSettingsRead:
+    """Update role parameters and make pending proposals stale (W19)."""
+    locked = await db.scalar(
+        select(models.Organization.id)
+        .where(models.Organization.id == organization_id)
+        .with_for_update()
+    )
+    if locked is None:
+        raise AppError(kind="not_found", code="resource_not_found", detail="Organization not found")
+    settings = await get_grid_settings(db, organization_id)
+    if settings is None:
+        settings = models.OrganizationGridSettings(
+            organization_id=organization_id,
+            role_weeks_per_year=40,
+            role_margin_percent=50,
+        )
+        db.add(settings)
+        await db.flush()
+        before = None
+        operation = models.SchedulerStateChangeOperation.CREATE
+    else:
+        before = _role_settings_snapshot(settings)
+        operation = models.SchedulerStateChangeOperation.UPDATE
+    if data.role_weeks_per_year is not None:
+        settings.role_weeks_per_year = data.role_weeks_per_year
+    if data.role_margin_percent is not None:
+        settings.role_margin_percent = data.role_margin_percent
+    after = _role_settings_snapshot(settings)
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="ROLE_SETTINGS",
+        entity_id=settings.id,
+        operation=operation,
+        before=before,
+        after=after,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    await db.flush()
+    return schemas.RoleSettingsRead(**after)
+
+
 async def upsert_grid_settings(
     db: AsyncSession,
     organization_id: int,

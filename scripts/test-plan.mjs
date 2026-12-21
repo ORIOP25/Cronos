@@ -84,12 +84,13 @@ export const AREAS = {
       `${COMPONENTS}RoomType`, `${COMPONENTS}BulkRemoval.jsx`, `${FRONTEND}hooks/useBulkRemoval.js`,
       `${FRONTEND}hooks/useAvailabilityDraft.js`, `${FRONTEND}styles/availability-`,
       ...['building', 'class', 'course', 'subject', 'room', 'room_type', 'teacher', 'timeslot', 'settings',
-        'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours']
+        'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours',
+        'role', 'meeting']
         .map((name) => `${SERVICES}${name}_`),
       `${SERVICES}availability_grid_marks.py`,
       `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
       ...['buildings', 'classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
-        'imports', 'joint_lesson_groups'].map((name) => `${ENDPOINTS}${name}.py`),
+        'imports', 'joint_lesson_groups', 'roles', 'meetings'].map((name) => `${ENDPOINTS}${name}.py`),
       'frontend/e2e/fixtures/school-plan-',
     ],
     specs: [

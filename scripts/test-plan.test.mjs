@@ -202,6 +202,21 @@ test('a building backend change runs the catalogo area instead of everything', (
   }
 })
 
+test('a roles or meetings backend change runs the catalogo area instead of everything', () => {
+  for (const path of [
+    'backend/app/services/role_service.py',
+    'backend/app/services/meeting_service.py',
+    'backend/app/api/v1/endpoints/roles.py',
+    'backend/app/api/v1/endpoints/meetings.py',
+  ]) {
+    const plan = planFor({ changedPaths: [path] })
+    assert.equal(plan.backend, true)
+    assert.equal(plan.frontend, false)
+    assert.notEqual(plan.browserSpecs, 'all')
+    assert.match(plan.reason, /catalogo/)
+  }
+})
+
 test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))
