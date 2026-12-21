@@ -163,6 +163,21 @@ def _intervals_free(intervals: Sequence[tuple[int, int]], start: int, end: int) 
     return all(not (left < end and start < right) for left, right in intervals)
 
 
+def _merged_grid_intervals(
+    grid_slots: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Union of the grid intervals, so overlapping buildings are not double counted."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(grid_slots):
+        if start >= end:
+            continue
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _gap_minutes(
     lessons: Sequence[PresenceLesson],
     grid_slots: Sequence[tuple[int, int]],
@@ -171,7 +186,7 @@ def _gap_minutes(
     first = min(lesson.start_minute for lesson in lessons)
     last = max(lesson.end_minute for lesson in lessons)
     gap = 0
-    for slot_start, slot_end in grid_slots:
+    for slot_start, slot_end in _merged_grid_intervals(grid_slots):
         if slot_end <= first or slot_start >= last:
             continue
         if any(
