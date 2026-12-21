@@ -16,6 +16,9 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         "message": "Este recurso está a ser utilizado no horário atual. Remova ou republique o horário primeiro.",
     },
     "validation_error": {"message": "Reveja os dados indicados e tente novamente."},
+    "role_type_not_found": {
+        "message": "Não existe um tipo de cargo ativo para uma das colunas de cargos da DSD.",
+    },
     "schedule_priorities_invalid": {
         "message": "Escolha um nível de 0 a 4 em cada critério.",
     },

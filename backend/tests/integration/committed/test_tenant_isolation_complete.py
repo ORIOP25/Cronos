@@ -6,7 +6,7 @@ Rooms, Courses, Timeslots, Occurrences, Settings, IDOR.
 Reescrito para usar Clerk mock fixtures apos migracao.
 """
 
-from datetime import time
+from datetime import date, time
 
 import pytest
 from httpx import AsyncClient
@@ -399,3 +399,191 @@ async def test_class_building_day_isolated_between_orgs(
     await _set_tenant(org_a.id)
     rows = (await runtime_db_session.scalars(select(models.ClassBuildingDay))).all()
     assert [(row.class_id, row.weekday) for row in rows] == [(school_class.id, 2)]
+
+
+async def _set_runtime_tenant(runtime_db_session: AsyncSession, organization_id: int) -> None:
+    await runtime_db_session.execute(
+        text("SELECT set_config('app.current_organization_id', :org, true)"),
+        {"org": str(organization_id)},
+    )
+
+
+async def test_school_role_type_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "role_type")
+    role_a = models.SchoolRoleType(organization_id=org_a.id, name="Direção de turma", code="DT")
+    role_b = models.SchoolRoleType(organization_id=org_b.id, name="Direção de curso", code="DC")
+    db_session.add_all([role_a, role_b])
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    visible = (await runtime_db_session.scalars(select(models.SchoolRoleType))).all()
+    assert [(row.id, row.organization_id) for row in visible] == [(role_b.id, org_b.id)]
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.SchoolRoleType(organization_id=org_a.id, name="Outros", code="OUTROS")
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    visible_a = (await runtime_db_session.scalars(select(models.SchoolRoleType))).all()
+    assert [(row.id, row.organization_id) for row in visible_a] == [(role_a.id, org_a.id)]
+
+
+async def test_teacher_role_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "teacher_role")
+    teacher_a = await create_teacher_profile(db_session, organization_id=org_a.id, name="Role A")
+    role_type_a = models.SchoolRoleType(organization_id=org_a.id, name="Outros", code="OUTROS")
+    db_session.add(role_type_a)
+    await db_session.flush()
+    role_a = models.TeacherRole(
+        organization_id=org_a.id,
+        teacher_id=teacher_a.id,
+        role_type_id=role_type_a.id,
+        annual_minutes=4800,
+        source="manual",
+    )
+    db_session.add(role_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.TeacherRole))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.TeacherRole(
+                organization_id=org_a.id,
+                teacher_id=teacher_a.id,
+                role_type_id=role_type_a.id,
+                annual_minutes=600,
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.TeacherRole))).all()
+    assert [(row.id, row.organization_id) for row in rows] == [(role_a.id, org_a.id)]
+
+
+async def test_teacher_role_slot_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "role_slot")
+    teacher_a = await create_teacher_profile(db_session, organization_id=org_a.id, name="Slot A")
+    role_type_a = models.SchoolRoleType(organization_id=org_a.id, name="Outros", code="OUTROS")
+    db_session.add(role_type_a)
+    await db_session.flush()
+    role_a = models.TeacherRole(
+        organization_id=org_a.id,
+        teacher_id=teacher_a.id,
+        role_type_id=role_type_a.id,
+        annual_minutes=4800,
+    )
+    timeslot_a = models.Timeslot(
+        organization_id=org_a.id, day_of_week=0, start_time=time(9), end_time=time(10)
+    )
+    db_session.add_all([role_a, timeslot_a])
+    await db_session.flush()
+    slot_a = models.TeacherRoleSlot(
+        organization_id=org_a.id,
+        teacher_role_id=role_a.id,
+        timeslot_id=timeslot_a.id,
+        week=1,
+    )
+    db_session.add(slot_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.TeacherRoleSlot))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.TeacherRoleSlot(
+                organization_id=org_a.id,
+                teacher_role_id=role_a.id,
+                timeslot_id=timeslot_a.id,
+                week=2,
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.TeacherRoleSlot))).all()
+    assert [(row.id, row.organization_id) for row in rows] == [(slot_a.id, org_a.id)]
+
+
+async def test_school_meeting_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "meeting")
+    meeting_a = models.SchoolMeeting(
+        organization_id=org_a.id,
+        title="Reunião A",
+        date=date(2026, 9, 1),
+        start_time=time(9),
+        end_time=time(10),
+        participant_mode="ALL",
+    )
+    db_session.add(meeting_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.SchoolMeeting))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.SchoolMeeting(
+                organization_id=org_a.id,
+                title="Reunião de outra escola",
+                date=date(2026, 9, 2),
+                start_time=time(9),
+                end_time=time(10),
+                participant_mode="ALL",
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.SchoolMeeting))).all()
+    assert [(row.id, row.organization_id) for row in rows] == [(meeting_a.id, org_a.id)]
+
+
+async def test_school_meeting_teacher_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "meeting_teacher")
+    teacher_a = await create_teacher_profile(db_session, organization_id=org_a.id, name="Meeting A")
+    meeting_a = models.SchoolMeeting(
+        organization_id=org_a.id,
+        title="Reunião com docente",
+        date=date(2026, 9, 1),
+        start_time=time(9),
+        end_time=time(10),
+        participant_mode="LISTED",
+    )
+    db_session.add(meeting_a)
+    await db_session.flush()
+    attendee_a = models.SchoolMeetingTeacher(
+        organization_id=org_a.id, meeting_id=meeting_a.id, teacher_id=teacher_a.id
+    )
+    db_session.add(attendee_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.SchoolMeetingTeacher))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.SchoolMeetingTeacher(
+                organization_id=org_a.id, meeting_id=meeting_a.id, teacher_id=teacher_a.id
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.SchoolMeetingTeacher))).all()
+    assert [(row.id, row.organization_id) for row in rows] == [(attendee_a.id, org_a.id)]

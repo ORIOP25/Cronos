@@ -13,12 +13,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from app.services.bulk_import_policy import BulkImportIssue
+from app.services.bulk_import_policy import BulkImportIssue, fold_text
 from app.services.workbook_reader import CellError, sheet_key
 
 DSD = "DSD"
 MATRIX = "Matrizes"
 ABBREVIATIONS = "Abreviaturas"
+
+# DSD role columns, matched by case/accent-folded header. The column position is not fixed.
+ROLE_HEADER_CODES: dict[str, str] = {
+    "dt": "DT",
+    "direcao de turma": "DT",
+    "dc": "DC",
+    "direcao de curso": "DC",
+    "outros": "OUTROS",
+}
 
 # Zero-based column positions and their exact headers.
 HEADERS: dict[str, dict[int, str]] = {
@@ -52,12 +61,19 @@ _REQUIRED = "Campo obrigatório."
 
 
 @dataclass(frozen=True)
+class PlanRole:
+    code: str
+    minutes: int
+
+
+@dataclass(frozen=True)
 class PlanTeacher:
     row: int
     process_number: str
     name: str
     annual_minutes: int | None
     active: bool
+    roles: tuple[PlanRole, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,7 @@ class SchoolPlan:
     teachers: tuple[PlanTeacher, ...]
     modules: tuple[PlanModule, ...]
     abbreviations: tuple[SubjectAbbreviation, ...]
+    role_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,7 +156,12 @@ def _cell(row: Sequence[object], column: int) -> object:
 
 
 def _ref(column: int, line: int) -> str:
-    return f"{chr(ord('A') + column)}{line}"
+    letters = ""
+    number = column + 1
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return f"{letters}{line}"
 
 
 def _is_blank(row: Sequence[object]) -> bool:
@@ -207,8 +229,71 @@ def _too_long(issues: _Issues, text: str, limit: int, line: int, column: int) ->
     return True
 
 
+def _role_columns(rows: Sequence[Sequence[object]], issues: _Issues) -> dict[str, int]:
+    """Role code -> DSD column index, matched by header and independent of column order."""
+    found: dict[str, int] = {}
+    first = rows[0] if rows else ()
+    for column, value in enumerate(first):
+        code = ROLE_HEADER_CODES.get(fold_text(_text(value)))
+        if code is None:
+            continue
+        if code in found:
+            issues.error(
+                "role_header_repeated",
+                1,
+                column,
+                f"A coluna de cargo {code} está repetida.",
+            )
+            continue
+        found[code] = column
+    return found
+
+
+def _role_minutes(value: object) -> tuple[int | None, str | None]:
+    """Positive annual role hours as minutes; blank or zero is ignored, other values are errors."""
+    text = _text(value)
+    if not text:
+        return None, None
+    try:
+        hours = Decimal(text.replace(",", "."))
+        if not hours.is_finite() or hours < 0 or hours > MAX_HOURS:
+            return None, "invalid"
+        if hours == 0:
+            return None, None
+        minutes = round(hours * 60)
+    except InvalidOperation:
+        return None, "invalid"
+    if minutes <= 0:
+        return None, "invalid"
+    return int(minutes), None
+
+
+def _parse_roles(
+    row: Sequence[object],
+    line: int,
+    role_columns: Mapping[str, int],
+    issues: _Issues,
+) -> tuple[PlanRole, ...]:
+    roles: list[PlanRole] = []
+    for code, column in role_columns.items():
+        minutes, problem = _role_minutes(_cell(row, column))
+        if problem is not None:
+            issues.error(
+                "role_hours_invalid",
+                line,
+                column,
+                "As horas de cargo têm de ser um número positivo.",
+            )
+            continue
+        if minutes is not None:
+            roles.append(PlanRole(code, minutes))
+    return tuple(roles)
+
+
 def _parse_teachers(
-    rows: Sequence[Sequence[object]], issues: _Issues
+    rows: Sequence[Sequence[object]],
+    role_columns: Mapping[str, int],
+    issues: _Issues,
 ) -> tuple[list[PlanTeacher], set[str]]:
     """The teachers, and the names of the rows that were refused (their modules stay quiet)."""
     teachers: list[PlanTeacher] = []
@@ -241,7 +326,10 @@ def _parse_teachers(
                 "annual_load_invalid", line, 5, "Carga anual inválida: só serve de verificação."
             )
         if ok:
-            teachers.append(PlanTeacher(line, process, name, load, _key(_cell(row, 21)) == _ACTIVE))
+            roles = _parse_roles(row, line, role_columns, issues)
+            teachers.append(
+                PlanTeacher(line, process, name, load, _key(_cell(row, 21)) == _ACTIVE, roles)
+            )
         elif name:
             refused.add(_key(name))
     return teachers, refused
@@ -439,15 +527,24 @@ def parse_school_plan(sheets: Sheets) -> SchoolPlanParse:
     issues = {name: _Issues(name) for name in HEADERS}
     for name, rows in named.items():
         _check_headers(name, rows, issues[name])
+    role_columns = _role_columns(named[DSD], issues[DSD])
     all_issues = lambda: tuple(item for name in HEADERS for item in issues[name].items)  # noqa: E731
     for name in (DSD, MATRIX):
-        _error_cells(named[name], tuple(HEADERS[name]), issues[name])
+        columns = tuple(HEADERS[name]) + (tuple(role_columns.values()) if name == DSD else ())
+        _error_cells(named[name], columns, issues[name])
     if any(issues[name].items for name in HEADERS):
         return SchoolPlanParse(True, SchoolPlan((), (), ()), all_issues())
-    teachers, refused = _parse_teachers(named[DSD], issues[DSD])
+    teachers, refused = _parse_teachers(named[DSD], role_columns, issues[DSD])
     modules = _parse_modules(named[MATRIX], _teachers_by_name(teachers, refused), issues[MATRIX])
     abbreviations = _parse_abbreviations(named[ABBREVIATIONS], modules, issues[ABBREVIATIONS])
     _check_annual_load(teachers, modules, issues[DSD])
     return SchoolPlanParse(
-        True, SchoolPlan(tuple(teachers), tuple(modules), tuple(abbreviations)), all_issues()
+        True,
+        SchoolPlan(
+            tuple(teachers),
+            tuple(modules),
+            tuple(abbreviations),
+            tuple(role_columns),
+        ),
+        all_issues(),
     )

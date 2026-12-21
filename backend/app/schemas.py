@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from datetime import date as date_type
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
@@ -641,6 +642,8 @@ class ClassCreateInCourse(ClassBase):
 
 
 class ClassUpdateInCourse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     size: int | None = Field(None, gt=0, description=DESC_CLASS_SIZE)
     grade_level: int | None = Field(None, ge=10, le=12, description=DESC_GRADE_LEVEL)
@@ -676,6 +679,154 @@ class ClassRead(ClassBase):
     is_archived: bool = False
     home_room_id: int | None = None
     building_id: int
+    director_teacher_id: int | None = None
+    model_config = model_config
+
+
+# --- CARGOS E REUNIÕES (F3-D31..D39) ---
+RoleSource = Literal["manual", "dsd_import"]
+MeetingParticipantMode = Literal["ALL", "LISTED", "ALL_EXCEPT"]
+
+
+class RoleTypeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(..., min_length=1, max_length=100)
+    code: str | None = Field(default=None, min_length=1, max_length=50)
+    sort_order: int = 0
+
+
+class RoleTypeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    code: str | None = Field(default=None, min_length=1, max_length=50)
+    sort_order: int | None = None
+    is_archived: bool | None = None
+
+
+class RoleTypeRead(BaseModel):
+    id: int
+    organization_id: int
+    name: str
+    code: str
+    is_system: bool
+    sort_order: int
+    is_archived: bool
+    model_config = model_config
+
+
+class TeacherRoleSlotWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timeslot_id: int = Field(..., ge=1)
+    week: int = Field(default=1, ge=1, le=2)
+
+
+class TeacherRoleSlotRead(TeacherRoleSlotWrite):
+    id: int
+    organization_id: int
+    teacher_role_id: int
+    model_config = model_config
+
+
+class TeacherRoleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_type_id: int = Field(..., ge=1)
+    annual_minutes: int = Field(..., gt=0)
+    protected: bool = False
+    class_id: int | None = Field(default=None, ge=1)
+    course_id: int | None = Field(default=None, ge=1)
+    slots: list[TeacherRoleSlotWrite] = Field(default_factory=list)
+
+
+class TeacherRoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_type_id: int | None = Field(default=None, ge=1)
+    annual_minutes: int | None = Field(default=None, gt=0)
+    protected: bool | None = None
+    class_id: int | None = Field(default=None, ge=1)
+    course_id: int | None = Field(default=None, ge=1)
+    slots: list[TeacherRoleSlotWrite] | None = None
+
+
+class TeacherRoleRead(BaseModel):
+    id: int
+    organization_id: int
+    teacher_id: int
+    role_type_id: int
+    annual_minutes: int
+    protected: bool
+    class_id: int | None = None
+    course_id: int | None = None
+    source: RoleSource
+    slots: list[TeacherRoleSlotRead] = Field(default_factory=list)
+    model_config = model_config
+
+
+MeetingTeacherId = Annotated[int, Field(ge=1)]
+
+
+def _validate_meeting_payload(
+    start_time: time | None,
+    end_time: time | None,
+    teacher_ids: list[int] | None,
+) -> None:
+    if start_time is not None and end_time is not None and start_time >= end_time:
+        raise ValueError("A hora de fim tem de ser depois da hora de início.")
+    if teacher_ids is not None and len(set(teacher_ids)) != len(teacher_ids):
+        raise ValueError("Os professores não podem estar duplicados.")
+
+
+class SchoolMeetingCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str = Field(..., min_length=1, max_length=150)
+    date: date_type
+    start_time: time
+    end_time: time
+    building_id: int | None = Field(default=None, ge=1)
+    role_type_id: int | None = Field(default=None, ge=1)
+    participant_mode: MeetingParticipantMode
+    teacher_ids: list[MeetingTeacherId] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_meeting(self):
+        _validate_meeting_payload(self.start_time, self.end_time, self.teacher_ids)
+        return self
+
+
+class SchoolMeetingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    date: date_type | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    building_id: int | None = Field(default=None, ge=1)
+    role_type_id: int | None = Field(default=None, ge=1)
+    participant_mode: MeetingParticipantMode | None = None
+    teacher_ids: list[MeetingTeacherId] | None = None
+
+    @model_validator(mode="after")
+    def validate_meeting(self):
+        _validate_meeting_payload(self.start_time, self.end_time, self.teacher_ids)
+        return self
+
+
+class SchoolMeetingRead(BaseModel):
+    id: int
+    organization_id: int
+    title: str
+    date: date_type
+    start_time: time
+    end_time: time
+    building_id: int | None = None
+    role_type_id: int | None = None
+    participant_mode: MeetingParticipantMode
+    teacher_ids: list[int] = Field(default_factory=list)
     model_config = model_config
 
 
@@ -1143,6 +1294,8 @@ class CourseCreate(CourseBase):
 
 
 class CourseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     abbreviation: str | None = Field(None, min_length=2, max_length=10)
     subject_ids: list[int] | None = None
@@ -1359,6 +1512,7 @@ class CourseRead(CourseBase):
     id: int
     organization_id: int
     is_archived: bool = False
+    director_teacher_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -1657,6 +1811,8 @@ class OrganizationGridSettingsRead(BaseModel):
     lunch_window_end: time | None = None
     lunch_min_duration_minutes: int | None = None
     travel_minutes: int = 30
+    role_weeks_per_year: int = 40
+    role_margin_percent: int = 50
 
     model_config = ConfigDict(from_attributes=True)
 
