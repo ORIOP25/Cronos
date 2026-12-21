@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 
@@ -56,7 +56,6 @@ class GridBuilding:
 @dataclass(frozen=True)
 class TeacherInfo:
     id: int
-    process_number: str
     name: str
 
 
@@ -69,12 +68,10 @@ class SchoolContext:
 @dataclass(frozen=True)
 class _Cell:
     index: int
-    day: int
     building_code: str
     position: int
     mark: str
     score: int
-    week: int
 
 
 @dataclass(frozen=True)
@@ -82,7 +79,6 @@ class _FullDay:
     index: int
     day: int
     site: str | None
-    week: int
 
 
 @dataclass(frozen=True)
@@ -91,7 +87,6 @@ class _Lunch:
     day: int
     site: str
     start_minutes: int
-    week: int
 
 
 @dataclass(frozen=True)
@@ -99,12 +94,9 @@ class ParsedProposal:
     """One readable proposal row. Inactive rows have no parsed payload."""
 
     line: int
-    key: str
     proposal_id: str
     teacher_process: str
     at: datetime
-    status: str
-    met: bool
     active: bool
     mode: str | None = None
     cells: tuple[_Cell, ...] = ()
@@ -120,24 +112,18 @@ class ProposalParse:
 
 @dataclass(frozen=True)
 class _ResolvedCell:
-    index: int
-    day: int
-    building_id: int
     timeslot_id: int
-    mark: str
     score: int
 
 
 @dataclass(frozen=True)
 class _ResolvedFullDay:
-    index: int
     day: int
     site_building_id: int | None
 
 
 @dataclass(frozen=True)
 class _ResolvedLunch:
-    index: int
     day: int
     start_minutes: int
 
@@ -173,9 +159,7 @@ class TeacherSelection:
 
     teacher_id: int
     teacher_process: str
-    teacher_name: str
     proposal_id: str
-    line: int
     marks: tuple[tuple[int, int], ...]
     lunches: tuple[tuple[int, time], ...]
 
@@ -226,10 +210,10 @@ def _missing(issues: list[BulkImportIssue], line: int, path: str) -> None:
 def _text(
     obj: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> str | None:
-    if key not in obj or obj[key] is None:
+    value = obj.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = obj[key]
     if not isinstance(value, str):
         _issue(issues, "field_invalid", "Indique um texto.", line, path)
         return None
@@ -244,10 +228,10 @@ def _identifier(
     obj: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> str | None:
     """Text or whole number identifier, stored as trimmed text."""
-    if key not in obj or obj[key] is None:
+    value = obj.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = obj[key]
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         _issue(issues, "field_invalid", "Indique um identificador.", line, path)
         return None
@@ -261,10 +245,10 @@ def _identifier(
 def _integer(
     obj: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> int | None:
-    if key not in obj or obj[key] is None:
+    value = obj.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = obj[key]
     if isinstance(value, bool) or not isinstance(value, int):
         _issue(issues, "field_invalid", "Indique um número inteiro.", line, path)
         return None
@@ -274,10 +258,10 @@ def _integer(
 def _boolean(
     obj: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> bool | None:
-    if key not in obj or obj[key] is None:
+    value = obj.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = obj[key]
     if not isinstance(value, bool):
         _issue(issues, "field_invalid", "Indique verdadeiro ou falso.", line, path)
         return None
@@ -287,10 +271,10 @@ def _boolean(
 def _datetime(
     obj: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> datetime | None:
-    if key not in obj or obj[key] is None:
+    value = obj.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = obj[key]
     if not isinstance(value, str) or not value.strip():
         _issue(issues, "at_invalid", "Indique uma data e hora ISO 8601.", line, path)
         return None
@@ -336,10 +320,10 @@ def _day(obj: Mapping, path: str, line: int, issues: list[BulkImportIssue]) -> i
 def _list(
     payload: Mapping, key: str, path: str, line: int, issues: list[BulkImportIssue]
 ) -> list | None:
-    if key not in payload or payload[key] is None:
+    value = payload.get(key)
+    if value is None:
         _missing(issues, line, path)
         return None
-    value = payload[key]
     if not isinstance(value, list):
         _issue(issues, "field_invalid", "Indique uma lista.", line, path)
         return None
@@ -361,17 +345,21 @@ def _parse_cells(payload: Mapping, line: int, issues: list[BulkImportIssue]) -> 
         building_code = position = None
         if raw_slot is not None:
             code, separator, raw_position = raw_slot.rpartition("-")
-            if not separator or not code.strip() or not raw_position.isdigit():
+            if separator and code.strip() and raw_position.isascii() and raw_position.isdecimal():
+                try:
+                    position = int(raw_position)
+                except ValueError:
+                    position = None
+            if position is None:
                 _issue(
                     issues,
                     "slot_invalid",
-                    "Use o formato CODIGO-POSICAO, por exemplo E1-0.",
+                    "Use o formato CÓDIGO-POSIÇÃO, por exemplo E1-0.",
                     line,
                     f"{base}.slot",
                 )
             else:
                 building_code = code.strip()
-                position = int(raw_position)
         kind = _text(item, "kind", f"{base}.kind", line, issues)
         if kind is not None and kind not in MARK_SCORES:
             _issue(
@@ -387,12 +375,10 @@ def _parse_cells(payload: Mapping, line: int, issues: list[BulkImportIssue]) -> 
             cells.append(
                 _Cell(
                     index=index,
-                    day=day,  # type: ignore[arg-type]
                     building_code=building_code,  # type: ignore[arg-type]
                     position=position,  # type: ignore[arg-type]
                     mark=kind,  # type: ignore[arg-type]
                     score=MARK_SCORES[kind],  # type: ignore[index]
-                    week=week,  # type: ignore[arg-type]
                 )
             )
     return tuple(cells)
@@ -410,14 +396,13 @@ def _parse_full_days(
         if not isinstance(item, dict):
             _issue(issues, "field_invalid", "Cada dia completo tem de ser um objeto.", line, base)
             continue
-        before = len(issues)
         day = _day(item, f"{base}.day", line, issues)
         site: str | None = None
-        if "site" in item and item["site"] is not None:
+        if item.get("site") is not None:
             site = _text(item, "site", f"{base}.site", line, issues)
         week = _week(item, f"{base}.week", line, issues)
-        if len(issues) == before and day is not None and week is not None:
-            full_days.append(_FullDay(index=index, day=day, site=site, week=week))
+        if None not in (day, week):
+            full_days.append(_FullDay(index=index, day=day, site=site))  # type: ignore[arg-type]
     return tuple(full_days)
 
 
@@ -453,7 +438,6 @@ def _parse_lunches(
                     day=day,  # type: ignore[arg-type]
                     site=site,  # type: ignore[arg-type]
                     start_minutes=start,  # type: ignore[arg-type]
-                    week=week,  # type: ignore[arg-type]
                 )
             )
     return tuple(lunches)
@@ -474,7 +458,7 @@ def _parse_proposal_row(
         return None
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, ValueError, TypeError):
+    except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
         _issue(
             issues,
             "json_invalid",
@@ -501,7 +485,7 @@ def _parse_proposal_row(
     status = _text(data, "status", "status", line, issues)
     counts = data.get("counts")
     met = None
-    if "counts" not in data or counts is None:
+    if counts is None:
         _missing(issues, line, "counts")
     elif not isinstance(counts, dict):
         _issue(issues, "field_invalid", "Indique um objeto.", line, "counts")
@@ -509,24 +493,19 @@ def _parse_proposal_row(
         met = _boolean(counts, "met", "counts.met", line, issues)
     if len(issues) != before or None in (key, proposal_id, teacher_process, at, status, met):
         return None
-    assert key is not None and proposal_id is not None and teacher_process is not None
-    assert at is not None and status is not None and met is not None
     active = status == "submitted" and met is True
     if not active:
         return ParsedProposal(
             line=line,
-            key=key,
-            proposal_id=proposal_id,
-            teacher_process=teacher_process,
-            at=at,
-            status=status,
-            met=met,
+            proposal_id=proposal_id,  # type: ignore[arg-type]
+            teacher_process=teacher_process,  # type: ignore[arg-type]
+            at=at,  # type: ignore[arg-type]
             active=False,
         )
 
     before = len(issues)
     payload = data.get("payload")
-    if "payload" not in data or payload is None:
+    if payload is None:
         _missing(issues, line, "payload")
         return None
     if not isinstance(payload, dict):
@@ -545,22 +524,15 @@ def _parse_proposal_row(
     cells = _parse_cells(payload, line, issues)
     full_days = _parse_full_days(payload, line, issues)
     lunches = _parse_lunches(payload, line, issues)
-    if (
-        "notes" in payload
-        and payload["notes"] is not None
-        and not isinstance(payload["notes"], str)
-    ):
-        _issue(issues, "field_invalid", "As notas têm de ser texto.", line, "payload.notes")
+    if payload.get("notes") is not None and not isinstance(payload["notes"], str):
+        _issue(issues, "field_invalid", "As notas têm de texto.", line, "payload.notes")
     if len(issues) != before or mode is None:
         return None
     return ParsedProposal(
         line=line,
-        key=key,
-        proposal_id=proposal_id,
-        teacher_process=teacher_process,
-        at=at,
-        status=status,
-        met=met,
+        proposal_id=proposal_id,  # type: ignore[arg-type]
+        teacher_process=teacher_process,  # type: ignore[arg-type]
+        at=at,  # type: ignore[arg-type]
         active=True,
         mode=mode,
         cells=cells,
@@ -676,14 +648,7 @@ def _resolve_proposal(
                     f"{path}.kind",
                 )
             continue
-        resolved = _ResolvedCell(
-            index=cell.index,
-            day=cell.day,
-            building_id=building.id,
-            timeslot_id=block.timeslot_id,
-            mark=cell.mark,
-            score=cell.score,
-        )
+        resolved = _ResolvedCell(timeslot_id=block.timeslot_id, score=cell.score)
         cell_by_timeslot[block.timeslot_id] = resolved
         cells.append(resolved)
         cell_buildings.add(building.id)
@@ -704,7 +669,7 @@ def _resolve_proposal(
                 )
                 continue
             site_id = site_building.id
-        full_days.append(_ResolvedFullDay(item.index, item.day, site_id))
+        full_days.append(_ResolvedFullDay(item.day, site_id))
 
     lunches: list[_ResolvedLunch] = []
     lunch_by_day: dict[int, _ResolvedLunch] = {}
@@ -731,7 +696,7 @@ def _resolve_proposal(
                     f"{path}.start",
                 )
             continue
-        resolved_lunch = _ResolvedLunch(item.index, item.day, item.start_minutes)
+        resolved_lunch = _ResolvedLunch(item.day, item.start_minutes)
         lunch_by_day[item.day] = resolved_lunch
         lunches.append(resolved_lunch)
 
@@ -906,7 +871,7 @@ def analyse_proposals(
                         options=tuple(options),
                     )
                 )
-        elif chosen is None and answer is None:
+        elif answer is None:
             chosen = latest[0]
         if chosen is None:
             continue
@@ -915,9 +880,7 @@ def analyse_proposals(
             TeacherSelection(
                 teacher_id=teacher.id,
                 teacher_process=process,
-                teacher_name=teacher.name,
                 proposal_id=chosen.parsed.proposal_id,
-                line=chosen.parsed.line,
                 marks=marks,
                 lunches=lunches,
             )
@@ -937,13 +900,26 @@ def analyse_proposals(
     )
 
 
-def selection_changes(stored: StoredAvailability, selection: TeacherSelection) -> bool:
-    """Whether writing ``selection`` changes the teacher's stored availability."""
+def selection_changes(
+    stored: StoredAvailability,
+    selection: TeacherSelection,
+    visible_timeslot_ids: Collection[int],
+) -> bool:
+    """Whether writing ``selection`` changes the teacher's visible availability.
+
+    Marks of week 1 outside the visible grids survive the import, so they do not
+    count. Week 2 marks are cleared everywhere when the alternation is cleared.
+    """
     new_marks = {(timeslot_id, 1, score) for timeslot_id, score in selection.marks}
+    compared_marks = {
+        (timeslot_id, week, score)
+        for timeslot_id, week, score in stored.marks
+        if week == 2 or timeslot_id in visible_timeslot_ids
+    }
     new_lunches = {(weekday, 1, start_time) for weekday, start_time in selection.lunches}
     return not (
         stored.submitted
         and stored.alternation_start is None
-        and set(stored.marks) == new_marks
+        and compared_marks == new_marks
         and set(stored.lunches) == new_lunches
     )

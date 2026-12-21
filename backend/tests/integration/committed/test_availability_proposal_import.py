@@ -57,8 +57,9 @@ def _command(timeslots: schemas.TimeslotBulkCreate) -> schemas.GridConfiguration
     )
 
 
-async def _setup_school(db_session: AsyncSession, organization_id: int) -> dict:
-    """Active year, settings, and two grid buildings (8 and 7 blocks) plus a no-grid venue."""
+async def _seed_year_and_settings(
+    db_session: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear:
     year = models.SchedulerSchoolYear(
         organization_id=organization_id,
         label="2026/2027",
@@ -81,6 +82,12 @@ async def _setup_school(db_session: AsyncSession, organization_id: int) -> dict:
             repair_stability_window_days=0,
         ),
     )
+    return year
+
+
+async def _setup_school(db_session: AsyncSession, organization_id: int) -> dict:
+    """Active year, settings, and two grid buildings (8 and 7 blocks) plus a no-grid venue."""
+    year = await _seed_year_and_settings(db_session, organization_id)
     await settings_service.save_and_regenerate_grid(
         db_session,
         organization_id,
@@ -732,6 +739,134 @@ async def test_importing_the_same_file_twice_changes_nothing_the_second_time(
     assert after_second["version"] == after_first["version"]
     assert after_second["imports"] == after_first["imports"] + 1
     assert after_first["imports"] == 1
+
+
+async def test_full_day_at_a_gridless_first_building_uses_the_first_building_with_a_grid(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    clerk_admin_headers: dict,
+):
+    org_id = await _org_id(db_session)
+    await _seed_year_and_settings(db_session, org_id)
+    first = await db_session.scalar(
+        select(models.SchoolBuilding).where(models.SchoolBuilding.organization_id == org_id)
+    )
+    first.has_own_grid = False
+    first.code = "SEDE"
+    first.name = "Sede"
+    grid_building = models.SchoolBuilding(
+        organization_id=org_id,
+        name="Polo",
+        code="G1",
+        has_own_grid=True,
+        sort_order=1,
+    )
+    db_session.add(grid_building)
+    await db_session.flush()
+    await settings_service.save_and_regenerate_grid(
+        db_session,
+        org_id,
+        _command(_bulk(days_of_week=[0, 1, 2, 3])),
+        building_id=grid_building.id,
+    )
+    await db_session.commit()
+    blocks = await _blocks_by_building(db_session, org_id)
+    assert blocks["SEDE"] == []
+    assert len(blocks["G1"]) == 8
+    teacher = await _teacher(db_session, org_id, "P001", "Ana Exemplo")
+    proposal = _proposal("P001", "P1", full_days=(_full(0, site="SEDE"),))
+
+    committed = await async_client.post(COMMIT, json=_body([proposal]), headers=clerk_admin_headers)
+
+    assert committed.status_code == 201, committed.text
+    assert sorted(await _availability(db_session, org_id)) == sorted(
+        [
+            (teacher.id, blocks["G1"][0][0], 1, LESSONS_SCORE),
+            (teacher.id, blocks["G1"][1][0], 1, LESSONS_SCORE),
+        ]
+    )
+
+
+async def test_other_grid_version_week_one_marks_survive_and_week_two_marks_are_cleared(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    clerk_admin_headers: dict,
+):
+    org_id = await _org_id(db_session)
+    await _setup_school(db_session, org_id)
+    blocks = await _blocks_by_building(db_session, org_id)
+    teacher = await _teacher(db_session, org_id, "P001", "Ana Exemplo")
+    sede_id = await db_session.scalar(
+        select(models.SchoolBuilding.id).where(
+            models.SchoolBuilding.organization_id == org_id,
+            models.SchoolBuilding.code == "E1",
+        )
+    )
+    pending = models.GridVersion(
+        organization_id=org_id,
+        building_id=sede_id,
+        effective_date=date(2027, 1, 4),
+        state=models.GridVersionState.PENDING,
+        configuration_json={"source": "future"},
+    )
+    db_session.add(pending)
+    await db_session.flush()
+    hidden = models.Timeslot(
+        organization_id=org_id,
+        grid_version_id=pending.id,
+        day_of_week=0,
+        start_time=time(11, 0),
+        end_time=time(11, 50),
+    )
+    db_session.add(hidden)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=org_id,
+                teacher_id=teacher.id,
+                timeslot_id=hidden.id,
+                week=1,
+                score=LESSONS_SCORE,
+            ),
+            models.Availability(
+                organization_id=org_id,
+                teacher_id=teacher.id,
+                timeslot_id=hidden.id,
+                week=2,
+                score=ADDITIONAL_SCORE,
+            ),
+        ]
+    )
+    await db_session.commit()
+    proposal = _proposal("P001", "P1", cells=(_cell(0, "E1-0", "main"),))
+
+    first = await async_client.post(COMMIT, json=_body([proposal]), headers=clerk_admin_headers)
+
+    assert first.status_code == 201, first.text
+    assert first.json()["changed_teachers"] == 1
+    rows = await _availability(db_session, org_id)
+    assert rows == sorted(
+        [
+            (teacher.id, blocks["E1"][0][0], 1, LESSONS_SCORE),
+            (teacher.id, hidden.id, 1, LESSONS_SCORE),
+        ]
+    )
+    events_after_first = await _events(db_session, org_id)
+    assert await _imports(db_session, org_id) == 1
+
+    validated = await async_client.post(
+        VALIDATE, json=_body([proposal]), headers=clerk_admin_headers
+    )
+    assert validated.json()["can_commit"] is True
+    second = await async_client.post(COMMIT, json=_body([proposal]), headers=clerk_admin_headers)
+
+    assert second.status_code == 201, second.text
+    assert second.json()["changed_teachers"] == 0
+    assert second.json()["message"] == "Nada mudou."
+    assert await _availability(db_session, org_id) == rows
+    assert await _events(db_session, org_id) == events_after_first
+    assert await _imports(db_session, org_id) == 2
 
 
 async def test_another_organization_with_the_same_process_number_and_building_code_is_untouched(

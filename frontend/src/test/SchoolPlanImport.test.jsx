@@ -91,7 +91,7 @@ describe('school plan workbook import', () => {
     const csv = new File(['Nome da sala;Tipo de sala;Capacidade\r\n'], 'salas.csv', { type: 'text/csv' })
     await user.upload(screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'), [csv, workbook()])
     await screen.findByText(/Resultado da verificação/)
-    expect(screen.getByText(/O ficheiro Excel do plano da escola é carregado sozinho.*salas\.csv/)).toBeInTheDocument()
+    expect(screen.getByText(/O ficheiro Excel é carregado sozinho.*salas\.csv/)).toBeInTheDocument()
     expect(mocks.validate).toHaveBeenCalledTimes(1)
   })
 

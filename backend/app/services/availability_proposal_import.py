@@ -42,6 +42,7 @@ class _Analysis:
     selected: tuple[policy.TeacherSelection, ...] = ()
     stored: dict[int, policy.StoredAvailability] = field(default_factory=dict)
     teachers: dict[int, models.Teacher] = field(default_factory=dict)
+    visible_timeslot_ids: frozenset[int] = frozenset()
 
 
 def _read_proposal_rows(raw: bytes):
@@ -81,7 +82,6 @@ async def _load_school(
         if teacher.process_number:
             teachers_by_process[teacher.process_number] = policy.TeacherInfo(
                 id=teacher.id,
-                process_number=teacher.process_number,
                 name=teacher.organization_membership.organization_display_name,
             )
     buildings = await _load_buildings(db, organization_id)
@@ -103,23 +103,18 @@ async def _load_buildings(
     if not buildings:
         return ()
     today = await grid_version_service.school_today(db, organization_id)
-    first = buildings[0]
-    default_blocks: tuple[models.Timeslot, ...] = ()
-    if first.has_own_grid:
-        default_blocks = (
-            await grid_version_service.resolve_grid(db, organization_id, today)
-        ).blocks
+    grid_buildings = [building for building in buildings if building.has_own_grid]
+    blocks_by_building: dict[int, tuple[models.Timeslot, ...]] = {}
+    for building in grid_buildings:
+        resolved = await grid_version_service.resolve_grid(
+            db, organization_id, today, building_id=building.id
+        )
+        blocks_by_building[building.id] = resolved.blocks
+    # A building without its own grid uses the first building that owns one.
+    shared_blocks = blocks_by_building[grid_buildings[0].id] if grid_buildings else ()
     result: list[policy.GridBuilding] = []
     for building in buildings:
-        if building.id != first.id and building.has_own_grid:
-            # A building without its own grid uses the first building's grid.
-            blocks = (
-                await grid_version_service.resolve_grid(
-                    db, organization_id, today, building_id=building.id
-                )
-            ).blocks
-        else:
-            blocks = default_blocks
+        blocks = blocks_by_building.get(building.id, shared_blocks)
         result.append(
             policy.GridBuilding(
                 id=building.id,
@@ -252,7 +247,17 @@ async def _analyse(
     ]
     stored = await _load_stored(db, organization_id, teacher_models, valid_ids)
     replaced = sum(1 for item in stored.values() if item.has_any)
-    return _Analysis(raw, _preview(result, replaced), result.selected, stored, teacher_models)
+    visible_timeslot_ids = frozenset(
+        block.timeslot_id for building in school.buildings for block in building.blocks
+    )
+    return _Analysis(
+        raw,
+        _preview(result, replaced),
+        result.selected,
+        stored,
+        teacher_models,
+        visible_timeslot_ids,
+    )
 
 
 async def validate(
@@ -285,9 +290,10 @@ async def commit_import(
     changed: list[policy.TeacherSelection] = []
     mark_rows: list[tuple[int, int, int, int]] = []
     lunch_rows: list[tuple[int, int, int, object]] = []
+    visible_timeslot_ids = analysis.visible_timeslot_ids
     for selection in analysis.selected:
         stored = analysis.stored.get(selection.teacher_id, EMPTY_STORED)
-        if policy.selection_changes(stored, selection):
+        if policy.selection_changes(stored, selection, visible_timeslot_ids):
             changed.append(selection)
             mark_rows.extend(
                 (selection.teacher_id, timeslot_id, 1, score)
@@ -306,6 +312,7 @@ async def commit_import(
             slots=mark_rows,
             lunch=lunch_rows,
             alternation_start=None,
+            delete_scope_timeslot_ids=set(visible_timeslot_ids),
         )
         await record_scheduler_change(
             db,

@@ -24,11 +24,12 @@ function answersBody(answers) {
 }
 
 function formatIssue(issue) {
+  if (!issue.line && !issue.field) return issue.message
   const parts = []
   if (issue.resource) parts.push(`Folha ${issue.resource}`)
   if (issue.line) parts.push(`linha ${issue.line}`)
   if (issue.field) parts.push(issue.field)
-  return parts.length ? `${parts.join(', ')}: ${issue.message}` : issue.message
+  return `${parts.join(', ')}: ${issue.message}`
 }
 
 function IssueList({ issues }) {
@@ -82,6 +83,7 @@ export default function AvailabilityProposalImport({ file, onRemove, onLockChang
   const [validatedKey, setValidatedKey] = useState(null)
   const [problem, setProblem] = useState(null)
   const [committed, setCommitted] = useState(null)
+  const [questions, setQuestions] = useState([])
   const [phase, setPhase] = useState('checking')
 
   const key = JSON.stringify(answersBody(answers))
@@ -100,6 +102,14 @@ export default function AvailabilityProposalImport({ file, onRemove, onLockChang
       if (!attemptScope.isCurrent(attempt) || current !== version.current) return
       setValidation(result)
       setValidatedKey(JSON.stringify(body))
+      // An answered question leaves the server's list, so keep it to let the owner change the answer.
+      setQuestions((previous) => {
+        const known = new Set(previous.map((item) => item.teacher_id))
+        return [
+          ...previous,
+          ...(result.questions ?? []).filter((item) => !known.has(item.teacher_id)),
+        ]
+      })
     } catch (error) {
       if (!attemptScope.isCurrent(attempt) || current !== version.current) return
       setValidatedKey(null)
@@ -211,7 +221,7 @@ export default function AvailabilityProposalImport({ file, onRemove, onLockChang
             </CAlert>
           )}
 
-          {(validation.questions ?? []).map((question) => (
+          {questions.map((question) => (
             <QuestionField
               key={question.teacher_id}
               question={question}

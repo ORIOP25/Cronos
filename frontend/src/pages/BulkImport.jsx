@@ -139,7 +139,7 @@ const BulkImport = () => {
     setFiles({})
     setWorkbook(file)
     setWorkbookSelection((count) => count + 1)
-    if (ignored.length) notices.push(`O ficheiro Excel do plano da escola é carregado sozinho. Foram ignorados: ${ignored.join(', ')}.`)
+    if (ignored.length) notices.push(`O ficheiro Excel é carregado sozinho. Foram ignorados: ${ignored.join(', ')}.`)
     setFileNotices(notices)
   }
 

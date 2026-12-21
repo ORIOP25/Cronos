@@ -2,9 +2,15 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AvailabilityProposalImport from '../features/imports/AvailabilityProposalImport'
+import BulkImport from '../pages/BulkImport'
 import { renderWithRouter } from './testUtils'
 
-const mocks = vi.hoisted(() => ({ validate: vi.fn(), commit: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  validate: vi.fn(),
+  commit: vi.fn(),
+  workbookValidate: vi.fn(),
+  workbookCommit: vi.fn(),
+}))
 
 vi.mock('../ApiClientContext', () => ({ useApiClient: () => ({}) }))
 
@@ -14,6 +20,8 @@ vi.mock('../features/imports/data', async () => {
     ...actual,
     useValidateAvailabilityProposals: () => ({ mutateAsync: mocks.validate, isPending: false }),
     useCommitAvailabilityProposals: () => ({ mutateAsync: mocks.commit, isPending: false }),
+    useValidateSchoolWorkbook: () => ({ mutateAsync: mocks.workbookValidate, isPending: false }),
+    useCommitSchoolWorkbook: () => ({ mutateAsync: mocks.workbookCommit, isPending: false }),
   }
 })
 
@@ -53,6 +61,8 @@ describe('availability proposals workbook import', () => {
   beforeEach(() => {
     mocks.validate.mockReset()
     mocks.commit.mockReset()
+    mocks.workbookValidate.mockReset()
+    mocks.workbookCommit.mockReset()
   })
 
   it('blocks Importar disponibilidade until a tie question is answered and sends the answer in both bodies', async () => {
@@ -136,5 +146,117 @@ describe('availability proposals workbook import', () => {
     expect(screen.getByText(/A posição indicada não existe na grelha\./)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Importar disponibilidade' })).toBeDisabled()
     expect(mocks.commit).not.toHaveBeenCalled()
+  })
+
+  it('shows a file-level issue with only its message', async () => {
+    mocks.validate.mockResolvedValueOnce(
+      preview({
+        can_commit: false,
+        issues: [
+          {
+            code: 'not_xlsx',
+            severity: 'error',
+            resource: 'propostas.xlsx',
+            line: null,
+            field: null,
+            message: 'O ficheiro não é um .xlsx válido.',
+          },
+        ],
+      }),
+    )
+    renderPanel()
+
+    expect(await screen.findByText('O ficheiro não é um .xlsx válido.')).toBeInTheDocument()
+    expect(screen.queryByText(/Folha propostas\.xlsx/)).not.toBeInTheDocument()
+  })
+
+  it('keeps an answered question so its option can be changed until the new check returns', async () => {
+    let finishSecondAnswer
+    const question = {
+      teacher_id: 'P001',
+      teacher_name: 'Ana Exemplo',
+      options: [
+        { proposal_id: 'P1', lessons: 2, extras: 0, roles: 0 },
+        { proposal_id: 'P2', lessons: 1, extras: 1, roles: 0 },
+      ],
+    }
+    mocks.validate
+      .mockResolvedValueOnce(preview({ can_commit: false, questions: [question] }))
+      .mockResolvedValueOnce(preview({ can_commit: true, questions: [] }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSecondAnswer = resolve
+          }),
+      )
+    mocks.commit.mockResolvedValue({
+      import_id: 7,
+      changed_teachers: 1,
+      counts: preview().counts,
+      warnings: [],
+      message: 'Disponibilidade importada.',
+    })
+    const file = proposalFile()
+    const user = userEvent.setup()
+    renderPanel(file)
+
+    const button = await screen.findByRole('button', { name: 'Importar disponibilidade' })
+    await screen.findByText(/Proposta P2/)
+    await user.click(screen.getByLabelText(/Proposta P2/))
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(screen.getByLabelText(/Proposta P2/)).toBeChecked()
+
+    await user.click(screen.getByLabelText(/Proposta P1/))
+
+    await waitFor(() =>
+      expect(mocks.validate).toHaveBeenLastCalledWith({
+        file,
+        answers: [{ teacher_id: 'P001', proposal_id: 'P1' }],
+      }),
+    )
+    expect(screen.getByLabelText(/Proposta P1/)).toBeChecked()
+    expect(button).toBeDisabled()
+
+    finishSecondAnswer(preview({ can_commit: true, questions: [] }))
+
+    await waitFor(() => expect(button).toBeEnabled())
+    await user.click(button)
+
+    await waitFor(() =>
+      expect(mocks.commit).toHaveBeenCalledWith({
+        file,
+        answers: [{ teacher_id: 'P001', proposal_id: 'P1' }],
+      }),
+    )
+  })
+
+  it('shows the proposals panel when workbook validation recognises the PROPOSTAS sheet', async () => {
+    const file = proposalFile()
+    mocks.workbookValidate.mockResolvedValueOnce({
+      kind: 'availability_proposals',
+      can_commit: false,
+      counts: {},
+      change_counts: {},
+      changes: [],
+      new_classes: [],
+      joint_pairs: [],
+      questions: [],
+      issues: [],
+    })
+    mocks.validate.mockResolvedValueOnce(preview())
+    const user = userEvent.setup()
+    renderWithRouter(<BulkImport />, { initialEntries: ['/imports'], withToaster: true })
+
+    await user.upload(
+      screen.getByLabelText('Selecionar ficheiros CSV ou Excel (.xlsx)'),
+      file,
+    )
+
+    expect(
+      await screen.findByRole('heading', { name: 'Propostas de disponibilidade: propostas.xlsx' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Propostas: 1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Importar disponibilidade' })).toBeEnabled()
+    expect(mocks.validate).toHaveBeenCalledWith({ file, answers: [] })
   })
 })

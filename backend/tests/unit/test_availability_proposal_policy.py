@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import time
+from datetime import date, time
 
 import pytest
 
@@ -45,7 +45,7 @@ def _school() -> SchoolContext:
         ),
     )
     teachers = {
-        process: TeacherInfo(index + 10, process, name)
+        process: TeacherInfo(index + 10, name)
         for index, (process, name) in enumerate(
             (
                 ("P1", "Ana Exemplo"),
@@ -66,7 +66,7 @@ def _total_school() -> SchoolContext:
         GridBuilding(2, "P-2", True, polo),
         GridBuilding(3, "EXT", False, sede),
     )
-    teachers = {"P1": TeacherInfo(11, "P1", "Ana Exemplo")}
+    teachers = {"P1": TeacherInfo(11, "Ana Exemplo")}
     return SchoolContext(teachers, buildings)
 
 
@@ -487,6 +487,33 @@ def test_notes_are_never_stored_or_returned():
     assert all(secret not in issue.message for issue in analysis.issues)
 
 
+def test_bad_notes_type_uses_the_plain_message_without_echoing_notes():
+    proposal = _proposal(notes={"secret": "NAO-ECOAR"})
+
+    _, analysis = _analyse([proposal])
+
+    issue = _errors(analysis, "field_invalid")[0]
+    assert issue.field == "payload.notes"
+    assert issue.message == "As notas têm de texto."
+    assert "NAO-ECOAR" not in issue.message
+
+
+def test_superscript_very_long_position_and_deep_json_are_errors_not_crashes():
+    long_position = "9" * 5000
+    superscript = parse_proposal_sheet(_rows([_proposal(cells=(_cell(0, "E1-²", "main"),))]))
+    long_digits = parse_proposal_sheet(
+        _rows([_proposal(cells=(_cell(0, f"E1-{long_position}", "main"),))])
+    )
+    deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+
+    assert _errors(analyse_proposals(superscript, SCHOOL), "slot_invalid")[0].message == (
+        "Use o formato CÓDIGO-POSIÇÃO, por exemplo E1-0."
+    )
+    assert _errors(analyse_proposals(long_digits, SCHOOL), "slot_invalid")
+    deep_analysis = analyse_proposals(parse_proposal_sheet([["key", "json"], ["K", deep]]), SCHOOL)
+    assert _errors(deep_analysis, "json_invalid")[0].line == 2
+
+
 def test_counts_all_valid_proposals_as_written_in_the_file():
     older = _proposal(
         "P1",
@@ -517,16 +544,15 @@ def test_counts_all_valid_proposals_as_written_in_the_file():
     assert analysis.selected[0].proposal_id == "B"
 
 
-def test_selection_changes_compares_rows_lunch_flags_and_alternation():
+def test_selection_changes_compares_visible_rows_week_two_lunch_flags_and_alternation():
     selection = TeacherSelection(
         teacher_id=11,
         teacher_process="P1",
-        teacher_name="Ana Exemplo",
         proposal_id="A",
-        line=2,
         marks=((101, LESSONS_SCORE), (102, ADDITIONAL_SCORE)),
         lunches=((0, time(12, 30)),),
     )
+    visible = frozenset({101, 102})
     same = StoredAvailability(
         submitted=True,
         alternation_start=None,
@@ -534,15 +560,19 @@ def test_selection_changes_compares_rows_lunch_flags_and_alternation():
         lunches=((0, 1, time(12, 30)),),
     )
 
-    assert selection_changes(same, selection) is False
-    assert selection_changes(StoredAvailability(False, None), selection) is True
+    assert selection_changes(same, selection, visible) is False
+    assert selection_changes(StoredAvailability(False, None), selection, visible) is True
     assert (
-        selection_changes(StoredAvailability(True, None, ((101, 1, LESSONS_SCORE),)), selection)
+        selection_changes(
+            StoredAvailability(True, None, ((101, 1, LESSONS_SCORE),)), selection, visible
+        )
         is True
     )
     assert (
         selection_changes(
-            StoredAvailability(True, None, same.marks, ((1, 1, time(12, 30)),)), selection
+            StoredAvailability(True, None, same.marks, ((1, 1, time(12, 30)),)),
+            selection,
+            visible,
         )
         is True
     )
@@ -555,6 +585,44 @@ def test_selection_changes_compares_rows_lunch_flags_and_alternation():
                 same.lunches,
             ),
             selection,
+            visible,
+        )
+        is True
+    )
+    # A week 1 mark of another grid version survives and does not count as a change.
+    assert (
+        selection_changes(
+            StoredAvailability(
+                True,
+                None,
+                (*same.marks, (301, 1, LESSONS_SCORE)),
+                same.lunches,
+            ),
+            selection,
+            visible,
+        )
+        is False
+    )
+    # A week 2 mark anywhere is removed when the alternation is cleared.
+    assert (
+        selection_changes(
+            StoredAvailability(
+                True,
+                None,
+                (*same.marks, (301, 2, LESSONS_SCORE)),
+                same.lunches,
+            ),
+            selection,
+            visible,
+        )
+        is True
+    )
+    # Identical marks with an alternation start still change the stored state.
+    assert (
+        selection_changes(
+            StoredAvailability(True, date(2026, 9, 1), same.marks, same.lunches),
+            selection,
+            visible,
         )
         is True
     )

@@ -14,7 +14,12 @@ vi.mock('../apiClient', () => ({
 }))
 
 import apiClient from '../apiClient'
-import { useCommitBulkImport, useCommitSchoolWorkbook } from '../features/imports/data'
+import {
+  useCommitAvailabilityProposals,
+  useCommitBulkImport,
+  useCommitSchoolWorkbook,
+  useValidateAvailabilityProposals,
+} from '../features/imports/data'
 
 function createHarness() {
   const queryClient = new QueryClient({
@@ -126,6 +131,62 @@ describe('school plan workbook invalidations', () => {
     expect(keys).toEqual(expect.arrayContaining([
       ['classes', 'org-a'], ['teachers', 'org-a'], ['joint-candidates', 'org-a'],
       ['weekSchedule', 'org-a'], ['scheduler-status', 'org-a'],
+    ]))
+  })
+})
+
+describe('availability proposals workbook hooks', () => {
+  beforeEach(() => {
+    resetClerkState()
+    setClerkState({ orgId: 'org-a', isSignedIn: true, isLoaded: true })
+    vi.clearAllMocks()
+  })
+
+  it('posts the workbook and chosen answers to validate', async () => {
+    apiClient.post.mockResolvedValue({ can_commit: true, counts: {}, questions: [], issues: [] })
+    const { wrapper } = createHarness()
+    const mutation = renderHook(() => useValidateAvailabilityProposals(), { wrapper })
+    const file = new File(['x'], 'propostas.xlsx')
+    const answers = [{ teacher_id: 'P001', proposal_id: 'B' }]
+
+    await act(() => mutation.result.current.mutateAsync({ file, answers }))
+
+    expect(apiClient.post).toHaveBeenCalledWith('/imports/availability-proposals/validate', {
+      file: { filename: 'propostas.xlsx', content_base64: 'eA==' },
+      answers,
+    })
+  })
+
+  it('commits and invalidates availability, members, readiness and scheduler queries', async () => {
+    apiClient.post.mockResolvedValue({
+      import_id: 1,
+      changed_teachers: 1,
+      counts: {},
+      warnings: [],
+      message: 'Disponibilidade importada.',
+    })
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useCommitAvailabilityProposals(), { wrapper })
+    const file = new File(['x'], 'propostas.xlsx')
+    const answers = [{ teacher_id: 'P001', proposal_id: 'B' }]
+
+    await act(() => mutation.result.current.mutateAsync({ file, answers }))
+
+    expect(apiClient.post).toHaveBeenCalledWith('/imports/availability-proposals/commit', {
+      file: { filename: 'propostas.xlsx', content_base64: 'eA==' },
+      answers,
+    })
+    await waitFor(() => expect(invalidate).toHaveBeenCalled())
+    const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+    expect(keys).toEqual(expect.arrayContaining([
+      ['teacher-availability', 'org-a'],
+      ['class-availability', 'org-a'],
+      ['my-availability', 'org-a'],
+      ['members', 'org-a'],
+      ['readiness-bases', 'org-a'],
+      ['scheduler-status', 'org-a'],
+      ['scheduler-current-draft', 'org-a'],
     ]))
   })
 })
