@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useTimeslots: (options) => mocks.timeslots(options),
   useClassAvailability: (options) => mocks.availability(options),
   useSaveClassAvailability: () => ({ mutateAsync: mocks.save, isPending: false }),

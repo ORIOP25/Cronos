@@ -48,13 +48,21 @@ export function toGridTimeslotsPayload(formData) {
   }
 }
 
+export function toGridSettingsPayload(gridSettings) {
+  const travelMinutes = gridSettings.travel_minutes
+  return {
+    lunch_window_start: gridSettings.lunch_window_start ? withSeconds(gridSettings.lunch_window_start) : null,
+    lunch_window_end: gridSettings.lunch_window_end ? withSeconds(gridSettings.lunch_window_end) : null,
+    lunch_min_duration_minutes: Number.parseInt(gridSettings.lunch_min_duration_minutes, 10),
+    ...(travelMinutes !== undefined && travelMinutes !== null && travelMinutes !== ''
+      ? { travel_minutes: Number.parseInt(travelMinutes, 10) }
+      : {}),
+  }
+}
+
 export function toGridConfigurationPayload({ formData, gridSettings }) {
   return {
-    grid_settings: {
-      lunch_window_start: gridSettings.lunch_window_start ? withSeconds(gridSettings.lunch_window_start) : null,
-      lunch_window_end: gridSettings.lunch_window_end ? withSeconds(gridSettings.lunch_window_end) : null,
-      lunch_min_duration_minutes: Number.parseInt(gridSettings.lunch_min_duration_minutes, 10),
-    },
+    grid_settings: toGridSettingsPayload(gridSettings),
     timeslots: toGridTimeslotsPayload(formData),
   }
 }

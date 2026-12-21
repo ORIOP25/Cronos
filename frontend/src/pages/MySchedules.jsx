@@ -10,7 +10,7 @@ import {
   useTeacherScheduleHorizon,
   useWeekSchedule,
 } from '../features/scheduling/data'
-import { useTimeslots, useWeekGridVersions } from '../features/catalog/data'
+import { useBuildings, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCurrentMember } from '../features/members/data'
 import { getCurrentWeekMonday, addDays, formatWeekRange, formatDate, toWeekMonday, isAfterDate } from '../utils/formatUtils'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
@@ -120,6 +120,7 @@ function MySchedules() {
 
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
+  const { data: buildings = [] } = useBuildings()
 
   const handlePrevWeek = () => {
     if (prevWeekBlocked && minWeekStart) {
@@ -203,6 +204,7 @@ function MySchedules() {
       isOperationalEnabled
       onOpenOperationalAction={setSelectedSlot}
       perspective="teacher"
+      showBuilding={buildings.length >= 2}
     />
   )
 

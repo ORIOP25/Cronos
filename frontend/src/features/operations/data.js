@@ -235,14 +235,15 @@ export const useTeacherProgress = ({ enabled = true } = {}) => {
 /**
  * Disponibilidade do professor autenticado.
  */
-export const useMyAvailability = ({ enabled = true } = {}) => {
+export const useMyAvailability = ({ enabled = true, buildingId } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const { isLoaded } = useAuth()
   return useQuery({
-    queryKey: orgQueryKey('my-availability', orgId),
+    queryKey: orgQueryKey('my-availability', orgId, ...(buildingId ? [buildingId] : [])),
     queryFn: async () => {
-      return apiClient.get('/teachers/me/availability')
+      if (!buildingId) return apiClient.get('/teachers/me/availability')
+      return apiClient.get('/teachers/me/availability', { params: { building_id: buildingId } })
     },
     enabled: Boolean(orgId) && isLoaded && enabled,
   })
@@ -272,29 +273,49 @@ export const useSaveAvailability = () => {
   const queryClient = useQueryClient()
   const orgId = useOrganization().organization?.id
   return useMutation({
-    mutationFn: async ({ payload }) => {
-      return apiClient.put('/teachers/me/availability', payload)
+    mutationFn: async ({ payload, buildingId }) => {
+      if (!buildingId) return apiClient.put('/teachers/me/availability', payload)
+      return apiClient.put('/teachers/me/availability', payload, { params: { building_id: buildingId } })
     },
-    onSuccess: (_, { payload }) => {
-      queryClient.setQueryData(orgQueryKey('my-availability', orgId), { ...payload, submitted: true })
+    onSuccess: (_, { payload, buildingId }) => {
+      queryClient.setQueryData(
+        orgQueryKey('my-availability', orgId, ...(buildingId ? [buildingId] : [])),
+        { ...payload, submitted: true },
+      )
       void invalidateOrgQueries(queryClient, orgId, ['my-availability'])
       void invalidatePreparationQueries(queryClient, orgId)
     },
   })
 }
 
+const teacherAvailabilityKey = (orgId, teacherId, onDate, buildingId) => orgQueryKey(
+  'teacher-availability',
+  orgId,
+  teacherId,
+  onDate ?? null,
+  ...(buildingId ? [buildingId] : []),
+)
+
+const teacherAvailabilityParams = (onDate, buildingId) => ({
+  params: {
+    ...(onDate ? { on_date: onDate } : {}),
+    ...(buildingId ? { building_id: buildingId } : {}),
+  },
+})
+
 /**
  * Disponibilidade de um professor vista pela Direção.
  */
-export const useTeacherAvailability = ({ teacherId, onDate } = {}) => {
+export const useTeacherAvailability = ({ teacherId, onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
-    queryKey: orgQueryKey('teacher-availability', orgId, teacherId, onDate ?? null),
-    queryFn: async () => apiClient.get(`/teachers/${teacherId}/availability`, {
-      params: onDate ? { on_date: onDate } : {},
-    }),
-    enabled: Boolean(orgId) && Boolean(teacherId),
+    queryKey: teacherAvailabilityKey(orgId, teacherId, onDate, buildingId),
+    queryFn: async () => apiClient.get(
+      `/teachers/${teacherId}/availability`,
+      teacherAvailabilityParams(onDate, buildingId),
+    ),
+    enabled: Boolean(orgId) && Boolean(teacherId) && enabled,
     ...DYNAMIC_OPTS,
   })
 }
@@ -307,13 +328,18 @@ export const useSaveTeacherAvailability = () => {
   const queryClient = useQueryClient()
   const orgId = useOrganization().organization?.id
   return useMutation({
-    mutationFn: async ({ teacherId, payload, onDate }) => {
-      return apiClient.put(`/teachers/${teacherId}/availability`, payload, {
-        params: onDate ? { on_date: onDate } : {},
-      })
-    },
-    onSuccess: (_, { teacherId, payload, onDate }) => {
-      queryClient.setQueryData(orgQueryKey('teacher-availability', orgId, teacherId, onDate ?? null), { ...payload, submitted: true })
+    mutationFn: async ({ teacherId, payload, onDate, buildingId }) => (
+      apiClient.put(
+        `/teachers/${teacherId}/availability`,
+        payload,
+        teacherAvailabilityParams(onDate, buildingId),
+      )
+    ),
+    onSuccess: (_, { teacherId, payload, onDate, buildingId }) => {
+      queryClient.setQueryData(
+        teacherAvailabilityKey(orgId, teacherId, onDate, buildingId),
+        { ...payload, submitted: true },
+      )
       void invalidateOrgQueries(queryClient, orgId, [
         'teacher-availability',
         'substitute-recommendations',

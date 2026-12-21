@@ -15,6 +15,7 @@ import { useAttemptScope } from '../hooks/useAttemptScope'
 
 // Hooks (Factory)
 import { 
+  useBuildings,
   useRooms, 
   useCreateRoom,
   useUpdateRoom,
@@ -37,6 +38,8 @@ const Rooms = ({ readOnly = false, allowedActions }) => {
 
   // 1. Hooks de Dados
   const { data: rooms, isLoading, isError, error, refetch } = useRooms()
+  const { data: buildings = [] } = useBuildings()
+  const multiBuilding = buildings.length >= 2
   const createMutation = useCreateRoom()
   const updateMutation = useUpdateRoom()
   const deleteMutation = useDeleteRoom()
@@ -47,10 +50,14 @@ const Rooms = ({ readOnly = false, allowedActions }) => {
   const canDelete = !isTutorial && !readOnly
 
   // 2. Colunas
+  const buildingName = (room) => room.building?.name
+    ?? buildings.find((building) => building.id === room.building_id)?.name
+    ?? '—'
   const columns = [
     { key: 'name', label: 'Sala' },
     { key: 'capacity', label: 'Lotação', render: (room) => <CBadge color="info">{room.capacity} alunos</CBadge> },
-    { key: 'room_type', label: 'Tipo', render: (room) => <RoomTypeBadge roomType={room.room_type} /> }
+    { key: 'room_type', label: 'Tipo', render: (room) => <RoomTypeBadge roomType={room.room_type} /> },
+    ...(multiBuilding ? [{ key: 'building', label: 'Edifício', render: buildingName }] : []),
   ]
 
   // --- Handlers ---

@@ -276,6 +276,57 @@ async def test_readers_resolve_the_timeslot_of_the_class_building_on_the_date(
     assert public_by_date[WEDNESDAY.isoformat()]["start_time"] == "09:00"
 
 
+async def test_week_schedule_endpoint_keeps_the_lesson_building(
+    async_client: AsyncClient, db_session
+):
+    key = "week-http"
+    school = await _two_building_school(db_session, key=key)
+    seed = school["seed"]
+    version = await add_version(db_session, seed)
+    mon_start, mon_end = _local_interval(MONDAY, time(9), time(10))
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="week-http-monday",
+        school_date=MONDAY,
+        start=mon_start,
+        end=mon_end,
+        room_id=school["sala_sede"].id,
+    )
+    wed_start, wed_end = _local_interval(WEDNESDAY, time(9), time(10))
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="week-http-wednesday",
+        school_date=WEDNESDAY,
+        start=wed_start,
+        end=wed_end,
+        room_id=school["sala_polo"].id,
+    )
+    await db_session.commit()
+
+    response = await async_client.get(
+        f"{API}/schedule/week",
+        headers={"Authorization": f"Bearer test_{key}-admin"},
+        params={"week_start": MONDAY.isoformat(), "class_id": seed.class_.id},
+    )
+
+    assert response.status_code == 200, response.text
+    by_date = {slot["date"]: slot for slot in response.json()}
+    assert by_date[MONDAY.isoformat()]["building"] == {
+        "id": school["sede"].id,
+        "name": school["sede"].name,
+        "code": school["sede"].code,
+    }
+    assert by_date[WEDNESDAY.isoformat()]["building"] == {
+        "id": school["polo"].id,
+        "name": school["polo"].name,
+        "code": school["polo"].code,
+    }
+
+
 async def test_readiness_requires_teacher_marks_in_a_grid_building_of_the_class(db_session):
     seed = await seed_v1_assignment(
         db_session,

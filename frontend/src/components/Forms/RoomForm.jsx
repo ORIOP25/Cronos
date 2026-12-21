@@ -5,7 +5,7 @@ import {
   CForm, CFormFeedback, CRow, CCol, CFormInput, CButton, CModalFooter, CFormSelect
 } from '@coreui/react'
 import { portugueseValidityProps } from '../../utils/formValidity'
-import { useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
+import { useBuildings, useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
 import RoomTypesModal from '../RoomTypesModal'
 import { getRoomTypeErrorMessage, ROOM_TYPE_NAME_MESSAGE } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
@@ -13,6 +13,8 @@ import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } fro
 
 const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
   const { data: roomTypes = [], isLoading: roomTypesLoading, isError: roomTypesError, refetch } = useRoomTypes()
+  const { data: buildings = [] } = useBuildings()
+  const multiBuilding = buildings.length >= 2
   const createType = useCreateRoomType()
   const attemptScope = useAttemptScope()
   const [addingType, setAddingType] = useState(false)
@@ -56,9 +58,13 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     capacity: initialData?.capacity || 30,
     external_code: initialData?.external_code ?? '',
+    building_id: initialData?.building_id ?? '',
   }))
   const [error, setError] = useState('')
   const selectedRoomTypeId = availableTypes.find((type) => type.id === Number(formData.room_type_id))?.id ?? normalRoomType?.id ?? ''
+  const selectedBuildingId = formData.building_id === ''
+    ? String(initialData?.building_id ?? buildings[0]?.id ?? '')
+    : String(formData.building_id)
 
   const handleChange = (e) => {
     const { name, value } = e.target
@@ -78,13 +84,14 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       document.getElementById('room-name')?.focus()
       return
     }
-    const { external_code: externalCode, ...fields } = formData
+    const { external_code: externalCode, building_id: _buildingId, ...fields } = formData
     onSubmit({
       ...fields,
       ...externalCodeChange(externalCode, initialData?.external_code),
       name,
       room_type_id: Number(selectedRoomTypeId),
       capacity: Number(formData.capacity),
+      ...(multiBuilding ? { building_id: Number(selectedBuildingId) } : {}),
     })
   }
 
@@ -127,6 +134,23 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
             {...portugueseValidityProps}
           />
         </CCol>
+
+        {multiBuilding && (
+          <CCol md={12}>
+            <CFormSelect
+              id="room-building"
+              label="Edifício"
+              name="building_id"
+              value={selectedBuildingId}
+              onChange={handleChange}
+              required
+            >
+              {buildings.map((building) => (
+                <option key={building.id} value={building.id}>{building.name}</option>
+              ))}
+            </CFormSelect>
+          </CCol>
+        )}
 
         <CCol md={12}>
           <CFormInput

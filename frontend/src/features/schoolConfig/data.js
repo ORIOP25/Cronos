@@ -194,14 +194,23 @@ export function useUpsertSchoolSettings() {
   })
 }
 
-export function useGridSettings() {
+const buildingScope = (buildingId) => (buildingId ? ['building', buildingId] : [])
+
+const postForBuilding = (url, payload, buildingId) => (
+  buildingId
+    ? apiClient.post(url, payload, { params: { building_id: buildingId } })
+    : apiClient.post(url, payload)
+)
+
+export function useGridSettings(buildingId) {
   const orgId = useOrganizationId()
   return useQuery({
-    queryKey: orgQueryKey(RESOURCES.gridSettings, orgId),
+    queryKey: orgQueryKey(RESOURCES.gridSettings, orgId, ...buildingScope(buildingId)),
     enabled: Boolean(orgId),
     queryFn: async () => {
       try {
-        return await apiClient.get('/school/grid-settings/')
+        if (!buildingId) return await apiClient.get('/school/grid-settings/')
+        return await apiClient.get('/school/grid-settings/', { params: { building_id: buildingId } })
       } catch (error) {
         if (error.response?.status === 404) return null
         throw error
@@ -210,27 +219,48 @@ export function useGridSettings() {
   })
 }
 
-export function useGridConfiguration() {
+export function useGridConfiguration(buildingId) {
   const orgId = useOrganizationId()
   return useQuery({
-    queryKey: orgQueryKey(RESOURCES.gridConfiguration, orgId),
+    queryKey: orgQueryKey(RESOURCES.gridConfiguration, orgId, ...buildingScope(buildingId)),
     enabled: Boolean(orgId),
-    queryFn: () => apiClient.get('/school/grid-configuration/'),
+    queryFn: () => (
+      buildingId
+        ? apiClient.get('/school/grid-configuration/', { params: { building_id: buildingId } })
+        : apiClient.get('/school/grid-configuration/')
+    ),
   })
 }
 
-export function useGridChangePending() {
+export function useGridChangePending(buildingId) {
   const orgId = useOrganizationId()
   return useQuery({
-    queryKey: orgQueryKey(RESOURCES.gridChangesPending, orgId),
+    queryKey: orgQueryKey(RESOURCES.gridChangesPending, orgId, ...buildingScope(buildingId)),
     enabled: Boolean(orgId),
-    queryFn: () => apiClient.get('/school/grid-changes/pending'),
+    queryFn: () => (
+      buildingId
+        ? apiClient.get('/school/grid-changes/pending', { params: { building_id: buildingId } })
+        : apiClient.get('/school/grid-changes/pending')
+    ),
+  })
+}
+
+export function useSaveGridSettings() {
+  const orgId = useOrganizationId()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload) => apiClient.post('/school/grid-settings/', payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(orgQueryKey(RESOURCES.gridSettings, orgId), data)
+      void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
+      void invalidatePreparationQueries(queryClient, orgId)
+    },
   })
 }
 
 export function useGridChangePreview() {
   return useMutation({
-    mutationFn: (payload) => apiClient.post('/school/grid-changes/preview', payload),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-changes/preview', payload, buildingId),
   })
 }
 
@@ -238,7 +268,7 @@ export function useGridChangePropose() {
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (payload) => apiClient.post('/school/grid-changes', payload),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-changes', payload, buildingId),
     onSuccess: () => {
       void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
       void invalidatePreparationQueries(queryClient, orgId)
@@ -250,7 +280,7 @@ export function useRegenerateGrid() {
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (payload) => apiClient.post('/school/grid-settings/regenerate', payload),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-settings/regenerate', payload, buildingId),
     onSuccess: () => {
       void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
       void invalidatePreparationQueries(queryClient, orgId)

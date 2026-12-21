@@ -18,11 +18,18 @@ const CHANGE_LABELS = {
   ROOM_CHANGED: 'Sala alterada',
 }
 
+const TRAVEL_BETWEEN_BUILDINGS_LABEL = 'Viagem entre edifícios'
+const TEACHER_NO_MARKS_IN_BUILDING_LABEL = 'Professor sem disponibilidade marcada num edifício'
+
 const WARNING_LABELS = {
   COMPLETION_AFTER_PREFERENCE:
     'Algumas turmas terminam depois da data preferencial. O aviso mantém-se enquanto a situação existir.',
   SEARCH_INTERRUPTED:
     'A pesquisa foi interrompida pelo limite de segurança. A proposta é válida, mas pode ser possível melhorá-la.',
+  TRAVEL_BETWEEN_BUILDINGS:
+    `${TRAVEL_BETWEEN_BUILDINGS_LABEL}: o tempo de viagem entre edifícios impediu colocar algumas aulas. Reveja a disponibilidade e os dias noutro edifício.`,
+  TEACHER_NO_MARKS_IN_BUILDING:
+    `${TEACHER_NO_MARKS_IN_BUILDING_LABEL}: peça ao professor que marque a disponibilidade nesse edifício.`,
 }
 
 const pastLessonsWithoutCreditLabel = (count) => (count === 1
@@ -158,6 +165,18 @@ function otherCauseLine({ item, classNames }) {
   if (item.cause_code === 'MODULE_WITHOUT_ACTIVE_TEACHER') {
     return {
       text: `O professor ${item.teacher_name || 'atribuído'} está inativo; as horas de ${classPhrase} ficam por colocar (${duration} por colocar).`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'TRAVEL_BETWEEN_BUILDINGS') {
+    return {
+      text: `${TRAVEL_BETWEEN_BUILDINGS_LABEL}: o tempo de viagem impediu colocar ${duration} de ${classPhrase}. Reveja a disponibilidade e os dias noutro edifício.`,
+      showModuleSubtext: true,
+    }
+  }
+  if (item.cause_code === 'TEACHER_NO_MARKS_IN_BUILDING') {
+    return {
+      text: `${TEACHER_NO_MARKS_IN_BUILDING_LABEL}: ${classPhrase} tem ${duration} por colocar.`,
       showModuleSubtext: true,
     }
   }

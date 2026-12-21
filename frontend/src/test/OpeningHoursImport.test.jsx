@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
+  useClassBuildingDays: () => ({ data: [], isLoading: false }),
+  useCreateClassBuildingDay: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteClassBuildingDay: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useClassDetails: () => mocks.classDetails(),
   useClassSubjects: () => ({ data: { subjects: [] } }),
   useUpdateCourseClass: () => ({ error: null, isError: false, isPending: false, mutate: vi.fn(), reset: vi.fn() }),

@@ -23,6 +23,17 @@ export const useRooms = () => {
   })
 }
 
+export const useBuildings = () => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('buildings', orgId),
+    queryFn: async () => apiClient.get('/buildings/'),
+    enabled: Boolean(orgId),
+    ...STATIC_OPTS,
+  })
+}
+
 export const useSubjects = () => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
@@ -61,16 +72,25 @@ export const useClasses = ({ enabled = true } = {}) => {
 }
 
 
-export const useTimeslots = ({ onDate } = {}) => {
+export const useTimeslots = ({ onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const { isLoaded } = useAuth()
+  const scope = [
+    ...(onDate ? ['date', onDate] : []),
+    ...(buildingId ? ['building', buildingId] : []),
+  ]
+  const params = {
+    ...(onDate ? { on_date: onDate } : {}),
+    ...(buildingId ? { building_id: buildingId } : {}),
+  }
   return useQuery({
-    queryKey: onDate ? orgQueryKey('timeslots', orgId, 'date', onDate) : orgQueryKey('timeslots', orgId),
+    queryKey: orgQueryKey('timeslots', orgId, ...scope),
     queryFn: async () => {
-      return onDate ? apiClient.get('/timeslots/', { params: { on_date: onDate } }) : apiClient.get('/timeslots/')
+      if (!onDate && !buildingId) return apiClient.get('/timeslots/')
+      return apiClient.get('/timeslots/', { params })
     },
-    enabled: Boolean(orgId) && isLoaded,
+    enabled: Boolean(orgId) && isLoaded && enabled,
   })
 }
 
@@ -173,6 +193,70 @@ const useDeleteEntity = (entityKey, dependentRoots = []) => {
       void invalidateOrgQueries(queryClient, orgId, [entityKey, ...dependentRoots])
       void invalidatePreparationQueries(queryClient, orgId)
     }
+  })
+}
+
+const BUILDING_DEPENDENCIES = [
+  'buildings',
+  'rooms',
+  'classes',
+  'courses',
+  'timeslots',
+  'org-grid-settings',
+  'grid-configuration',
+  'grid-change-pending',
+  'weekSchedule',
+  'class-availability',
+  'teacher-availability',
+  'my-availability',
+  'scheduler-status',
+  'scheduler-current-draft',
+]
+
+export const useCreateBuilding = () => useCreateEntity('buildings', BUILDING_DEPENDENCIES)
+export const useUpdateBuilding = () => useUpdateEntity('buildings', BUILDING_DEPENDENCIES)
+export const useDeleteBuilding = () => useDeleteEntity('buildings', BUILDING_DEPENDENCIES)
+
+export const useClassBuildingDays = (classId, { enabled = true } = {}) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('class-building-days', orgId, classId),
+    queryFn: async () => apiClient.get(`/classes/${classId}/building-days/`),
+    enabled: Boolean(orgId) && Boolean(classId) && enabled,
+  })
+}
+
+const invalidateClassBuildingDaysQueries = (queryClient, orgId) => {
+  void invalidateOrgQueries(queryClient, orgId, [
+    'class-building-days',
+    'classes',
+    'weekSchedule',
+    'occurrences',
+    'dashboard',
+    'scheduler-status',
+    'scheduler-current-draft',
+  ])
+  void invalidatePreparationQueries(queryClient, orgId)
+}
+
+export const useCreateClassBuildingDay = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ classId, payload }) => apiClient.post(`/classes/${classId}/building-days/`, payload),
+    onSuccess: () => invalidateClassBuildingDaysQueries(queryClient, orgId),
+  })
+}
+
+export const useDeleteClassBuildingDay = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ classId, dayId }) => apiClient.delete(`/classes/${classId}/building-days/${dayId}`),
+    onSuccess: () => invalidateClassBuildingDaysQueries(queryClient, orgId),
   })
 }
 
@@ -411,16 +495,30 @@ export const useUpdateClassProgress = () => {
 //  Uma linha por bloco marcado na versão visível. Bloco sem linha é em branco.
 // ==========================================
 
-const availabilityParams = (onDate) => (onDate ? { params: { on_date: onDate } } : {})
+const availabilityParams = (onDate, buildingId) => {
+  const params = {
+    ...(onDate ? { on_date: onDate } : {}),
+    ...(buildingId ? { building_id: buildingId } : {}),
+  }
+  return Object.keys(params).length ? { params } : {}
+}
+
+const classAvailabilityKey = (orgId, classId, onDate, buildingId) => orgQueryKey(
+  'class-availability',
+  orgId,
+  classId,
+  onDate ?? null,
+  ...(buildingId ? [buildingId] : []),
+)
 
 /** Disponibilidade semanal de uma turma na versão da grelha visível em `onDate`. */
-export const useClassAvailability = ({ classId, onDate } = {}) => {
+export const useClassAvailability = ({ classId, onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
-    queryKey: orgQueryKey('class-availability', orgId, classId, onDate ?? null),
-    queryFn: async () => apiClient.get(`/classes/${classId}/availability`, availabilityParams(onDate)),
-    enabled: Boolean(orgId) && Boolean(classId),
+    queryKey: classAvailabilityKey(orgId, classId, onDate, buildingId),
+    queryFn: async () => apiClient.get(`/classes/${classId}/availability`, availabilityParams(onDate, buildingId)),
+    enabled: Boolean(orgId) && Boolean(classId) && enabled,
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
   })
@@ -436,11 +534,11 @@ export const useSaveClassAvailability = () => {
   const orgId = useOrganization().organization?.id
 
   return useMutation({
-    mutationFn: async ({ classId, payload, onDate }) => (
-      apiClient.put(`/classes/${classId}/availability`, payload, availabilityParams(onDate))
+    mutationFn: async ({ classId, payload, onDate, buildingId }) => (
+      apiClient.put(`/classes/${classId}/availability`, payload, availabilityParams(onDate, buildingId))
     ),
-    onSuccess: (_, { classId, payload, onDate }) => {
-      queryClient.setQueryData(orgQueryKey('class-availability', orgId, classId, onDate ?? null), { ...payload, submitted: true })
+    onSuccess: (_, { classId, payload, onDate, buildingId }) => {
+      queryClient.setQueryData(classAvailabilityKey(orgId, classId, onDate, buildingId), { ...payload, submitted: true })
       void invalidateOrgQueries(queryClient, orgId, ['class-availability'])
       void invalidatePreparationQueries(queryClient, orgId)
     },
@@ -454,8 +552,12 @@ export const useCopyClassAvailability = () => {
   const orgId = useOrganization().organization?.id
 
   return useMutation({
-    mutationFn: async ({ classId, targetClassIds, onDate }) => (
-      apiClient.post(`/classes/${classId}/availability/copy`, { target_class_ids: targetClassIds }, availabilityParams(onDate))
+    mutationFn: async ({ classId, targetClassIds, onDate, buildingId }) => (
+      apiClient.post(
+        `/classes/${classId}/availability/copy`,
+        { target_class_ids: targetClassIds },
+        availabilityParams(onDate, buildingId),
+      )
     ),
     onSuccess: () => {
       void invalidateOrgQueries(queryClient, orgId, ['class-availability'])

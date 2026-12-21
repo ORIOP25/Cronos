@@ -1,10 +1,11 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
 import StatePanel from '../components/StatePanel'
 import AvailabilityWorkspace from '../components/AvailabilityWorkspace'
+import { AvailabilityBuildingTabs, AvailabilityBuildingsError } from '../components/AvailabilityGrid'
 import { useCurrentMember } from '../features/members/data'
-import { useTimeslots } from '../features/catalog/data'
+import { useBuildings, useTimeslots } from '../features/catalog/data'
 import { useMyAvailability, useMyPresence, useSaveAvailability } from '../features/operations/data'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { TXT } from '../utils/terminology'
@@ -35,10 +36,77 @@ const mapAvailabilityApiMessage = (err, context) => {
 }
 
 export default function MyAvailability({ readOnly = false, allowedActions, warnOnUnsavedChanges = true }) {
+  const buildingsQuery = useBuildings()
+  const buildings = buildingsQuery.data ?? []
+  const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
+  const showBuildingTabs = gridBuildings.length >= 2
+  const [selectedBuildingId, setSelectedBuildingId] = useState(null)
+  const [dirty, setDirty] = useState(false)
+  const activeBuilding = gridBuildings.find((building) => building.id === selectedBuildingId)
+    ?? gridBuildings[0]
+    ?? null
+  const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
+
+  if (buildingsQuery.isLoading) {
+    return (
+      <div className="p-4">
+        <PageHeader title="Minha disponibilidade" />
+        <StatePanel
+          state="loading"
+          title="A carregar disponibilidade"
+          description="Estamos a preparar a grelha de disponibilidade."
+        />
+      </div>
+    )
+  }
+  if (buildingsQuery.isError) {
+    return (
+      <div className="p-4">
+        <PageHeader title="Minha disponibilidade" />
+        <AvailabilityBuildingsError onRetry={() => { void buildingsQuery.refetch() }} />
+      </div>
+    )
+  }
+
+  return (
+    <>
+      {showBuildingTabs && (
+        <div className="p-4 pb-0">
+          <AvailabilityBuildingTabs
+            buildings={gridBuildings}
+            selectedBuildingId={activeBuilding?.id}
+            onChange={setSelectedBuildingId}
+            disabled={dirty}
+            disabledHint={dirty ? 'Guarde primeiro as alterações para mudar de edifício.' : ''}
+          />
+        </div>
+      )}
+      <MyAvailabilityEditor
+        key={buildingId ?? 'default'}
+        buildingId={buildingId}
+        readOnly={readOnly}
+        allowedActions={allowedActions}
+        warnOnUnsavedChanges={warnOnUnsavedChanges}
+        onDirtyChange={setDirty}
+      />
+    </>
+  )
+}
+
+function MyAvailabilityEditor({
+  buildingId,
+  readOnly = false,
+  allowedActions,
+  warnOnUnsavedChanges = true,
+  onDirtyChange,
+}) {
   const { data: currentMember } = useCurrentMember()
   const teacherId = currentMember?.teacher_id
-  const timeslotsQuery = useTimeslots()
-  const availabilityQuery = useMyAvailability({ enabled: Boolean(teacherId) })
+  const timeslotsQuery = useTimeslots(buildingId ? { buildingId } : undefined)
+  const availabilityQuery = useMyAvailability({
+    enabled: Boolean(teacherId),
+    ...(buildingId ? { buildingId } : {}),
+  })
   const presenceQuery = useMyPresence({ enabled: Boolean(teacherId) })
   const saveMutation = useSaveAvailability()
   const attemptScope = useAttemptScope()
@@ -52,6 +120,10 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
     disabled: !canSave || saveMutation.isPending,
   })
   const { isDirty } = draft
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
 
   useEffect(() => {
     const beforeUnload = (event) => {
@@ -68,7 +140,11 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
     const attempt = attemptScope.capture()
     const payload = draft.buildPayload()
     try {
-      await saveMutation.mutateAsync({ teacherId, payload })
+      await saveMutation.mutateAsync({
+        teacherId,
+        payload,
+        ...(buildingId ? { buildingId } : {}),
+      })
       if (!attemptScope.isCurrent(attempt)) return
       draft.reset()
       toast.success('Disponibilidade guardada.')

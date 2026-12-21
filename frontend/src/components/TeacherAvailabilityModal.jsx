@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import AvailabilityEditorModal from './AvailabilityEditorModal'
+import { AvailabilityBuildingTabs, AvailabilityBuildingsErrorDialog } from './AvailabilityGrid'
 import TeacherPresenceSection, {
   arePresenceDraftsEqual,
   presenceDraftFromServer,
   presencePayloadFromDraft,
   validatePresenceDraft,
 } from './TeacherPresenceSection'
-import { useTimeslots } from '../features/catalog/data'
+import { useBuildings, useTimeslots } from '../features/catalog/data'
 import {
   useSaveTeacherAvailability,
   useSaveTeacherPresence,
@@ -23,8 +24,27 @@ const PRESENCE_SAVED = 'A presença ficou guardada.'
  */
 export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
   const teacherId = teacher?.id
-  const timeslotsQuery = useTimeslots({ onDate })
-  const availabilityQuery = useTeacherAvailability({ teacherId, onDate })
+  const buildingsQuery = useBuildings()
+  const buildings = buildingsQuery.data ?? []
+  const buildingsReady = !buildingsQuery.isLoading && !buildingsQuery.isError
+  const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
+  const showBuildingTabs = gridBuildings.length >= 2
+  const [selectedBuildingId, setSelectedBuildingId] = useState(null)
+  const activeBuilding = gridBuildings.find((building) => building.id === selectedBuildingId)
+    ?? gridBuildings[0]
+    ?? null
+  const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
+  const timeslotsQuery = useTimeslots({
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
+  const availabilityQuery = useTeacherAvailability({
+    teacherId,
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
   const saveMutation = useSaveTeacherAvailability()
   const presenceQuery = useTeacherPresence({ teacherId })
   const savePresenceMutation = useSaveTeacherPresence()
@@ -41,6 +61,16 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
   const [presenceErrors, setPresenceErrors] = useState({})
 
   if (!teacher) return null
+  if (buildingsQuery.isError) {
+    return (
+      <AvailabilityBuildingsErrorDialog
+        title={`Disponibilidade — ${teacher.name}`}
+        onRetry={() => { void buildingsQuery.refetch() }}
+        onClose={onClose}
+      />
+    )
+  }
+  if (buildingsQuery.isLoading) return null
 
   const isSaving = saveMutation.isPending || savePresenceMutation.isPending
   const presenceLoaded = serverDraft != null
@@ -73,6 +103,7 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
 
   return (
     <AvailabilityEditorModal
+      key={buildingId ?? 'default'}
       title={`Disponibilidade — ${teacher.name}`}
       intro="Esta edição é administrativa. Não envia convite nem altera o acesso do professor."
       onDate={onDate}
@@ -84,6 +115,15 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
       isSaving={isSaving}
       successMessage="Disponibilidade guardada. Recomendações atualizadas."
       saveLabel="Guardar disponibilidade"
+      buildingTabs={showBuildingTabs ? ({ isDirty }) => (
+        <AvailabilityBuildingTabs
+          buildings={gridBuildings}
+          selectedBuildingId={activeBuilding?.id}
+          onChange={setSelectedBuildingId}
+          disabled={isDirty || isSaving}
+          disabledHint={isDirty ? 'Guarde primeiro as alterações para mudar de edifício.' : ''}
+        />
+      ) : undefined}
       beforeGrid={(
         <TeacherPresenceSection
           draft={presenceDraft}
@@ -106,6 +146,7 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
         teacherId,
         payload,
         ...(onDate ? { onDate } : {}),
+        ...(buildingId ? { buildingId } : {}),
       })}
       onClose={onClose}
     />

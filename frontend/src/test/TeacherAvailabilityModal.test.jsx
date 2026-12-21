@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
+  useBuildings: () => ({ data: [] }),
   useTimeslots: (options) => { mocks.timeslots(options); return {
     data: TIMESLOTS,
     isLoading: false,
