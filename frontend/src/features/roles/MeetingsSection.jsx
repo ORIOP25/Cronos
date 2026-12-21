@@ -79,18 +79,21 @@ export default function MeetingsSection({
     deleteBusyRef.current = true
     setDeleteError('')
     previewMutation.reset()
+    const attempt = attemptScope.capture()
     previewMutation.mutate(
       { operation: 'delete', meeting_id: meeting.id },
-      attemptScope.guard({
+      {
         onSuccess: (data) => {
           deleteBusyRef.current = false
+          if (!attemptScope.isCurrent(attempt)) return
           setDeleteState({ meeting, preview: data })
         },
         onError: (failure) => {
           deleteBusyRef.current = false
+          if (!attemptScope.isCurrent(attempt)) return
           setDeleteError(getMeetingErrorMessage(failure, 'Não foi possível pré-visualizar a remoção da reunião.'))
         },
-      }),
+      },
     )
   }
 

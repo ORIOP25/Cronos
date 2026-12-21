@@ -79,7 +79,7 @@ export const useApproveDraft = () => {
       })
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft', 'schedule-diff', 'weekSchedule'])
+      void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft', 'schedule-diff', 'weekSchedule', 'teacher-role-week'])
       void invalidatePreparationQueries(queryClient, orgId)
     },
   })

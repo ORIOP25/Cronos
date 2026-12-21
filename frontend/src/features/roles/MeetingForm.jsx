@@ -139,9 +139,11 @@ export default function MeetingForm({
     busyRef.current = true
     setFormError('')
     const body = { ...payload, confirmation_fingerprint: fingerprint ?? null }
-    const callbacks = attemptScope.guard({
+    const attempt = attemptScope.capture()
+    const callbacks = {
       onSuccess: () => {
         busyRef.current = false
+        if (!attemptScope.isCurrent(attempt)) return
         setPreviewState(null)
         setStaleNotice('')
         setPendingPayload(null)
@@ -154,6 +156,7 @@ export default function MeetingForm({
       },
       onError: (error) => {
         busyRef.current = false
+        if (!attemptScope.isCurrent(attempt)) return
         const code = getApiErrorCode(error)
         if (code === 'MEETING_STALE' || code === 'MEETING_CONFIRMATION_REQUIRED') {
           setPreviewState(null)
@@ -164,7 +167,7 @@ export default function MeetingForm({
         setPreviewState(null)
         setFormError(getMeetingErrorMessage(error, 'Não foi possível guardar a reunião.'))
       },
-    })
+    }
     if (meeting) updateMutation.mutate({ id: meeting.id, ...body }, callbacks)
     else createMutation.mutate(body, callbacks)
   }
@@ -174,15 +177,17 @@ export default function MeetingForm({
     busyRef.current = true
     setFormError('')
     previewMutation.reset()
+    const attempt = attemptScope.capture()
     previewMutation.mutate(
       {
         operation: meeting ? 'update' : 'create',
         meeting_id: meeting?.id ?? null,
         ...payload,
       },
-      attemptScope.guard({
+      {
         onSuccess: (data) => {
           busyRef.current = false
+          if (!attemptScope.isCurrent(attempt)) return
           setPendingPayload(payload)
           if (data.requires_confirmation || askAgain) {
             setPreviewState(data)
@@ -193,9 +198,10 @@ export default function MeetingForm({
         },
         onError: (error) => {
           busyRef.current = false
+          if (!attemptScope.isCurrent(attempt)) return
           setFormError(getMeetingErrorMessage(error, 'Não foi possível pré-visualizar a reunião.'))
         },
-      }),
+      },
     )
   }
 
@@ -262,6 +268,7 @@ export default function MeetingForm({
                 id={`meeting-start-${formId}`}
                 label="Hora de início"
                 value={form.startTime}
+                disabled={isBusy}
                 onChange={(value) => updateField('startTime', value)}
               />
             </CCol>
@@ -270,6 +277,7 @@ export default function MeetingForm({
                 id={`meeting-end-${formId}`}
                 label="Hora de fim"
                 value={form.endTime}
+                disabled={isBusy}
                 onChange={(value) => updateField('endTime', value)}
               />
             </CCol>

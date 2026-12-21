@@ -275,6 +275,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const {
     data: roleWeek,
     isError: rolesLoadError,
+    isLoading: rolesLoading,
   } = useTeacherRoleWeek(teacherId, weekStart, { enabled: rolesEnabled })
   const roleEntries = rolesEnabled && !rolesLoadError ? roleWeek?.entries ?? [] : []
 
@@ -434,6 +435,8 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         perspective={viewMode}
         showBuilding={buildings.length >= 2}
         roleEntries={roleEntries}
+        rolesLoading={rolesEnabled && Boolean(rolesLoading)}
+        rolesError={rolesEnabled && Boolean(rolesLoadError)}
         fitViewport
       />
     )

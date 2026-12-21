@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   teachers: [],
   roleEntries: [],
   rolesError: false,
+  rolesLoading: false,
   roleWeekRequest: vi.fn(),
   prevalidation: { data: null, isFetching: false, isError: false, refetch: vi.fn() },
 }))
@@ -78,6 +79,7 @@ vi.mock('../features/roles/data', () => ({
         ? undefined
         : { teacher_id: teacherId, week_start: weekStart, week: 1, entries: mocks.roleEntries },
       isError: mocks.rolesError,
+      isLoading: mocks.rolesLoading,
     }
   },
 }))
@@ -167,6 +169,7 @@ describe('Schedules scheduler flow', () => {
     mocks.teachers = []
     mocks.roleEntries = []
     mocks.rolesError = false
+    mocks.rolesLoading = false
     mocks.roleWeekRequest.mockReset()
     mocks.currentDraft = null
     mocks.jobData = null
@@ -747,5 +750,16 @@ describe('Schedules scheduler flow', () => {
     expect(screen.getByText('Week grid')).toBeInTheDocument()
     expect(screen.getByText('Não foi possível carregar os cargos e reuniões desta semana.')).toBeInTheDocument()
     expect(mocks.gridProps.mock.lastCall[0].roleEntries).toEqual([])
+    expect(mocks.gridProps.mock.lastCall[0].rolesError).toBe(true)
+  })
+
+  it('passes the roles loading state to the grid for the teacher view', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    mocks.rolesLoading = true
+    renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
+
+    await waitFor(() => expect(mocks.gridProps).toHaveBeenCalled())
+    expect(mocks.gridProps.mock.lastCall[0].rolesLoading).toBe(true)
   })
 })

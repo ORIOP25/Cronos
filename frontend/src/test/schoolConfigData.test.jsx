@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
 import { renderWithProviders } from './testUtils'
@@ -116,6 +117,26 @@ describe('school configuration data hooks', () => {
         ]),
       )
     })
+  })
+
+  it('invalidates the weekly teacher roles only for the current organization after saving a calendar event', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    })
+    renderWithProviders(<CreateEventProbe />, { queryClient })
+    const current = ['teacher-role-week', activeOrgId, 7, '2026-01-05']
+    const other = ['teacher-role-week', 'org-b', 7, '2026-01-05']
+    queryClient.setQueryData(current, { entries: [] })
+    queryClient.setQueryData(other, { entries: [] })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar fluxo' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/school/calendar-events/',
+      expect.objectContaining({ event_type: 'internship_flow' }),
+    ))
+    await waitFor(() => expect(queryClient.getQueryState(current).isInvalidated).toBe(true))
+    expect(queryClient.getQueryState(other).isInvalidated).toBe(false)
   })
 
   it('resets only queries belonging to the active organization after a soft reset', async () => {

@@ -539,13 +539,15 @@ const ClassDetails = () => {
     classSize: Number.isNaN(typedSize) || typedSize <= 0 ? classData.size : typedSize,
     currentHomeRoom: homeRoom,
   })
-  const directorOptions = [...teachers]
+  const directorOptions = teachers
+    .filter((teacher) => teacher.is_active !== false)
     .sort((left, right) => left.name.localeCompare(right.name))
   if (
     classData.director_teacher_id != null
     && !directorOptions.some((teacher) => teacher.id === classData.director_teacher_id)
   ) {
-    directorOptions.push({
+    const currentDirector = teachers.find((teacher) => teacher.id === classData.director_teacher_id)
+    directorOptions.push(currentDirector ?? {
       id: classData.director_teacher_id,
       name: `Professor ${classData.director_teacher_id}`,
     })
@@ -707,7 +709,14 @@ const ClassDetails = () => {
                 )}
               </div>
               <div className="d-flex gap-2">
-                <CButton color="primary" variant="outline" size="sm" onClick={startEditHeader} title="Editar nome e capacidade">
+                <CButton
+                  color="primary"
+                  variant="outline"
+                  size="sm"
+                  onClick={startEditHeader}
+                  title="Editar nome, capacidade e diretor"
+                  aria-description="Altera o nome, a capacidade e o diretor de turma."
+                >
                   <CIcon icon={cilPencil} className="me-1" />
                   Editar
                 </CButton>

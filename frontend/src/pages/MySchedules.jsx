@@ -121,6 +121,7 @@ function MySchedules() {
   const {
     data: roleWeek,
     isError: rolesLoadError,
+    isLoading: rolesLoading,
   } = useTeacherRoleWeek(effectiveTeacherId, weekStart, {
     enabled: Boolean(effectiveTeacherId) && Boolean(weekStart),
   })
@@ -214,10 +215,12 @@ function MySchedules() {
       perspective="teacher"
       showBuilding={buildings.length >= 2}
       roleEntries={roleEntries}
+      rolesLoading={Boolean(rolesLoading)}
+      rolesError={Boolean(rolesLoadError)}
     />
   )
 
-  if (!isLoadingWeek && weekSlots.length === 0 && roleEntries.length === 0) {
+  if (!isLoadingWeek && !rolesLoading && !rolesLoadError && weekSlots.length === 0 && roleEntries.length === 0) {
     weekContent = (
       <div className="text-center p-5 text-muted">
         <CIcon icon={cilCalendar} style={{ fontSize: '2rem', opacity: 0.35 }} />

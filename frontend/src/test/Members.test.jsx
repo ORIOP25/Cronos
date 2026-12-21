@@ -31,6 +31,7 @@ vi.mock('../features/catalog/data', () => ({
   useClasses: () => ({ data: [] }),
   useCourses: () => ({ data: [] }),
   useTimeslots: () => ({ data: [] }),
+  useBuildings: () => ({ data: [] }),
 }))
 
 vi.mock('../features/operations/data', () => ({

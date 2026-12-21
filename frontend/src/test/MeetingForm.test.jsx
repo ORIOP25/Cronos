@@ -223,4 +223,56 @@ describe('meeting form', () => {
     renderForm()
     expect(screen.getByLabelText('Edifício')).toBeInTheDocument()
   })
+
+  it('disables the two time fields while a preview or write runs', async () => {
+    let resolvePreview
+    let resolveWrite
+    const { previews, writeCalls } = setupApi({
+      previewResponses: [
+        () => new Promise((resolve) => { resolvePreview = resolve }),
+      ],
+      writeResponse: () => new Promise((resolve) => { resolveWrite = resolve }),
+    })
+    renderForm()
+    fillBasicForm()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pré-visualizar e guardar' }))
+    await waitFor(() => expect(previews).toHaveLength(1))
+    expect(screen.getByLabelText('Hora de início')).toBeDisabled()
+    expect(screen.getByLabelText('Hora de fim')).toBeDisabled()
+
+    resolvePreview(HttpResponse.json(NO_IMPACT))
+    await waitFor(() => expect(writeCalls).toHaveLength(1))
+    expect(screen.getByLabelText('Hora de início')).toBeDisabled()
+    expect(screen.getByLabelText('Hora de fim')).toBeDisabled()
+
+    resolveWrite(HttpResponse.json({ id: 31, title: 'Conselho de turma' }))
+    await waitFor(() => expect(screen.getByLabelText('Hora de início')).toBeEnabled())
+    expect(screen.getByLabelText('Hora de fim')).toBeEnabled()
+  })
+
+  it('resets its submit lock when the organization changes during a preview', async () => {
+    let resolvePreview
+    const { previews } = setupApi({
+      previewResponses: [
+        () => new Promise((resolve) => { resolvePreview = resolve }),
+        NO_IMPACT,
+      ],
+    })
+    const view = renderForm()
+    fillBasicForm()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pré-visualizar e guardar' }))
+    await waitFor(() => expect(previews).toHaveLength(1))
+
+    setClerkState({ orgId: 2 })
+    view.rerender(
+      <MeetingForm roleTypes={ROLE_TYPES} buildings={BUILDINGS} teachers={TEACHERS} />,
+    )
+    resolvePreview(HttpResponse.json(NO_IMPACT))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pré-visualizar e guardar' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Pré-visualizar e guardar' }))
+    await waitFor(() => expect(previews).toHaveLength(2))
+  })
 })

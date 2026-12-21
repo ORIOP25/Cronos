@@ -19,7 +19,7 @@ export const useTeachers = ({ enabled = true } = {}) => {
   return useQuery({
     queryKey: orgQueryKey('teachers', orgId),
     queryFn: async () => {
-      return apiClient.get('/teachers/')
+      return apiClient.get('/teachers/', { params: { limit: 10000 } })
     },
     enabled: Boolean(orgId) && enabled,
     ...STATIC_OPTS

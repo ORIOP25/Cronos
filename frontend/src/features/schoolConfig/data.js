@@ -21,6 +21,7 @@ const CALENDAR_DEPENDENCIES = [
   'scheduler-status',
   'scheduler-current-draft',
   'occurrences',
+  'teacher-role-week',
 ]
 
 const GRID_DEPENDENCIES = [

@@ -34,23 +34,35 @@ const roleKindLabel = (entry) => ROLE_KIND_LABELS[entry?.kind] ?? 'Cargo'
 const roleNameOf = (entry) => (
   (entry?.kind === 'meeting' ? entry?.title : entry?.role_type_name) || roleKindLabel(entry)
 )
-const roleDisplayText = (entry) => `${roleKindLabel(entry)} ${roleNameOf(entry)}`
+const roleTimeRange = (entry) => {
+  const start = normalizeTimeLabel(entry?.start_time)
+  const end = normalizeTimeLabel(entry?.end_time)
+  if (!start) return ''
+  return end ? `${start}–${end}` : start
+}
+const roleDisplayText = (entry) => [roleKindLabel(entry), roleNameOf(entry), roleTimeRange(entry)]
+  .filter(Boolean)
+  .join(' ')
 
 function RoleEntries({ entries }) {
   if (!entries?.length) return null
   return (
     <div className="week-grid__roles">
-      {entries.map((entry, index) => (
-        <div
-          key={`${entry.kind}-${entry.meeting_id ?? entry.role_id ?? 'r'}-${entry.timeslot_id ?? ''}-${index}`}
-          className="week-grid__role"
-          data-role-kind={entry.kind}
-          title={roleDisplayText(entry)}
-        >
-          <span className="week-grid__role-kind">{roleKindLabel(entry)}</span>{' '}
-          <span className="week-grid__role-name">{roleNameOf(entry)}</span>
-        </div>
-      ))}
+      {entries.map((entry, index) => {
+        const range = roleTimeRange(entry)
+        return (
+          <div
+            key={`${entry.kind}-${entry.meeting_id ?? entry.role_id ?? 'r'}-${entry.timeslot_id ?? ''}-${index}`}
+            className="week-grid__role"
+            data-role-kind={entry.kind}
+            title={roleDisplayText(entry)}
+          >
+            <span className="week-grid__role-kind">{roleKindLabel(entry)}</span>{' '}
+            <span className="week-grid__role-name">{roleNameOf(entry)}</span>
+            {range && <span className="week-grid__role-time">{range}</span>}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -372,13 +384,9 @@ const WeekGrid = ({
   perspective = 'class',
   showBuilding = false,
   roleEntries = [],
+  rolesLoading = false,
+  rolesError = false,
 }) => {
-  const roleTimeslots = useMemo(() => roleEntries.map((entry, index) => ({
-    id: `role-${index}`,
-    day_of_week: entry.day_of_week,
-    start_time: entry.start_time,
-    end_time: entry.end_time,
-  })), [roleEntries])
   const {
     slotMap,
     uniqueTimes,
@@ -388,13 +396,8 @@ const WeekGrid = ({
     versionByDay = {},
     rowEndTime = null,
   } = useMemo(
-    () => buildWeekGridModel(
-      slots,
-      [...baseTimeslots, ...roleTimeslots],
-      weekStart,
-      dayGrids,
-    ),
-    [slots, baseTimeslots, roleTimeslots, weekStart, dayGrids],
+    () => buildWeekGridModel(slots, baseTimeslots, weekStart, dayGrids, roleEntries),
+    [slots, baseTimeslots, weekStart, dayGrids, roleEntries],
   )
   const roleMap = useMemo(() => {
     const map = {}
@@ -421,6 +424,12 @@ const WeekGrid = ({
   }
 
   if (!slots.length && !roleEntries.length) {
+    if (rolesLoading) {
+      return <StatePanel state="loading" title="A carregar os cargos e reuniões" description="Estamos a confirmar os cargos e reuniões desta semana." />
+    }
+    if (rolesError) {
+      return <StatePanel state="error" title="Não foi possível carregar os cargos e reuniões" description="Não foi possível confirmar a semana." />
+    }
     return <StatePanel state="empty" title={emptyTitle} description={emptyDescription} />
   }
 

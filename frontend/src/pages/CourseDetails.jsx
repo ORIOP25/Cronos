@@ -286,13 +286,15 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
   //  RENDER: Page
   // ==========================================
 
-  const directorOptions = [...teachers]
+  const directorOptions = teachers
+    .filter((teacher) => teacher.is_active !== false)
     .sort((left, right) => left.name.localeCompare(right.name))
   if (
     course.director_teacher_id != null
     && !directorOptions.some((teacher) => teacher.id === course.director_teacher_id)
   ) {
-    directorOptions.push({
+    const currentDirector = teachers.find((teacher) => teacher.id === course.director_teacher_id)
+    directorOptions.push(currentDirector ?? {
       id: course.director_teacher_id,
       name: `Professor ${course.director_teacher_id}`,
     })
@@ -396,10 +398,20 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                 </div>
               </div>
               <div className="d-flex gap-2">
-                {canEditCourse && <CButton color="primary" variant="outline" size="sm" className="d-flex align-items-center gap-1" onClick={startEditHeader} title="Editar nome e sigla">
-                  <CIcon icon={cilPencil} size="sm" />
-                  Editar
-                </CButton>}
+                {canEditCourse && (
+                  <CButton
+                    color="primary"
+                    variant="outline"
+                    size="sm"
+                    className="d-flex align-items-center gap-1"
+                    onClick={startEditHeader}
+                    title="Editar nome, sigla e diretor"
+                    aria-description="Altera o nome, a sigla e o diretor de curso."
+                  >
+                    <CIcon icon={cilPencil} size="sm" />
+                    Editar
+                  </CButton>
+                )}
                 {canDelete && <CButton color="danger" variant="ghost" size="sm" className="d-flex align-items-center" onClick={handleDeleteCourse} title="Remover curso">
                   <CIcon icon={cilTrash} size="sm" />
                 </CButton>}

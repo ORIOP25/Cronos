@@ -37,6 +37,8 @@ import {
   useDebts,
   useMyPresence,
   useOccurrences,
+  useSaveAvailability,
+  useSaveTeacherAvailability,
   useSaveTeacherPresence,
   useTeacherPresence,
   useDecideLessonApprovals,
@@ -212,6 +214,7 @@ describe('vertical feature data hooks', () => {
     expect(apiClient.get).toHaveBeenCalledWith('/members', {
       params: { include_archived: true },
     })
+    expect(apiClient.get).toHaveBeenCalledWith('/teachers/', { params: { limit: 10000 } })
     expect(apiClient.get).toHaveBeenCalledWith('/members/me', {
       headers: { Authorization: 'Bearer test_token_123' },
     })
@@ -905,6 +908,29 @@ describe('vertical feature data hooks', () => {
       ['weekSchedule', 'org-a'],
       ['scheduler-job', 'org-a', 22],
     ]))
+  })
+
+  it('invalidates the weekly teacher roles only for the current organization after approving and saving availability', async () => {
+    const runAndAssert = async (hookFactory, mutate) => {
+      const { queryClient, wrapper } = createHarness()
+      const current = ['teacher-role-week', 'org-a', 7, '2026-01-05']
+      const other = ['teacher-role-week', 'org-b', 7, '2026-01-05']
+      queryClient.setQueryData(current, { entries: [] })
+      queryClient.setQueryData(other, { entries: [] })
+      const mutation = renderHook(hookFactory, { wrapper })
+      await act(() => mutation.result.current.mutateAsync(mutate))
+      expect(queryClient.getQueryState(current).isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(other).isInvalidated).toBe(false)
+    }
+
+    await runAndAssert(() => useApproveDraft(), { proposalId: 11 })
+    await runAndAssert(() => useSaveAvailability(), {
+      payload: { alternation_start: null, slots: [], lunch: [] },
+    })
+    await runAndAssert(() => useSaveTeacherAvailability(), {
+      teacherId: 7,
+      payload: { alternation_start: null, slots: [], lunch: [] },
+    })
   })
 
   it('clears the pending-draft prevalidation warning after rejecting a draft without touching another organization', async () => {

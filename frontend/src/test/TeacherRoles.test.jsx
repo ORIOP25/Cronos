@@ -21,7 +21,14 @@ const TIMESLOTS = [
   { id: 12, day_of_week: 1, start_time: '10:00:00', end_time: '11:00:00' },
 ]
 
-function setupApi({ roles = [], alternationStart = null, onWrite } = {}) {
+function setupApi({
+  roles = [],
+  alternationStart = null,
+  onWrite,
+  onUpdate,
+  buildings = [],
+  timeslotsByBuilding = null,
+} = {}) {
   let stored = [...roles]
   server.use(
     http.get('*/api/v1/teachers/7/roles', () => HttpResponse.json(stored)),
@@ -33,9 +40,20 @@ function setupApi({ roles = [], alternationStart = null, onWrite } = {}) {
       slots: [],
       lunch: [],
     })),
-    http.get('*/api/v1/classes/', () => HttpResponse.json([{ id: 3, name: '10.º A', is_archived: false }])),
-    http.get('*/api/v1/courses/', () => HttpResponse.json([{ id: 4, name: 'Informática', abbreviation: 'TIS' }])),
-    http.get('*/api/v1/timeslots/', () => HttpResponse.json(TIMESLOTS)),
+    http.get('*/api/v1/classes/', () => HttpResponse.json([
+      { id: 3, name: '10.º A', is_archived: false },
+      { id: 50, name: '9.º Antiga', is_archived: true },
+    ])),
+    http.get('*/api/v1/courses/', () => HttpResponse.json([
+      { id: 4, name: 'Informática', abbreviation: 'TIS', is_archived: false },
+      { id: 51, name: 'Curso Antigo', abbreviation: 'CA', is_archived: true },
+    ])),
+    http.get('*/api/v1/buildings/', () => HttpResponse.json(buildings)),
+    http.get('*/api/v1/timeslots/', ({ request }) => {
+      if (!timeslotsByBuilding) return HttpResponse.json(TIMESLOTS)
+      const buildingId = new URL(request.url).searchParams.get('building_id')
+      return HttpResponse.json(timeslotsByBuilding[buildingId ?? ''] ?? [])
+    }),
     http.post('*/api/v1/teachers/7/roles', async ({ request }) => {
       const body = await request.json()
       onWrite?.(body)
@@ -60,6 +78,18 @@ function setupApi({ roles = [], alternationStart = null, onWrite } = {}) {
       }
       stored = [...stored, created]
       return HttpResponse.json(created, { status: 201 })
+    }),
+    http.patch('*/api/v1/teachers/7/roles/:roleId', async ({ request, params }) => {
+      const body = await request.json()
+      onUpdate?.(body)
+      const roleId = Number(params.roleId)
+      const existing = stored.find((role) => role.id === roleId)
+      const updated = {
+        ...(existing ?? { id: roleId, organization_id: 1, teacher_id: 7, role_type_name: ROLE_TYPE.name, source: 'manual', slots: [] }),
+        ...body,
+      }
+      stored = stored.map((role) => (role.id === roleId ? updated : role))
+      return HttpResponse.json(updated)
     }),
   )
 }
@@ -98,6 +128,7 @@ describe('teacher roles section', () => {
     expect(written).toMatchObject({ role_type_id: 1, annual_minutes: 4800, protected: false, slots: [] })
     expect(await screen.findByText(/80 h por ano/)).toBeInTheDocument()
     expect(screen.getByText(/2 h por semana/)).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Proteção' })).toBeInTheDocument()
   })
 
   it('sends a protected role with its selected slots', async () => {
@@ -155,5 +186,122 @@ describe('teacher roles section', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Um cargo protegido tem de indicar pelo menos um horário.',
     )
+  })
+
+  it('sends class_id and course_id on edit only when they changed', async () => {
+    const updates = []
+    const role = {
+      id: 30,
+      organization_id: 1,
+      teacher_id: 7,
+      role_type_id: 1,
+      role_type_name: ROLE_TYPE.name,
+      role_type_code: ROLE_TYPE.code,
+      annual_minutes: 2400,
+      protected: false,
+      class_id: 3,
+      course_id: null,
+      source: 'manual',
+      slots: [],
+    }
+    setupApi({ roles: [role], onUpdate: (body) => updates.push(body) })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar cargo Direção de turma' }))
+    await screen.findByRole('option', { name: '10.º A' })
+    fireEvent.change(screen.getByLabelText('Horas por ano'), { target: { value: '50' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cargo' }))
+    await waitFor(() => expect(updates).toHaveLength(1))
+    expect(updates[0]).not.toHaveProperty('class_id')
+    expect(updates[0]).not.toHaveProperty('course_id')
+    expect(updates[0].annual_minutes).toBe(3000)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar cargo Direção de turma' }))
+    await screen.findByRole('option', { name: '10.º A' })
+    fireEvent.change(screen.getByLabelText('Turma'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cargo' }))
+    await waitFor(() => expect(updates).toHaveLength(2))
+    expect(updates[1]).toMatchObject({ class_id: null })
+    expect(updates[1]).not.toHaveProperty('course_id')
+  })
+
+  it('shows saved archived or missing classes and courses in the table and form', async () => {
+    const role = {
+      id: 31,
+      organization_id: 1,
+      teacher_id: 7,
+      role_type_id: 1,
+      role_type_name: ROLE_TYPE.name,
+      role_type_code: ROLE_TYPE.code,
+      annual_minutes: 2400,
+      protected: false,
+      class_id: 50,
+      course_id: 51,
+      source: 'manual',
+      slots: [],
+    }
+    setupApi({ roles: [role] })
+    renderSection()
+
+    expect(await screen.findByText('Turma arquivada · Curso arquivado')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar cargo Direção de turma' }))
+    expect(await screen.findByLabelText('Turma')).toHaveValue('50')
+    expect(screen.getByLabelText('Curso')).toHaveValue('51')
+    expect(screen.getByRole('option', { name: 'Turma arquivada' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Curso arquivado' })).toBeInTheDocument()
+  })
+
+  it('lets the administrator choose the building of the protected role slots', async () => {
+    const sedeTimeslots = [{ id: 11, day_of_week: 0, start_time: '08:00:00', end_time: '09:00:00' }]
+    const poloTimeslots = [{ id: 21, day_of_week: 2, start_time: '10:00:00', end_time: '11:00:00' }]
+    setupApi({
+      buildings: [
+        { id: 1, name: 'Sede', has_own_grid: true },
+        { id: 2, name: 'Polo', has_own_grid: true },
+      ],
+      timeslotsByBuilding: { 1: sedeTimeslots, 2: poloTimeslots },
+    })
+    renderSection()
+
+    openRoleForm()
+    await fillRoleTypeAndHours(40)
+    fireEvent.click(screen.getByLabelText('Protegido'))
+    expect(await screen.findByRole('tab', { name: 'Sede' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Polo' })).toBeInTheDocument()
+    expect(await screen.findByRole('checkbox', { name: 'Segunda 08:00–09:00' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Polo' }))
+
+    expect(await screen.findByRole('checkbox', { name: 'Quarta 10:00–11:00' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Segunda 08:00–09:00' })).not.toBeInTheDocument()
+  })
+
+  it('shows saved slots on unloaded timeslots and lets them be removed', async () => {
+    let updated
+    const role = {
+      id: 32,
+      organization_id: 1,
+      teacher_id: 7,
+      role_type_id: 1,
+      role_type_name: ROLE_TYPE.name,
+      role_type_code: ROLE_TYPE.code,
+      annual_minutes: 2400,
+      protected: true,
+      class_id: null,
+      course_id: null,
+      source: 'manual',
+      slots: [{ id: 1, organization_id: 1, teacher_role_id: 32, timeslot_id: 99, week: 1 }],
+    }
+    setupApi({ roles: [role], onUpdate: (body) => { updated = body } })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar cargo Direção de turma' }))
+    const missingSlot = await screen.findByRole('checkbox', { name: 'Bloco 99 (não carregado)' })
+    expect(missingSlot).toBeChecked()
+    fireEvent.click(missingSlot)
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cargo' }))
+
+    await waitFor(() => expect(updated).toBeDefined())
+    expect(updated.slots).toEqual([])
   })
 })

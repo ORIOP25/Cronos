@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
 import { renderWithProviders } from './testUtils'
 import SchoolConfig from '../pages/SchoolConfig'
+import MeetingsSection from '../features/roles/MeetingsSection'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -153,5 +154,56 @@ describe('SchoolConfig roles and meetings tab', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remover' }))
     await waitFor(() => expect(apiClient.delete).toHaveBeenCalledWith('/meetings/9'))
+  })
+
+  it('refuses an empty margin instead of saving zero', async () => {
+    await openRolesTab()
+
+    fireEvent.change(screen.getByLabelText('Margem que pode ceder às aulas (%)'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar parâmetros' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A margem tem de estar entre 0 e 100.')
+    expect(apiClient.put).not.toHaveBeenCalled()
+  })
+
+  it('resets the removal lock when the organization changes during the preview', async () => {
+    let previewCalls = 0
+    let resolvePreview
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/meetings/preview') {
+        previewCalls += 1
+        if (previewCalls === 1) {
+          return new Promise((resolve) => { resolvePreview = resolve })
+        }
+        return Promise.resolve({
+          requires_confirmation: false,
+          confirmation_fingerprint: null,
+          affected_lessons: [],
+          participant_teacher_ids: [],
+          message: 'Eliminar uma reunião não repõe aulas.',
+        })
+      }
+      return Promise.resolve({})
+    })
+    const view = renderWithProviders(
+      <MeetingsSection meetings={[MEETING]} roleTypes={[ROLE_TYPE]} buildings={[]} teachers={[]} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Remover reunião Conselho de turma' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+
+    setClerkState({ orgId: 2 })
+    view.rerender(
+      <MeetingsSection meetings={[MEETING]} roleTypes={[ROLE_TYPE]} buildings={[]} teachers={[]} />,
+    )
+    resolvePreview({
+      requires_confirmation: false,
+      confirmation_fingerprint: null,
+      affected_lessons: [],
+      participant_teacher_ids: [],
+      message: 'Eliminar uma reunião não repõe aulas.',
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remover reunião Conselho de turma' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Remover reunião Conselho de turma' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(2))
   })
 })

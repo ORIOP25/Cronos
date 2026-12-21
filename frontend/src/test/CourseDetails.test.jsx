@@ -15,7 +15,12 @@ const {
   removeClass: vi.fn(),
   removeClassAsync: vi.fn().mockResolvedValue({}),
   updateCourse: vi.fn(),
-  teachers: [{ id: 5, name: 'Ana Silva' }, { id: 6, name: 'Rui Costa' }],
+  teachers: [
+    { id: 5, name: 'Ana Silva', is_active: true },
+    { id: 6, name: 'Rui Costa', is_active: false },
+    { id: 7, name: 'Inês Dias', is_active: true },
+    { id: 8, name: 'Bruno Inativo', is_active: false },
+  ],
 }))
 vi.mock('../features/catalog/data', () => {
   const mutation = () => ({ isPending: false, mutate: vi.fn(), reset: vi.fn() })
@@ -145,6 +150,31 @@ describe('CourseDetails compact class list', () => {
       courseId: 7,
       data: { name: 'Informática', abbreviation: 'TGEI', director_teacher_id: null },
     }, expect.any(Object))
+  })
+
+  it('offers only active teachers and keeps an inactive current director by name', () => {
+    courseQuery.mockReturnValue({
+      data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [], director_teacher_id: 6 },
+      isLoading: false,
+    })
+    renderCourse()
+
+    expect(screen.getByText('Diretor de curso: Rui Costa')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }))
+    const select = screen.getByLabelText('Diretor de curso')
+    expect(select).toHaveValue('6')
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Sem diretor',
+      'Ana Silva',
+      'Inês Dias',
+      'Rui Costa',
+    ])
+  })
+
+  it('mentions the director in the header edit button title and description', () => {
+    renderCourse()
+    const button = screen.getByTitle('Editar nome, sigla e diretor')
+    expect(button).toHaveAccessibleDescription('Altera o nome, a sigla e o diretor de curso.')
   })
 })
 

@@ -2,12 +2,27 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MySchedules from '../pages/MySchedules'
 
-const state = vi.hoisted(() => ({ sameWeekError: false, member: { teacher_id: 7 }, modalProps: null, roleEntries: [], rolesError: false }))
+const state = vi.hoisted(() => ({
+  sameWeekError: false,
+  member: { teacher_id: 7 },
+  modalProps: null,
+  roleEntries: [],
+  rolesError: false,
+  rolesLoading: false,
+  lessons: [{ id: 'week-a', date: '2026-05-04', timeslot: { day_of_week: 0, start_time: '09:00', end_time: '10:00' } }],
+}))
 
 vi.mock('../components/WeekGrid', () => ({
-  default: ({ slots, perspective, onOpenOperationalAction, roleEntries = [] }) => (
+  default: ({ slots, perspective, onOpenOperationalAction, roleEntries = [], rolesLoading = false, rolesError = false }) => (
     <>
-      <div data-testid="week-grid" data-perspective={perspective}>{slots.map((slot) => slot.id).join(',')}</div>
+      <div
+        data-testid="week-grid"
+        data-perspective={perspective}
+        data-roles-loading={String(Boolean(rolesLoading))}
+        data-roles-error={String(Boolean(rolesError))}
+      >
+        {slots.map((slot) => slot.id).join(',')}
+      </div>
       <div data-testid="role-entries">
         {roleEntries.map((entry, index) => (
           <span key={index}>{entry.kind === 'meeting' ? `Reunião ${entry.title}` : `Cargo ${entry.role_type_name}`}</span>
@@ -23,6 +38,7 @@ vi.mock('../features/roles/data', () => ({
   useTeacherRoleWeek: () => ({
     data: state.rolesError ? undefined : { teacher_id: 7, week_start: '2026-05-04', week: 1, entries: state.roleEntries },
     isError: state.rolesError,
+    isLoading: state.rolesLoading,
   }),
 }))
 vi.mock('../features/catalog/data', () => ({
@@ -45,7 +61,7 @@ vi.mock('../features/scheduling/data', () => ({
     const isSecondWeek = weekStart === '2026-05-11'
     const isError = isSecondWeek || state.sameWeekError
     return {
-      data: [{ id: 'week-a', date: '2026-05-04', timeslot: { day_of_week: 0, start_time: '09:00', end_time: '10:00' } }],
+      data: state.lessons,
       isFetching: state.sameWeekError,
       error: isError
         ? { response: { status: 503, headers: { 'x-request-id': 'REQWEEK123' } } }
@@ -62,6 +78,8 @@ describe('MySchedules query-key failures', () => {
     state.modalProps = null
     state.roleEntries = []
     state.rolesError = false
+    state.rolesLoading = false
+    state.lessons = [{ id: 'week-a', date: '2026-05-04', timeslot: { day_of_week: 0, start_time: '09:00', end_time: '10:00' } }]
   })
 
   it('shows the publication status and week navigation without a weekly submission action', () => {
@@ -135,6 +153,34 @@ describe('MySchedules query-key failures', () => {
     render(<MySchedules />)
 
     expect(screen.getByTestId('week-grid')).toHaveTextContent('week-a')
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-roles-error', 'true')
+    expect(screen.getByText('Não foi possível carregar os cargos e reuniões desta semana.')).toBeInTheDocument()
+  })
+
+  it('waits for the roles query before showing the empty week state', () => {
+    state.lessons = []
+    state.rolesLoading = true
+    render(<MySchedules />)
+
+    expect(screen.queryByText('Não existem blocos planeados para a semana selecionada.')).not.toBeInTheDocument()
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-roles-loading', 'true')
+  })
+
+  it('keeps loaded lessons visible while the roles query loads', () => {
+    state.rolesLoading = true
+    render(<MySchedules />)
+
+    expect(screen.getByTestId('week-grid')).toHaveTextContent('week-a')
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-roles-loading', 'true')
+  })
+
+  it('does not claim the week is empty when the roles query failed and there are no lessons', () => {
+    state.lessons = []
+    state.rolesError = true
+    render(<MySchedules />)
+
+    expect(screen.queryByText('Não existem blocos planeados para a semana selecionada.')).not.toBeInTheDocument()
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-roles-error', 'true')
     expect(screen.getByText('Não foi possível carregar os cargos e reuniões desta semana.')).toBeInTheDocument()
   })
 })

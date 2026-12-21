@@ -16,7 +16,8 @@ import { TXT } from '../../utils/terminology'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
 import ConfirmationModal from '../../components/ConfirmationModal'
 import FeedbackBanner from '../../components/FeedbackBanner'
-import { useClasses, useCourses, useTimeslots } from '../catalog/data'
+import { AvailabilityBuildingTabs } from '../../components/AvailabilityGrid'
+import { useBuildings, useClasses, useCourses, useTimeslots } from '../catalog/data'
 import { useTeacherAvailability } from '../operations/data'
 import {
   useCreateTeacherRole,
@@ -46,6 +47,11 @@ function slotLabel(timeslot, week, showWeek) {
   return showWeek ? `Semana ${week} · ${range}` : range
 }
 
+function missingSlotLabel(timeslotId, week, showWeek) {
+  const range = `Bloco ${timeslotId} (não carregado)`
+  return showWeek ? `Semana ${week} · ${range}` : range
+}
+
 const emptyForm = () => ({
   roleTypeId: '',
   hoursPerYear: '',
@@ -66,7 +72,7 @@ const formFromRole = (role) => ({
   ),
 })
 
-function rolePayload(form) {
+function rolePayload(form, editingRole = null) {
   const hours = Number(String(form.hoursPerYear).replace(',', '.'))
   const slots = form.protected
     ? Object.keys(form.slots)
@@ -77,14 +83,20 @@ function rolePayload(form) {
       })
       .sort((left, right) => left.week - right.week || left.timeslot_id - right.timeslot_id)
     : []
-  return {
+  const payload = {
     role_type_id: Number(form.roleTypeId),
     annual_minutes: Math.round(hours * 60),
     protected: Boolean(form.protected),
-    class_id: form.classId ? Number(form.classId) : null,
-    course_id: form.courseId ? Number(form.courseId) : null,
     slots,
   }
+  const classId = form.classId ? Number(form.classId) : null
+  const courseId = form.courseId ? Number(form.courseId) : null
+  if (!editingRole) {
+    return { ...payload, class_id: classId, course_id: courseId }
+  }
+  if (classId !== (editingRole.class_id ?? null)) payload.class_id = classId
+  if (courseId !== (editingRole.course_id ?? null)) payload.course_id = courseId
+  return payload
 }
 
 function validateRoleForm(form) {
@@ -106,7 +118,23 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
   const settingsQuery = useRoleSettings({ enabled: Boolean(teacherId) })
   const classesQuery = useClasses({ enabled: Boolean(teacherId) })
   const coursesQuery = useCourses()
-  const timeslotsQuery = useTimeslots({ enabled: Boolean(teacherId) && canEdit })
+  const buildingsQuery = useBuildings()
+  const buildings = useMemo(() => buildingsQuery.data ?? [], [buildingsQuery.data])
+  const gridBuildings = useMemo(
+    () => buildings.filter((building) => building.has_own_grid !== false),
+    [buildings],
+  )
+  const showBuildingTabs = gridBuildings.length >= 2
+  const buildingsReady = !buildingsQuery.isLoading && !buildingsQuery.isError
+  const [selectedBuildingId, setSelectedBuildingId] = useState(null)
+  const activeBuilding = gridBuildings.find((building) => building.id === selectedBuildingId)
+    ?? gridBuildings[0]
+    ?? null
+  const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
+  const timeslotsQuery = useTimeslots({
+    ...(buildingId ? { buildingId } : {}),
+    enabled: Boolean(teacherId) && canEdit && buildingsReady,
+  })
   const availabilityQuery = useTeacherAvailability({
     teacherId,
     enabled: Boolean(teacherId) && canEdit,
@@ -130,6 +158,8 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
   )
   const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data])
   const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data])
+  const activeClasses = useMemo(() => classes.filter((item) => !item.is_archived), [classes])
+  const activeCourses = useMemo(() => courses.filter((item) => !item.is_archived), [courses])
   const timeslots = useMemo(
     () => [...(timeslotsQuery.data ?? [])].sort((left, right) => (
       left.day_of_week - right.day_of_week
@@ -138,6 +168,19 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
     )),
     [timeslotsQuery.data],
   )
+  const loadedSlotIds = useMemo(() => new Set(timeslots.map((timeslot) => timeslot.id)), [timeslots])
+  const unloadedSlotsByWeek = useMemo(() => {
+    const byWeek = {}
+    Object.keys(form?.slots ?? {}).forEach((key) => {
+      if (!form.slots[key]) return
+      const [week, timeslotId] = key.split(':').map(Number)
+      if (loadedSlotIds.has(timeslotId)) return
+      byWeek[week] ??= []
+      byWeek[week].push(timeslotId)
+    })
+    Object.values(byWeek).forEach((ids) => ids.sort((left, right) => left - right))
+    return byWeek
+  }, [form, loadedSlotIds])
   const weeksPerYear = settingsQuery.data?.role_weeks_per_year ?? 40
   const alternating = Boolean(availabilityQuery.data?.alternation_start)
   const roleHasWeekTwo = editingRole?.slots?.some((slot) => (slot.week ?? 1) === 2) ?? false
@@ -174,7 +217,7 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
       setFormError(validation)
       return
     }
-    const payload = rolePayload(form)
+    const payload = rolePayload(form, editingRole)
     const attempt = attemptScope.capture()
     busyRef.current = true
     setFormError('')
@@ -225,11 +268,11 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
     ?? 'Cargo'
 
   const linkLabelOf = (role) => {
-    const linkedClass = classes.find((item) => item.id === role.class_id)
-    const linkedCourse = courses.find((item) => item.id === role.course_id)
+    const linkedClass = role.class_id ? activeClasses.find((item) => item.id === role.class_id) : null
+    const linkedCourse = role.course_id ? activeCourses.find((item) => item.id === role.course_id) : null
     const parts = [
-      linkedClass && `Turma ${linkedClass.name}`,
-      linkedCourse && `Curso ${linkedCourse.name}`,
+      role.class_id ? (linkedClass ? `Turma ${linkedClass.name}` : 'Turma arquivada') : '',
+      role.course_id ? (linkedCourse ? `Curso ${linkedCourse.name}` : 'Curso arquivado') : '',
     ].filter(Boolean)
     return parts.length ? parts.join(' · ') : 'Sem turma nem curso'
   }
@@ -256,7 +299,7 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
             <tr>
               <th>Tipo</th>
               <th>Horas</th>
-              <th>Semana</th>
+              <th>Proteção</th>
               <th>Turma ou curso</th>
               {canEdit && <th className="text-end">Ações</th>}
             </tr>
@@ -380,9 +423,12 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
                 onChange={(event) => setForm((current) => ({ ...current, classId: event.target.value }))}
               >
                 <option value="">Sem turma</option>
-                {classes.filter((item) => !item.is_archived || String(item.id) === form.classId).map((item) => (
+                {activeClasses.map((item) => (
                   <option key={item.id} value={String(item.id)}>{item.name}</option>
                 ))}
+                {form.classId && !activeClasses.some((item) => String(item.id) === form.classId) && (
+                  <option value={form.classId}>Turma arquivada</option>
+                )}
               </CFormSelect>
             </div>
             <div className="col-md-3">
@@ -394,9 +440,12 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
                 onChange={(event) => setForm((current) => ({ ...current, courseId: event.target.value }))}
               >
                 <option value="">Sem curso</option>
-                {courses.map((item) => (
+                {activeCourses.map((item) => (
                   <option key={item.id} value={String(item.id)}>{item.name}</option>
                 ))}
+                {form.courseId && !activeCourses.some((item) => String(item.id) === form.courseId) && (
+                  <option value={form.courseId}>Curso arquivado</option>
+                )}
               </CFormSelect>
             </div>
             <div className="col-12">
@@ -415,13 +464,24 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
               <div className="col-12">
                 <fieldset className="border rounded p-2 m-0" aria-label="Horários do cargo">
                   <legend className="fs-6 fw-semibold px-2 mb-1">Horários do cargo</legend>
-                  {timeslotsQuery.isLoading && (
+                  {buildingsQuery.isError && (
+                    <FeedbackBanner tone="warning">Não foi possível carregar os edifícios.</FeedbackBanner>
+                  )}
+                  {showBuildingTabs && (
+                    <AvailabilityBuildingTabs
+                      buildings={gridBuildings}
+                      selectedBuildingId={activeBuilding?.id}
+                      onChange={setSelectedBuildingId}
+                      disabled={isSaving}
+                    />
+                  )}
+                  {(buildingsQuery.isLoading || timeslotsQuery.isLoading) && (
                     <p className="small text-muted mb-1" role="status">A carregar os blocos horários…</p>
                   )}
                   {timeslotsQuery.isError && (
                     <FeedbackBanner tone="warning">Não foi possível carregar os blocos horários.</FeedbackBanner>
                   )}
-                  {!timeslotsQuery.isLoading && !timeslotsQuery.isError && timeslots.length === 0 && (
+                  {!buildingsQuery.isLoading && !timeslotsQuery.isLoading && !timeslotsQuery.isError && timeslots.length === 0 && (
                     <p className="small text-muted mb-0">A escola ainda não tem blocos horários definidos.</p>
                   )}
                   {weeks.map((week) => (
@@ -436,6 +496,25 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
                               key={id}
                               id={id}
                               label={slotLabel(timeslot, week, showWeek)}
+                              checked={Boolean(form.slots[key])}
+                              disabled={isSaving}
+                              onChange={(event) => setForm((current) => {
+                                const slots = { ...current.slots }
+                                if (event.target.checked) slots[key] = true
+                                else delete slots[key]
+                                return { ...current, slots }
+                              })}
+                            />
+                          )
+                        })}
+                        {(unloadedSlotsByWeek[week] ?? []).map((timeslotId) => {
+                          const key = slotKey(week, timeslotId)
+                          const id = `teacher-role-${teacherId}-slot-${week}-${timeslotId}`
+                          return (
+                            <CFormCheck
+                              key={id}
+                              id={id}
+                              label={missingSlotLabel(timeslotId, week, showWeek)}
                               checked={Boolean(form.slots[key])}
                               disabled={isSaving}
                               onChange={(event) => setForm((current) => {

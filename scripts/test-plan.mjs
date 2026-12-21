@@ -85,7 +85,7 @@ export const AREAS = {
       `${COMPONENTS}RoomType`, `${COMPONENTS}BulkRemoval.jsx`, `${FRONTEND}hooks/useBulkRemoval.js`,
       `${FRONTEND}hooks/useAvailabilityDraft.js`, `${FRONTEND}styles/availability-`,
       ...['building', 'class', 'course', 'subject', 'room', 'room_type', 'teacher', 'timeslot', 'settings',
-        'availability_matrix', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours',
+        'availability_matrix', 'availability_proposal', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours',
         'role', 'meeting']
         .map((name) => `${SERVICES}${name}_`),
       `${SERVICES}availability_grid_marks.py`,
@@ -107,7 +107,7 @@ export const AREAS = {
     code: [
       `${PAGES}Schedules.jsx`, `${PAGES}MySchedules.jsx`, `${PAGES}Progression.jsx`,
       `${FEATURES}scheduling/`, `${FEATURES}progression/`, `${FEATURES}timetable/`,
-      `${FEATURES}readiness/`, `${COMPONENTS}schedules/`, `${PAGES}PublicTimetable.jsx`, `${FEATURES}publicTimetable/`,
+      `${FEATURES}readiness/`, `${COMPONENTS}schedules/`, `${COMPONENTS}WeekGrid.jsx`, `${FRONTEND}utils/weekGridModel.js`, `${PAGES}PublicTimetable.jsx`, `${FEATURES}publicTimetable/`,
       `${SERVICES}schedule_service.py`, `${SERVICES}grid_`, `${SERVICES}scheduler_`, `${SERVICES}school_readiness_service.py`,
       `${SERVICES}public_timetable_service.py`, `${SERVICES}progression_service.py`,
       `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`,

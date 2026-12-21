@@ -144,10 +144,8 @@ test.describe('Cargos, reuniões e diretores de turma', () => {
       ))
       const roleTimeslot = timeslots[0]
       if (!roleTimeslot) throw new Error('The school grid has no timeslots for the protected role.')
-      const roleSlotLabel = [
-        DAY_LABELS[roleTimeslot.day_of_week],
-        `${normalizeTimeLabel(roleTimeslot.start_time)}–${normalizeTimeLabel(roleTimeslot.end_time)}`,
-      ].join(' ')
+      const roleSlotRange = `${normalizeTimeLabel(roleTimeslot.start_time)}–${normalizeTimeLabel(roleTimeslot.end_time)}`
+      const roleSlotLabel = [DAY_LABELS[roleTimeslot.day_of_week], roleSlotRange].join(' ')
 
       const courses = await apiRequest(page, 'GET', '/courses/')
       const course = courses.find((item) => item.name === FIXTURE_COURSE_NAME)
@@ -337,12 +335,13 @@ test.describe('Cargos, reuniões e diretores de turma', () => {
         })
         await teacherSelect.selectOption(String(teacherId))
         expectOk(await weekRolesPromise, 'teacher role week')
+        const lessonSlotRange = `${normalizeTimeLabel(lesson.timeslot.start_time)}–${normalizeTimeLabel(lesson.timeslot.end_time)}`
         const grid = page.getByRole('table', { name: 'Grelha semanal de horários', exact: true })
         await expect(
-          grid.getByRole('gridcell', { name: `Cargo ${ROLE_TYPE_NAME}`, exact: true }),
+          grid.getByRole('gridcell', { name: `Cargo ${ROLE_TYPE_NAME} ${roleSlotRange}`, exact: true }),
         ).toBeVisible({ timeout: 30_000 })
         await expect(
-          grid.getByRole('gridcell', { name: `Reunião ${MEETING_TITLE}`, exact: true }),
+          grid.getByRole('gridcell', { name: `Reunião ${MEETING_TITLE} ${lessonSlotRange}`, exact: true }),
         ).toBeVisible()
         await expect(
           grid.getByRole('gridcell', { name: remainingLesson.subject.name }).first(),

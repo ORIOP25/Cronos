@@ -26,7 +26,7 @@ function RoleSettingsForm({ settings }) {
       setFormError('Indique um número inteiro de semanas por ano.')
       return
     }
-    if (!Number.isInteger(marginPercent) || marginPercent < 0 || marginPercent > 100) {
+    if (String(margin).trim() === '' || !Number.isInteger(marginPercent) || marginPercent < 0 || marginPercent > 100) {
       setFormError('A margem tem de estar entre 0 e 100.')
       return
     }

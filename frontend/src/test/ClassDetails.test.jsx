@@ -109,8 +109,10 @@ describe('ClassDetails composition', () => {
     hooks.rooms.mockReset().mockReturnValue({ data: [], isLoading: false, error: null })
     hooks.teachers.mockReset().mockReturnValue({
       data: [
-        { id: 5, name: 'Ana Silva' },
-        { id: 6, name: 'Rui Costa' },
+        { id: 5, name: 'Ana Silva', is_active: true },
+        { id: 6, name: 'Rui Costa', is_active: false },
+        { id: 7, name: 'Inês Dias', is_active: true },
+        { id: 8, name: 'Bruno Inativo', is_active: false },
       ],
     })
   })
@@ -198,7 +200,7 @@ describe('ClassDetails composition', () => {
     hooks.updateClass.mockReturnValue(mutation)
     renderClassDetails()
 
-    fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+    fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
     fireEvent.change(screen.getByLabelText('Nome da turma'), { target: { value: ' 10.º B ' } })
     fireEvent.change(screen.getByLabelText('Capacidade (alunos)'), { target: { value: '25' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
@@ -235,7 +237,7 @@ describe('ClassDetails composition', () => {
       hooks.updateClass.mockReturnValue(mutation)
       renderClassDetails()
 
-      fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+      fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
       fireEvent.change(screen.getByLabelText('Diretor de turma'), { target: { value: '5' } })
       fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
 
@@ -256,7 +258,7 @@ describe('ClassDetails composition', () => {
       })
       renderClassDetails()
 
-      fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+      fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
       expect(screen.getByLabelText('Diretor de turma')).toHaveValue('5')
       fireEvent.change(screen.getByLabelText('Diretor de turma'), { target: { value: '' } })
       fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
@@ -266,6 +268,32 @@ describe('ClassDetails composition', () => {
         classId: 11,
         data: { name: '10.º A', size: 24, director_teacher_id: null },
       }, expect.any(Object))
+    })
+
+    it('offers only active teachers and keeps an inactive current director by name', () => {
+      hooks.classDetails.mockReturnValue({
+        data: { ...createClassData(), director_teacher_id: 6 },
+        isLoading: false,
+        error: null,
+      })
+      renderClassDetails()
+
+      expect(screen.getByText('Diretor de turma: Rui Costa')).toBeInTheDocument()
+      fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
+      const select = screen.getByLabelText('Diretor de turma')
+      expect(select).toHaveValue('6')
+      expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
+        'Sem diretor',
+        'Ana Silva',
+        'Inês Dias',
+        'Rui Costa',
+      ])
+    })
+
+    it('mentions the director in the header edit button title and description', () => {
+      renderClassDetails()
+      const button = screen.getByTitle('Editar nome, capacidade e diretor')
+      expect(button).toHaveAccessibleDescription('Altera o nome, a capacidade e o diretor de turma.')
     })
   })
 
@@ -290,7 +318,7 @@ describe('ClassDetails composition', () => {
       response: { status, data: { detail } },
     })
 
-    const openEditHeader = () => fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+    const openEditHeader = () => fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
 
     it('offers only active rooms with enough seats and names the other home classes', () => {
       hooks.rooms.mockReturnValue({ data: createRooms(), isLoading: false, error: null })
