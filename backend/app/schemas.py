@@ -657,6 +657,9 @@ class ClassUpdateInCourse(BaseModel):
     building_id: int | None = Field(
         None, ge=1, description="Edifício da turma. Só altera as aulas futuras."
     )
+    director_teacher_id: int | None = Field(
+        None, ge=1, description="Professor diretor de turma (F3-D38)."
+    )
 
     @model_validator(mode="after")
     def validate_year_window_if_present(self):
@@ -882,7 +885,7 @@ class MeetingChangePreviewRequest(BaseModel):
     building_id: int | None = Field(default=None, ge=1)
     role_type_id: int | None = Field(default=None, ge=1)
     participant_mode: MeetingParticipantMode | None = None
-    teacher_ids: list[int] = Field(default_factory=list)
+    teacher_ids: list[MeetingTeacherId] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_meeting_preview(self):
@@ -1372,6 +1375,9 @@ class CourseUpdate(BaseModel):
     name: str | None = None
     abbreviation: str | None = Field(None, min_length=2, max_length=10)
     subject_ids: list[int] | None = None
+    director_teacher_id: int | None = Field(
+        None, ge=1, description="Professor diretor de curso (F3-D38)."
+    )
 
 
 class BulkImportFilePayload(BaseModel):

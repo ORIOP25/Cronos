@@ -55,9 +55,10 @@ def test_schema_exposes_role_settings_directors_and_validates_commands():
     assert "director_teacher_id" in schemas.ClassRead.model_fields
     assert "director_teacher_id" in schemas.CourseRead.model_fields
     for schema in (schemas.ClassUpdateInCourse, schemas.CourseUpdate):
-        assert "director_teacher_id" not in schema.model_fields
+        assert schema(director_teacher_id=1).director_teacher_id == 1
+        assert schema(director_teacher_id=None).model_fields_set == {"director_teacher_id"}
         with pytest.raises(ValueError):
-            schema(director_teacher_id=1)
+            schema(director_teacher_id=0)
     assert "role_weeks_per_year" not in schemas.OrganizationGridSettingsUpsert.model_fields
 
     with pytest.raises(ValueError):
