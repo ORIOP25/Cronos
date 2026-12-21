@@ -637,6 +637,221 @@ class TeacherLunchPreference(Base):
     )
 
 
+class SchoolRoleType(Base):
+    """A role type owned by one school (F3-D31)."""
+
+    __tablename__ = "school_role_type"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_school_role_type_organization"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    code: Mapped[str] = mapped_column(String(50), nullable=False)
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    is_archived: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "id", name="uq_school_role_type_org_id"),
+        UniqueConstraint("organization_id", "name", name="uq_school_role_type_org_name"),
+        UniqueConstraint("organization_id", "code", name="uq_school_role_type_org_code"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SchoolRoleType(id={self.id}, code='{self.code}', name='{self.name}')>"
+
+
+class TeacherRole(Base):
+    """Annual role hours of a teacher (F3-D31..D33, W21)."""
+
+    __tablename__ = "teacher_role"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_teacher_role_organization"),
+        nullable=False,
+    )
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    role_type_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    annual_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    protected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    class_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    course_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="manual", server_default=text("'manual'")
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_teacher_role_teacher_org",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "role_type_id"],
+            ["school_role_type.organization_id", "school_role_type.id"],
+            name="fk_teacher_role_role_type_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "class_id"],
+            ["class.organization_id", FK_CLASS_ID],
+            name="fk_teacher_role_class_org",
+            ondelete="SET NULL (class_id)",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "course_id"],
+            ["course.organization_id", "course.id"],
+            name="fk_teacher_role_course_org",
+            ondelete="SET NULL (course_id)",
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_teacher_role_org_id"),
+        CheckConstraint("annual_minutes > 0", name="ck_teacher_role_annual_minutes"),
+        CheckConstraint("source IN ('manual', 'dsd_import')", name="ck_teacher_role_source"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<TeacherRole(id={self.id}, teacher_id={self.teacher_id}, "
+            f"role_type_id={self.role_type_id}, annual_minutes={self.annual_minutes})>"
+        )
+
+
+class TeacherRoleSlot(Base):
+    """Protected weekly slot of a teacher role (F3-D34, W21)."""
+
+    __tablename__ = "teacher_role_slot"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_teacher_role_slot_organization"),
+        nullable=False,
+    )
+    teacher_role_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    timeslot_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    week: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_role_id"],
+            ["teacher_role.organization_id", "teacher_role.id"],
+            name="fk_teacher_role_slot_teacher_role_org",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "timeslot_id"],
+            ["timeslot.organization_id", FK_TIMESLOT_ID],
+            name="fk_teacher_role_slot_timeslot_org",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "teacher_role_id",
+            "timeslot_id",
+            "week",
+            name="uq_teacher_role_slot_slot",
+        ),
+        CheckConstraint("week IN (1, 2)", name="ck_teacher_role_slot_week"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<TeacherRoleSlot(id={self.id}, teacher_role_id={self.teacher_role_id}, "
+            f"timeslot_id={self.timeslot_id}, week={self.week})>"
+        )
+
+
+class SchoolMeeting(Base):
+    """A school meeting and its participant mode (F3-D36, W21)."""
+
+    __tablename__ = "school_meeting"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_school_meeting_organization"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    date: Mapped[date_type] = mapped_column(Date, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time] = mapped_column(Time, nullable=False)
+    building_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    role_type_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    participant_mode: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            name="fk_school_meeting_building_org",
+            ondelete="SET NULL (building_id)",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "role_type_id"],
+            ["school_role_type.organization_id", "school_role_type.id"],
+            name="fk_school_meeting_role_type_org",
+            ondelete="SET NULL (role_type_id)",
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_school_meeting_org_id"),
+        CheckConstraint("start_time < end_time", name="ck_school_meeting_time_range"),
+        CheckConstraint(
+            "participant_mode IN ('ALL', 'LISTED', 'ALL_EXCEPT')",
+            name="ck_school_meeting_participant_mode",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SchoolMeeting(id={self.id}, title='{self.title}', date='{self.date}')>"
+
+
+class SchoolMeetingTeacher(Base):
+    """A teacher listed as participant or exception of a meeting (W21)."""
+
+    __tablename__ = "school_meeting_teacher"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_school_meeting_teacher_organization"),
+        nullable=False,
+    )
+    meeting_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "meeting_id"],
+            ["school_meeting.organization_id", "school_meeting.id"],
+            name="fk_school_meeting_teacher_meeting_org",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_school_meeting_teacher_teacher_org",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id", "meeting_id", "teacher_id", name="uq_school_meeting_teacher_attendee"
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<SchoolMeetingTeacher(id={self.id}, meeting_id={self.meeting_id}, "
+            f"teacher_id={self.teacher_id})>"
+        )
+
+
 # Modelo "Organization" (O Colégio)
 # Esta é a tabela "mãe" de quase todas as outras.
 class Organization(Base):
@@ -1252,6 +1467,9 @@ class Class(Base):
         ),
     )
 
+    # Diretor de turma (F3-D38). Nulo quando não definido ou quando o professor é apagado.
+    director_teacher_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["organization_id", "home_room_id"],
@@ -1263,6 +1481,12 @@ class Class(Base):
             ["school_building.organization_id", "school_building.id"],
             name="fk_class_building_org",
             ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "director_teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_class_director_teacher_org",
+            ondelete="SET NULL (director_teacher_id)",
         ),
         _external_code_not_blank("class"),
         _external_code_unique("class"),
@@ -1836,11 +2060,25 @@ class OrganizationGridSettings(Base):
     travel_minutes: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default=text("30")
     )
+    role_weeks_per_year: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=40, server_default=text("40")
+    )
+    role_margin_percent: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=50, server_default=text("50")
+    )
 
     organization: Mapped["Organization"] = relationship(back_populates="grid_settings")
 
     __table_args__ = (
         CheckConstraint("travel_minutes >= 0", name="ck_organization_grid_settings_travel_minutes"),
+        CheckConstraint(
+            "role_weeks_per_year > 0",
+            name="ck_organization_grid_settings_role_weeks_per_year",
+        ),
+        CheckConstraint(
+            "role_margin_percent >= 0 AND role_margin_percent <= 100",
+            name="ck_organization_grid_settings_role_margin_percent",
+        ),
     )
 
     def __repr__(self) -> str:
@@ -2284,6 +2522,9 @@ class Course(Base):
     # Removido da gestão atual mas preservado para referências históricas.
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # Diretor de curso (F3-D38). Nulo quando não definido ou quando o professor é apagado.
+    director_teacher_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID))
 
     organization: Mapped["Organization"] = relationship(back_populates="courses")
@@ -2294,6 +2535,12 @@ class Course(Base):
     )
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "director_teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_course_director_teacher_org",
+            ondelete="SET NULL (director_teacher_id)",
+        ),
         Index(
             "uq_course_active_org_abbreviation",
             "organization_id",

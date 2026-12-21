@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -14,9 +15,45 @@ from app.services import (
     room_type_service,
     settings_service,
 )
+from app.services.bulk_import_policy import fold_text
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
+
+DEFAULT_ROLE_TYPES: tuple[tuple[str, str, int], ...] = (
+    ("Direção de turma", "DT", 0),
+    ("Direção de curso", "DC", 1),
+    ("Direção", "DIRECAO", 2),
+    ("Outros", "OUTROS", 3),
+)
+
+
+async def ensure_default_role_types(db: AsyncSession, organization_id: int) -> None:
+    """Create the four default role types of a school, idempotent by name and code."""
+    existing = (
+        await db.execute(
+            select(models.SchoolRoleType.name, models.SchoolRoleType.code).where(
+                models.SchoolRoleType.organization_id == organization_id
+            )
+        )
+    ).all()
+    folded_names = {fold_text(name) for name, _ in existing}
+    folded_codes = {fold_text(code) for _, code in existing}
+    missing = [
+        {
+            "organization_id": organization_id,
+            "name": name,
+            "code": code,
+            "is_system": True,
+            "sort_order": sort_order,
+            "is_archived": False,
+        }
+        for name, code, sort_order in DEFAULT_ROLE_TYPES
+        if fold_text(name) not in folded_names and fold_text(code) not in folded_codes
+    ]
+    if missing:
+        await db.execute(pg_insert(models.SchoolRoleType).values(missing).on_conflict_do_nothing())
+        await db.flush()
 
 
 class FoundationError(Exception):
@@ -384,8 +421,9 @@ class FoundationService:
             membership_id,
         )
 
-        # 4. Create the initial school room types
+        # 4. Create the initial school room types and role types
         await room_type_service.ensure_initial_room_types(self.db, organization_id)
+        await ensure_default_role_types(self.db, organization_id)
 
         # 5. Transition to COMPLETED
         now = datetime.now(UTC)

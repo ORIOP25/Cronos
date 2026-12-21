@@ -17,13 +17,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.core.auth import Actor
 from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
-from app.services import building_service, external_codes, joint_lesson_service, member_service
+from app.services import (
+    building_service,
+    external_codes,
+    foundation_service,
+    joint_lesson_service,
+    member_service,
+)
 from app.services import school_plan_diff_policy as diff
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.room_type_service import resolve_active_room_type
 from app.services.school_plan_policy import PlanTeacher, SchoolPlan, _key
 
 ClassSubjectKey = tuple[int, int]
+DSD_ROLE_SOURCE = "dsd_import"
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,98 @@ async def _insert_all(db: AsyncSession, table, rows: list[dict], *returning):
         else:
             await db.execute(statement)
     return found
+
+
+def _role_rows(
+    organization_id: int,
+    plan: SchoolPlan,
+    teachers: dict[str, int],
+    role_type_ids: dict[str, int],
+) -> list[dict]:
+    """One non-protected imported row per teacher and role type, summing repeated entries."""
+    totals: dict[tuple[int, int], int] = {}
+    for person in plan.teachers:
+        teacher_id = teachers.get(person.process_number)
+        if teacher_id is None:
+            continue
+        for role in person.roles:
+            role_type_id = role_type_ids.get(role.code)
+            if role_type_id is None or role.minutes <= 0:
+                continue
+            key = (teacher_id, role_type_id)
+            totals[key] = totals.get(key, 0) + role.minutes
+    return [
+        {
+            "organization_id": organization_id,
+            "teacher_id": teacher_id,
+            "role_type_id": role_type_id,
+            "annual_minutes": minutes,
+            "protected": False,
+            "class_id": None,
+            "course_id": None,
+            "source": DSD_ROLE_SOURCE,
+        }
+        for (teacher_id, role_type_id), minutes in sorted(totals.items())
+        if minutes > 0
+    ]
+
+
+def _role_scope(
+    plan: SchoolPlan,
+    teachers: dict[str, int],
+    role_type_ids: dict[str, int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Teachers and role types whose previously imported rows this file replaces."""
+    teacher_ids = tuple(
+        sorted(
+            {
+                teachers[person.process_number]
+                for person in plan.teachers
+                if person.process_number in teachers
+            }
+        )
+    )
+    selected_types = tuple(
+        sorted({role_type_ids[code] for code in plan.role_codes if code in role_type_ids})
+    )
+    return teacher_ids, selected_types
+
+
+async def _write_roles(
+    db: AsyncSession,
+    organization_id: int,
+    plan: SchoolPlan,
+    teachers: dict[str, int],
+) -> None:
+    """Replace imported DSD role hours for the file's teachers; manual and protected rows stay."""
+    if not plan.role_codes:
+        return
+    await foundation_service.ensure_default_role_types(db, organization_id)
+    role_type_ids = dict(
+        (
+            await db.execute(
+                select(models.SchoolRoleType.code, models.SchoolRoleType.id).where(
+                    models.SchoolRoleType.organization_id == organization_id,
+                    models.SchoolRoleType.code.in_(plan.role_codes),
+                )
+            )
+        ).all()
+    )
+    teacher_ids, selected_types = _role_scope(plan, teachers, role_type_ids)
+    if not teacher_ids or not selected_types:
+        return
+    await db.execute(
+        delete(models.TeacherRole).where(
+            models.TeacherRole.organization_id == organization_id,
+            models.TeacherRole.teacher_id.in_(teacher_ids),
+            models.TeacherRole.role_type_id.in_(selected_types),
+            models.TeacherRole.protected.is_(False),
+            models.TeacherRole.source == DSD_ROLE_SOURCE,
+        )
+    )
+    rows = _role_rows(organization_id, plan, teachers, role_type_ids)
+    if rows:
+        await _insert_all(db, models.TeacherRole.__table__, rows)
 
 
 async def _write_subjects(
@@ -634,6 +733,7 @@ async def apply_plan(
     teachers = await _write_teachers(
         db, organization_id, admin, plan, found, _teaching(comparison, catalogue), warnings
     )
+    await _write_roles(db, organization_id, plan, teachers)
     class_ids, grades = await _write_classes(db, organization_id, comparison, state, catalogue)
     writes, ended = diff.joint_writes(comparison, state, chosen)
     reused = sorted({w.reuse_id for w in writes if w.reuse_id is not None})
