@@ -33,7 +33,7 @@ node scripts/test.mjs benchmark --profile fast
 
 The runner exposes `setup`, `doctor`, `fast`, `critical`, `integration`, `e2e`, `capacity`, `capacity-smoke`, `all`, and `benchmark`.
 The `e2e` command accepts `--project public|auth|app|isolated|readonly|provider|capacity`.
-The `critical` command accepts only `--scope backend` and is the backend CI gate. E2E starts its own stack on port `5174`.
+The `critical` command accepts only `--scope backend` and is the test and coverage step of the CI `backend` job. E2E starts its own stack on port `5174`.
 
 `fast` never installs packages. On Windows its backend scope runs inside the test image. A filtered backend run there reuses the [warm test stack](../00_getting_started/COMMAND_REFERENCE.md#warm-test-stack). Forwarded arguments are accepted only after `--` by `fast`, `integration`, and `e2e`, and are passed as separate process arguments. Run artefacts are written to `.test-artifacts/`.
 
@@ -149,7 +149,7 @@ The first values are provisional: recalibrate them, only downwards, after 10 run
 
 ### Minutes report
 
-`node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
+`node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute, reruns included, Dependabot update jobs excluded because GitHub does not bill them), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
 
 ### Rules for new tests
 

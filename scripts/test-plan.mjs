@@ -23,6 +23,7 @@ export const SMOKE_SPEC = 'e2e/smoke/real-stack.spec.js'
 // Cross-area and load journeys: the nightly run owns them.
 export const NIGHTLY_ONLY_SPECS = ['e2e/capacity/capacity.spec.js', 'e2e/uiux/qa-regressions.spec.js']
 
+const LOCAL_TOOLS = ['scripts/delegate-opencode.mjs', 'scripts/deliver-pr.mjs']
 const FRONTEND = 'frontend/src/'
 const PAGES = `${FRONTEND}pages/`
 const COMPONENTS = `${FRONTEND}components/`
@@ -164,8 +165,8 @@ const RULES = [
     matches: (path) => path.startsWith(`${FRONTEND}test/`) || /^(frontend\/)?scripts\/[^/]+\.test\.mjs$/.test(path),
     jobs: ['frontend'],
   },
-  // A local agent tool: CI never runs it, and its tests run in the frontend job.
-  { label: 'ferramentas locais', matches: (path) => path === 'scripts/delegate-opencode.mjs', jobs: ['frontend'] },
+  // Local agent tools: CI never runs them, and their tests run in the frontend job.
+  { label: 'ferramentas locais', matches: (path) => LOCAL_TOOLS.includes(path), jobs: ['frontend'] },
   { label: 'specs de browser', matches: (path) => BROWSER_SPEC.test(path), specs: (path) => [path.slice('frontend/'.length)] },
   ...Object.entries(AREAS).map(([name, area]) => ({
     label: name,

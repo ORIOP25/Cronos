@@ -197,6 +197,15 @@ def _truncate_public_tables(table_list: str) -> None:
             conn.execute(text(f"TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE"))
 
 
+def _limit_lock_waits() -> None:
+    """Make a test that forgets to commit fail with its SQL instead of hanging."""
+    database = sync_test_engine.url.database
+    with sync_test_engine.begin() as conn:
+        conn.execute(text(f"ALTER DATABASE \"{database}\" SET lock_timeout = '15s'"))
+    # Only new connections read the setting, and this engine pools its own.
+    sync_test_engine.dispose()
+
+
 @pytest.fixture(scope="session")
 def migrated_test_database(worker_id):
     """Build the test schema through Alembic so triggers/RLS/functions exist."""
@@ -208,6 +217,7 @@ def migrated_test_database(worker_id):
         conn.execute(text("CREATE SCHEMA public"))
         conn.execute(text("GRANT ALL ON SCHEMA public TO public"))
     command.upgrade(_alembic_config(), "head")
+    _limit_lock_waits()
     return _public_table_list()
 
 

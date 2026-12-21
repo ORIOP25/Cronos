@@ -125,8 +125,8 @@ test('a script test runs the frontend job, which owns test:scripts', () => {
   )
 })
 
-test('the local delegation script, which CI never runs, runs only the frontend job that tests it', () => {
-  const plan = planFor({ changedPaths: ['scripts/delegate-opencode.mjs'] })
+test('the local agent scripts, which CI never runs, run only the frontend job that tests them', () => {
+  const plan = planFor({ changedPaths: ['scripts/delegate-opencode.mjs', 'scripts/deliver-pr.mjs'] })
   assert.deepEqual(
     { backend: plan.backend, frontend: plan.frontend, runtime: plan.runtime, browser: plan.browser },
     { backend: false, frontend: true, runtime: false, browser: false },

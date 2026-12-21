@@ -13,6 +13,9 @@ const DEFAULT_RUNS_DIR = join(ROOT, '.agents', 'ai-orchestration', 'runs')
 export const LEAF_EXECUTOR_DIRECTIVE = [
   'You are a leaf executor running in an isolated worktree.',
   'Do NOT call Task or nested subagent delegation tools (they are unavailable here); edit files, run targeted checks, and commit directly.',
+  'Read, list and search files with the read, glob and grep tools: Get-Content, Get-ChildItem, Select-String and Set-Content are denied.',
+  'Never run npm install or npm ci; report a missing node_modules instead.',
+  'Give each test command a 180-second limit. When a test hangs, do not run it again with a longer limit: look for an open transaction, lock, or child process in the test.',
 ].join(' ')
 
 export function buildExecutorPrompt(briefText) {
@@ -161,6 +164,43 @@ export function countNewCommits(worktree, beforeHead, afterHead) {
   return Number.isFinite(count) ? count : 'unknown'
 }
 
+export function committedDiffStat(worktree, beforeHead, afterHead) {
+  if (isUnavailableHead(beforeHead) || isUnavailableHead(afterHead) || beforeHead === afterHead) return ''
+  return runGit(worktree, ['diff', '--stat=120', beforeHead, afterHead])
+}
+
+// One line that shows where the time of a run went, without opening the log.
+export function summarizeEvents(rawOutput) {
+  const events = []
+  for (const line of rawOutput.split(/\r?\n/)) {
+    if (!line.trim().startsWith('{')) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      // Ignore a malformed or truncated log line.
+    }
+  }
+  const steps = events.filter((event) => event.type === 'step_finish')
+  const times = events.map((event) => event.timestamp).filter(Number.isFinite)
+  if (!steps.length || !times.length) return 'unavailable'
+  const peak = Math.max(...steps.map((event) => event.part?.tokens?.total ?? 0))
+  const calls = events.filter((event) => event.type === 'tool_use')
+    .map((event) => event.part?.state?.time)
+    .filter((time) => Number.isFinite(time?.start) && Number.isFinite(time?.end))
+    .sort((a, b) => a.start - b.start)
+  // Tools run in parallel: count each moment once.
+  let toolMs = 0
+  let coveredUntil = 0
+  for (const { start, end } of calls) {
+    toolMs += Math.max(0, end - Math.max(start, coveredUntil))
+    coveredUntil = Math.max(coveredUntil, end)
+  }
+  const totalMs = times.reduce((a, b) => Math.max(a, b)) - times.reduce((a, b) => Math.min(a, b))
+  const inMinutes = (ms) => (ms / 60_000).toFixed(1)
+  return `${steps.length} steps, peak context ${Math.round(peak / 1000)}k, `
+    + `model ${inMinutes(totalMs - toolMs)} min, tools ${inMinutes(toolMs)} min`
+}
+
 function defaultRunDir() {
   const stamp = new Date().toISOString().replaceAll(':', '-').replace(/\..+$/, '')
   return join(DEFAULT_RUNS_DIR, stamp)
@@ -181,6 +221,8 @@ export function formatReport({
   gitStatus,
   gitLog,
   gitDiffStat,
+  committedStat = '',
+  usage = 'unavailable',
   newCommits = 0,
   beforeHead = '',
   afterHead = '',
@@ -193,6 +235,7 @@ export function formatReport({
     `- Status: ${status} (exit ${exitCode})`,
     `- Session ID: \`${sessionId || 'none'}\``,
     `- Duration: ${durationSec}s`,
+    `- Usage: ${usage}`,
     `- Worktree: \`${normalizePathForReport(worktree)}\``,
     `- Brief: \`${normalizePathForReport(briefPath)}\``,
     `- Log bruto: \`${normalizePathForReport(logPath)}\``,
@@ -208,7 +251,12 @@ export function formatReport({
     gitLog || '(none)',
     `\`\`\``,
     ``,
-    `## Diff stat`,
+    `## Committed in this run`,
+    `\`\`\`text`,
+    committedStat || '(nothing committed)',
+    `\`\`\``,
+    ``,
+    `## Uncommitted changes`,
     `\`\`\`text`,
     gitDiffStat || '(no uncommitted changes)',
     `\`\`\``,
@@ -413,6 +461,8 @@ async function main() {
     gitStatus: runGit(worktree, ['status', '--short']),
     gitLog: runGit(worktree, ['log', '--oneline', '-n', '5']),
     gitDiffStat: runGit(worktree, ['diff', '--stat']),
+    committedStat: committedDiffStat(worktree, headBefore, headAfter),
+    usage: summarizeEvents(result.stdout),
     newCommits,
     beforeHead: headBefore,
     afterHead: headAfter,

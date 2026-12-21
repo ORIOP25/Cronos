@@ -87,6 +87,7 @@ MeuProjeto/
 │   ├── test-plan.mjs             # Selects the CI jobs and browser specs a change needs
 │   ├── ci-budget.mjs             # Time budget of each pull request job
 │   ├── ci-minutes.mjs            # Billed GitHub Actions minutes report
+│   ├── deliver-pr.mjs            # One branch from push to a verified production deploy
 │   ├── loc-report.mjs            # Measured lines-of-code report
 │   └── sanitize-test-artifacts.mjs # Test artifact sanitizer
 ├── .env.example                  # Template root environment variable file

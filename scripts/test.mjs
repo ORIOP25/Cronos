@@ -205,13 +205,15 @@ function localPython() {
   return join(BACKEND, '.venv', suffix)
 }
 
-function backendPythonSpec(args, env, context, stack = null) {
-  if (!DOCKER_BACKEND) return childSpec(localPython(), args)
+function toContainerPath(value, context, stack) {
   const artifactMount = stack?.release ? context.artifactDir : '/artifacts'
-  const containerPath = (value) => value
+  return value
     .replaceAll(context.artifactDir, artifactMount)
     .replaceAll(ROOT, '/workspace')
     .replaceAll('\\', '/')
+}
+
+export function containerEnvironment(env, context, stack) {
   const containerEnv = {
     ENVIRONMENT: env.ENVIRONMENT,
     DATABASE_URL: env.DATABASE_URL,
@@ -223,6 +225,7 @@ function backendPythonSpec(args, env, context, stack = null) {
     RATELIMIT_ENABLED: env.RATELIMIT_ENABLED,
     PYTHONPATH: '/workspace/backend',
   }
+  if (env.COVERAGE_FILE) containerEnv.COVERAGE_FILE = toContainerPath(env.COVERAGE_FILE, context, stack)
   if (stack) {
     for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL', 'TEST_DATABASE_URL']) {
       containerEnv[key] = containerEnv[key].replace(`127.0.0.1:${stack.dbPort}`, 'db:5432')
@@ -231,8 +234,14 @@ function backendPythonSpec(args, env, context, stack = null) {
       containerEnv[key] = containerEnv[key].replace(`127.0.0.1:${stack.redisPort}`, 'redis:6379')
     }
   }
-  const containerEnvArgs = Object.entries(containerEnv).flatMap(([key, value]) => ['-e', `${key}=${value}`])
-  const pythonArgs = ['python', ...args.map(containerPath)]
+  return containerEnv
+}
+
+function backendPythonSpec(args, env, context, stack = null) {
+  if (!DOCKER_BACKEND) return childSpec(localPython(), args)
+  const containerEnvArgs = Object.entries(containerEnvironment(env, context, stack))
+    .flatMap(([key, value]) => ['-e', `${key}=${value}`])
+  const pythonArgs = ['python', ...args.map((value) => toContainerPath(value, context, stack))]
   if (stack?.release) {
     return childSpec(executable('docker'), ['exec', ...containerEnvArgs, warmContainer(stack, 'tests'), ...pythonArgs])
   }
@@ -1805,9 +1814,16 @@ async function loadCriticalManifest(path = CRITICAL_MANIFEST) {
   return parseCriticalManifest(raw)
 }
 
+// CI brings its own migrated services. A local Docker run has none, so it uses
+// the warm stack of the worktree, as a filtered integration run does.
+export function criticalNeedsStack(env = process.env, dockerBackend = DOCKER_BACKEND) {
+  return dockerBackend && !env.DATABASE_URL && !env.TEST_DATABASE_URL && !env.MIGRATION_DATABASE_URL
+}
+
 // The critical run reuses the CI environment (services, migrations, ephemeral
 // credentials) when present, and falls back to the local test defaults.
-function criticalEnvironment(overrides = {}) {
+export function criticalEnvironment(overrides = {}, stack = null) {
+  if (stack) return { ...stack.env, ...overrides }
   const fromProcess = {}
   for (const key of ['DATABASE_URL', 'MIGRATION_DATABASE_URL', 'TEST_DATABASE_URL', 'REDIS_URL', 'CELERY_BROKER_URL']) {
     if (process.env[key]) fromProcess[key] = process.env[key]
@@ -1816,7 +1832,7 @@ function criticalEnvironment(overrides = {}) {
 }
 
 async function criticalPythonSpec(args, env, context) {
-  if (DOCKER_BACKEND) return backendPythonSpec(args, env, context)
+  if (DOCKER_BACKEND) return backendPythonSpec(args, env, context, context.stack)
   if (await access(localPython()).then(() => true).catch(() => false)) return childSpec(localPython(), args)
   return childSpec(executable('python'), args)
 }
@@ -1826,12 +1842,14 @@ async function criticalPythonSpec(args, env, context) {
 // the run. The manifest is the one source of truth for the selected paths.
 async function runCriticalBackend(context) {
   const manifest = await loadCriticalManifest()
+  // `main` releases the stack after the run, because the coverage files live in it.
+  if (criticalNeedsStack()) await reuseWarmStack(['critical'], context) ?? await startTestStack(context)
   const coverageStartedAt = monotonicMs()
   const parallelStartedAt = monotonicMs()
   const settled = await Promise.allSettled(manifest.groups.map(async (group) => {
     const reportPath = join(context.artifactDir, `critical-${group.name}.xml`)
     const coverageFile = join(BACKEND, `.coverage.${group.name}`)
-    const env = criticalEnvironment({ COVERAGE_FILE: coverageFile, RATELIMIT_ENABLED: 'false' })
+    const env = criticalEnvironment({ COVERAGE_FILE: coverageFile, RATELIMIT_ENABLED: 'false' }, context.stack)
     const args = [
       '-m', 'pytest', '-q', '-c', join(BACKEND, 'pyproject.toml'),
       ...criticalPytestArgs(group, reportPath),
@@ -1863,8 +1881,11 @@ async function runCriticalBackend(context) {
     }
     skipped += summary.skipped ?? 0
   }
-  const env = criticalEnvironment({ COVERAGE_FILE: join(BACKEND, '.coverage') })
-  await runChecked(await criticalPythonSpec(['-m', 'coverage', 'combine'], env, context), {
+  const env = criticalEnvironment({ COVERAGE_FILE: join(BACKEND, '.coverage') }, context.stack)
+  await runChecked(await criticalPythonSpec([
+    // Only the files of this run: an older local run may have left others behind.
+    '-m', 'coverage', 'combine', ...manifest.groups.map((group) => join(BACKEND, `.coverage.${group.name}`)),
+  ], env, context), {
     cwd: BACKEND, env, ...compactRunOptions(context, 'critical-coverage-combine'), label: 'combine critical coverage',
   })
   await runChecked(await criticalPythonSpec([

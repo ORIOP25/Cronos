@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { billedMinutes, collectMonth, forecast, shouldThrottle, workflowLabel } from './ci-minutes.mjs'
+import { billedMinutes, collectMonth, forecast, isBilled, runMinutes, shouldThrottle, workflowLabel } from './ci-minutes.mjs'
 
 const job = (seconds, conclusion = 'success') => ({
   conclusion,
@@ -41,8 +41,8 @@ test('the month total sums the billed jobs of every run created this month', asy
       workflow_runs: [{ id: 1, name: 'CI' }, { id: 2, name: 'Deploy check' }],
     },
     '/repos/o/r/actions/runs?created=%3E%3D2026-11-01&per_page=100&page=2': { workflow_runs: [] },
-    '/repos/o/r/actions/runs/1/jobs?per_page=100': { jobs: [job(61), job(0, 'skipped'), job(300)] },
-    '/repos/o/r/actions/runs/2/jobs?per_page=100': { jobs: [job(90)] },
+    '/repos/o/r/actions/runs/1/jobs?filter=all&per_page=100': { jobs: [job(61), job(0, 'skipped'), job(300)] },
+    '/repos/o/r/actions/runs/2/jobs?filter=all&per_page=100': { jobs: [job(90)] },
     '/search/issues?q=repo%3Ao%2Fr%20is%3Apr%20is%3Amerged%20merged%3A%3E%3D2026-11-01&per_page=1': { total_count: 4 },
   }
   const fetchImpl = async (url) => {
@@ -58,6 +58,29 @@ test('the month total sums the billed jobs of every run created this month', asy
     byWorkflow: { CI: 7, 'Deploy check': 2 },
     mergedPullRequests: 4,
   })
+})
+
+test('a rerun bills its new attempts, and never the jobs that GitHub copies into them', () => {
+  const first = { name: 'backend', ...job(61) }
+  const second = { name: 'e2e-browser', ...job(300, 'failure') }
+  const rerun = { ...second, started_at: '2026-11-01T11:00:00Z', completed_at: '2026-11-01T11:04:30Z', conclusion: 'success' }
+  assert.equal(runMinutes([first, second, { ...first }, rerun]), 2 + 5 + 5)
+})
+
+test('Dependabot update jobs are free on standard runners, but other dynamic runs are billed', () => {
+  assert.equal(isBilled({ path: 'dynamic/dependabot/dependabot-updates' }), false)
+  assert.equal(isBilled({ path: 'dynamic/github-code-scanning/codeql' }), true)
+  assert.equal(isBilled({ path: '.github/workflows/ci.yml' }), true)
+  assert.equal(isBilled({}), true)
+})
+
+test('a failed request fails the report instead of lowering the total', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('/jobs?')) return new Response('', { status: 502 })
+    if (url.endsWith('&page=1')) return Response.json({ workflow_runs: [{ id: 1, name: 'CI' }] })
+    return Response.json({ private: true, workflow_runs: [] })
+  }
+  await assert.rejects(collectMonth({ repo: 'o/r', token: 't', fetchImpl }), /502/)
 })
 
 test('the report prints only fixed workflow labels, never text from the API', () => {

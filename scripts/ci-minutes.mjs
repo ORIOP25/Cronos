@@ -8,12 +8,27 @@ import { fileURLToPath } from 'node:url'
 export const MONTHLY_LIMIT = 3000
 export const THROTTLE_AT = 2700
 const API = 'https://api.github.com'
+// Far below the GitHub limit of 100 concurrent requests.
+const PARALLEL_REQUESTS = 8
 
 // GitHub rounds each job up to the whole minute; a skipped job costs nothing.
 export function billedMinutes({ conclusion, started_at: startedAt, completed_at: completedAt }) {
   if (conclusion === 'skipped' || !startedAt || !completedAt) return 0
   const seconds = (Date.parse(completedAt) - Date.parse(startedAt)) / 1000
   return seconds > 0 ? Math.ceil(seconds / 60) : 0
+}
+
+// A rerun lists the jobs of every attempt, and copies into each new attempt the
+// jobs that it did not run again. A copy keeps its times, so it bills once.
+export function runMinutes(jobs) {
+  const unique = new Map(jobs.map((item) => [`${item.name}|${item.started_at}|${item.completed_at}`, item]))
+  return [...unique.values()].reduce((sum, item) => sum + billedMinutes(item), 0)
+}
+
+// Dependabot's own update jobs do not use the included minutes on standard runners:
+// https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-on-actions
+export function isBilled({ path }) {
+  return !path?.startsWith('dynamic/dependabot/')
 }
 
 export function forecast({ minutes, now }) {
@@ -36,7 +51,7 @@ export function shouldThrottle({ projected, isPrivate }) {
 // Workflow names come from the API. The report only prints these fixed labels.
 const WORKFLOWS = ['CI', 'Deploy check', 'Nightly']
 export function workflowLabel({ name, path }) {
-  if (path?.startsWith('dynamic/')) return 'Dependabot'
+  if (path?.startsWith('dynamic/dependabot/')) return 'Dependabot'
   return WORKFLOWS.find((known) => known === name) ?? 'Outro'
 }
 
@@ -61,14 +76,15 @@ export async function collectMonth({ repo, token, now = new Date(), fetchImpl = 
   }
   const byWorkflow = {}
   let minutes = 0
-  // One request at a time keeps a nightly run far below the API rate limit.
-  for (const run of runs) {
-    const { jobs } = await github(fetchImpl, token, `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)
-    const runMinutes = jobs.reduce((sum, item) => sum + billedMinutes(item), 0)
-    // Dependabot's own update jobs run as dynamic workflows with long names.
-    const label = workflowLabel(run)
-    byWorkflow[label] = (byWorkflow[label] ?? 0) + runMinutes
-    minutes += runMinutes
+  const billedRuns = runs.filter(isBilled)
+  for (let start = 0; start < billedRuns.length; start += PARALLEL_REQUESTS) {
+    await Promise.all(billedRuns.slice(start, start + PARALLEL_REQUESTS).map(async (run) => {
+      const { jobs } = await github(fetchImpl, token, `/repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`)
+      const billed = runMinutes(jobs)
+      const label = workflowLabel(run)
+      byWorkflow[label] = (byWorkflow[label] ?? 0) + billed
+      minutes += billed
+    }))
   }
   const query = encodeURIComponent(`repo:${repo} is:pr is:merged merged:>=${monthStart}`)
   const { total_count: mergedPullRequests } = await github(fetchImpl, token, `/search/issues?q=${query}&per_page=1`)
