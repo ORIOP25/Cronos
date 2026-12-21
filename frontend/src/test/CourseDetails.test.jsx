@@ -4,18 +4,33 @@ import { useLocation } from 'react-router-dom'
 import CourseDetails from '../pages/CourseDetails'
 import { renderWithRouter } from './testUtils'
 
-const { courseQuery, removeClass, removeClassAsync } = vi.hoisted(() => ({ courseQuery: vi.fn(), removeClass: vi.fn(), removeClassAsync: vi.fn().mockResolvedValue({}) }))
+const {
+  courseQuery,
+  removeClass,
+  removeClassAsync,
+  updateCourse,
+  teachers,
+} = vi.hoisted(() => ({
+  courseQuery: vi.fn(),
+  removeClass: vi.fn(),
+  removeClassAsync: vi.fn().mockResolvedValue({}),
+  updateCourse: vi.fn(),
+  teachers: [{ id: 5, name: 'Ana Silva' }, { id: 6, name: 'Rui Costa' }],
+}))
 vi.mock('../features/catalog/data', () => {
   const mutation = () => ({ isPending: false, mutate: vi.fn(), reset: vi.fn() })
   return {
     useCourseDetails: () => courseQuery(),
-    useUpdateCourse: mutation,
+    useUpdateCourse: () => ({ isPending: false, mutate: updateCourse, reset: vi.fn() }),
     useDeleteCourse: mutation,
     useCreateCourseClass: mutation,
     useUpdateCourseClass: mutation,
     useDeleteCourseClass: () => ({ isPending: false, mutate: removeClass, mutateAsync: removeClassAsync }),
   }
 })
+vi.mock('../features/members/data', () => ({
+  useTeachers: () => ({ data: teachers }),
+}))
 
 const classroom = { id: 11, name: '10.º A', grade_level: 10, start_year: 2025, end_year: 2028, size: 24 }
 function Location() {
@@ -28,6 +43,7 @@ function renderCourse(props = {}) {
 describe('CourseDetails compact class list', () => {
   beforeEach(() => {
     removeClass.mockReset()
+    updateCourse.mockReset()
     courseQuery.mockReturnValue({ data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [classroom] }, isLoading: false })
   })
 
@@ -79,6 +95,56 @@ describe('CourseDetails compact class list', () => {
     expect(screen.getByRole('button', { name: 'Abrir turma 10.º A' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Editar 10.º A' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remover 10.º A' })).not.toBeInTheDocument()
+  })
+
+  it('shows the course director in the header or Sem diretor', () => {
+    courseQuery.mockReturnValue({
+      data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [], director_teacher_id: 5 },
+      isLoading: false,
+    })
+    const { unmount } = renderCourse()
+    expect(screen.getByText('Diretor de curso: Ana Silva')).toBeInTheDocument()
+    unmount()
+
+    courseQuery.mockReturnValue({
+      data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [], director_teacher_id: null },
+      isLoading: false,
+    })
+    renderCourse()
+    expect(screen.getByText('Diretor de curso: Sem diretor')).toBeInTheDocument()
+  })
+
+  it('sends director_teacher_id when a course director is chosen', () => {
+    courseQuery.mockReturnValue({
+      data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [], director_teacher_id: null },
+      isLoading: false,
+    })
+    renderCourse()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }))
+    fireEvent.change(screen.getByLabelText('Diretor de curso'), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+    expect(updateCourse).toHaveBeenCalledWith({
+      courseId: 7,
+      data: { name: 'Informática', abbreviation: 'TGEI', director_teacher_id: 5 },
+    }, expect.any(Object))
+  })
+
+  it('sends null when Sem diretor is chosen for a course', () => {
+    courseQuery.mockReturnValue({
+      data: { id: 7, name: 'Informática', abbreviation: 'TGEI', classes: [], director_teacher_id: 5 },
+      isLoading: false,
+    })
+    renderCourse()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }))
+    expect(screen.getByLabelText('Diretor de curso')).toHaveValue('5')
+    fireEvent.change(screen.getByLabelText('Diretor de curso'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+    expect(updateCourse).toHaveBeenCalledWith({
+      courseId: 7,
+      data: { name: 'Informática', abbreviation: 'TGEI', director_teacher_id: null },
+    }, expect.any(Object))
   })
 })
 

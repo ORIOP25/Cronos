@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import StatePanel from './StatePanel'
 import { DAY_LABELS } from '../constants'
-import { addDays, formatDate, formatDateShort } from '../utils/formatUtils'
+import { addDays, formatDate, formatDateShort, normalizeTimeLabel } from '../utils/formatUtils'
 import { getSubjectColor } from '../utils/subjectColors'
 import { buildWeekGridModel } from '../utils/weekGridModel'
 import { getLessonLogStatus } from '../utils/presentation'
@@ -22,6 +22,37 @@ const OCCURRENCE_LABELS = {
   GAP:         'Falta ✗',
   SUBSTITUTED: 'Substituída ↔',
   REVOKED:     'Revertida',
+}
+
+const ROLE_KIND_LABELS = {
+  protected_role: 'Cargo',
+  role: 'Cargo',
+  meeting: 'Reunião',
+}
+
+const roleKindLabel = (entry) => ROLE_KIND_LABELS[entry?.kind] ?? 'Cargo'
+const roleNameOf = (entry) => (
+  (entry?.kind === 'meeting' ? entry?.title : entry?.role_type_name) || roleKindLabel(entry)
+)
+const roleDisplayText = (entry) => `${roleKindLabel(entry)} ${roleNameOf(entry)}`
+
+function RoleEntries({ entries }) {
+  if (!entries?.length) return null
+  return (
+    <div className="week-grid__roles">
+      {entries.map((entry, index) => (
+        <div
+          key={`${entry.kind}-${entry.meeting_id ?? entry.role_id ?? 'r'}-${entry.timeslot_id ?? ''}-${index}`}
+          className="week-grid__role"
+          data-role-kind={entry.kind}
+          title={roleDisplayText(entry)}
+        >
+          <span className="week-grid__role-kind">{roleKindLabel(entry)}</span>{' '}
+          <span className="week-grid__role-name">{roleNameOf(entry)}</span>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -147,11 +178,27 @@ function getCellVisuals(slot) {
 // ---------------------------------------------------------------------------
 // SlotCell — individual table cell
 // ---------------------------------------------------------------------------
-const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, perspective, showBuilding = false }) => {
-  if (!slotEntries || slotEntries.length === 0) {
+const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenOperationalAction, perspective, showBuilding = false }) => {
+  const hasLessons = Array.isArray(slotEntries) && slotEntries.length > 0
+  if (!hasLessons && roleEntries.length === 0) {
     return (
       <td className="week-grid__cell week-grid__empty">
         <span>—</span>
+      </td>
+    )
+  }
+
+  const roleAriaLabel = roleEntries.map(roleDisplayText).join(', ')
+
+  if (!hasLessons) {
+    return (
+      <td
+        title={roleAriaLabel}
+        className="week-grid__cell week-grid__cell--roles"
+        role="gridcell"
+        aria-label={roleAriaLabel}
+      >
+        <RoleEntries entries={roleEntries} />
       </td>
     )
   }
@@ -282,7 +329,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
   const ariaClassNames = showsClass ? '' : multiClassNames
   const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}, ` : ''
   const ariaLabel = slot
-    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
+    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}${roleAriaLabel ? `, ${roleAriaLabel}` : ''}`
     : 'Célula vazia'
 
   return (
@@ -301,6 +348,7 @@ const SlotCell = ({ slotEntries, isOperationalEnabled, onOpenOperationalAction, 
       >
         {cardContent}
       </button>
+      <RoleEntries entries={roleEntries} />
     </td>
   )
 }
@@ -323,7 +371,14 @@ const WeekGrid = ({
   emptyDescription = 'Escolha outra turma, professor ou semana para consultar o horário.',
   perspective = 'class',
   showBuilding = false,
+  roleEntries = [],
 }) => {
+  const roleTimeslots = useMemo(() => roleEntries.map((entry, index) => ({
+    id: `role-${index}`,
+    day_of_week: entry.day_of_week,
+    start_time: entry.start_time,
+    end_time: entry.end_time,
+  })), [roleEntries])
   const {
     slotMap,
     uniqueTimes,
@@ -333,9 +388,24 @@ const WeekGrid = ({
     versionByDay = {},
     rowEndTime = null,
   } = useMemo(
-    () => buildWeekGridModel(slots, baseTimeslots, weekStart, dayGrids),
-    [slots, baseTimeslots, weekStart, dayGrids],
+    () => buildWeekGridModel(
+      slots,
+      [...baseTimeslots, ...roleTimeslots],
+      weekStart,
+      dayGrids,
+    ),
+    [slots, baseTimeslots, roleTimeslots, weekStart, dayGrids],
   )
+  const roleMap = useMemo(() => {
+    const map = {}
+    roleEntries.forEach((entry) => {
+      if (entry.day_of_week == null || !entry.start_time) return
+      const key = `${Number(entry.day_of_week)}:${normalizeTimeLabel(entry.start_time)}`
+      map[key] ??= []
+      map[key].push(entry)
+    })
+    return map
+  }, [roleEntries])
 
   const internshipSet = useMemo(() => new Set(internshipDays), [internshipDays])
 
@@ -350,7 +420,7 @@ const WeekGrid = ({
     return <StatePanel state="loading" title="A carregar o horário" description="Estamos a preparar os blocos desta semana." />
   }
 
-  if (!slots.length) {
+  if (!slots.length && !roleEntries.length) {
     return <StatePanel state="empty" title={emptyTitle} description={emptyDescription} />
   }
 
@@ -446,6 +516,7 @@ const WeekGrid = ({
                   <SlotCell
                     key={`${dayIdx}:${time}`}
                     slotEntries={slotMap[`${dayIdx}:${time}`] ?? []}
+                    roleEntries={roleMap[`${dayIdx}:${time}`] ?? []}
                     isOperationalEnabled={isOperationalEnabled}
                     onOpenOperationalAction={onOpenOperationalAction}
                     perspective={perspective}

@@ -55,3 +55,8 @@
   }
   .week-grid--fit-viewport .week-grid__action { align-self: flex-end; }
 }
+.week-grid__cell--roles { background: var(--cronos-surface-muted); }
+.week-grid__roles { display: grid; gap: 4px; margin-top: 4px; }
+.week-grid__role { padding: 4px 6px; border: 1px dashed var(--cronos-border-strong); border-left-style: double; border-left-width: 4px; border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); font-size: .74rem; line-height: 1.2; }
+.week-grid__role-kind { display: block; font-size: .64rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.week-grid__role-name { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

@@ -523,3 +523,77 @@ describe('WeekGrid (W07.3 grid versions)', () => {
     expect(container.querySelector('.week-grid__version-badge')).not.toBeInTheDocument()
   })
 })
+
+describe('WeekGrid role and meeting entries', () => {
+  const roleEntries = [
+    {
+      kind: 'protected_role',
+      role_id: 2,
+      role_type_name: 'Direção de turma',
+      day_of_week: 0,
+      start_time: '10:00',
+      end_time: '11:00',
+      week: 1,
+      minutes: 60,
+    },
+    {
+      kind: 'meeting',
+      meeting_id: 4,
+      title: 'Conselho de turma',
+      date: '2026-04-21',
+      day_of_week: 1,
+      start_time: '10:00',
+      end_time: '11:00',
+      week: 1,
+      minutes: 60,
+    },
+  ]
+  const roleBaseTimeslots = [
+    baseSlot.timeslot,
+    { id: 31, day_of_week: 0, start_time: '10:00', end_time: '11:00' },
+    { id: 32, day_of_week: 1, start_time: '10:00', end_time: '11:00' },
+  ]
+
+  it('renders Cargo and Reunião plus the name as read-only cells, apart from lesson actions', () => {
+    const { container } = render(
+      <WeekGrid
+        slots={[baseSlot]}
+        isLoading={false}
+        baseTimeslots={roleBaseTimeslots}
+        weekStart="2026-04-20"
+        roleEntries={roleEntries}
+      />,
+    )
+
+    expect(screen.getByText('Cargo')).toBeInTheDocument()
+    expect(screen.getByText('Direção de turma')).toBeInTheDocument()
+    expect(screen.getByText('Reunião')).toBeInTheDocument()
+    expect(screen.getByText('Conselho de turma')).toBeInTheDocument()
+
+    const roleCells = container.querySelectorAll('.week-grid__cell--roles')
+    expect(roleCells).toHaveLength(2)
+    expect(roleCells[0]).toHaveAttribute('aria-label', 'Cargo Direção de turma')
+    expect(roleCells[1]).toHaveAttribute('aria-label', 'Reunião Conselho de turma')
+    expect(container.querySelectorAll('.week-grid__role')).toHaveLength(2)
+    roleCells.forEach((cell) => {
+      expect(cell.querySelector('button')).toBeNull()
+    })
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByText('Programação')).toBeInTheDocument()
+  })
+
+  it('shows role cells even when the week has no lessons', () => {
+    render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        baseTimeslots={roleBaseTimeslots}
+        weekStart="2026-04-20"
+        roleEntries={roleEntries}
+      />,
+    )
+    expect(screen.getAllByRole('gridcell').length).toBeGreaterThan(0)
+    expect(screen.getByText('Direção de turma')).toBeInTheDocument()
+    expect(screen.getByText('Conselho de turma')).toBeInTheDocument()
+  })
+})

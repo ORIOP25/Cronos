@@ -20,6 +20,7 @@ import { usePrevalidation } from '../features/readiness/data'
 import { useBuildings, useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCalendarEvents } from '../features/schoolConfig/data'
 import { useCurrentMember, useTeachers } from '../features/members/data'
+import { useTeacherRoleWeek } from '../features/roles/data'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
@@ -270,6 +271,12 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     isLoading: loadingClassDetails,
     isError: classDetailsError,
   } = useClassDetails(classId)
+  const rolesEnabled = Boolean(teacherId) && !showingProposal
+  const {
+    data: roleWeek,
+    isError: rolesLoadError,
+  } = useTeacherRoleWeek(teacherId, weekStart, { enabled: rolesEnabled })
+  const roleEntries = rolesEnabled && !rolesLoadError ? roleWeek?.entries ?? [] : []
 
   const classSubjects = classDetails?.subjects ?? []
 
@@ -426,6 +433,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         internshipDays={internshipDays}
         perspective={viewMode}
         showBuilding={buildings.length >= 2}
+        roleEntries={roleEntries}
         fitViewport
       />
     )
@@ -711,6 +719,13 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
               showingProposal={showingProposal}
               onChange={(show) => setPreviewedProposalId(show ? previewableProposalId : null)}
             />
+          )}
+          {rolesLoadError && rolesEnabled && (
+            <div className="p-3 pb-0">
+              <FeedbackBanner tone="warning">
+                Não foi possível carregar os cargos e reuniões desta semana.
+              </FeedbackBanner>
+            </div>
           )}
           {weekGridContent}
         </CCardBody>

@@ -28,7 +28,26 @@ vi.mock('../features/members/data', () => {
 
 vi.mock('../features/catalog/data', () => ({
   useSubjects: () => ({ data: [] }),
+  useClasses: () => ({ data: [] }),
+  useCourses: () => ({ data: [] }),
+  useTimeslots: () => ({ data: [] }),
 }))
+
+vi.mock('../features/operations/data', () => ({
+  useTeacherAvailability: () => ({ data: null }),
+}))
+
+vi.mock('../features/roles/data', () => {
+  const mutation = () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn(), reset: vi.fn() })
+  return {
+    useTeacherRoles: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
+    useRoleTypes: () => ({ data: [] }),
+    useRoleSettings: () => ({ data: { role_weeks_per_year: 40, role_margin_percent: 50 } }),
+    useCreateTeacherRole: mutation,
+    useUpdateTeacherRole: mutation,
+    useDeleteTeacherRole: mutation,
+  }
+})
 
 vi.mock('../components/TeacherAvailabilityModal', () => ({
   default: ({ teacher, onClose }) => <div role="dialog">Disponibilidade — {teacher.name} (professor {teacher.id})<button onClick={onClose}>Fechar disponibilidade</button></div>,
@@ -48,6 +67,19 @@ describe('Members', () => {
     expect(screen.getByRole('button', { name: 'Cancelar', exact: true })).toHaveClass('btn-outline-secondary')
     fireEvent.click(screen.getByRole('button', { name: 'Editar disponibilidade' }))
     expect(await screen.findByText('Disponibilidade — Professor QA (professor 657)')).toBeInTheDocument()
+  })
+
+  it('shows the Cargos section of the teacher page inside the member editor', async () => {
+    useMembersMock.mockReturnValue({ data: { items: [{ id: 684, teacher_id: 657,
+      organization_display_name: 'Professor QA', capabilities: ['teacher'],
+      access_status: 'none', lifecycle_status: 'active', teacher_access_mode: 'scheduler_only',
+      actions: { can_edit: true },
+    }] }, isLoading: false, isError: false })
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+
+    expect(await screen.findByRole('heading', { name: 'Cargos' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar cargo' })).toBeInTheDocument()
   })
 
   it('explains an unknown teacher link instead of opening an unidentified grid', () => {

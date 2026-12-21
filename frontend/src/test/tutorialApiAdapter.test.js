@@ -63,6 +63,29 @@ describe('tutorial v3 local API adapter', () => {
     ])
   })
 
+  it('serves the roles and meetings screens without network requests', async () => {
+    const runtime = makeRuntime('team')
+    const roleTypes = (await runtime.request('/role-types')).data
+    expect(roleTypes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 1, name: 'Direção de turma', code: 'DT', is_system: true }),
+      expect.objectContaining({ id: 4, name: 'Outros', code: 'OUTROS', is_system: true }),
+    ]))
+    expect((await runtime.request('/role-settings')).data).toEqual({
+      role_weeks_per_year: 40,
+      role_margin_percent: 50,
+    })
+    expect((await runtime.request('/teachers/1/roles')).data).toEqual([])
+    expect((await runtime.request('/teachers/1/roles/week', {
+      params: { week_start: '2025-09-15' },
+    })).data).toMatchObject({
+      teacher_id: 1,
+      week_start: '2025-09-15',
+      week: 1,
+      entries: [],
+    })
+    expect((await runtime.request('/meetings')).data).toEqual([])
+  })
+
   it('serves per-date weekly blocks through the range endpoint', async () => {
     const runtime = makeRuntime('schedule')
     const response = await runtime.request('/timeslots/range', {

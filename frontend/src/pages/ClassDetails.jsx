@@ -29,6 +29,7 @@ import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
 import RoomTypeBadge from '../components/RoomTypeBadge'
 import ClassAvailabilityModal from '../components/ClassAvailabilityModal'
+import { useTeachers } from '../features/members/data'
 import { DAY_LABELS } from '../constants'
 import { getApiErrorCode, getApiErrorMessage, getClassHomeRoomErrorMessage, joinNames } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
@@ -85,12 +86,20 @@ const classHeaderPayload = ({
   currentHomeRoomId,
   buildingId,
   currentBuildingId,
-}) => ({
-  ...(buildingId !== undefined && buildingId !== currentBuildingId ? { building_id: buildingId } : {}),
-  ...(homeRoomId === currentHomeRoomId
-    ? { name, size }
-    : { name, size, home_room_id: homeRoomId }),
-})
+  directorTeacherId,
+  currentDirectorTeacherId,
+}) => {
+  const nextDirectorId = directorTeacherId === '' ? null : Number(directorTeacherId)
+  return {
+    ...(buildingId !== undefined && buildingId !== currentBuildingId ? { building_id: buildingId } : {}),
+    ...(homeRoomId === currentHomeRoomId
+      ? { name, size }
+      : { name, size, home_room_id: homeRoomId }),
+    ...(nextDirectorId === (currentDirectorTeacherId ?? null)
+      ? {}
+      : { director_teacher_id: nextDirectorId }),
+  }
+}
 
 const buildingDayErrorMessage = (error) => {
   if (getApiErrorCode(error) === 'building_day_overlap') {
@@ -277,6 +286,7 @@ const ClassDetails = () => {
   const { data: classSubjects } = useClassSubjects(numClassId)
   const classAvailabilityQuery = useClassAvailability({ classId: numClassId })
   const { data: rooms = [], isLoading: roomsLoading, isError: roomsError, refetch: refetchRooms } = useRooms()
+  const { data: teachers = [] } = useTeachers()
   const { data: buildings = [] } = useBuildings()
   const multiBuilding = buildings.length >= 2
   const classBuildingDaysQuery = useClassBuildingDays(numClassId, { enabled: multiBuilding })
@@ -293,6 +303,7 @@ const ClassDetails = () => {
     size: 25,
     homeRoomId: AUTOMATIC_HOME_ROOM,
     buildingId: '',
+    directorTeacherId: '',
   })
   const [homeRoomError, setHomeRoomError] = useState('')
 
@@ -349,6 +360,7 @@ const ClassDetails = () => {
       size: classData.size,
       homeRoomId: String(classData.home_room?.id ?? AUTOMATIC_HOME_ROOM),
       buildingId: String(classData.building_id ?? ''),
+      directorTeacherId: classData.director_teacher_id != null ? String(classData.director_teacher_id) : '',
     })
     setHomeRoomError('')
     setEditingHeader(true)
@@ -371,6 +383,8 @@ const ClassDetails = () => {
       currentHomeRoomId: classData.home_room?.id ?? null,
       buildingId: multiBuilding && headerForm.buildingId !== '' ? Number(headerForm.buildingId) : undefined,
       currentBuildingId: classData.building_id ?? null,
+      directorTeacherId: headerForm.directorTeacherId,
+      currentDirectorTeacherId: classData.director_teacher_id ?? null,
     })
 
     updateClass.mutate(
@@ -525,6 +539,21 @@ const ClassDetails = () => {
     classSize: Number.isNaN(typedSize) || typedSize <= 0 ? classData.size : typedSize,
     currentHomeRoom: homeRoom,
   })
+  const directorOptions = [...teachers]
+    .sort((left, right) => left.name.localeCompare(right.name))
+  if (
+    classData.director_teacher_id != null
+    && !directorOptions.some((teacher) => teacher.id === classData.director_teacher_id)
+  ) {
+    directorOptions.push({
+      id: classData.director_teacher_id,
+      name: `Professor ${classData.director_teacher_id}`,
+    })
+  }
+  const directorName = classData.director_teacher_id == null
+    ? null
+    : teachers.find((teacher) => teacher.id === classData.director_teacher_id)?.name
+      ?? `Professor ${classData.director_teacher_id}`
 
   // ==========================================
   //  RENDER: Page
@@ -610,6 +639,19 @@ const ClassDetails = () => {
                   <CFormFeedback id="header-home-room-error" invalid className="d-block" role="alert">{homeRoomError}</CFormFeedback>
                 )}
               </CCol>
+              <CCol md={3}>
+                <CFormSelect
+                  id="header-director"
+                  label="Diretor de turma"
+                  value={headerForm.directorTeacherId}
+                  onChange={(e) => setHeaderForm(prev => ({ ...prev, directorTeacherId: e.target.value }))}
+                >
+                  <option value="">Sem diretor</option>
+                  {directorOptions.map(teacher => (
+                    <option key={teacher.id} value={String(teacher.id)}>{teacher.name}</option>
+                  ))}
+                </CFormSelect>
+              </CCol>
               <CCol md={3} className="form-actions">
                 <CButton color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateClass.isPending}>
                   Cancelar
@@ -652,6 +694,9 @@ const ClassDetails = () => {
                       <span>{`Edifício: ${buildingName(classData.building_id)}`}</span>
                     </div>
                   )}
+                  <div className="d-flex align-items-center gap-1 text-muted">
+                    <span>{`Diretor de turma: ${directorName ?? 'Sem diretor'}`}</span>
+                  </div>
                 </div>
                 {homeRoomTooSmall && (
                   <div className="mt-2">

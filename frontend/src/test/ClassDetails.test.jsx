@@ -11,6 +11,11 @@ const hooks = vi.hoisted(() => ({
   updateProgress: vi.fn(),
   classAvailability: vi.fn(),
   rooms: vi.fn(),
+  teachers: vi.fn(),
+}))
+
+vi.mock('../features/members/data', () => ({
+  useTeachers: () => hooks.teachers(),
 }))
 
 vi.mock('../features/catalog/data', () => ({
@@ -102,6 +107,12 @@ describe('ClassDetails composition', () => {
     hooks.updateProgress.mockReset().mockReturnValue(createMutationState())
     hooks.classAvailability.mockReset().mockReturnValue({ data: [], isLoading: false, error: null })
     hooks.rooms.mockReset().mockReturnValue({ data: [], isLoading: false, error: null })
+    hooks.teachers.mockReset().mockReturnValue({
+      data: [
+        { id: 5, name: 'Ana Silva' },
+        { id: 6, name: 'Rui Costa' },
+      ],
+    })
   })
 
   it('orders the page and keeps global progress inside the discipline section', () => {
@@ -197,6 +208,65 @@ describe('ClassDetails composition', () => {
       classId: 11,
       data: { name: '10.º B', size: 25 },
     }, expect.any(Object))
+  })
+
+  describe('class director', () => {
+    it('shows the director of the class in the header or Sem diretor', () => {
+      hooks.classDetails.mockReturnValue({
+        data: { ...createClassData(), director_teacher_id: 5 },
+        isLoading: false,
+        error: null,
+      })
+      const { unmount } = renderClassDetails()
+      expect(screen.getByText('Diretor de turma: Ana Silva')).toBeInTheDocument()
+      unmount()
+
+      hooks.classDetails.mockReturnValue({
+        data: { ...createClassData(), director_teacher_id: null },
+        isLoading: false,
+        error: null,
+      })
+      renderClassDetails()
+      expect(screen.getByText('Diretor de turma: Sem diretor')).toBeInTheDocument()
+    })
+
+    it('sends director_teacher_id when a director is chosen', () => {
+      const mutation = createMutationState()
+      hooks.updateClass.mockReturnValue(mutation)
+      renderClassDetails()
+
+      fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+      fireEvent.change(screen.getByLabelText('Diretor de turma'), { target: { value: '5' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith({
+        courseId: 7,
+        classId: 11,
+        data: { name: '10.º A', size: 24, director_teacher_id: 5 },
+      }, expect.any(Object))
+    })
+
+    it('sends null when Sem diretor is chosen', () => {
+      const mutation = createMutationState()
+      hooks.updateClass.mockReturnValue(mutation)
+      hooks.classDetails.mockReturnValue({
+        data: { ...createClassData(), director_teacher_id: 5 },
+        isLoading: false,
+        error: null,
+      })
+      renderClassDetails()
+
+      fireEvent.click(screen.getByTitle('Editar nome e capacidade'))
+      expect(screen.getByLabelText('Diretor de turma')).toHaveValue('5')
+      fireEvent.change(screen.getByLabelText('Diretor de turma'), { target: { value: '' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+      expect(mutation.mutate).toHaveBeenCalledWith({
+        courseId: 7,
+        classId: 11,
+        data: { name: '10.º A', size: 24, director_teacher_id: null },
+      }, expect.any(Object))
+    })
   })
 
   describe('class home room (S13)', () => {

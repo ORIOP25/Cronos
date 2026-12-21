@@ -217,6 +217,14 @@ test('a roles or meetings backend change runs the catalogo area instead of every
   }
 })
 
+test('the roles screens feature runs the catalogo area instead of everything', () => {
+  const plan = planFor({ changedPaths: ['frontend/src/features/roles/data.js'] })
+  assert.equal(plan.backend, false)
+  assert.equal(plan.frontend, true)
+  assert.notEqual(plan.browserSpecs, 'all')
+  assert.match(plan.reason, /catalogo/)
+})
+
 test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))
