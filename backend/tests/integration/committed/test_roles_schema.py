@@ -52,13 +52,12 @@ DEFAULT_ROLES = [
 def test_schema_exposes_role_settings_directors_and_validates_commands():
     grid_read = schemas.OrganizationGridSettingsRead(id=1, organization_id=2)
     assert (grid_read.role_weeks_per_year, grid_read.role_margin_percent) == (40, 50)
-    for schema in (
-        schemas.ClassRead,
-        schemas.ClassUpdateInCourse,
-        schemas.CourseRead,
-        schemas.CourseUpdate,
-    ):
-        assert "director_teacher_id" in schema.model_fields
+    assert "director_teacher_id" in schemas.ClassRead.model_fields
+    assert "director_teacher_id" in schemas.CourseRead.model_fields
+    for schema in (schemas.ClassUpdateInCourse, schemas.CourseUpdate):
+        assert "director_teacher_id" not in schema.model_fields
+        with pytest.raises(ValueError):
+            schema(director_teacher_id=1)
     assert "role_weeks_per_year" not in schemas.OrganizationGridSettingsUpsert.model_fields
 
     with pytest.raises(ValueError):
@@ -73,15 +72,18 @@ def test_schema_exposes_role_settings_directors_and_validates_commands():
             end_time=time(9, 0),
             participant_mode="ALL",
         )
+    for teacher_ids in ([1, 1], [0], [-1]):
+        with pytest.raises(ValueError):
+            schemas.SchoolMeetingCreate(
+                title="Reunião",
+                date=date(2026, 9, 1),
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                participant_mode="LISTED",
+                teacher_ids=teacher_ids,
+            )
     with pytest.raises(ValueError):
-        schemas.SchoolMeetingCreate(
-            title="Reunião",
-            date=date(2026, 9, 1),
-            start_time=time(9, 0),
-            end_time=time(10, 0),
-            participant_mode="LISTED",
-            teacher_ids=[1, 1],
-        )
+        schemas.SchoolMeetingUpdate(teacher_ids=[0])
 
 
 # ============================================================
@@ -724,3 +726,86 @@ async def test_dsd_import_replaces_imported_roles_and_preserves_manual_roles(
         )
         == 4
     )
+
+
+async def test_dsd_import_resolves_lowercase_and_alternate_role_codes(
+    clean_database, async_client: AsyncClient, db_session, clerk_admin_headers: dict
+):
+    org_id = await db_session.scalar(
+        select(models.Organization.id).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    await _seed_school_year(db_session, org_id)
+    await foundation_service.ensure_default_role_types(db_session, org_id)
+    dt = await db_session.scalar(
+        select(models.SchoolRoleType).where(
+            models.SchoolRoleType.organization_id == org_id,
+            models.SchoolRoleType.code == "DT",
+        )
+    )
+    dc = await db_session.scalar(
+        select(models.SchoolRoleType).where(
+            models.SchoolRoleType.organization_id == org_id,
+            models.SchoolRoleType.code == "DC",
+        )
+    )
+    dt.code = "direcao_turma"
+    dc.code = "dc"
+    await db_session.commit()
+
+    sheets = _role_school_sheets(
+        [
+            {"DT": 80, "DC": 25, "Outros": 10},
+            {"DT": 0, "DC": "", "Outros": ""},
+            {"DT": "", "DC": "", "Outros": ""},
+        ]
+    )
+    response = await async_client.post(
+        COMMIT,
+        json=_body(sheets, class_sizes=_sizes(sheets)),
+        headers=clerk_admin_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert await _role_rows(db_session, org_id) == {
+        ("00001", "direcao_turma", 4800, "dsd_import", False, None, None),
+        ("00001", "dc", 1500, "dsd_import", False, None, None),
+        ("00001", "OUTROS", 600, "dsd_import", False, None, None),
+    }
+
+
+async def test_dsd_import_rejects_an_archived_role_type_instead_of_dropping_hours(
+    clean_database, async_client: AsyncClient, db_session, clerk_admin_headers: dict
+):
+    org_id = await db_session.scalar(
+        select(models.Organization.id).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    await _seed_school_year(db_session, org_id)
+    await foundation_service.ensure_default_role_types(db_session, org_id)
+    dt = await db_session.scalar(
+        select(models.SchoolRoleType).where(
+            models.SchoolRoleType.organization_id == org_id,
+            models.SchoolRoleType.code == "DT",
+        )
+    )
+    dt.is_archived = True
+    await db_session.commit()
+
+    sheets = _role_school_sheets(
+        [
+            {"DT": 80, "DC": 0, "Outros": 0},
+            {"DT": "", "DC": "", "Outros": ""},
+            {"DT": "", "DC": "", "Outros": ""},
+        ]
+    )
+    response = await async_client.post(
+        COMMIT,
+        json=_body(sheets, class_sizes=_sizes(sheets)),
+        headers=clerk_admin_headers,
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "role_type_not_found"
+    assert detail["context"]["resource"] == "role_type"
+    assert "DT" in detail["context"]["codes"]
+    assert await _role_rows(db_session, org_id) == set()

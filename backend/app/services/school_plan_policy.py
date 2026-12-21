@@ -156,7 +156,12 @@ def _cell(row: Sequence[object], column: int) -> object:
 
 
 def _ref(column: int, line: int) -> str:
-    return f"{chr(ord('A') + column)}{line}"
+    letters = ""
+    number = column + 1
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return f"{letters}{line}"
 
 
 def _is_blank(row: Sequence[object]) -> bool:

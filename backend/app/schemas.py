@@ -642,6 +642,8 @@ class ClassCreateInCourse(ClassBase):
 
 
 class ClassUpdateInCourse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     size: int | None = Field(None, gt=0, description=DESC_CLASS_SIZE)
     grade_level: int | None = Field(None, ge=10, le=12, description=DESC_GRADE_LEVEL)
@@ -654,9 +656,6 @@ class ClassUpdateInCourse(BaseModel):
     )
     building_id: int | None = Field(
         None, ge=1, description="Edifício da turma. Só altera as aulas futuras."
-    )
-    director_teacher_id: int | None = Field(
-        None, ge=1, description="Professor diretor de turma (F3-D38)."
     )
 
     @model_validator(mode="after")
@@ -767,6 +766,9 @@ class TeacherRoleRead(BaseModel):
     model_config = model_config
 
 
+MeetingTeacherId = Annotated[int, Field(ge=1)]
+
+
 def _validate_meeting_payload(
     start_time: time | None,
     end_time: time | None,
@@ -788,7 +790,7 @@ class SchoolMeetingCreate(BaseModel):
     building_id: int | None = Field(default=None, ge=1)
     role_type_id: int | None = Field(default=None, ge=1)
     participant_mode: MeetingParticipantMode
-    teacher_ids: list[int] = Field(default_factory=list)
+    teacher_ids: list[MeetingTeacherId] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_meeting(self):
@@ -806,7 +808,7 @@ class SchoolMeetingUpdate(BaseModel):
     building_id: int | None = Field(default=None, ge=1)
     role_type_id: int | None = Field(default=None, ge=1)
     participant_mode: MeetingParticipantMode | None = None
-    teacher_ids: list[int] | None = None
+    teacher_ids: list[MeetingTeacherId] | None = None
 
     @model_validator(mode="after")
     def validate_meeting(self):
@@ -1292,12 +1294,11 @@ class CourseCreate(CourseBase):
 
 
 class CourseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     abbreviation: str | None = Field(None, min_length=2, max_length=10)
     subject_ids: list[int] | None = None
-    director_teacher_id: int | None = Field(
-        None, ge=1, description="Professor diretor de curso (F3-D38)."
-    )
 
 
 class BulkImportFilePayload(BaseModel):

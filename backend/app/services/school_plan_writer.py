@@ -8,6 +8,7 @@ year first and projects the touched class subjects once, afterwards (W24).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sqlalchemy import delete, select, update
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.auth import Actor
+from app.core.exceptions import AppError
 from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
 from app.services import (
     building_service,
@@ -25,12 +27,15 @@ from app.services import (
     member_service,
 )
 from app.services import school_plan_diff_policy as diff
-from app.services.bulk_import_policy import BulkImportIssue
+from app.services.bulk_import_policy import BulkImportIssue, fold_text
 from app.services.room_type_service import resolve_active_room_type
 from app.services.school_plan_policy import PlanTeacher, SchoolPlan, _key
 
 ClassSubjectKey = tuple[int, int]
 DSD_ROLE_SOURCE = "dsd_import"
+ROLE_DEFAULT_NAMES = {
+    fold_text(code): name for name, code, _ in foundation_service.DEFAULT_ROLE_TYPES
+}
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,40 @@ def _role_scope(
     return teacher_ids, selected_types
 
 
+def _resolve_role_type_ids(
+    role_types: Iterable[tuple[int, str, str]], codes: Iterable[str]
+) -> dict[str, int]:
+    """Resolve DSD role codes to active role types by folded code, then default name."""
+    by_code: dict[str, int] = {}
+    by_name: dict[str, int] = {}
+    for role_type_id, code, name in role_types:
+        by_code.setdefault(fold_text(code), role_type_id)
+        by_name.setdefault(fold_text(name), role_type_id)
+    resolved: dict[str, int] = {}
+    missing: set[str] = set()
+    for code in codes:
+        role_type_id = by_code.get(fold_text(code))
+        if role_type_id is None:
+            default_name = ROLE_DEFAULT_NAMES.get(fold_text(code))
+            if default_name is not None:
+                role_type_id = by_name.get(fold_text(default_name))
+        if role_type_id is None:
+            missing.add(code)
+        else:
+            resolved[code] = role_type_id
+    if missing:
+        missing_codes = sorted(missing)
+        raise AppError(
+            kind="validation",
+            code="role_type_not_found",
+            detail=(
+                f"Active role type not found for DSD role column(s): {', '.join(missing_codes)}."
+            ),
+            public_context={"resource": "role_type", "codes": missing_codes},
+        )
+    return resolved
+
+
 async def _write_roles(
     db: AsyncSession,
     organization_id: int,
@@ -127,16 +166,21 @@ async def _write_roles(
     if not plan.role_codes:
         return
     await foundation_service.ensure_default_role_types(db, organization_id)
-    role_type_ids = dict(
-        (
-            await db.execute(
-                select(models.SchoolRoleType.code, models.SchoolRoleType.id).where(
-                    models.SchoolRoleType.organization_id == organization_id,
-                    models.SchoolRoleType.code.in_(plan.role_codes),
-                )
+    role_types = (
+        await db.execute(
+            select(
+                models.SchoolRoleType.id,
+                models.SchoolRoleType.code,
+                models.SchoolRoleType.name,
             )
-        ).all()
-    )
+            .where(
+                models.SchoolRoleType.organization_id == organization_id,
+                models.SchoolRoleType.is_archived.is_(False),
+            )
+            .order_by(models.SchoolRoleType.id)
+        )
+    ).all()
+    role_type_ids = _resolve_role_type_ids(role_types, plan.role_codes)
     teacher_ids, selected_types = _role_scope(plan, teachers, role_type_ids)
     if not teacher_ids or not selected_types:
         return

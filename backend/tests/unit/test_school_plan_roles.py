@@ -1,5 +1,8 @@
 """Pure rules for the DSD role hours (W24, S14)."""
 
+import pytest
+
+from app.core.exceptions import AppError
 from app.services import school_plan_writer
 from app.services.school_plan_policy import (
     PlanRole,
@@ -15,6 +18,10 @@ ROLE_COLUMNS = {"DT": 8, "DC": 11, "Outros": 13}
 def _sheets_with_roles(columns: dict[str, int] | None = None):
     columns = ROLE_COLUMNS if columns is None else columns
     sheets = school_plan_sheets(classes=2, teachers=2, subjects_per_class=1)
+    width = max([len(sheets["DSD"][0]), *(column + 1 for column in columns.values())])
+    for row in sheets["DSD"]:
+        if len(row) < width:
+            row.extend([""] * (width - len(row)))
     for label, column in columns.items():
         sheets["DSD"][0][column] = label
     for row in sheets["DSD"][1:]:
@@ -72,6 +79,18 @@ def test_role_headers_accept_the_full_names_with_accents_and_case():
         PlanRole("DT", 4800),
         PlanRole("DC", 1500),
     )
+
+
+def test_error_references_use_two_letter_columns_beyond_z():
+    sheets, columns = _sheets_with_roles({"DT": 26, "DC": 27, "Outros": 28})
+    _put(sheets["DSD"][1], columns, {"DT": -1, "DC": "muitas", "Outros": 0})
+
+    parsed = parse_school_plan(sheets)
+
+    assert sorted((issue.code, issue.field) for issue in _errors(parsed)) == [
+        ("role_hours_invalid", "AA2"),
+        ("role_hours_invalid", "AB2"),
+    ]
 
 
 def test_zero_and_blank_role_hours_are_ignored_without_an_issue():
@@ -197,3 +216,25 @@ def test_writer_replacement_scope_only_targets_imported_teachers_and_role_types(
     )
 
     assert scope == ((21, 22), (11, 12))
+
+
+def test_writer_resolves_active_role_types_by_folded_code_and_default_name():
+    role_types = [
+        (11, "cargo_turma", "Direção de turma"),
+        (12, "dc", "Direção de curso"),
+        (13, "Outros", "Outros"),
+    ]
+
+    assert school_plan_writer._resolve_role_type_ids(role_types, ("DT", "DC", "OUTROS")) == {
+        "DT": 11,
+        "DC": 12,
+        "OUTROS": 13,
+    }
+
+
+def test_writer_rejects_an_unresolved_dsd_role_code():
+    with pytest.raises(AppError) as exc_info:
+        school_plan_writer._resolve_role_type_ids([(13, "Outros", "Outros")], ("DT", "OUTROS"))
+
+    assert exc_info.value.code == "role_type_not_found"
+    assert "DT" in exc_info.value.detail
