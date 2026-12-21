@@ -17,7 +17,7 @@ from app import models
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.capacity import eligible_periods
-from app.scheduler.domain.role_capacity import ProtectedRoleSlot, TeacherMeeting
+from app.scheduler.domain.role_capacity import ProtectedRoleSlot, TeacherMeeting, iso_week_of
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -51,6 +51,62 @@ async def _role_type(db_session, organization_id: int, *, name: str, code: str):
     db_session.add(row)
     await db_session.flush()
     return row
+
+
+async def _first_building(db_session, organization_id: int) -> models.SchoolBuilding:
+    building = await db_session.scalar(
+        select(models.SchoolBuilding)
+        .where(models.SchoolBuilding.organization_id == organization_id)
+        .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+        .limit(1)
+    )
+    assert building is not None
+    return building
+
+
+async def _add_building(
+    db_session, organization_id: int, *, name: str, code: str
+) -> models.SchoolBuilding:
+    building = models.SchoolBuilding(
+        organization_id=organization_id,
+        name=name,
+        code=code,
+        has_own_grid=True,
+        sort_order=1,
+    )
+    db_session.add(building)
+    await db_session.flush()
+    return building
+
+
+async def _add_active_grid(
+    db_session,
+    organization_id: int,
+    building_id: int,
+    slots: list[tuple[int, time, time]],
+    *,
+    effective_date: date = date(2026, 9, 1),
+) -> models.GridVersion:
+    version = models.GridVersion(
+        organization_id=organization_id,
+        building_id=building_id,
+        effective_date=effective_date,
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add(version)
+    await db_session.flush()
+    db_session.add_all(
+        models.Timeslot(
+            organization_id=organization_id,
+            grid_version_id=version.id,
+            day_of_week=weekday,
+            start_time=start,
+            end_time=end,
+        )
+        for weekday, start, end in slots
+    )
+    await db_session.flush()
+    return version
 
 
 async def _meeting(
@@ -736,3 +792,272 @@ async def test_occurrence_role_cap_counts_hard_teacher_constraints(db_session):
     # so the 50-minute proposal cannot fit.
     assert candidate["eligible"] is False
     assert "role" in {row["code"] for row in candidate["exclusions"]}
+
+
+async def test_occurrence_role_cap_uses_earliest_active_grid_version_before_effective_date(
+    db_session,
+):
+    seed, _version, lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix="_early_grid"
+    )
+    organization_id = seed.organization.id
+    role_type = await _role_type(db_session, organization_id, name="Direção", code="D")
+    db_session.add(
+        models.OrganizationGridSettings(
+            organization_id=organization_id,
+            role_weeks_per_year=40,
+            role_margin_percent=100,
+        )
+    )
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=1600,
+            protected=False,
+        )
+    )
+    start, end = _lesson_local_times(lesson, seed.year.timezone)
+    legacy_slots = (
+        await db_session.scalars(
+            select(models.Timeslot).where(
+                models.Timeslot.organization_id == organization_id,
+                models.Timeslot.grid_version_id.is_(None),
+            )
+        )
+    ).all()
+    for slot in legacy_slots:
+        await db_session.delete(slot)
+    building = await _first_building(db_session, organization_id)
+    version = await _add_active_grid(
+        db_session,
+        organization_id,
+        building.id,
+        [(lesson.school_date.weekday(), start, end)],
+        effective_date=lesson.school_date + timedelta(days=7),
+    )
+    assert version.effective_date > lesson.school_date
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    # Before its effective date the earliest ACTIVE version still applies,
+    # exactly as select_effective_grid_version and the snapshot resolve it.
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+
+async def test_multi_building_role_cap_treats_active_substitute_block_as_teacher_wide(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s15_multi_block_admin",
+        clerk_org_id="s15_multi_block_org",
+        module_minutes=100,
+    )
+    organization_id = seed.organization.id
+    teacher_id = seed.assignment.teacher_id
+    polo = await _first_building(db_session, organization_id)
+    sede = await _add_building(db_session, organization_id, name="Sede", code="SD")
+    slots = [(0, time(9), time(10)), (1, time(9), time(10))]
+    polo_version = await _add_active_grid(db_session, organization_id, polo.id, slots)
+    await _add_active_grid(db_session, organization_id, sede.id, slots)
+    seed.class_.building_id = polo.id
+    seed.room.building_id = polo.id
+    role_type = await _role_type(db_session, organization_id, name="Direção de turma", code="DT")
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            role_type_id=role_type.id,
+            annual_minutes=4800,
+            protected=False,
+        )
+    )
+    version = await seed_published_baseline(db_session, seed)
+    source_date = date(2026, 9, 8)
+    source_start, source_end = _local_utc_interval(
+        source_date, time(11), time(12), seed.year.timezone
+    )
+    source = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="999001",
+        school_date=source_date,
+        start=source_start,
+        end=source_end,
+        room_id=seed.room.id,
+    )
+    await record_lesson_log(
+        db_session,
+        organization_id,
+        membership_id=seed.membership.id,
+        lesson_id=source.id,
+        status="OCCURRENCE",
+        summary="Aula substituída.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    log_id = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id == source.id,
+        )
+    )
+    block_date = date(2026, 9, 7)
+    monday_slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.grid_version_id == polo_version.id,
+            models.Timeslot.day_of_week == 0,
+        )
+    )
+    assert monday_slot is not None
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=log_id,
+            substitute_curricular_assignment_id=seed.assignment.id,
+            date=block_date,
+            timeslot_id=monday_slot.id,
+            room_id=seed.room.id,
+            class_id=seed.class_.id,
+            teacher_id=teacher_id,
+            subject_id=seed.subject.id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        organization_id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
+    snapshot = bundle.snapshot
+    iso_year, iso_week = iso_week_of(block_date)
+
+    # Both buildings have Mon+Tue 09:00-10:00; the block occupies Monday for the
+    # teacher everywhere, leaving only Tuesday: 60 available - 60 reserve = cap 0.
+    assert snapshot.teacher_available_minutes(teacher_id, iso_year, iso_week) == 60
+    assert snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week) == 0
+
+
+async def test_occurrence_role_cap_ignores_a_substituted_joint_lesson_by_stable_key(db_session):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_joint_substituted"
+    )
+    organization_id = seed.organization.id
+    role_type = await _role_type(db_session, organization_id, name="Direção de curso", code="DC")
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=3200,
+            protected=False,
+        )
+    )
+    second_class = models.Class(
+        organization_id=organization_id,
+        name="Turma conjunta substituída S15",
+        size=20,
+        start_year=seed.class_.start_year,
+        end_year=seed.class_.end_year,
+        grade_level=seed.class_.grade_level,
+        course_id=seed.course.id,
+        building_id=seed.class_.building_id,
+    )
+    db_session.add(second_class)
+    await db_session.flush()
+    second_assignment = CurricularAssignment(
+        organization_id=organization_id,
+        school_year_id=seed.year.id,
+        class_id=second_class.id,
+        subject_id=assignment.subject_id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(second_assignment)
+    await db_session.flush()
+    start, end = _local_utc_interval(
+        lesson.school_date, time(11, 0), time(11, 50), seed.year.timezone
+    )
+    first_sibling = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="joint-substituted-sibling",
+        school_date=lesson.school_date,
+        start=start,
+        end=end,
+        room_id=seed.room.id,
+        assignment_id=assignment.id,
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="joint-substituted-sibling",
+        school_date=lesson.school_date,
+        start=start,
+        end=end,
+        room_id=seed.room.id,
+        assignment_id=second_assignment.id,
+    )
+    await record_lesson_log(
+        db_session,
+        organization_id,
+        membership_id=seed.membership.id,
+        lesson_id=first_sibling.id,
+        status="OCCURRENCE",
+        summary="Aula conjunta substituída.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    log_id = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id == first_sibling.id,
+        )
+    )
+    block_date = lesson.school_date + timedelta(days=1)
+    block_slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == block_date.weekday(),
+        )
+        .order_by(models.Timeslot.id)
+    )
+    assert block_slot is not None
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=log_id,
+            substitute_curricular_assignment_id=seed.assignment.id,
+            date=block_date,
+            timeslot_id=block_slot.id,
+            room_id=seed.room.id,
+            class_id=seed.class_.id,
+            teacher_id=seed.assignment.teacher_id,
+            subject_id=seed.subject.id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.commit()
+
+    _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    # Cap 60: the proposed 50-minute occurrence fits; the substituted joint lesson
+    # no longer counts against teacher A even through its remaining sibling row.
+    assert candidate["eligible"] is True, candidate["exclusions"]

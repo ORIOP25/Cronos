@@ -39,6 +39,7 @@ from app.scheduler.domain.demand import (
     frontier_credit,
     remaining_minutes,
 )
+from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.role_capacity import (
@@ -1418,39 +1419,44 @@ async def _substitute_week_context(
         if slot.grid_version_id is not None:
             slots_by_version[slot.grid_version_id].append(slot)
     legacy_slots = [slot for slot in timeslots if slot.grid_version_id is None]
+    references_by_building: dict[int, list[GridVersionRef]] = defaultdict(list)
+    version_by_id = {row.id: row for row in grid_versions}
+    for row in grid_versions:
+        if row.building_id is not None:
+            references_by_building[row.building_id].append(
+                GridVersionRef(
+                    id=row.id,
+                    effective_date=row.effective_date,
+                    state=row.state.value,
+                )
+            )
 
     def active_version(building_id: int, day: date) -> models.GridVersion | None:
-        candidates = [
-            row
-            for row in grid_versions
-            if row.building_id == building_id
-            and row.state == models.GridVersionState.ACTIVE
-            and row.effective_date <= day
-        ]
-        return max(candidates, key=lambda row: (row.effective_date, row.id), default=None)
+        selected_id = select_effective_grid_version(
+            references_by_building.get(building_id, ()), day
+        )
+        return version_by_id.get(selected_id) if selected_id is not None else None
 
     def blocks_for_day(day: date) -> tuple[_WeekGridBlock, ...]:
         chosen: list[tuple[models.Timeslot, int | None]] = []
         if len(buildings) <= 1:
             building = buildings[0] if buildings else None
             version_row = active_version(building.id, day) if building is not None else None
-            for slot in (
-                slots_by_version.get(version_row.id, [])
-                if version_row is not None
-                else legacy_slots
-            ):
+            version_slots = (
+                slots_by_version.get(version_row.id, []) if version_row is not None else []
+            )
+            for slot in version_slots or legacy_slots:
                 chosen.append((slot, None))
         else:
             for index, building in enumerate(buildings):
                 if not building.has_own_grid:
                     continue
                 version_row = active_version(building.id, day)
-                if version_row is not None:
-                    version_slots = slots_by_version.get(version_row.id, [])
-                elif index == 0:
+                version_slots = (
+                    slots_by_version.get(version_row.id, []) if version_row is not None else []
+                )
+                if not version_slots and index == 0:
                     version_slots = legacy_slots
-                else:
-                    version_slots = []
                 chosen.extend((slot, building.id) for slot in version_slots)
         return tuple(
             _WeekGridBlock(
@@ -1613,6 +1619,29 @@ async def _substitute_week_context(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),
     )
+    substituted_stable_keys = (
+        select(SchedulerLessonV1.stable_key)
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+            ),
+        )
+        .join(
+            models.OperationalScheduleBlock,
+            and_(
+                models.OperationalScheduleBlock.organization_id == organization_id,
+                models.OperationalScheduleBlock.source_v1_lesson_log_id == SchedulerLessonLogV1.id,
+            ),
+        )
+        .where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.school_year_id == year.id,
+            SchedulerLessonV1.version_id == version.id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+        )
+    )
     lesson_rows = (
         await db.execute(
             select(
@@ -1628,7 +1657,7 @@ async def _substitute_week_context(
                 SchedulerLessonV1.school_date >= monday,
                 SchedulerLessonV1.school_date <= sunday,
                 SchedulerLessonV1.id.not_in(withdrawn),
-                ~_lesson_has_active_substitution(organization_id),
+                SchedulerLessonV1.stable_key.not_in(substituted_stable_keys),
             )
         )
     ).all()

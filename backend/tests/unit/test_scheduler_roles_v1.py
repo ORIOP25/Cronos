@@ -253,6 +253,42 @@ def test_f3_r13_placement_model_rejects_a_week_over_the_role_cap() -> None:
     assert len(free.candidate.lessons) == 20
 
 
+def test_available_minutes_uses_only_planned_periods_up_to_preferred_end() -> None:
+    preferred = ORIGIN + timedelta(days=1)
+    snapshot = _snapshot(
+        (_assignment(minutes=120),),
+        grid_slots=(
+            GridSlot(0, time(9), time(10)),
+            GridSlot(1, time(9), time(10)),
+            GridSlot(2, time(9), time(10)),
+        ),
+        preferred_end_date=preferred,
+        hard_end_date=FRIDAY,
+        teacher_roles=(_role(annual_minutes=4800),),
+    )
+    monday = _period(ORIGIN, 9, 10)
+    tuesday = _period(ORIGIN + timedelta(days=1), 9, 10)
+
+    assert snapshot.teacher_available_minutes(TEACHER, *iso_week_of(ORIGIN)) == 120
+    assert snapshot.weekly_teaching_cap(TEACHER, *iso_week_of(ORIGIN)) == 60
+
+    report = validate_candidate(
+        snapshot,
+        CandidateSchedule(
+            (
+                _lesson(1, monday, module_id=1, offset=0, credit=60),
+                _lesson(2, tuesday, module_id=1, offset=60, credit=60),
+            )
+        ),
+    )
+
+    violations = [
+        row for row in report.violations if row.code is ValidationViolationCode.ROLE_CAPACITY
+    ]
+    assert len(violations) == 1
+    assert violations[0].resource_id == TEACHER
+
+
 def test_f3_r14_protected_role_blocks_tuesday_morning_and_partial_result_keeps_it_empty() -> None:
     monday = _period(ORIGIN, 9, 10)
     tuesday_morning = _period(ORIGIN + timedelta(days=1), 9, 10)

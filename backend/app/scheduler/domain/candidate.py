@@ -1123,14 +1123,25 @@ class PlanningSnapshot:
         return tuple(intervals)
 
     def teacher_available_minutes(self, teacher_id: int, iso_year: int, iso_week: int) -> int:
-        """Union of grid minutes in the ISO week that the teacher may teach (W22)."""
+        """Union of grid minutes in the ISO week that the teacher may teach (W22).
+
+        The planned periods stop at the preferred end date for complete
+        generation without deadline authorizations; adaptive recovery and
+        authorized classes plan through the hard end date.
+        """
+        end_date = (
+            self.hard_end_date
+            if self.strategy is SchedulingStrategy.ADAPTIVE_RECOVERY
+            or bool(self.authorized_after_preferred_class_ids)
+            else self.preferred_end_date
+        )
         return role_available_minutes(
             iso_year,
             iso_week,
             grid_intervals_by_weekday=self._grid_intervals_by_weekday,
             blocked_dates=self.blocked_dates,
             origin=self.origin,
-            hard_end_date=self.hard_end_date,
+            hard_end_date=end_date,
             forbidden_intervals=lambda day: self._teacher_forbidden_intervals_on(teacher_id, day),
         )
 

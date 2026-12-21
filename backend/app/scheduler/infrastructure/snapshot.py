@@ -575,13 +575,21 @@ async def _load_operational_reservations(
             blocks_by_building=blocks_for_building,
             legacy_buildings=legacy_buildings,
         )
+        teacher_period = period
+        if period.building_id is not None:
+            teacher_period = normalize_period(
+                period.school_date, period.start_local, period.end_local, timezone_name
+            )
         for resource_type, resource_id in (
             (UnavailableResource.TEACHER, block.teacher_id),
             (UnavailableResource.ROOM, block.room_id),
             (UnavailableResource.CLASS, block.class_id),
         ):
             if resource_id:
-                unavailable.append(Unavailability(resource_type, int(resource_id), period))
+                row_period = (
+                    teacher_period if resource_type is UnavailableResource.TEACHER else period
+                )
+                unavailable.append(Unavailability(resource_type, int(resource_id), row_period))
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
