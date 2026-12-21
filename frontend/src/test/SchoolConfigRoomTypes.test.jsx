@@ -104,10 +104,37 @@ describe('SchoolConfig room types merge', () => {
         ['room-types', 'org-a'],
         ['rooms', 'org-a'],
         ['subjects', 'org-a'],
+        ['class-subjects', 'org-a'],
+        ['scheduler-current-draft', 'org-a'],
         ['scheduler-prevalidation', 'org-a'],
       ]),
     ))
     await waitFor(() => expect(roomTypeReads).toBeGreaterThan(1))
+  })
+
+  it('leaves edit mode when the edited type is merged', async () => {
+    apiClient.post.mockResolvedValue({
+      target: { ...NORMAL, room_count: 4, subject_count: 2 },
+      moved_rooms: 1,
+      moved_subjects: 0,
+      remove_effect: 'hard_delete',
+    })
+    await openRoomTypesTab()
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: 'Editar Oficina' }))
+    expect(screen.getByLabelText('Nome do tipo de sala')).toHaveValue('Oficina')
+    expect(screen.getByRole('button', { name: 'Guardar alterações' })).toBeInTheDocument()
+
+    fireEvent.click(mergeButtonFor('Oficina'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 11 }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Nome do tipo de sala')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Criar tipo de sala' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancelar edição' })).not.toBeInTheDocument()
   })
 
   it('shows an error alert in the modal when the merge fails', async () => {
@@ -121,5 +148,40 @@ describe('SchoolConfig room types merge', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Ocorreu um erro inesperado. Tente novamente.')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(within(dialog).getByLabelText('Mover para o tipo de sala')).toBeInTheDocument()
+  })
+
+  it('shows the room-type fixed message when the merge is refused as fixed', async () => {
+    apiClient.post.mockRejectedValue(apiError(409, { code: 'room_type_fixed', message: 'technical detail' }))
+    await openRoomTypesTab()
+
+    fireEvent.click(mergeButtonFor('Oficina'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'O tipo Normal é fixo: não pode mudar de nome nem ser removido.',
+    )
+  })
+
+  it('shows the room-type not found message when the type no longer exists', async () => {
+    apiClient.post.mockRejectedValue(apiError(404, { code: 'resource_not_found', message: 'technical detail' }))
+    await openRoomTypesTab()
+
+    fireEvent.click(mergeButtonFor('Oficina'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Tipo de sala não encontrado.')
+  })
+
+  it('keeps the generic validation message when the merge is rejected as invalid', async () => {
+    apiClient.post.mockRejectedValue(apiError(422, { code: 'validation_error', message: 'technical detail' }))
+    await openRoomTypesTab()
+
+    fireEvent.click(mergeButtonFor('Oficina'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reveja os dados indicados e tente novamente.')
   })
 })

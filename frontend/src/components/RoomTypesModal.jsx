@@ -22,6 +22,7 @@ import {
   getApiErrorMessage,
   getRoomTypeErrorMessage,
   isApiErrorTransient,
+  ROOM_TYPE_MESSAGES,
   ROOM_TYPE_NAME_MESSAGE,
 } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
@@ -47,11 +48,14 @@ const reportFailure = (failure, showInContext) => {
   showInContext(getRoomTypeErrorMessage(failure))
 }
 
-const mergeErrorMessage = (failure) => (
-  getApiErrorCode(failure) === 'room_type_merge_same'
-    ? 'Escolha um tipo de destino diferente do tipo de origem.'
-    : getApiErrorMessage(failure, 'Não foi possível mover as salas e disciplinas. Tente novamente.')
-)
+const MERGE_ROOM_TYPE_ERROR_CODES = ['room_type_fixed', 'resource_not_found']
+
+const mergeErrorMessage = (failure) => {
+  const code = getApiErrorCode(failure)
+  if (code === 'room_type_merge_same') return 'Escolha um tipo de destino diferente do tipo de origem.'
+  if (MERGE_ROOM_TYPE_ERROR_CODES.includes(code)) return ROOM_TYPE_MESSAGES[code]
+  return getApiErrorMessage(failure, 'Não foi possível mover as salas e disciplinas. Tente novamente.')
+}
 
 const RoomTypeActions = ({ roomType, onEdit, onMerge, onRemove }) => {
   if (roomType.is_normal) return <span className="text-muted">Fixo</span>
@@ -272,6 +276,7 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
         ?? roomTypes.find((roomType) => roomType.id === targetId)?.name
         ?? ''
       toast.success(`Salas e disciplinas de ${source.name} movidas para ${targetName}.`)
+      if (editing?.id === source.id) resetForm()
       setMerging(null)
     } catch (failure) {
       if (!attemptScope.isCurrent(attempt)) return
@@ -363,7 +368,7 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
     {onClose && (
       <div className="d-flex align-items-center justify-content-between gap-3 mb-3">
         <h3 id="room-types-title" className="h5 mb-0">Tipos de sala</h3>
-        <CButton type="button" color="secondary" variant="outline" disabled={isSaving || deleteMutation.isPending} onClick={onClose}>Voltar à sala</CButton>
+        <CButton type="button" color="secondary" variant="outline" disabled={isSaving || deleteMutation.isPending || mergeMutation.isPending} onClick={onClose}>Voltar à sala</CButton>
       </div>
     )}
     {body}

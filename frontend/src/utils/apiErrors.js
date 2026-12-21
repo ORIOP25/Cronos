@@ -173,7 +173,7 @@ export const ROOM_TYPE_NAME_MESSAGE = 'Escreva um nome de tipo com até 60 carac
 
 // Scoped to the room type window: these codes and statuses read differently on
 // other screens, so the generic presentations above stay unchanged.
-const ROOM_TYPE_MESSAGES = {
+export const ROOM_TYPE_MESSAGES = {
   validation_error: ROOM_TYPE_NAME_MESSAGE,
   resource_not_found: 'Tipo de sala não encontrado.',
   room_type_name_taken: 'Já existe um tipo de sala com este nome.',

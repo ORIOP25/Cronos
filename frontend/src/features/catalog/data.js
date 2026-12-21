@@ -277,7 +277,13 @@ export const useMergeRoomType = () => {
       apiClient.post(`/room-types/${id}/merge`, { target_id: targetId })
     ),
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['room-types', 'rooms', 'subjects'])
+      void invalidateOrgQueries(queryClient, orgId, [
+        'room-types',
+        'rooms',
+        'subjects',
+        'class-subjects',
+        'scheduler-current-draft',
+      ])
       void invalidatePreparationQueries(queryClient, orgId)
     },
   })
