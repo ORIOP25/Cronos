@@ -757,6 +757,8 @@ class TeacherRoleRead(BaseModel):
     organization_id: int
     teacher_id: int
     role_type_id: int
+    role_type_name: str | None = None
+    role_type_code: str | None = None
     annual_minutes: int
     protected: bool
     class_id: int | None = None
@@ -767,6 +769,41 @@ class TeacherRoleRead(BaseModel):
 
 
 MeetingTeacherId = Annotated[int, Field(ge=1)]
+
+
+class TeacherRoleWeekEntry(BaseModel):
+    kind: Literal["protected_role", "meeting", "role"]
+    role_id: int | None = None
+    role_type_id: int | None = None
+    role_type_name: str | None = None
+    meeting_id: int | None = None
+    title: str | None = None
+    date: date_type | None = None
+    timeslot_id: int | None = None
+    day_of_week: int | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    week: int | None = None
+    minutes: int
+
+
+class TeacherRoleWeekRead(BaseModel):
+    teacher_id: int
+    week_start: date
+    week: int
+    entries: list[TeacherRoleWeekEntry] = Field(default_factory=list)
+
+
+class RoleSettingsRead(BaseModel):
+    role_weeks_per_year: int
+    role_margin_percent: int
+
+
+class RoleSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_weeks_per_year: int | None = Field(default=None, ge=1)
+    role_margin_percent: int | None = Field(default=None, ge=0, le=100)
 
 
 def _validate_meeting_payload(
@@ -791,6 +828,7 @@ class SchoolMeetingCreate(BaseModel):
     role_type_id: int | None = Field(default=None, ge=1)
     participant_mode: MeetingParticipantMode
     teacher_ids: list[MeetingTeacherId] = Field(default_factory=list)
+    confirmation_fingerprint: str | None = None
 
     @model_validator(mode="after")
     def validate_meeting(self):
@@ -809,6 +847,7 @@ class SchoolMeetingUpdate(BaseModel):
     role_type_id: int | None = Field(default=None, ge=1)
     participant_mode: MeetingParticipantMode | None = None
     teacher_ids: list[MeetingTeacherId] | None = None
+    confirmation_fingerprint: str | None = None
 
     @model_validator(mode="after")
     def validate_meeting(self):
@@ -827,7 +866,41 @@ class SchoolMeetingRead(BaseModel):
     role_type_id: int | None = None
     participant_mode: MeetingParticipantMode
     teacher_ids: list[int] = Field(default_factory=list)
+    participant_teacher_ids: list[int] = Field(default_factory=list)
     model_config = model_config
+
+
+class MeetingChangePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    operation: Literal["create", "update", "delete"]
+    meeting_id: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    date: date_type | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    building_id: int | None = Field(default=None, ge=1)
+    role_type_id: int | None = Field(default=None, ge=1)
+    participant_mode: MeetingParticipantMode | None = None
+    teacher_ids: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_meeting_preview(self):
+        if self.operation in ("update", "delete") and self.meeting_id is None:
+            raise ValueError("Indique a reunião a alterar.")
+        if self.operation in ("create", "update"):
+            if (
+                self.title is None
+                or self.date is None
+                or self.start_time is None
+                or self.end_time is None
+                or self.participant_mode is None
+            ):
+                raise ValueError("Indique os dados da reunião.")
+            _validate_meeting_payload(self.start_time, self.end_time, self.teacher_ids)
+        elif len(set(self.teacher_ids)) != len(self.teacher_ids):
+            raise ValueError("Os professores não podem estar duplicados.")
+        return self
 
 
 # --- MÓDULOS ---
@@ -1889,6 +1962,14 @@ class CalendarEventChangePreviewRead(BaseModel):
     requires_confirmation: bool
     confirmation_fingerprint: str | None = None
     affected_lessons: list[AffectedLessonRead] = Field(default_factory=list)
+    message: str
+
+
+class MeetingChangePreviewRead(BaseModel):
+    requires_confirmation: bool
+    confirmation_fingerprint: str | None = None
+    affected_lessons: list[AffectedLessonRead] = Field(default_factory=list)
+    participant_teacher_ids: list[int] = Field(default_factory=list)
     message: str
 
 

@@ -1,0 +1,781 @@
+"""School meetings, participant resolution and affected published lessons.
+
+A meeting change previews the published future lessons of its participating
+teachers that overlap its date and time. Confirming the change turns those
+lessons into absences and withdraws them in the same transaction, following
+the internship flow pattern. Past lessons are never touched (I03). Every
+meeting mutation records a future-impacting scheduler change (W19).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import models, schemas
+from app.core.exceptions import AppError
+from app.scheduler.domain.serialization import payload_digest
+from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    SchedulerLessonLogV1,
+    SchedulerLessonV1,
+    SchedulerVersionV1,
+)
+from app.services import building_service, grid_version_service
+from app.services.internship_flow_service import AffectedLesson, remove_affected_blocks
+from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
+
+CONFIRMATION_REQUIRED_MESSAGE = (
+    "A reunião ocupa aulas publicadas. Pré-visualize e confirme a alteração."
+)
+STALE_MESSAGE = "As aulas afetadas mudaram desde a pré-visualização. Repita a pré-visualização."
+MEETING_OCCURRENCE_REASON = "Aula retirada por reunião"
+VALID_PARTICIPANT_MODES = ("ALL", "LISTED", "ALL_EXCEPT")
+
+
+class MeetingError(RuntimeError):
+    code = "MEETING_INVALID"
+
+
+class MeetingConfirmationRequired(MeetingError):
+    code = "MEETING_CONFIRMATION_REQUIRED"
+
+
+class MeetingStale(MeetingError):
+    code = "MEETING_STALE"
+
+
+@dataclass(frozen=True)
+class MeetingImpact:
+    lessons: tuple[AffectedLesson, ...]
+    fingerprint: str | None
+
+    @property
+    def requires_confirmation(self) -> bool:
+        return bool(self.lessons)
+
+
+def _meeting_not_found() -> AppError:
+    return AppError(
+        kind="not_found",
+        code="resource_not_found",
+        detail="Meeting not found",
+        public_context={"resource": "meeting"},
+    )
+
+
+def _teacher_not_found() -> AppError:
+    return AppError(
+        kind="not_found",
+        code="resource_not_found",
+        detail="Teacher not found",
+        public_context={"resource": "teacher"},
+    )
+
+
+def _role_type_not_found() -> AppError:
+    return AppError(
+        kind="not_found",
+        code="resource_not_found",
+        detail="Role type not found",
+        public_context={"resource": "role_type"},
+    )
+
+
+def _invalid_value(detail: str) -> AppError:
+    return AppError(kind="validation", code="validation_error", detail=detail)
+
+
+async def active_teacher_ids(db: AsyncSession, organization_id: int) -> list[int]:
+    """Active teacher profiles of one school, ordered by id."""
+    rows = await db.scalars(
+        select(models.Teacher.id)
+        .join(
+            models.OrganizationMembership,
+            models.OrganizationMembership.id == models.Teacher.organization_membership_id,
+        )
+        .where(
+            models.Teacher.organization_id == organization_id,
+            models.OrganizationMembership.lifecycle_status
+            == models.MembershipLifecycleStatus.active,
+        )
+        .order_by(models.Teacher.id)
+    )
+    return list(rows.all())
+
+
+def resolve_participant_teacher_ids(
+    participant_mode: str, stored_teacher_ids: list[int], all_teacher_ids: list[int]
+) -> list[int]:
+    """Teachers who attend a meeting for the given mode (F3-D36, F3-R15)."""
+    if participant_mode == "ALL":
+        return sorted(set(all_teacher_ids))
+    if participant_mode == "LISTED":
+        return sorted(set(stored_teacher_ids))
+    if participant_mode == "ALL_EXCEPT":
+        return sorted(set(all_teacher_ids) - set(stored_teacher_ids))
+    raise MeetingError(f"Modo de participantes inválido: {participant_mode}")
+
+
+async def _meeting_participant_ids(
+    db: AsyncSession,
+    organization_id: int,
+    participant_mode: str,
+    stored_teacher_ids: list[int],
+) -> list[int]:
+    if participant_mode == "LISTED":
+        return resolve_participant_teacher_ids(participant_mode, stored_teacher_ids, [])
+    all_teachers = await active_teacher_ids(db, organization_id)
+    return resolve_participant_teacher_ids(participant_mode, stored_teacher_ids, all_teachers)
+
+
+async def _validate_inputs(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    start_time: time,
+    end_time: time,
+    participant_mode: str,
+    teacher_ids: list[int],
+    building_id: int | None,
+    role_type_id: int | None,
+) -> None:
+    if start_time >= end_time:
+        raise _invalid_value("A hora de fim tem de ser depois da hora de início.")
+    if participant_mode not in VALID_PARTICIPANT_MODES:
+        raise _invalid_value("Modo de participantes inválido.")
+    if len(set(teacher_ids)) != len(teacher_ids):
+        raise _invalid_value("Os professores não podem estar duplicados.")
+    if building_id is not None:
+        await building_service.resolve_building(db, organization_id, building_id)
+    if role_type_id is not None:
+        role_type = await db.scalar(
+            select(models.SchoolRoleType.id).where(
+                models.SchoolRoleType.id == role_type_id,
+                models.SchoolRoleType.organization_id == organization_id,
+                models.SchoolRoleType.is_archived.is_(False),
+            )
+        )
+        if role_type is None:
+            raise _role_type_not_found()
+    if teacher_ids:
+        found = set(
+            (
+                await db.scalars(
+                    select(models.Teacher.id).where(
+                        models.Teacher.organization_id == organization_id,
+                        models.Teacher.id.in_(set(teacher_ids)),
+                    )
+                )
+            ).all()
+        )
+        if len(found) != len(set(teacher_ids)):
+            raise _teacher_not_found()
+
+
+async def _stored_teacher_links(
+    db: AsyncSession, organization_id: int, meeting_ids: list[int]
+) -> dict[int, list[int]]:
+    if not meeting_ids:
+        return {}
+    links: dict[int, list[int]] = {}
+    rows = await db.execute(
+        select(
+            models.SchoolMeetingTeacher.meeting_id,
+            models.SchoolMeetingTeacher.teacher_id,
+        )
+        .where(
+            models.SchoolMeetingTeacher.organization_id == organization_id,
+            models.SchoolMeetingTeacher.meeting_id.in_(meeting_ids),
+        )
+        .order_by(models.SchoolMeetingTeacher.meeting_id, models.SchoolMeetingTeacher.teacher_id)
+    )
+    for meeting_id, teacher_id in rows.all():
+        links.setdefault(meeting_id, []).append(teacher_id)
+    return links
+
+
+def _meeting_snapshot(meeting: models.SchoolMeeting, teacher_ids: list[int]) -> dict[str, Any]:
+    return {
+        "title": meeting.title,
+        "date": meeting.date,
+        "start_time": meeting.start_time,
+        "end_time": meeting.end_time,
+        "building_id": meeting.building_id,
+        "role_type_id": meeting.role_type_id,
+        "participant_mode": meeting.participant_mode,
+        "teacher_ids": sorted(teacher_ids),
+    }
+
+
+async def _meeting_reads(
+    db: AsyncSession, organization_id: int, meetings: list[models.SchoolMeeting]
+) -> list[schemas.SchoolMeetingRead]:
+    if not meetings:
+        return []
+    links = await _stored_teacher_links(db, organization_id, [meeting.id for meeting in meetings])
+    all_teachers: list[int] | None = None
+    reads = []
+    for meeting in meetings:
+        stored = links.get(meeting.id, [])
+        if meeting.participant_mode == "LISTED":
+            participants = resolve_participant_teacher_ids("LISTED", stored, [])
+        else:
+            if all_teachers is None:
+                all_teachers = await active_teacher_ids(db, organization_id)
+            participants = resolve_participant_teacher_ids(
+                meeting.participant_mode, stored, all_teachers
+            )
+        reads.append(
+            schemas.SchoolMeetingRead(
+                id=meeting.id,
+                organization_id=meeting.organization_id,
+                title=meeting.title,
+                date=meeting.date,
+                start_time=meeting.start_time,
+                end_time=meeting.end_time,
+                building_id=meeting.building_id,
+                role_type_id=meeting.role_type_id,
+                participant_mode=meeting.participant_mode,
+                teacher_ids=stored,
+                participant_teacher_ids=participants,
+            )
+        )
+    return reads
+
+
+async def _load_meeting(
+    db: AsyncSession, organization_id: int, meeting_id: int, *, for_update: bool = False
+) -> models.SchoolMeeting:
+    query = select(models.SchoolMeeting).where(
+        models.SchoolMeeting.id == meeting_id,
+        models.SchoolMeeting.organization_id == organization_id,
+    )
+    if for_update:
+        query = query.with_for_update()
+    meeting = await db.scalar(query)
+    if meeting is None:
+        raise _meeting_not_found()
+    return meeting
+
+
+async def list_meetings(
+    db: AsyncSession,
+    organization_id: int,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[schemas.SchoolMeetingRead]:
+    query = select(models.SchoolMeeting).where(
+        models.SchoolMeeting.organization_id == organization_id
+    )
+    if date_from is not None:
+        query = query.where(models.SchoolMeeting.date >= date_from)
+    if date_to is not None:
+        query = query.where(models.SchoolMeeting.date <= date_to)
+    meetings = list(
+        (
+            await db.scalars(
+                query.order_by(
+                    models.SchoolMeeting.date,
+                    models.SchoolMeeting.start_time,
+                    models.SchoolMeeting.id,
+                )
+            )
+        ).all()
+    )
+    return await _meeting_reads(db, organization_id, meetings)
+
+
+# ============================================================
+# AFFECTED PUBLISHED LESSONS (W23, F3-R15, I03)
+# ============================================================
+
+
+async def _compute_impact(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    meeting_date: date,
+    start_time: time,
+    end_time: time,
+    participant_ids: list[int],
+) -> MeetingImpact:
+    if not participant_ids:
+        return MeetingImpact(lessons=(), fingerprint=None)
+    today = await grid_version_service.school_today(db, organization_id)
+    if meeting_date < today:
+        return MeetingImpact(lessons=(), fingerprint=None)
+
+    given_substitute = (
+        select(models.LessonLog.id)
+        .join(
+            models.OperationalScheduleBlock,
+            models.OperationalScheduleBlock.id == models.LessonLog.operational_block_id,
+        )
+        .where(
+            models.LessonLog.organization_id == organization_id,
+            models.LessonLog.status == models.LessonLogStatus.COMPLETED,
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == SchedulerLessonLogV1.id,
+        )
+        .exists()
+    )
+    rows = (
+        await db.execute(
+            select(
+                SchedulerLessonV1,
+                CurricularAssignment,
+                models.Class.name,
+                models.Subject.name,
+                models.SchedulerSchoolYear.timezone,
+                SchedulerLessonLogV1,
+            )
+            .join(
+                SchedulerVersionV1,
+                (SchedulerVersionV1.id == SchedulerLessonV1.version_id)
+                & (SchedulerVersionV1.organization_id == organization_id),
+            )
+            .join(
+                models.SchedulerSchoolYear,
+                (models.SchedulerSchoolYear.id == SchedulerLessonV1.school_year_id)
+                & (models.SchedulerSchoolYear.organization_id == organization_id),
+            )
+            .join(
+                CurricularAssignment,
+                (CurricularAssignment.id == SchedulerLessonV1.assignment_id)
+                & (CurricularAssignment.organization_id == organization_id),
+            )
+            .join(
+                models.Class,
+                (models.Class.id == CurricularAssignment.class_id)
+                & (models.Class.organization_id == organization_id),
+            )
+            .join(
+                models.Subject,
+                (models.Subject.id == CurricularAssignment.subject_id)
+                & (models.Subject.organization_id == organization_id),
+            )
+            .outerjoin(
+                SchedulerLessonLogV1,
+                (SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id)
+                & (SchedulerLessonLogV1.organization_id == organization_id),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerVersionV1.status == "ACTIVE",
+                models.SchedulerSchoolYear.is_active.is_(True),
+                SchedulerLessonV1.school_date == meeting_date,
+                SchedulerLessonV1.teacher_id.in_(participant_ids),
+                SchedulerLessonLogV1.withdrawn_at.is_(None),
+                (SchedulerLessonLogV1.id.is_(None) | (SchedulerLessonLogV1.status != "COMPLETED")),
+                ~given_substitute,
+            )
+            .order_by(SchedulerLessonV1.starts_at, SchedulerLessonV1.id)
+        )
+    ).all()
+    if not rows:
+        return MeetingImpact(lessons=(), fingerprint=None)
+
+    slot_cache: dict[tuple[int, date], dict[tuple[int, Any], int]] = {}
+    lessons: list[AffectedLesson] = []
+    for lesson, assignment, class_name, subject_name, timezone_name, log in rows:
+        zone = ZoneInfo(timezone_name)
+        lesson_start_local = lesson.starts_at.astimezone(zone)
+        meeting_start = datetime.combine(meeting_date, start_time, tzinfo=zone)
+        meeting_end = datetime.combine(meeting_date, end_time, tzinfo=zone)
+        if lesson.starts_at >= meeting_end or lesson.ends_at <= meeting_start:
+            continue
+        cache_key = (assignment.class_id, lesson.school_date)
+        if cache_key not in slot_cache:
+            grid_slots = await operations.class_grid_timeslot_ids(
+                db, organization_id, assignment.class_id, lesson.school_date
+            )
+            slot_cache[cache_key] = {
+                (day_of_week, slot_start): slot_id
+                for (day_of_week, slot_start, _slot_end), slot_id in grid_slots.items()
+            }
+        slot_id = slot_cache[cache_key].get(
+            (
+                lesson.school_date.weekday(),
+                lesson_start_local.time().replace(tzinfo=None),
+            ),
+            0,
+        )
+        lessons.append(
+            AffectedLesson(
+                lesson_id=lesson.id,
+                class_id=assignment.class_id,
+                class_name=class_name,
+                subject_id=assignment.subject_id,
+                subject_name=subject_name,
+                date=lesson.school_date,
+                timeslot_id=slot_id,
+                duration_minutes=lesson.physical_minutes,
+                log_id=log.id if log else None,
+                log_status=log.status if log else None,
+                occurrence_id=log.id if log and log.status == "OCCURRENCE" else None,
+                occurrence_status=log.decision if log else None,
+            )
+        )
+    result = tuple(lessons)
+    return MeetingImpact(
+        lessons=result,
+        fingerprint=payload_digest(
+            {"lessons": [lesson.fingerprint_payload() for lesson in result]}
+        ),
+    )
+
+
+def _require_confirmation(impact: MeetingImpact, fingerprint: str | None) -> None:
+    if fingerprint is not None:
+        if fingerprint != impact.fingerprint:
+            raise MeetingStale(STALE_MESSAGE)
+        return
+    if impact.requires_confirmation:
+        raise MeetingConfirmationRequired(CONFIRMATION_REQUIRED_MESSAGE)
+
+
+async def _lock_scheduler_state(
+    db: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear | None:
+    state_service = SchedulerStateService(db)
+    school_year = await state_service.get_active_school_year(organization_id, for_update=True)
+    if school_year is None:
+        return None
+    await state_service.get_or_create_state(organization_id, school_year.id)
+    await state_service.get_state(organization_id, school_year.id, for_update=True)
+    return school_year
+
+
+async def _record_meeting_occurrences(
+    db: AsyncSession,
+    organization_id: int,
+    lessons: tuple[AffectedLesson, ...],
+    changed_by_membership_id: int | None,
+) -> None:
+    if not lessons:
+        return
+    if changed_by_membership_id is None:
+        raise MeetingError("A reunião que retira aulas exige um membro responsável.")
+    for lesson in lessons:
+        await operations.record_lesson_log(
+            db,
+            organization_id,
+            membership_id=changed_by_membership_id,
+            lesson_id=lesson.lesson_id,
+            status="OCCURRENCE",
+            summary=None,
+            notes=MEETING_OCCURRENCE_REASON,
+            now_utc=datetime.now(UTC),
+        )
+        log = await db.scalar(
+            select(SchedulerLessonLogV1).where(
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.lesson_id == lesson.lesson_id,
+            )
+        )
+        if log is None:
+            continue
+        await occurrences_v1.update_occurrence(
+            db,
+            organization_id,
+            log.id,
+            schemas.LessonOccurrenceUpdate(
+                status=models.LessonOccurrenceStatus.GAP, version=log.revision
+            ),
+            decided_by_membership_id=changed_by_membership_id,
+        )
+
+
+def _preview_response(
+    impact: MeetingImpact, participant_ids: list[int]
+) -> schemas.MeetingChangePreviewRead:
+    lessons = [
+        schemas.AffectedLessonRead(
+            lesson_id=lesson.lesson_id,
+            class_id=lesson.class_id,
+            class_name=lesson.class_name,
+            subject_id=lesson.subject_id,
+            subject_name=lesson.subject_name,
+            date=lesson.date,
+            timeslot_id=lesson.timeslot_id,
+            duration_minutes=lesson.duration_minutes,
+        )
+        for lesson in impact.lessons
+    ]
+    if not lessons:
+        message = "Sem aulas afetadas: o horário publicado não muda."
+    else:
+        message = (
+            f"{len(lessons)} aula(s) serão retiradas do horário ativo. "
+            "As aulas já dadas e os registos existentes são preservados."
+        )
+    return schemas.MeetingChangePreviewRead(
+        requires_confirmation=impact.requires_confirmation,
+        confirmation_fingerprint=impact.fingerprint,
+        affected_lessons=lessons,
+        participant_teacher_ids=participant_ids,
+        message=message,
+    )
+
+
+async def preview_change(
+    db: AsyncSession, organization_id: int, data: schemas.MeetingChangePreviewRequest
+) -> schemas.MeetingChangePreviewRead:
+    if data.operation == "delete":
+        meeting = await _load_meeting(db, organization_id, data.meeting_id)
+        links = await _stored_teacher_links(db, organization_id, [meeting.id])
+        participants = await _meeting_participant_ids(
+            db, organization_id, meeting.participant_mode, links.get(meeting.id, [])
+        )
+        return schemas.MeetingChangePreviewRead(
+            requires_confirmation=False,
+            affected_lessons=[],
+            participant_teacher_ids=participants,
+            message="Eliminar uma reunião não repõe aulas. Nenhuma aula será retirada do horário.",
+        )
+
+    if data.operation == "update":
+        meeting = await _load_meeting(db, organization_id, data.meeting_id)
+        stored = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(
+            meeting.id, []
+        )
+        fields = data.model_fields_set
+        date_value = data.date
+        start_time = data.start_time
+        end_time = data.end_time
+        participant_mode = data.participant_mode
+        teacher_ids = data.teacher_ids if "teacher_ids" in fields else stored
+        building_id = data.building_id if "building_id" in fields else meeting.building_id
+        role_type_id = data.role_type_id if "role_type_id" in fields else meeting.role_type_id
+    else:
+        date_value = data.date
+        start_time = data.start_time
+        end_time = data.end_time
+        participant_mode = data.participant_mode
+        teacher_ids = data.teacher_ids
+        building_id = data.building_id
+        role_type_id = data.role_type_id
+    assert date_value is not None and start_time is not None and end_time is not None
+    assert participant_mode is not None
+    await _validate_inputs(
+        db,
+        organization_id,
+        start_time=start_time,
+        end_time=end_time,
+        participant_mode=participant_mode,
+        teacher_ids=teacher_ids,
+        building_id=building_id,
+        role_type_id=role_type_id,
+    )
+    participants = await _meeting_participant_ids(
+        db, organization_id, participant_mode, teacher_ids
+    )
+    impact = await _compute_impact(
+        db,
+        organization_id,
+        meeting_date=date_value,
+        start_time=start_time,
+        end_time=end_time,
+        participant_ids=participants,
+    )
+    return _preview_response(impact, participants)
+
+
+async def create_meeting(
+    db: AsyncSession,
+    organization_id: int,
+    data: schemas.SchoolMeetingCreate,
+    changed_by_membership_id: int | None = None,
+) -> schemas.SchoolMeetingRead:
+    await _validate_inputs(
+        db,
+        organization_id,
+        start_time=data.start_time,
+        end_time=data.end_time,
+        participant_mode=data.participant_mode,
+        teacher_ids=data.teacher_ids,
+        building_id=data.building_id,
+        role_type_id=data.role_type_id,
+    )
+    await _lock_scheduler_state(db, organization_id)
+    participants = await _meeting_participant_ids(
+        db, organization_id, data.participant_mode, data.teacher_ids
+    )
+    impact = await _compute_impact(
+        db,
+        organization_id,
+        meeting_date=data.date,
+        start_time=data.start_time,
+        end_time=data.end_time,
+        participant_ids=participants,
+    )
+    _require_confirmation(impact, data.confirmation_fingerprint)
+
+    meeting = models.SchoolMeeting(
+        organization_id=organization_id,
+        title=data.title,
+        date=data.date,
+        start_time=data.start_time,
+        end_time=data.end_time,
+        building_id=data.building_id,
+        role_type_id=data.role_type_id,
+        participant_mode=data.participant_mode,
+    )
+    db.add(meeting)
+    await db.flush()
+    for teacher_id in data.teacher_ids:
+        db.add(
+            models.SchoolMeetingTeacher(
+                organization_id=organization_id,
+                meeting_id=meeting.id,
+                teacher_id=teacher_id,
+            )
+        )
+    await db.flush()
+    await _record_meeting_occurrences(db, organization_id, impact.lessons, changed_by_membership_id)
+    await remove_affected_blocks(db, organization_id, impact.lessons)
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="MEETING",
+        entity_id=meeting.id,
+        operation=models.SchedulerStateChangeOperation.CREATE,
+        before=None,
+        after=_meeting_snapshot(meeting, data.teacher_ids),
+        changed_by_membership_id=changed_by_membership_id,
+        metadata={"removed_lesson_count": len(impact.lessons), "title": meeting.title},
+    )
+    await db.flush()
+    return (await _meeting_reads(db, organization_id, [meeting]))[0]
+
+
+async def update_meeting(
+    db: AsyncSession,
+    organization_id: int,
+    meeting_id: int,
+    data: schemas.SchoolMeetingUpdate,
+    changed_by_membership_id: int | None = None,
+) -> schemas.SchoolMeetingRead:
+    await _lock_scheduler_state(db, organization_id)
+    meeting = await _load_meeting(db, organization_id, meeting_id, for_update=True)
+    stored_before = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(
+        meeting.id, []
+    )
+    before = _meeting_snapshot(meeting, stored_before)
+    fields = data.model_fields_set
+
+    title = data.title if data.title is not None else meeting.title
+    meeting_date = data.date if data.date is not None else meeting.date
+    start_time = data.start_time if data.start_time is not None else meeting.start_time
+    end_time = data.end_time if data.end_time is not None else meeting.end_time
+    participant_mode = (
+        data.participant_mode if data.participant_mode is not None else meeting.participant_mode
+    )
+    teacher_ids = data.teacher_ids if data.teacher_ids is not None else stored_before
+    building_id = data.building_id if "building_id" in fields else meeting.building_id
+    role_type_id = data.role_type_id if "role_type_id" in fields else meeting.role_type_id
+    await _validate_inputs(
+        db,
+        organization_id,
+        start_time=start_time,
+        end_time=end_time,
+        participant_mode=participant_mode,
+        teacher_ids=teacher_ids,
+        building_id=building_id,
+        role_type_id=role_type_id,
+    )
+    participants = await _meeting_participant_ids(
+        db, organization_id, participant_mode, teacher_ids
+    )
+    impact = await _compute_impact(
+        db,
+        organization_id,
+        meeting_date=meeting_date,
+        start_time=start_time,
+        end_time=end_time,
+        participant_ids=participants,
+    )
+    _require_confirmation(impact, data.confirmation_fingerprint)
+
+    meeting.title = title
+    meeting.date = meeting_date
+    meeting.start_time = start_time
+    meeting.end_time = end_time
+    meeting.participant_mode = participant_mode
+    if "building_id" in fields:
+        meeting.building_id = data.building_id
+    if "role_type_id" in fields:
+        meeting.role_type_id = data.role_type_id
+    if "teacher_ids" in fields and data.teacher_ids is not None:
+        await db.execute(
+            delete(models.SchoolMeetingTeacher).where(
+                models.SchoolMeetingTeacher.organization_id == organization_id,
+                models.SchoolMeetingTeacher.meeting_id == meeting.id,
+            )
+        )
+        for teacher_id in teacher_ids:
+            db.add(
+                models.SchoolMeetingTeacher(
+                    organization_id=organization_id,
+                    meeting_id=meeting.id,
+                    teacher_id=teacher_id,
+                )
+            )
+    await db.flush()
+    await _record_meeting_occurrences(db, organization_id, impact.lessons, changed_by_membership_id)
+    await remove_affected_blocks(db, organization_id, impact.lessons)
+    after_links = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(
+        meeting.id, []
+    )
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="MEETING",
+        entity_id=meeting.id,
+        operation=models.SchedulerStateChangeOperation.UPDATE,
+        before=before,
+        after=_meeting_snapshot(meeting, after_links),
+        changed_by_membership_id=changed_by_membership_id,
+        metadata={"removed_lesson_count": len(impact.lessons), "title": meeting.title},
+    )
+    await db.flush()
+    return (await _meeting_reads(db, organization_id, [meeting]))[0]
+
+
+async def delete_meeting(
+    db: AsyncSession,
+    organization_id: int,
+    meeting_id: int,
+    changed_by_membership_id: int | None = None,
+) -> None:
+    meeting = await _load_meeting(db, organization_id, meeting_id, for_update=True)
+    stored = (await _stored_teacher_links(db, organization_id, [meeting.id])).get(meeting.id, [])
+    before = _meeting_snapshot(meeting, stored)
+    await db.execute(
+        delete(models.SchoolMeetingTeacher).where(
+            models.SchoolMeetingTeacher.organization_id == organization_id,
+            models.SchoolMeetingTeacher.meeting_id == meeting.id,
+        )
+    )
+    await db.delete(meeting)
+    await db.flush()
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="MEETING",
+        entity_id=meeting_id,
+        operation=models.SchedulerStateChangeOperation.DELETE,
+        before=before,
+        after=None,
+        changed_by_membership_id=changed_by_membership_id,
+        metadata={"removed_lesson_count": 0, "title": before["title"]},
+    )
+    await db.flush()

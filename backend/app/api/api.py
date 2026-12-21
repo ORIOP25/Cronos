@@ -14,12 +14,14 @@ from app.api.v1.endpoints import (
     joint_lesson_groups,
     legal,
     lesson_approvals,
+    meetings,
     members,
     occurrences,
     org_settings,
     progression,
     public_timetable,
     readiness,
+    roles,
     room_types,
     rooms,
     schedule,
@@ -59,6 +61,12 @@ api_router.include_router(
     buildings.class_router, prefix="/classes", tags=["Dias da Turma no Edifício"]
 )
 api_router.include_router(room_types.router, prefix="/room-types", tags=["Tipos de Sala"])
+api_router.include_router(roles.router, prefix="/role-types", tags=["Cargos"])
+api_router.include_router(roles.settings_router, prefix="/role-settings", tags=["Cargos"])
+api_router.include_router(
+    roles.teacher_roles_router, prefix="/teachers", tags=["Cargos dos Professores"]
+)
+api_router.include_router(meetings.router, prefix="/meetings", tags=["Reuniões"])
 api_router.include_router(timeslots.router, prefix="/timeslots", tags=["timeslots"])
 api_router.include_router(scheduler.router, prefix="/scheduler", tags=["Scheduler"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Progressão"])

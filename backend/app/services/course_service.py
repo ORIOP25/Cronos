@@ -4,7 +4,7 @@ from sqlalchemy.orm import selectinload, with_loader_criteria
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.services import building_service, resource_removal
+from app.services import building_service, resource_removal, role_service
 from app.services.scheduler_state_service import record_scheduler_change
 
 # As disciplinas do curso com o tipo de sala da escola, em bloco.
@@ -255,6 +255,11 @@ async def update_course(
 
     # 1. Aplicar updates Escalares (Campos simples)
     update_data = item.model_dump(exclude_unset=True, exclude={"subject_ids"})
+    if "director_teacher_id" in update_data:
+        director_teacher_id = update_data.pop("director_teacher_id")
+        if director_teacher_id is not None:
+            await role_service.resolve_active_teacher_id(db, organization_id, director_teacher_id)
+        db_item.director_teacher_id = director_teacher_id
     for field, value in update_data.items():
         if value is None:
             continue
