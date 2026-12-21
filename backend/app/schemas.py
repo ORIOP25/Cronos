@@ -1558,7 +1558,7 @@ class SchoolWorkbookPreview(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["school_plan"] | None = None
+    kind: Literal["school_plan", "availability_proposals"] | None = None
     can_commit: bool
     counts: dict[str, int] = Field(default_factory=dict)
     change_counts: dict[str, int] = Field(default_factory=dict)
@@ -1574,6 +1574,59 @@ class SchoolWorkbookCommitResponse(BaseModel):
 
     import_id: int
     change_counts: dict[str, int] = Field(default_factory=dict)
+    warnings: list[BulkImportIssue] = Field(default_factory=list)
+    message: str
+
+
+# --- Availability proposals workbook (sheet PROPOSTAS) ---
+class AvailabilityProposalAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    teacher_id: str = Field(..., min_length=1)
+    proposal_id: str = Field(..., min_length=1)
+
+
+class AvailabilityProposalRequest(BaseModel):
+    """Same body for validate and commit: the workbook in base64 plus the answers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: BulkImportFilePayload
+    answers: list[AvailabilityProposalAnswer] = Field(default_factory=list)
+
+
+class AvailabilityProposalOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str
+    lessons: int
+    extras: int
+    roles: int
+
+
+class AvailabilityProposalQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    teacher_id: str
+    teacher_name: str
+    options: list[AvailabilityProposalOption] = Field(default_factory=list)
+
+
+class AvailabilityProposalPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    can_commit: bool
+    counts: dict[str, int] = Field(default_factory=dict)
+    questions: list[AvailabilityProposalQuestion] = Field(default_factory=list)
+    issues: list[BulkImportIssue] = Field(default_factory=list)
+
+
+class AvailabilityProposalCommitResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    import_id: int
+    changed_teachers: int
+    counts: dict[str, int] = Field(default_factory=dict)
     warnings: list[BulkImportIssue] = Field(default_factory=list)
     message: str
 

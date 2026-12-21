@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Iterable, Sequence
 from datetime import date, time
 
 import structlog
@@ -203,6 +204,81 @@ async def get_teacher_availability(
     )
 
 
+async def write_teacher_availability(
+    db: AsyncSession,
+    organization_id: int,
+    teachers: Sequence[models.Teacher],
+    *,
+    slots: Iterable[tuple[int, int, int, int]],
+    lunch: Iterable[tuple[int, int, int, time]],
+    alternation_start: date | None,
+    delete_scope_timeslot_ids: set[int] | None = None,
+    week_two_scope_timeslot_ids: set[int] | None = None,
+) -> None:
+    """Replace stored marks and lunch of these teachers, then mark them submitted.
+
+    ``delete_scope_timeslot_ids=None`` removes every stored row of the teachers (all
+    buildings). Otherwise only the years' visible timeslots are removed; when the
+    alternation is cleared, week 2 rows go too (all of them unless
+    ``week_two_scope_timeslot_ids`` narrows the removal).
+
+    ``slots`` are ``(teacher_id, timeslot_id, week, score)`` rows and ``lunch`` are
+    ``(teacher_id, weekday, week, start_time)`` rows.
+    """
+    teacher_ids = [teacher.id for teacher in teachers]
+    if not teacher_ids:
+        return
+    scoped = Availability.teacher_id.in_(teacher_ids)
+    delete_marks = delete(Availability).where(
+        Availability.organization_id == organization_id, scoped
+    )
+    if delete_scope_timeslot_ids is not None:
+        delete_marks = delete_marks.where(Availability.timeslot_id.in_(delete_scope_timeslot_ids))
+    await db.execute(delete_marks)
+    if alternation_start is None and delete_scope_timeslot_ids is not None:
+        week_two = delete(Availability).where(
+            Availability.organization_id == organization_id,
+            Availability.teacher_id.in_(teacher_ids),
+            Availability.week == 2,
+        )
+        if week_two_scope_timeslot_ids is not None:
+            week_two = week_two.where(Availability.timeslot_id.in_(week_two_scope_timeslot_ids))
+        await db.execute(week_two)
+    await db.execute(
+        delete(models.TeacherLunchPreference).where(
+            models.TeacherLunchPreference.organization_id == organization_id,
+            models.TeacherLunchPreference.teacher_id.in_(teacher_ids),
+        )
+    )
+    mark_rows = [
+        Availability(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            timeslot_id=timeslot_id,
+            week=week,
+            score=score,
+        )
+        for teacher_id, timeslot_id, week, score in slots
+    ]
+    if mark_rows:
+        db.add_all(mark_rows)
+    lunch_rows = [
+        models.TeacherLunchPreference(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            weekday=weekday,
+            week=week,
+            start_time=start_time,
+        )
+        for teacher_id, weekday, week, start_time in lunch
+    ]
+    if lunch_rows:
+        db.add_all(lunch_rows)
+    for teacher in teachers:
+        teacher.availability_submitted = True
+        teacher.availability_alternation_start = alternation_start
+
+
 async def set_teacher_availability(
     db: AsyncSession,
     teacher_id: int,
@@ -252,50 +328,16 @@ async def set_teacher_availability(
         before_lunch,
         submitted=teacher.availability_submitted,
     )
-    await db.execute(
-        delete(Availability).where(
-            Availability.organization_id == organization_id,
-            Availability.teacher_id == teacher_id,
-            Availability.timeslot_id.in_(visible_ids),
-        )
+    await write_teacher_availability(
+        db,
+        organization_id,
+        (teacher,),
+        slots=((teacher_id, item.timeslot_id, item.week, item.score) for item in payload.slots),
+        lunch=((teacher_id, item.weekday, item.week, item.start_time) for item in payload.lunch),
+        alternation_start=payload.alternation_start,
+        delete_scope_timeslot_ids=visible_ids,
+        week_two_scope_timeslot_ids=visible_ids if building_id is not None else None,
     )
-    if payload.alternation_start is None:
-        conditions = [
-            Availability.organization_id == organization_id,
-            Availability.teacher_id == teacher_id,
-            Availability.week == 2,
-        ]
-        if building_id is not None:
-            conditions.append(Availability.timeslot_id.in_(visible_ids))
-        await db.execute(delete(Availability).where(*conditions))
-    await db.execute(
-        delete(models.TeacherLunchPreference).where(
-            models.TeacherLunchPreference.organization_id == organization_id,
-            models.TeacherLunchPreference.teacher_id == teacher_id,
-        )
-    )
-    db.add_all(
-        Availability(
-            organization_id=organization_id,
-            teacher_id=teacher_id,
-            timeslot_id=item.timeslot_id,
-            week=item.week,
-            score=item.score,
-        )
-        for item in payload.slots
-    )
-    db.add_all(
-        models.TeacherLunchPreference(
-            organization_id=organization_id,
-            teacher_id=teacher_id,
-            weekday=item.weekday,
-            week=item.week,
-            start_time=item.start_time,
-        )
-        for item in payload.lunch
-    )
-    teacher.availability_submitted = True
-    teacher.availability_alternation_start = payload.alternation_start
     await record_scheduler_change(
         db,
         organization_id,

@@ -132,7 +132,7 @@ const BulkImport = () => {
     const [file, ...extra] = selected.filter(isSchoolWorkbook)
     const ignored = [...extra, ...selected.filter((item) => !isSchoolWorkbook(item))].map((item) => item.name)
     if (file.size > SCHOOL_WORKBOOK_MAX_BYTES) {
-      setFileNotices([...notices, `${file.name}: o ficheiro tem mais de 5 MB. Guarde só as folhas DSD, Matrizes e Abreviaturas.`])
+      setFileNotices([...notices, `${file.name}: o ficheiro tem mais de 5 MB. Guarde só as folhas do plano da escola ou as propostas de disponibilidade.`])
       return
     }
     resetValidation()
@@ -286,7 +286,7 @@ const BulkImport = () => {
       >
         <p className="mb-2" id="import-files-help">
           Arraste os ficheiros CSV para aqui ou escolha-os. O Cronos coloca cada ficheiro na sua secção.
-          Para carregar o plano da escola, escolha um único ficheiro Excel (.xlsx).
+          Para carregar o plano da escola ou as propostas de disponibilidade, escolha um único ficheiro Excel (.xlsx).
         </p>
         <label className="visually-hidden" htmlFor="import-files">Selecionar ficheiros CSV ou Excel (.xlsx)</label>
         <CFormInput

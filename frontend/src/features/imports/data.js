@@ -450,3 +450,28 @@ export function useCommitSchoolWorkbook() {
     ]),
   })
 }
+
+// School availability proposals workbook (.xlsx): file plus the chosen proposal per tie.
+export async function availabilityProposalBody(file, answers = []) {
+  return { file: { filename: file.name, content_base64: await fileToBase64(file) }, answers }
+}
+
+export function useValidateAvailabilityProposals() {
+  const apiClient = useApiClient()
+  return useMutation({
+    mutationFn: async ({ file, answers }) => apiClient.post('/imports/availability-proposals/validate', await availabilityProposalBody(file, answers)),
+  })
+}
+
+export function useCommitAvailabilityProposals() {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ file, answers }) => apiClient.post('/imports/availability-proposals/commit', await availabilityProposalBody(file, answers)),
+    onSuccess: () => Promise.all([
+      invalidateOrgQueries(queryClient, orgId, WORKBOOK_INVALIDATIONS),
+      invalidatePreparationQueries(queryClient, orgId),
+    ]),
+  })
+}
