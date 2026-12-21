@@ -20,9 +20,18 @@ from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import TeacherPresenceRule
 from app.scheduler.domain.candidate_validation import ValidationViolationCode
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
-from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
+from app.scheduler.domain.teacher_presence import (
+    PresenceLesson,
+    _gap_minutes,
+    teacher_day_complies,
+)
 from app.scheduler.domain.travel import day_travel_violation
-from app.scheduler.lab.pilot_shape import BuildingsPilotShape, build_buildings_pilot_shape
+from app.scheduler.lab.pilot_shape import (
+    BUILDING_ONE_STARTS,
+    BUILDING_TWO_STARTS,
+    BuildingsPilotShape,
+    build_buildings_pilot_shape,
+)
 
 MEMORY_LIMIT_BYTES = 1024**3
 FAST_TIME_LIMIT_SECONDS = 60.0
@@ -190,6 +199,32 @@ def test_multi_building_overlapping_grid_slots_do_not_double_count_presence_gap(
     )
 
 
+def test_staggered_two_building_grids_keep_the_real_presence_gap() -> None:
+    grid_slots = tuple(
+        (start.hour * 60 + start.minute, start.hour * 60 + start.minute + 60)
+        for starts in (BUILDING_ONE_STARTS, BUILDING_TWO_STARTS)
+        for start in starts
+    )
+    lessons = (
+        PresenceLesson(8 * 60 + 30, 9 * 60 + 30, False),
+        PresenceLesson(17 * 60 + 10, 18 * 60 + 10, False),
+    )
+    rule = TeacherPresenceRule(
+        teacher_id=1,
+        lunch_required=False,
+        minimum_minutes=120,
+        max_gap_minutes=90,
+    )
+
+    assert _gap_minutes(lessons, grid_slots) == 460
+    assert not teacher_day_complies(
+        lessons,
+        rule,
+        lunch_rule=None,
+        grid_slots=grid_slots,
+    )
+
+
 def test_f3_r34_pilot_shape_has_two_buildings_shared_teachers_and_1050_hours() -> None:
     shape = build_buildings_pilot_shape(36)
 
@@ -254,6 +289,7 @@ def test_f3_r34_thirty_six_class_buildings_pilot_shape_proves_scale(record_prope
     )
 
     assert summary["outcome"] in (OUTCOME_PARTIAL, OUTCOME_COMPLETE), summary["message"]
+    assert summary["placed_minutes"] > 0
     assert summary["report_valid"] is True
     assert summary["violation_codes"] == []
     assert summary["room_building_violations"] == 0

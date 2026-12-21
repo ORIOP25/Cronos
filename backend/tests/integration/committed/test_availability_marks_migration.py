@@ -656,7 +656,12 @@ def _old_preference_unavailability(resource_type, scores, calendar, extra_prefer
             )
     for resource_id, timeslot_ids in preferred.items():
         for period in calendar.periods:
-            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            signature = (
+                period.building_id,
+                period.school_date.weekday(),
+                period.start_local,
+                period.end_local,
+            )
             matching = calendar.timeslots_by_signature.get(signature)
             if matching and matching.isdisjoint(timeslot_ids):
                 soft.add((resource_type, resource_id, period.school_date, period.start_local))
@@ -733,13 +738,15 @@ def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_
             teacher_ids,
             class_ids,
         ) = _upgrade_from_previous(seed)
-        signatures = {row.id: (row.day_of_week, row.start_time, row.end_time) for row in slots}
+        signatures = {
+            row.id: (None, row.day_of_week, row.start_time, row.end_time) for row in slots
+        }
         periods = tuple(
             normalize_period(
                 date(2026, 9, 7) + timedelta(days=week * 7 + day), start, end, "Europe/Lisbon"
             )
             for week in range(2)
-            for day, start, end in sorted(set(signatures.values()))
+            for _building, day, start, end in sorted(set(signatures.values()))
         )
         calendar = _calendar(periods, signatures)
         new_hard, new_soft, _roles, _lunch_blocks, lunch_days = asyncio.run(

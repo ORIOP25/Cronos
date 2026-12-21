@@ -25,7 +25,7 @@ def _calendar(periods, signatures):
     by_date = {}
     timeslots_by_signature = {}
     for row in periods:
-        signature = (row.school_date.weekday(), row.start_local, row.end_local)
+        signature = (row.building_id, row.school_date.weekday(), row.start_local, row.end_local)
         by_signature.setdefault(signature, []).append(row)
         by_date.setdefault(row.school_date, []).append(row)
     for timeslot_id, signature in signatures.items():
@@ -49,9 +49,9 @@ def _calendar(periods, signatures):
     )
 
 
-MONDAY = (0, period(0).start_local, period(0).end_local)
-TUESDAY = (1, period(1).start_local, period(1).end_local)
-WEDNESDAY = (2, period(2).start_local, period(2).end_local)
+MONDAY = (None, 0, period(0).start_local, period(0).end_local)
+TUESDAY = (None, 1, period(1).start_local, period(1).end_local)
+WEDNESDAY = (None, 2, period(2).start_local, period(2).end_local)
 SIGNATURES = {10: MONDAY, 11: TUESDAY, 12: WEDNESDAY}
 
 

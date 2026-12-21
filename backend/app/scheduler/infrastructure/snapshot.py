@@ -165,10 +165,10 @@ class _CalendarData:
     periods: tuple[Period, ...]
     blocked_dates: frozenset[date]
     class_blocked_dates: Mapping[int, frozenset[date]]
-    periods_by_signature: Mapping[tuple[int, time, time], tuple[Period, ...]]
+    periods_by_signature: Mapping[tuple[int | None, int, time, time], tuple[Period, ...]]
     periods_by_date: Mapping[date, tuple[Period, ...]]
-    signature_by_timeslot: Mapping[int, tuple[int, time, time]]
-    timeslots_by_signature: Mapping[tuple[int, time, time], frozenset[int]]
+    signature_by_timeslot: Mapping[int, tuple[int | None, int, time, time]]
+    timeslots_by_signature: Mapping[tuple[int | None, int, time, time], frozenset[int]]
     # Resolved blocks of each building with its own grid, for building-aware readers.
     blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]] = field(default_factory=dict)
 
@@ -251,7 +251,7 @@ async def load_snapshot(
         legacy_buildings=legacy_buildings,
     )
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
-    building_days = await _load_class_building_days(db, organization_id)
+    building_days = () if legacy_buildings else await _load_class_building_days(db, organization_id)
     class_building_ids, room_building = await _load_building_maps(
         db, organization_id, {row.class_id for row in assignments}, legacy_buildings
     )
@@ -958,17 +958,22 @@ async def _load_calendar(
         for slot in slots
         if legacy_buildings or slot.day_of_week == day.weekday()
     ]
-    by_signature: dict[tuple[int, time, time], list[Period]] = defaultdict(list)
+    by_signature: dict[tuple[int | None, int, time, time], list[Period]] = defaultdict(list)
     by_date: dict[date, list[Period]] = defaultdict(list)
-    signature_by_timeslot: dict[int, tuple[int, time, time]] = {}
-    timeslots_by_signature: dict[tuple[int, time, time], set[int]] = defaultdict(set)
-    for _building_id, blocks in resolved:
+    signature_by_timeslot: dict[int, tuple[int | None, int, time, time]] = {}
+    timeslots_by_signature: dict[tuple[int | None, int, time, time], set[int]] = defaultdict(set)
+    for building_id, blocks in resolved:
         for row in blocks:
-            signature = (row.day_of_week, row.start_time, row.end_time)
+            signature = (building_id, row.day_of_week, row.start_time, row.end_time)
             signature_by_timeslot[row.id] = signature
             timeslots_by_signature[signature].add(row.id)
     for period in periods:
-        signature = (period.school_date.weekday(), period.start_local, period.end_local)
+        signature = (
+            period.building_id,
+            period.school_date.weekday(),
+            period.start_local,
+            period.end_local,
+        )
         by_signature[signature].append(period)
         by_date[period.school_date].append(period)
     return _CalendarData(
@@ -1886,7 +1891,12 @@ def _preference_unavailability(
     for resource_id, alternation_start in sorted(submitted.items()):
         for period in calendar.periods:
             week = alternation_week(period.school_date, alternation_start)
-            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            signature = (
+                period.building_id,
+                period.school_date.weekday(),
+                period.start_local,
+                period.end_local,
+            )
             weighing = weighs.get((resource_id, week), {}).get(signature)
             if weighing is None:
                 hard.append(Unavailability(resource_type, resource_id, period))
@@ -1896,7 +1906,12 @@ def _preference_unavailability(
                     roles.append(Unavailability(resource_type, resource_id, period))
     for resource_id, timeslot_ids in sorted(preferred.items()):
         for period in calendar.periods:
-            signature = (period.school_date.weekday(), period.start_local, period.end_local)
+            signature = (
+                period.building_id,
+                period.school_date.weekday(),
+                period.start_local,
+                period.end_local,
+            )
             matching = calendar.timeslots_by_signature.get(signature)
             if matching and matching.isdisjoint(timeslot_ids):
                 soft.append(Unavailability(resource_type, resource_id, period))

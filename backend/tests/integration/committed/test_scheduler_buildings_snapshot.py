@@ -8,13 +8,14 @@ inputs and F3-I08 single-building legacy shape.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app import models
 from app.scheduler.domain.candidate import (
+    CandidateSchedule,
     ClassBuildingDayRule,
     SchedulingStrategy,
     UnavailableResource,
@@ -79,11 +80,13 @@ async def _active_grid(
     organization_id: int,
     building_id: int,
     slots: list[tuple[int, time, time]],
+    *,
+    effective_date: date = date(2026, 9, 1),
 ) -> models.GridVersion:
     version = models.GridVersion(
         organization_id=organization_id,
         building_id=building_id,
-        effective_date=date(2026, 9, 1),
+        effective_date=effective_date,
         state=models.GridVersionState.ACTIVE,
     )
     db_session.add(version)
@@ -285,6 +288,130 @@ async def test_f3_r18_mid_year_class_move_keeps_protected_lesson_in_old_building
         (time(8, 30), sede.id)
     ]
     assert rooms_for(snapshot, assignment, future[0]) == frozenset({room_sede.id})
+    candidate = CandidateSchedule(snapshot.protected_lessons)
+    assert validate_candidate(snapshot, candidate).valid is True
+
+
+async def test_class_availability_marks_do_not_collide_across_buildings(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-colesign-admin",
+        clerk_org_id="s10-colesign-org",
+        module_minutes=60,
+    )
+    polo = await _first_building(db_session, seed.organization.id)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, polo.id, [(0, time(9), time(10))])
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(9), time(10))])
+    polo_slot = await db_session.scalar(
+        select(models.Timeslot)
+        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+        .where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.GridVersion.building_id == polo.id,
+        )
+    )
+    assert polo_slot is not None
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    db_session.add(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=polo_slot.id,
+            score=2,
+        )
+    )
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
+    snapshot = bundle.snapshot
+    monday = date(2026, 9, 7)
+    periods = [
+        period
+        for period in bundle.periods
+        if period.school_date == monday and period.start_local == time(9)
+    ]
+    polo_period = next(period for period in periods if period.building_id == polo.id)
+    sede_period = next(period for period in periods if period.building_id == sede.id)
+    hard = snapshot.hard_unavailable_on(UnavailableResource.TEACHER, teacher.id, monday)
+
+    assert not any(row.period == polo_period for row in hard)
+    assert any(row.period == sede_period for row in hard)
+
+
+async def test_f3_r27_external_venue_snapshot_uses_home_grid_and_venue_rooms(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-r27-snapshot-admin",
+        clerk_org_id="s10-r27-snapshot-org",
+        module_minutes=60,
+    )
+    polo = await _first_building(db_session, seed.organization.id)
+    venue = await _add_building(
+        db_session,
+        seed.organization.id,
+        name="Pavilhão",
+        code="PV",
+        has_own_grid=False,
+    )
+    await _active_grid(
+        db_session,
+        seed.organization.id,
+        polo.id,
+        [(0, time(9), time(10)), (2, time(9), time(10))],
+    )
+    venue_room = models.Room(
+        organization_id=seed.organization.id,
+        name="Pavilhão - Sala",
+        capacity=25,
+        room_type_id=seed.room.room_type_id,
+        building_id=venue.id,
+    )
+    seed.class_.building_id = polo.id
+    db_session.add(venue_room)
+    db_session.add(
+        models.ClassBuildingDay(
+            organization_id=seed.organization.id,
+            class_id=seed.class_.id,
+            building_id=venue.id,
+            weekday=2,
+        )
+    )
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
+    snapshot = bundle.snapshot
+
+    assert dict(snapshot.class_building_ids) == {seed.class_.id: polo.id}
+    assert dict(snapshot.building_grid) == {polo.id: polo.id}
+    assert snapshot.class_building_days == (
+        ClassBuildingDayRule(seed.class_.id, 2, venue.id, None, None),
+    )
+    wednesday = date(2026, 9, 2)
+    assert snapshot.class_building_on(seed.class_.id, wednesday) == venue.id
+    assert snapshot.grid_building_for_class_on(seed.class_.id, wednesday) == polo.id
+    (assignment,) = snapshot.assignments
+    wednesday_periods = [period for period in bundle.periods if period.school_date == wednesday]
+    assert [(period.start_local, period.building_id) for period in wednesday_periods] == [
+        (time(9), polo.id)
+    ]
+    period = wednesday_periods[0]
+    assert rooms_for(snapshot, assignment, period) == frozenset({venue_room.id})
+    eligible = eligible_periods(snapshot, assignment, bundle.periods)
+    assert [row for row in eligible if row.school_date == wednesday] == [period]
 
 
 async def test_w15_operational_reservation_follows_class_building_grid(db_session):
@@ -297,7 +424,7 @@ async def test_w15_operational_reservation_follows_class_building_grid(db_sessio
     polo = await _first_building(db_session, seed.organization.id)
     sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
     await _active_grid(db_session, seed.organization.id, polo.id, [(0, time(9), time(10))])
-    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(8, 30), time(9, 30))])
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(9), time(10))])
     sede_slot = await db_session.scalar(
         select(models.Timeslot)
         .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
@@ -317,8 +444,8 @@ async def test_w15_operational_reservation_follows_class_building_grid(db_sessio
         version,
         stable_key="101",
         school_date=lesson_date,
-        start=datetime(2026, 9, 7, 7, 30, tzinfo=UTC),
-        end=datetime(2026, 9, 7, 8, 30, tzinfo=UTC),
+        start=datetime(2026, 9, 7, 8, 0, tzinfo=UTC),
+        end=datetime(2026, 9, 7, 9, 0, tzinfo=UTC),
         credit_minutes=60,
         room_id=seed.room.id,
     )
@@ -384,8 +511,9 @@ async def test_w15_operational_reservation_follows_class_building_grid(db_sessio
         period
         for period in bundle.periods
         if period.school_date == lesson_date
-        and period.start_local == time(8, 30)
-        and period.end_local == time(9, 30)
+        and period.start_local == time(9)
+        and period.end_local == time(10)
+        and period.building_id == sede.id
     )
     assert expected.building_id == sede.id
     assert expected in class_periods
@@ -539,6 +667,153 @@ async def test_preflight_blocks_missing_room_on_a_class_building_day(db_session)
     assert report.status == "BLOCKED"
 
 
+async def test_preflight_uses_every_building_grid_for_availability_checks(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-preflight-multigrid-admin",
+        clerk_org_id="s10-preflight-multigrid-org",
+        module_minutes=60,
+    )
+    seed.year.is_active = True
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(8, 30), time(9, 30))])
+    room_sede = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Sede",
+        capacity=25,
+        room_type_id=seed.room.room_type_id,
+        building_id=sede.id,
+    )
+    seed.class_.building_id = sede.id
+    seed.class_.availability_submitted = True
+    db_session.add(room_sede)
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            school_start_date=seed.year.start_date,
+            school_hard_end_date=seed.year.hard_end_date,
+        )
+    )
+    await db_session.execute(
+        models.teacher_subject_link.insert().values(
+            organization_id=seed.organization.id,
+            teacher_id=seed.assignment.teacher_id,
+            subject_id=seed.subject.id,
+        )
+    )
+    sede_slot = await db_session.scalar(
+        select(models.Timeslot)
+        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+        .where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.GridVersion.building_id == sede.id,
+        )
+    )
+    assert sede_slot is not None
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    teacher.minimum_presence_hours = 1
+    teacher.maximum_presence_gap_hours = 0
+    teacher.lunch_required = False
+    db_session.add(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=sede_slot.id,
+            score=2,
+        )
+    )
+    db_session.add(
+        models.ClassAvailability(
+            organization_id=seed.organization.id,
+            class_id=seed.class_.id,
+            timeslot_id=sede_slot.id,
+            score=2,
+        )
+    )
+    await db_session.commit()
+
+    report = await PreflightService(db_session).evaluate(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        resolve_fingerprint=False,
+    )
+
+    codes = {issue.code for issue in report.issues}
+    assert "MISSING_TEACHER_AVAILABILITY" not in codes
+    assert "CLASS_WITHOUT_AVAILABILITY" not in codes
+    assert "TEACHER_PRESENCE_IMPOSSIBLE" not in codes
+    assert "TEACHER_AVAILABILITY_SHORT" not in codes
+    assert not [issue for issue in report.issues if issue.severity == "BLOCKER"]
+
+
+async def test_preflight_ignores_expired_class_building_day_rules(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-preflight-expired-admin",
+        clerk_org_id="s10-preflight-expired-org",
+    )
+    seed.year.is_active = True
+    today = date.today()
+    expired = today - timedelta(days=2)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(8, 30), time(9, 20))])
+    db_session.add(
+        models.ClassBuildingDay(
+            organization_id=seed.organization.id,
+            class_id=seed.class_.id,
+            building_id=sede.id,
+            weekday=0,
+            valid_from=expired - timedelta(days=10),
+            valid_until=expired,
+        )
+    )
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            school_start_date=seed.year.start_date,
+            school_hard_end_date=seed.year.hard_end_date,
+        )
+    )
+    await db_session.execute(
+        models.teacher_subject_link.insert().values(
+            organization_id=seed.organization.id,
+            teacher_id=seed.assignment.teacher_id,
+            subject_id=seed.subject.id,
+        )
+    )
+    polo_slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.Timeslot.grid_version_id.is_(None),
+        )
+        .order_by(models.Timeslot.id)
+    )
+    assert polo_slot is not None
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    db_session.add(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher.id,
+            timeslot_id=polo_slot.id,
+            score=2,
+        )
+    )
+    await db_session.commit()
+
+    report = await PreflightService(db_session).evaluate(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        resolve_fingerprint=False,
+    )
+
+    codes = {issue.code for issue in report.issues}
+    assert "NO_ELIGIBLE_ROOM" not in codes
+    assert "TEACHER_NO_MARKS_IN_BUILDING" not in codes
+
+
 async def test_w19_fingerprint_tracks_buildings_days_rooms_classes_and_travel(db_session):
     seed = await seed_generatable_school(
         db_session,
@@ -660,6 +935,119 @@ async def test_w19_fingerprint_tracks_buildings_days_rooms_classes_and_travel(db
     version.building_id = polo.id
     await db_session.flush()
     assert (await fingerprint()).value == baseline.value
+
+
+async def test_w19_fingerprint_keeps_b1_unversioned_blocks_and_b2_valid_to(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-w19-legacy-admin",
+        clerk_org_id="s10-w19-legacy-org",
+    )
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(8, 30), time(9, 30))])
+    await db_session.commit()
+    service = SchedulerFingerprintService(db_session)
+
+    async def fingerprint():
+        return await service.generation_input_fingerprint(
+            seed.organization.id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+
+    legacy_ids = set(
+        (
+            await db_session.scalars(
+                select(models.Timeslot.id).where(
+                    models.Timeslot.organization_id == seed.organization.id,
+                    models.Timeslot.grid_version_id.is_(None),
+                )
+            )
+        ).all()
+    )
+    baseline = await fingerprint()
+    baseline_legacy = [
+        row for row in baseline.snapshot["timetable_grid"] if row["grid_version_id"] is None
+    ]
+    assert {row["id"] for row in baseline_legacy} == legacy_ids
+    assert all(row["valid_to"] is None for row in baseline_legacy)
+
+    extra_slot = models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=0,
+        start_time=time(11),
+        end_time=time(11, 50),
+    )
+    db_session.add(extra_slot)
+    await db_session.flush()
+    changed = await fingerprint()
+    assert changed.value != baseline.value
+    changed_row = next(
+        row for row in changed.snapshot["timetable_grid"] if row["id"] == extra_slot.id
+    )
+    assert changed_row["grid_version_id"] is None
+    assert changed_row["valid_to"] is None
+
+    await _active_grid(
+        db_session,
+        seed.organization.id,
+        sede.id,
+        [(1, time(9), time(10))],
+        effective_date=date(2027, 2, 1),
+    )
+    await db_session.flush()
+    with_future = await fingerprint()
+    assert with_future.value != changed.value
+    legacy_after = [
+        row for row in with_future.snapshot["timetable_grid"] if row["grid_version_id"] is None
+    ]
+    assert all(row["valid_to"] is None for row in legacy_after)
+    sede_current = [
+        row
+        for row in with_future.snapshot["timetable_grid"]
+        if row["grid_version_id"] is not None and row["valid_from"] == "2026-09-01"
+    ]
+    assert sede_current and all(row["valid_to"] == "2027-01-31" for row in sede_current)
+
+
+async def test_w19_fingerprint_computes_valid_to_per_building(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s10-w19-validto-admin",
+        clerk_org_id="s10-w19-validto-org",
+    )
+    polo = await _first_building(db_session, seed.organization.id)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    polo_version = await _active_grid(
+        db_session, seed.organization.id, polo.id, [(0, time(9), time(10))]
+    )
+    sede_version = await _active_grid(
+        db_session, seed.organization.id, sede.id, [(1, time(9), time(10))]
+    )
+    sede_future = await _active_grid(
+        db_session,
+        seed.organization.id,
+        sede.id,
+        [(1, time(10), time(11))],
+        effective_date=date(2027, 2, 1),
+    )
+    await db_session.commit()
+
+    fingerprint = await SchedulerFingerprintService(db_session).generation_input_fingerprint(
+        seed.organization.id,
+        seed.year.id,
+        models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+    )
+    rows = fingerprint.snapshot["timetable_grid"]
+    polo_rows = [row for row in rows if row["grid_version_id"] == polo_version.id]
+    sede_rows = [row for row in rows if row["grid_version_id"] == sede_version.id]
+    future_rows = [row for row in rows if row["grid_version_id"] == sede_future.id]
+
+    assert polo_rows and all(row["valid_to"] is None for row in polo_rows)
+    assert sede_rows and all(row["valid_to"] == "2027-01-31" for row in sede_rows)
+    assert future_rows and all(
+        row["valid_from"] == "2027-02-01" and row["valid_to"] is None for row in future_rows
+    )
 
 
 async def test_f3_i08_single_building_without_overrides_keeps_legacy_shape(db_session):

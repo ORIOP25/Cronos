@@ -1,5 +1,6 @@
 from collections import defaultdict
-from datetime import UTC, datetime
+from collections.abc import Mapping
+from datetime import UTC, date, datetime
 
 import structlog
 from sqlalchemy import and_, func, or_
@@ -264,6 +265,21 @@ async def _validate_class_availability(
     ]
 
 
+def _building_day_applies(
+    day: models.ClassBuildingDay,
+    today: date,
+    school_hard_end_date: date | None,
+) -> bool:
+    """A class building day matters only when its date range meets the school calendar."""
+    if day.valid_until is not None and day.valid_until < today:
+        return False
+    return not (
+        day.valid_from is not None
+        and school_hard_end_date is not None
+        and day.valid_from > school_hard_end_date
+    )
+
+
 def _no_marks_in_building_issue(
     teacher_id: int,
     teacher_name: str,
@@ -291,11 +307,13 @@ async def _validate_teacher_no_marks_in_building(
     *,
     buildings: tuple[models.SchoolBuilding, ...],
     building_days: tuple[models.ClassBuildingDay, ...],
+    building_blocks: Mapping[int, tuple[models.Timeslot, ...]],
     teacher_rows,
     assignment_rows,
     visible_timeslot_ids: set[int],
     teacher_blank: dict[int, frozenset[int]],
-    today,
+    today: date,
+    school_hard_end_date: date | None,
 ) -> list[schemas.PreflightIssue]:
     """Warn for a submitted active teacher with modules in a building where they marked nothing."""
     own_grid_buildings = {building.id: building for building in buildings if building.has_own_grid}
@@ -305,7 +323,8 @@ async def _validate_teacher_no_marks_in_building(
     submitted = {row.id for row in teacher_rows if row.availability_submitted}
     days_by_class: dict[int, list[models.ClassBuildingDay]] = defaultdict(list)
     for day in building_days:
-        days_by_class[day.class_id].append(day)
+        if _building_day_applies(day, today, school_hard_end_date):
+            days_by_class[day.class_id].append(day)
     targets: dict[int, set[int]] = defaultdict(set)
     for row in assignment_rows:
         teacher_id = row.teacher_id
@@ -333,15 +352,11 @@ async def _validate_teacher_no_marks_in_building(
                     )
                 )
         return issues
-    needed = sorted({building_id for rows in targets.values() for building_id in rows})
-    slots_by_building: dict[int, set[int]] = {}
-    for building_id in needed:
-        resolved = await grid_version_service.resolve_grid(
-            db, organization_id, today, building_id=building_id
-        )
-        slots = {slot.id for slot in resolved.blocks}
-        if slots:
-            slots_by_building[building_id] = slots
+    slots_by_building = {
+        building_id: {slot.id for slot in blocks}
+        for building_id, blocks in building_blocks.items()
+        if blocks and building_id in own_grid_buildings
+    }
     if not slots_by_building:
         return []
     active_teachers = {
@@ -793,6 +808,8 @@ async def _validate_room_requirements(
     *,
     buildings: tuple[models.SchoolBuilding, ...] | None = None,
     building_days: tuple[models.ClassBuildingDay, ...] | None = None,
+    today: date | None = None,
+    school_hard_end_date: date | None = None,
 ) -> list[schemas.PreflightIssue]:
     """One structured NO_ELIGIBLE_ROOM diagnosis per active class/subject pair.
 
@@ -910,9 +927,11 @@ async def _validate_room_requirements(
         return issues
 
     building_names = {building.id: building.name for building in buildings}
+    reference_day = date.today() if today is None else today
     days_by_class: dict[int, list[models.ClassBuildingDay]] = defaultdict(list)
     for day in days:
-        days_by_class[day.class_id].append(day)
+        if _building_day_applies(day, reference_day, school_hard_end_date):
+            days_by_class[day.class_id].append(day)
     for row in rows:
         targets: list[tuple[int, int | None, object, object]] = [
             (row.class_building_id, None, None, None)
@@ -1115,7 +1134,18 @@ class PreflightService:
             if len(buildings) > 1
             else ()
         )
-        visible_blocks = await _resolve_visible_grid(self.db, organization_id, buildings, today)
+        building_blocks: dict[int, tuple[models.Timeslot, ...]] = {}
+        if len(buildings) > 1:
+            for building in buildings:
+                if not building.has_own_grid:
+                    continue
+                resolved = await grid_version_service.resolve_grid(
+                    self.db, organization_id, today, building_id=building.id
+                )
+                building_blocks[building.id] = tuple(resolved.blocks)
+            visible_blocks = tuple(slot for blocks in building_blocks.values() for slot in blocks)
+        else:
+            visible_blocks = await _resolve_visible_grid(self.db, organization_id, buildings, today)
         timeslot_ids = {slot.id for slot in visible_blocks}
         if not timeslot_ids:
             issues.append(
@@ -1238,6 +1268,10 @@ class PreflightService:
                     organization_id,
                     buildings=buildings,
                     building_days=building_days,
+                    today=today,
+                    school_hard_end_date=(
+                        None if org_settings is None else org_settings.school_hard_end_date
+                    ),
                 )
             )
 
@@ -1522,11 +1556,15 @@ class PreflightService:
                 organization_id,
                 buildings=buildings,
                 building_days=building_days,
+                building_blocks=building_blocks,
                 teacher_rows=teacher_rows,
                 assignment_rows=assignment_rows,
                 visible_timeslot_ids=timeslot_ids,
                 teacher_blank=teacher_blank,
                 today=today,
+                school_hard_end_date=(
+                    None if org_settings is None else org_settings.school_hard_end_date
+                ),
             )
         )
 

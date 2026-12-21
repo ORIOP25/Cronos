@@ -11,6 +11,7 @@ from app import models
 from app.core.task_keys import resolve_repair_window_days
 from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.candidate import DEFAULT_TRAVEL_MINUTES
+from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.serialization import (
     canonical_json,
@@ -484,39 +485,86 @@ class SchedulerFingerprintService:
         ):
             raise SchedulerFingerprintError("Grid version was not found.")
         included.sort(key=lambda version: (version.effective_date, version.id))
-
-        grid_rows: list[dict] = []
-        for index, version in enumerate(included):
-            next_effective = (
-                included[index + 1].effective_date if index + 1 < len(included) else None
-            )
-            valid_to = (
-                (next_effective - timedelta(days=1)).isoformat()
-                if next_effective is not None
-                else None
-            )
-            blocks = await grid_version_service.get_version_blocks(
+        today = await grid_version_service.school_today(self._db, organization_id)
+        blocks_by_version = {
+            version.id: await grid_version_service.get_version_blocks(
                 self._db, organization_id, version.id
             )
-            for block in blocks:
-                grid_rows.append(
-                    {
-                        "id": block.id,
-                        "day_of_week": block.day_of_week,
-                        "start_time": block.start_time,
-                        "end_time": block.end_time,
-                        "grid_version_id": version.id,
-                        "valid_from": version.effective_date.isoformat(),
-                        "valid_to": valid_to,
-                    }
-                )
-        if not grid_rows and grid_version_id is None:
-            # ponytail: legacy orgs without versioned blocks keep the flat grid.
-            resolved = await grid_version_service.resolve_grid(
-                self._db, organization_id, school_year.start_date
+            for version in included
+        }
+        versions_by_building: dict[int, list[models.GridVersion]] = {}
+        for version in included:
+            versions_by_building.setdefault(version.building_id, []).append(version)
+        grid_rows: list[dict] = []
+        for building_id in sorted(versions_by_building):
+            building_versions = sorted(
+                versions_by_building[building_id],
+                key=lambda version: (version.effective_date, version.id),
             )
-            grid_version = resolved.version
-            grid_rows = [
+            for index, version in enumerate(building_versions):
+                next_effective = (
+                    building_versions[index + 1].effective_date
+                    if index + 1 < len(building_versions)
+                    else None
+                )
+                valid_to = (
+                    (next_effective - timedelta(days=1)).isoformat()
+                    if next_effective is not None
+                    else None
+                )
+                for block in blocks_by_version[version.id]:
+                    grid_rows.append(
+                        {
+                            "id": block.id,
+                            "day_of_week": block.day_of_week,
+                            "start_time": block.start_time,
+                            "end_time": block.end_time,
+                            "grid_version_id": version.id,
+                            "valid_from": version.effective_date.isoformat(),
+                            "valid_to": valid_to,
+                        }
+                    )
+        first_building = (
+            min(building_rows, key=lambda building: (building.sort_order, building.id))
+            if building_rows
+            else None
+        )
+        first_building_versions = (
+            [
+                version
+                for version in versions
+                if version.building_id == first_building.id
+                and version.state == models.GridVersionState.ACTIVE
+            ]
+            if first_building is not None
+            else []
+        )
+        first_references = [
+            GridVersionRef(
+                id=version.id,
+                effective_date=version.effective_date,
+                state=version.state.value,
+            )
+            for version in first_building_versions
+        ]
+        selected_first_id = (
+            select_effective_grid_version(first_references, today) if first_references else None
+        )
+        first_building_blocks = (
+            blocks_by_version.get(selected_first_id, ()) if selected_first_id is not None else ()
+        )
+        if grid_version_id is None and not first_building_blocks:
+            legacy_blocks = (
+                await self._db.scalars(
+                    select(models.Timeslot)
+                    .where(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.grid_version_id.is_(None),
+                    )
+                    .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time)
+                )
+            ).all()
+            grid_rows.extend(
                 {
                     "id": block.id,
                     "day_of_week": block.day_of_week,
@@ -526,15 +574,13 @@ class SchedulerFingerprintService:
                     "valid_from": None,
                     "valid_to": None,
                 }
-                for block in resolved.blocks
-            ]
-        elif grid_version_id is not None:
+                for block in legacy_blocks
+            )
+        if grid_version_id is not None:
             grid_version = next(version for version in included if version.id == grid_version_id)
         else:
             grid_version = await grid_version_service.resolve_grid_version(
-                self._db,
-                organization_id,
-                await grid_version_service.school_today(self._db, organization_id),
+                self._db, organization_id, today
             )
         availability_rows = (
             (
