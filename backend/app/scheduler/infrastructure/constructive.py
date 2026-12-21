@@ -78,6 +78,7 @@ from app.scheduler.domain.priority_value import (
     _room_value as _room_value,
 )
 from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.travel import (
     option_building,
     teacher_day_lunch_complies,
@@ -679,6 +680,8 @@ class _ConstructionPass:
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
+        self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+        self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
         self.preview_buildings: list[tuple[Period, int | None]] = []
         self.weekly_pattern: dict[tuple, tuple[int, int]] = {}
         # Weighted weekly stability compares with the previous teaching day, as the metric
@@ -826,6 +829,16 @@ class _ConstructionPass:
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
+        self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
+            period.duration_minutes
+        )
+
+    def teaching_cap(self, teacher_id: int, period: Period) -> int | None:
+        week = iso_week_of(period.school_date)
+        key = (teacher_id, week)
+        if key not in self._weekly_cap_cache:
+            self._weekly_cap_cache[key] = self.snapshot.weekly_teaching_cap(teacher_id, *week)
+        return self._weekly_cap_cache[key]
 
     def ready(self, identity: int, period: Period) -> bool:
         """All predecessor units are finished before the period (WBS 3.3.2)."""
@@ -912,6 +925,19 @@ class _ConstructionPass:
             for occupied in booked(key)
         ):
             return ()
+        cap = self.teaching_cap(assignment.teacher_id, period)
+        if cap is not None:
+            week = iso_week_of(school_date)
+            used = self._teacher_week_minutes[(assignment.teacher_id, week)]
+            for key, rows in pending.items():
+                if (
+                    key[0] == "teacher"
+                    and key[1] == assignment.teacher_id
+                    and iso_week_of(key[2]) == week
+                ):
+                    used += sum(row.duration_minutes for row in rows)
+            if used + period.duration_minutes > cap:
+                return ()
         lunch_rule = self.snapshot.lunch_rule
         if lunch_rule is not None and any(
             continuous_break_minutes(

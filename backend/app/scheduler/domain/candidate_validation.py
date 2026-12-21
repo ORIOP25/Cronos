@@ -25,6 +25,7 @@ from app.scheduler.domain.candidate import (
     incomplete_class_ids,
 )
 from app.scheduler.domain.capacity import period_in_building, rooms_for
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
     building_switches,
@@ -32,7 +33,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v12"
+VALIDATOR_VERSION = "v13"
 
 
 class ValidationViolationCode(StrEnum):
@@ -61,6 +62,7 @@ class ValidationViolationCode(StrEnum):
     TEACHER_PRESENCE_VIOLATION = "TEACHER_PRESENCE_VIOLATION"
     PRECEDENCE_VIOLATION = "PRECEDENCE_VIOLATION"
     TRAVEL_VIOLATION = "TRAVEL_VIOLATION"
+    ROLE_CAPACITY = "ROLE_CAPACITY"
 
 
 @dataclass(frozen=True)
@@ -679,6 +681,19 @@ def lesson_violations(
                     resource_id=resource_id,
                 )
             )
+    if applicable and snapshot.teacher_forbidden(teacher_id, lesson.period):
+        key = (UnavailableResource.TEACHER.value, teacher_id)
+        if key not in reported:
+            violations.append(
+                ValidationViolation(
+                    ValidationViolationCode.RESOURCE_UNAVAILABLE,
+                    "The lesson overlaps a protected role or a meeting.",
+                    assignment_id=assignment.assignment_id,
+                    lesson_id=lesson.lesson_id,
+                    resource_type="teacher",
+                    resource_id=teacher_id,
+                )
+            )
     _check_slices(assignment, lesson, violations)
     return tuple(violations)
 
@@ -758,6 +773,52 @@ def _check_travel(
                     resource_id=teacher_id,
                 )
             )
+
+
+def _check_role_capacity(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    assignments: Mapping[int, Assignment],
+    violations: list[ValidationViolation],
+) -> None:
+    """Reject a teacher-week whose scheduled minutes exceed the role cap.
+
+    Protected or already started lessons are facts: a week with no editable
+    non-started lesson is never reported, so a lowered cap cannot invalidate a
+    past/published candidate on its own.
+    """
+    if not any(not role.protected for role in snapshot.teacher_roles):
+        return
+    protected_ids = frozenset(lesson.lesson_id for lesson in snapshot.protected_lessons)
+    minutes: dict[tuple[int, int, int], int] = defaultdict(int)
+    checkable: set[tuple[int, int, int]] = set()
+    for lesson in candidate.lessons:
+        assignment = assignments.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        teacher_id = _teacher_for(lesson, assignment)
+        iso_year, iso_week = iso_week_of(lesson.period.school_date)
+        key = (teacher_id, iso_year, iso_week)
+        minutes[key] += lesson.period.duration_minutes
+        if lesson.lesson_id not in protected_ids and not _has_started(snapshot, lesson):
+            checkable.add(key)
+    for (teacher_id, iso_year, iso_week), scheduled in sorted(minutes.items()):
+        if (teacher_id, iso_year, iso_week) not in checkable:
+            continue
+        cap = snapshot.weekly_teaching_cap(teacher_id, iso_year, iso_week)
+        if cap is None or scheduled <= cap:
+            continue
+        violations.append(
+            ValidationViolation(
+                ValidationViolationCode.ROLE_CAPACITY,
+                (
+                    f"A teacher has {scheduled} teaching minutes in ISO week "
+                    f"{iso_year}-W{iso_week:02d}, above the role capacity of {cap}."
+                ),
+                resource_type="teacher",
+                resource_id=teacher_id,
+            )
+        )
 
 
 def validate_candidate(
@@ -892,6 +953,7 @@ def validate_candidate(
     _check_lunch(snapshot, candidate, violations)
     _check_teacher_presence(snapshot, candidate, protected_ids, violations)
     _check_travel(snapshot, candidate, violations)
+    _check_role_capacity(snapshot, candidate, assignments, violations)
 
     credited_minutes = {
         assignment.assignment_id: sum(

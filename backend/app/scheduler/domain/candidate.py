@@ -7,6 +7,7 @@ philosophy-free data only; no clock, database, solver or environment access.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -18,6 +19,19 @@ from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
+from app.scheduler.domain.role_capacity import (
+    DEFAULT_ROLE_MARGIN_PERCENT,
+    DEFAULT_ROLE_WEEKS_PER_YEAR,
+    ProtectedRoleSlot,
+    TeacherMeeting,
+    TeacherRole,
+    iso_week_of,
+    non_yielding_minutes,
+    period_forbidden,
+)
+from app.scheduler.domain.role_capacity import (
+    available_minutes as role_available_minutes,
+)
 
 
 class SchedulingStrategy(StrEnum):
@@ -728,6 +742,12 @@ class PlanningSnapshot:
     room_building: Mapping[int, int] = field(default_factory=dict)
     building_grid: Mapping[int, int] = field(default_factory=dict)
     travel_minutes: int = DEFAULT_TRAVEL_MINUTES
+    # Roles and meetings (W22): empty defaults keep legacy snapshots identical (F3-I08).
+    role_weeks_per_year: int = DEFAULT_ROLE_WEEKS_PER_YEAR
+    role_margin_percent: int = DEFAULT_ROLE_MARGIN_PERCENT
+    teacher_roles: tuple[TeacherRole, ...] = ()
+    protected_role_slots: tuple[ProtectedRoleSlot, ...] = ()
+    teacher_meetings: tuple[TeacherMeeting, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -842,6 +862,22 @@ class PlanningSnapshot:
             raise ValueError("Class building days must be a tuple of ClassBuildingDayRule values.")
         if type(self.travel_minutes) is not int or self.travel_minutes < 0:
             raise ValueError("Travel minutes must be a nonnegative integer.")
+        if type(self.role_weeks_per_year) is not int or self.role_weeks_per_year <= 0:
+            raise ValueError("Role weeks per year must be a positive integer.")
+        if type(self.role_margin_percent) is not int or not 0 <= self.role_margin_percent <= 100:
+            raise ValueError("The role margin must be between 0 and 100 percent.")
+        if type(self.teacher_roles) is not tuple or any(
+            type(row) is not TeacherRole for row in self.teacher_roles
+        ):
+            raise ValueError("Teacher roles must be a tuple of TeacherRole values.")
+        if type(self.protected_role_slots) is not tuple or any(
+            type(row) is not ProtectedRoleSlot for row in self.protected_role_slots
+        ):
+            raise ValueError("Protected role slots must be a tuple of ProtectedRoleSlot values.")
+        if type(self.teacher_meetings) is not tuple or any(
+            type(row) is not TeacherMeeting for row in self.teacher_meetings
+        ):
+            raise ValueError("Teacher meetings must be a tuple of TeacherMeeting values.")
         claim_ids = {claim_id for claim_id, _ in self.open_debt_minutes.items()}
         if claim_ids != set(self.claim_assignments):
             raise ValueError("Every open debt claim needs its assignment.")
@@ -900,6 +936,36 @@ class PlanningSnapshot:
         )
         object.__setattr__(
             self, "_teacher_lunch_blocks", _unavailability_days(self.teacher_lunch_blocks)
+        )
+        slots_by_teacher: dict[int, list[ProtectedRoleSlot]] = defaultdict(list)
+        for slot in self.protected_role_slots:
+            slots_by_teacher[slot.teacher_id].append(slot)
+        object.__setattr__(
+            self,
+            "_role_slots_by_teacher",
+            MappingProxyType({key: tuple(rows) for key, rows in slots_by_teacher.items()}),
+        )
+        meetings_by_teacher_day: dict[tuple[int, date], list[TeacherMeeting]] = defaultdict(list)
+        for meeting in self.teacher_meetings:
+            meetings_by_teacher_day[(meeting.teacher_id, meeting.school_date)].append(meeting)
+        object.__setattr__(
+            self,
+            "_meetings_by_teacher_day",
+            MappingProxyType({key: tuple(rows) for key, rows in meetings_by_teacher_day.items()}),
+        )
+        slots_by_weekday: dict[int, list[tuple[int, int, int | None]]] = defaultdict(list)
+        for slot in self.grid_slots:
+            slots_by_weekday[slot.day_of_week].append(
+                (
+                    slot.start_local.hour * 60 + slot.start_local.minute,
+                    slot.end_local.hour * 60 + slot.end_local.minute,
+                    slot.building_id,
+                )
+            )
+        object.__setattr__(
+            self,
+            "_grid_intervals_by_weekday",
+            MappingProxyType({key: tuple(rows) for key, rows in slots_by_weekday.items()}),
         )
 
     @property
@@ -1010,6 +1076,94 @@ class PlanningSnapshot:
             )
             for row in self.teacher_lunch_on(teacher_id, school_date)
         )
+
+    def protected_role_slots_for(self, teacher_id: int) -> tuple[ProtectedRoleSlot, ...]:
+        return self._role_slots_by_teacher.get(teacher_id, ())
+
+    def teacher_meetings_on(self, teacher_id: int, school_date: date) -> tuple[TeacherMeeting, ...]:
+        return self._meetings_by_teacher_day.get((teacher_id, school_date), ())
+
+    def teacher_forbidden(self, teacher_id: int, period: Period) -> bool:
+        """True when a protected role slot or a meeting forbids teaching the period."""
+        return period_forbidden(
+            teacher_id,
+            period,
+            self.protected_role_slots_for(teacher_id),
+            self.teacher_meetings_on(teacher_id, period.school_date),
+        )
+
+    def _teacher_forbidden_intervals_on(
+        self, teacher_id: int, school_date: date
+    ) -> tuple[tuple[int, int, int | None], ...]:
+        """Local-minute intervals the teacher cannot teach on the date (W22).
+
+        Building-scoped unavailability keeps its building; teacher-wide facts
+        (own lunch, protected role slots, meetings) apply to every building.
+        """
+        intervals: list[tuple[int, int, int | None]] = []
+        for row in self.hard_unavailable_on(UnavailableResource.TEACHER, teacher_id, school_date):
+            intervals.append(
+                (
+                    row.period.start_local.hour * 60 + row.period.start_local.minute,
+                    row.period.end_local.hour * 60 + row.period.end_local.minute,
+                    row.period.building_id,
+                )
+            )
+        intervals.extend(
+            (start, end, None)
+            for start, end in self.teacher_lunch_intervals(teacher_id, school_date)
+        )
+        for slot in self.protected_role_slots_for(teacher_id):
+            if slot.applies_on(school_date):
+                start, end = slot.interval
+                intervals.append((start, end, None))
+        for meeting in self.teacher_meetings_on(teacher_id, school_date):
+            start, end = meeting.interval
+            intervals.append((start, end, None))
+        return tuple(intervals)
+
+    def teacher_available_minutes(self, teacher_id: int, iso_year: int, iso_week: int) -> int:
+        """Union of grid minutes in the ISO week that the teacher may teach (W22).
+
+        The planned periods stop at the preferred end date for complete
+        generation without deadline authorizations; adaptive recovery and
+        authorized classes plan through the hard end date.
+        """
+        end_date = (
+            self.hard_end_date
+            if self.strategy is SchedulingStrategy.ADAPTIVE_RECOVERY
+            or bool(self.authorized_after_preferred_class_ids)
+            else self.preferred_end_date
+        )
+        return role_available_minutes(
+            iso_year,
+            iso_week,
+            grid_intervals_by_weekday=self._grid_intervals_by_weekday,
+            blocked_dates=self.blocked_dates,
+            origin=self.origin,
+            hard_end_date=end_date,
+            forbidden_intervals=lambda day: self._teacher_forbidden_intervals_on(teacher_id, day),
+        )
+
+    def weekly_teaching_cap(self, teacher_id: int, iso_year: int, iso_week: int) -> int | None:
+        """Weekly lesson cap of the teacher, or None when the teacher has no role."""
+        reserved = non_yielding_minutes(
+            teacher_id,
+            self.teacher_roles,
+            self.teacher_meetings,
+            iso_year,
+            iso_week,
+            weeks_per_year=self.role_weeks_per_year,
+            margin_percent=self.role_margin_percent,
+        )
+        if reserved is None:
+            return None
+        available = self.teacher_available_minutes(teacher_id, iso_year, iso_week)
+        return max(0, available - reserved)
+
+    def teaching_cap_for_period(self, teacher_id: int, period: Period) -> int | None:
+        iso_year, iso_week = iso_week_of(period.school_date)
+        return self.weekly_teaching_cap(teacher_id, iso_year, iso_week)
 
     def assignment_end_date(self, assignment: Assignment) -> date:
         """Latest school date allowed for editable lessons of this assignment."""

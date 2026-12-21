@@ -749,9 +749,9 @@ def test_f3_r33_the_engine_reads_the_converted_marks_like_the_four_levels(clean_
             for _building, day, start, end in sorted(set(signatures.values()))
         )
         calendar = _calendar(periods, signatures)
-        new_hard, new_soft, _roles, _lunch_blocks, lunch_days = asyncio.run(
-            load_new(school, constrained, calendar, teacher_ids, class_ids)
-        )
+        loaded = asyncio.run(load_new(school, constrained, calendar, teacher_ids, class_ids))
+        new_hard, new_soft = loaded.hard, loaded.soft
+        lunch_days = loaded.teacher_lunch_days
     finally:
         command.upgrade(_alembic_config(), "head")
 

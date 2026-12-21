@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from types import MappingProxyType
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -70,6 +70,13 @@ from app.scheduler.domain.projection import (
     project_module_slices,
 )
 from app.scheduler.domain.recovery import RecoveryPolicy
+from app.scheduler.domain.role_capacity import (
+    DEFAULT_ROLE_MARGIN_PERCENT,
+    DEFAULT_ROLE_WEEKS_PER_YEAR,
+    ProtectedRoleSlot,
+    TeacherMeeting,
+    TeacherRole,
+)
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
 from app.scheduler.domain.teaching_units import (
@@ -317,7 +324,12 @@ async def load_snapshot(
         organization_id,
         frozenset(row.teacher_id for row in domain_assignments),
     )
-    lunch_rule, travel_minutes = await _load_grid_settings(db, organization_id)
+    (
+        lunch_rule,
+        travel_minutes,
+        role_weeks_per_year,
+        role_margin_percent,
+    ) = await _load_grid_settings(db, organization_id)
     loaded = await _load_unavailability(
         db,
         organization_id,
@@ -327,6 +339,8 @@ async def load_snapshot(
         timezone_name=year.timezone,
         teacher_ids=frozenset(row.teacher_id for row in domain_assignments),
         class_ids=frozenset(class_id for row in domain_assignments for class_id in row.class_ids),
+        meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
+        meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
     unavailable = (*loaded.hard, *operational_unavailable)
     open_debt, raw_claim_assignments = await load_open_debt(
@@ -423,6 +437,11 @@ async def load_snapshot(
             room_building=room_building,
             building_grid=building_grid,
             travel_minutes=travel_minutes,
+            role_weeks_per_year=role_weeks_per_year,
+            role_margin_percent=role_margin_percent,
+            teacher_roles=loaded.teacher_roles,
+            protected_role_slots=loaded.protected_role_slots,
+            teacher_meetings=loaded.teacher_meetings,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -556,13 +575,21 @@ async def _load_operational_reservations(
             blocks_by_building=blocks_for_building,
             legacy_buildings=legacy_buildings,
         )
+        teacher_period = period
+        if period.building_id is not None:
+            teacher_period = normalize_period(
+                period.school_date, period.start_local, period.end_local, timezone_name
+            )
         for resource_type, resource_id in (
             (UnavailableResource.TEACHER, block.teacher_id),
             (UnavailableResource.ROOM, block.room_id),
             (UnavailableResource.CLASS, block.class_id),
         ):
             if resource_id:
-                unavailable.append(Unavailability(resource_type, int(resource_id), period))
+                row_period = (
+                    teacher_period if resource_type is UnavailableResource.TEACHER else period
+                )
+                unavailable.append(Unavailability(resource_type, int(resource_id), row_period))
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
@@ -680,8 +707,8 @@ def _apply_operational_demand(
 
 async def _load_grid_settings(
     db: AsyncSession, organization_id: int
-) -> tuple[LunchRule | None, int]:
-    """Read the mandatory lunch rule and travel minutes, failing on a partial lunch rule.
+) -> tuple[LunchRule | None, int, int, int]:
+    """Read the lunch rule, travel minutes and role parameters, failing on a partial lunch rule.
 
     A school without a grid-settings row never configured a lunch window, so the
     rule is absent and travel keeps the school default. A row with some but not
@@ -694,24 +721,36 @@ async def _load_grid_settings(
         )
     )
     if settings is None:
-        return None, DEFAULT_TRAVEL_MINUTES
+        return (
+            None,
+            DEFAULT_TRAVEL_MINUTES,
+            DEFAULT_ROLE_WEEKS_PER_YEAR,
+            DEFAULT_ROLE_MARGIN_PERCENT,
+        )
     travel_minutes = (
         DEFAULT_TRAVEL_MINUTES if settings.travel_minutes is None else settings.travel_minutes
     )
+    role_weeks_per_year = settings.role_weeks_per_year
+    role_margin_percent = settings.role_margin_percent
     values = (
         settings.lunch_window_start,
         settings.lunch_window_end,
         settings.lunch_min_duration_minutes,
     )
     if all(value is None for value in values):
-        return None, travel_minutes
+        return None, travel_minutes, role_weeks_per_year, role_margin_percent
     if any(value is None for value in values):
         raise SnapshotConfigurationError(
             "LUNCH_CONFIGURATION_INCOMPLETE",
             "A configuração de almoço da escola está incompleta.",
         )
     try:
-        return LunchRule(values[0], values[1], values[2]), travel_minutes
+        return (
+            LunchRule(values[0], values[1], values[2]),
+            travel_minutes,
+            role_weeks_per_year,
+            role_margin_percent,
+        )
     except ValueError as exc:
         raise SnapshotConfigurationError(
             "INVALID_LUNCH_RULE", "A configuração de almoço da escola é inválida."
@@ -1721,6 +1760,9 @@ class _LoadedUnavailability(NamedTuple):
     roles: tuple[Unavailability, ...]  # Cargos periods; also present in ``soft``
     teacher_lunch_blocks: tuple[Unavailability, ...]
     teacher_lunch_days: frozenset[tuple[int, date]]
+    teacher_roles: tuple[TeacherRole, ...] = ()
+    protected_role_slots: tuple[ProtectedRoleSlot, ...] = ()
+    teacher_meetings: tuple[TeacherMeeting, ...] = ()
 
 
 async def _load_unavailability(
@@ -1733,6 +1775,8 @@ async def _load_unavailability(
     timezone_name: str,
     teacher_ids: frozenset[int],
     class_ids: frozenset[int],
+    meeting_start: date | None = None,
+    meeting_end: date | None = None,
 ) -> _LoadedUnavailability:
     """Marks, constraints and own lunches as unavailability, for the planned resources only."""
     teachers = (
@@ -1846,13 +1890,215 @@ async def _load_unavailability(
                 for period in calendar.periods_by_signature.get(signature, ())
                 if period.school_date == blocked_date
             )
+    (
+        role_rows,
+        role_slots,
+        meetings,
+        role_forbidden,
+    ) = await _load_roles_and_meetings(
+        db,
+        organization_id,
+        teacher_ids=teacher_ids,
+        alternation_starts=alternation_starts,
+        calendar=calendar,
+        meeting_start=meeting_start,
+        meeting_end=meeting_end,
+    )
+    hard.extend(role_forbidden)
     return _LoadedUnavailability(
         tuple(hard),
         tuple(soft),
         (*teacher_roles, *class_roles),
         lunch_blocks,
         teacher_lunch_days,
+        role_rows,
+        role_slots,
+        meetings,
     )
+
+
+async def _load_roles_and_meetings(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    teacher_ids: Set[int],
+    alternation_starts: Mapping[int, date | None],
+    calendar: _CalendarData,
+    meeting_start: date | None = None,
+    meeting_end: date | None = None,
+) -> tuple[
+    tuple[TeacherRole, ...],
+    tuple[ProtectedRoleSlot, ...],
+    tuple[TeacherMeeting, ...],
+    tuple[Unavailability, ...],
+]:
+    """Roles, protected slots and meetings of the assignment teachers as hard facts (W22)."""
+    if not teacher_ids:
+        return (), (), (), ()
+    role_rows = (
+        await db.scalars(
+            select(models.TeacherRole)
+            .where(
+                models.TeacherRole.organization_id == organization_id,
+                models.TeacherRole.teacher_id.in_(teacher_ids),
+            )
+            .order_by(models.TeacherRole.id)
+        )
+    ).all()
+    roles = tuple(
+        TeacherRole(
+            teacher_id=row.teacher_id,
+            role_type_id=row.role_type_id,
+            annual_minutes=row.annual_minutes,
+            protected=row.protected,
+        )
+        for row in role_rows
+    )
+    slot_rows = (
+        (
+            await db.execute(
+                select(
+                    models.TeacherRole.teacher_id,
+                    models.TeacherRoleSlot.week,
+                    models.Timeslot.day_of_week,
+                    models.Timeslot.start_time,
+                    models.Timeslot.end_time,
+                )
+                .join(
+                    models.TeacherRole,
+                    and_(
+                        models.TeacherRole.organization_id == organization_id,
+                        models.TeacherRole.id == models.TeacherRoleSlot.teacher_role_id,
+                    ),
+                )
+                .join(
+                    models.Timeslot,
+                    and_(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.id == models.TeacherRoleSlot.timeslot_id,
+                    ),
+                )
+                .where(
+                    models.TeacherRoleSlot.organization_id == organization_id,
+                    models.TeacherRoleSlot.teacher_role_id.in_([row.id for row in role_rows]),
+                    models.TeacherRole.protected.is_(True),
+                )
+                .order_by(models.TeacherRoleSlot.id)
+            )
+        ).all()
+        if role_rows
+        else []
+    )
+    try:
+        slots = tuple(
+            ProtectedRoleSlot(
+                teacher_id=teacher_id,
+                weekday=weekday,
+                start_local=start_time,
+                end_local=end_time,
+                week=week,
+                alternation_start=alternation_starts.get(teacher_id),
+            )
+            for teacher_id, week, weekday, start_time, end_time in slot_rows
+        )
+    except ValueError as exc:
+        raise SnapshotConfigurationError(
+            "INVALID_ROLE_SLOT", "A configuração de cargos protegidos é inválida."
+        ) from exc
+    meeting_query = select(models.SchoolMeeting).where(
+        models.SchoolMeeting.organization_id == organization_id
+    )
+    if meeting_start is not None:
+        meeting_query = meeting_query.where(models.SchoolMeeting.date >= meeting_start)
+    if meeting_end is not None:
+        meeting_query = meeting_query.where(models.SchoolMeeting.date <= meeting_end)
+    meeting_rows = (
+        await db.scalars(
+            meeting_query.order_by(
+                models.SchoolMeeting.date,
+                models.SchoolMeeting.start_time,
+                models.SchoolMeeting.id,
+            )
+        )
+    ).all()
+    listed_by_meeting: dict[int, set[int]] = defaultdict(set)
+    if meeting_rows:
+        attendee_rows = (
+            await db.execute(
+                select(
+                    models.SchoolMeetingTeacher.meeting_id,
+                    models.SchoolMeetingTeacher.teacher_id,
+                ).where(
+                    models.SchoolMeetingTeacher.organization_id == organization_id,
+                    models.SchoolMeetingTeacher.meeting_id.in_([row.id for row in meeting_rows]),
+                )
+            )
+        ).all()
+        for meeting_id, teacher_id in attendee_rows:
+            listed_by_meeting[meeting_id].add(teacher_id)
+    sorted_teacher_ids = sorted(teacher_ids)
+    meeting_blocks: list[TeacherMeeting] = []
+    for meeting in meeting_rows:
+        listed = listed_by_meeting.get(meeting.id, set())
+        if meeting.participant_mode == "ALL":
+            participants = sorted_teacher_ids
+        elif meeting.participant_mode == "LISTED":
+            participants = [teacher_id for teacher_id in sorted_teacher_ids if teacher_id in listed]
+        elif meeting.participant_mode == "ALL_EXCEPT":
+            participants = [
+                teacher_id for teacher_id in sorted_teacher_ids if teacher_id not in listed
+            ]
+        else:
+            raise SnapshotConfigurationError(
+                "INVALID_MEETING", "Existe uma reunião com um modo de participantes inválido."
+            )
+        for teacher_id in participants:
+            try:
+                meeting_blocks.append(
+                    TeacherMeeting(
+                        teacher_id=teacher_id,
+                        school_date=meeting.date,
+                        start_local=meeting.start_time,
+                        end_local=meeting.end_time,
+                        role_type_id=meeting.role_type_id,
+                    )
+                )
+            except ValueError as exc:
+                raise SnapshotConfigurationError(
+                    "INVALID_MEETING", "A configuração de reuniões é inválida."
+                ) from exc
+    meetings = tuple(
+        sorted(
+            meeting_blocks,
+            key=lambda row: (
+                row.teacher_id,
+                row.school_date,
+                row.start_local,
+                row.end_local,
+                row.role_type_id or 0,
+            ),
+        )
+    )
+    forbidden: list[Unavailability] = []
+    seen: set[tuple[int, Period]] = set()
+    for slot in slots:
+        for school_date, day_periods in sorted(calendar.periods_by_date.items()):
+            if not slot.applies_on(school_date):
+                continue
+            for period in day_periods:
+                if slot.overlaps(period) and (slot.teacher_id, period) not in seen:
+                    seen.add((slot.teacher_id, period))
+                    forbidden.append(
+                        Unavailability(UnavailableResource.TEACHER, slot.teacher_id, period)
+                    )
+    for meeting in meetings:
+        for period in calendar.periods_by_date.get(meeting.school_date, ()):
+            if meeting.overlaps(period) and (meeting.teacher_id, period) not in seen:
+                seen.add((meeting.teacher_id, period))
+                forbidden.append(
+                    Unavailability(UnavailableResource.TEACHER, meeting.teacher_id, period)
+                )
+    return roles, slots, meetings, tuple(forbidden)
 
 
 def _preference_unavailability(
