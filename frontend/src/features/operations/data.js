@@ -306,7 +306,7 @@ const teacherAvailabilityParams = (onDate, buildingId) => ({
 /**
  * Disponibilidade de um professor vista pela Direção.
  */
-export const useTeacherAvailability = ({ teacherId, onDate, buildingId } = {}) => {
+export const useTeacherAvailability = ({ teacherId, onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
@@ -315,7 +315,7 @@ export const useTeacherAvailability = ({ teacherId, onDate, buildingId } = {}) =
       `/teachers/${teacherId}/availability`,
       teacherAvailabilityParams(onDate, buildingId),
     ),
-    enabled: Boolean(orgId) && Boolean(teacherId),
+    enabled: Boolean(orgId) && Boolean(teacherId) && enabled,
     ...DYNAMIC_OPTS,
   })
 }

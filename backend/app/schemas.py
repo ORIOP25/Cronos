@@ -2336,6 +2336,12 @@ class WeekRoomInfo(BaseModel):
     name: str
 
 
+class WeekBuildingInfo(BaseModel):
+    id: int
+    name: str
+    code: str
+
+
 class WeekClassInfo(BaseModel):
     id: int
     name: str
@@ -2388,6 +2394,7 @@ class WeekSlotRead(BaseModel):
     subject: WeekSubjectInfo | None = None
     teacher: WeekTeacherInfo | None = None
     room: WeekRoomInfo | None = None
+    building: WeekBuildingInfo | None = None
     class_info: WeekClassInfo | None = None
     module: WeekModuleInfo | None = None
     is_past: bool

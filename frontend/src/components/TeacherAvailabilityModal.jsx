@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import AvailabilityEditorModal from './AvailabilityEditorModal'
-import { AvailabilityBuildingTabs } from './AvailabilityGrid'
+import { AvailabilityBuildingTabs, AvailabilityBuildingsErrorDialog } from './AvailabilityGrid'
 import TeacherPresenceSection, {
   arePresenceDraftsEqual,
   presenceDraftFromServer,
@@ -26,6 +26,7 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
   const teacherId = teacher?.id
   const buildingsQuery = useBuildings()
   const buildings = buildingsQuery.data ?? []
+  const buildingsReady = !buildingsQuery.isLoading && !buildingsQuery.isError
   const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
   const showBuildingTabs = gridBuildings.length >= 2
   const [selectedBuildingId, setSelectedBuildingId] = useState(null)
@@ -33,8 +34,17 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
     ?? gridBuildings[0]
     ?? null
   const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
-  const timeslotsQuery = useTimeslots({ onDate, ...(buildingId ? { buildingId } : {}) })
-  const availabilityQuery = useTeacherAvailability({ teacherId, onDate, ...(buildingId ? { buildingId } : {}) })
+  const timeslotsQuery = useTimeslots({
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
+  const availabilityQuery = useTeacherAvailability({
+    teacherId,
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
   const saveMutation = useSaveTeacherAvailability()
   const presenceQuery = useTeacherPresence({ teacherId })
   const savePresenceMutation = useSaveTeacherPresence()
@@ -50,7 +60,17 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
   const [draftEdits, setDraftEdits] = useState(null)
   const [presenceErrors, setPresenceErrors] = useState({})
 
-  if (!teacher || buildingsQuery.isLoading) return null
+  if (!teacher) return null
+  if (buildingsQuery.isError) {
+    return (
+      <AvailabilityBuildingsErrorDialog
+        title={`Disponibilidade — ${teacher.name}`}
+        onRetry={() => { void buildingsQuery.refetch() }}
+        onClose={onClose}
+      />
+    )
+  }
+  if (buildingsQuery.isLoading) return null
 
   const isSaving = saveMutation.isPending || savePresenceMutation.isPending
   const presenceLoaded = serverDraft != null

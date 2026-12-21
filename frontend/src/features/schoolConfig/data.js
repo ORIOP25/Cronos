@@ -245,6 +245,19 @@ export function useGridChangePending(buildingId) {
   })
 }
 
+export function useSaveGridSettings() {
+  const orgId = useOrganizationId()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload) => apiClient.post('/school/grid-settings/', payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(orgQueryKey(RESOURCES.gridSettings, orgId), data)
+      void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
+      void invalidatePreparationQueries(queryClient, orgId)
+    },
+  })
+}
+
 export function useGridChangePreview() {
   return useMutation({
     mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-changes/preview', payload, buildingId),

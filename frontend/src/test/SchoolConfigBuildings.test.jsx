@@ -312,6 +312,54 @@ describe('S12 buildings — multiple buildings show controls', () => {
     ))
   })
 
+  it('saves travel_minutes on a published school year without proposing a grid', async () => {
+    mockGet(schoolConfigRoutes(THREE_BUILDINGS, {
+      '/scheduler/status': { school_year_publication_state: 'PUBLISHED' },
+    }))
+    apiClient.post.mockImplementation((url) => (
+      url === '/school/grid-settings/'
+        ? Promise.resolve({
+          id: 1,
+          organization_id: 1,
+          lunch_window_start: '12:00:00',
+          lunch_window_end: '14:00:00',
+          lunch_min_duration_minutes: 60,
+          travel_minutes: 25,
+        })
+        : Promise.resolve({ message: 'Grelha configurada e regenerada com sucesso.' })
+    ))
+    renderWithProviders(<SchoolConfig />)
+    await openGridTab()
+
+    fireEvent.change(screen.getByLabelText('Tempo de viagem entre edifícios (minutos)'), { target: { value: '25' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar tempo de viagem' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/school/grid-settings/', {
+      lunch_window_start: '12:00:00',
+      lunch_window_end: '14:00:00',
+      lunch_min_duration_minutes: 60,
+      travel_minutes: 25,
+    }))
+    expect(apiClient.post).not.toHaveBeenCalledWith('/school/grid-settings/regenerate', expect.anything())
+    expect(apiClient.post).not.toHaveBeenCalledWith('/school/grid-changes/preview', expect.anything())
+  })
+
+  it('keeps building management chips without a one-tab tablist for an external venue', async () => {
+    const buildingsWithVenue = [
+      { id: 1, name: 'Sede', code: 'SEDE', has_own_grid: true, sort_order: 0 },
+      { id: 3, name: 'Piscina', code: 'PISC', has_own_grid: false, sort_order: 1 },
+    ]
+    mockGet(schoolConfigRoutes(buildingsWithVenue))
+    renderWithProviders(<SchoolConfig />)
+    await openGridTab()
+
+    expect(screen.queryByRole('tablist', { name: 'Edifícios' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Sede' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Editar Sede' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Editar Piscina' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remover Piscina' })).toBeInTheDocument()
+  })
+
   it('creates, renames and explains why a building in use cannot be removed', async () => {
     let buildings = [...THREE_BUILDINGS]
     mockGet(schoolConfigRoutes(buildings, {
@@ -463,6 +511,72 @@ describe('S12 buildings — multiple buildings show controls', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remover' }))
     await waitFor(() => expect(apiClient.delete).toHaveBeenCalledWith('/classes/11/building-days/5'))
+  })
+
+  it('waits for buildings before mounting the MyAvailability editor', async () => {
+    let resolveBuildings
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/buildings/') {
+        return new Promise((resolve) => { resolveBuildings = resolve })
+      }
+      if (url === '/members/me') return Promise.resolve({ teacher_id: 42 })
+      if (url === '/timeslots/') return Promise.resolve(TIMESLOTS_A)
+      if (url === '/teachers/me/availability') return Promise.resolve(AVAILABILITY_A)
+      if (url === '/teachers/me/presence') return Promise.resolve(PRESENCE)
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    renderWithProviders(<MyAvailability />)
+
+    expect(screen.getByRole('heading', { name: 'Minha disponibilidade' })).toBeInTheDocument()
+    expect(screen.getByText('A carregar disponibilidade')).toBeInTheDocument()
+    expect(apiClient.get.mock.calls.some(([url]) => (
+      url === '/timeslots/' || url === '/teachers/me/availability' || url === '/members/me'
+    ))).toBe(false)
+
+    resolveBuildings(TWO_BUILDINGS)
+    await screen.findByRole('region', { name: 'Grelha de disponibilidade' })
+
+    const availabilityCalls = apiClient.get.mock.calls.filter(([url]) => url === '/teachers/me/availability')
+    expect(availabilityCalls).toHaveLength(1)
+    expect(availabilityCalls[0][1]).toEqual({ params: { building_id: 1 } })
+  })
+
+  it('blocks MyAvailability when buildings fail to load', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/buildings/') return Promise.reject({ response: { status: 503 } })
+      return Promise.resolve([])
+    })
+    renderWithProviders(<MyAvailability />)
+
+    expect(await screen.findByRole('heading', { name: 'Não foi possível carregar os edifícios' })).toBeInTheDocument()
+    expect(apiClient.get.mock.calls.some(([url]) => (
+      url === '/timeslots/' || url === '/teachers/me/availability'
+    ))).toBe(false)
+    expect(screen.queryByRole('region', { name: 'Grelha de disponibilidade' })).not.toBeInTheDocument()
+  })
+
+  it('blocks the teacher availability modal when buildings fail to load', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/buildings/') return Promise.reject({ response: { status: 503 } })
+      return Promise.resolve([])
+    })
+    renderWithProviders(<TeacherAvailabilityModal teacher={{ id: 7, name: 'Prof. QA' }} onClose={vi.fn()} />)
+
+    expect(await screen.findByRole('heading', { name: 'Não foi possível carregar os edifícios' })).toBeInTheDocument()
+    expect(apiClient.get.mock.calls.some(([url]) => url === '/teachers/7/availability')).toBe(false)
+    expect(screen.queryByRole('button', { name: /guardar disponibilidade/i })).not.toBeInTheDocument()
+  })
+
+  it('blocks the class availability modal when buildings fail to load', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/buildings/') return Promise.reject({ response: { status: 503 } })
+      return Promise.resolve([])
+    })
+    renderWithProviders(<ClassAvailabilityModal schoolClass={{ id: 9, name: '10.º A' }} onClose={vi.fn()} />)
+
+    expect(await screen.findByRole('heading', { name: 'Não foi possível carregar os edifícios' })).toBeInTheDocument()
+    expect(apiClient.get.mock.calls.some(([url]) => url === '/classes/9/availability')).toBe(false)
+    expect(screen.queryByRole('button', { name: /guardar disponibilidade/i })).not.toBeInTheDocument()
   })
 
   it('shows building tabs in MyAvailability and saves only the chosen building', async () => {

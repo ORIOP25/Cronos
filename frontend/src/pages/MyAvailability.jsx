@@ -3,7 +3,7 @@ import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
 import StatePanel from '../components/StatePanel'
 import AvailabilityWorkspace from '../components/AvailabilityWorkspace'
-import { AvailabilityBuildingTabs } from '../components/AvailabilityGrid'
+import { AvailabilityBuildingTabs, AvailabilityBuildingsError } from '../components/AvailabilityGrid'
 import { useCurrentMember } from '../features/members/data'
 import { useBuildings, useTimeslots } from '../features/catalog/data'
 import { useMyAvailability, useMyPresence, useSaveAvailability } from '../features/operations/data'
@@ -36,7 +36,8 @@ const mapAvailabilityApiMessage = (err, context) => {
 }
 
 export default function MyAvailability({ readOnly = false, allowedActions, warnOnUnsavedChanges = true }) {
-  const { data: buildings = [] } = useBuildings()
+  const buildingsQuery = useBuildings()
+  const buildings = buildingsQuery.data ?? []
   const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
   const showBuildingTabs = gridBuildings.length >= 2
   const [selectedBuildingId, setSelectedBuildingId] = useState(null)
@@ -45,6 +46,27 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
     ?? gridBuildings[0]
     ?? null
   const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
+
+  if (buildingsQuery.isLoading) {
+    return (
+      <div className="p-4">
+        <PageHeader title="Minha disponibilidade" />
+        <StatePanel
+          state="loading"
+          title="A carregar disponibilidade"
+          description="Estamos a preparar a grelha de disponibilidade."
+        />
+      </div>
+    )
+  }
+  if (buildingsQuery.isError) {
+    return (
+      <div className="p-4">
+        <PageHeader title="Minha disponibilidade" />
+        <AvailabilityBuildingsError onRetry={() => { void buildingsQuery.refetch() }} />
+      </div>
+    )
+  }
 
   return (
     <>

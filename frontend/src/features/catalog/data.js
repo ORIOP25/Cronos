@@ -72,7 +72,7 @@ export const useClasses = ({ enabled = true } = {}) => {
 }
 
 
-export const useTimeslots = ({ onDate, buildingId } = {}) => {
+export const useTimeslots = ({ onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const { isLoaded } = useAuth()
@@ -90,7 +90,7 @@ export const useTimeslots = ({ onDate, buildingId } = {}) => {
       if (!onDate && !buildingId) return apiClient.get('/timeslots/')
       return apiClient.get('/timeslots/', { params })
     },
-    enabled: Boolean(orgId) && isLoaded,
+    enabled: Boolean(orgId) && isLoaded && enabled,
   })
 }
 
@@ -512,13 +512,13 @@ const classAvailabilityKey = (orgId, classId, onDate, buildingId) => orgQueryKey
 )
 
 /** Disponibilidade semanal de uma turma na versão da grelha visível em `onDate`. */
-export const useClassAvailability = ({ classId, onDate, buildingId } = {}) => {
+export const useClassAvailability = ({ classId, onDate, buildingId, enabled = true } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
     queryKey: classAvailabilityKey(orgId, classId, onDate, buildingId),
     queryFn: async () => apiClient.get(`/classes/${classId}/availability`, availabilityParams(onDate, buildingId)),
-    enabled: Boolean(orgId) && Boolean(classId),
+    enabled: Boolean(orgId) && Boolean(classId) && enabled,
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
   })

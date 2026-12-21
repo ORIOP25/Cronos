@@ -1,6 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { markInfo, DAY_LABELS } from '../constants'
 import { normalizeTimeLabel } from '../utils/formatUtils'
+import { TXT } from '../utils/terminology'
+import StatePanel from './StatePanel'
+
+export function AvailabilityBuildingsError({ onRetry }) {
+  return (
+    <StatePanel
+      state="error"
+      title="Não foi possível carregar os edifícios"
+      description="Não foi possível confirmar os edifícios da escola. Tente novamente."
+      action={(
+        <button type="button" className="btn btn-outline-primary" onClick={onRetry}>
+          Tentar novamente
+        </button>
+      )}
+    />
+  )
+}
+
+export function AvailabilityBuildingsErrorDialog({ title, onRetry, onClose }) {
+  return (
+    <div className="p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <h5 className="mb-0">{title}</h5>
+        <button type="button" className="btn btn-outline-secondary btn-sm" onClick={onClose}>
+          {TXT.CLOSE}
+        </button>
+      </div>
+      <AvailabilityBuildingsError onRetry={onRetry} />
+    </div>
+  )
+}
 
 export function AvailabilityBuildingTabs({ buildings = [], selectedBuildingId, onChange, disabled = false, disabledHint = '' }) {
   if (buildings.length < 2) return null

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { CButton } from '@coreui/react'
 import AvailabilityEditorModal from './AvailabilityEditorModal'
-import { AvailabilityBuildingTabs } from './AvailabilityGrid'
+import { AvailabilityBuildingTabs, AvailabilityBuildingsErrorDialog } from './AvailabilityGrid'
 import ClassAvailabilityCopyView from './ClassAvailabilityCopyView'
 import ConfirmationModal from './ConfirmationModal'
 import FeedbackBanner from './FeedbackBanner'
@@ -28,6 +28,7 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
   const targetLabel = selectedIds.length === 1 ? 'turma' : 'turmas'
   const buildingsQuery = useBuildings()
   const buildings = buildingsQuery.data ?? []
+  const buildingsReady = !buildingsQuery.isLoading && !buildingsQuery.isError
   const gridBuildings = buildings.filter((building) => building.has_own_grid !== false)
   const showBuildingTabs = gridBuildings.length >= 2
   const [selectedBuildingId, setSelectedBuildingId] = useState(null)
@@ -36,13 +37,32 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
     ?? null
   const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
 
-  const timeslotsQuery = useTimeslots({ onDate, ...(buildingId ? { buildingId } : {}) })
-  const availabilityQuery = useClassAvailability({ classId, onDate, ...(buildingId ? { buildingId } : {}) })
+  const timeslotsQuery = useTimeslots({
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
+  const availabilityQuery = useClassAvailability({
+    classId,
+    onDate,
+    ...(buildingId ? { buildingId } : {}),
+    ...(buildingsReady ? {} : { enabled: false }),
+  })
   const saveMutation = useSaveClassAvailability()
   const copyMutation = useCopyClassAvailability()
   const timeslots = useMemo(() => timeslotsQuery.data ?? [], [timeslotsQuery.data])
 
-  if (!schoolClass || buildingsQuery.isLoading) return null
+  if (!schoolClass) return null
+  if (buildingsQuery.isError) {
+    return (
+      <AvailabilityBuildingsErrorDialog
+        title={`Disponibilidade — ${schoolClass.name}`}
+        onRetry={() => { void buildingsQuery.refetch() }}
+        onClose={onClose}
+      />
+    )
+  }
+  if (buildingsQuery.isLoading) return null
 
   const selectBuilding = (nextBuildingId) => {
     setSelectedBuildingId(nextBuildingId)

@@ -18,6 +18,7 @@ import {
   gridConfigurationToFormData,
   timeslotsToGridFormData,
   toGridConfigurationPayload,
+  toGridSettingsPayload,
   toGridTimeslotsPayload,
   toSchoolSettingsPayload,
 } from '../../utils/schoolConfigPayloads'
@@ -51,6 +52,7 @@ import {
   useGridSettings,
   usePreviewCalendarEventChange,
   useRegenerateGrid,
+  useSaveGridSettings,
   useSchoolSettings,
   useSoftResetSchoolYear,
   useUpdateCalendarEvent,
@@ -1067,7 +1069,7 @@ export const GridSection = () => {
   return (
     <div>
       <div className="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
-        {multiBuilding && gridBuildings.length > 0 ? (
+        {gridBuildings.length >= 2 ? (
           <div role="tablist" aria-label="Edifícios" className="d-flex flex-wrap gap-2">
             {gridBuildings.map((building) => {
               const active = activeGridBuilding?.id === building.id
@@ -1315,6 +1317,20 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
   )
 }
 
+const travelMinutesValidation = (rawTravel) => {
+  const travelMinutes = Number(rawTravel)
+  if (
+    rawTravel === undefined
+    || rawTravel === null
+    || String(rawTravel).trim() === ''
+    || !Number.isInteger(travelMinutes)
+    || travelMinutes < 0
+  ) {
+    return 'Indique um tempo de viagem entre edifícios válido.'
+  }
+  return ''
+}
+
 const GridEditor = ({
   orgId,
   buildingId,
@@ -1334,6 +1350,7 @@ const GridEditor = ({
   const [staleProposalMessage, setStaleProposalMessage] = useState('')
 
   const regenerateMutation = useRegenerateGrid()
+  const saveGridSettingsMutation = useSaveGridSettings()
   const previewMutation = useGridChangePreview()
   const proposeMutation = useGridChangePropose()
   const attemptScope = useAttemptScope()
@@ -1380,19 +1397,29 @@ const GridEditor = ({
     }
     if (lunchDuration > lunchEnd - lunchStart) return 'A duração mínima do almoço não pode exceder a janela configurada.'
     if (multiBuilding) {
-      const rawTravel = gridSettings.travel_minutes
-      const travelMinutes = Number(rawTravel)
-      if (
-        rawTravel === undefined
-        || rawTravel === null
-        || String(rawTravel).trim() === ''
-        || !Number.isInteger(travelMinutes)
-        || travelMinutes < 0
-      ) {
-        return 'Indique um tempo de viagem entre edifícios válido.'
-      }
+      const travelError = travelMinutesValidation(gridSettings.travel_minutes)
+      if (travelError) return travelError
     }
     return validateBreakOverrides(timeslotValues) || null
+  }
+
+  const handleSaveTravel = async () => {
+    const travelError = travelMinutesValidation(gridSettings.travel_minutes)
+    if (travelError) {
+      setValidationMessage(travelError)
+      return
+    }
+    setValidationMessage('')
+    saveGridSettingsMutation.reset()
+    const attempt = attemptScope.capture()
+    try {
+      await saveGridSettingsMutation.mutateAsync(toGridSettingsPayload(gridSettings))
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.success('Tempo de viagem guardado.')
+    } catch (error) {
+      if (!attemptScope.isCurrent(attempt)) return
+      toast.error(getApiErrorMessage(error, 'Não foi possível guardar o tempo de viagem.'))
+    }
   }
 
   const handlePreview = () => {
@@ -1569,13 +1596,24 @@ const GridEditor = ({
           <CRow className="mb-4 align-items-start">
             <CCol md={4}>
               <CFormLabel htmlFor="travelMinutes">Tempo de viagem entre edifícios (minutos)</CFormLabel>
-              <CFormInput
-                id="travelMinutes"
-                type="number"
-                min="0"
-                value={gridSettings.travel_minutes ?? 30}
-                onChange={(event) => setGridSettings({ ...gridSettings, travel_minutes: event.target.value })}
-              />
+              <div className="d-flex gap-2 align-items-center">
+                <CFormInput
+                  id="travelMinutes"
+                  type="number"
+                  min="0"
+                  value={gridSettings.travel_minutes ?? 30}
+                  onChange={(event) => setGridSettings({ ...gridSettings, travel_minutes: event.target.value })}
+                />
+                <CButton
+                  type="button"
+                  color="secondary"
+                  variant="outline"
+                  onClick={() => { void handleSaveTravel() }}
+                  disabled={saveGridSettingsMutation.isPending || !orgId}
+                >
+                  {saveGridSettingsMutation.isPending ? 'A guardar…' : 'Guardar tempo de viagem'}
+                </CButton>
+              </div>
             </CCol>
           </CRow>
         )}
