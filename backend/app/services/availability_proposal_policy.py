@@ -525,7 +525,7 @@ def _parse_proposal_row(
     full_days = _parse_full_days(payload, line, issues)
     lunches = _parse_lunches(payload, line, issues)
     if payload.get("notes") is not None and not isinstance(payload["notes"], str):
-        _issue(issues, "field_invalid", "As notas têm de texto.", line, "payload.notes")
+        _issue(issues, "field_invalid", "As notas têm de ser texto.", line, "payload.notes")
     if len(issues) != before or mode is None:
         return None
     return ParsedProposal(

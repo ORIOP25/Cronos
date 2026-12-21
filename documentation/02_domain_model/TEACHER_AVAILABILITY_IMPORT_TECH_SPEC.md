@@ -372,7 +372,7 @@ O `payload` tem `mode` (`weekly` ou `total`), `cells`, `fullDays`, `lunches` e `
 - `lunches`: `day`, `site`, `start` (minutos após a meia-noite) e `week` 0; fica a preferência de almoço desse dia.
 - Semana diferente de 0 dá erro e pede para preencher a alternância de duas semanas na grelha do professor.
 - Por professor escolhe-se a proposta válida com o instante `at` mais recente. Duas ou mais com o mesmo instante dão uma pergunta com as opções; sem resposta não se importa nada. Uma resposta que não nomeia uma opção é erro.
-- A importação substitui toda a disponibilidade do professor em todos os edifícios (marcas, almoço, alternância) e marca-a como submetida. Os professores ausentes ficam iguais.
+- A importação substitui a disponibilidade do professor nas grelhas visíveis hoje em todos os edifícios (marcas, almoço, alternância) e todas as marcas da semana 2; as marcas da semana 1 de outras versões da grelha ficam. Marca-a como submetida. Os professores ausentes ficam iguais.
 - Erros de JSON, campos, tipos, professor, edifício, posição, marca, modo, fuso, células repetidas com marcas diferentes, almoços diferentes no mesmo dia e respostas inválidas bloqueiam tudo.
 - A importação é tudo ou nada, com o mesmo bloqueio do plano da escola, regista `school_import.kind = "availability_proposals"` e regista uma alteração de estado do motor com o número de professores alterados quando existem alterações.
 

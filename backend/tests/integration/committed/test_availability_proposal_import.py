@@ -338,6 +338,51 @@ def _marks_as_positions(
     }
 
 
+async def test_without_an_active_school_year_validate_and_commit_return_the_same_issue(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    clerk_admin_headers: dict,
+):
+    org_id = await _org_id(db_session)
+    teacher = await _teacher(db_session, org_id, "P001", "Ana Exemplo")
+    proposal = _proposal("P001", "A", mode="total")
+    expected_message = "Configure o ano letivo em /config antes de importar o plano da escola."
+
+    validated = await async_client.post(
+        VALIDATE, json=_body([proposal]), headers=clerk_admin_headers
+    )
+
+    assert validated.status_code == 200
+    preview = validated.json()
+    assert preview["can_commit"] is False
+    year_issues = [issue for issue in preview["issues"] if issue["code"] == "school_year_required"]
+    assert len(year_issues) == 1
+    assert year_issues[0]["severity"] == "error"
+    assert year_issues[0]["message"] == expected_message
+
+    refused = await async_client.post(COMMIT, json=_body([proposal]), headers=clerk_admin_headers)
+
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert detail["code"] == "bulk_import_validation_failed"
+    context = detail["context"]
+    assert context["can_commit"] is False
+    assert [issue for issue in context["issues"] if issue["code"] == "school_year_required"] == [
+        {
+            "code": "school_year_required",
+            "severity": "error",
+            "resource": "Ano letivo",
+            "line": None,
+            "field": None,
+            "message": expected_message,
+        }
+    ]
+    assert await _availability(db_session, org_id) == []
+    assert await _teacher_flags(db_session, [teacher.id]) == [(False, None)]
+    assert await _imports(db_session, org_id) == 0
+    assert await _events(db_session, org_id) == 0
+
+
 async def test_workbook_validate_recognises_propostas_and_only_admin_imports(
     async_client: AsyncClient,
     db_session: AsyncSession,

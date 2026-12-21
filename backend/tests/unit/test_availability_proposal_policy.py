@@ -494,7 +494,7 @@ def test_bad_notes_type_uses_the_plain_message_without_echoing_notes():
 
     issue = _errors(analysis, "field_invalid")[0]
     assert issue.field == "payload.notes"
-    assert issue.message == "As notas têm de texto."
+    assert issue.message == "As notas têm de ser texto."
     assert "NAO-ECOAR" not in issue.message
 
 

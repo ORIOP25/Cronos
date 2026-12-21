@@ -27,12 +27,18 @@ from app.services import (
 )
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.joint_lesson_service import _lock_scheduler_state
-from app.services.scheduler_state_service import record_scheduler_change
+from app.services.scheduler_state_service import (
+    SchedulerStateService,
+    record_scheduler_change,
+)
 from app.services.workbook_reader import WorkbookReadError, read_workbook, sheet_key
 
 KIND = policy.KIND
 EMPTY_STORED = policy.StoredAvailability(False, None, (), ())
 ENTITY_TYPE = "AVAILABILITY_PROPOSALS"
+SCHOOL_YEAR_REQUIRED_MESSAGE = (
+    "Configure o ano letivo em /config antes de importar o plano da escola."
+)
 
 
 @dataclass
@@ -250,9 +256,28 @@ async def _analyse(
     visible_timeslot_ids = frozenset(
         block.timeslot_id for building in school.buildings for block in building.blocks
     )
+    preview = _preview(result, replaced)
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        preview = schemas.AvailabilityProposalPreview(
+            can_commit=False,
+            counts=preview.counts,
+            questions=preview.questions,
+            issues=[
+                schemas.BulkImportIssue(
+                    code="school_year_required",
+                    severity="error",
+                    resource="Ano letivo",
+                    line=None,
+                    field=None,
+                    message=SCHOOL_YEAR_REQUIRED_MESSAGE,
+                ),
+                *preview.issues,
+            ],
+        )
     return _Analysis(
         raw,
-        _preview(result, replaced),
+        preview,
         result.selected,
         stored,
         teacher_models,
