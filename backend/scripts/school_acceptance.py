@@ -630,13 +630,13 @@ def check_lesson_teachers(
     }
 
 
-def select_rooms_to_retype(rows: Sequence[tuple[int, str]]) -> list[int]:
-    """Pick active rooms whose type folds to the source type moved to Normal."""
+def select_room_types_to_merge(rows: Sequence[tuple[int, str]]) -> list[int]:
+    """Pick active room types whose name folds to the source type moved to Normal."""
     from app.services.bulk_import_policy import fold_text
 
     return [
-        int(room_id)
-        for room_id, type_name in rows
+        int(room_type_id)
+        for room_type_id, type_name in rows
         if fold_text(str(type_name or "")) == _NORMAL_ROOM_SOURCE_TYPE
     ]
 
@@ -1933,48 +1933,46 @@ async def _dsd_minutes_by_class(session_factory: Any, org_id: int) -> dict[str, 
 
 
 async def _retype_sala_rooms_to_normal(loaded: _LoadedSchool) -> int:
-    """Move active rooms typed ``Sala`` to the school's Normal type via the rooms service."""
+    """Move the active ``Sala`` room type to the school's Normal type via the merge service."""
     from sqlalchemy import select
 
     from app import models, schemas
     from app.db.tenant import set_async_tenant_context
-    from app.services import room_service
+    from app.services import room_type_service
 
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, loaded.org_id)
-        normal_id = await db.scalar(
-            select(models.SchoolRoomType.id).where(
-                models.SchoolRoomType.organization_id == loaded.org_id,
-                models.SchoolRoomType.is_normal.is_(True),
-                models.SchoolRoomType.is_archived.is_(False),
-            )
-        )
-        _require(normal_id is not None, "The school has no active Normal room type.")
-        rows = (
+        types = (
             await db.execute(
-                select(models.Room.id, models.SchoolRoomType.name)
-                .join(
-                    models.SchoolRoomType,
-                    (models.SchoolRoomType.id == models.Room.room_type_id)
-                    & (models.SchoolRoomType.organization_id == loaded.org_id),
-                )
-                .where(
-                    models.Room.organization_id == loaded.org_id,
-                    models.Room.is_archived.is_(False),
+                select(
+                    models.SchoolRoomType.id,
+                    models.SchoolRoomType.name,
+                    models.SchoolRoomType.is_normal,
+                ).where(
+                    models.SchoolRoomType.organization_id == loaded.org_id,
+                    models.SchoolRoomType.is_archived.is_(False),
                 )
             )
         ).all()
-        room_ids = select_rooms_to_retype([(row.id, row.name) for row in rows])
-        for room_id in room_ids:
-            await room_service.update_room(
+        normal_id = next((row.id for row in types if row.is_normal), None)
+        _require(normal_id is not None, "The school has no active Normal room type.")
+        source_ids = [
+            room_type_id
+            for room_type_id in select_room_types_to_merge([(row.id, row.name) for row in types])
+            if room_type_id != normal_id
+        ]
+        moved_rooms = 0
+        for source_id in source_ids:
+            result = await room_type_service.merge_room_type(
                 db,
-                room_id,
-                schemas.RoomUpdate(room_type_id=normal_id),
+                source_id,
+                schemas.RoomTypeMerge(target_id=normal_id),
                 loaded.org_id,
                 changed_by_membership_id=loaded.membership_id,
             )
+            moved_rooms += result.moved_rooms
         await db.commit()
-    return len(room_ids)
+    return moved_rooms
 
 
 async def _load_school(config: argparse.Namespace, *, label: str, prefix: str) -> _LoadedSchool:

@@ -15,6 +15,7 @@ import SchedulePrioritiesSection from '../features/schoolConfig/SchedulePrioriti
 import {
   CalendarSection,
   GridSection,
+  RoomTypesSection,
   SettingsSection,
 } from '../features/schoolConfig/SchoolConfigSections'
 
@@ -22,6 +23,7 @@ const TAB_DEFINITIONS = [
   { key: 'settings', label: 'Período letivo', heading: 'Definição do período letivo', component: SettingsSection },
   { key: 'calendar', label: 'Calendário e interrupções', heading: 'Calendário e interrupções', component: CalendarSection },
   { key: 'grid', label: 'Grelha horária', heading: 'Definição da grelha horária', component: GridSection },
+  { key: 'room-types', label: 'Tipos de sala', heading: 'Tipos de sala', component: RoomTypesSection },
   { key: 'priorities', label: 'Prioridades do horário', heading: 'Prioridades do horário', component: SchedulePrioritiesSection },
   { key: 'lesson-switches', label: 'Sumários e aprovação', heading: 'Sumários e aprovação de aulas', component: LessonSwitchesSection },
   { key: 'public-timetable', label: 'Horário público', heading: 'Horário público', component: PublicTimetableSection },

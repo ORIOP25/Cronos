@@ -32,7 +32,7 @@ from scripts.school_acceptance import (
     rss_to_mib,
     run_phase_2,
     sample_progression,
-    select_rooms_to_retype,
+    select_room_types_to_merge,
     summarize_progression_risk,
     summarize_snapshot_error,
     summarize_unplaced,
@@ -863,7 +863,7 @@ def test_cross_check_progression_hours_flags_classes_missing_from_either_side():
     assert result["mismatch_count"] == 4
 
 
-def test_select_rooms_to_retype_folds_source_type_name():
+def test_select_room_types_to_merge_folds_source_type_name():
     rows = [
         (1, "Sala"),
         (2, " SALA "),
@@ -871,7 +871,7 @@ def test_select_rooms_to_retype_folds_source_type_name():
         (4, "Normal"),
         (5, "Exterior"),
     ]
-    assert select_rooms_to_retype(rows) == [1, 2]
+    assert select_room_types_to_merge(rows) == [1, 2]
 
 
 def test_summarize_snapshot_error_reports_only_grouped_counts():
