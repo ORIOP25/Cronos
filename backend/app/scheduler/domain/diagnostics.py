@@ -8,8 +8,10 @@ interruption never becomes an impossibility claim.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from enum import StrEnum
 
 from app.scheduler.domain.calendar import Period
@@ -23,10 +25,16 @@ from app.scheduler.domain.candidate_validation import ValidationViolationCode, l
 from app.scheduler.domain.capacity import (
     CapacityCheck,
     aggregate_capacity_check,
+    available_rooms,
     eligible_periods,
     residual_minutes,
 )
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
+from app.scheduler.domain.travel import (
+    lesson_building,
+    option_building,
+    travel_violation_for_placements,
+)
 
 
 class DiagnosisCode(StrEnum):
@@ -345,6 +353,68 @@ def diagnose_teacher_presence_rules(snapshot: PlanningSnapshot) -> Diagnosis | N
     )
 
 
+def _travel_blocked_unplaced(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    assignment: Assignment,
+) -> bool:
+    """True when a free eligible period exists that only the travel rule rules out."""
+    eligible = eligible_periods(snapshot, assignment, periods)
+    if not eligible:
+        return False
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    teacher_day: dict[date, list[tuple[Period, int | None]]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        owner = assignments.get(lesson.assignment_id)
+        if owner is None:
+            continue
+        teacher_id = lesson.teacher_id or owner.teacher_id
+        if teacher_id == assignment.teacher_id:
+            teacher_day[lesson.period.school_date].append(
+                (lesson.period, lesson_building(snapshot, lesson))
+            )
+    opportunities = 0
+    for period in eligible:
+        day = period.school_date
+        free = True
+        for lesson in candidate.lessons:
+            if lesson.period.school_date != day or not period.overlaps(lesson.period):
+                continue
+            owner = assignments.get(lesson.assignment_id)
+            teacher_id = lesson.teacher_id or (owner.teacher_id if owner is not None else None)
+            if teacher_id == assignment.teacher_id or (
+                owner is not None and set(owner.class_ids) & set(assignment.class_ids)
+            ):
+                free = False
+                break
+        if not free:
+            continue
+        rooms = [
+            room_id
+            for room_id in available_rooms(snapshot, assignment, period)
+            if not any(
+                lesson.room_id == room_id
+                and lesson.period.school_date == day
+                and period.overlaps(lesson.period)
+                for lesson in candidate.lessons
+            )
+        ]
+        if not rooms:
+            continue
+        existing = teacher_day.get(day, [])
+        if any(
+            travel_violation_for_placements(
+                snapshot, [*existing, (period, option_building(snapshot, assignment, room, period))]
+            )
+            is None
+            for room in rooms
+        ):
+            return False
+        opportunities += 1
+    return opportunities > 0
+
+
 def unplaced_cause_map(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
@@ -360,6 +430,7 @@ def unplaced_cause_map(
         rule.teacher_id for rule in snapshot.teacher_presence if rule.minimum_minutes is not None
     }
     eligible_cache: dict[int, tuple[Period, ...]] = {}
+    travel_cache: dict[int, bool] = {}
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -384,6 +455,8 @@ def unplaced_cause_map(
             causes[key] = DiagnosisCode.INSUFFICIENT_CLASS_TIME
         elif cap.deficits.get(assignment.assignment_id, 0) > 0:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+        elif _travel_cause(snapshot, candidate, periods, assignment, travel_cache):
+            causes[key] = DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
         elif assignment.teacher_id in presence_teacher_ids:
             causes[key] = DiagnosisCode.TEACHER_PRESENCE_RULES
         else:
@@ -411,6 +484,20 @@ def diagnose_inactive_teachers(snapshot: PlanningSnapshot) -> tuple[Diagnosis, .
         if snapshot.teacher_is_inactive(assignment.teacher_id)
         and residual_minutes(snapshot, assignment.assignment_id) > 0
     )
+
+
+def _travel_cause(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    assignment: Assignment,
+    cache: dict[int, bool],
+) -> bool:
+    if assignment.assignment_id not in cache:
+        cache[assignment.assignment_id] = _travel_blocked_unplaced(
+            snapshot, candidate, periods, assignment
+        )
+    return cache[assignment.assignment_id]
 
 
 def diagnose_partial(
@@ -443,6 +530,7 @@ def diagnose_partial(
     covered_scopes = {
         d.scope for d in diagnoses if d.code is DiagnosisCode.INSUFFICIENT_INTERSECTION
     }
+    covered_travel_teachers: set[int] = set()
     causes = unplaced_cause_map(snapshot, candidate, periods, capacity=cap)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -502,6 +590,23 @@ def diagnose_partial(
                     )
                 )
                 covered_teachers.add(assignment.teacher_id)
+        elif cause is DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS:
+            if assignment.teacher_id not in covered_travel_teachers:
+                diagnoses.append(
+                    Diagnosis(
+                        code=DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS,
+                        evidence_kind=EvidenceKind.ESTIMATE,
+                        message=(
+                            "Travel time between buildings prevented placing remaining demand."
+                        ),
+                        scope=f"TEACHER:{assignment.teacher_id}",
+                        affected_class_ids=assignment.class_ids,
+                        affected_subject_id=assignment.subject_id,
+                        affected_teacher_ids=(assignment.teacher_id,),
+                        suggestions=(REVIEW_AVAILABILITY,),
+                    )
+                )
+                covered_travel_teachers.add(assignment.teacher_id)
         else:
             scope = f"ASSIGNMENT:{assignment.assignment_id}"
             if scope not in covered_scopes:

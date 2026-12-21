@@ -26,7 +26,7 @@ from ortools.sat.python import cp_model
 
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
-from app.scheduler.domain.capacity import eligible_periods, residual_minutes
+from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
@@ -107,6 +107,7 @@ class AnnualPlan:
 
 
 def _availability_minutes(
+    snapshot: PlanningSnapshot,
     demands,
 ) -> tuple[
     dict[tuple[str, int, int], int],
@@ -116,7 +117,7 @@ def _availability_minutes(
 
     Reuses the periods already computed for the demand groups instead of
     recomputing the joint eligibility intersection a second time. Every eligible
-    room of every assignment contributes, so a shared room set has a physical
+    room of every period contributes (W17), so a shared room set has a physical
     capacity bound instead of being treated as unlimited.
     """
     available: dict[tuple[str, int, int], set[tuple]] = defaultdict(set)
@@ -128,7 +129,7 @@ def _availability_minutes(
                 for class_id in assignment.class_ids:
                     available[("class", class_id, week)].add(row)
                 available[("teacher", assignment.teacher_id, week)].add(row)
-                for room_id in assignment.eligible_room_ids:
+                for room_id in rooms_for(snapshot, assignment, period):
                     room_available[(room_id, week)].add(row)
     return (
         {key: sum(row[2] for row in rows) for key, rows in sorted(available.items())},
@@ -149,7 +150,7 @@ class _HintCapacity:
     used: dict[tuple[str, int, int], int]
     used_room: dict[tuple[int, int], int]
 
-    def headroom(self, assignment, week: int, duration: int) -> bool:
+    def headroom(self, assignment, week: int, duration: int, rooms: frozenset[int]) -> bool:
         for class_id in assignment.class_ids:
             if self.used[("class", class_id, week)] + duration > self.available.get(
                 ("class", class_id, week), 0
@@ -159,35 +160,48 @@ class _HintCapacity:
             ("teacher", assignment.teacher_id, week), 0
         ):
             return False
-        if len(assignment.eligible_room_ids) == 1:
-            room_id = next(iter(assignment.eligible_room_ids))
+        if len(rooms) == 1:
+            room_id = next(iter(rooms))
             if self.used_room[(room_id, week)] + duration > self.room_minutes.get(
                 (room_id, week), 0
             ):
                 return False
         return True
 
-    def reserve(self, assignment, week: int, duration: int, times: int) -> None:
+    def reserve(
+        self, assignment, week: int, duration: int, times: int, rooms: frozenset[int]
+    ) -> None:
         minutes = duration * times
         for class_id in assignment.class_ids:
             self.used[("class", class_id, week)] += minutes
         self.used[("teacher", assignment.teacher_id, week)] += minutes
-        if len(assignment.eligible_room_ids) == 1:
-            room_id = next(iter(assignment.eligible_room_ids))
+        if len(rooms) == 1:
+            room_id = next(iter(rooms))
             self.used_room[(room_id, week)] += minutes
 
 
-def _partial_assignment_hint(assignment, need, groups, chosen, final_group, capacity, waste):
+def _group_rooms(
+    snapshot: PlanningSnapshot | None, assignment, rows: Iterable[Period]
+) -> frozenset[int]:
+    if snapshot is None:
+        return assignment.eligible_room_ids
+    return frozenset().union(*(rooms_for(snapshot, assignment, period) for period in rows))
+
+
+def _partial_assignment_hint(
+    snapshot, assignment, need, groups, chosen, final_group, capacity, waste
+):
     if need > 0:
         for (week, duration), rows in sorted(groups.items()):
             if final_group is not None and week < final_group[0]:
                 continue
             if chosen.get((week, duration), 0) >= len(rows):
                 continue
-            if not capacity.headroom(assignment, week, duration):
+            rooms = _group_rooms(snapshot, assignment, rows)
+            if not capacity.headroom(assignment, week, duration, rooms):
                 continue
             chosen[(week, duration)] = chosen.get((week, duration), 0) + 1
-            capacity.reserve(assignment, week, duration, 1)
+            capacity.reserve(assignment, week, duration, 1, rooms)
             waste[(assignment.assignment_id, week, duration)] = duration - need
             need = 0
             final_group = (week, duration)
@@ -195,27 +209,29 @@ def _partial_assignment_hint(assignment, need, groups, chosen, final_group, capa
     return need, final_group
 
 
-def _assignment_hint(assignment, remaining, groups, capacity):
+def _assignment_hint(snapshot, assignment, remaining, groups, capacity):
     waste: dict[QuotaKey, int] = {}
     need = remaining
     chosen: dict[tuple[int, int], int] = {}
     final_group: tuple[int, int] | None = None
     for (week, duration), rows in sorted(groups.items()):
         slot_count = len(rows)
+        rooms = _group_rooms(snapshot, assignment, rows)
         while chosen.get((week, duration), 0) < slot_count and need >= duration:
-            if not capacity.headroom(assignment, week, duration):
+            if not capacity.headroom(assignment, week, duration, rooms):
                 break
             chosen[(week, duration)] = chosen.get((week, duration), 0) + 1
-            capacity.reserve(assignment, week, duration, 1)
+            capacity.reserve(assignment, week, duration, 1, rooms)
             need -= duration
             final_group = (week, duration)
     need, final_group = _partial_assignment_hint(
-        assignment, need, groups, chosen, final_group, capacity, waste
+        snapshot, assignment, need, groups, chosen, final_group, capacity, waste
     )
     return need, chosen, final_group, waste
 
 
 def _greedy_hint(
+    snapshot: PlanningSnapshot,
     demands: list,
     available: Mapping[tuple[str, int, int], int],
     room_minutes: Mapping[tuple[int, int], int],
@@ -229,7 +245,7 @@ def _greedy_hint(
     last_weeks: dict[int, int] = {}
     for assignment, remaining, groups in demands:
         need, chosen, final_group, assignment_waste = _assignment_hint(
-            assignment, remaining, groups, capacity
+            snapshot, assignment, remaining, groups, capacity
         )
         waste.update(assignment_waste)
         if need > 0 or final_group is None:
@@ -349,7 +365,9 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
-            room_set_terms[(assignment.eligible_room_ids, week)].append(duration * q[key])
+            room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
+                duration * q[key]
+            )
         keys = sorted((assignment.assignment_id, week, duration) for week, duration in groups)
         model.Add(sum(final[key] for key in keys) == 1)
         model.Add(sum(key[2] * q[key] - waste[key] for key in keys) == remaining)
@@ -417,9 +435,9 @@ def _protected_teacher_weeks(snapshot: PlanningSnapshot) -> set[tuple[int, int]]
 
 
 def _add_quota_hints(
-    model, demands, available, room_minutes, q, final, waste, *, last_week_by_assignment
+    model, snapshot, demands, available, room_minutes, q, final, waste, *, last_week_by_assignment
 ):
-    hint = _greedy_hint(demands, available, room_minutes)
+    hint = _greedy_hint(snapshot, demands, available, room_minutes)
     if hint is not None:
         hint_q, hint_final, hint_waste, hint_weeks = hint
         for key, variable in q.items():
@@ -533,7 +551,7 @@ def plan_annual_quotas(
         room_set_terms,
         max_week,
     ) = variables
-    available, room_minutes = _availability_minutes(demands)
+    available, room_minutes = _availability_minutes(snapshot, demands)
     for key, minutes in sorted(available.items()):
         terms = load_terms.get(key)
         if terms:
@@ -543,6 +561,7 @@ def plan_annual_quotas(
 
     _add_quota_hints(
         model,
+        snapshot,
         demands,
         available,
         room_minutes,

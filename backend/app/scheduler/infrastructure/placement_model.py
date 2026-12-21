@@ -48,6 +48,11 @@ from app.scheduler.domain.quality import (
     measure_initial_quality,
 )
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
+from app.scheduler.domain.travel import (
+    lesson_building,
+    option_building,
+    pair_breaks_lunch,
+)
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.annual_model import (
     QuotaDistribution,
@@ -230,6 +235,17 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
             )
         )
         result = f"{result}|teacher_lunch_blocks:{blocks}"
+    if (
+        snapshot.class_building_ids
+        or snapshot.class_building_days
+        or snapshot.room_building
+        or snapshot.building_grid
+    ):
+        result = (
+            f"{result}|buildings:{sorted(snapshot.class_building_ids.items())}"
+            f":{sorted(snapshot.room_building.items())}:{sorted(snapshot.building_grid.items())}"
+            f":{snapshot.travel_minutes}"
+        )
     return result
 
 
@@ -667,6 +683,7 @@ def _build_scope_state(snapshot: PlanningSnapshot, scope: _WindowScope) -> _Scop
         _add_assignment_options(state, assignment_id, row)
         _add_assignment_credit(state, assignment_id, row)
     _add_conflicts(state)
+    _add_travel_constraints(state)
     lunch_options_by_resource = _add_lunch(state)
     _add_teacher_presence(state, lunch_options_by_resource)
     _add_completion_measure(state)
@@ -777,6 +794,133 @@ def _add_conflicts(state: _ScopeState) -> None:
         _add_resource_exclusivity(model, rows)
     for _room_id, rows in sorted(by_room.items()):
         _add_resource_exclusivity(model, rows)
+
+
+@dataclass(frozen=True)
+class _BuildingOption:
+    """One period option with a known building: literals (or a protected constant)."""
+
+    period: Period
+    building: int
+    literals: tuple[Any, ...] = ()
+    always: bool = False
+
+    def terms(self) -> list[Any]:
+        return [*self.literals, *([1] if self.always else [])]
+
+
+def _building_literals(
+    state: _ScopeState, assignment_id: int, period: Period
+) -> list[tuple[Any, int]]:
+    """Building-presence literals of one decision: one x, or per-room literals when rooms split."""
+    assignment = state.assignment_by_id[assignment_id]
+    groups: dict[int, list[Any]] = defaultdict(list)
+    for room_id in state.rooms_of[(assignment_id, period)]:
+        building = option_building(state.snapshot, assignment, room_id, period)
+        if building is not None:
+            groups[building].append(state.room_choice[(assignment_id, period, room_id)])
+    if not groups:
+        return []
+    if len(groups) == 1:
+        return [(state.x[(assignment_id, period)], next(iter(groups)))]
+    return [(literal, building) for building, literals in groups.items() for literal in literals]
+
+
+def _forbid_at_once(model: cp_model.CpModel, options: Sequence[_BuildingOption]) -> None:
+    variables = [term for option in options for term in option.literals]
+    constants = sum(1 for option in options if option.always)
+    bound = len(options) - 1 - constants
+    if bound < 0:
+        model.AddBoolOr([])
+        return
+    if variables:
+        model.Add(sum(variables) <= bound)
+
+
+def _add_travel_constraints(state: _ScopeState) -> None:
+    """Forbid overlapping or too-close cross-building pairs and two building switches.
+
+    Only teacher-days with options in two or more known buildings get constraints, so a
+    single-building or legacy snapshot builds exactly the same model as before (F3-I08).
+    When the school lunch rule applies to the teacher, a cross-building pair that leaves
+    no continuous lunch break is also forbidden (F3-R03).
+    """
+    snapshot = state.snapshot
+    if not (
+        snapshot.class_building_ids
+        or snapshot.class_building_days
+        or snapshot.room_building
+        or snapshot.building_grid
+    ):
+        return
+    dates = {period.school_date for _assignment_id, period in state.x}
+    if not dates:
+        return
+    options_by_day: dict[tuple[int, date], list[_BuildingOption]] = defaultdict(list)
+    for (assignment_id, period), _variable in state.x.items():
+        assignment = state.assignment_by_id[assignment_id]
+        for literal, building in _building_literals(state, assignment_id, period):
+            options_by_day[(assignment.teacher_id, period.school_date)].append(
+                _BuildingOption(period, building, (literal,))
+            )
+    for lesson in snapshot.protected_lessons:
+        if lesson.period.school_date not in dates:
+            continue
+        assignment = state.assignment_by_id.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        building = lesson_building(snapshot, lesson)
+        if building is None:
+            continue
+        teacher_id = lesson.teacher_id or assignment.teacher_id
+        options_by_day[(teacher_id, lesson.period.school_date)].append(
+            _BuildingOption(lesson.period, building, (), always=True)
+        )
+    travel_seconds = snapshot.travel_minutes * 60
+    model = state.model
+    for (teacher_id, school_date), options in sorted(
+        options_by_day.items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        if len({option.building for option in options}) <= 1:
+            continue
+        ordered = sorted(
+            options,
+            key=lambda option: (
+                option.period.start_utc,
+                option.period.end_utc,
+                option.building,
+            ),
+        )
+        lunch_applies = snapshot.lunch_rule is not None and not snapshot.lunch_waived(
+            teacher_id, school_date
+        )
+        for index, earlier in enumerate(ordered):
+            for following in ordered[index + 1 :]:
+                if earlier.period == following.period:
+                    continue
+                if earlier.building == following.building:
+                    continue
+                gap_seconds = (following.period.start_utc - earlier.period.end_utc).total_seconds()
+                if gap_seconds < travel_seconds or (
+                    lunch_applies and pair_breaks_lunch(snapshot, earlier.period, following.period)
+                ):
+                    _forbid_at_once(model, (earlier, following))
+        for index, middle in enumerate(ordered):
+            earlier = [
+                option
+                for option in ordered[:index]
+                if option.building != middle.building and option.period != middle.period
+            ]
+            later = [
+                option
+                for option in ordered[index + 1 :]
+                if option.building != middle.building and option.period != middle.period
+            ]
+            for first in earlier:
+                for last in later:
+                    if first.period == last.period:
+                        continue
+                    _forbid_at_once(model, (first, middle, last))
 
 
 def _period_minutes(period: Period) -> tuple[int, int]:
