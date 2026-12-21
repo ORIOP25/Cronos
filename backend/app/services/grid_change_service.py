@@ -279,6 +279,17 @@ async def analyze_grid_change(
     db: AsyncSession,
     organization_id: int,
     settings: schemas.TimeslotBulkCreate,
+    building_id: int | None = None,
+) -> GridChangeAnalysis:
+    building = await grid_version_service.resolve_grid_building(db, organization_id, building_id)
+    return await _analyze_grid_change(db, organization_id, settings, building)
+
+
+async def _analyze_grid_change(
+    db: AsyncSession,
+    organization_id: int,
+    settings: schemas.TimeslotBulkCreate,
+    building: models.SchoolBuilding,
 ) -> GridChangeAnalysis:
     org_settings = await settings_service.get_settings(db, organization_id)
     school_today = await grid_version_service.school_today(db, organization_id)
@@ -287,7 +298,9 @@ async def analyze_grid_change(
         if org_settings is not None
         else DEFAULT_REPAIR_WINDOW_DAYS
     )
-    current = await grid_version_service.resolve_grid(db, organization_id, school_today)
+    current = await grid_version_service.resolve_grid(
+        db, organization_id, school_today, building_id=building.id
+    )
     current_by_id = {block.id: block for block in current.blocks}
     weekdays = {block.day_of_week for block in current.blocks} or set(settings.days_of_week)
     first_editable = first_editable_grid_date(
@@ -452,7 +465,9 @@ async def analyze_grid_change(
     pending_version = next(
         (
             version
-            for version in await grid_version_service.list_grid_versions(db, organization_id)
+            for version in await grid_version_service.list_grid_versions(
+                db, organization_id, building_id=building.id
+            )
             if version.state == models.GridVersionState.PENDING
         ),
         None,
@@ -465,6 +480,7 @@ async def analyze_grid_change(
 
     fingerprint_snapshot = canonical_json_value(
         {
+            "building_id": building.id,
             "first_editable_date": first_editable,
             "school_today": school_today,
             "current_version_id": current.version.id if current.version is not None else None,
@@ -540,8 +556,11 @@ async def preview_grid_change(
     db: AsyncSession,
     organization_id: int,
     payload: schemas.GridChangePreviewRequest,
+    building_id: int | None = None,
 ) -> schemas.GridChangePreviewResponse:
-    analysis = await analyze_grid_change(db, organization_id, payload.timeslots)
+    analysis = await analyze_grid_change(
+        db, organization_id, payload.timeslots, building_id=building_id
+    )
     return analysis.to_schema()
 
 
@@ -549,6 +568,7 @@ async def _idempotent_proposal(
     db: AsyncSession,
     organization_id: int,
     idempotency_key: str | None,
+    building_id: int | None = None,
 ) -> schemas.GridChangeProposalResponse | None:
     if idempotency_key is None:
         return None
@@ -566,6 +586,11 @@ async def _idempotent_proposal(
     version = await grid_version_service.get_grid_version(db, organization_id, job.grid_version_id)
     if version is None:
         return None
+    if building_id is not None and version.building_id != building_id:
+        raise GridChangeError(
+            "GRID_CHANGE_IDEMPOTENCY_CONFLICT",
+            "A chave de idempotência já foi usada noutro edifício.",
+        )
     return schemas.GridChangeProposalResponse(
         grid_version_id=version.id,
         job_id=job.id,
@@ -629,12 +654,16 @@ async def propose_grid_change(
     payload: schemas.GridChangeProposeRequest,
     *,
     membership_id: int,
+    building_id: int | None = None,
 ) -> schemas.GridChangeProposalResponse:
-    existing = await _idempotent_proposal(db, organization_id, payload.idempotency_key)
+    building = await grid_version_service.resolve_grid_building(db, organization_id, building_id)
+    existing = await _idempotent_proposal(
+        db, organization_id, payload.idempotency_key, building_id=building.id
+    )
     if existing is not None:
         return existing
 
-    analysis = await analyze_grid_change(db, organization_id, payload.timeslots)
+    analysis = await _analyze_grid_change(db, organization_id, payload.timeslots, building)
     if payload.fingerprint != analysis.fingerprint:
         raise GridChangeError(
             "GRID_CHANGE_STALE",
@@ -686,6 +715,7 @@ async def propose_grid_change(
 
     version = models.GridVersion(
         organization_id=organization_id,
+        building_id=building.id,
         effective_date=analysis.first_editable_date,
         state=models.GridVersionState.PENDING,
         configuration_json=analysis.proposed_configuration,
@@ -794,8 +824,12 @@ async def propose_grid_change(
 async def pending_grid_change(
     db: AsyncSession,
     organization_id: int,
+    building_id: int | None = None,
 ) -> schemas.GridChangePendingResponse | None:
-    versions = await grid_version_service.list_grid_versions(db, organization_id)
+    building = await grid_version_service.read_building(db, organization_id, building_id)
+    versions = await grid_version_service.list_grid_versions(
+        db, organization_id, building_id=None if building is None else building.id
+    )
     pending = next(
         (version for version in versions if version.state == models.GridVersionState.PENDING),
         None,

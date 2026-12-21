@@ -172,6 +172,14 @@ test('school_acceptance.py runs only the backend job', () => {
   assert.deepEqual(plan.browserSpecs, [])
 })
 
+test('availability grid marks runs the availability area instead of everything', () => {
+  const plan = planFor({ changedPaths: ['backend/app/services/availability_grid_marks.py'] })
+  assert.equal(plan.backend, true)
+  assert.equal(plan.frontend, false)
+  assert.notEqual(plan.browserSpecs, 'all')
+  assert.match(plan.reason, /catalogo/)
+})
+
 test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))

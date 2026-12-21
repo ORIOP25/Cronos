@@ -25,6 +25,7 @@ from app.core.exceptions import AppError
 from app.core.logging import safe_exception_frames
 from app.scheduler.application.contracts import SchedulerTaskDispatcher
 from app.services import (
+    building_service,
     grid_change_service,
     grid_version_service,
     internship_flow_service,
@@ -246,6 +247,13 @@ async def soft_reset_year_endpoint(
 # ==========================================
 
 
+async def _validate_grid_building(
+    db: AsyncSession, organization_id: int, building_id: int | None
+) -> None:
+    if building_id is not None:
+        await building_service.resolve_building(db, organization_id, building_id)
+
+
 @router.get(
     "/grid-settings/",
     summary="Obter configurações da grelha horária",
@@ -253,7 +261,11 @@ async def soft_reset_year_endpoint(
 async def get_grid_settings(
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da grelha; por omissão o primeiro")
+    ] = None,
 ) -> schemas.OrganizationGridSettingsRead:
+    await _validate_grid_building(db, current_user.organization_id, building_id)
     settings = await settings_service.get_grid_settings(db, current_user.organization_id)
     if not settings:
         raise AppError(
@@ -272,7 +284,11 @@ async def upsert_grid_settings(
     payload: schemas.OrganizationGridSettingsUpsert,
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da grelha; por omissão o primeiro")
+    ] = None,
 ) -> schemas.OrganizationGridSettingsRead:
+    await _validate_grid_building(db, current_user.organization_id, building_id)
     try:
         return await settings_service.upsert_grid_settings(
             db,
@@ -292,6 +308,9 @@ async def regenerate_grid_settings(
     payload: schemas.GridConfigurationCommand,
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício cuja grelha será regenerada")
+    ] = None,
 ) -> schemas.GridConfigurationResponse:
     try:
         return await settings_service.save_and_regenerate_grid(
@@ -299,6 +318,7 @@ async def regenerate_grid_settings(
             current_user.organization_id,
             payload,
             current_user.membership_id,
+            building_id=building_id,
         )
     except ValueError as exc:
         raise AppError(kind="validation", code="grid_settings_invalid", detail=str(exc)) from exc
@@ -311,9 +331,14 @@ async def regenerate_grid_settings(
 async def get_grid_configuration(
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício cuja grelha deve ser usada; por omissão o primeiro")
+    ] = None,
 ) -> schemas.GridConfigurationRead:
     return schemas.GridConfigurationRead.model_validate(
-        await grid_version_service.active_grid_configuration(db, current_user.organization_id)
+        await grid_version_service.active_grid_configuration(
+            db, current_user.organization_id, building_id=building_id
+        )
     )
 
 
@@ -325,10 +350,13 @@ async def preview_grid_change(
     payload: schemas.GridChangePreviewRequest,
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício cuja grelha será analisada")
+    ] = None,
 ) -> schemas.GridChangePreviewResponse:
     try:
         return await grid_change_service.preview_grid_change(
-            db, current_user.organization_id, payload
+            db, current_user.organization_id, payload, building_id=building_id
         )
     except grid_change_service.GridChangeError as exc:
         raise AppError(kind="validation", code=exc.code, detail=str(exc)) from exc
@@ -343,6 +371,9 @@ async def create_grid_change(
     db: deps.DbSession,
     current_user: deps.AdminActor,
     dispatcher: Annotated[SchedulerTaskDispatcher, Depends(deps.get_scheduler_task_dispatcher)],
+    building_id: Annotated[
+        int | None, Query(description="Edifício cuja grelha será proposta")
+    ] = None,
 ) -> schemas.GridChangeProposalResponse:
     try:
         response = await grid_change_service.propose_grid_change(
@@ -350,6 +381,7 @@ async def create_grid_change(
             current_user.organization_id,
             payload,
             membership_id=current_user.membership_id,
+            building_id=building_id,
         )
     except grid_change_service.GridChangeError as exc:
         kind = (
@@ -358,6 +390,7 @@ async def create_grid_change(
             in {
                 "GRID_CHANGE_STALE",
                 "GRID_CHANGE_BLOCKED",
+                "GRID_CHANGE_IDEMPOTENCY_CONFLICT",
                 "pending_draft_replacement_required",
                 "grid_change_requires_published_schedule",
                 "grid_change_unavailable",
@@ -399,8 +432,13 @@ async def create_grid_change(
 async def get_pending_grid_change(
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    building_id: Annotated[
+        int | None, Query(description="Edifício da proposta pendente; por omissão o primeiro")
+    ] = None,
 ) -> schemas.GridChangePendingResponse | None:
-    return await grid_change_service.pending_grid_change(db, current_user.organization_id)
+    return await grid_change_service.pending_grid_change(
+        db, current_user.organization_id, building_id=building_id
+    )
 
 
 # ==========================================

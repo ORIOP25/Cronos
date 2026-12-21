@@ -69,15 +69,19 @@ def marks_for_new_grid(
     A new block that matches an old block by day/start/end keeps the old mark (or
     stays blank). A genuinely new block gets, for each submitted resource and each
     week it uses, Adicionais when it has Aulas that week and Aulas otherwise (W25).
-    Resources that have not submitted get no rows.
+    Resources that have not submitted, or that had no mark in the old grid of
+    this building for that week, get no rows (F3-R25, F3-D19).
     """
     kept = {(rid, wk, sig): score for rid, wk, score, sig in previous}
+    has_marks = {(rid, wk) for rid, wk, _, _ in previous}
     has_lessons = {(rid, wk) for rid, wk, score, _ in previous if score == LESSONS_SCORE}
     rows: list[tuple[int, int, int, int]] = []
     for slot in timeslots:
         signature = (slot.day_of_week, slot.start_time, slot.end_time)
         for resource_id, weeks in weeks_by_resource.items():
             for week in weeks:
+                if (resource_id, week) not in has_marks:
+                    continue
                 if signature in old_signatures:
                     score = kept.get((resource_id, week, signature))
                 elif (resource_id, week) in has_lessons:

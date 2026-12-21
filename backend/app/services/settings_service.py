@@ -671,6 +671,7 @@ async def save_and_regenerate_grid(
     organization_id: int,
     command: schemas.GridConfigurationCommand,
     changed_by_membership_id: int | None = None,
+    building_id: int | None = None,
 ) -> schemas.GridConfigurationResponse:
     """Commit lunch settings and a protected timetable-grid replacement atomically."""
     plan = await timeslot_service.preflight_grid_regeneration(
@@ -678,6 +679,7 @@ async def save_and_regenerate_grid(
         command.timeslots,
         organization_id,
         changed_by_membership_id,
+        building_id=building_id,
     )
     _, settings_changed = await prepare_grid_settings(
         db,
@@ -689,6 +691,7 @@ async def save_and_regenerate_grid(
         db,
         plan,
         changed_by_membership_id,
+        building_id=building_id,
     )
     await db.flush()
 
@@ -696,6 +699,7 @@ async def save_and_regenerate_grid(
     logger.info(
         "grid_regeneration_committed",
         organization_id=organization_id,
+        building_id=plan.building_id,
         actor_membership_id=changed_by_membership_id,
         previous_count=len(plan.before_grid),
         generated_count=generated_count,

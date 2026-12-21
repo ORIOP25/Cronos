@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import date, time
 
 import structlog
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -24,6 +24,7 @@ PENDING_PROPOSAL_MESSAGE = (
 @dataclass(frozen=True)
 class GridRegenerationPlan:
     organization_id: int
+    building_id: int
     desired_signatures: tuple[tuple[int, time, time], ...]
     before_grid: tuple[dict, ...]
     changed: bool
@@ -44,10 +45,13 @@ async def get_timeslots_by_org(
     db: AsyncSession,
     organization_id: int,
     on_date: date | None = None,
+    building_id: int | None = None,
 ):
-    """Return the blocks of the grid version valid on a school date."""
+    """Return the blocks of a building's grid version valid on a school date."""
     target = on_date or await grid_version_service.school_today(db, organization_id)
-    resolved = await grid_version_service.resolve_grid(db, organization_id, target)
+    resolved = await grid_version_service.resolve_grid(
+        db, organization_id, target, building_id=building_id
+    )
     return list(resolved.blocks)
 
 
@@ -56,8 +60,17 @@ async def create_timeslot(
     item: schemas.TimeslotCreate,
     organization_id: int,
     changed_by_membership_id: int | None = None,
+    building_id: int | None = None,
 ):
-    version = await grid_version_service.ensure_active_grid_version(db, organization_id)
+    building = await grid_version_service.resolve_grid_building(db, organization_id, building_id)
+    version = await grid_version_service.ensure_active_grid_version(
+        db, organization_id, building_id=building.id
+    )
+    sibling_blocks = await grid_version_service.get_version_blocks(db, organization_id, version.id)
+    if not sibling_blocks and await grid_version_service.is_first_building(
+        db, organization_id, building
+    ):
+        sibling_blocks = tuple(await grid_version_service.unversioned_blocks(db, organization_id))
     db_item = models.Timeslot(
         **item.model_dump(),
         organization_id=organization_id,
@@ -65,10 +78,7 @@ async def create_timeslot(
     )
     db.add(db_item)
     await db.flush()
-    resolved = await grid_version_service.resolve_grid(
-        db, organization_id, await grid_version_service.school_today(db, organization_id)
-    )
-    visible_ids = {block.id for block in resolved.blocks if block.id != db_item.id}
+    visible_ids = {block.id for block in sibling_blocks if block.id != db_item.id}
     await add_marks_for_new_blocks(
         db,
         organization_id,
@@ -93,6 +103,7 @@ async def create_timeslot(
         before=None,
         after=_timeslot_snapshot(db_item),
         changed_by_membership_id=changed_by_membership_id,
+        metadata={"building_id": version.building_id},
     )
     await db.flush()
     await db.refresh(db_item)
@@ -180,6 +191,7 @@ async def preflight_grid_regeneration(
     settings: schemas.TimeslotBulkCreate,
     organization_id: int,
     changed_by_membership_id: int | None = None,
+    building_id: int | None = None,
 ) -> GridRegenerationPlan:
     organization = await db.scalar(
         select(models.Organization)
@@ -188,6 +200,7 @@ async def preflight_grid_regeneration(
     )
     if organization is None:
         raise ValueError("Organization does not exist.")
+    building = await grid_version_service.resolve_grid_building(db, organization_id, building_id)
 
     active_year = await db.scalar(
         select(models.SchedulerSchoolYear)
@@ -208,15 +221,27 @@ async def preflight_grid_regeneration(
             .with_for_update()
         )
 
+    building_version_ids = select(models.GridVersion.id).where(
+        models.GridVersion.organization_id == organization_id,
+        models.GridVersion.building_id == building.id,
+    )
+    slot_conditions = [models.Timeslot.grid_version_id.in_(building_version_ids)]
+    if await grid_version_service.is_first_building(db, organization_id, building):
+        slot_conditions.append(models.Timeslot.grid_version_id.is_(None))
     all_slots = list(
         await db.scalars(
             select(models.Timeslot)
-            .where(models.Timeslot.organization_id == organization_id)
+            .where(
+                models.Timeslot.organization_id == organization_id,
+                or_(*slot_conditions),
+            )
             .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time)
             .with_for_update()
         )
     )
-    active_version = await grid_version_service.get_active_grid_version(db, organization_id)
+    active_version = await grid_version_service.get_active_grid_version(
+        db, organization_id, building_id=building.id
+    )
     replaceable_slots = [
         slot
         for slot in all_slots
@@ -233,6 +258,7 @@ async def preflight_grid_regeneration(
     )
     plan = GridRegenerationPlan(
         organization_id=organization_id,
+        building_id=building.id,
         desired_signatures=desired,
         before_grid=tuple(_timeslot_snapshot(slot) for slot in replaceable_slots),
         changed=current != desired,
@@ -247,7 +273,9 @@ async def preflight_grid_regeneration(
     pending_version = next(
         (
             version
-            for version in await grid_version_service.list_grid_versions(db, organization_id)
+            for version in await grid_version_service.list_grid_versions(
+                db, organization_id, building_id=building.id
+            )
             if version.state == models.GridVersionState.PENDING
         ),
         None,
@@ -286,10 +314,22 @@ async def apply_grid_regeneration(
     db: AsyncSession,
     plan: GridRegenerationPlan,
     changed_by_membership_id: int | None = None,
+    building_id: int | None = None,
 ) -> int:
     # Regeneration is only reachable without schedule dependencies, so the
     # active version can still replace its blocks in place.
-    version = await grid_version_service.ensure_active_grid_version(db, plan.organization_id)
+    if building_id is not None and building_id != plan.building_id:
+        raise AppError(
+            kind="validation",
+            code="bad_request",
+            detail="O plano de regeneração pertence a outro edifício.",
+        )
+    building = await grid_version_service.resolve_grid_building(
+        db, plan.organization_id, plan.building_id
+    )
+    version = await grid_version_service.ensure_active_grid_version(
+        db, plan.organization_id, building_id=building.id
+    )
     if plan.configuration is not None and version.configuration_json != plan.configuration:
         version.configuration_json = plan.configuration
 
@@ -359,7 +399,7 @@ async def apply_grid_regeneration(
         before=plan.before_grid,
         after=[_timeslot_snapshot(slot) for slot in new_timeslots],
         changed_by_membership_id=changed_by_membership_id,
-        metadata={"created_count": len(new_timeslots)},
+        metadata={"created_count": len(new_timeslots), "building_id": building.id},
     )
     await db.flush()
     return len(new_timeslots)
