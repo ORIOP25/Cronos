@@ -14,7 +14,7 @@ Use this skill whenever the owner wants **Gemini Neon (Antigravity)** or **Claud
   - Align product decisions with the owner (`grill-me` when needed).
   - Write a closed slice brief in a markdown file.
   - Invoke `scripts/delegate-opencode.mjs` once per slice (and again with `--session <id>` for review fixes).
-  - Read **only** `report.md` and `git diff` — never read `log.txt` unless status is `FAILED`, `TIMEOUT`, `ERROR`, or `BLOCKED`.
+  - Read `report.md` (status, usage, committed diff stat, reply) and the parts of the diff that [section 5](../cronos-plan-execution/SKILL.md#5-parallel-agents) of `cronos-plan-execution` names, not the whole diff. Never read `log.txt` unless status is `FAILED`, `TIMEOUT`, `ERROR`, or `BLOCKED`.
   - Never re-run a passing proof on the same commit.
   - Manage the pull request, CI checks, merge, and plain-language report to the owner.
 - **Executor (OpenCode / DeepSeek):**
@@ -91,6 +91,6 @@ If one harness runs out of quota mid-feature:
 
 - One writer per worktree (`core.fsmonitor false` on Windows).
 - Reuse `.claude/worktrees/program-runner` when idle, per `cronos-plan-execution`.
-- The script prepends a leaf-executor directive on stdin so OpenCode executes directly without wasting turns on nested `Task`/subagent delegation; do not mutate the brief file.
+- The script prepends a leaf-executor directive on stdin (no nested delegation, no denied PowerShell cmdlets, no `npm install`, no longer limit for a hung test). Do not repeat it in the brief.
 - Do not pass `--auto` bypassing tests or CI gates; the executor still commits locally and never pushes to `main`.
 - On `ENOENT`, tell the owner to install the OpenCode CLI (`opencode`) or set `OPENCODE_BIN`.

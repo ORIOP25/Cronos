@@ -14,6 +14,9 @@ import {
   childSpec,
   cleanupOwnedResources,
   compactPytestArgs,
+  containerEnvironment,
+  criticalEnvironment,
+  criticalNeedsStack,
   compactRunOptions,
   composeDownEnv,
   computeAppSourceHash,
@@ -160,6 +163,28 @@ test('only a filtered run inside Docker reuses the warm test stack', () => {
   assert.equal(usesWarmStack([], artifactDir, true), false)
   assert.equal(usesWarmStack(['-k', 'rooms'], artifactDir, false), false)
   assert.equal(usesWarmStack(['-k', 'rooms'], join(tmpdir(), 'elsewhere'), true), false)
+})
+
+test('a local critical run owns a stack, and external database URLs always win', () => {
+  assert.equal(criticalNeedsStack({}, true), true)
+  assert.equal(criticalNeedsStack({}, false), false)
+  for (const key of ['DATABASE_URL', 'TEST_DATABASE_URL', 'MIGRATION_DATABASE_URL']) {
+    assert.equal(criticalNeedsStack({ [key]: 'postgresql://ci' }, true), false, key)
+  }
+})
+
+test('a critical run on a stack uses its services and one coverage file per group', () => {
+  const stack = { env: { DATABASE_URL: 'postgresql://stack/db', REDIS_URL: 'redis://stack' } }
+  const env = criticalEnvironment({ RATELIMIT_ENABLED: 'false' }, stack)
+  assert.equal(env.DATABASE_URL, 'postgresql://stack/db')
+  assert.equal(env.REDIS_URL, 'redis://stack')
+  assert.equal(env.RATELIMIT_ENABLED, 'false')
+
+  const context = { artifactDir: join(ARTIFACTS, 'run') }
+  const coverageFile = join(ROOT, 'backend', '.coverage.unit')
+  const withCoverage = containerEnvironment({ ...env, COVERAGE_FILE: coverageFile }, context, null)
+  assert.equal(withCoverage.COVERAGE_FILE, '/workspace/backend/.coverage.unit')
+  assert.equal('COVERAGE_FILE' in containerEnvironment(env, context, null), false)
 })
 
 test('each worktree owns one warm stack with stable credentials', () => {

@@ -18,13 +18,20 @@ Load `cronos-base` and `ponytail` first.
 
 ## Delivery loop
 
-1. Push the branch and open a pull request.
-2. Run `gh pr checks <number> --watch` until `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` finish. A check that the plan skips is not a failure; the `plan` job summary says why.
-3. On failure, run `gh run view <run-id> --log-failed`, fix the cause, push, and repeat.
-4. Squash-merge with `gh pr merge <number> --squash` only when all four checks are green or skipped by the plan, and the local broad proofs of the change passed.
+1. Finish what only you can judge: the review findings are closed, the local broad proofs passed, and the branch contains the current `origin/main`.
+2. Run this once, in the background:
+
+   ```powershell
+   node scripts/deliver-pr.mjs --worktree <path> --title "<title>" --body-file <path>
+   ```
+
+   It pushes, opens or reuses the pull request, waits for CI, squash-merges exactly the commit that CI verified, and waits for the `Deploy check` of the merge commit.
+   It prints `DELIVERED | ...` or `STOPPED | <reason>` with the last lines of a failed job. `main` has no branch protection, so do not merge around a stop.
+3. After a stop, fix the cause and run the same command again. It continues from the state on GitHub, also after the merge.
+   For a SonarCloud failure, read the finding. Add `--accept-sonar` only when it is not a bug, vulnerability, or hotspot, and note it in the pull request.
+4. A check that the plan skips is not a failure; the `plan` job summary says why.
 5. Immediately after squash-merge, clean up temporary state: verify any temporary worktree is clean and merged, remove it (`git worktree remove <path>`), delete merged local branches (`git branch -d <branch>`), and run `git worktree prune` and `node scripts/test.mjs clean`. Leave 0 temporary worktrees, 0 merged branches, and 0 orphan warm containers or networks; never touch the local `cronos` stack or its volumes.
-6. Run `gh run list --workflow "Deploy check" --limit 1` until the run for the merge commit passes.
-7. The next morning, check `gh run list --workflow Nightly --limit 1`. A red run makes every pull request run its complete plan: fix it first.
+6. The next morning, check `gh run list --workflow Nightly --limit 1`. A red run makes every pull request run its complete plan: fix it first.
 
 ## Boundaries
 

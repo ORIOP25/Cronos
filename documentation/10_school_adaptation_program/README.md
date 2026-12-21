@@ -184,13 +184,9 @@ Cada resposta volta a ler a conversa inteira. Por isso, uma conversa longa gasta
 Medição da fase 1, a 15 de dezembro de 2026: a conversa principal chegou a 436 mil tokens antes de distribuir as lanes, e gastou metade da fase até aí.
 Medição do grupo 3, a 16 de dezembro de 2026: cinco slices gastaram um pouco mais do que uma janela de uso. O grupo parou a meio até à reposição do limite.
 
-As regras estão em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento:
+Medição do grupo 4 da fase 3, a 21 de dezembro de 2026: 57 minutos e 77 respostas do orquestrador. Cerca de metade dos tokens foi para diffs lidos por inteiro e para respostas que só esperavam ou acompanhavam o CI.
 
-- Limitar cada subagente a **40–50 turnos** e separar Backend, Frontend, E2E e Docs em subagentes dedicados por camada, fechando sempre com uma revisão independente em **Neon High** sobre o diff final completo.
-- Nunca fazer polling com `manage_task`: após lançar um comando em fundo, terminar o turno sem ferramentas e aguardar a notificação reativa.
-- Agrupar chamadas independentes de `read_file` e `edit_file` em paralelo num só turno.
-- Passar briefs compactos com os excertos exatos (`R..`), invariantes e write set, sem obrigar a reler especificações ou WBS de outras áreas.
-- Usar `--compact` no runner (logs completos em `.test-artifacts/`) e `e2e --warm` nas iterações locais de Playwright.
+As regras estão só em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
 
 ## Data or Request Flow
 
@@ -392,7 +388,7 @@ Lê, por esta ordem:
 4. As secções do handover que o documento da fase indica. Pasta: <caminho>
 
 Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false).
-Segue as regras de "Context budget" da skill cronos-plan-execution: máximo de 40–50 turnos por subagente, briefs compactos com excertos exatos, read_file/edit_file em paralelo e nunca faças polling com manage_task.
+Segue as regras de "Context budget" da skill cronos-plan-execution.
 Para ler código, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, subagente research ou invoke_subagent com Model "flash"). Abre tu só as linhas que decidem alguma coisa.
 
 Confirma a passagem da fase anterior e escreve o WBS.
@@ -415,15 +411,11 @@ Lê, por esta ordem:
 4. A descrição do último pull request do grupo anterior: <número>
 Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false). Pasta do handover: <caminho>
 
-Segue a skill cronos-plan-execution, com as regras de "Context budget":
-- Máximo de 40–50 turnos por subagente; separa Backend, Frontend, E2E e Docs em subagentes dedicados por camada.
-- Passa briefs compactos (excertos exatos R.., invariantes, write set e skill da área) sem obrigar a reler especificações de outras áreas.
-- Agrupa read_file e edit_file independentes em paralelo e nunca faças polling com manage_task (espera pela notificação reativa).
-- Usa --compact no runner (logs completos em .test-artifacts/) e e2e --warm nas iterações locais de Playwright.
+Segue a skill cronos-plan-execution, em especial "Context budget" e "Delivery".
 Para ler código e correr testes, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, research ou invoke_subagent com Model "flash").
 Implementa através de subagentes em Helium (com /swarm, modelo Helium; sem /swarm, invoke_subagent com Model "flash" e Workspace "share" ou worktree própria). Nos slices [MOTOR], usa esforço High quando disponível.
 Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e uma revisão independente em Neon High sobre o diff final completo (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
-Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois abre o pull request. Só junta a main com tudo verde.
+Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois entrega cada pull request com node scripts/deliver-pr.mjs.
 Na aceitação local da fase, corre backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>. Se o slice muda esse script, corre-o logo na primeira versão, ao lado da revisão.
 Após cada merge e no fecho do grupo, garante 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs com node scripts/test.mjs clean.
 

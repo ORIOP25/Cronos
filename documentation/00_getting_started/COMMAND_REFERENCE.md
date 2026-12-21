@@ -49,7 +49,7 @@ One reference prevents agents from following stale procedures.
 | Prepare | `node scripts/test.mjs setup --scope all` | Docker on Windows | Builds `cronos-backend-test:local` on Windows, or creates `backend/.venv` elsewhere. Runs `npm ci --ignore-scripts --prefer-offline --no-audit --no-fund` and skips `playwright install chromium` when the matching binary already exists. | Locked dependencies install. |
 | TDD loop | `node scripts/test.mjs fast --scope backend\|frontend\|all [-- args]` | `setup` | None | `backend/tests/unit/` with sockets disabled (`-n 4 --dist=worksteal` for multi-file or `-k` runs; `-n 0` on a single `tests/...` file unless `-n` is passed), and the Vitest `node`, `dom`, and `dom-network` projects. |
 | Backend database tests | `node scripts/test.mjs integration [-- args]` | Docker | Starts a unique test stack on random loopback ports, then removes it. A filtered run on Windows reuses the [warm test stack](#warm-test-stack). | `backend/tests/integration/` with four workers, then `backend/tests/contracts/`. |
-| Backend CI gate | `node scripts/test.mjs critical --scope backend` | PostgreSQL and Redis at the URLs in `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` | Writes `.coverage.*` files in `backend/` | The `unit` and `db` groups of `backend/tests/critical_manifest.json` and their coverage thresholds. |
+| Backend critical tests and coverage | `node scripts/test.mjs critical --scope backend` | Docker on Windows. Elsewhere, PostgreSQL and Redis at the URLs in `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` | On Windows without those URLs, uses the [warm test stack](#warm-test-stack). Elsewhere, writes `.coverage.*` files in `backend/` | The `unit` and `db` groups of `backend/tests/critical_manifest.json` and their coverage thresholds. |
 | Browser journeys | `node scripts/test.mjs e2e [--project <name>] [--warm]` | Clerk test keys and reserved test emails (see below); free port `5174` | Builds images, starts a full test stack on `127.0.0.1:5174`, prepares Clerk test state, then removes the stack. `--warm` (`--reuse-stack`) reuses a local warm stack when the app hash matches. | Playwright projects `public`, `auth`, `app`, `isolated`, `readonly`, `provider`. |
 | Browser journeys of the local changes | `node scripts/test.mjs e2e --changed` | Same as `e2e` | Same as `e2e`; does nothing when the changes need no browser journey | The browser specs that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects for the changes since the branch point of `origin/main`, the same selection that CI runs. |
 | Capacity smoke | `node scripts/test.mjs capacity-smoke` | Same as `e2e` | Same as `e2e` | A 30-second bounded capacity profile. |
@@ -57,6 +57,7 @@ One reference prevents agents from following stale procedures.
 | Timing baseline | `node scripts/test.mjs benchmark --profile fast` | `setup` | Repeats a profile | Median durations only. |
 | Clean warm stacks | `node scripts/test.mjs clean` | Docker | Removes idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks. Keeps the local `cronos` stack and its volumes intact. | No orphan warm containers or networks remain. |
 | Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
+| Deliver a pull request | `node scripts/deliver-pr.mjs --worktree <path> --title <title> --body-file <path>` | `gh` signed in; a clean branch that contains `origin/main` | Pushes, opens or reuses the pull request, squash-merges it, and so deploys to production | CI is green for the merged commit and its `Deploy check` passed. Stops on everything else. |
 | CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
@@ -90,9 +91,8 @@ Locally (never in CI), `node scripts/test.mjs e2e --warm` (alias `--reuse-stack`
 - Run `node scripts/test.mjs clean` to remove idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks without touching the local `cronos` app stack or its volumes.
 - Unfiltered backend runs, `all`, default `e2e` (without `--warm`), and CI always use a disposable environment.
 
-`critical` is designed for CI, where services and credentials come from the workflow.
-On Windows the runner starts pytest inside the test image without the test-stack network.
-Use `integration` for local database proof.
+`critical` uses the services of the environment when a database URL is set, as in CI. On Windows without one, it runs on the warm test stack.
+It is one step of the CI `backend` job. That job also runs Ruff, the Alembic checks, and the audits.
 
 The E2E inputs are `VITE_CLERK_PUBLISHABLE_KEY` (`pk_test_`), `CLERK_SECRET_KEY` (`sk_test_`), `E2E_CLERK_ADMIN_EMAIL`, and `E2E_CLERK_TEACHER_EMAIL`.
 Every email must end with `+clerk_test@example.com`.

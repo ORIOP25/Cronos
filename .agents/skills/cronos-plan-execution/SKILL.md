@@ -67,10 +67,11 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 | Inside a slice | One test file, a `-k` filter, or one E2E scenario. |
 | End of a slice with database changes | `integration` with `-k <area>`. A filtered run skips the infrastructure contracts. |
 | As soon as the slice is committed, beside its review | Each broad proof that the WBS names for the pull request, once, on that commit. Add the unfiltered `integration` run only for a migration or RLS change. When the proof is a real local run, such as `school_acceptance.py`, start that run here, in the background. A script that has only passed unit tests has not been proven. |
-| After the review fixes, before the pull request opens | Format and lint, `tests/unit/test_backend_foundation_contracts.py` for a backend change, the `-k <area>` proofs, and each new or changed browser scenario. |
+| After the review fixes, before the pull request opens | Format and lint, the `-k <area>` proofs, and each new or changed browser scenario. For a backend change also `tests/unit/test_backend_foundation_contracts.py` and `node scripts/test.mjs critical --scope backend`, the test and coverage step of the CI `backend` job. |
 | Full corpus, other areas, and `slow_solver` | The `Nightly` workflow. Do not repeat them locally. CI on the pull request runs the jobs and browser journeys that the [test plan](../../../documentation/08_security_quality/TESTING_AND_CI.md#test-plan) selects. |
 
 - For one backend test file, pass its path relative to `backend/` (e.g. `tests/unit/...`) because the container runs with `/workspace/backend` as `cwd`. Use `-k` only for a filter across files: pytest then loads the whole suite first.
+- A slice that changes a file of `CRITICAL_SOURCES` in `backend/tests/critical_selection.py` registers its new unit test file there and regenerates `critical_manifest.json`. Without it, the coverage gate failed one CI round in phase 3 group 4.
 - Run the `slow_solver` tests locally only to diagnose a failure of the `e2e-runtime` or `slow-solver` CI job, or when the WBS asks for a local measurement. Run that measurement once, in the background, on the final commit of the slice.
 - Give every long local command a time limit, for example `timeout 1200 node scripts/test.mjs ...` in Git Bash. A test that waits on a child process, thread, or future passes a timeout to that wait. A hung child process cost 25 minutes in phase 2 group 1.
 - A pull request job that exceeds its budget in `scripts/ci-budget.mjs` fails. Speed up the slowest step or move the test to the nightly run; never raise the budget.
@@ -84,16 +85,13 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - Never run tests while any agent edits the same worktree. The results are not valid.
 - While a test runs, write the next test or the next unit in another file. Do not wait for a result that does not decide the next step.
 - Run long commands in the background. While they run, review or plan. Do not edit files that the run imports.
-- Pass `--compact` to `node scripts/test.mjs` to keep terminal output concise while full raw logs stay under `.test-artifacts/`. Use `node scripts/test.mjs e2e --warm` when iterating locally on Playwright specs (never in CI).
+- Use `node scripts/test.mjs e2e --warm` when iterating locally on Playwright specs (never in CI).
 
 ## 5. Parallel agents
 
 - One writer per worktree. Start each implementer with worktree isolation.
 - In Antigravity, isolate writers with `workspace: "share"` / `"branch"` or a dedicated `git worktree`. Under `/swarm`, pin exact models (Helium for readers and implementers, Neon for reviewers); without `/swarm`, `invoke_subagent` uses `Model: "flash"` (or `research`) for readers and implementers and `Model: "pro"` or `"inherit"` for reviewers.
 - Run two implementers when two lanes have separate write sets, and at most three. One lane alone is correct when the write sets overlap.
-- Cap every subagent at **40–50 turns**. Split Backend, Frontend, E2E, and Docs into dedicated layer subagents so context stays small and avoids quadratic ($O(N^2)$) token growth, then run a fresh independent **Neon High** review over the full final diff before opening the pull request.
-- Never poll `manage_task` in subagents: when a command runs in the background, end the turn with no tool calls and wait for reactive wakeup. In Antigravity, set `NotificationTimeoutSeconds: 1260` (just above `--timeout-ms 1200000`) when launching `scripts/delegate-opencode.mjs` so mid-run timer wakeups do not waste coordinator context tokens.
-- Batch independent `read_file` and `edit_file` calls in parallel in one turn.
 - Give each implementer one closed, compact brief for its slice:
   - The four mandatory practices of [AGENTS.md](../../../AGENTS.md) and the mandatory area specialist skill.
   - The slice's exact risk excerpts (`R..`) with every number in them (class counts, hours, limits), invariants, write set, and forbidden files, without forcing subagents to re-read whole specs or WBS documents of unrelated areas.
@@ -103,7 +101,13 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
   - For a fixture, a first step: build it, print its size (classes, hours per class, periods), and compare it with the risk row before any assertion is written. Stop with BLOCKED when it differs.
   - "Commit the slice and return, or return BLOCKED with the cause. Do not run full suites. Do not change a limit, budget, threshold, or assertion."
   - Return format: status, commits, the proof record, the names that the next slice needs, and deviations from the spec.
-- Read the returned diff and proof records. Do not rerun a proof that the record shows on the same commit.
+- Read the proof record, the committed diff stat, and only these parts of the diff:
+  - the assertions behind each `R..` row;
+  - every hunk of a migration, of tenant isolation or authentication, and of a hard engine constraint;
+  - the lines that a finding names;
+  - after a rebase with conflicts, `git range-diff`: a rebase can drop a line without a conflict.
+  The full diff belongs to the fresh reviewer. In phase 3 group 4 the coordinator read it too: 90k tokens, read again in 50 answers.
+- Do not rerun a proof that the record shows on the same commit.
 
 ### Context budget
 
@@ -115,8 +119,10 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Helium (or the `flash` / `research` tier).
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent. Run pre-research in parallel with an active implementer or CI (zero wall-clock cost), not serially before the first slice when the WBS already names a small write set.
 - A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
-- Filter command output at the source: failing tests and the last lines, not the full log. Pass `--compact` to `node scripts/test.mjs` locally.
-- Keep subagents under 40–50 turns, batch parallel reads/edits, pass exact excerpts instead of whole unrelated specs, and never poll `manage_task`.
+- Filter command output at the source: failing tests and the last lines, not the full log. Pass `--compact` to `node scripts/test.mjs` locally; the full logs stay under `.test-artifacts/`.
+- Cap every subagent at **40–50 turns**. Split Backend, Frontend, E2E, and Docs into one subagent per layer, and batch independent reads and edits in one turn.
+- Never poll. Put everything that must finish before your next decision into one background command that prints only its result, then end the turn. After a notification, act or end the turn; do not check again. Phase 3 group 4 spent 16 of 77 coordinator answers on waking up to wait again.
+- In Antigravity, set `NotificationTimeoutSeconds: 1260` when you launch `scripts/delegate-opencode.mjs`, just above its 20-minute limit.
 - Give a reviewer the diff, the risk table, and the proof records. The reviewer opens other files only to confirm a finding.
 - In Claude Code, disconnect the connectors that this repository does not use (mail, cloud files, office documents, desktop control) before a group. Their tool lists are read again on every turn of the coordinator and of each agent.
 - Do not leave a large conversation idle for more than one hour and then continue it. Its first answer pays for the whole context again. Start a new conversation.
@@ -126,6 +132,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - Review once per pull request, as soon as its slice is committed, at the same time as its broad proofs. The implementer of the next slice starts meanwhile. Use a fresh reviewer on the whole diff, with the spec risk table and the proof records as the checklist.
 - For migration or schema slices, include a producer-to-consumer cardinality check in the review checklist (confirming the exact rows emitted by downstream consumers against every `UNIQUE` and `FK` constraint) so schema mismatches are caught before the first push.
 - When a multi-layer slice is reviewed in two passes (for example Frontend first, then E2E), the second independent review focuses on the fix diff plus the new layer diff while still verifying cross-layer boundaries referenced by the new layer, rather than re-reading unrelated already-reviewed files.
+- Use two reviewers at the same time for an engine slice or a diff above about 2 500 lines. Give both the whole diff stat and the whole risk table, split the `R..` rows and files between them, and name one owner for the invariants that cross files (snapshot, fingerprint, validator, model). A reviewer that times out is resumed; an empty reply is never "no findings".
 - Fix every confirmed finding with a failing test first. Make the fix in the branch of its slice, then rebase the next slice onto it.
 
 ## 7. Delivery
@@ -134,8 +141,7 @@ One slice is one pull request. It must be safe in production without the next on
 Push a pull request only when it is complete: code, tests, the E2E proof that the WBS names, the documentation, and the review fixes.
 One complete push gives one CI cycle. Each later push repeats the planned CI.
 
-- Follow the delivery loop in `cronos-infra` for each pull request.
-- When watching CI or `Deploy check`, silence the repetitive refresh output so it does not bloat the orchestrator context — `(PowerShell)`: `gh pr checks <n> --watch --interval 30 > $null; $code = $LASTEXITCODE; gh pr checks <n>; exit $code` (and `gh run watch <id> --interval 30 --exit-status > $null; $code = $LASTEXITCODE; gh run view <id>; exit $code`).
+- Deliver with `node scripts/deliver-pr.mjs`, once, in the background. It takes the branch from the push to the `Deploy check`. The [delivery loop](../cronos-infra/SKILL.md#delivery-loop) of `cronos-infra` says what it checks and what stays with you.
 - Do not wait idle for CI. While one pull request is in CI, review the next slice.
 - After a squash merge, move the next slice onto `main` without the old commits: `git rebase --onto origin/main <previous-branch> <next-branch>`. Then open its pull request.
 - Open a pull request only from a branch on the current `main`. A pull request on top of an unmerged one repeats its CI.
@@ -172,4 +178,5 @@ These caused past features to take three to nine hours:
 - Leaving temporary worktrees, merged local branches, or orphan `cronos-test-warm-*` / `cronos-e2e-warm-*` stacks behind after merge.
 - A scale fixture built below the load of its risk row, found by the review: in phase 2 group 1 it cost 45 of 95 minutes and about 13% of the tokens.
 - A new fixer agent for each review, or a fixer that reran broad suites: the fixes cost more than the implementation.
-- Polling `manage_task`, reading files sequentially, skipping `--compact`, or stuffing a multi-layer feature into one >50-turn subagent.
+- One multi-layer feature in one subagent of more than 50 turns, or a coordinator that polls.
+- A hung test run again with a longer limit: seven waits on one forgotten commit cost 22 minutes in phase 3 group 4.

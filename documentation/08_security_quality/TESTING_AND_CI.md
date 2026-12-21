@@ -149,7 +149,7 @@ The first values are provisional: recalibrate them, only downwards, after 10 run
 
 ### Minutes report
 
-`node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
+`node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute, reruns included, Dependabot update jobs excluded because GitHub does not bill them), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
 
 ### Rules for new tests
 

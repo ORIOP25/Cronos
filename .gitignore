@@ -47,3 +47,6 @@ Thumbs.db
 
 # --- Local documents ---
 *.docx
+
+# --- Agent run briefs, reports and logs ---
+.agents/ai-orchestration/

@@ -8,12 +8,14 @@ import test from 'node:test'
 import {
   buildExecutorPrompt,
   buildOpencodeArgs,
+  committedDiffStat,
   countNewCommits,
   extractSessionAndReply,
   formatReport,
   LEAF_EXECUTOR_DIRECTIVE,
   parseArgs,
   quoteForShell,
+  summarizeEvents,
 } from './delegate-opencode.mjs'
 
 const SCRIPT_PATH = new URL('./delegate-opencode.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
@@ -88,6 +90,39 @@ test('countNewCommits reports unknown when HEAD is unavailable before or after',
   assert.equal(countNewCommits('C:/repo/wt', '(unavailable)', head), 'unknown')
   assert.equal(countNewCommits('C:/repo/wt', head, '(unavailable)'), 'unknown')
   assert.equal(countNewCommits('C:/repo/wt', head, head), 0)
+})
+
+test('committedDiffStat shows what the executor committed, with a clean working tree', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'delegate-stat-'))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' }).trim()
+  try {
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'base')
+    const before = git('rev-parse', 'HEAD')
+    writeFileSync(join(repo, 'new-file.txt'), 'one\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'change')
+    const after = git('rev-parse', 'HEAD')
+    assert.match(committedDiffStat(repo, before, after), /new-file\.txt\s+\|\s+1 \+/)
+    assert.equal(committedDiffStat(repo, after, after), '')
+    assert.equal(committedDiffStat(repo, '(unavailable)', after), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('summarizeEvents counts steps and peak context, and splits tool time from model time', () => {
+  const events = [
+    { type: 'step_start', timestamp: 0 },
+    // Two parallel tools count once: 10 s to 40 s.
+    { type: 'tool_use', timestamp: 40_000, part: { state: { time: { start: 10_000, end: 30_000 } } } },
+    { type: 'tool_use', timestamp: 40_000, part: { state: { time: { start: 20_000, end: 40_000 } } } },
+    { type: 'step_finish', timestamp: 60_000, part: { tokens: { total: 90_000 } } },
+    { type: 'step_finish', timestamp: 90_000, part: { tokens: { total: 70_000 } } },
+  ]
+  const raw = ['not json', '{broken', ...events.map((event) => JSON.stringify(event))].join('\n')
+  assert.equal(summarizeEvents(raw), '2 steps, peak context 90k, model 1.0 min, tools 0.5 min')
+  assert.equal(summarizeEvents('plain text'), 'unavailable')
 })
 
 test('extractSessionAndReply parses JSONL events and preserves last text reply', () => {
@@ -207,6 +242,12 @@ function writeFakeOpencode(tempDir, jsBody) {
   chmodSync(shFile, 0o755)
   return shFile
 }
+
+test('the leaf directive names the denied cmdlets, forbids installs and stops hung reruns', () => {
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /Get-Content/)
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /npm install/)
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /hangs/)
+})
 
 test('buildExecutorPrompt prepends leaf-executor directive without dropping brief content', () => {
   const prompt = buildExecutorPrompt('# Slice S5\nImplement W01.')
