@@ -24,10 +24,15 @@ class Period:
     timezone_name: str
     start_utc: datetime
     end_utc: datetime
+    building_id: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.school_date) is not date:
             raise ValueError("Period school date must be a date.")
+        if self.building_id is not None and (
+            type(self.building_id) is not int or self.building_id <= 0
+        ):
+            raise ValueError("Period building ID must be a positive integer when present.")
         if any(
             type(value) is not time or value.tzinfo is not None or value.second or value.microsecond
             for value in (self.start_local, self.end_local)
@@ -76,7 +81,11 @@ def _unambiguous_utc(day: date, local_time: time, zone: ZoneInfo) -> datetime:
 
 
 def normalize_period(
-    school_date: date, start_local: time, end_local: time, timezone_name: str
+    school_date: date,
+    start_local: time,
+    end_local: time,
+    timezone_name: str,
+    building_id: int | None = None,
 ) -> Period:
     if type(school_date) is not date:
         raise ValueError("school_date must be a date.")
@@ -95,7 +104,9 @@ def normalize_period(
     end_utc = _unambiguous_utc(school_date, end_local, zone)
     if end_utc <= start_utc:
         raise ValueError("Physical period duration must be positive.")
-    return Period(school_date, start_local, end_local, timezone_name, start_utc, end_utc)
+    return Period(
+        school_date, start_local, end_local, timezone_name, start_utc, end_utc, building_id
+    )
 
 
 def grid_dates(first: date, last: date, weekdays: set[int]) -> tuple[date, ...]:

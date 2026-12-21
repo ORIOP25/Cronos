@@ -24,9 +24,15 @@ from app.scheduler.domain.candidate import (
     continuous_break_minutes,
     incomplete_class_ids,
 )
+from app.scheduler.domain.capacity import period_in_building, rooms_for
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
+from app.scheduler.domain.travel import (
+    building_switches,
+    day_travel_violation,
+    travel_occupied_options,
+)
 
-VALIDATOR_VERSION = "v10"
+VALIDATOR_VERSION = "v11"
 
 
 class ValidationViolationCode(StrEnum):
@@ -54,6 +60,7 @@ class ValidationViolationCode(StrEnum):
     LUNCH_BREAK_VIOLATION = "LUNCH_BREAK_VIOLATION"
     TEACHER_PRESENCE_VIOLATION = "TEACHER_PRESENCE_VIOLATION"
     PRECEDENCE_VIOLATION = "PRECEDENCE_VIOLATION"
+    TRAVEL_VIOLATION = "TRAVEL_VIOLATION"
 
 
 @dataclass(frozen=True)
@@ -327,6 +334,10 @@ def _local_minutes(value) -> int:
     return value.hour * 60 + value.minute
 
 
+def _free_interval(intervals: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return all(not (left < end and start < right) for left, right in intervals)
+
+
 def _check_lunch(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
@@ -334,15 +345,18 @@ def _check_lunch(
 ) -> None:
     """Reject any class or teacher without a continuous break inside the window.
 
-    A teacher whose presence rule dispenses the lunch break, or who chose their own
-    lunch for that day (W08), is exempt; classes always keep the school lunch rule
-    (D06).
+    A teacher whose presence rule dispenses the lunch break is exempt. A teacher
+    who chose their own lunch for that day (W08) keeps that break whole: on a
+    travel day the chosen interval must stay clear of lessons and of one travel
+    placement. Travel may happen before or after lunch (F3-R03). Classes always
+    keep the school lunch rule (D06).
     """
     rule = snapshot.lunch_rule
     if rule is None:
         return
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     occupied: dict[tuple[str, int, date], list[tuple[int, int]]] = defaultdict(list)
+    teacher_lessons: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
@@ -355,10 +369,32 @@ def _check_lunch(
         for class_id in assignment.class_ids:
             occupied[("class", class_id, lesson.period.school_date)].append(interval)
         occupied[("teacher", teacher_id, lesson.period.school_date)].append(interval)
+        teacher_lessons[(teacher_id, lesson.period.school_date)].append(lesson)
     for (resource_type, resource_id, school_date), intervals in sorted(occupied.items()):
-        if resource_type == "teacher" and snapshot.lunch_waived(resource_id, school_date):
-            continue
-        if continuous_break_minutes(intervals, rule) < rule.minimum_minutes:
+        if resource_type == "teacher":
+            if resource_id in snapshot.lunch_dispensed_teacher_ids:
+                continue
+            lessons = teacher_lessons[(resource_id, school_date)]
+            options = travel_occupied_options(snapshot, lessons)
+            if (resource_id, school_date) in snapshot.teacher_lunch_days:
+                own = snapshot.teacher_lunch_intervals(resource_id, school_date)
+                ok = (
+                    not own
+                    or not building_switches(snapshot, lessons)
+                    or any(
+                        _free_interval(intervals, start, end)
+                        and any(_free_interval(option, start, end) for option in options)
+                        for start, end in own
+                    )
+                )
+            else:
+                ok = any(
+                    continuous_break_minutes(intervals + list(option), rule) >= rule.minimum_minutes
+                    for option in options
+                )
+        else:
+            ok = continuous_break_minutes(intervals, rule) >= rule.minimum_minutes
+        if not ok:
             violations.append(
                 ValidationViolation(
                     ValidationViolationCode.LUNCH_BREAK_VIOLATION,
@@ -384,7 +420,7 @@ def _check_teacher_presence(
         return
     rules = {row.teacher_id: row for row in snapshot.teacher_presence}
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    by_teacher_day: dict[tuple[int, date], list[PresenceLesson]] = defaultdict(list)
+    scheduled_by_teacher_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
@@ -392,28 +428,31 @@ def _check_teacher_presence(
         teacher_id = _teacher_for(lesson, assignment)
         if teacher_id not in rules:
             continue
-        by_teacher_day[(teacher_id, lesson.period.school_date)].append(
-            PresenceLesson(
-                start_minute=_local_minutes(lesson.period.start_local),
-                end_minute=_local_minutes(lesson.period.end_local),
-                protected=lesson.lesson_id in protected_ids,
-            )
-        )
+        scheduled_by_teacher_day[(teacher_id, lesson.period.school_date)].append(lesson)
     slots_by_weekday: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for slot in snapshot.grid_slots:
         slots_by_weekday[slot.day_of_week].append(
             (_local_minutes(slot.start_local), _local_minutes(slot.end_local))
         )
-    for (teacher_id, school_date), lessons in sorted(
-        by_teacher_day.items(), key=lambda item: (item[0][0], item[0][1])
+    for (teacher_id, school_date), scheduled in sorted(
+        scheduled_by_teacher_day.items(), key=lambda item: (item[0][0], item[0][1])
     ):
         rule = rules[teacher_id]
+        lessons = [
+            PresenceLesson(
+                start_minute=_local_minutes(lesson.period.start_local),
+                end_minute=_local_minutes(lesson.period.end_local),
+                protected=lesson.lesson_id in protected_ids,
+            )
+            for lesson in scheduled
+        ]
         if not teacher_day_complies(
             lessons,
             rule,
             lunch_rule=snapshot.lunch_rule,
             grid_slots=slots_by_weekday.get(school_date.weekday(), ()),
             own_lunch=snapshot.teacher_lunch_intervals(teacher_id, school_date),
+            extra_occupied_options=travel_occupied_options(snapshot, scheduled),
         ):
             violations.append(
                 ValidationViolation(
@@ -559,7 +598,9 @@ def lesson_violations(
                 lesson_id=lesson.lesson_id,
             )
         )
-    if lesson.lesson_id not in protected_ids and lesson.room_id not in assignment.eligible_room_ids:
+    if lesson.lesson_id not in protected_ids and lesson.room_id not in rooms_for(
+        snapshot, assignment, lesson.period
+    ):
         violations.append(
             ValidationViolation(
                 ValidationViolationCode.INELIGIBLE_ROOM,
@@ -592,7 +633,9 @@ def lesson_violations(
                 lesson_id=lesson.lesson_id,
             )
         )
-    if not any(slot.matches(lesson.period) for slot in snapshot.grid_slots):
+    if not any(slot.matches(lesson.period) for slot in snapshot.grid_slots) or not (
+        period_in_building(snapshot, assignment, lesson.period)
+    ):
         violations.append(
             ValidationViolation(
                 ValidationViolationCode.NOT_IN_GRID,
@@ -686,6 +729,34 @@ def _check_precedences(
                         lesson_id=lesson.lesson_id,
                     )
                 )
+
+
+def _check_travel(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    violations: list[ValidationViolation],
+) -> None:
+    """Reject a teacher day with more than one building switch or a short travel gap."""
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    by_teacher_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        assignment = assignments.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        by_teacher_day[(_teacher_for(lesson, assignment), lesson.period.school_date)].append(lesson)
+    for (teacher_id, _school_date), lessons in sorted(
+        by_teacher_day.items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        reason = day_travel_violation(snapshot, lessons)
+        if reason is not None:
+            violations.append(
+                ValidationViolation(
+                    ValidationViolationCode.TRAVEL_VIOLATION,
+                    reason,
+                    resource_type="teacher",
+                    resource_id=teacher_id,
+                )
+            )
 
 
 def validate_candidate(
@@ -819,6 +890,7 @@ def validate_candidate(
     _check_precedences(snapshot, candidate, protected_ids, violations)
     _check_lunch(snapshot, candidate, violations)
     _check_teacher_presence(snapshot, candidate, protected_ids, violations)
+    _check_travel(snapshot, candidate, violations)
 
     credited_minutes = {
         assignment.assignment_id: sum(

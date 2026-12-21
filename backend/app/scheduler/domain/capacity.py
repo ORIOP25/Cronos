@@ -112,16 +112,66 @@ def _overlaps(period: Period, other: Period) -> bool:
 
 
 def canonical_periods(periods: tuple[Period, ...]) -> tuple[Period, ...]:
-    """Chronological order with duplicate UTC intervals collapsed."""
+    """Chronological order with duplicate UTC intervals collapsed per building."""
     seen: set[tuple] = set()
     canonical = []
-    for period in sorted(periods, key=lambda row: (row.start_utc, row.end_utc)):
-        key = (period.start_utc, period.end_utc)
+    for period in sorted(
+        periods,
+        key=lambda row: (
+            row.start_utc,
+            row.end_utc,
+            row.building_id is not None,
+            row.building_id or 0,
+        ),
+    ):
+        key = (period.start_utc, period.end_utc, period.building_id)
         if key in seen:
             continue
         seen.add(key)
         canonical.append(period)
     return tuple(canonical)
+
+
+def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> bool:
+    """True when the period belongs to the class building on the date (W16).
+
+    A joint unit only accepts a period when all its classes are in the same
+    building (F3-D11). A period without a building is only legacy when the grid
+    carries no buildings; a building-tagged grid requires the period's building.
+    """
+    buildings = {
+        snapshot.class_building_on(class_id, period.school_date)
+        for class_id in assignment.class_ids
+    }
+    if None in buildings:
+        return True
+    if len(buildings) > 1:
+        return False
+    grid_building = snapshot.grid_building_for_class_on(assignment.class_ids[0], period.school_date)
+    if grid_building is None:
+        return True
+    if period.building_id is not None:
+        return period.building_id == grid_building
+    return not any(slot.building_id is not None for slot in snapshot.grid_slots)
+
+
+def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:
+    """Eligible rooms of the assignment in the class building on the date (W17)."""
+    buildings = {
+        snapshot.class_building_on(class_id, period.school_date)
+        for class_id in assignment.class_ids
+    }
+    known = {building_id for building_id in buildings if building_id is not None}
+    if len(known) > 1:
+        return frozenset()
+    if None in buildings or not known or not snapshot.room_building:
+        return assignment.eligible_room_ids
+    building_id = next(iter(known))
+    return frozenset(
+        room_id
+        for room_id in assignment.eligible_room_ids
+        if snapshot.room_building.get(room_id) == building_id
+    )
 
 
 def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:
@@ -199,7 +249,7 @@ def available_rooms(
     """Rooms of an assignment that are concrete, eligible and still free."""
     return tuple(
         room_id
-        for room_id in sorted(assignment.eligible_room_ids)
+        for room_id in sorted(rooms_for(snapshot, assignment, period))
         if room_free(snapshot, room_id, period)
     )
 
@@ -258,9 +308,11 @@ def eligible_periods(
             )
             or is_physically_protected(snapshot, period)
             or not any(slot.matches(period) for slot in snapshot.grid_slots)
+            or not period_in_building(snapshot, assignment, period)
             or _is_unavailable(snapshot, assignment, period)
             or not any(
-                room_free(snapshot, room_id, period) for room_id in assignment.eligible_room_ids
+                room_free(snapshot, room_id, period)
+                for room_id in rooms_for(snapshot, assignment, period)
             )
             or any(
                 _overlaps(period, occupied)

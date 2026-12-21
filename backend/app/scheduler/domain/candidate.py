@@ -146,6 +146,7 @@ class TeacherPresenceRule:
 
 
 LESSON_IDENTITY_STRIDE = 1_000_000
+DEFAULT_TRAVEL_MINUTES = 30
 
 
 def allocate_lesson_identity(assignment_id: int, rank: int, used: set[int]) -> int:
@@ -493,6 +494,7 @@ class GridSlot:
     day_of_week: int
     start_local: time
     end_local: time
+    building_id: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.day_of_week) is not int or not 0 <= self.day_of_week <= 6:
@@ -501,6 +503,10 @@ class GridSlot:
         _minute(self.end_local, "end_local")
         if self.start_local >= self.end_local:
             raise ValueError("A grid slot must have a positive local duration.")
+        if self.building_id is not None and (
+            type(self.building_id) is not int or self.building_id <= 0
+        ):
+            raise ValueError("Grid slot building ID must be a positive integer when present.")
 
     @property
     def duration_minutes(self) -> int:
@@ -511,6 +517,11 @@ class GridSlot:
             self.day_of_week == period.school_date.weekday()
             and self.start_local == period.start_local
             and self.end_local == period.end_local
+            and (
+                self.building_id is None
+                or period.building_id is None
+                or self.building_id == period.building_id
+            )
         )
 
 
@@ -638,6 +649,43 @@ class ScheduledLesson:
 
 
 @dataclass(frozen=True)
+class ClassBuildingDayRule:
+    """A class attends another building on one weekday inside a date range (F3-D08)."""
+
+    class_id: int
+    weekday: int
+    building_id: int
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("class_id", "building_id"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+        if type(self.weekday) is not int or not 0 <= self.weekday <= 6:
+            raise ValueError("Building day weekdays must be numbers from 0 to 6.")
+        for name in ("valid_from", "valid_until"):
+            value = getattr(self, name)
+            if value is not None and type(value) is not date:
+                raise ValueError(f"{name} must be a date when present.")
+        if (
+            self.valid_from is not None
+            and self.valid_until is not None
+            and self.valid_until < self.valid_from
+        ):
+            raise ValueError("A building day range must end on or after its start.")
+
+
+def _validate_building_map(values: Mapping[int, int], name: str) -> None:
+    if any(
+        type(key) is not int or key <= 0 or type(value) is not int or value <= 0
+        for key, value in values.items()
+    ):
+        raise ValueError(f"{name} must map positive integer identifiers.")
+
+
+@dataclass(frozen=True)
 class PlanningSnapshot:
     strategy: SchedulingStrategy
     origin: date
@@ -674,6 +722,12 @@ class PlanningSnapshot:
     teacher_lunch_blocks: tuple[Unavailability, ...] = ()
     # Teachers whose assignments stay in the snapshot for history but are not scheduled (W01).
     inactive_teacher_ids: frozenset[int] = frozenset()
+    # Buildings (W16): empty defaults keep single-building snapshots identical (F3-I08).
+    class_building_ids: Mapping[int, int] = field(default_factory=dict)
+    class_building_days: tuple[ClassBuildingDayRule, ...] = ()
+    room_building: Mapping[int, int] = field(default_factory=dict)
+    building_grid: Mapping[int, int] = field(default_factory=dict)
+    travel_minutes: int = DEFAULT_TRAVEL_MINUTES
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -779,6 +833,15 @@ class PlanningSnapshot:
             for teacher_id, day in self.teacher_lunch_days
         ):
             raise ValueError("Teacher lunch days must be (teacher ID, date) pairs.")
+        _validate_building_map(self.class_building_ids, "Class building IDs")
+        _validate_building_map(self.room_building, "Room buildings")
+        _validate_building_map(self.building_grid, "Building grids")
+        if type(self.class_building_days) is not tuple or any(
+            type(row) is not ClassBuildingDayRule for row in self.class_building_days
+        ):
+            raise ValueError("Class building days must be a tuple of ClassBuildingDayRule values.")
+        if type(self.travel_minutes) is not int or self.travel_minutes < 0:
+            raise ValueError("Travel minutes must be a nonnegative integer.")
         claim_ids = {claim_id for claim_id, _ in self.open_debt_minutes.items()}
         if claim_ids != set(self.claim_assignments):
             raise ValueError("Every open debt claim needs its assignment.")
@@ -806,6 +869,12 @@ class PlanningSnapshot:
         object.__setattr__(self, "reserved_lesson_ids", frozenset(self.reserved_lesson_ids))
         object.__setattr__(self, "inactive_teacher_ids", frozenset(self.inactive_teacher_ids))
         object.__setattr__(self, "teacher_presence", tuple(self.teacher_presence))
+        object.__setattr__(
+            self, "class_building_ids", MappingProxyType(dict(self.class_building_ids))
+        )
+        object.__setattr__(self, "class_building_days", tuple(self.class_building_days))
+        object.__setattr__(self, "room_building", MappingProxyType(dict(self.room_building)))
+        object.__setattr__(self, "building_grid", MappingProxyType(dict(self.building_grid)))
         object.__setattr__(
             self,
             "class_blocked_dates",
@@ -857,6 +926,35 @@ class PlanningSnapshot:
         return (teacher_id, school_date) in self.teacher_lunch_days or (
             teacher_id in self.lunch_dispensed_teacher_ids
         )
+
+    def class_building_on(self, class_id: int, day: date) -> int | None:
+        """Building of a class on a date: the active day rule, else its default (F3-D08)."""
+        for rule in self.class_building_days:
+            if (
+                rule.class_id == class_id
+                and rule.weekday == day.weekday()
+                and (rule.valid_from is None or rule.valid_from <= day)
+                and (rule.valid_until is None or day <= rule.valid_until)
+            ):
+                return rule.building_id
+        return self.class_building_ids.get(class_id)
+
+    def grid_building_for_class_on(self, class_id: int, day: date) -> int | None:
+        """Building whose grid the class follows on the date.
+
+        An exterior venue without its own grid uses its home building's grid (F3-D05).
+        """
+        building_id = self.class_building_on(class_id, day)
+        if building_id is None:
+            return None
+        if building_id in self.building_grid:
+            return self.building_grid[building_id]
+        if not self.building_grid:
+            return building_id
+        home = self.class_building_ids.get(class_id)
+        if home is None:
+            return building_id
+        return self.building_grid.get(home, home)
 
     def blocked_on(self, class_id: int, school_date: date) -> bool:
         """True when the school or this class has no lessons on the date."""
