@@ -15,6 +15,7 @@ from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.diagnostics import diagnose_protected_availability
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -925,6 +926,15 @@ async def test_lessons_already_given_this_week_count_for_the_teacher_maxima(db_s
         ("TEACHER_DAYS", {"max_days": 2}),
     ):
         await _add_rule(db_session, seed.organization.id, [teacher], kind=kind, params=params)
+    settings = await db_session.scalar(
+        select(models.OrganizationGridSettings).where(
+            models.OrganizationGridSettings.organization_id == seed.organization.id
+        )
+    )
+    if settings is None:
+        settings = models.OrganizationGridSettings(organization_id=seed.organization.id)
+        db_session.add(settings)
+    settings.class_max_week_minutes = 600
     lesson = await db_session.scalar(
         select(SchedulerLessonV1).where(
             SchedulerLessonV1.organization_id == seed.organization.id,
@@ -951,3 +961,4 @@ async def test_lessons_already_given_this_week_count_for_the_teacher_maxima(db_s
     week = [limit for limit in rules.teacher_limits if PAST + timedelta(days=1) in limit.days]
     assert {(limit.max_minutes, limit.max_days) for limit in week} == {(50, None), (None, 1)}
     assert all(PAST not in limit.days for limit in week if limit.max_days is not None)
+    assert rules.class_hours.given == ((seed.class_.id, *iso_week_of(PAST), 50),)

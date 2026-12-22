@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from fractions import Fraction
 from functools import partial
@@ -1397,8 +1397,6 @@ class _SubstituteWeekContext:
     constraint_date_timeslots: Mapping[int, frozenset[tuple[date, int]]]
     published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
-    # teacher -> (class ids, date, minutes) of each lesson of the week (W11).
-    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int], ...]]
     school_rules: tuple[SchoolRule, ...]
     has_buildings: bool
     class_building_ids: Mapping[int, int]
@@ -1406,6 +1404,10 @@ class _SubstituteWeekContext:
     # id -> (grid version, start, end), and (grid version, weekday, start, end) -> id.
     timeslot_keys: Mapping[int, tuple[int | None, time, time]]
     timeslot_by_key: Mapping[tuple[int | None, int, time, time], int]
+    # teacher -> (class ids, date, minutes) of each lesson of the week (W11).
+    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int], ...]] = field(
+        default_factory=dict
+    )
 
     def rule_effects(
         self, rules: Iterable[SchoolRule], lesson: LessonScope, dates: tuple[date, ...]

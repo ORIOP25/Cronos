@@ -79,6 +79,7 @@ from app.scheduler.domain.role_capacity import (
     ProtectedRoleSlot,
     TeacherMeeting,
     TeacherRole,
+    iso_week_of,
 )
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind
@@ -621,6 +622,19 @@ async def _load_substitute_lessons(
         )
         for (teacher_id, day, start, end), classes in lessons.items()
     ]
+
+
+def _class_week_minutes(
+    given: Sequence[tuple[int, tuple[int, ...], date, int]], *, since: tuple[int, int]
+) -> tuple[tuple[int, int, int, int], ...]:
+    """Minutes each class already had in the ISO weeks still being planned."""
+    minutes: Counter[tuple[int, int, int]] = Counter()
+    for _, class_ids, day, length in given:
+        week = iso_week_of(day)
+        if week >= since:
+            for class_id in class_ids:
+                minutes[(class_id, *week)] += length
+    return tuple(sorted((*key, value) for key, value in minutes.items()))
 
 
 async def _load_operational_reservations(
@@ -2337,9 +2351,11 @@ async def _load_baseline(
             retired_ids=unresolved,
         )
         limits = school_rules.teacher_limits if school_rules else ()
+        hours = school_rules.class_hours if school_rules else None
+        capped = hours is not None and hours.max_week_minutes is not None
         untaught = (
             await _untaught_stable_keys(db, organization_id, school_year_id, active_version)
-            if limits
+            if limits or capped
             else set()
         )
         # History is copied into the proposal after search. Its future physical
@@ -2367,9 +2383,15 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
-        if limits:
+        if limits or capped:
             given += await _load_substitute_lessons(db, organization_id, school_year_id)
             school_rules = replace(school_rules, teacher_limits=remaining_limits(limits, given))
+        if capped:
+            today = iso_week_of(now_utc.astimezone(zone).date())
+            school_rules = replace(
+                school_rules,
+                class_hours=replace(hours, given=_class_week_minutes(given, since=today)),
+            )
         keep = partial(
             _without_released_lessons,
             assignments=assignments,

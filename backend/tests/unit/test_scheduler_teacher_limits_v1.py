@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
@@ -19,10 +19,11 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
     validate_candidate,
+    week_violations,
 )
 from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
 from app.scheduler.domain.projection import ModuleRequirement
-from app.scheduler.domain.role_capacity import TeacherRole
+from app.scheduler.domain.role_capacity import TeacherRole, iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet, TeacherWeekLimit
 from app.scheduler.domain.rule_shortfalls import rule_shortfalls
 from app.scheduler.domain.school_rules import (
@@ -441,3 +442,32 @@ def test_an_update_reports_no_week_that_is_already_over() -> None:
     candidate = _recover(snapshot, periods)
 
     assert [row.missing_minutes for row in rule_shortfalls(snapshot, candidate)] == [120]
+
+
+@ROUTES
+def test_hours_a_class_already_had_count_for_its_week_limit(build) -> None:
+    """8 of the 10 hours given by Wednesday leave 2 in this week and 10 in the next."""
+    snapshot, periods = _school({1: [(SHARED, 12)]}, None, weeks=2)
+    hours = ClassHourRules(max_week_minutes=600, given=((1, *iso_week_of(MONDAY), 480),))
+    wednesday = datetime.combine(WEDNESDAY, time(0), tzinfo=UTC)
+    snapshot = replace(_with(snapshot, periods, hours=hours), now_utc=wednesday)
+
+    candidate = build(snapshot, periods)
+
+    weeks = Counter()
+    for lesson in candidate.lessons:
+        weeks[iso_week_of(lesson.period.school_date)] += lesson.period.duration_minutes
+    assert sorted(weeks.values()) == [120, 600]
+
+
+def test_the_hours_already_had_break_the_week_limit_and_survive_serialization() -> None:
+    hours = ClassHourRules(max_week_minutes=600, given=((1, *iso_week_of(MONDAY), 480),))
+    snapshot, periods = _school({1: [(SHARED, 3)]}, None, weeks=1)
+    snapshot = _with(snapshot, periods, hours=hours)
+    lessons = _partial(
+        replace(snapshot, school_rules=_translate([], hours=ClassHourRules())), periods
+    ).lessons
+
+    assert [row.code.value for row in week_violations(snapshot, 1, lessons)] == ["CLASS_HOUR_LIMIT"]
+    assert ClassHourRules.from_dict(hours.to_dict()) == hours
+    assert "given" not in ClassHourRules(max_week_minutes=600).to_dict()
