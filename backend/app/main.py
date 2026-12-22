@@ -26,6 +26,7 @@ from app.core.logging import safe_exception_frames, setup_logging
 from app.core.ratelimit import FailClosedSlowAPIMiddleware, limiter
 from app.db.database import SessionLocal, engine_async
 from app.middleware.request_body_limit import RequestBodyLimitMiddleware
+from app.scheduler.domain.school_rules import SchoolRuleError
 from app.scheduler.infrastructure.operations import OperationsError
 
 # ==========================================
@@ -276,6 +277,15 @@ async def http_error_handler(request: Request, exc: HTTPException):
     )
 
 
+def _validation_code(exc: RequestValidationError) -> str:
+    """A broken school rule keeps the stable code of the domain."""
+    for item in exc.errors():
+        cause = item.get("ctx", {}).get("error")
+        if isinstance(cause, SchoolRuleError):
+            return f"SCHOOL_RULE_{cause.code}"
+    return "validation_error"
+
+
 @app.exception_handler(RequestValidationError)
 async def request_validation_error_handler(request: Request, exc: RequestValidationError):
     fields = {}
@@ -289,7 +299,7 @@ async def request_validation_error_handler(request: Request, exc: RequestValidat
     return _error_response(
         request,
         status_code=422,
-        code="validation_error",
+        code=_validation_code(exc),
         fields=fields,
     )
 

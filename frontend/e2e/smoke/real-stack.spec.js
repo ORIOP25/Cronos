@@ -63,6 +63,7 @@ test.describe('Real stack smoke', () => {
       '/members',
       '/subjects',
       '/rooms',
+      '/school-rules',
       '/config',
     ]) {
       await clickSidebarRoute(page, path)

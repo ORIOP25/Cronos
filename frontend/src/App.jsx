@@ -18,6 +18,7 @@ const Members = lazy(() => import('./pages/Members'))
 const Rooms = lazy(() => import('./pages/Rooms'))
 const Subjects = lazy(() => import('./pages/Subjects'))
 const SchoolConfig = lazy(() => import('./pages/SchoolConfig'))
+const SchoolRules = lazy(() => import('./pages/SchoolRules'))
 const Schedules = lazy(() => import('./pages/Schedules'))
 const Progression = lazy(() => import('./pages/Progression'))
 const Occurrences = lazy(() => import('./pages/Occurrences'))
@@ -130,6 +131,7 @@ function App() {
               <Route path="courses/:courseId/classes/:classId" element={<ClassDetails />} />
               <Route path="courses/:courseId/classes/:classId/subjects" element={<ClassSubjects />} />
               <Route path="config" element={<SchoolConfig />} />
+              <Route path="school-rules" element={<SchoolRules />} />
               <Route path="schedules" element={<Schedules />} />
               <Route path="progression" element={<Progression />} />
               <Route path="absences" element={<Occurrences />} />

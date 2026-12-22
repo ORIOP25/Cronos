@@ -6,6 +6,7 @@ import {
   cilCheckCircle,
   cilEducation,
   cilLibrary,
+  cilList,
   cilPeople,
   cilRoom,
   cilSettings,
@@ -26,6 +27,7 @@ export const ADMIN_NAVIGATION = Object.freeze([
   { path: '/subjects', label: 'Disciplinas', icon: cilLibrary },
   { section: 'Escola' },
   { path: '/rooms', label: 'Salas', icon: cilRoom },
+  { path: '/school-rules', label: 'Regras', icon: cilList },
   { path: '/config', label: 'Configuração', icon: cilSettings },
 ])
 

@@ -24,6 +24,7 @@ Disallow: /config
 Disallow: /schedules
 Disallow: /absences
 Disallow: /lesson-approvals
+Disallow: /school-rules
 Disallow: /my-progress
 Disallow: /my-availability
 Disallow: /foundation

@@ -209,6 +209,23 @@ The class update takes `building_id` and `director_teacher_id`; the course updat
 Creating or changing a meeting that withdraws published lessons needs the `confirmation_fingerprint` of the preview, otherwise it returns `409`; a changed set of lessons also returns `409`.
 The week of roles is calculated on reading: protected blocks, meetings, then the hours of the other roles in free blocks.
 
+### School rules
+
+| Method | Route | Access |
+| :--- | :--- | :--- |
+| `GET` / `POST` | `/api/v1/school-rules` | Admin; the list includes ended and switched off rules |
+| `PUT` / `DELETE` | `/api/v1/school-rules/{rule_id}` | Admin; `PUT` replaces the whole rule |
+| `PATCH` | `/api/v1/school-rules/{rule_id}/status` | Admin; `ACTIVE`, `OFF` or `TO_CONFIRM` |
+| `POST` | `/api/v1/school-rules/preview` | Admin; writes nothing; optional `rule_id` of the rule being edited |
+
+The accepted kinds are the keys of `TRANSLATORS` in [rule_translation.py](../../backend/app/scheduler/infrastructure/rule_translation.py); an invalid rule returns `422` with a `SCHOOL_RULE_*` code.
+A target of another school, or a new target that is archived or inactive, returns `404`.
+A rule that lost a target reads as `TO_CONFIRM` and cannot be switched on until it is saved again; switching it off always works.
+Each rule carries one Portuguese `sentence`; the preview adds `affected_lessons` (future published lessons against the rule) and `conflicts`.
+Saving a rule changes no lesson. The preflight reports `RULE_CONFLICT` and `RULE_TO_CONFIRM` as warnings.
+`affected_lessons` counts a joint lesson once. It does not include the lessons that the teacher gives as a substitute.
+The progression report uses one weekly grid per school, as before: rules limited to another building follow that grid's hours.
+
 ### Scheduler and schedule operations
 
 | Method | Route | Access |

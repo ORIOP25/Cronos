@@ -79,19 +79,20 @@ export const AREAS = {
     code: [
       `${PAGES}Courses.jsx`, `${PAGES}CourseDetails.jsx`, `${PAGES}ClassDetails.jsx`, `${PAGES}ClassSubjects.jsx`,
       `${PAGES}Subjects.jsx`, `${PAGES}Rooms.jsx`, `${PAGES}SchoolConfig.jsx`, `${PAGES}BulkImport.jsx`,
-      `${PAGES}MyAvailability.jsx`, `${FEATURES}catalog/`, `${FEATURES}schoolConfig/`, `${FEATURES}roles/`, `${FEATURES}imports/`,
+      `${PAGES}MyAvailability.jsx`, `${PAGES}SchoolRules.jsx`, `${FEATURES}catalog/`, `${FEATURES}schoolConfig/`, `${FEATURES}roles/`,
+      `${FEATURES}schoolRules/`, `${FEATURES}imports/`,
       `${COMPONENTS}Forms/`, `${COMPONENTS}ClassAvailability`, `${COMPONENTS}Availability`,
       `${COMPONENTS}TeacherAvailabilityModal.jsx`, `${COMPONENTS}TeacherPresenceSection.jsx`,
       `${COMPONENTS}RoomType`, `${COMPONENTS}BulkRemoval.jsx`, `${FRONTEND}hooks/useBulkRemoval.js`,
       `${FRONTEND}hooks/useAvailabilityDraft.js`, `${FRONTEND}styles/availability-`,
       ...['building', 'class', 'course', 'subject', 'room', 'room_type', 'teacher', 'timeslot', 'settings',
         'availability_matrix', 'availability_proposal', 'class_availability', 'joint_lesson', 'bulk_import', 'school_plan', 'opening_hours',
-        'role', 'meeting']
+        'role', 'meeting', 'school_rule']
         .map((name) => `${SERVICES}${name}_`),
       `${SERVICES}availability_grid_marks.py`,
       `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
       ...['buildings', 'classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
-        'imports', 'joint_lesson_groups', 'roles', 'meetings'].map((name) => `${ENDPOINTS}${name}.py`),
+        'imports', 'joint_lesson_groups', 'roles', 'meetings', 'school_rules'].map((name) => `${ENDPOINTS}${name}.py`),
       'frontend/e2e/fixtures/school-plan-',
     ],
     specs: [

@@ -136,6 +136,17 @@ class ProgressionCalendar:
     class_blocked_dates: Mapping[int, frozenset[date]] = field(default_factory=dict)
     class_impossible_slots: Mapping[int, frozenset[int]] = field(default_factory=dict)
     teacher_impossible_slots: Mapping[int, frozenset[int]] = field(default_factory=dict)
+    # The full impossible set of one date, where school rules make it differ from the week.
+    class_dated_slots: Mapping[tuple[int, date], frozenset[int]] = field(default_factory=dict)
+    teacher_dated_slots: Mapping[tuple[int, date], frozenset[int]] = field(default_factory=dict)
+
+    def class_impossible_on(self, class_id: int, day: date) -> frozenset[int]:
+        weekly = self.class_impossible_slots.get(class_id, frozenset())
+        return self.class_dated_slots.get((class_id, day), weekly)
+
+    def teacher_impossible_on(self, teacher_id: int, day: date) -> frozenset[int]:
+        weekly = self.teacher_impossible_slots.get(teacher_id, frozenset())
+        return self.teacher_dated_slots.get((teacher_id, day), weekly)
 
 
 @dataclass(frozen=True)
@@ -615,15 +626,15 @@ def _teacher_window_capacity(
         class_days = set(_days(calendar, (class_id,), end, slots_by_weekday, days_cache))
         class_day_sets[class_id] = class_days
         union_days.update(class_days)
-    teacher_impossible = calendar.teacher_impossible_slots.get(teacher_id, frozenset())
     total = 0
     for day in sorted(union_days):
         present_classes = [class_id for class_id in class_ids if day in class_day_sets[class_id]]
+        teacher_impossible = calendar.teacher_impossible_on(teacher_id, day)
         for slot in slots_by_weekday.get(day.weekday(), ()):
             if slot.slot_id in teacher_impossible:
                 continue
             if any(
-                slot.slot_id not in calendar.class_impossible_slots.get(class_id, frozenset())
+                slot.slot_id not in calendar.class_impossible_on(class_id, day)
                 for class_id in present_classes
             ):
                 total += slot.minutes
@@ -725,7 +736,7 @@ def _eligible_days(
             if day in calendar.class_blocked_dates.get(class_id, frozenset()):
                 allowed = False
                 break
-            impossible = calendar.class_impossible_slots.get(class_id, frozenset())
+            impossible = calendar.class_impossible_on(class_id, day)
             if not any(slot.slot_id not in impossible for slot in slots_today):
                 allowed = False
                 break
@@ -741,10 +752,9 @@ def _class_capacity(
     class_id: int,
     slots_by_weekday: Mapping[int, tuple[Slot, ...]],
 ) -> int:
-    impossible = calendar.class_impossible_slots.get(class_id, frozenset())
     return sum(
         slot.minutes
         for day in days
         for slot in slots_by_weekday.get(day.weekday(), ())
-        if slot.slot_id not in impossible
+        if slot.slot_id not in calendar.class_impossible_on(class_id, day)
     )

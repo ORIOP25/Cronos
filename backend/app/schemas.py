@@ -3337,7 +3337,7 @@ class SchoolRuleCreate(BaseModel):
     targets: list[SchoolRuleTargetSchema]
 
     def to_rule(self) -> SchoolRule:
-        fields = self.model_dump(exclude={"targets", "weekdays", "dates"})
+        fields = self.model_dump(exclude={"targets", "weekdays", "dates", "rule_id"})
         targets = tuple(RuleTarget(t.kind, t.id, t.role) for t in self.targets)
         return SchoolRule(
             **fields,
@@ -3355,6 +3355,18 @@ class SchoolRuleCreate(BaseModel):
 
 class SchoolRuleUpdate(SchoolRuleCreate):
     """A full replacement: a rule is one sentence, validated as a whole."""
+
+
+class SchoolRulePreviewRequest(SchoolRuleCreate):
+    """The rule as typed, plus the id of the rule being edited."""
+
+    rule_id: int | None = Field(None, ge=1)
+
+
+class SchoolRuleStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: RuleStatus
 
 
 class SchoolRuleRead(BaseModel):
@@ -3391,3 +3403,30 @@ class SchoolRuleRead(BaseModel):
             state=state_on(rule, today),
             targets=[SchoolRuleTargetSchema.model_validate(t) for t in rule.targets],
         )
+
+
+class SchoolRuleTargetRead(SchoolRuleTargetSchema):
+    name: str
+    archived: bool
+
+
+class SchoolRuleDetail(SchoolRuleRead):
+    """The rule as the Rules screen shows it."""
+
+    targets: list[SchoolRuleTargetRead]
+    sentence: str
+    created_by_name: str | None = None
+    created_at: datetime
+
+
+class SchoolRuleConflictRead(BaseModel):
+    rule_id: int | None
+    sentence: str
+    other_rule_id: int | None
+    other_sentence: str
+
+
+class SchoolRulePreviewRead(BaseModel):
+    sentence: str
+    affected_lessons: int
+    conflicts: list[SchoolRuleConflictRead]

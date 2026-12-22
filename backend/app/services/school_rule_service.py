@@ -1,0 +1,760 @@
+"""School rules with dates (F4-D17..D25): changes, preview and preflight warnings.
+
+What a rule forbids is decided by ``translate_rules``, the same translation the
+engine uses; what it says is decided by ``rule_sentence``. A rule never changes
+a lesson here (F4-I03). Every change records a scheduler change, which counts
+for the engine only when the rule was or is effectively active.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import asdict, replace
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, literal, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app import models, schemas
+from app.core.exceptions import AppError
+from app.scheduler.domain.availability_marks import alternation_week
+from app.scheduler.domain.calendar import Period, normalize_period
+from app.scheduler.domain.candidate import SchedulingStrategy, building_of_class_on
+from app.scheduler.domain.capacity import is_released_from_window
+from app.scheduler.domain.school_rules import (
+    RuleKind,
+    RuleState,
+    RuleStatus,
+    SchoolRule,
+    SchoolRuleError,
+    TargetKind,
+    TeachingDay,
+    effective_status,
+    rule_conflicts,
+    rule_sentence,
+    state_on,
+    validate_rule,
+)
+from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    SchedulerLessonLogV1,
+    SchedulerLessonV1,
+    SchedulerVersionV1,
+)
+from app.scheduler.infrastructure.rule_translation import (
+    TRANSLATORS,
+    LessonScope,
+    RuleScope,
+    school_rule_from_row,
+    translate_rules,
+)
+from app.scheduler.infrastructure.snapshot import (
+    SnapshotConfigurationError,
+    _load_buildings,
+    _load_calendar,
+    load_class_building_days,
+)
+from app.services.grid_version_service import school_today
+from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
+
+RULES_ROUTE = "/school-rules"
+_NAMED_MODELS = {
+    TargetKind.CLASS: models.Class,
+    TargetKind.SUBJECT: models.Subject,
+    TargetKind.MODULE: models.Module,
+    TargetKind.COURSE: models.Course,
+    TargetKind.ROOM: models.Room,
+    TargetKind.BUILDING: models.SchoolBuilding,
+}
+
+
+class TargetInfo(NamedTuple):
+    name: str
+    archived: bool
+
+
+Directory = dict[tuple[TargetKind, int], TargetInfo]
+
+
+class _PublishedLesson(NamedTuple):
+    """The part of a published lesson that a rule can be against."""
+
+    period: Period
+    teacher_id: int
+    room_id: int | None
+    class_id: int
+    subject_id: int
+    # Shared by the class rows of one joint lesson.
+    stable_key: str
+
+
+# ------------------------------------------------------------------ errors
+
+
+def _not_found(resource: str) -> AppError:
+    return AppError(
+        kind="not_found",
+        code="resource_not_found",
+        detail=f"School rule resource not found: {resource}",
+        public_context={"resource": resource},
+    )
+
+
+def _refused(code: str) -> AppError:
+    return AppError(kind="validation", code=f"SCHOOL_RULE_{code}", detail=code)
+
+
+# ------------------------------------------------------------------ reading
+
+
+async def _rows(db: AsyncSession, organization_id: int) -> list[models.SchoolRule]:
+    rows = await db.scalars(
+        select(models.SchoolRule)
+        .options(selectinload(models.SchoolRule.targets))
+        .where(models.SchoolRule.organization_id == organization_id)
+        .order_by(models.SchoolRule.id)
+        .execution_options(populate_existing=True)
+    )
+    return list(rows.all())
+
+
+async def _row(
+    db: AsyncSession, organization_id: int, rule_id: int, *, for_update: bool = False
+) -> models.SchoolRule:
+    query = (
+        select(models.SchoolRule)
+        .options(selectinload(models.SchoolRule.targets))
+        .where(
+            models.SchoolRule.organization_id == organization_id,
+            models.SchoolRule.id == rule_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    row = await db.scalar(query.with_for_update() if for_update else query)
+    if row is None:
+        raise _not_found("school_rule")
+    return row
+
+
+async def _directory(
+    db: AsyncSession, organization_id: int, rules: Sequence[SchoolRule]
+) -> Directory:
+    """Name and archive state of every target, one query per kind in use."""
+    wanted: dict[TargetKind, set[int]] = defaultdict(set)
+    for rule in rules:
+        for target in rule.targets:
+            wanted[target.kind].add(target.id)
+    found: Directory = {}
+    for kind, ids in wanted.items():
+        if kind is TargetKind.TEACHER:
+            membership = models.OrganizationMembership
+            query = (
+                select(
+                    models.Teacher.id,
+                    membership.organization_display_name,
+                    ~and_(
+                        membership.lifecycle_status == models.MembershipLifecycleStatus.active,
+                        membership.can_teach.is_(True),
+                    ),
+                )
+                .join(
+                    membership,
+                    and_(
+                        membership.id == models.Teacher.organization_membership_id,
+                        membership.organization_id == organization_id,
+                    ),
+                )
+                .where(models.Teacher.organization_id == organization_id)
+                .where(models.Teacher.id.in_(ids))
+            )
+        else:
+            model = _NAMED_MODELS[kind]
+            query = select(
+                model.id, model.name, getattr(model, "is_archived", literal(False))
+            ).where(model.organization_id == organization_id, model.id.in_(ids))
+        for identity, name, archived in (await db.execute(query)).all():
+            found[(kind, identity)] = TargetInfo(name, bool(archived))
+    return found
+
+
+def _sentence(rule: SchoolRule, directory: Directory) -> str:
+    return rule_sentence(rule, {key: info.name for key, info in directory.items()})
+
+
+async def _reads(
+    db: AsyncSession, organization_id: int, rows: Sequence[models.SchoolRule]
+) -> list[schemas.SchoolRuleDetail]:
+    if not rows:
+        return []
+    rules = [school_rule_from_row(row) for row in rows]
+    directory = await _directory(db, organization_id, rules)
+    author_ids = {row.created_by_membership_id for row in rows}
+    membership = models.OrganizationMembership
+    authors = dict(
+        (
+            await db.execute(
+                select(membership.id, membership.organization_display_name).where(
+                    membership.organization_id == organization_id,
+                    membership.id.in_(author_ids - {None}),
+                )
+            )
+        ).all()
+    )
+    today = await school_today(db, organization_id)
+    reads = []
+    for row, rule in zip(rows, rules, strict=True):
+        base = schemas.SchoolRuleRead.from_rule(rule, organization_id=organization_id, today=today)
+        targets = [
+            schemas.SchoolRuleTargetRead(
+                kind=target.kind,
+                id=target.id,
+                role=target.role,
+                name=directory[(target.kind, target.id)].name,
+                archived=directory[(target.kind, target.id)].archived,
+            )
+            for target in rule.targets
+        ]
+        reads.append(
+            schemas.SchoolRuleDetail(
+                **base.model_dump(exclude={"targets"}),
+                targets=targets,
+                sentence=_sentence(rule, directory),
+                created_by_name=authors.get(row.created_by_membership_id),
+                created_at=row.created_at,
+            )
+        )
+    return reads
+
+
+async def list_rules(db: AsyncSession, organization_id: int) -> list[schemas.SchoolRuleDetail]:
+    """Every rule, also the ended and the switched off ones: that is the history (F4-D20)."""
+    return await _reads(db, organization_id, await _rows(db, organization_id))
+
+
+# ------------------------------------------------------------------ checks
+
+
+async def _check_engine(db: AsyncSession, organization_id: int, rule: SchoolRule) -> None:
+    """Only promise what the engine obeys (W02)."""
+    if rule.kind not in TRANSLATORS:
+        raise _refused("KIND_NOT_SUPPORTED")
+    buildings = rule.ids(TargetKind.BUILDING)
+    if rule.kind is RuleKind.SWAP_DAY and buildings:
+        without_grid = await db.scalar(
+            select(models.SchoolBuilding.id)
+            .where(
+                models.SchoolBuilding.organization_id == organization_id,
+                models.SchoolBuilding.id.in_(buildings),
+                models.SchoolBuilding.has_own_grid.is_(False),
+            )
+            .limit(1)
+        )
+        # It has no marks of its own to swap: the teacher would lose both days.
+        if without_grid is not None:
+            raise _refused("SWAP_DAY_BUILDING_WITHOUT_GRID")
+
+
+async def _check_targets(
+    db: AsyncSession,
+    organization_id: int,
+    rule: SchoolRule,
+    existing: SchoolRule | None = None,
+) -> Directory:
+    """Every target is of this school; an archived one only stays where it already was."""
+    directory = await _directory(db, organization_id, [rule])
+    kept = {(t.kind, t.id) for t in existing.targets} if existing else set()
+    for target in rule.targets:
+        key = (target.kind, target.id)
+        if key not in directory or (directory[key].archived and key not in kept):
+            raise _not_found(target.kind.value)
+    return directory
+
+
+# ------------------------------------------------------------------ changes
+
+
+def _stored_fields(rule: SchoolRule) -> dict:
+    return {
+        "kind": rule.kind.value,
+        "strength": rule.strength.value,
+        "status": rule.status.value,
+        "starts_on": rule.starts_on,
+        "ends_on": rule.ends_on,
+        "weekdays": list(rule.weekdays) or None,
+        "dates": list(rule.dates) or None,
+        "repeat_weeks": rule.repeat_weeks,
+        "repeat_anchor": rule.repeat_anchor,
+        "start_time": rule.start_time,
+        "end_time": rule.end_time,
+        "params": dict(rule.params),
+        "target_count": rule.target_count,
+    }
+
+
+def _target_rows(organization_id: int, rule: SchoolRule) -> list[models.SchoolRuleTarget]:
+    return [
+        models.SchoolRuleTarget(
+            organization_id=organization_id,
+            role=target.role.value,
+            **{f"{target.kind.value}_id": target.id},
+        )
+        for target in rule.targets
+    ]
+
+
+async def _record(
+    db: AsyncSession,
+    organization_id: int,
+    rule_id: int,
+    operation: models.SchedulerStateChangeOperation,
+    *,
+    before: SchoolRule | None,
+    after: SchoolRule | None,
+    changed_by_membership_id: int | None,
+) -> None:
+    """The engine sees a change only when the rule was or becomes effectively active."""
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="school_rule",
+        entity_id=rule_id,
+        operation=operation,
+        before=None if before is None else asdict(before),
+        after=None if after is None else asdict(after),
+        changed_by_membership_id=changed_by_membership_id,
+        active_resource=any(
+            effective_status(rule) is RuleStatus.ACTIVE for rule in (before, after) if rule
+        ),
+    )
+
+
+async def create_rule(
+    db: AsyncSession,
+    organization_id: int,
+    data: schemas.SchoolRuleCreate,
+    *,
+    changed_by_membership_id: int,
+) -> schemas.SchoolRuleDetail:
+    rule = data.to_rule()
+    await _check_engine(db, organization_id, rule)
+    await _check_targets(db, organization_id, rule)
+    row = models.SchoolRule(
+        organization_id=organization_id,
+        created_by_membership_id=changed_by_membership_id,
+        targets=_target_rows(organization_id, rule),
+        **_stored_fields(rule),
+    )
+    db.add(row)
+    await db.flush()
+    await _record(
+        db,
+        organization_id,
+        row.id,
+        models.SchedulerStateChangeOperation.CREATE,
+        before=None,
+        after=replace(rule, id=row.id),
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    return (await _reads(db, organization_id, [await _row(db, organization_id, row.id)]))[0]
+
+
+async def replace_rule(
+    db: AsyncSession,
+    organization_id: int,
+    rule_id: int,
+    data: schemas.SchoolRuleUpdate,
+    *,
+    changed_by_membership_id: int,
+) -> schemas.SchoolRuleDetail:
+    row = await _row(db, organization_id, rule_id, for_update=True)
+    old = school_rule_from_row(row)
+    new = replace(data.to_rule(), id=rule_id)
+    await _check_engine(db, organization_id, new)
+    await _check_targets(db, organization_id, new, old)
+    # Delete the old targets first: the unit of work would insert a kept one before.
+    row.targets.clear()
+    await db.flush()
+    for name, value in _stored_fields(new).items():
+        setattr(row, name, value)
+    row.targets.extend(_target_rows(organization_id, new))
+    await db.flush()
+    await _record(
+        db,
+        organization_id,
+        rule_id,
+        models.SchedulerStateChangeOperation.UPDATE,
+        before=old,
+        after=new,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    return (await _reads(db, organization_id, [await _row(db, organization_id, rule_id)]))[0]
+
+
+async def set_rule_status(
+    db: AsyncSession,
+    organization_id: int,
+    rule_id: int,
+    status: RuleStatus,
+    *,
+    changed_by_membership_id: int,
+) -> schemas.SchoolRuleDetail:
+    """Turning on validates the rule as it is now; turning off always works."""
+    row = await _row(db, organization_id, rule_id, for_update=True)
+    old = school_rule_from_row(row)
+    new = replace(old, status=status)
+    if status is RuleStatus.ACTIVE:
+        if len(old.targets) < old.target_count:
+            raise _refused("TARGETS_MISSING")
+        try:
+            validate_rule(new)
+        except SchoolRuleError as exc:
+            raise _refused(exc.code) from exc
+        await _check_engine(db, organization_id, new)
+    row.status = status.value
+    await db.flush()
+    await _record(
+        db,
+        organization_id,
+        rule_id,
+        models.SchedulerStateChangeOperation.UPDATE,
+        before=old,
+        after=new,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    return (await _reads(db, organization_id, [await _row(db, organization_id, rule_id)]))[0]
+
+
+async def delete_rule(
+    db: AsyncSession,
+    organization_id: int,
+    rule_id: int,
+    *,
+    changed_by_membership_id: int,
+) -> None:
+    row = await _row(db, organization_id, rule_id, for_update=True)
+    old = school_rule_from_row(row)
+    await db.delete(row)
+    await db.flush()
+    await _record(
+        db,
+        organization_id,
+        rule_id,
+        models.SchedulerStateChangeOperation.DELETE,
+        before=old,
+        after=None,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+
+
+# ------------------------------------------------------------------ preview
+
+
+async def _teaching_days(
+    db: AsyncSession, organization_id: int, today: date
+) -> tuple[TeachingDay, ...]:
+    """Real lesson intervals per building, in whole weeks from the current one."""
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        return ()
+    buildings = await _load_buildings(db, organization_id)
+    try:
+        calendar = await _load_calendar(
+            db,
+            organization_id,
+            year,
+            strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+            school_today=today,
+            buildings=buildings,
+            legacy_buildings=len(buildings) <= 1,
+        )
+    except SnapshotConfigurationError:
+        # Without a configured grid there are no lessons to contradict; the
+        # preflight reports the configuration itself.
+        return ()
+    monday = today - timedelta(days=today.weekday())
+    days = []
+    for day, periods in calendar.periods_by_date.items():
+        if day < monday:
+            continue
+        intervals: dict[int | None, set] = defaultdict(set)
+        for period in periods:
+            # A school with one building crosses each date with every weekday's slots.
+            slot = (period.building_id, day.weekday(), period.start_local, period.end_local)
+            if slot in calendar.timeslots_by_signature:
+                intervals[period.building_id].add((period.start_local, period.end_local))
+        days.append(
+            TeachingDay(day, {key: tuple(sorted(value)) for key, value in intervals.items()})
+        )
+    return tuple(days)
+
+
+async def _future_lessons(
+    db: AsyncSession, organization_id: int, now_utc: datetime
+) -> tuple[list[_PublishedLesson], str]:
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        return [], "UTC"
+    rows = await db.execute(
+        select(SchedulerLessonV1, CurricularAssignment.class_id, CurricularAssignment.subject_id)
+        .join(
+            SchedulerVersionV1,
+            and_(
+                SchedulerVersionV1.id == SchedulerLessonV1.version_id,
+                SchedulerVersionV1.organization_id == organization_id,
+            ),
+        )
+        .join(
+            CurricularAssignment,
+            and_(
+                CurricularAssignment.id == SchedulerLessonV1.assignment_id,
+                CurricularAssignment.organization_id == organization_id,
+            ),
+        )
+        .outerjoin(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                SchedulerLessonLogV1.organization_id == organization_id,
+            ),
+        )
+        .where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.school_year_id == year.id,
+            SchedulerVersionV1.status == "ACTIVE",
+            SchedulerLessonV1.starts_at > now_utc,
+            SchedulerLessonLogV1.withdrawn_at.is_(None),
+        )
+    )
+    zone = ZoneInfo(year.timezone)
+    lessons = [
+        _PublishedLesson(
+            normalize_period(
+                lesson.school_date,
+                lesson.starts_at.astimezone(zone).time(),
+                lesson.ends_at.astimezone(zone).time(),
+                year.timezone,
+            ),
+            lesson.teacher_id,
+            lesson.room_id,
+            class_id,
+            subject_id,
+            lesson.stable_key,
+        )
+        for lesson, class_id, subject_id in rows.all()
+    ]
+    return lessons, year.timezone
+
+
+async def _affected_lessons(db: AsyncSession, organization_id: int, rule: SchoolRule) -> int:
+    """Future published lessons against one rule, decided by the engine translation."""
+    now_utc = datetime.now(UTC)
+    lessons, timezone_name = await _future_lessons(db, organization_id, now_utc)
+    if not lessons:
+        return 0
+    buildings = await _load_buildings(db, organization_id)
+    day_rules = await load_class_building_days(db, organization_id)
+    class_buildings = dict(
+        (
+            await db.execute(
+                select(models.Class.id, models.Class.building_id).where(
+                    models.Class.organization_id == organization_id
+                )
+            )
+        ).all()
+    )
+    building_on = partial(building_of_class_on, day_rules, class_buildings)
+    # One scope row per teacher, subject and class, taken from the lessons themselves.
+    scopes: dict[tuple[int, int, int], LessonScope] = {}
+    for lesson in lessons:
+        key = (lesson.teacher_id, lesson.subject_id, lesson.class_id)
+        scopes.setdefault(
+            key, LessonScope(len(scopes), lesson.teacher_id, lesson.subject_id, (lesson.class_id,))
+        )
+    dates = tuple(sorted({lesson.period.school_date for lesson in lessons}))
+    effects = translate_rules(
+        (rule,),
+        RuleScope(
+            timezone_name=timezone_name,
+            dates=dates,
+            assignments=tuple(scopes.values()),
+            building_on=building_on,
+            has_buildings=len(buildings) > 1,
+        ),
+    )
+    unavailable = defaultdict(list)
+    for row in effects.unavailable:
+        unavailable[row.period.school_date].append(row)
+    released, on_new_day = set(), []
+    for lesson in lessons:
+        day = lesson.period.school_date
+        if is_released_from_window(
+            lesson,
+            scopes[(lesson.teacher_id, lesson.subject_id, lesson.class_id)],
+            now_utc=now_utc,
+            protected_dates=frozenset(dates),
+            blocked_dates=frozenset(),
+            class_blocked_dates={},
+            unavailable=unavailable[day],
+            school_rules=effects.school_rules,
+        ):
+            released.add(lesson.stable_key)
+            continue
+        building_id = building_on(lesson.class_id, day) if len(buildings) > 1 else None
+        source = effects.swapped_days.get(
+            (lesson.teacher_id, day, building_id),
+            effects.swapped_days.get((lesson.teacher_id, day, None)),
+        )
+        if source is not None:
+            on_new_day.append((lesson, source))
+    # A joint lesson is one lesson, however many of its class rows are against the rule.
+    return len(released | await _outside_swapped_marks(db, organization_id, on_new_day))
+
+
+async def _outside_swapped_marks(
+    db: AsyncSession,
+    organization_id: int,
+    lessons: Sequence[tuple[_PublishedLesson, date]],
+) -> set[str]:
+    """Lessons on the new day of a swap that the marks of the old day do not allow."""
+    if not lessons:
+        return set()
+    teacher_ids = {lesson.teacher_id for lesson, _source in lessons}
+    alternation_starts = dict(
+        (
+            await db.execute(
+                select(models.Teacher.id, models.Teacher.availability_alternation_start).where(
+                    models.Teacher.organization_id == organization_id,
+                    models.Teacher.id.in_(teacher_ids),
+                    models.Teacher.availability_submitted.is_(True),
+                )
+            )
+        ).all()
+    )
+    marks = set(
+        (
+            await db.execute(
+                select(
+                    models.Availability.teacher_id,
+                    models.Availability.timeslot_id,
+                    models.Availability.week,
+                ).where(
+                    models.Availability.organization_id == organization_id,
+                    models.Availability.teacher_id.in_(teacher_ids),
+                )
+            )
+        ).all()
+    )
+    grids: dict[tuple[int, date], dict] = {}
+    refused = set()
+    for lesson, source in lessons:
+        # A teacher who did not deliver availability is free on any day.
+        if lesson.teacher_id not in alternation_starts:
+            continue
+        key = (lesson.class_id, lesson.period.school_date)
+        if key not in grids:
+            grids[key] = await operations.class_grid_timeslot_ids(db, organization_id, *key)
+        timeslot_id = grids[key].get(
+            (source.weekday(), lesson.period.start_local, lesson.period.end_local)
+        )
+        week = alternation_week(source, alternation_starts[lesson.teacher_id])
+        if (lesson.teacher_id, timeslot_id, week) not in marks:
+            refused.add(lesson.stable_key)
+    return refused
+
+
+async def preview_rule(
+    db: AsyncSession, organization_id: int, data: schemas.SchoolRulePreviewRequest
+) -> schemas.SchoolRulePreviewRead:
+    """What saving this rule would mean. Writes nothing."""
+    existing = (
+        None
+        if data.rule_id is None
+        else school_rule_from_row(await _row(db, organization_id, data.rule_id))
+    )
+    candidate = replace(data.to_rule(), id=data.rule_id)
+    await _check_engine(db, organization_id, candidate)
+    await _check_targets(db, organization_id, candidate, existing)
+    # An off rule is shown as if it were on: that is what the school wants to know.
+    active = replace(candidate, status=RuleStatus.ACTIVE)
+    others = [
+        school_rule_from_row(row)
+        for row in await _rows(db, organization_id)
+        if row.id != data.rule_id
+    ]
+    directory = await _directory(db, organization_id, [active, *others])
+    today = await school_today(db, organization_id)
+    days = await _teaching_days(db, organization_id, today)
+    conflicts = [
+        schemas.SchoolRuleConflictRead(
+            rule_id=first.id,
+            sentence=_sentence(first, directory),
+            other_rule_id=second.id,
+            other_sentence=_sentence(second, directory),
+        )
+        for first, second in rule_conflicts([*others, active], days, since=today)
+        if first is active or second is active
+    ]
+    return schemas.SchoolRulePreviewRead(
+        sentence=_sentence(active, directory),
+        affected_lessons=await _affected_lessons(db, organization_id, active),
+        conflicts=conflicts,
+    )
+
+
+# ------------------------------------------------------------------ preflight
+
+
+def _warning(code: str, message: str, **context: int) -> schemas.PreflightIssue:
+    return schemas.PreflightIssue(
+        code=code, severity="WARNING", message=message, route=RULES_ROUTE, context=context
+    )
+
+
+async def preflight_warnings(
+    db: AsyncSession, organization_id: int
+) -> list[schemas.PreflightIssue]:
+    """Contradictions and rules to confirm (F4-R36, F4-R47). Never a blocker."""
+    rules = [school_rule_from_row(row) for row in await _rows(db, organization_id)]
+    if not rules:
+        return []
+    today = await school_today(db, organization_id)
+    directory = await _directory(db, organization_id, rules)
+    issues = []
+    if any(rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.SWAP_DAY) for rule in rules):
+        days = await _teaching_days(db, organization_id, today)
+        issues = [
+            _warning(
+                "RULE_CONFLICT",
+                "Duas regras não se conseguem cumprir em conjunto: "
+                f"«{_sentence(first, directory)}» e «{_sentence(second, directory)}».",
+                rule_id=first.id,
+                other_rule_id=second.id,
+            )
+            for first, second in rule_conflicts(rules, days, since=today)
+        ]
+    for rule in rules:
+        if state_on(rule, today) is RuleState.ENDED:
+            continue
+        status = effective_status(rule)
+        if status is RuleStatus.TO_CONFIRM:
+            message = "Regra por confirmar, não é aplicada"
+        elif status is RuleStatus.ACTIVE and any(
+            directory[(target.kind, target.id)].archived for target in rule.targets
+        ):
+            message = "Regra sobre alguém arquivado ou inativo"
+        else:
+            continue
+        issues.append(
+            _warning(
+                "RULE_TO_CONFIRM",
+                f"{message}: «{_sentence(rule, directory)}».",
+                rule_id=rule.id,
+            )
+        )
+    return issues

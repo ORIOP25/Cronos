@@ -1,5 +1,7 @@
 from typing import Any
 
+from app.scheduler.domain.school_rules import RULE_ERROR_MESSAGES
+
 # Only these messages can cross the API boundary.  Exception text and provider
 # responses are diagnostics, never presentation data.
 PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
@@ -82,6 +84,18 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         ),
     },
     "MEETING_INVALID": {"message": "Verifique os dados da reunião e tente novamente."},
+    **{
+        f"SCHOOL_RULE_{code}": {"message": message} for code, message in RULE_ERROR_MESSAGES.items()
+    },
+    "SCHOOL_RULE_TARGETS_MISSING": {
+        "message": "Falta um destinatário da regra. Edite-a e guarde antes de a ligar.",
+    },
+    "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID": {
+        "message": (
+            "Este edifício não tem grelha própria, por isso não há marcas para trocar. "
+            "Retire o edifício da regra."
+        ),
+    },
     "building_code_taken": {"message": "Já existe um edifício com este código."},
     "building_name_taken": {"message": "Já existe um edifício com este nome."},
     "building_last": {"message": "A escola tem de manter pelo menos um edifício."},

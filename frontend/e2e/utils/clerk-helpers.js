@@ -178,6 +178,7 @@ function readyMarker(page, path) {
     ['/members', /Equipa/i],
     ['/courses', /Cursos/i],
     ['/rooms', /Salas/i],
+    ['/school-rules', /Regras/i],
     ['/subjects', /Disciplinas/i],
     ['/config', /Configuração/i],
     ['/schedules', /Horarios escolares|Horários escolares/i],

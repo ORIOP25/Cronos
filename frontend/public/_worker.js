@@ -25,6 +25,7 @@ const APPLICATION_ROUTES = new Set([
   '/schedules',
   '/absences',
   '/lesson-approvals',
+  '/school-rules',
   '/my-schedules',
   '/my-progress',
   '/my-availability',
