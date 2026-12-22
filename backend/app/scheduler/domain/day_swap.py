@@ -7,14 +7,16 @@ window stays closed to everything else.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 
 from .calendar import Period
 from .candidate import Assignment, PlanningSnapshot, ScheduledLesson
 from .candidate_validation import ValidationViolationCode, day_rule_breaches, lesson_violations
 from .capacity import rooms_for
+from .role_capacity import iso_week_of
 
 # Facts of a published lesson that moving it does not decide.
 _IGNORED = frozenset(
@@ -49,40 +51,209 @@ def relocate_swapped_lessons(
     move, at their own start time when free. A move never breaks a rule that the
     published timetable respected.
     """
-    assignments = {row.assignment_id: row for row in snapshot.assignments}
-    moves: dict[int, ScheduledLesson] = {}
-    for swap in sorted(swaps, key=lambda row: (row.target, row.source.start_utc, row.teacher_id)):
+    timetable = _Timetable(snapshot, published, staying, swaps, periods)
+    # A unit waits for its predecessors, which a later swap may move: go again.
+    moved = True
+    while moved:
+        moved = False
+        for swap in timetable.swaps:
+            moved = timetable.apply(swap) or moved
+    return timetable.moves
+
+
+class _Timetable:
+    """The published lessons by date and assignment, updated as lessons move."""
+
+    def __init__(
+        self,
+        snapshot: PlanningSnapshot,
+        published: Sequence[ScheduledLesson],
+        staying: Sequence[ScheduledLesson],
+        swaps: Iterable[DaySwap],
+        periods: Sequence[Period],
+    ) -> None:
+        self.snapshot = snapshot
+        self.assignments = {row.assignment_id: row for row in snapshot.assignments}
+        self.swaps = sorted(
+            swaps, key=lambda row: (row.target, row.source.start_utc, row.teacher_id)
+        )
+        self.moves: dict[int, ScheduledLesson] = {}
+        self.periods: dict[date, list[Period]] = defaultdict(list)
+        for period in sorted(periods, key=lambda row: (row.start_utc, row.building_id or 0)):
+            if period.start_utc > snapshot.now_utc:
+                self.periods[period.school_date].append(period)
+        published_on: dict[date, list[ScheduledLesson]] = defaultdict(list)
+        # assignment -> lesson -> the lesson where it stands now
+        self.of_assignment: dict[int, dict[int, ScheduledLesson]] = defaultdict(dict)
+        for lesson in published:
+            published_on[lesson.period.school_date].append(lesson)
+            self.of_assignment[lesson.assignment_id][lesson.lesson_id] = lesson
+        self.staying_on: dict[date, dict[int, ScheduledLesson]] = defaultdict(dict)
+        for lesson in staying:
+            self.staying_on[lesson.period.school_date][lesson.lesson_id] = lesson
+        self.removed = {
+            swap: [
+                lesson
+                for lesson in published_on[swap.source.school_date]
+                if _removed_by(snapshot, swap, lesson, self.assignments[lesson.assignment_id])
+            ]
+            for swap in self.swaps
+        }
+        # Lessons without a place where they were published: the search places them later.
+        self.pending = {row.lesson_id for row in published} - {row.lesson_id for row in staying}
+        self.pending.update(row.lesson_id for rows in self.removed.values() for row in rows)
+        self.predecessors: dict[int, set[int]] = defaultdict(set)
+        for source, target in snapshot.precedences:
+            self.predecessors[target].add(source)
+        self.fits: dict[int, bool] = {}
+
+    def apply(self, swap: DaySwap) -> bool:
+        """Move what has a place on the new date; say whether anything moved."""
         movers = sorted(
             (
-                lesson
-                for lesson in published
-                if lesson.lesson_id not in moves
-                and _removed_by(snapshot, swap, lesson, assignments[lesson.assignment_id])
-                and _fits_curriculum(snapshot, published, assignments[lesson.assignment_id])
+                row
+                for row in self.removed[swap]
+                if row.lesson_id not in self.moves and self._fits_curriculum(row.assignment_id)
             ),
             key=lambda row: (row.period.start_utc, row.lesson_id),
         )
         if not movers:
-            continue
+            return False
         mover_ids = {row.lesson_id for row in movers}
-        current = [
-            moves.get(row.lesson_id, row) for row in staying if row.lesson_id not in mover_ids
+        on_target = [
+            row for key, row in self.staying_on[swap.target].items() if key not in mover_ids
         ]
-        targets = sorted(
-            (
-                period
-                for period in periods
-                if period.school_date == swap.target and period.start_utc > snapshot.now_utc
-            ),
-            key=lambda row: (row.start_utc, row.building_id or 0),
-        )
         wanted = {row.period.start_local for row in movers}
         options = [
-            _options(snapshot, lesson, assignments, current, targets, wanted) for lesson in movers
+            []
+            if self._blocked(lesson, mover_ids)
+            else _options(
+                self.snapshot,
+                lesson,
+                self.assignments,
+                on_target,
+                self.periods[swap.target],
+                wanted,
+            )
+            for lesson in movers
         ]
-        before = [moves.get(row.lesson_id, row) for row in published]
-        moves.update(_best(snapshot, options, current, before, swap.target))
-    return moves
+        found = self._best(movers, options, swap.target) if any(options) else {}
+        for lesson_id, lesson in found.items():
+            old = self.moves.get(lesson_id) or self.of_assignment[lesson.assignment_id][lesson_id]
+            self.staying_on[old.period.school_date].pop(lesson_id, None)
+            self.staying_on[swap.target][lesson_id] = lesson
+            self.of_assignment[lesson.assignment_id][lesson_id] = lesson
+            self.moves[lesson_id] = lesson
+            self.pending.discard(lesson_id)
+        return bool(found)
+
+    def _fits_curriculum(self, assignment_id: int) -> bool:
+        """A shrunk curriculum releases lessons; none of them may enter the window first."""
+        if assignment_id not in self.fits:
+            residual = sum(
+                row.required_minutes for row in self.assignments[assignment_id].modules
+            ) - sum(self.snapshot.executed_for(assignment_id).values())
+            self.fits[assignment_id] = residual >= sum(
+                row.credit_minutes for row in self.of_assignment[assignment_id].values()
+            )
+        return self.fits[assignment_id]
+
+    def _waits_for(self, lesson: ScheduledLesson, earlier: ScheduledLesson) -> bool:
+        """True when ``lesson`` cannot move while ``earlier`` has no place.
+
+        That holds for a predecessor unit, and for a partial lesson, which must
+        stay the last one of its assignment.
+        """
+        return earlier.period.start_utc < lesson.period.start_utc and (
+            earlier.assignment_id in self.predecessors.get(lesson.assignment_id, ())
+            or (
+                earlier.assignment_id == lesson.assignment_id
+                and lesson.credit_minutes < lesson.period.duration_minutes
+            )
+        )
+
+    def _blocked(self, lesson: ScheduledLesson, mover_ids: set[int]) -> bool:
+        tied = {lesson.assignment_id, *self.predecessors.get(lesson.assignment_id, ())}
+        return any(
+            self._waits_for(lesson, row)
+            for assignment_id in tied
+            for key, row in self.of_assignment.get(assignment_id, {}).items()
+            if key in self.pending and key not in mover_ids
+        )
+
+    def _best(
+        self,
+        movers: Sequence[ScheduledLesson],
+        options: Sequence[Sequence[ScheduledLesson]],
+        target: date,
+    ) -> dict[int, ScheduledLesson]:
+        """The first of the largest sets of options that no rule refuses."""
+        teachers = {_teacher(row, self.assignments[row.assignment_id]) for row in movers}
+        classes = {
+            class_id for row in movers for class_id in self.assignments[row.assignment_id].class_ids
+        }
+        week = target - timedelta(days=target.weekday())
+        mover_ids = {row.lesson_id for row in movers}
+        current = [
+            row
+            for offset in range(7)
+            for key, row in self.staying_on.get(week + timedelta(days=offset), {}).items()
+            if key not in mover_ids
+            and (
+                _teacher(row, self.assignments[row.assignment_id]) in teachers
+                or classes.intersection(self.assignments[row.assignment_id].class_ids)
+            )
+        ]
+        published = current + [
+            row for row in movers if iso_week_of(row.period.school_date) == iso_week_of(target)
+        ]
+        accepted = day_rule_breaches(self.snapshot, published, target)
+        tied = {row.assignment_id for row in movers}
+        tied.update(
+            other for pair in self.snapshot.precedences if tied.intersection(pair) for other in pair
+        )
+        # A lesson without a place goes wherever the search finds: no order to keep here.
+        before = [
+            row
+            for assignment_id in tied
+            for key, row in self.of_assignment.get(assignment_id, {}).items()
+            if key in mover_ids or key not in self.pending
+        ]
+        disorder = _out_of_order(self.snapshot, before)
+        best: list[ScheduledLesson] = []
+        combinations = 0
+
+        def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
+            nonlocal best, combinations
+            if (
+                len(chosen) + len(movers) - index <= len(best)
+                or combinations >= _MAXIMUM_COMBINATIONS
+            ):
+                return
+            if index == len(movers):
+                combinations += 1
+                moved = {row.lesson_id: row for row in chosen}
+                after = [
+                    moved.get(row.lesson_id, row)
+                    for row in before
+                    if row.lesson_id in moved or row.lesson_id not in mover_ids
+                ]
+                if not (
+                    day_rule_breaches(self.snapshot, current + chosen, target) - accepted
+                ) and not (_out_of_order(self.snapshot, after) - disorder):
+                    best = list(chosen)
+                return
+            lesson = movers[index]
+            # ``movers`` is chronological: what it waits for was decided before it.
+            if not any(self._waits_for(lesson, row) for row in left):
+                for option in options[index]:
+                    # The movers share one teacher, so two of them never share a time.
+                    if not any(option.period.overlaps(row.period) for row in chosen):
+                        search(index + 1, [*chosen, option], left)
+            search(index + 1, chosen, [*left, lesson])
+
+        search(0, [], [])
+        return {row.lesson_id: row for row in best}
 
 
 def _teacher(lesson: ScheduledLesson, assignment: Assignment) -> int:
@@ -98,18 +269,6 @@ def _removed_by(
         and lesson.period.start_utc > snapshot.now_utc
         and lesson.period.overlaps(swap.source)
         and not any(snapshot.blocked_on(row, day) for row in assignment.class_ids)
-    )
-
-
-def _fits_curriculum(
-    snapshot: PlanningSnapshot, published: Sequence[ScheduledLesson], assignment: Assignment
-) -> bool:
-    """A shrunk curriculum releases lessons; none of them may enter the window first."""
-    residual = sum(row.required_minutes for row in assignment.modules) - sum(
-        snapshot.executed_for(assignment.assignment_id).values()
-    )
-    return residual >= sum(
-        row.credit_minutes for row in published if row.assignment_id == assignment.assignment_id
     )
 
 
@@ -178,50 +337,6 @@ def _clashes(
         ):
             return True
     return False
-
-
-def _best(
-    snapshot: PlanningSnapshot,
-    options: Sequence[Sequence[ScheduledLesson]],
-    current: Sequence[ScheduledLesson],
-    before: Sequence[ScheduledLesson],
-    target: date,
-) -> dict[int, ScheduledLesson]:
-    """The first of the largest sets of options that no day rule refuses."""
-    accepted = day_rule_breaches(snapshot, [*current], target)
-    best: list[ScheduledLesson] = []
-    combinations = 0
-
-    def search(index: int, chosen: list[ScheduledLesson]) -> None:
-        nonlocal best, combinations
-        if len(chosen) + len(options) - index <= len(best) or combinations > _MAXIMUM_COMBINATIONS:
-            return
-        if index == len(options):
-            combinations += 1
-            if day_rule_breaches(snapshot, [*current, *chosen], target) <= accepted and not (
-                _order_breaches(snapshot, before, chosen)
-            ):
-                best = list(chosen)
-            return
-        for option in options[index]:
-            # The movers share one teacher, so two of them never share a time.
-            if not any(option.period.overlaps(row.period) for row in chosen):
-                search(index + 1, [*chosen, option])
-        search(index + 1, chosen)
-
-    search(0, [])
-    return {row.lesson_id: row for row in best}
-
-
-def _order_breaches(
-    snapshot: PlanningSnapshot,
-    before: Sequence[ScheduledLesson],
-    chosen: Sequence[ScheduledLesson],
-) -> bool:
-    """True when a move breaks the unit precedences or puts a partial lesson early."""
-    moved = {row.lesson_id: row for row in chosen}
-    after = [moved.get(row.lesson_id, row) for row in before]
-    return bool(_out_of_order(snapshot, after) - _out_of_order(snapshot, before))
 
 
 def _out_of_order(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]) -> set:

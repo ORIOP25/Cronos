@@ -9,6 +9,7 @@ from datetime import UTC, datetime, time
 
 import pytest
 
+from app.scheduler.application.publishing import build_diff
 from app.scheduler.composition import repair_published_schedule
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
@@ -20,6 +21,7 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.day_swap import relocate_swapped_lessons
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
+from app.scheduler.domain.role_capacity import TeacherRole
 from app.scheduler.infrastructure.rule_translation import translate_rules
 from app.scheduler.infrastructure.snapshot import _reproject_baseline, recovery_policy
 from tests.unit.test_scheduler_school_rules_v1 import (
@@ -81,17 +83,23 @@ def school(assignments=None, *, marked=(MONDAY,), b2_marked=(TUESDAY,), **kwargs
     return target, periods, marks
 
 
-def relocate(built, published, *, sources=(MONDAY,), buildings=()):
-    """Translate the swaps to Wednesday, apply the marks and relocate."""
+def relocate(built, published, *, sources=(MONDAY,), buildings=(), teachers=(1,), released=()):
+    """Translate the swaps to Wednesday, apply the marks and relocate.
+
+    ``released`` lists the lessons the configuration already ruled out where they are.
+    """
     target, periods, (marked, b2_marked) = built
-    rules = [swap(day(row), day(WEDNESDAY), buildings=buildings) for row in sources]
+    rules = [
+        swap(day(row), day(WEDNESDAY), teachers=teachers, buildings=buildings) for row in sources
+    ]
     effects = translate_rules(rules, scope(target, periods))
     cells = {(B1, row % 7, start): (1,) for row in marked for start in B1_STARTS} | {
         (B2, row % 7, start): (1,) for row in b2_marked for start in B2_STARTS
     }
     marks = _marks(periods, cells, swapped_days=effects.swapped_days)
     target = replace(target, unavailable=(*target.unavailable, *marks, *effects.unavailable))
-    moves = relocate_swapped_lessons(target, published, published, effects.swaps, periods)
+    staying = [row for row in published if row.lesson_id not in released]
+    moves = relocate_swapped_lessons(target, published, staying, effects.swaps, periods)
     return target, moves
 
 
@@ -274,6 +282,105 @@ def test_a_joint_lesson_moves_once_when_every_class_is_free():
     _, moves = relocate(school(units), published)
 
     assert places(moves) == {1: on(WEDNESDAY, TEN_TEN)}
+
+
+def _room_one_taken_on_wednesday():
+    return [
+        lesson(10 + index, 3, WEDNESDAY, start, position=index, room=1)
+        for index, start in enumerate(B1_STARTS)
+    ]
+
+
+def test_a_unit_does_not_move_while_its_predecessor_has_no_place():
+    units = [
+        assignment(1, minutes=60),
+        assignment(2, classes=(1,), minutes=60),
+        assignment(3, classes=(3,), teacher=2, minutes=4 * 60),
+    ]
+    published = [lesson(1, 1, MONDAY), lesson(2, 2, MONDAY, TEN_TEN)]
+
+    _, moves = relocate(
+        school(units, precedences=((1, 2),)), published + _room_one_taken_on_wednesday()
+    )
+
+    assert moves == {}
+
+
+@pytest.mark.parametrize("released", [(), (1,)], ids=["outside_window", "inside_window"])
+def test_a_unit_follows_the_predecessor_that_another_teacher_moves(released):
+    units = [assignment(1, teacher=2, minutes=60), assignment(2, minutes=60)]
+    published = [lesson(1, 1, MONDAY), lesson(2, 2, MONDAY, TEN_TEN)]
+
+    _, moves = relocate(
+        school(units, precedences=((1, 2),)), published, teachers=(1, 2), released=released
+    )
+
+    assert places(moves) == {1: on(WEDNESDAY, NINE), 2: on(WEDNESDAY, TEN_TEN, 2)}
+
+
+def test_a_unit_waits_for_a_predecessor_released_for_another_reason():
+    units = [assignment(1, teacher=2, minutes=60), assignment(2, minutes=60)]
+    published = [lesson(1, 1, TUESDAY), lesson(2, 2, THURSDAY)]
+    built = school(units, marked=(THURSDAY,), precedences=((1, 2),))
+
+    _, moves = relocate(built, published, sources=(THURSDAY,), released=(1,))
+
+    assert moves == {}
+
+
+def test_a_partial_lesson_waits_for_an_earlier_lesson_still_to_be_placed():
+    built = school([assignment(1, minutes=90)], marked=(THURSDAY,))
+    published = [
+        lesson(1, 1, TUESDAY),
+        lesson(2, 1, THURSDAY, position=1, credit_minutes=30),
+    ]
+
+    _, moves = relocate(built, published, sources=(THURSDAY,), released=(1,))
+
+    assert moves == {}
+
+
+@pytest.mark.parametrize(
+    ("source", "moved"), [(MONDAY, [1]), (LATER_MONDAY, [])], ids=["same_week", "another_week"]
+)
+def test_a_week_above_the_role_cap_takes_no_more_minutes(source, moved):
+    # The grid offers 1 400 minutes a week and the role keeps 1 340: the cap is 60.
+    built = school(
+        [assignment(1, minutes=4 * 60)],
+        teacher_roles=(TeacherRole(1, 1, 1340 * 40),),
+        role_weeks_per_year=40,
+        role_margin_percent=0,
+    )
+    published = [
+        lesson(1, 1, source),
+        lesson(2, 1, TUESDAY, position=1),
+        lesson(3, 1, THURSDAY, position=2),
+    ]
+
+    _, moves = relocate(built, published, sources=(source,))
+
+    assert sorted(moves) == moved
+
+
+def test_the_approver_sees_a_moved_joint_lesson_once_for_each_class():
+    units = [assignment(1, classes=(1, 3), minutes=60)]
+    published = lesson(1, 1, MONDAY, class_ids=(1, 3))
+    target, moves = relocate(school(units), [published])
+    moved = moves[1]
+    loaded = replace(
+        target,
+        baseline_lessons=(moved,),
+        protected_lessons=(moved,),
+        relocated_from={1: published},
+    )
+
+    diff = build_diff(loaded, CandidateSchedule((moved,)))
+
+    assert [(row["change_type"], row["class_id"]) for row in diff["physical"]] == [
+        ("MOVED", 1),
+        ("MOVED", 3),
+    ]
+    assert diff["counts"]["moved"] == 1
 
 
 # ------------------------------------------------------------------ engine, two buildings
