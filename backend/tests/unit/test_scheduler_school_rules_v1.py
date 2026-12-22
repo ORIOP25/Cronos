@@ -5,8 +5,10 @@ eligibility, construction and validation code of the engine then obeys.
 """
 
 from dataclasses import replace
-from datetime import UTC, date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
+
+import pytest
 
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.calendar import normalize_period
@@ -27,6 +29,7 @@ from app.scheduler.domain.candidate_validation import (
 )
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.role_capacity import TeacherRole, iso_week_of
 from app.scheduler.domain.school_rules import (
     RuleKind,
     RuleStatus,
@@ -198,12 +201,14 @@ def test_f4_r10_ten_unavailable_days_get_no_lessons_and_the_hours_move():
 
 def test_f4_r11_the_day_after_the_end_is_eligible_and_used_when_needed():
     periods = weekdays(2)
-    first_week = rule(teachers=(1,), starts_on=ORIGIN, ends_on=day(6))
-    target = with_rules(snapshot(periods, [assignment(minutes=5 * 60)]), periods, first_week)
+    until_wednesday = rule(teachers=(1,), starts_on=ORIGIN, ends_on=day(2))
+    target = with_rules(snapshot(periods, [assignment(minutes=5 * 60)]), periods, until_wednesday)
 
-    assert [row.school_date for row in eligible(target, periods)] == [day(n) for n in range(7, 12)]
+    assert [row.school_date for row in eligible(target, periods)] == [
+        day(n) for n in (3, 4, 7, 8, 9, 10, 11)
+    ]
     candidate = construct_schedule(target, periods)
-    assert sorted(row.period.school_date for row in candidate.lessons)[0] == day(7)
+    assert sorted(row.period.school_date for row in candidate.lessons)[0] == day(3)
 
 
 def test_f4_r12_two_equal_crossing_rules_have_the_digest_of_their_union():
@@ -218,6 +223,7 @@ def test_f4_r12_two_equal_crossing_rules_have_the_digest_of_their_union():
             for rules in ((first, second), (second, first), (union,), (union, union))
         }
         assert len(digests) == 1
+        assert digests != {payload_digest(snapshot_to_dict(base))}
 
 
 def test_f4_r26_a_rule_that_is_off_leaves_the_initial_snapshot():
@@ -438,7 +444,7 @@ def test_the_validator_refuses_a_lesson_in_forbidden_hours():
     for forbidding in (rule(teachers=(1,)), rule(teachers=(1,), classes=(1,))):
         target = with_rules(base, periods, forbidding)
         assert codes(target, lesson) == {ValidationViolationCode.RESOURCE_UNAVAILABLE}
-    assert int(VALIDATOR_VERSION.removeprefix("v")) >= 15
+    assert VALIDATOR_VERSION == "v15"
 
 
 def test_the_blocks_survive_serialization_and_change_the_cache_key():
@@ -451,6 +457,10 @@ def test_the_blocks_survive_serialization_and_change_the_cache_key():
     assert restored.school_rules == target.school_rules
     assert eligible(restored, periods) == ()
     assert _lunch_cache_salt(target, "s") != _lunch_cache_salt(base, "s")
+    # Every cached window carries the key: it stays short whatever the number of blocks.
+    many = with_rules(base, weekdays(20), rule(teachers=(1,), classes=(1,)))
+    assert len(many.school_rules.cache_text()) == 64
+    assert many.school_rules.cache_text() != target.school_rules.cache_text()
 
 
 def test_the_rule_hours_stay_on_the_clock_when_the_clock_changes():
@@ -523,3 +533,51 @@ def test_f4_r42_lab_fixtures_without_rules_keep_their_digests():
         digests.append((payload_digest(snapshot_to_dict(target)), candidate_digest(candidate)))
 
     assert tuple(digests) == BASE_DIGESTS
+
+
+# ------------------------------------------------------------------ role cap (F4-I07)
+
+
+@pytest.mark.parametrize("future_protected", [False, True], ids=["free_wednesday", "protected"])
+def test_f4_i07_a_rule_starting_mid_week_never_refuses_lessons_already_given(future_protected):
+    """The rule shrinks the week below the lessons given: no refusal, and nothing new fits."""
+    periods = weekdays(2, starts=(NINE, TEN_TEN))
+    facts = [period(0), period(0, TEN_TEN), period(1), period(1, TEN_TEN)]
+    if future_protected:
+        facts.append(period(2))
+    protected = tuple(
+        ScheduledLesson(
+            lesson_id=number,
+            assignment_id=1,
+            period=slot,
+            room_id=1,
+            credit_minutes=60,
+            slices=(ModuleSlice(number, 1, (number - 1) * 60, 60),),
+        )
+        for number, slot in enumerate(facts, start=1)
+    )
+    base = snapshot(
+        periods,
+        [assignment(minutes=8 * 60)],
+        role_weeks_per_year=40,
+        role_margin_percent=0,
+        teacher_roles=(TeacherRole(1, 1, 4800),),
+        now_utc=datetime(2026, 9, 22, 18, tzinfo=UTC),
+        protected_dates=frozenset({day(2)}) if future_protected else frozenset(),
+        protected_lessons=protected,
+    )
+    thursday_on = rule(teachers=(1,), starts_on=day(3), ends_on=day(4))
+    target = with_rules(base, periods, thursday_on)
+    week = iso_week_of(ORIGIN)
+    assert base.weekly_teaching_cap(1, *week) == 480
+    assert target.weekly_teaching_cap(1, *week) == 240
+    assert sum(row.period.duration_minutes for row in protected) >= 240
+
+    assert ValidationViolationCode.ROLE_CAPACITY not in codes(target, *protected)
+    result = generate_schedule(target, periods, time_limit_seconds=10)
+
+    assert result.outcome == "COMPLETE"
+    assert result.report.valid, result.report.violations
+    new = [row for row in result.candidate.lessons if row.lesson_id > len(protected)]
+    assert len(new) == 8 - len(protected)
+    assert [row for row in new if iso_week_of(row.period.school_date) == week] == []

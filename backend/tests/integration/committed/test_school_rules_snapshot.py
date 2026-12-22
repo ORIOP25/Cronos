@@ -5,7 +5,7 @@ F4-R24, F4-R26, F4-R29 and F4-R48 against the real schema and tenant keys.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -14,11 +14,19 @@ from app import models
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.diagnostics import diagnose_protected_availability
-from app.scheduler.infrastructure.models import SchedulerLessonSliceV1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonSliceV1,
+    SchedulerLessonV1,
+)
+from app.scheduler.infrastructure.operations import record_lesson_log
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
+from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import (
+    MOMENT,
     add_lesson,
     add_version,
     seed_generatable_school,
@@ -31,6 +39,7 @@ from tests.integration.committed.test_scheduler_buildings_snapshot import (
 from tests.integration.committed.test_scheduler_roles_snapshot import (
     _candidate_diagnostics,
     _occurrence_school,
+    _role_type,
 )
 
 pytestmark = pytest.mark.postgresql
@@ -130,7 +139,9 @@ async def test_f4_r48_holidays_inside_the_window_release_the_future_lessons(db_s
     (assignment,) = snapshot.assignments
     # F4-R24: the future lessons are released and the given one stays.
     assert _dates(snapshot.protected_lessons) == {PAST}
-    assert not _period_dates(eligible_periods(snapshot, assignment, bundle.periods)) & {
+    eligible = eligible_periods(snapshot, assignment, bundle.periods)
+    assert eligible
+    assert not _period_dates(eligible) & {
         FIRST,
         SECOND,
     }
@@ -333,3 +344,361 @@ async def test_a_teacher_who_swapped_into_the_day_is_offered_by_the_swapped_mark
     _, candidate = await _candidate_diagnostics(db_session, seed)
 
     assert candidate["eligible"] is True, candidate["exclusions"]
+
+
+async def test_f4_i07_a_rule_over_a_given_lesson_leaves_it_protected_and_unchanged(db_session):
+    seed = await _published_school(db_session, "i07")
+
+    async def published_rows():
+        rows = await db_session.execute(
+            select(SchedulerLessonV1.__table__)
+            .where(SchedulerLessonV1.organization_id == seed.organization.id)
+            .order_by(SchedulerLessonV1.id)
+        )
+        return [tuple(row) for row in rows]
+
+    before = await published_rows()
+    await _add_rule(
+        db_session,
+        seed.organization.id,
+        [{"teacher_id": seed.assignment.teacher_id}],
+        starts_on=PAST,
+        ends_on=SECOND,
+    )
+
+    snapshot = (await _load(db_session, seed)).snapshot
+
+    assert _dates(snapshot.protected_lessons) == {PAST}
+    assert diagnose_protected_availability(snapshot) == ()
+    assert await published_rows() == before
+
+
+@pytest.mark.parametrize("case", ["rule", "swap"])
+async def test_a_rule_that_shrinks_the_week_excludes_the_substitute_by_the_role_cap(
+    db_session, case
+):
+    seed, _version, lesson, teacher, _assignment = await _occurrence_school(
+        db_session, suffix=f"_week_{case}"
+    )
+    organization_id = seed.organization.id
+    tuesday = date.fromordinal(lesson.school_date.toordinal() + 1)
+    teacher.availability_submitted = True
+    slots = await db_session.scalars(
+        select(models.Timeslot.id).where(models.Timeslot.organization_id == organization_id)
+    )
+    db_session.add_all(
+        models.Availability(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            timeslot_id=slot_id,
+            score=2,
+            week=1,
+        )
+        for slot_id in slots.all()
+    )
+    role_type = await _role_type(db_session, organization_id, name="Direção", code="DIR")
+    # 5 reserved minutes: 100 in the week leave room for the lesson, 50 do not.
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            role_type_id=role_type.id,
+            annual_minutes=400,
+            protected=False,
+        )
+    )
+    await db_session.commit()
+    _, candidate = await _candidate_diagnostics(db_session, seed)
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+    if case == "rule":
+        fields = {"dates": [tuesday]}
+    else:
+        # Tuesday reads the marks of a Wednesday, and there is no Wednesday grid.
+        wednesday = date.fromordinal(tuesday.toordinal() + 1)
+        fields = {
+            "kind": "SWAP_DAY",
+            "params": {"from_date": wednesday.isoformat(), "to_date": tuesday.isoformat()},
+        }
+    await _add_rule(db_session, organization_id, [{"teacher_id": teacher.id}], **fields)
+    _, candidate = await _candidate_diagnostics(db_session, seed)
+
+    assert {row["code"] for row in candidate["exclusions"]} == {"role"}
+
+
+# ------------------------------------------------------------------ substitutes, buildings
+
+
+MONDAY_14 = date(2026, 9, 14)
+TUESDAY_15, MONDAY_21 = date(2026, 9, 15), date(2026, 9, 21)
+
+
+async def _substitution_school(db_session, suffix: str, *, joint: bool = False):
+    """Buildings with different hours and one candidate who teaches in both.
+
+    Class A is in Polo (09:00) and class B in Sede (08:30); a joint school puts
+    both in Polo and publishes one lesson for the two. The candidate marks Monday
+    and Tuesday in Polo and only Monday in Sede.
+    """
+    seed = await _school(db_session, suffix, module_minutes=100)
+    organization_id = seed.organization.id
+    polo = await _first_building(db_session, organization_id)
+    sede = await _add_building(db_session, organization_id, name="Sede", code="SD")
+    polo_grid = await _active_grid(
+        db_session, organization_id, polo.id, [(0, time(9), time(9, 50)), (1, time(9), time(9, 50))]
+    )
+    sede_grid = await _active_grid(
+        db_session,
+        organization_id,
+        sede.id,
+        [(0, time(8, 30), time(9, 20)), (1, time(8, 30), time(9, 20))],
+    )
+    home = polo if joint else sede
+    seed.class_.building_id = polo.id
+    seed.room.building_id = polo.id
+    room_b = models.Room(
+        organization_id=organization_id,
+        name="Sala B",
+        capacity=60,
+        room_type_id=seed.room.room_type_id,
+        building_id=home.id,
+    )
+    class_b = models.Class(
+        organization_id=organization_id,
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        building_id=home.id,
+    )
+    subject = models.Subject(
+        name="Substituta",
+        organization_id=organization_id,
+        room_type_id=seed.subject.room_type_id,
+    )
+    db_session.add_all((room_b, class_b, subject))
+    await db_session.flush()
+    module = models.Module(
+        organization_id=organization_id,
+        subject_id=subject.id,
+        name="Módulo",
+        required_minutes=100,
+        order=1,
+    )
+    db_session.add(module)
+    teacher = await create_teacher_profile(
+        db_session, organization_id=organization_id, name="Candidato"
+    )
+
+    async def assign(class_, subject_id, teacher_id, module_id, sequence):
+        assignment = CurricularAssignment(
+            organization_id=organization_id,
+            school_year_id=seed.year.id,
+            class_id=class_.id,
+            subject_id=subject_id,
+            teacher_id=teacher_id,
+        )
+        db_session.add(assignment)
+        await db_session.flush()
+        db_session.add(
+            CurricularRequirement(
+                organization_id=organization_id,
+                assignment_id=assignment.id,
+                module_id=module_id,
+                sequence=sequence,
+                required_minutes=100,
+            )
+        )
+        return assignment
+
+    await assign(seed.class_, subject.id, teacher.id, module.id, 3)
+    await assign(class_b, subject.id, teacher.id, module.id, 3)
+    planned_b = await assign(
+        class_b, seed.subject.id, seed.assignment.teacher_id, seed.module.id, 1
+    )
+
+    if joint:
+        # A joint substitute needs its own subject grouped for the same classes.
+        group = models.JointLessonGroup(organization_id=organization_id, subject_id=subject.id)
+        db_session.add(group)
+        links = [
+            models.ClassSubjectLink(
+                organization_id=organization_id,
+                class_id=class_.id,
+                subject_id=subject.id,
+                grade_level=class_.grade_level,
+                teacher_id=teacher.id,
+            )
+            for class_ in (seed.class_, class_b)
+        ]
+        db_session.add_all(links)
+        await db_session.flush()
+        for link in links:
+            await db_session.execute(
+                models.joint_lesson_group_member.insert().values(
+                    organization_id=organization_id,
+                    group_id=group.id,
+                    class_subject_link_id=link.id,
+                )
+            )
+            await db_session.execute(
+                models.class_subject_module.insert().values(
+                    organization_id=organization_id,
+                    class_subject_link_id=link.id,
+                    module_id=module.id,
+                )
+            )
+        await db_session.execute(
+            models.joint_lesson_group_module.insert().values(
+                organization_id=organization_id, group_id=group.id, module_id=module.id
+            )
+        )
+
+    teacher.availability_submitted = True
+    marked = [(polo_grid.id, 0), (polo_grid.id, 1), (sede_grid.id, 0)]
+    for grid_id, weekday in marked:
+        slot_id = await db_session.scalar(
+            select(models.Timeslot.id).where(
+                models.Timeslot.grid_version_id == grid_id,
+                models.Timeslot.day_of_week == weekday,
+            )
+        )
+        db_session.add(
+            models.Availability(
+                organization_id=organization_id,
+                teacher_id=teacher.id,
+                timeslot_id=slot_id,
+                score=2,
+                week=1,
+            )
+        )
+
+    version = await add_version(db_session, seed, approved_at=MOMENT)
+    # 09:00 and 08:30 local are 08:00 and 07:30 UTC in September.
+    b_start = time(8) if joint else time(7, 30)
+    planned = [
+        (seed.assignment.id, seed.room.id, time(8), "joint" if joint else "101"),
+        (
+            planned_b.id,
+            seed.room.id if joint else room_b.id,
+            b_start,
+            "joint" if joint else "102",
+        ),
+    ]
+    lessons = []
+    for assignment_id, room_id, start, key in planned:
+        begin = datetime.combine(MONDAY_14, start, tzinfo=UTC)
+        lessons.append(
+            await add_lesson(
+                db_session,
+                seed,
+                version,
+                stable_key=key,
+                school_date=MONDAY_14,
+                start=begin,
+                end=begin + timedelta(minutes=50),
+                room_id=room_id,
+                assignment_id=assignment_id,
+            )
+        )
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await db_session.flush()
+    for lesson in lessons[:1] if joint else lessons:
+        await record_lesson_log(
+            db_session,
+            organization_id,
+            membership_id=seed.membership.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            summary="Falta registada.",
+            notes=None,
+            now_utc=MOMENT,
+            planning_relevant=True,
+        )
+    await db_session.commit()
+    return seed, teacher, subject, class_b, polo, sede, lessons
+
+
+async def _exclusion_codes(db_session, seed, lessons) -> list[set[str]]:
+    codes = []
+    for lesson in lessons:
+        _, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+        codes.append({row["code"] for row in candidate["exclusions"]})
+    return codes
+
+
+async def _codes_under(db_session, seed, lessons, targets, **fields) -> list[set[str]]:
+    rule = await _add_rule(db_session, seed.organization.id, targets, **fields)
+    codes = await _exclusion_codes(db_session, seed, lessons)
+    rule.status = "OFF"
+    await db_session.commit()
+    return codes
+
+
+def _swap(source: date, target: date) -> dict:
+    return {
+        "kind": "SWAP_DAY",
+        "params": {"from_date": source.isoformat(), "to_date": target.isoformat()},
+    }
+
+
+async def test_substitutes_follow_rules_and_swaps_of_one_building(db_session):
+    seed, teacher, _subject, _class_b, polo, sede, lessons = await _substitution_school(
+        db_session, "sub_buildings"
+    )
+    who = {"teacher_id": teacher.id}
+
+    async def under(*targets, **fields):
+        return await _codes_under(db_session, seed, lessons, [who, *targets], **fields)
+
+    assert await _exclusion_codes(db_session, seed, lessons) == [set(), set()]
+    assert await under({"building_id": sede.id}, dates=[MONDAY_14]) == [set(), {"school_rule"}]
+    # Tuesday is marked in Polo and blank in Sede.
+    swap_in = _swap(TUESDAY_15, MONDAY_14)
+    assert await under({"building_id": sede.id}, **swap_in) == [set(), {"unavailable"}]
+    assert await under({"building_id": polo.id}, **swap_in) == [set(), set()]
+    # The day the teacher leaves is closed in every building.
+    swap_out = _swap(MONDAY_14, TUESDAY_15)
+    assert await under({"building_id": sede.id}, **swap_out) == [
+        {"school_rule"},
+        {"school_rule"},
+    ]
+
+
+async def test_substitutes_read_the_alternation_week_of_the_swapped_date(db_session):
+    seed, teacher, _subject, _class_b, _polo, sede, lessons = await _substitution_school(
+        db_session, "sub_weeks"
+    )
+    # Week 1 starts on 7 September: the lesson falls in week 2, which has no marks.
+    teacher.availability_alternation_start = date(2026, 9, 7)
+    await db_session.commit()
+    assert await _exclusion_codes(db_session, seed, lessons) == [{"unavailable"}] * 2
+
+    codes = await _codes_under(
+        db_session,
+        seed,
+        lessons,
+        [{"teacher_id": teacher.id}, {"building_id": sede.id}],
+        **_swap(MONDAY_21, MONDAY_14),
+    )
+
+    assert codes == [{"unavailable"}, set()]
+
+
+async def test_a_rule_that_reaches_one_class_excludes_the_joint_substitute(db_session):
+    seed, teacher, subject, class_b, _polo, _sede, lessons = await _substitution_school(
+        db_session, "sub_joint", joint=True
+    )
+    joint = lessons[:1]
+    assert await _exclusion_codes(db_session, seed, joint) == [set()]
+    one_class = {"class_id": class_b.id}
+
+    for targets, fields in (
+        ([{"teacher_id": teacher.id}, one_class], {}),
+        ([{"subject_id": subject.id}, one_class], {"kind": "NO_LESSONS"}),
+    ):
+        codes = await _codes_under(db_session, seed, joint, targets, dates=[MONDAY_14], **fields)
+        assert codes == [{"school_rule"}]

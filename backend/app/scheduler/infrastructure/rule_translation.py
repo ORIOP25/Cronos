@@ -178,15 +178,15 @@ def _block_assignments(
 ) -> None:
     """Block each assignment for the classes and physical buildings the rule reaches."""
     buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
+    # One period per day, shared by every assignment: building them is what costs.
+    periods = [(day, _rule_period(rule, day, scope.timezone_name)) for day in days]
     for assignment in assignments:
         class_ids = _reached_classes(rule, assignment.class_ids)
         if not class_ids:
             continue
         sink.blocks.extend(
-            AssignmentBlock(
-                assignment.assignment_id, _rule_period(rule, day, scope.timezone_name), rule.id
-            )
-            for day in days
+            AssignmentBlock(assignment.assignment_id, period, rule.id)
+            for day, period in periods
             if not buildings
             or any(scope.building_on(class_id, day) in buildings for class_id in class_ids)
         )

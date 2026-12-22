@@ -7,9 +7,11 @@ primitive changes only this module.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, time
+from functools import cached_property
 from typing import Any
 
 from .calendar import Period, normalize_period
@@ -90,7 +92,13 @@ class SchoolRuleSet:
         )
 
     def cache_text(self) -> str:
-        return ";".join(
+        """A short key of the whole set: every cached window appends it."""
+        return self._digest
+
+    @cached_property
+    def _digest(self) -> str:
+        text = ";".join(
             f"{row.assignment_id}:{row.period.start_utc.isoformat()}-{row.period.end_utc.isoformat()}"
             for row in self.assignment_blocks
         )
+        return hashlib.sha256(text.encode()).hexdigest()
