@@ -76,7 +76,7 @@ async def get_rooms_by_org(db: AsyncSession, organization_id: int):
         .options(
             joinedload(models.Room.room_type),
             joinedload(models.Room.home_classes),
-            selectinload(models.Room.course_links),
+            joinedload(models.Room.course_links),
         )
         .where(
             models.Room.organization_id == organization_id,
@@ -228,6 +228,7 @@ async def delete_room(
         db, organization_id, room_id, changed_by_membership_id=changed_by_membership_id
     )
     await resource_removal.remove_room_configuration(db, organization_id, room_id)
+    room.course_links = []
 
     if effect == "hard_delete":
         operation = models.SchedulerStateChangeOperation.DELETE

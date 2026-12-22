@@ -1016,6 +1016,9 @@ def week_violations(
     if not rules or rules.max_week_minutes is None:
         return []
     minutes = sum(lesson.period.duration_minutes for lesson in lessons)
+    if lessons:
+        week = iso_week_of(lessons[0].period.school_date)
+        minutes += rules.given_minutes().get((class_id, week), 0)
     if minutes <= rules.max_week_minutes or not _any_editable(snapshot, lessons):
         return []
     return [

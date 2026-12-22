@@ -346,6 +346,8 @@ async def update_block_settings(
                 models.Subject.is_archived.is_(False),
             )
             .options(selectinload(models.Subject.modules), joinedload(models.Subject.room_type))
+            # One order for every request, so two overlapping ones never deadlock.
+            .order_by(models.Subject.id)
             .with_for_update(of=models.Subject)
         )
     ).all()

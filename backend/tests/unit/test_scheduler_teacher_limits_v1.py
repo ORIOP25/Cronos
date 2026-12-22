@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
+from app.scheduler.application import publishing
+from app.scheduler.domain import diagnostics
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -19,10 +22,11 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
     validate_candidate,
+    week_violations,
 )
 from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
 from app.scheduler.domain.projection import ModuleRequirement
-from app.scheduler.domain.role_capacity import TeacherRole
+from app.scheduler.domain.role_capacity import TeacherRole, iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet, TeacherWeekLimit
 from app.scheduler.domain.rule_shortfalls import rule_shortfalls
 from app.scheduler.domain.school_rules import (
@@ -33,10 +37,14 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     TargetKind,
     TargetRole,
+    TeachingDay,
     proportional_minutes,
+    rule_conflicts,
     rule_sentence,
 )
+from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.occurrences import _teacher_limit_exclusions
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_class_hours_construction_v1 import (
@@ -412,3 +420,157 @@ def test_limit_refuses_only_the_lessons_it_counts() -> None:
 
     assert limit.counts((1, 3))
     assert not limit.counts((2,))
+
+
+def test_lessons_already_given_leave_only_what_is_left_of_the_week() -> None:
+    week = tuple(MONDAY + timedelta(days=offset) for offset in range(5))
+    hours = TeacherWeekLimit(SHARED, week, min_minutes=120, max_minutes=600)
+    days = TeacherWeekLimit(SHARED, week, max_days=2)
+    classes = TeacherWeekLimit(SHARED, week, class_ids=(9,), max_minutes=600)
+    given = [(SHARED, (1, 2), MONDAY, 60), (SHARED, (1,), MONDAY, 120), (OWN, (1,), MONDAY, 60)]
+
+    left = remaining_limits((hours, days, classes), given)
+
+    assert left == (
+        TeacherWeekLimit(SHARED, week, max_minutes=420),
+        TeacherWeekLimit(SHARED, week[1:], max_days=1),
+        classes,
+    )
+    assert remaining_limits((hours, days), []) == (hours, days)
+
+
+def test_an_update_reports_no_week_that_is_already_over() -> None:
+    snapshot, periods = _school({1: [(SHARED, 10)]}, None, weeks=3)
+    rule = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720, "max_minutes": 720})
+    third_week = datetime.combine(MONDAY + timedelta(weeks=2), time(0), tzinfo=UTC)
+    snapshot = replace(_with(snapshot, periods, rule), now_utc=third_week)
+
+    candidate = _recover(snapshot, periods)
+
+    assert [row.missing_minutes for row in rule_shortfalls(snapshot, candidate)] == [120]
+
+
+@ROUTES
+def test_hours_a_class_already_had_count_for_its_week_limit(build) -> None:
+    """8 of the 10 hours given by Wednesday leave 2 in this week and 10 in the next."""
+    snapshot, periods = _school({1: [(SHARED, 12)]}, None, weeks=2)
+    hours = ClassHourRules(max_week_minutes=600, given=((1, *iso_week_of(MONDAY), 480),))
+    wednesday = datetime.combine(WEDNESDAY, time(0), tzinfo=UTC)
+    snapshot = replace(_with(snapshot, periods, hours=hours), now_utc=wednesday)
+
+    candidate = build(snapshot, periods)
+
+    weeks = Counter()
+    for lesson in candidate.lessons:
+        weeks[iso_week_of(lesson.period.school_date)] += lesson.period.duration_minutes
+    assert sorted(weeks.values()) == [120, 600]
+
+
+def test_the_hours_already_had_break_the_week_limit_and_survive_serialization() -> None:
+    hours = ClassHourRules(max_week_minutes=600, given=((1, *iso_week_of(MONDAY), 480),))
+    snapshot, periods = _school({1: [(SHARED, 3)]}, None, weeks=1)
+    snapshot = _with(snapshot, periods, hours=hours)
+    lessons = _partial(
+        replace(snapshot, school_rules=_translate([], hours=ClassHourRules())), periods
+    ).lessons
+
+    assert [row.code.value for row in week_violations(snapshot, 1, lessons)] == ["CLASS_HOUR_LIMIT"]
+    assert ClassHourRules.from_dict(hours.to_dict()) == hours
+    assert "given" not in ClassHourRules(max_week_minutes=600).to_dict()
+
+
+def test_the_substitute_rounds_with_the_common_lesson_length_of_the_school() -> None:
+    """250 minutes over 4 of 5 days is 200: 180 in 60-minute lessons, 240 in 120-minute ones."""
+    days = [MONDAY + timedelta(days=offset) for offset in range(4)]
+    context = SimpleNamespace(
+        school_rules=(_rule(RuleKind.TEACHER_HOURS, {"max_minutes": 250, "proportional": True}),),
+        grid_by_day={day: [SimpleNamespace(start_minute=540, end_minute=600)] for day in days},
+        blocked_dates=frozenset(),
+        week_start=MONDAY,
+        week_end=MONDAY + timedelta(days=6),
+        timezone_name="Europe/Lisbon",
+        teaching_by_teacher={SHARED: (((1,), MONDAY, 120, time(9)),)},
+    )
+    starts = datetime.combine(days[1], time(9), tzinfo=UTC)
+    lesson = SimpleNamespace(
+        school_date=days[1], starts_at=starts, ends_at=starts + timedelta(minutes=120)
+    )
+
+    exclusions = _teacher_limit_exclusions(context, SimpleNamespace(id=SHARED), lesson, [1])
+
+    assert [row["code"] for row in exclusions] == ["school_rule"]
+
+
+@pytest.mark.parametrize(
+    ("minimum_classes", "maximum_classes", "maximum", "expected"),
+    [
+        ((), (), 360, 1),
+        ((1,), (), 360, 1),
+        ((), (1,), 360, 0),
+        ((1,), (2,), 360, 0),
+        ((), (), 720, 0),
+    ],
+)
+def test_a_minimum_above_another_rules_maximum_is_a_contradiction(
+    minimum_classes, maximum_classes, maximum, expected
+) -> None:
+    at_least = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720}, classes=minimum_classes)
+    at_most = _rule(
+        RuleKind.TEACHER_HOURS, {"max_minutes": maximum}, classes=maximum_classes, identity=8
+    )
+    days = [TeachingDay(day, {None: ((time(9), time(17)),)}) for day in WEEK]
+
+    assert len(rule_conflicts([at_least, at_most], days)) == expected
+
+
+def test_the_refusing_rules_are_looked_up_once_per_proposal(monkeypatch) -> None:
+    snapshot, periods = _school({1: [(SHARED, 10)]}, None, weeks=1)
+    snapshot = _with(snapshot, periods, _rule(RuleKind.TEACHER_HOURS, {"max_minutes": 120}))
+    candidate = _partial(snapshot, periods)
+    calls = []
+    real = diagnostics.unplaced_rule_sentences
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(diagnostics, "unplaced_rule_sentences", counted)
+    monkeypatch.setattr(publishing, "unplaced_rule_sentences", counted)
+
+    rows = publishing._partial_metrics(snapshot, candidate, periods, None)["unplaced"]
+
+    assert [row["cause_code"] for row in rows] == ["SCHOOL_RULE"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("build", [_partial, _solve], ids=["constructive", "cp"])
+def test_exactly_six_hours_are_placed_in_every_week(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 24), (OWN, 20)]}, None, weeks=4)
+    exactly = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 360, "max_minutes": 360})
+    snapshot = _with(snapshot, periods, exactly)
+
+    candidate = build(snapshot, periods)
+
+    assert rule_shortfalls(snapshot, candidate) == ()
+    assert [minutes for minutes, _ in _taught(snapshot, candidate).values()] == [360] * 4
+    assert sum(lesson.period.duration_minutes for lesson in candidate.lessons) == 44 * 60
+
+
+def test_a_minimum_the_distribution_cannot_reach_is_reported_and_keeps_every_hour() -> None:
+    snapshot, periods = _school({1: [(SHARED, 24), (OWN, 20)]}, None, weeks=4)
+    snapshot = _with(snapshot, periods, _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 360}))
+
+    candidate = _solve(snapshot, periods)
+
+    assert sum(lesson.period.duration_minutes for lesson in candidate.lessons) == 44 * 60
+    assert [row.missing_minutes for row in rule_shortfalls(snapshot, candidate)] == [120]
+
+
+def test_exactly_twelve_hours_are_placed_in_every_week() -> None:
+    snapshot, periods = _school({1: [(SHARED, 48), (OWN, 20)]}, None, weeks=4)
+    exactly = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720, "max_minutes": 720})
+    snapshot = _with(snapshot, periods, exactly)
+
+    for candidate in (_partial(snapshot, periods), _solve(snapshot, periods)):
+        assert [minutes for minutes, _ in _taught(snapshot, candidate).values()] == [720] * 4
+        assert rule_shortfalls(snapshot, candidate) == ()

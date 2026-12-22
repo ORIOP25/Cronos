@@ -48,6 +48,8 @@ class ClassHourRules:
     max_week_minutes: int | None = None
     short_day: ShortDay | None = None
     lunch_turns: tuple[tuple[int | None, tuple[Interval, ...]], ...] = ()
+    # ``(class_id, iso_year, iso_week, minutes)`` already given, not in the snapshot.
+    given: tuple[tuple[int, int, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         turns = tuple(
@@ -65,12 +67,15 @@ class ClassHourRules:
             or bool(self.lunch_turns)
         )
 
+    def given_minutes(self) -> dict[tuple[int, tuple[int, int]], int]:
+        return {(class_id, (year, week)): minutes for class_id, year, week, minutes in self.given}
+
     def turns_for(self, building_id: int | None) -> tuple[Interval, ...]:
         return next((turns for key, turns in self.lunch_turns if key == building_id), ())
 
     def to_dict(self) -> dict[str, Any]:
         short = self.short_day
-        return {
+        data = {
             "max_day_minutes": self.max_day_minutes,
             "max_week_minutes": self.max_week_minutes,
             "short_day": [short.single, short.each, short.with_group] if short else None,
@@ -79,6 +84,9 @@ class ClassHourRules:
                 for building_id, turns in self.lunch_turns
             ],
         }
+        if self.given:
+            data["given"] = [list(row) for row in self.given]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ClassHourRules:
@@ -88,6 +96,7 @@ class ClassHourRules:
             data["max_week_minutes"],
             ShortDay(*short) if short else None,
             tuple((building_id, turns) for building_id, turns in data["lunch_turns"]),
+            tuple(tuple(row) for row in data.get("given", ())),
         )
 
 
