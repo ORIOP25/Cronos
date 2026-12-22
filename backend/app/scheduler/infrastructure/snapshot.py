@@ -176,8 +176,6 @@ class _CalendarData:
     periods_by_date: Mapping[date, tuple[Period, ...]]
     signature_by_timeslot: Mapping[int, tuple[int | None, int, time, time]]
     timeslots_by_signature: Mapping[tuple[int | None, int, time, time], frozenset[int]]
-    # Resolved blocks of each building with its own grid, for building-aware readers.
-    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]] = field(default_factory=dict)
 
 
 async def load_snapshot(
@@ -289,15 +287,7 @@ async def load_snapshot(
             "Já existe um horário publicado. A primeira geração não o pode substituir.",
         )
     operational_unavailable, operational_demand = await _load_operational_reservations(
-        db,
-        organization_id,
-        year.id,
-        year.timezone,
-        class_building_ids=class_building_ids,
-        class_building_days=building_days,
-        building_grid=building_grid,
-        blocks_by_building=calendar.blocks_by_building,
-        legacy_buildings=legacy_buildings,
+        db, organization_id, year.id, year.timezone
     )
     executed = _apply_operational_demand(executed, requirements, operational_demand)
     groups = await _load_joint_groups(
@@ -501,29 +491,19 @@ async def _load_operational_reservations(
     organization_id: int,
     school_year_id: int,
     timezone_name: str,
-    *,
-    class_building_ids: Mapping[int, int] | None = None,
-    class_building_days: Sequence[ClassBuildingDayRule] = (),
-    building_grid: Mapping[int, int] | None = None,
-    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]] | None = None,
-    legacy_buildings: bool = True,
 ) -> tuple[list[Unavailability], dict[int, dict[int, int]]]:
     """Pending active v1 substitute blocks as physical reservations and planned demand.
 
     A planned substitution occupies the teacher, the room and the class in its
     period. Its minutes consume the substitute subject demand without entering
     the execution ledger. Once counted (``COMPLETED``), it stops reserving
-    resources and demand (F1-R27). With buildings, the block uses the grid of
-    the class's building on its date (W15).
+    resources and demand (F1-R27). The block is a physical fact, so it has no
+    building and occupies its resources in every building.
     """
-    class_buildings = dict(class_building_ids or {})
-    grids = dict(building_grid or {})
-    blocks_for_building = dict(blocks_by_building or {})
     rows = (
         await db.execute(
             select(
                 models.OperationalScheduleBlock,
-                models.Timeslot.day_of_week,
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
                 SchedulerLessonV1.credit_minutes,
@@ -562,34 +542,15 @@ async def _load_operational_reservations(
     ).all()
     unavailable: list[Unavailability] = []
     demand: dict[int, dict[int, int]] = defaultdict(dict)
-    for block, slot_weekday, start_time, end_time, credit_minutes in rows:
-        period = _reservation_period(
-            block,
-            slot_weekday,
-            start_time,
-            end_time,
-            timezone_name,
-            class_buildings=class_buildings,
-            class_building_days=class_building_days,
-            building_grid=grids,
-            blocks_by_building=blocks_for_building,
-            legacy_buildings=legacy_buildings,
-        )
-        teacher_period = period
-        if period.building_id is not None:
-            teacher_period = normalize_period(
-                period.school_date, period.start_local, period.end_local, timezone_name
-            )
+    for block, start_time, end_time, credit_minutes in rows:
+        period = normalize_period(block.date, start_time, end_time, timezone_name)
         for resource_type, resource_id in (
             (UnavailableResource.TEACHER, block.teacher_id),
             (UnavailableResource.ROOM, block.room_id),
             (UnavailableResource.CLASS, block.class_id),
         ):
             if resource_id:
-                row_period = (
-                    teacher_period if resource_type is UnavailableResource.TEACHER else period
-                )
-                unavailable.append(Unavailability(resource_type, int(resource_id), row_period))
+                unavailable.append(Unavailability(resource_type, int(resource_id), period))
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
@@ -597,24 +558,6 @@ async def _load_operational_reservations(
             demand[assignment_id].get(block.module_id, 0) + credit_minutes
         )
     return unavailable, {key: dict(value) for key, value in demand.items()}
-
-
-def _class_building_on(
-    class_id: int,
-    day: date,
-    class_building_ids: Mapping[int, int],
-    class_building_days: Sequence[ClassBuildingDayRule],
-) -> int | None:
-    """Building of a class on a date; mirrors ``PlanningSnapshot.class_building_on``."""
-    for rule in class_building_days:
-        if (
-            rule.class_id == class_id
-            and rule.weekday == day.weekday()
-            and (rule.valid_from is None or rule.valid_from <= day)
-            and (rule.valid_until is None or day <= rule.valid_until)
-        ):
-            return rule.building_id
-    return class_building_ids.get(class_id)
 
 
 def _grid_building_for(
@@ -676,46 +619,6 @@ async def _stored_grid_buildings(
         )
         for row in rows
     }
-
-
-def _reservation_period(
-    block: models.OperationalScheduleBlock,
-    slot_weekday: int,
-    start_time: time,
-    end_time: time,
-    timezone_name: str,
-    *,
-    class_buildings: Mapping[int, int],
-    class_building_days: Sequence[ClassBuildingDayRule],
-    building_grid: Mapping[int, int],
-    blocks_by_building: Mapping[int, tuple[models.Timeslot, ...]],
-    legacy_buildings: bool,
-) -> Period:
-    """Period of a reservation in the grid of the class's building on its date (W15)."""
-    if legacy_buildings or not building_grid:
-        return normalize_period(block.date, start_time, end_time, timezone_name)
-    building_id = _class_building_on(
-        block.class_id, block.date, class_buildings, class_building_days
-    )
-    grid_building = _grid_building_for(
-        building_id, class_buildings.get(block.class_id), building_grid
-    )
-    blocks = blocks_by_building.get(grid_building, ()) if grid_building is not None else ()
-    slot = next(
-        (
-            row
-            for row in blocks
-            if row.day_of_week == slot_weekday
-            and row.start_time == start_time
-            and row.end_time == end_time
-        ),
-        None,
-    )
-    if slot is None:
-        return normalize_period(block.date, start_time, end_time, timezone_name)
-    return normalize_period(
-        block.date, slot.start_time, slot.end_time, timezone_name, grid_building
-    )
 
 
 def _apply_operational_demand(
@@ -1071,13 +974,6 @@ async def _load_calendar(
         signature_by_timeslot=MappingProxyType(signature_by_timeslot),
         timeslots_by_signature=MappingProxyType(
             {key: frozenset(value) for key, value in timeslots_by_signature.items()}
-        ),
-        blocks_by_building=MappingProxyType(
-            {
-                building_id: tuple(blocks)
-                for building_id, blocks in resolved
-                if building_id is not None
-            }
         ),
     )
 
@@ -1907,32 +1803,31 @@ async def _load_unavailability(
     )
     hard: list[Unavailability] = [*teacher_hard, *class_hard, *lunch_blocks]
     soft: list[Unavailability] = [*teacher_soft, *class_soft]
-    for row in constraints.teacher_unavailable_timeslots:
-        teacher_id, timeslot_id = row
+    for teacher_id, timeslot_id in constraints.teacher_unavailable_timeslots:
         signature = calendar.signature_by_timeslot.get(timeslot_id)
         if signature is not None:
-            hard.extend(
-                Unavailability(UnavailableResource.TEACHER, teacher_id, period)
-                for period in calendar.periods_by_signature.get(signature, ())
-            )
+            hard.extend(_teacher_busy(teacher_id, calendar.periods_by_signature.get(signature, ())))
     for teacher_id, weekday in constraints.teacher_unavailable_days:
         hard.extend(
-            Unavailability(UnavailableResource.TEACHER, teacher_id, period)
-            for period in calendar.periods
-            if period.school_date.weekday() == weekday
+            _teacher_busy(
+                teacher_id,
+                (row for row in calendar.periods if row.school_date.weekday() == weekday),
+            )
         )
     for teacher_id, blocked_date in constraints.teacher_unavailable_dates:
-        hard.extend(
-            Unavailability(UnavailableResource.TEACHER, teacher_id, period)
-            for period in calendar.periods_by_date.get(blocked_date, ())
-        )
+        hard.extend(_teacher_busy(teacher_id, calendar.periods_by_date.get(blocked_date, ())))
     for teacher_id, blocked_date, timeslot_id in constraints.teacher_unavailable_date_slots:
         signature = calendar.signature_by_timeslot.get(timeslot_id)
         if signature is not None:
             hard.extend(
-                Unavailability(UnavailableResource.TEACHER, teacher_id, period)
-                for period in calendar.periods_by_signature.get(signature, ())
-                if period.school_date == blocked_date
+                _teacher_busy(
+                    teacher_id,
+                    (
+                        row
+                        for row in calendar.periods_by_signature.get(signature, ())
+                        if row.school_date == blocked_date
+                    ),
+                )
             )
     (
         role_rows,
@@ -2123,26 +2018,31 @@ async def _load_roles_and_meetings(
             ),
         )
     )
-    forbidden: list[Unavailability] = []
-    seen: set[tuple[int, Period]] = set()
+    busy: dict[Unavailability, None] = {}
     for slot in slots:
         for school_date, day_periods in sorted(calendar.periods_by_date.items()):
-            if not slot.applies_on(school_date):
-                continue
-            for period in day_periods:
-                if slot.overlaps(period) and (slot.teacher_id, period) not in seen:
-                    seen.add((slot.teacher_id, period))
-                    forbidden.append(
-                        Unavailability(UnavailableResource.TEACHER, slot.teacher_id, period)
+            if slot.applies_on(school_date):
+                busy.update(
+                    dict.fromkeys(
+                        _teacher_busy(slot.teacher_id, filter(slot.overlaps, day_periods))
                     )
-    for meeting in meetings:
-        for period in calendar.periods_by_date.get(meeting.school_date, ()):
-            if meeting.overlaps(period) and (meeting.teacher_id, period) not in seen:
-                seen.add((meeting.teacher_id, period))
-                forbidden.append(
-                    Unavailability(UnavailableResource.TEACHER, meeting.teacher_id, period)
                 )
-    return roles, slots, meetings, tuple(forbidden)
+    for meeting in meetings:
+        day_periods = calendar.periods_by_date.get(meeting.school_date, ())
+        busy.update(
+            dict.fromkeys(_teacher_busy(meeting.teacher_id, filter(meeting.overlaps, day_periods)))
+        )
+    return roles, slots, meetings, tuple(busy)
+
+
+def _teacher_busy(teacher_id: int, periods: Iterable[Period]) -> tuple[Unavailability, ...]:
+    """Physical teacher facts, one per time even when several building grids share it."""
+    return tuple(
+        dict.fromkeys(
+            Unavailability.physical(UnavailableResource.TEACHER, teacher_id, period)
+            for period in periods
+        )
+    )
 
 
 def _preference_unavailability(
@@ -2297,21 +2197,14 @@ async def _load_baseline(
                 assignment = assignments[lesson.assignment_id]
                 class_ids = assignment.class_ids
                 teacher_id = lesson.teacher_id or assignment.teacher_id
-            # The teacher is busy in every building (role capacity counts each one).
-            teacher_period = replace(lesson.period, building_id=None)
             for resource_type, resource_id in (
                 *((UnavailableResource.CLASS, class_id) for class_id in class_ids),
                 (UnavailableResource.TEACHER, teacher_id),
                 (UnavailableResource.ROOM, lesson.room_id),
             ):
                 if resource_id is not None:
-                    row_period = (
-                        teacher_period
-                        if resource_type is UnavailableResource.TEACHER
-                        else lesson.period
-                    )
                     history_unavailable.append(
-                        Unavailability(resource_type, resource_id, row_period)
+                        Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
         baseline = _reproject_baseline(
             _without_released_lessons(

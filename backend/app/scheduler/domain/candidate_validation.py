@@ -33,7 +33,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v13"
+VALIDATOR_VERSION = "v14"
 
 
 class ValidationViolationCode(StrEnum):

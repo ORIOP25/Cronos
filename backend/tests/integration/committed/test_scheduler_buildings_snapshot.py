@@ -414,7 +414,7 @@ async def test_f3_r27_external_venue_snapshot_uses_home_grid_and_venue_rooms(db_
     assert [row for row in eligible if row.school_date == wednesday] == [period]
 
 
-async def test_w15_operational_reservation_follows_class_building_grid(db_session):
+async def test_w15_operational_reservation_and_history_are_busy_in_every_building(db_session):
     seed = await seed_generatable_school(
         db_session,
         clerk_user_id="s10-w15-admin",
@@ -503,20 +503,80 @@ async def test_w15_operational_reservation_follows_class_building_grid(db_sessio
     snapshot = bundle.snapshot
 
     class_periods = {
-        row.period
+        (row.period.school_date, row.period.start_local, row.period.end_local)
         for row in snapshot.unavailable
         if row.resource_type is UnavailableResource.CLASS and row.resource_id == seed.class_.id
     }
-    expected = next(
+    assert class_periods == {(lesson_date, time(9), time(10))}
+    assert {row.resource_type for row in snapshot.unavailable} == set(UnavailableResource)
+    assert {row.period.building_id for row in snapshot.unavailable} == {None}
+
+
+async def test_teacher_constraints_and_meetings_are_busy_in_every_building(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s19-facts-admin",
+        clerk_org_id="s19-facts-org",
+        module_minutes=60,
+    )
+    polo = await _first_building(db_session, seed.organization.id)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, polo.id, [(0, time(9), time(10))])
+    await _active_grid(
+        db_session,
+        seed.organization.id,
+        sede.id,
+        [(0, time(8, 30), time(9, 30)), (1, time(8, 30), time(9, 30))],
+    )
+    polo_slot = await db_session.scalar(
+        select(models.Timeslot)
+        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+        .where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.GridVersion.building_id == polo.id,
+        )
+    )
+    assert polo_slot is not None
+    teacher_id = seed.assignment.teacher_id
+    db_session.add_all(
+        (
+            models.Constraint(
+                organization_id=seed.organization.id,
+                rule_type=models.ConstraintType.teacher_unavailable,
+                teacher_id=teacher_id,
+                timeslot_id=polo_slot.id,
+            ),
+            models.Constraint(
+                organization_id=seed.organization.id,
+                rule_type=models.ConstraintType.teacher_unavailable,
+                teacher_id=teacher_id,
+                day_of_week=1,
+            ),
+        )
+    )
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
+    snapshot = bundle.snapshot
+    monday, tuesday = date(2026, 9, 7), date(2026, 9, 8)
+    for day in (monday, tuesday):
+        rows = snapshot.hard_unavailable_on(UnavailableResource.TEACHER, teacher_id, day)
+        assert [row.period.building_id for row in rows] == [None]
+    sede_monday = next(
         period
         for period in bundle.periods
-        if period.school_date == lesson_date
-        and period.start_local == time(9)
-        and period.end_local == time(10)
-        and period.building_id == sede.id
+        if period.school_date == monday and period.building_id == sede.id
     )
-    assert expected.building_id == sede.id
-    assert expected in class_periods
+    assert any(
+        row.overlaps(sede_monday)
+        for row in snapshot.hard_unavailable_on(UnavailableResource.TEACHER, teacher_id, monday)
+    )
 
 
 async def test_preflight_warns_teacher_without_marks_in_building(db_session):

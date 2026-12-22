@@ -547,7 +547,12 @@ class UnavailableResource(StrEnum):
 
 @dataclass(frozen=True)
 class Unavailability:
-    """One physical interval where a resource cannot be used."""
+    """One interval where a resource cannot be used.
+
+    A period with a building is a mark of that building's timeslot and counts only
+    there. A physical fact (lesson, reservation, constraint, lunch, role, meeting)
+    carries no building and counts everywhere, whatever the hour grid.
+    """
 
     resource_type: UnavailableResource
     resource_id: int
@@ -561,7 +566,17 @@ class Unavailability:
         if type(self.period) is not Period:
             raise ValueError("Unavailability needs a normalized Period.")
 
+    @classmethod
+    def physical(
+        cls, resource_type: UnavailableResource, resource_id: int, period: Period
+    ) -> Unavailability:
+        """A physical fact: the resource is busy in every building at this time."""
+        return cls(resource_type, resource_id, replace(period, building_id=None))
+
     def overlaps(self, other: Period) -> bool:
+        buildings = (self.period.building_id, other.building_id)
+        if None not in buildings and buildings[0] != buildings[1]:
+            return False
         return self.period.start_utc < other.end_utc and other.start_utc < self.period.end_utc
 
 

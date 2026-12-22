@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date, time, timedelta
 from time import monotonic
 
+import pytest
+
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -30,6 +32,7 @@ from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
 from app.scheduler.domain.priority_value import _room_value
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.serialization import candidate_digest
+from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.placement_model import _lunch_cache_salt, solve_placement
@@ -1076,3 +1079,84 @@ def test_single_building_unplaced_module_is_not_a_travel_cause() -> None:
     assert validate_candidate(snapshot, candidate).valid
     causes = unplaced_cause_map(snapshot, candidate, (when,))
     assert DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS not in causes.values()
+
+
+# F3-S19: the two grids have different hours and each teacher marked only some of them.
+HOURS_POLO = (time(9), time(10))
+HOURS_SEDE = (time(8, 30), time(9, 30))
+MARKED_DAYS = {201: {1: range(5)}, 202: {2: range(5)}, 203: {1: (0, 1), 2: (3, 4)}}
+
+
+def _marked_only_school():
+    """201 marked only building 1, 202 only building 2, 203 both; blank cells are hard."""
+    days = [ORIGIN + timedelta(days=week * 7 + day) for week in range(2) for day in range(5)]
+    periods = tuple(
+        _period(day, start, time(start.hour + 1, start.minute), building_id=building)
+        for building, starts in ((1, HOURS_POLO), (2, HOURS_SEDE))
+        for day in days
+        for start in starts
+    )
+    blanks = tuple(
+        Unavailability(UnavailableResource.TEACHER, teacher, period)
+        for teacher, marked in MARKED_DAYS.items()
+        for period in periods
+        if period.school_date.weekday() not in marked.get(period.building_id, ())
+    )
+    rows = (
+        (1, 10, 201, 301, 360),
+        (2, 11, 202, 302, 360),
+        (3, 10, 203, 301, 120),
+        (4, 11, 203, 302, 120),
+    )
+    assignments = tuple(
+        _assignment(
+            identity,
+            class_ids=(class_id,),
+            teacher_id=teacher,
+            room_ids=frozenset({room}),
+            subject_id=100 + identity,
+            module_id=identity,
+            minutes=minutes,
+        )
+        for identity, class_id, teacher, room, minutes in rows
+    )
+    snapshot = _snapshot(
+        assignments,
+        slots=_slots(*periods),
+        unavailable=blanks,
+        **_building_maps(),
+    )
+    return snapshot, periods
+
+
+def _assert_every_teacher_gets_the_hours(snapshot, candidate) -> None:
+    assert candidate is not None
+    assert validate_candidate(snapshot, candidate).valid
+    minutes: dict[int, int] = {}
+    for lesson in candidate.lessons:
+        teacher = snapshot.assignment_for(lesson.assignment_id).teacher_id
+        minutes[teacher] = minutes.get(teacher, 0) + lesson.credit_minutes
+    assert minutes == {201: 360, 202: 360, 203: 240}
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+def test_marks_of_one_building_do_not_block_construction_in_the_other(allow_partial) -> None:
+    snapshot, periods = _marked_only_school()
+
+    candidate = construct_schedule(snapshot, periods, allow_partial=allow_partial)
+
+    _assert_every_teacher_gets_the_hours(snapshot, candidate)
+
+
+def test_marks_of_one_building_do_not_block_the_exact_model() -> None:
+    snapshot, periods = _marked_only_school()
+
+    _assert_every_teacher_gets_the_hours(snapshot, _exact(snapshot, periods).candidate)
+
+
+def test_marks_of_one_building_do_not_block_the_annual_model() -> None:
+    snapshot, periods = _marked_only_school()
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=10, num_workers=1)
+
+    assert plan.distribution is not None

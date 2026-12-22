@@ -32,6 +32,7 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.proposals import ProposalConflict, approve_proposal
 from app.scheduler.infrastructure.snapshot import load_snapshot, load_version_lessons
+from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import (
     MOMENT,
     add_class_sharing_subject,
@@ -380,8 +381,8 @@ async def test_past_lesson_in_old_building_does_not_block_next_generation(
     assert active.status == "ACTIVE"
 
 
-async def test_future_history_keeps_the_teacher_busy_in_every_building(db_session):
-    seed, polo, _sede, _room_sede, _second = await _two_building_school(
+async def test_future_history_keeps_its_resources_busy_in_every_building(db_session):
+    seed, _polo, _sede, _room_sede, _second = await _two_building_school(
         db_session, prefix="s19-history", module_minutes=100, second_class=False
     )
     version = await add_version(db_session, seed, status="ACTIVE", approved_at=MOMENT)
@@ -434,8 +435,8 @@ async def test_future_history_keeps_the_teacher_busy_in_every_building(db_sessio
         school_year_id=seed.year.id,
     )
     assert {row.resource_type: row.period.building_id for row in bundle.snapshot.unavailable} == {
-        UnavailableResource.CLASS: polo.id,
-        UnavailableResource.ROOM: polo.id,
+        UnavailableResource.CLASS: None,
+        UnavailableResource.ROOM: None,
         UnavailableResource.TEACHER: None,
     }
 
@@ -514,3 +515,92 @@ async def test_single_building_stored_lessons_stay_untagged_and_keep_digest(db_s
     assert stored
     # The digest serializes the period: an untagged one keeps the legacy four tokens.
     assert all(len(period_to_dict(lesson.period)) == 4 for lesson in stored)
+
+
+async def test_marks_in_one_building_generate_and_approve_with_different_hours(
+    db_session, monkeypatch
+):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s19-marks-admin",
+        clerk_org_id="s19-marks-org",
+        module_minutes=50,
+    )
+    organization_id = seed.organization.id
+    polo = await _first_building(db_session, organization_id)
+    sede = await _add_building(db_session, organization_id, name="Sede", code="SD")
+    hours = {polo.id: (time(9, 0), time(9, 50)), sede.id: (time(8, 30), time(9, 20))}
+    for building_id, (start, end) in hours.items():
+        await _active_grid(
+            db_session, organization_id, building_id, [(0, start, end), (1, start, end)]
+        )
+    seed.class_.building_id = polo.id
+    seed.room.building_id = polo.id
+    db_session.add(
+        models.Room(
+            organization_id=organization_id,
+            name="Sala Sede",
+            capacity=25,
+            room_type_id=seed.room.room_type_id,
+            building_id=sede.id,
+        )
+    )
+    # One teacher marks only the Polo, one only the Sede and one both.
+    marked = [(seed.assignment.teacher_id, (polo.id,))]
+    classes = [(seed.class_, seed.assignment, (polo.id,))]
+    for name, building, teaches_in in (
+        ("B", sede, (sede.id,)),
+        ("C", polo, (polo.id, sede.id)),
+    ):
+        class_, assignment, link = await add_class_sharing_subject(
+            db_session, seed, name=name, module_minutes=50
+        )
+        class_.building_id = building.id
+        teacher = await create_teacher_profile(db_session, organization_id=organization_id)
+        assignment.teacher_id = link.teacher_id = teacher.id
+        marked.append((teacher.id, teaches_in))
+        classes.append((class_, assignment, teaches_in))
+    for teacher_id, building_ids in marked:
+        teacher = await db_session.get(models.Teacher, teacher_id)
+        teacher.availability_submitted = True
+        slot_ids = await db_session.scalars(
+            select(models.Timeslot.id)
+            .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+            .where(
+                models.Timeslot.organization_id == organization_id,
+                models.GridVersion.building_id.in_(building_ids),
+            )
+        )
+        db_session.add_all(
+            models.Availability(
+                organization_id=organization_id,
+                teacher_id=teacher_id,
+                timeslot_id=slot_id,
+                score=2,
+            )
+            for slot_id in slot_ids
+        )
+    await db_session.commit()
+
+    await run_job(db_session, monkeypatch, seed, key="marks", now=MOMENT)
+    proposal = await _pending_proposal(db_session, organization_id)
+    await _approve(db_session, seed, proposal.id)
+    await db_session.refresh(proposal)
+    assert proposal.status == "APPROVED"
+
+    bundle = await load_snapshot(
+        db_session,
+        organization_id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
+    lessons = bundle.snapshot.baseline_lessons
+    assert sorted(
+        (bundle.snapshot.assignment_for(row.assignment_id).teacher_id, row.credit_minutes)
+        for row in lessons
+    ) == sorted((teacher_id, 50) for teacher_id, _buildings in marked)
+    report = validate_candidate(bundle.snapshot, CandidateSchedule(lessons))
+    assert ValidationViolationCode.RESOURCE_UNAVAILABLE not in {
+        violation.code for violation in report.violations
+    }

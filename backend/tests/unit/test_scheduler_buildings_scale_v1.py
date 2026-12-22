@@ -103,6 +103,20 @@ def _assert_pilot_shape(
     assert shape.snapshot.travel_minutes == 30
     assert shape.snapshot.class_building_days == ()
     assert shape.snapshot.building_grid == {1: 1, 2: 2}
+    marked = _marked_buildings(shape)
+    assert sum(len(buildings) == 1 for buildings in marked.values()) > len(marked) / 2
+
+
+def _marked_buildings(shape: BuildingsPilotShape) -> dict[int, set[int]]:
+    """Buildings where each teacher has at least one cell that is not blank."""
+    blank = {(row.resource_id, row.period) for row in shape.snapshot.unavailable}
+    teachers = {row.teacher_id for row in shape.snapshot.assignments}
+    return {
+        teacher_id: {
+            period.building_id for period in shape.periods if (teacher_id, period) not in blank
+        }
+        for teacher_id in teachers
+    }
 
 
 def _f3_checks(snapshot, candidate) -> dict[str, object]:
@@ -132,6 +146,13 @@ def _f3_checks(snapshot, candidate) -> dict[str, object]:
         "overlaps": overlaps,
         "travel_violations": travel_violations,
     }
+
+
+def _idle_teachers(shape: BuildingsPilotShape, candidate) -> set[int]:
+    """Teachers with demand and no lesson at all: their marks left them nowhere to teach."""
+    assignments = {row.assignment_id: row for row in shape.snapshot.assignments}
+    taught = {assignments[row.assignment_id].teacher_id for row in candidate.lessons}
+    return {row.teacher_id for row in assignments.values()} - taught
 
 
 def _generate_in_child(class_count: int) -> dict[str, object]:
@@ -175,6 +196,7 @@ def _generate_in_child(class_count: int) -> dict[str, object]:
                 }
             )
         summary.update(_f3_checks(shape.snapshot, candidate))
+        summary["idle_teachers"] = len(_idle_teachers(shape, candidate))
     return summary
 
 
@@ -253,6 +275,12 @@ def test_mini_buildings_pilot_shape_generates_a_valid_multi_building_schedule() 
         if violation.code in FORBIDDEN_CODES
     }
     assert forbidden == set()
+    assert _idle_teachers(shape, result.candidate) == set()
+    placed = sum(row.credit_minutes for row in result.candidate.lessons)
+    print(
+        f"mini: outcome={result.outcome} placed={placed / 60:.1f} h "
+        f"unplaced={sum(row.minutes for row in result.candidate.unplaced) / 60:.1f} h"
+    )
     checks = _f3_checks(shape.snapshot, result.candidate)
     assert checks == {
         "room_building_violations": 0,
@@ -290,6 +318,7 @@ def test_f3_r34_thirty_six_class_buildings_pilot_shape_proves_scale(record_prope
 
     assert summary["outcome"] in (OUTCOME_PARTIAL, OUTCOME_COMPLETE), summary["message"]
     assert summary["placed_minutes"] > 0
+    assert summary["idle_teachers"] == 0
     assert summary["report_valid"] is True
     assert summary["violation_codes"] == []
     assert summary["room_building_violations"] == 0
