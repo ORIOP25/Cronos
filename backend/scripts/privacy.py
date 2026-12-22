@@ -63,6 +63,8 @@ PRIVACY_TABLES = {
     "teacher_role_slot": "delete",
     "school_meeting": "delete",
     "school_meeting_teacher": "delete",
+    "school_rule": "delete",
+    "school_rule_target": "delete",
     "grid_version": "delete",
     "organization_grid_settings": "delete",
     "organization_membership": "delete",

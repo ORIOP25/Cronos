@@ -587,3 +587,37 @@ async def test_school_meeting_teacher_isolated_between_orgs(
     await _set_runtime_tenant(runtime_db_session, org_a.id)
     rows = (await runtime_db_session.scalars(select(models.SchoolMeetingTeacher))).all()
     assert [(row.id, row.organization_id) for row in rows] == [(attendee_a.id, org_a.id)]
+
+
+async def test_school_rule_and_target_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "school_rule")
+    teacher_a = await create_teacher_profile(db_session, organization_id=org_a.id, name="Rule A")
+    rule_a = models.SchoolRule(
+        organization_id=org_a.id,
+        kind="UNAVAILABLE",
+        strength="HARD",
+        target_count=1,
+        targets=[models.SchoolRuleTarget(organization_id=org_a.id, teacher_id=teacher_a.id)],
+    )
+    db_session.add(rule_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    for model in (models.SchoolRule, models.SchoolRuleTarget):
+        assert (await runtime_db_session.scalars(select(model))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.SchoolRule(
+                organization_id=org_a.id, kind="UNAVAILABLE", strength="HARD", target_count=0
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rules = (await runtime_db_session.scalars(select(models.SchoolRule))).all()
+    targets = (await runtime_db_session.scalars(select(models.SchoolRuleTarget))).all()
+    assert [(row.id, row.organization_id) for row in rules] == [(rule_a.id, org_a.id)]
+    assert [(row.rule_id, row.organization_id) for row in targets] == [(rule_a.id, org_a.id)]

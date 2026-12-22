@@ -35,6 +35,7 @@ Separate scheduler v1 records preserve curricular demand, execution evidence, de
 | Joint lessons | `joint_lesson_group`, `joint_lesson_group_member`, `joint_lesson_group_module` |
 | School imports | `school_import` |
 | Resources | `room`, `room_type`, `timeslot`, `grid_version`, `availability`, `class_availability`, `constraint` |
+| School rules | `school_rule`, `school_rule_target` |
 | School calendar | `organization_settings`, `organization_grid_settings`, `school_calendar_event`, `school_calendar_event_class` |
 | Scheduler lifecycle | `scheduler_school_year`, `scheduler_school_year_state`, `scheduler_state_version_events` |
 | Operational records | `lesson_occurrence`, `operational_schedule_block` |
@@ -60,6 +61,8 @@ Migration `0014_school_import` gives `class`, `room`, `subject` and `class_subje
 `teacher` carries the presence rule: `lunch_required`, `minimum_presence_hours` and `maximum_presence_gap_hours` (migration `0005_teacher_presence`). The two hour columns are both null or both set. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
 
 Migration `0012_teacher_process_number_and_lesson_switches` adds `teacher.process_number` (optional text up to 40 characters, non-blank, unique per organization), allows `organization_membership.account_id` to be nullable for `scheduler_only` members (`ck_membership_account_required`), and adds `organization_settings.lesson_logs_enabled` and `organization_settings.lesson_approval_enabled` (both default `true`, with `ck_org_settings_logs_off_approval_off` enforcing that approval cannot be on when logs are off).
+
+`school_rule` is a rule with dates written by the school and `school_rule_target` names whom it concerns: one row per teacher, class, subject, module, course, room or building (migration `0020_school_rules`). Weekdays count from Monday as 0. Deleting a resource deletes only its target row; `school_rule.target_count` keeps the saved number, so a rule that lost a target counts as to confirm and never widens. `backend/app/scheduler/domain/school_rules.py` owns vigency, state and validation. No endpoint and no schedule generation reads these tables yet.
 
 `organization_settings.schedule_priorities` is a nullable JSONB column (migration `0008_schedule_priorities`); null means the default priorities. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
 

@@ -1,0 +1,386 @@
+"""Pure school rules (F4-D18..D26): vigency, state, validation and conflicts."""
+
+from datetime import date, time, timedelta
+
+import pytest
+
+from app import schemas
+from app.scheduler.domain.school_rules import (
+    RuleKind,
+    RuleState,
+    RuleStatus,
+    RuleStrength,
+    RuleTarget,
+    SchoolRule,
+    SchoolRuleError,
+    TargetKind,
+    TargetRole,
+    TeachingDay,
+    effective_status,
+    in_force_on,
+    rule_conflicts,
+    state_on,
+    validate_rule,
+)
+
+MONDAY = date(2027, 1, 4)
+TEACHER_A = RuleTarget(TargetKind.TEACHER, 1)
+CLASS_B = RuleTarget(TargetKind.CLASS, 2)
+BUILDING_1 = RuleTarget(TargetKind.BUILDING, 1)
+BUILDING_2 = RuleTarget(TargetKind.BUILDING, 2)
+SUBJECT = RuleTarget(TargetKind.SUBJECT, 3)
+
+
+def _hour(start: str, end: str) -> tuple[time, time]:
+    return time.fromisoformat(start), time.fromisoformat(end)
+
+
+FULL_DAY = tuple(_hour(f"{h:02d}:00", f"{h + 1:02d}:00") for h in range(9, 17))
+
+
+def _day(offset: int) -> date:
+    return MONDAY + timedelta(days=offset)
+
+
+def _weekdays(weeks: int, intervals=None) -> list[TeachingDay]:
+    intervals = intervals or {None: FULL_DAY}
+    return [
+        TeachingDay(_day(week * 7 + weekday), intervals)
+        for week in range(weeks)
+        for weekday in range(5)
+    ]
+
+
+def _rule(kind=RuleKind.UNAVAILABLE, targets=(TEACHER_A,), **fields) -> SchoolRule:
+    fields.setdefault("target_count", len(targets))
+    return SchoolRule(kind=kind, targets=targets, **fields)
+
+
+def _hours(minimum: int, *, proportional=False, **fields) -> SchoolRule:
+    params = {"min_minutes": minimum, "max_minutes": minimum, "proportional": proportional}
+    return _rule(RuleKind.TEACHER_HOURS, params=params, **fields)
+
+
+def _swap(from_day: date, to_day: date, targets=(TEACHER_A,)) -> SchoolRule:
+    params = {"from_date": from_day.isoformat(), "to_date": to_day.isoformat()}
+    return _rule(RuleKind.SWAP_DAY, targets, params=params)
+
+
+# --------------------------------------------------------------- vigency
+
+
+def test_f4_r11_rule_ends_on_its_last_day():
+    rule = _rule(starts_on=_day(0), ends_on=_day(9))
+
+    assert in_force_on(rule, _day(9)) is True
+    assert in_force_on(rule, _day(10)) is False
+    assert in_force_on(rule, _day(-1)) is False
+    assert state_on(rule, _day(-1)) is RuleState.NOT_STARTED
+    assert state_on(rule, _day(9)) is RuleState.IN_FORCE
+    assert state_on(rule, _day(10)) is RuleState.ENDED
+
+
+def test_rule_without_dates_never_ends_and_weekday_gaps_are_still_in_force():
+    rule = _rule(weekdays=(0,))
+
+    assert state_on(rule, date(2099, 1, 1)) is RuleState.IN_FORCE
+    assert [in_force_on(rule, _day(offset)) for offset in (0, 1, 7)] == [True, False, True]
+    assert state_on(rule, _day(1)) is RuleState.IN_FORCE
+
+
+def test_rule_with_loose_dates_is_in_force_only_on_them():
+    rule = _rule(dates=(_day(2), _day(9)))
+
+    assert [in_force_on(rule, _day(offset)) for offset in (2, 3, 9)] == [True, False, True]
+    assert state_on(rule, _day(1)) is RuleState.NOT_STARTED
+    assert state_on(rule, _day(5)) is RuleState.IN_FORCE
+    assert state_on(rule, _day(10)) is RuleState.ENDED
+
+
+def test_f4_r45_fortnight_counts_from_its_own_anchor():
+    anchor = _day(9)  # Wednesday of the second week
+    rule = _rule(repeat_weeks=2, repeat_anchor=anchor)
+    mondays = [_day(week * 7) for week in range(-2, 6)]
+
+    assert [in_force_on(rule, day) for day in mondays] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+        True,
+    ]
+    later = [day + timedelta(weeks=3) for day in mondays[:4]]
+    assert [in_force_on(rule, day) for day in later] == [True, False, True, False]
+    assert rule.repeat_anchor == anchor
+
+
+@pytest.mark.parametrize("status", [RuleStatus.OFF, RuleStatus.TO_CONFIRM])
+def test_only_active_rules_are_in_force(status):
+    assert in_force_on(_rule(status=status), MONDAY) is False
+
+
+def test_f4_r47_rule_missing_a_target_is_to_confirm():
+    limited = _rule(targets=(TEACHER_A,), target_count=2)
+
+    assert effective_status(limited) is RuleStatus.TO_CONFIRM
+    assert in_force_on(limited, MONDAY) is False
+    off = _rule(targets=(), target_count=1, status=RuleStatus.OFF)
+    assert effective_status(off) is RuleStatus.OFF
+
+
+def test_swap_day_is_in_force_exactly_on_its_two_dates():
+    rule = _swap(_day(1), _day(3))
+
+    assert [in_force_on(rule, _day(offset)) for offset in range(5)] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert state_on(rule, _day(0)) is RuleState.NOT_STARTED
+    assert state_on(rule, _day(4)) is RuleState.ENDED
+
+
+# --------------------------------------------------------------- validation
+
+
+def _code(rule: SchoolRule) -> str:
+    with pytest.raises(SchoolRuleError) as error:
+        validate_rule(rule)
+    return error.value.code
+
+
+VALID_HOURS = {"min_minutes": 60}
+VALID_SWAP = {"from_date": "2027-01-04", "to_date": "2027-01-05"}
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        _rule(),
+        _rule(targets=(CLASS_B,)),
+        _rule(targets=(TEACHER_A, RuleTarget(TargetKind.CLASS, 2, TargetRole.EXCEPT), BUILDING_1)),
+        _rule(RuleKind.SWAP_DAY, (TEACHER_A, BUILDING_1), params=VALID_SWAP),
+        _rule(RuleKind.NO_LESSONS, (SUBJECT, CLASS_B, TEACHER_A, BUILDING_1)),
+        _rule(RuleKind.TEACHER_HOURS, (TEACHER_A, CLASS_B), params=VALID_HOURS),
+    ],
+)
+def test_supported_rules_are_accepted(rule):
+    validate_rule(rule)
+
+
+@pytest.mark.parametrize(
+    ("rule", "code"),
+    [
+        (_rule(RuleKind.FIXED_LESSON), "KIND_NOT_SUPPORTED"),
+        (_rule(strength=RuleStrength.PREFERENCE), "STRENGTH_NOT_ALLOWED"),
+        (_rule(starts_on=_day(1), ends_on=_day(0)), "DATE_RANGE_INVALID"),
+        (_rule(start_time=time(9)), "TIME_RANGE_INVALID"),
+        (_rule(start_time=time(10), end_time=time(10)), "TIME_RANGE_INVALID"),
+        (_rule(repeat_weeks=3), "REPEAT_INVALID"),
+        (_rule(repeat_weeks=2), "REPEAT_INVALID"),
+        (_rule(weekdays=(7,)), "WEEKDAY_INVALID"),
+        (_rule(dates=(MONDAY,), starts_on=MONDAY), "DATES_EXCLUSIVE"),
+        (_rule(dates=(MONDAY,), weekdays=(0,)), "DATES_EXCLUSIVE"),
+        (_rule(dates=(MONDAY,), repeat_weeks=2, repeat_anchor=MONDAY), "DATES_EXCLUSIVE"),
+        (_rule(targets=(TEACHER_A, TEACHER_A)), "TARGET_REPEATED"),
+        (_rule(targets=(BUILDING_1,)), "TARGET_REQUIRED"),
+        (_rule(targets=(SUBJECT, TEACHER_A)), "TARGET_NOT_ALLOWED"),
+        (
+            _rule(targets=(CLASS_B, RuleTarget(TargetKind.CLASS, 4, TargetRole.EXCEPT))),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (_rule(params={"x": 1}), "PARAM_NOT_ALLOWED"),
+        (_rule(RuleKind.SWAP_DAY, (CLASS_B,), params=VALID_SWAP), "TARGET_NOT_ALLOWED"),
+        (_rule(RuleKind.SWAP_DAY, (BUILDING_1,), params=VALID_SWAP), "TARGET_REQUIRED"),
+        (
+            _rule(RuleKind.SWAP_DAY, (TEACHER_A, BUILDING_1, BUILDING_2), params=VALID_SWAP),
+            "TARGET_TOO_MANY",
+        ),
+        (_rule(RuleKind.SWAP_DAY, params={"from_date": "2027-01-04"}), "PARAM_INVALID"),
+        (
+            _rule(RuleKind.SWAP_DAY, params={"from_date": "2027-01-04", "to_date": "2027-01-04"}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.SWAP_DAY, params=VALID_SWAP, starts_on=MONDAY),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.SWAP_DAY, params=VALID_SWAP, start_time=time(9), end_time=time(10)),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (_rule(RuleKind.NO_LESSONS, (TEACHER_A,)), "TARGET_REQUIRED"),
+        (
+            _rule(RuleKind.NO_LESSONS, (SUBJECT, RuleTarget(TargetKind.MODULE, 5))),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (_rule(RuleKind.TEACHER_HOURS, params={}), "PARAM_INVALID"),
+        (_rule(RuleKind.TEACHER_HOURS, params={"min_minutes": 0}), "PARAM_INVALID"),
+        (_rule(RuleKind.TEACHER_HOURS, params={"min_minutes": True}), "PARAM_INVALID"),
+        (
+            _rule(RuleKind.TEACHER_HOURS, params={"min_minutes": 90, "max_minutes": 60}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.TEACHER_HOURS, params={"min_minutes": 60, "proportional": "yes"}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.TEACHER_HOURS,
+                (TEACHER_A, RuleTarget(TargetKind.TEACHER, 9)),
+                params=VALID_HOURS,
+            ),
+            "TARGET_TOO_MANY",
+        ),
+        (
+            _rule(
+                RuleKind.TEACHER_HOURS,
+                params=VALID_HOURS,
+                start_time=time(9),
+                end_time=time(10),
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+    ],
+)
+def test_invalid_rules_report_a_stable_code(rule, code):
+    assert _code(rule) == code
+
+
+def test_schema_delegates_validation_to_the_domain():
+    command = schemas.SchoolRuleCreate(
+        kind="UNAVAILABLE", targets=[{"kind": "teacher", "id": 1}], weekdays=[0]
+    )
+    assert (command.strength, command.status) == (RuleStrength.HARD, RuleStatus.ACTIVE)
+
+    with pytest.raises(ValueError) as error:
+        schemas.SchoolRuleUpdate(kind="UNAVAILABLE", targets=[{"kind": "building", "id": 1}])
+    assert error.value.errors()[0]["ctx"]["error"].code == "TARGET_REQUIRED"
+
+
+def test_read_schema_carries_effective_status_and_state():
+    rule = _rule(targets=(TEACHER_A,), target_count=2, id=7, ends_on=_day(0))
+
+    read = schemas.SchoolRuleRead.from_rule(rule, organization_id=3, today=_day(1))
+
+    assert (read.id, read.organization_id) == (7, 3)
+    assert (read.status, read.effective_status) == (RuleStatus.ACTIVE, RuleStatus.TO_CONFIRM)
+    assert read.state is RuleState.ENDED
+    assert [(target.kind, target.id) for target in read.targets] == [(TargetKind.TEACHER, 1)]
+
+
+# --------------------------------------------------------------- conflicts
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [(0, 9), (1, 10)],
+    ids=["contains-a-full-week", "tuesday-to-thursday-of-next-week"],
+)
+def test_f4_r36_unavailability_against_exact_hours_is_one_pair(first, last):
+    away = _rule(starts_on=_day(first), ends_on=_day(last))
+    same_period = _hours(720, starts_on=_day(first), ends_on=_day(last))
+    whole_weeks = _hours(720, starts_on=_day(0), ends_on=_day(11))
+
+    assert rule_conflicts([away, same_period], _weekdays(2)) == ((same_period, away),)
+    assert rule_conflicts([away, whole_weeks], _weekdays(2)) == ((whole_weeks, away),)
+
+
+def test_f4_r36_mornings_off_leave_enough_hours():
+    mornings = _rule(start_time=time(9), end_time=time(13))
+
+    assert rule_conflicts([mornings, _hours(720)], _weekdays(2)) == ()
+
+
+@pytest.mark.parametrize(
+    ("block", "buildings", "minimum", "conflicts"),
+    [
+        (("08:30", "10:00"), (), 360, True),
+        (("08:30", "10:00"), (), 300, False),
+        (("08:30", "10:00"), (BUILDING_2,), 600, False),
+        (("08:30", "10:00"), (BUILDING_2,), 601, False),  # impossible without the rule
+    ],
+)
+def test_f4_r36_each_building_has_its_own_hours(block, buildings, minimum, conflicts):
+    days = _weekdays(
+        1,
+        {
+            1: (_hour("09:00", "10:00"), _hour("10:10", "11:10")),
+            2: (_hour("08:30", "09:30"), _hour("09:40", "10:40")),
+        },
+    )
+    start, end = _hour(*block)
+    away = _rule(targets=(TEACHER_A, *buildings), start_time=start, end_time=end)
+    hours = _hours(minimum)
+
+    assert rule_conflicts([hours, away], days) == (((hours, away),) if conflicts else ())
+
+
+@pytest.mark.parametrize(("minimum", "conflicts"), [(60, False), (61, True)])
+def test_f4_r29_overlap_is_by_real_half_open_clock_time(minimum, conflicts):
+    day = TeachingDay(
+        MONDAY,
+        {
+            None: (
+                _hour("08:30", "09:30"),
+                _hour("09:40", "10:40"),
+                _hour("10:00", "11:00"),
+            )
+        },
+    )
+    away = _rule(start_time=time(9), end_time=time(10))
+
+    assert bool(rule_conflicts([_hours(minimum), away], [day])) is conflicts
+
+
+def test_proportional_minimum_follows_the_teaching_days_of_the_week():
+    days = _weekdays(1)[:4]
+    away = _rule(dates=(_day(0), _day(1)))  # 960 minutes left
+
+    # 1200 x 4 / 5 = 960 fits; 1201 x 4 / 5 does not.
+    assert rule_conflicts([_hours(1200, proportional=True), away], days) == ()
+    assert len(rule_conflicts([_hours(1201, proportional=True), away], days)) == 1
+    assert len(rule_conflicts([_hours(1200), away], days)) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _rule(status=RuleStatus.OFF),
+        _rule(target_count=2),
+        _rule(targets=(TEACHER_A, CLASS_B)),
+        _rule(targets=(CLASS_B,)),
+        _rule(targets=(RuleTarget(TargetKind.TEACHER, 9),)),
+        _rule(starts_on=_day(30)),
+    ],
+    ids=["off", "to-confirm", "class-limited", "class-only", "other-teacher", "not-in-force"],
+)
+def test_rules_that_do_not_block_the_teacher_never_conflict(other):
+    assert rule_conflicts([_hours(720), other], _weekdays(1)) == ()
+
+
+def test_f4_r12_equal_rules_do_not_conflict_and_are_both_in_force():
+    first = _rule(starts_on=_day(0), ends_on=_day(4))
+    second = _rule(starts_on=_day(2), ends_on=_day(8))
+
+    assert rule_conflicts([first, second], _weekdays(2)) == ()
+    assert [in_force_on(rule, _day(3)) for rule in (first, second)] == [True, True]
+
+
+def test_swap_day_onto_a_blocked_date_is_a_conflict():
+    swap = _swap(_day(0), _day(1))
+    morning = _rule(dates=(_day(1),), start_time=time(9), end_time=time(13))
+    afternoon = _rule(dates=(_day(1),), start_time=time(13), end_time=time(17))
+
+    assert rule_conflicts([swap, morning], _weekdays(1)) == ()
+    assert rule_conflicts([morning, swap, afternoon], _weekdays(1)) == (
+        (swap, morning),
+        (swap, afternoon),
+    )
+    assert rule_conflicts([swap, _rule(dates=(_day(0),))], _weekdays(1)) == ()
