@@ -55,6 +55,8 @@ const networkTestFiles = [
   'src/test/schoolConfigData.test.jsx',
   'src/test/TeacherRoles.test.jsx',
   'src/test/MeetingForm.test.jsx',
+  'src/test/RuleForm.test.jsx',
+  'src/test/SchoolRules.test.jsx',
 ]
 
 const common = {

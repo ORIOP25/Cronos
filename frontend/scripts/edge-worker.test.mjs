@@ -109,6 +109,7 @@ test('parses Markdown acceptance case-insensitively with surrounding whitespace'
 test('classifies only declared application routes', () => {
   assert.equal(isKnownApplicationRoute('/dashboard'), true)
   assert.equal(isKnownApplicationRoute('/lesson-approvals'), true)
+  assert.equal(isKnownApplicationRoute('/school-rules'), true)
   assert.equal(isKnownApplicationRoute('/timesheets'), false)
   assert.equal(isKnownApplicationRoute('/courses/course/classes/class/subjects'), true)
   assert.equal(isKnownApplicationRoute('/login/example'), true)
