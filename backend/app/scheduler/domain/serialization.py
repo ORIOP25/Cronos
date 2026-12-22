@@ -43,6 +43,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherMeeting,
     TeacherRole,
 )
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
 
 
 def time_token(value: time) -> str:
@@ -364,6 +365,8 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
         ]
     if snapshot.home_rooms:
         payload["home_rooms"] = [[row.class_id, row.room_id] for row in snapshot.home_rooms]
+    if snapshot.school_rules is not None:
+        payload["school_rules"] = snapshot.school_rules.to_dict()
     if snapshot.authorized_after_preferred_class_ids is not None:
         payload["authorized_after_preferred_class_ids"] = sorted(
             snapshot.authorized_after_preferred_class_ids
@@ -374,6 +377,7 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
 def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
     return PlanningSnapshot(
         strategy=SchedulingStrategy(data["strategy"]),
+        school_rules=SchoolRuleSet.from_dict(data.get("school_rules")),
         origin=date.fromisoformat(data["origin"]),
         preferred_end_date=date.fromisoformat(data["preferred_end_date"]),
         hard_end_date=date.fromisoformat(data["hard_end_date"]),

@@ -1,0 +1,289 @@
+"""School rules of an organization as engine primitives (W04 to W06).
+
+``TRANSLATORS`` holds every rule kind the engine obeys: the API accepts only
+these kinds. ``in_force_on`` is the only authority for dates, and a rule that is
+off or to be confirmed never gets here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from typing import NamedTuple, Protocol
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app import models
+from app.scheduler.domain.calendar import Period, normalize_period
+from app.scheduler.domain.candidate import Unavailability, UnavailableResource
+from app.scheduler.domain.rule_primitives import AssignmentBlock, SchoolRuleSet
+from app.scheduler.domain.school_rules import (
+    RuleKind,
+    RuleStatus,
+    RuleStrength,
+    RuleTarget,
+    SchoolRule,
+    TargetKind,
+    TargetRole,
+    effective_status,
+    in_force_on,
+)
+
+WHOLE_DAY = (time(0, 0), time(23, 59))
+
+
+class RuleAssignment(Protocol):
+    assignment_id: int
+    teacher_id: int
+    subject_id: int | None
+    class_ids: tuple[int, ...]
+
+
+class LessonScope(NamedTuple):
+    """A hypothetical lesson, for readers that have no planning assignment."""
+
+    assignment_id: int
+    teacher_id: int
+    subject_id: int | None
+    class_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class RuleScope:
+    """What the rules are applied to: the dates, the lessons and their buildings."""
+
+    timezone_name: str
+    dates: tuple[date, ...]
+    assignments: Sequence[RuleAssignment]
+    building_on: Callable[[int, date], int | None]
+    # With one building, a building limit has nothing to tell apart.
+    has_buildings: bool
+
+
+SwappedDays = dict[tuple[int, date, int | None], date]
+
+
+class RuleEffects(NamedTuple):
+    unavailable: tuple[Unavailability, ...]
+    school_rules: SchoolRuleSet | None
+    # (teacher, date, building or None for every building) -> date whose marks count.
+    swapped_days: SwappedDays
+
+
+@dataclass
+class _Sink:
+    unavailable: list[Unavailability] = field(default_factory=list)
+    blocks: list[AssignmentBlock] = field(default_factory=list)
+    swapped_days: SwappedDays = field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ loading
+
+
+def school_rule_from_row(row: models.SchoolRule) -> SchoolRule:
+    targets = tuple(
+        RuleTarget(kind, identity, TargetRole(target.role))
+        for target in row.targets
+        for kind in TargetKind
+        if (identity := getattr(target, f"{kind.value}_id")) is not None
+    )
+    return SchoolRule(
+        kind=RuleKind(row.kind),
+        targets=targets,
+        target_count=row.target_count,
+        strength=RuleStrength(row.strength),
+        status=RuleStatus(row.status),
+        starts_on=row.starts_on,
+        ends_on=row.ends_on,
+        weekdays=tuple(row.weekdays or ()),
+        dates=tuple(row.dates or ()),
+        repeat_weeks=row.repeat_weeks,
+        repeat_anchor=row.repeat_anchor,
+        start_time=row.start_time,
+        end_time=row.end_time,
+        params=dict(row.params),
+        id=row.id,
+    )
+
+
+async def load_school_rules(db: AsyncSession, organization_id: int) -> tuple[SchoolRule, ...]:
+    """The rules of one organization that are effectively active."""
+    rows = await db.scalars(
+        select(models.SchoolRule)
+        .options(selectinload(models.SchoolRule.targets))
+        .where(
+            models.SchoolRule.organization_id == organization_id,
+            models.SchoolRule.status == RuleStatus.ACTIVE,
+        )
+        .order_by(models.SchoolRule.id)
+        # A rule already in the session may hold targets that were since deleted.
+        .execution_options(populate_existing=True)
+    )
+    return tuple(
+        rule
+        for rule in map(school_rule_from_row, rows.all())
+        if effective_status(rule) is RuleStatus.ACTIVE
+    )
+
+
+# ------------------------------------------------------------------ periods
+
+
+def _existing_time(day: date, value: time, zone: ZoneInfo, outward: int) -> time:
+    """``value``, or the nearest minute that exists once on a clock-change day."""
+    moment = datetime.combine(day, value)
+    for minutes in range(121):
+        for sign in (outward, -outward):
+            shifted = moment + timedelta(minutes=sign * minutes)
+            folds = {shifted.replace(tzinfo=zone, fold=fold).utcoffset() for fold in (0, 1)}
+            if shifted.date() == day and len(folds) == 1:
+                return shifted.time()
+    raise ValueError("The school timezone has no unambiguous time near the rule hours.")
+
+
+def _rule_period(rule: SchoolRule, day: date, timezone_name: str) -> Period:
+    zone = ZoneInfo(timezone_name)
+    start, end = (rule.start_time, rule.end_time) if rule.start_time else WHOLE_DAY
+    return normalize_period(
+        day,
+        _existing_time(day, start, zone, -1),
+        _existing_time(day, end, zone, 1),
+        timezone_name,
+    )
+
+
+# ------------------------------------------------------------------ translators
+
+
+def _reached_classes(rule: SchoolRule, class_ids: Iterable[int]) -> list[int]:
+    included = rule.ids(TargetKind.CLASS)
+    excepted = rule.ids(TargetKind.CLASS, TargetRole.EXCEPT)
+    return [
+        class_id
+        for class_id in class_ids
+        if (not included or class_id in included) and class_id not in excepted
+    ]
+
+
+def _block_assignments(
+    rule: SchoolRule,
+    scope: RuleScope,
+    days: Sequence[date],
+    assignments: Iterable[RuleAssignment],
+    sink: _Sink,
+) -> None:
+    """Block each assignment for the classes and physical buildings the rule reaches."""
+    buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
+    for assignment in assignments:
+        class_ids = _reached_classes(rule, assignment.class_ids)
+        if not class_ids:
+            continue
+        sink.blocks.extend(
+            AssignmentBlock(
+                assignment.assignment_id, _rule_period(rule, day, scope.timezone_name), rule.id
+            )
+            for day in days
+            if not buildings
+            or any(scope.building_on(class_id, day) in buildings for class_id in class_ids)
+        )
+
+
+def _translate_unavailable(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    teachers = rule.ids(TargetKind.TEACHER)
+    by_class = any(target.kind is TargetKind.CLASS for target in rule.targets)
+    by_building = scope.has_buildings and bool(rule.ids(TargetKind.BUILDING))
+    if by_building or (teachers and by_class):
+        _block_assignments(
+            rule,
+            scope,
+            days,
+            (row for row in scope.assignments if not teachers or row.teacher_id in teachers),
+            sink,
+        )
+        return
+    if teachers:
+        resource = UnavailableResource.TEACHER
+        identities = teachers & {row.teacher_id for row in scope.assignments}
+    else:
+        resource = UnavailableResource.CLASS
+        identities = rule.ids(TargetKind.CLASS) & {
+            class_id for row in scope.assignments for class_id in row.class_ids
+        }
+    sink.unavailable.extend(
+        Unavailability.physical(resource, identity, _rule_period(rule, day, scope.timezone_name))
+        for identity in identities
+        for day in days
+    )
+
+
+def _translate_no_lessons(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    subjects = rule.ids(TargetKind.SUBJECT)
+    teachers = rule.ids(TargetKind.TEACHER)
+    _block_assignments(
+        rule,
+        scope,
+        days,
+        (
+            row
+            for row in scope.assignments
+            if row.subject_id in subjects and (not teachers or row.teacher_id in teachers)
+        ),
+        sink,
+    )
+
+
+def _translate_swap_day(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    source, target = (date.fromisoformat(rule.params[key]) for key in ("from_date", "to_date"))
+    teachers = rule.ids(TargetKind.TEACHER) & {row.teacher_id for row in scope.assignments}
+    buildings = (rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()) or {None}
+    for teacher_id in teachers:
+        if source in days:
+            sink.unavailable.append(
+                Unavailability.physical(
+                    UnavailableResource.TEACHER,
+                    teacher_id,
+                    _rule_period(rule, source, scope.timezone_name),
+                )
+            )
+        if target not in days:
+            continue
+        for building_id in buildings:
+            key = (teacher_id, target, building_id)
+            # Two swaps into one day: the earlier source wins, whatever the row order.
+            sink.swapped_days[key] = min(source, sink.swapped_days.get(key, source))
+
+
+TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Sink], None]] = {
+    RuleKind.UNAVAILABLE: _translate_unavailable,
+    RuleKind.SWAP_DAY: _translate_swap_day,
+    RuleKind.NO_LESSONS: _translate_no_lessons,
+}
+
+
+def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffects:
+    """Deterministic primitives: duplicates and row order do not change them."""
+    sink = _Sink()
+    for rule in rules:
+        days = [day for day in scope.dates if in_force_on(rule, day)]
+        if days:
+            TRANSLATORS[rule.kind](rule, scope, days, sink)
+    unavailable = sorted(
+        set(sink.unavailable),
+        key=lambda row: (
+            row.resource_type.value,
+            row.resource_id,
+            row.period.start_utc,
+            row.period.end_utc,
+        ),
+    )
+    return RuleEffects(tuple(unavailable), SchoolRuleSet.of(sink.blocks), sink.swapped_days)

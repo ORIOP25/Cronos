@@ -22,6 +22,7 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     UnavailableResource,
 )
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
 
 
 @dataclass(frozen=True)
@@ -190,12 +191,14 @@ def is_released_from_window(
     blocked_dates: frozenset[date],
     class_blocked_dates: Mapping[int, frozenset[date]],
     unavailable: Iterable[Unavailability],
+    school_rules: SchoolRuleSet | None = None,
 ) -> bool:
     """A future published lesson inside the window that the configuration rules out.
 
     The window keeps a published lesson in place, but it only forbids new lessons.
-    A lesson on a school or class closure, or overlapping a hard unavailability of
-    its teacher, one of its classes or its room, cannot stay, so it is released.
+    A lesson on a school or class closure, overlapping a hard unavailability of its
+    teacher, one of its classes or its room, or blocked by a school rule, cannot
+    stay, so it is released.
     """
     school_date = lesson.period.school_date
     if lesson.period.start_utc <= now_utc or school_date not in protected_dates:
@@ -204,6 +207,8 @@ def is_released_from_window(
         school_date in class_blocked_dates.get(class_id, frozenset())
         for class_id in assignment.class_ids
     ):
+        return True
+    if school_rules and school_rules.blocks(assignment.assignment_id, lesson.period):
         return True
     resources = {
         (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),
@@ -218,6 +223,8 @@ def is_released_from_window(
 
 def _is_unavailable(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> bool:
     if snapshot.teacher_forbidden(assignment.teacher_id, period):
+        return True
+    if snapshot.school_rules and snapshot.school_rules.blocks(assignment.assignment_id, period):
         return True
     resources = [(UnavailableResource.TEACHER, assignment.teacher_id)]
     resources.extend((UnavailableResource.CLASS, class_id) for class_id in assignment.class_ids)

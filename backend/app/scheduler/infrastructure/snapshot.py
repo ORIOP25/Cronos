@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from types import MappingProxyType
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -48,6 +49,7 @@ from app.scheduler.domain.candidate import (
     TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
+    building_of_class_on,
     hand_over_future_lessons,
     split_consumed_lessons,
     split_uncredited_lessons,
@@ -77,6 +79,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherMeeting,
     TeacherRole,
 )
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
 from app.scheduler.domain.teaching_units import (
@@ -96,6 +99,12 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
+from app.scheduler.infrastructure.rule_translation import (
+    RuleScope,
+    SwappedDays,
+    load_school_rules,
+    translate_rules,
+)
 
 
 class SnapshotConfigurationError(ValueError):
@@ -256,7 +265,7 @@ async def load_snapshot(
         legacy_buildings=legacy_buildings,
     )
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
-    building_days = () if legacy_buildings else await _load_class_building_days(db, organization_id)
+    building_days = () if legacy_buildings else await load_class_building_days(db, organization_id)
     class_building_ids, room_building = await _load_building_maps(
         db, organization_id, {row.class_id for row in assignments}, legacy_buildings
     )
@@ -320,9 +329,20 @@ async def load_snapshot(
         role_weeks_per_year,
         role_margin_percent,
     ) = await _load_grid_settings(db, organization_id)
+    rule_effects = translate_rules(
+        await load_school_rules(db, organization_id),
+        RuleScope(
+            timezone_name=year.timezone,
+            dates=tuple(sorted(calendar.periods_by_date)),
+            assignments=domain_assignments,
+            building_on=partial(building_of_class_on, building_days, class_building_ids),
+            has_buildings=not legacy_buildings,
+        ),
+    )
     loaded = await _load_unavailability(
         db,
         organization_id,
+        swapped_days=rule_effects.swapped_days,
         constraints=constraints,
         calendar=calendar,
         lunch_rule=lunch_rule,
@@ -332,7 +352,7 @@ async def load_snapshot(
         meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
         meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
-    unavailable = (*loaded.hard, *operational_unavailable)
+    unavailable = (*loaded.hard, *operational_unavailable, *rule_effects.unavailable)
     open_debt, raw_claim_assignments = await load_open_debt(
         db, organization_id, [row.id for row in assignments]
     )
@@ -380,6 +400,7 @@ async def load_snapshot(
         units={row.assignment_id: row for row in domain_assignments},
         calendar=calendar,
         unavailable=unavailable,
+        school_rules=rule_effects.school_rules,
     )
     priority_levels = await db.scalar(
         select(models.OrganizationSettings.schedule_priorities).where(
@@ -432,6 +453,7 @@ async def load_snapshot(
             teacher_roles=loaded.teacher_roles,
             protected_role_slots=loaded.protected_role_slots,
             teacher_meetings=loaded.teacher_meetings,
+            school_rules=rule_effects.school_rules,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -837,7 +859,7 @@ async def _load_buildings(
     return tuple(rows.all())
 
 
-async def _load_class_building_days(
+async def load_class_building_days(
     db: AsyncSession, organization_id: int
 ) -> tuple[ClassBuildingDayRule, ...]:
     rows = await db.scalars(
@@ -1717,6 +1739,7 @@ async def _load_unavailability(
     class_ids: frozenset[int],
     meeting_start: date | None = None,
     meeting_end: date | None = None,
+    swapped_days: SwappedDays | None = None,
 ) -> _LoadedUnavailability:
     """Marks, constraints and own lunches as unavailability, for the planned resources only."""
     teachers = (
@@ -1783,6 +1806,7 @@ async def _load_unavailability(
         calendar,
         submitted=submitted_teachers,
         extra_preferred=constraints.teacher_preferred_timeslots,
+        swapped_days=swapped_days or {},
     )
     class_hard, class_soft, class_roles = _preference_unavailability(
         UnavailableResource.CLASS,
@@ -2052,6 +2076,7 @@ def _preference_unavailability(
     *,
     submitted: Mapping[int, date | None],
     extra_preferred: Iterable[tuple[int, int]] = (),
+    swapped_days: SwappedDays = MappingProxyType({}),
 ) -> tuple[list[Unavailability], list[Unavailability], list[Unavailability]]:
     """School availability marks become hard and soft unavailability (W06, W07).
 
@@ -2080,10 +2105,15 @@ def _preference_unavailability(
     roles: list[Unavailability] = []
     for resource_id, alternation_start in sorted(submitted.items()):
         for period in calendar.periods:
-            week = alternation_week(period.school_date, alternation_start)
+            # A swapped day reads the marks of its source date, weekday and week.
+            day = swapped_days.get(
+                (resource_id, period.school_date, period.building_id),
+                swapped_days.get((resource_id, period.school_date, None), period.school_date),
+            )
+            week = alternation_week(day, alternation_start)
             signature = (
                 period.building_id,
-                period.school_date.weekday(),
+                day.weekday(),
                 period.start_local,
                 period.end_local,
             )
@@ -2125,6 +2155,7 @@ async def _load_baseline(
     units: Mapping[int, Assignment] | None = None,
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
+    school_rules: SchoolRuleSet | None,
 ) -> tuple[
     tuple[ScheduledLesson, ...],
     tuple[ScheduledLesson, ...],
@@ -2214,6 +2245,7 @@ async def _load_baseline(
                 protected_dates=protected_dates,
                 calendar=calendar,
                 unavailable=unavailable,
+                school_rules=school_rules,
             ),
             assignments,
             executed,
@@ -2403,6 +2435,7 @@ def _without_released_lessons(
     protected_dates: frozenset[date],
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
+    school_rules: SchoolRuleSet | None,
 ) -> tuple[ScheduledLesson, ...]:
     """Drop the future lessons the configuration rules out, even inside the window.
 
@@ -2422,6 +2455,7 @@ def _without_released_lessons(
             blocked_dates=calendar.blocked_dates,
             class_blocked_dates=calendar.class_blocked_dates,
             unavailable=window_unavailable,
+            school_rules=school_rules,
         )
     )
 
