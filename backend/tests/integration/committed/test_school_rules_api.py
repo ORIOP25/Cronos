@@ -911,3 +911,51 @@ async def test_a_swap_in_another_building_keeps_the_marks_of_the_grid_in_use(db_
     # The day left is lost anywhere; only the grid in use takes the swapped marks.
     assert await dated_days(first.id) == {MONDAY, TUESDAY}
     assert await dated_days(second.id) == {TUESDAY}
+
+
+async def test_the_preview_of_proportional_hours_shows_each_incomplete_week(
+    async_client, db_session
+):
+    # Grid: Monday and Tuesday, 50-minute lessons. The period starts on a Tuesday.
+    seed, headers = await _school(db_session, "weeks")
+
+    async def weeks(proportional: bool) -> list[dict]:
+        body = _payload(
+            ("teacher", seed.assignment.teacher_id),
+            kind="TEACHER_HOURS",
+            params={"min_minutes": 300, "max_minutes": 300, "proportional": proportional},
+            weekdays=[0, 1],
+            starts_on="2030-09-10",
+            ends_on="2030-09-17",
+        )
+        response = await async_client.post(f"{API}/preview", headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["weeks"]
+
+    assert await weeks(True) == [
+        {"week_start": "2030-09-09", "school_days": 1, "min_minutes": 150, "max_minutes": 150}
+    ]
+    assert await weeks(False) == []
+
+
+async def test_the_preview_counts_the_published_lessons_of_the_weeks_above_a_teacher_limit(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "over")
+    version = await add_version(db_session, seed)
+    # Two 50-minute lessons on two days in one week, one lesson in another week.
+    for day in (GIVEN, MONDAY, TUESDAY, LATER):
+        await _lesson(db_session, seed, version, day, time(9, 0))
+    await db_session.commit()
+
+    async def affected(kind: str, **params) -> int:
+        body = _payload(("teacher", seed.assignment.teacher_id), kind=kind, params=params)
+        response = await async_client.post(f"{API}/preview", headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["affected_lessons"]
+
+    assert await affected("TEACHER_HOURS", max_minutes=50) == 2
+    assert await affected("TEACHER_HOURS", max_minutes=100) == 0
+    assert await affected("TEACHER_HOURS", min_minutes=600) == 0
+    assert await affected("TEACHER_DAYS", max_days=1) == 2
+    assert await affected("TEACHER_DAYS", max_days=2) == 0
