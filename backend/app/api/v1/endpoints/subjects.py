@@ -55,6 +55,25 @@ async def create_subject(
     )
 
 
+# --- 2b. Marcar várias disciplinas de uma vez (antes de /{subject_id}) ---
+@router.patch(
+    "/block-settings",
+    response_model=list[schemas.SubjectRead],
+    responses={404: {"description": "Disciplina não encontrada"}},
+)
+async def update_block_settings(
+    data: schemas.SubjectBlockSettingsUpdate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+):
+    return await subject_service.update_block_settings(
+        db,
+        data,
+        current_user.organization_id,
+        changed_by_membership_id=current_user.membership_id,
+    )
+
+
 # --- 3. Atualizar Disciplina ---
 @router.patch(
     "/{subject_id}",

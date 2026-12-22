@@ -1,5 +1,6 @@
 from typing import Any
 
+from app.core.subject_blocks import BLOCK_ERROR_MESSAGES
 from app.scheduler.domain.school_rules import RULE_ERROR_MESSAGES
 
 # Only these messages can cross the API boundary.  Exception text and provider
@@ -96,6 +97,7 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
             "Retire o edifício da regra."
         ),
     },
+    **{code: {"message": message} for code, message in BLOCK_ERROR_MESSAGES.items()},
     "building_code_taken": {"message": "Já existe um edifício com este código."},
     "building_name_taken": {"message": "Já existe um edifício com este nome."},
     "building_last": {"message": "A escola tem de manter pelo menos um edifício."},

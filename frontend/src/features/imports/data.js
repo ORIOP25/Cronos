@@ -15,8 +15,10 @@ export const IMPORT_RESOURCES = Object.freeze([
       'Nome da sala: nome único, por exemplo Sala 1.02.',
       'Tipo de sala: escreva o nome do tipo. Um nome que a escola ainda não tem cria um tipo novo.',
       'Capacidade: número de pessoas, igual ou superior a 1.',
+      'Computadores e Cursos (opcionais): número de computadores e siglas dos cursos que a sala prefere, separadas por vírgulas.',
     ],
     fields: { name: 'Nome da sala', type: 'Tipo de sala', capacity: 'Capacidade' },
+    optional: { computers: 'Computadores', courses: 'Cursos' },
   },
   {
     key: 'subjects',
@@ -30,6 +32,7 @@ export const IMPORT_RESOURCES = Object.freeze([
       'A ordem dos módulos deve ser contínua: 1, 2, 3…',
       'Para criar uma disciplina sem módulos, deixe os campos do módulo vazios; será apresentado um aviso.',
       'Se começar a preencher um módulo, preencha todos os campos desse módulo.',
+      'Colunas de blocos e computadores (opcionais): escreva Sim ou Não, ou um número de tempos de 1 a 12.',
     ],
     fields: {
       name: 'Nome da disciplina',
@@ -38,6 +41,15 @@ export const IMPORT_RESOURCES = Object.freeze([
       module_code: 'Código do módulo',
       module_hours: 'Horas do módulo',
       module_order: 'Ordem do módulo',
+    },
+    optional: {
+      is_technological: 'Tecnológica',
+      block_min: 'Mínimo de tempos seguidos',
+      block_max: 'Máximo de tempos seguidos',
+      block_day_max: 'Máximo de tempos por dia',
+      block_single_shift: 'Um só turno',
+      is_concentrated: 'Concentrada',
+      requires_computers: 'Precisa de computadores',
     },
   },
   {
@@ -219,8 +231,11 @@ function headerCells(text) {
 
 function matchesTitles(resource, cells) {
   const titles = resource.headers ?? Object.values(resource.fields)
-  if (GRID_RESOURCES.has(resource.key) ? cells.length < titles.length : cells.length !== titles.length) return false
-  return titles.every((title, index) => cells[index] === title)
+  if (!titles.every((title, index) => cells[index] === title)) return false
+  if (GRID_RESOURCES.has(resource.key)) return true
+  const extra = cells.slice(titles.length)
+  const optional = Object.values(resource.optional ?? {})
+  return new Set(extra).size === extra.length && extra.every((cell) => optional.includes(cell))
 }
 
 // Mirrors the backend header check so a dropped file lands in its section.
@@ -257,7 +272,8 @@ function getImportResourceLabel(resource) {
 }
 
 function getImportFieldLabel(resource, field) {
-  return getImportResource(resource)?.fields?.[field] || field || 'Campo'
+  const titles = getImportResource(resource)
+  return titles?.fields?.[field] || titles?.optional?.[field] || field || 'Campo'
 }
 
 export function getImportCountLabel(resource) {

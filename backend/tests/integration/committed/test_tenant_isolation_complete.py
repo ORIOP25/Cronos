@@ -650,3 +650,36 @@ async def test_building_lunch_turn_isolated_between_orgs(
     await _set_runtime_tenant(runtime_db_session, org_a.id)
     rows = (await runtime_db_session.scalars(select(models.BuildingLunchTurn))).all()
     assert [(row.id, row.organization_id) for row in rows] == [(turn_a.id, org_a.id)]
+
+
+async def test_room_course_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "room_course")
+    building = models.SchoolBuilding(organization_id=org_a.id, name="Courses", code="CO")
+    room_type_id = await get_school_room_type_id(db_session, org_a.id, "Normal")
+    course = models.Course(organization_id=org_a.id, name="Curso A", abbreviation="CA")
+    db_session.add_all([building, course])
+    await db_session.flush()
+    room = models.Room(
+        organization_id=org_a.id,
+        name="Sala A",
+        building_id=building.id,
+        room_type_id=room_type_id,
+        course_links=[models.RoomCourse(organization_id=org_a.id, course_id=course.id)],
+    )
+    db_session.add(room)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.RoomCourse))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.RoomCourse(organization_id=org_a.id, room_id=room.id, course_id=course.id)
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    links = (await runtime_db_session.scalars(select(models.RoomCourse))).all()
+    assert [(row.room_id, row.course_id) for row in links] == [(room.id, course.id)]

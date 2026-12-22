@@ -14,7 +14,40 @@ def _room_snapshot(room: models.Room) -> dict:
         "room_type_id": room.room_type_id,
         "capacity": room.capacity,
         "building_id": room.building_id,
+        "computers": room.computers,
+        "course_ids": room.course_ids,
     }
+
+
+async def _course_links(
+    db: AsyncSession,
+    organization_id: int,
+    course_ids: list[int],
+    current: list[models.RoomCourse],
+) -> list[models.RoomCourse]:
+    """The room's links for these courses of the school, reusing the existing rows."""
+    wanted = set(course_ids)
+    found = set(
+        await db.scalars(
+            select(models.Course.id).where(
+                models.Course.organization_id == organization_id,
+                models.Course.id.in_(wanted),
+                models.Course.is_archived.is_(False),
+            )
+        )
+    )
+    if found != wanted:
+        raise AppError(
+            kind="not_found",
+            code="resource_not_found",
+            detail=f"A course was not found in organization {organization_id}.",
+        )
+    kept = {link.course_id: link for link in current}
+    return [
+        kept.get(course_id)
+        or models.RoomCourse(organization_id=organization_id, course_id=course_id)
+        for course_id in sorted(wanted)
+    ]
 
 
 async def _room_with_type(
@@ -26,6 +59,7 @@ async def _room_with_type(
         .options(
             joinedload(models.Room.room_type),
             selectinload(models.Room.home_classes),
+            selectinload(models.Room.course_links),
         )
         .where(
             models.Room.id == room_id,
@@ -42,6 +76,7 @@ async def get_rooms_by_org(db: AsyncSession, organization_id: int):
         .options(
             joinedload(models.Room.room_type),
             joinedload(models.Room.home_classes),
+            selectinload(models.Room.course_links),
         )
         .where(
             models.Room.organization_id == organization_id,
@@ -67,6 +102,8 @@ async def create_room(
         capacity=item.capacity,
         building_id=building.id,
         organization_id=organization_id,
+        computers=item.computers,
+        course_links=await _course_links(db, organization_id, item.course_ids, []),
     )
     db.add(db_item)
     await db.flush()
@@ -81,7 +118,6 @@ async def create_room(
         changed_by_membership_id=changed_by_membership_id,
     )
     await db.flush()
-    await db.refresh(db_item)
     return await _room_with_type(db, db_item.id, organization_id)
 
 
@@ -96,11 +132,7 @@ async def update_room(
     if "room_type_id" in room_in.model_fields_set:
         room_type = await resolve_active_room_type(db, organization_id, room_in.room_type_id)
 
-    query = select(models.Room).where(
-        models.Room.id == room_id, models.Room.organization_id == organization_id
-    )
-    result = await db.execute(query)
-    room = result.scalars().first()
+    room = await _room_with_type(db, room_id, organization_id)
 
     if not room:
         raise AppError(
@@ -128,11 +160,14 @@ async def update_room(
         await external_codes.ensure_code_free(
             db, models.Room, organization_id, update_data["external_code"], own_id=room.id
         )
+    course_ids = update_data.pop("course_ids", None)
+    if course_ids is not None:
+        room.course_links = await _course_links(db, organization_id, course_ids, room.course_links)
     for field, value in update_data.items():
         setattr(room, field, value)
 
     db.add(room)
-    if not external_codes.only_a_code_changes(update_data):
+    if course_ids is not None or not external_codes.only_a_code_changes(update_data):
         await record_scheduler_change(
             db,
             organization_id,
@@ -161,8 +196,10 @@ async def delete_room(
     As regras de configuração que apontam para a sala são retiradas na mesma
     transação.
     """
-    query = select(models.Room).where(
-        models.Room.id == room_id, models.Room.organization_id == organization_id
+    query = (
+        select(models.Room)
+        .options(selectinload(models.Room.course_links))
+        .where(models.Room.id == room_id, models.Room.organization_id == organization_id)
     )
     result = await db.execute(query)
     room = result.scalars().first()

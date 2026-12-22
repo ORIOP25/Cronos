@@ -16,6 +16,12 @@ from decimal import Decimal
 from email.utils import parseaddr
 from typing import Literal
 
+from app.core.subject_blocks import (
+    BLOCK_ERROR_MESSAGES,
+    BLOCK_FIELDS,
+    TECHNOLOGICAL_BLOCK_DEFAULT,
+    block_error_code,
+)
 from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE, ROLES_SCORE
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -86,6 +92,8 @@ class TemplateDefinition:
     fields: tuple[str, ...]
     example: tuple[str, ...]
     filename: str
+    # Columns a file may leave out; present ones follow the fixed columns in any order.
+    optional: tuple[tuple[str, str], ...] = ()
 
 
 TEMPLATE_DEFINITIONS = {
@@ -94,6 +102,7 @@ TEMPLATE_DEFINITIONS = {
         ("name", "type", "capacity"),
         ("Sala de Exemplo", "Normal", "30"),
         "Cronos_Salas_Template.csv",
+        optional=(("Computadores", "computers"), ("Cursos", "courses")),
     ),
     "subjects": TemplateDefinition(
         (
@@ -114,6 +123,15 @@ TEMPLATE_DEFINITIONS = {
         ),
         (EXAMPLE_SUBJECT, "Normal", "Módulo de Exemplo", "MOD-EXEMPLO", "30", "1"),
         "Cronos_DisciplinasEModulos_Template.csv",
+        optional=(
+            ("Tecnológica", "is_technological"),
+            ("Mínimo de tempos seguidos", "block_min"),
+            ("Máximo de tempos seguidos", "block_max"),
+            ("Máximo de tempos por dia", "block_day_max"),
+            ("Um só turno", "block_single_shift"),
+            ("Concentrada", "is_concentrated"),
+            ("Precisa de computadores", "requires_computers"),
+        ),
     ),
     "courses": TemplateDefinition(
         (
@@ -204,6 +222,20 @@ OPENING_NO_TEACHER_MESSAGE = (
     "Este módulo não tem professor. Atribua um professor ao módulo antes de carregar horas."
 )
 
+YES_NO_ERROR_MESSAGE = "Escreva Sim ou Não."
+ROOM_COMPUTERS_ERROR_MESSAGE = "Escreva um número inteiro de computadores entre 0 e 10000."
+ROOM_COURSE_NOT_FOUND_MESSAGE = (
+    "Curso não encontrado. Escreva siglas de cursos existentes ou do ficheiro de cursos, "
+    "separadas por vírgulas."
+)
+MAX_ROOM_COMPUTERS = 10_000
+_SUBJECT_FLAGS = (
+    "is_technological",
+    "block_single_shift",
+    "is_concentrated",
+    "requires_computers",
+)
+
 MAX_ROOM_TYPE_NAME_LENGTH = 60
 WEEK_HEADER = "Semana"
 BUILDING_HEADER = "Edifício"
@@ -273,6 +305,8 @@ class RoomImport:
     room_type_name: str
     capacity: int
     line: int
+    computers: int = 0
+    course_abbreviations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -298,6 +332,8 @@ class SubjectImport:
     room_type_name: str
     modules: tuple[ModuleImport, ...]
     line: int
+    # Block limits and flags the file stated (SubjectCreate field names).
+    settings: dict[str, int | bool] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -667,14 +703,33 @@ def _matches_availability_grid(headers: list[str], *, except_resource: str | Non
     )
 
 
+def _file_fields(definition: TemplateDefinition, headers: list[str]) -> tuple[str, ...] | None:
+    """Field of each column of a file with these headers; None when they do not fit the model."""
+    fixed = len(definition.headers)
+    if headers[:fixed] != list(definition.headers):
+        return None
+    optional = {fold_text(header): name for header, name in definition.optional}
+    extra = [optional.pop(fold_text(header), None) for header in headers[fixed:]]
+    if None in extra:
+        return None
+    return (*definition.fields, *extra)
+
+
+def _matches_template(headers: list[str], *, except_resource: str | None = None) -> bool:
+    return any(
+        resource != except_resource and _file_fields(definition, headers) is not None
+        for resource, definition in TEMPLATE_DEFINITIONS.items()
+    )
+
+
 def render_template(resource: str) -> bytes:
     definition = TEMPLATE_DEFINITIONS.get(resource)
     if definition is None:
         raise KeyError(resource)
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    writer.writerow(definition.headers)
-    writer.writerow(definition.example)
+    writer.writerow((*definition.headers, *(header for header, _ in definition.optional)))
+    writer.writerow((*definition.example, *("" for _ in definition.optional)))
     return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
 
 
@@ -920,13 +975,11 @@ def parse_resource_file(resource: str, filename: str, content_base64: str) -> Pa
             headers = next(reader)
         except StopIteration:
             headers = []
-        if headers == list(definition.headers):
+        fields = _file_fields(definition, headers)
+        if fields is not None:
             delimiter = candidate
             break
-        if any(
-            other_resource != resource and headers == list(other_definition.headers)
-            for other_resource, other_definition in TEMPLATE_DEFINITIONS.items()
-        ):
+        if _matches_template(headers, except_resource=resource):
             resource_mismatch = True
         if _matches_availability_grid(headers):
             resource_mismatch = True
@@ -953,7 +1006,7 @@ def parse_resource_file(resource: str, filename: str, content_base64: str) -> Pa
         line = reader.line_num
         if not any(_clean(value) for value in values):
             continue
-        if len(values) != len(definition.fields):
+        if len(values) != len(fields):
             issues.append(
                 _issue(
                     resource,
@@ -963,7 +1016,7 @@ def parse_resource_file(resource: str, filename: str, content_base64: str) -> Pa
                 )
             )
             continue
-        row = {field: _clean(value) for field, value in zip(definition.fields, values, strict=True)}
+        row = {name: _clean(value) for name, value in zip(fields, values, strict=True)}
         row["line"] = line
         rows.append(row)
         if tuple(row[field] for field in definition.fields) == definition.example:
@@ -999,7 +1052,7 @@ def _parse_availability_file(
         if tuple(headers[: len(definition.fixed_headers)]) == definition.fixed_headers:
             delimiter = candidate
             break
-        if any(headers == list(other.headers) for other in TEMPLATE_DEFINITIONS.values()):
+        if _matches_template(headers):
             resource_mismatch = True
         if _matches_availability_grid(headers, except_resource=resource):
             resource_mismatch = True
@@ -1109,7 +1162,7 @@ def _parse_fixed_columns_file(
         if tuple(headers) == expected_headers:
             delimiter = candidate
             break
-        if any(headers == list(definition.headers) for definition in TEMPLATE_DEFINITIONS.values()):
+        if _matches_template(headers):
             resource_mismatch = True
     if delimiter is None:
         return ParsedResourceFile(
@@ -1231,6 +1284,72 @@ def _batch_room_types(
     )
 
 
+def _room_computers(row: dict, line: int, issues: list[BulkImportIssue]) -> int:
+    """The computers of a room row; 0 when the cell is empty or wrong (the issue blocks)."""
+    value = _value(row, "computers")
+    if not value:
+        return 0
+    if value.isdecimal() and int(value) <= MAX_ROOM_COMPUTERS:
+        return int(value)
+    issues.append(
+        _issue("rooms", "value_invalid", ROOM_COMPUTERS_ERROR_MESSAGE, line=line, field="computers")
+    )
+    return 0
+
+
+def _subject_cell(row: dict, name: str, issues: list[BulkImportIssue]) -> int | bool | None:
+    """One block or flag cell; None when it is empty, absent or wrong."""
+    value = _value(row, name)
+    if not value:
+        return None
+    if name in _SUBJECT_FLAGS:
+        parsed = normalize_yes_no(value)
+        message = YES_NO_ERROR_MESSAGE
+    else:
+        parsed = int(value) if value.isdecimal() else None
+        message = BLOCK_ERROR_MESSAGES["SUBJECT_BLOCK_RANGE"]
+    if parsed is None:
+        issues.append(
+            _issue("subjects", "value_invalid", message, line=int(row["line"]), field=name)
+        )
+    return parsed
+
+
+def _subject_settings(rows: list[dict], issues: list[BulkImportIssue]) -> dict[str, int | bool]:
+    """Block and flag cells of one subject, which may sit on any of its module rows."""
+    settings: dict[str, int | bool] = {}
+    stated: set[str] = set()
+    for row in rows:
+        for name in (*BLOCK_FIELDS, *_SUBJECT_FLAGS):
+            if _value(row, name):
+                stated.add(name)
+            parsed = _subject_cell(row, name, issues)
+            if parsed is not None and settings.setdefault(name, parsed) != parsed:
+                issues.append(
+                    _issue(
+                        "subjects",
+                        "parent_contradiction",
+                        "A disciplina repete-se com valores contraditórios.",
+                        line=int(row["line"]),
+                        field=name,
+                    )
+                )
+    if settings.get("is_technological") and not stated & set(TECHNOLOGICAL_BLOCK_DEFAULT):
+        settings.update(TECHNOLOGICAL_BLOCK_DEFAULT)
+    code = block_error_code(*(settings.get(name) for name in BLOCK_FIELDS))
+    if code is not None:
+        issues.append(
+            _issue(
+                "subjects",
+                "block_rule_invalid",
+                BLOCK_ERROR_MESSAGES[code],
+                line=int(rows[0]["line"]),
+                field="block_min",
+            )
+        )
+    return settings
+
+
 def _validate_rooms(
     parsed: ParsedResourceFile, snapshot: ImportSnapshot, issues: list[BulkImportIssue]
 ) -> tuple[RoomImport, ...]:
@@ -1271,8 +1390,16 @@ def _validate_rooms(
                 )
             )
         seen.add(normalized)
+        computers = _room_computers(row, line, issues)
+        courses = tuple(
+            dict.fromkeys(
+                part.strip().upper()
+                for part in re.split(r"[,;|]", _value(row, "courses"))
+                if part.strip()
+            )
+        )
         if name and type_issue is None and capacity is not None:
-            result.append(RoomImport(name, raw_type, capacity, line))
+            result.append(RoomImport(name, raw_type, capacity, line, computers, courses))
     return tuple(result)
 
 
@@ -1390,6 +1517,7 @@ def _validate_subjects(
                     raw_type,
                     tuple(sorted(modules, key=lambda item: item.order)),
                     line,
+                    _subject_settings(rows, issues),
                 )
             )
     return tuple(result)
@@ -2502,6 +2630,26 @@ def _opening_preview(changed: list[OpeningHoursImport], snapshot: ImportSnapshot
     return items
 
 
+def _validate_room_courses(
+    rooms: tuple[RoomImport, ...],
+    courses: tuple[CourseImport, ...],
+    snapshot: ImportSnapshot,
+    issues: list[BulkImportIssue],
+) -> None:
+    known = {item.abbreviation.upper() for item in (*courses, *snapshot.courses)}
+    issues.extend(
+        _issue(
+            "rooms",
+            "course_not_found",
+            ROOM_COURSE_NOT_FOUND_MESSAGE,
+            line=room.line,
+            field="courses",
+        )
+        for room in rooms
+        if not known.issuperset(room.course_abbreviations)
+    )
+
+
 def validate_import(
     files: dict[str, ParsedResourceFile], snapshot: ImportSnapshot
 ) -> ValidationResult:
@@ -2513,6 +2661,7 @@ def validate_import(
     courses = (
         _validate_courses(files["courses"], snapshot, rooms, issues) if "courses" in files else ()
     )
+    _validate_room_courses(rooms, courses, snapshot, issues)
     room_types = _batch_room_types(rooms, subjects, snapshot)
     teachers = (
         _validate_teachers(files["teachers"], snapshot, issues) if "teachers" in files else ()

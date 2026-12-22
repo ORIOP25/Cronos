@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     event,
+    false,
     func,
     or_,
     select,
@@ -1724,6 +1725,12 @@ class Room(Base):
     # Edifício da sala (F3-D03). A chave composta mantém a sala na mesma escola.
     building_id: Mapped[int] = mapped_column(Integer, nullable=False)
 
+    # Computers in the room; a subject that requires computers needs at least one.
+    computers: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+    # Courses this room prefers; none means no preference.
+    course_links: Mapped[list["RoomCourse"]] = relationship(cascade="all, delete-orphan")
+
     # Chave Estrangeira: Liga a Sala à sua Organization
     organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID))
 
@@ -1744,10 +1751,45 @@ class Room(Base):
         ),
         _external_code_not_blank("room"),
         _external_code_unique("room"),
+        CheckConstraint("computers >= 0", name="ck_room_computers"),
     )
+
+    @property
+    def course_ids(self) -> list[int]:
+        return sorted(link.course_id for link in self.course_links)
 
     def __repr__(self) -> str:
         return f"<Room(id={self.id}, name='{self.name}', room_type_id={self.room_type_id})>"
+
+
+class RoomCourse(Base):
+    """One course a room prefers; deleting the room or the course deletes the row."""
+
+    __tablename__ = "room_course"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_room_course_organization")
+    )
+    room_id: Mapped[int] = mapped_column(Integer)
+    course_id: Mapped[int] = mapped_column(Integer)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "room_id"],
+            ["room.organization_id", "room.id"],
+            ondelete="CASCADE",
+            name="fk_room_course_room_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "course_id"],
+            ["course.organization_id", "course.id"],
+            ondelete="CASCADE",
+            name="fk_room_course_course_org",
+        ),
+        UniqueConstraint("organization_id", "room_id", "course_id", name="uq_room_course"),
+        Index("ix_room_course_course", "organization_id", "course_id"),
+    )
 
 
 # 8. Modelo "Subject" (Disciplina)
@@ -1772,6 +1814,15 @@ class Subject(Base):
         back_populates="subject", cascade=CASCADE_ALL_DELETE
     )
 
+    # Block rules in consecutive lesson periods (core.subject_blocks); null means no rule.
+    is_technological: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    block_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    block_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    block_day_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    block_single_shift: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    is_concentrated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    requires_computers: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
     # Chave Estrangeira: Liga a Disciplina à sua Organization
     organization_id: Mapped[int] = mapped_column(ForeignKey(FK_ORG_ID))
 
@@ -1794,6 +1845,13 @@ class Subject(Base):
             name="fk_subject_room_type_org",
         ),
         _external_code_not_blank("subject"),
+        CheckConstraint("block_min BETWEEN 1 AND 12", name="ck_subject_block_min"),
+        CheckConstraint("block_max BETWEEN 1 AND 12", name="ck_subject_block_max"),
+        CheckConstraint("block_day_max BETWEEN 1 AND 12", name="ck_subject_block_day_max"),
+        CheckConstraint(
+            "block_min <= block_max AND block_max <= block_day_max AND block_min <= block_day_max",
+            name="ck_subject_block_order",
+        ),
     )
 
     def __repr__(self) -> str:
