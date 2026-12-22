@@ -505,3 +505,75 @@ describe('DraftPanel partial proposals and deadline authorizations', () => {
     expect(summary).toHaveTextContent(/1 h por colocar/i)
   })
 })
+
+describe('DraftPanel class hour rules (Phase 4 S8)', () => {
+  beforeEach(() => {
+    useScheduleDiff.mockReturnValue({ data: undefined, isLoading: false })
+  })
+
+  const unplaced = (cause_code, index, extra = {}) => ({
+    assignment_id: index,
+    class_id: 7,
+    class_name: '10A',
+    subject_name: 'Matemática',
+    module_id: index,
+    module_name: `M${index}`,
+    unplaced_minutes: 60,
+    cause_code,
+    ...extra,
+  })
+
+  const renderDraft = (draft, props = {}) => render(
+    <DraftPanel draft={{ ...baseProposal, ...draft }} onApprove={vi.fn()} onReject={vi.fn()} {...props} />,
+  )
+
+  it('explains each new cause and shows the rule or room detail', () => {
+    const causes = [
+      ['CLASS_HOUR_LIMIT', /Limite de horas da turma: a turma 10A tem 1 h por colocar\. Pode aumentar o máximo em Configuração, «Horas das turmas»\./],
+      ['SHORT_DAY', /Dia curto: a turma 10A tem 1 h por colocar para não ficar com um dia curto\. Reveja os mínimos em Configuração, «Horas das turmas»\./],
+      ['CLASS_LUNCH', /Almoço da turma: a turma 10A tem 1 h por colocar\. Reveja os turnos de almoço em Configuração, «Horas das turmas»\./],
+      ['BLOCK_SHAPE', /Duração das aulas: a turma 10A tem 1 h por colocar\./],
+      ['SCHOOL_RULE', /Regra da escola: a turma 10A tem 1 h por colocar\./],
+      ['ROOM_RULE', /Regra de sala: a turma 10A tem 1 h por colocar\./],
+      ['ROOM_TOO_SMALL', /Sala pequena: a turma 10A tem 1 h por colocar\./],
+    ]
+    renderDraft({
+      result_code: 'PARTIAL',
+      unplaced_total_minutes: 420,
+      unplaced_modules: causes.map(([code], index) => unplaced(code, index + 1,
+        code === 'SCHOOL_RULE' ? { cause_detail: 'Sem aulas à sexta à tarde.' } : {})),
+    })
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    for (const [, text] of causes) expect(summary).toHaveTextContent(text)
+    expect(summary).toHaveTextContent('Sem aulas à sexta à tarde.')
+  })
+
+  it('lists the accepted exceptions and the rules that were not met', () => {
+    renderDraft(
+      {
+        exceptions: [
+          { kind: 'SHORT_DAY', class_id: 7, day: '2027-01-15', minutes: 120 },
+          { kind: 'SHORT_DAY', class_id: 8, day: '2027-01-18', minutes: 60 },
+        ],
+        rule_shortfalls: [{ rule_id: 3, sentence: 'A turma 10A tem aulas à sexta.', missing_minutes: 90 }],
+      },
+      { classes: [{ id: 7, name: '10A' }] },
+    )
+
+    const exceptions = screen.getByTestId('proposal-exceptions')
+    expect(exceptions).toHaveTextContent('Exceções (2)')
+    expect(exceptions).toHaveTextContent('10A · 15/01/2027 · Dia curto: 2 horas')
+    expect(exceptions).toHaveTextContent('Turma 8 · 18/01/2027 · Dia curto: 1 hora')
+    const rules = screen.getByTestId('proposal-rule-shortfalls')
+    expect(rules).toHaveTextContent('Regras não cumpridas (1)')
+    expect(rules).toHaveTextContent('A turma 10A tem aulas à sexta. Faltam 1 h 30 min.')
+  })
+
+  it('hides both parts when there is nothing to show', () => {
+    renderDraft({ exceptions: [], rule_shortfalls: [] })
+
+    expect(screen.queryByTestId('proposal-exceptions')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('proposal-rule-shortfalls')).not.toBeInTheDocument()
+  })
+})

@@ -81,3 +81,14 @@ export const OPERATIONAL_STATE_COLORS = {
   CLOSED: 'secondary',
   REVOKED: 'secondary',
 }
+
+// Causes of unplaced hours that come from school, class and room rules.
+export const SCHEDULE_RULE_CAUSE_LABELS = {
+  CLASS_HOUR_LIMIT: 'Limite de horas da turma',
+  SHORT_DAY: 'Dia curto',
+  CLASS_LUNCH: 'Almoço da turma',
+  BLOCK_SHAPE: 'Duração das aulas',
+  SCHOOL_RULE: 'Regra da escola',
+  ROOM_RULE: 'Regra de sala',
+  ROOM_TOO_SMALL: 'Sala pequena',
+}

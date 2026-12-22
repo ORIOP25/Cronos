@@ -628,3 +628,26 @@ describe('GenerationStatusPanel', () => {
     expect(screen.queryByRole('link', { name: 'Ana Silva' })).toBeNull()
   })
 })
+
+describe('GenerationStatusPanel class hour diagnoses (Phase 4 S8)', () => {
+  afterEach(cleanup)
+
+  it.each([
+    ['CLASS_HOUR_LIMIT', 'Limite de horas da turma'],
+    ['SHORT_DAY', 'Dia curto'],
+    ['CLASS_LUNCH', 'Almoço da turma'],
+    ['BLOCK_SHAPE', 'Duração das aulas'],
+    ['SCHOOL_RULE', 'Regra da escola'],
+    ['ROOM_RULE', 'Regra de sala'],
+    ['ROOM_TOO_SMALL', 'Sala pequena'],
+  ])('names %s on a partial result', (code, label) => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'SUCCEEDED', result_code: 'PARTIAL', diagnostics: [{ code }] },
+      isLoading: false,
+    })
+
+    render(<GenerationStatusPanel jobId={200} />)
+
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+})

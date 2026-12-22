@@ -6,6 +6,7 @@ import FailureState from '../FailureState'
 import FeedbackBanner from '../FeedbackBanner'
 import { getApiErrorPresentation } from '../../utils/apiErrors'
 import { formatDurationMinutes } from '../../utils/formatUtils'
+import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 
 const ACTIVE_STATUSES = new Set(['QUEUED', 'RUNNING', 'VALIDATING'])
 const TERMINAL_STATUSES = new Set([
@@ -46,6 +47,7 @@ const SCHEDULER_DIAGNOSIS_LABELS = {
   [TRAVEL_BETWEEN_BUILDINGS]: 'Viagem entre edifícios',
   [TEACHER_NO_MARKS_IN_BUILDING]: 'Professor sem disponibilidade marcada num edifício',
   [ROLE_CAPACITY]: 'Capacidade semanal reservada para cargos',
+  ...SCHEDULE_RULE_CAUSE_LABELS,
 }
 
 const DIAGNOSIS_DESCRIPTIONS = {
@@ -60,6 +62,16 @@ const DIAGNOSIS_DETAILS = {
     ': peça ao professor que marque a disponibilidade nesse edifício.',
   [ROLE_CAPACITY]:
     ': as horas reservadas para cargos limitaram as aulas desta semana.',
+  CLASS_HOUR_LIMIT:
+    ': o máximo de horas das turmas impediu colocar algumas horas. Pode aumentar o máximo em Configuração, «Horas das turmas».',
+  SHORT_DAY:
+    ': algumas horas ficaram por colocar para não criar dias curtos. Reveja os mínimos em Configuração, «Horas das turmas».',
+  CLASS_LUNCH:
+    ': o almoço das turmas impediu colocar algumas horas. Reveja os turnos de almoço em Configuração, «Horas das turmas».',
+  BLOCK_SHAPE: ': não foi possível colocar algumas horas com a duração de aula pedida.',
+  SCHOOL_RULE: ': uma regra da escola impediu colocar algumas horas.',
+  ROOM_RULE: ': uma regra de sala impediu colocar algumas horas.',
+  ROOM_TOO_SMALL: ': não há sala com lugares suficientes para algumas aulas.',
 }
 
 const extraDiagnosisLines = (diagnostics, codes = []) => {
