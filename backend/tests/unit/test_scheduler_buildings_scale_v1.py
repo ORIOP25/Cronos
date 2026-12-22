@@ -155,8 +155,8 @@ def _idle_teachers(shape: BuildingsPilotShape, candidate) -> set[int]:
     return {row.teacher_id for row in assignments.values()} - taught
 
 
-def _generate_in_child(class_count: int) -> dict[str, object]:
-    shape = build_buildings_pilot_shape(class_count)
+def _generate_in_child(class_count: int, class_hour_rules: bool = False) -> dict[str, object]:
+    shape = build_buildings_pilot_shape(class_count, class_hour_rules=class_hour_rules)
     started = monotonic()
     result = generate_schedule(
         shape.snapshot,
@@ -250,13 +250,13 @@ def test_staggered_two_building_grids_keep_the_real_presence_gap() -> None:
 def test_f3_r34_pilot_shape_has_two_buildings_shared_teachers_and_1050_hours() -> None:
     shape = build_buildings_pilot_shape(36)
 
-    _assert_pilot_shape(shape, expected_classes=36, expected_shared_teachers=7)
+    _assert_pilot_shape(shape, expected_classes=36, expected_shared_teachers=8)
 
 
 def test_mini_buildings_pilot_shape_generates_a_valid_multi_building_schedule() -> None:
     shape = build_buildings_pilot_shape(4)
 
-    _assert_pilot_shape(shape, expected_classes=4, expected_shared_teachers=2)
+    _assert_pilot_shape(shape, expected_classes=4, expected_shared_teachers=3)
 
     result = generate_schedule(
         shape.snapshot,
@@ -291,13 +291,22 @@ def test_mini_buildings_pilot_shape_generates_a_valid_multi_building_schedule() 
 
 @pytest.mark.slow_solver
 def test_f3_r34_thirty_six_class_buildings_pilot_shape_proves_scale(record_property) -> None:
-    shape = build_buildings_pilot_shape(36)
+    _prove_scale(record_property, class_hour_rules=False)
 
-    _assert_pilot_shape(shape, expected_classes=36, expected_shared_teachers=7)
+
+@pytest.mark.slow_solver
+def test_f4_r28_thirty_six_classes_with_class_hour_rules_prove_scale(record_property) -> None:
+    _prove_scale(record_property, class_hour_rules=True)
+
+
+def _prove_scale(record_property, *, class_hour_rules: bool) -> None:
+    shape = build_buildings_pilot_shape(36, class_hour_rules=class_hour_rules)
+
+    _assert_pilot_shape(shape, expected_classes=36, expected_shared_teachers=8)
 
     # A spawned child isolates the peak memory from the other tests in this process.
     with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
-        summary = pool.submit(_generate_in_child, 36).result()
+        summary = pool.submit(_generate_in_child, 36, class_hour_rules).result()
     peak_bytes = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024
     placed_hours = summary["placed_minutes"] / 60
     unplaced_hours = summary["unplaced_minutes"] / 60
@@ -316,6 +325,7 @@ def test_f3_r34_thirty_six_class_buildings_pilot_shape_proves_scale(record_prope
         f"{MEMORY_LIMIT_BYTES / 1024**2:.0f} MiB)"
     )
 
+    assert summary["elapsed_seconds"] <= settings.SCHEDULER_V1_JOB_TIMEOUT_SECONDS
     assert summary["outcome"] in (OUTCOME_PARTIAL, OUTCOME_COMPLETE), summary["message"]
     assert summary["placed_minutes"] > 0
     assert summary["idle_teachers"] == 0

@@ -65,6 +65,13 @@ from app.scheduler.infrastructure.annual_model import (
     QuotaDistribution,
     week_index,
 )
+from app.scheduler.infrastructure.class_day_repair import repair_short_days
+from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
+from app.scheduler.infrastructure.class_hour_model import (
+    add_day_rules,
+    add_week_caps,
+    max_week_minutes,
+)
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
 STATUS_COMPLETE = "COMPLETE"
@@ -736,6 +743,7 @@ def _build_scope_state(
     snapshot: PlanningSnapshot,
     scope: _WindowScope,
     role_usage: Mapping[tuple[int, tuple[int, int]], int] | None = None,
+    class_usage: Mapping[tuple[int, tuple[int, int]], int] | None = None,
 ) -> _ScopeState:
     state = _ScopeState(model=cp_model.CpModel(), snapshot=snapshot, scope=scope)
     state.assignment_by_id = {row.assignment_id: row for row in snapshot.assignments}
@@ -745,6 +753,7 @@ def _build_scope_state(
         _add_assignment_credit(state, assignment_id, row)
     _add_conflicts(state)
     _add_role_capacity(state, role_usage or {})
+    _add_class_hours(state, class_usage or {})
     travel_options_by_day = _travel_building_options(state)
     lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
     _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
@@ -790,6 +799,26 @@ def _add_role_capacity(
                 state.model.Add(variable == 0)
         else:
             state.model.Add(sum(duration * variable for duration, variable in terms) <= budget)
+
+
+def _add_class_hours(
+    state: _ScopeState, class_usage: Mapping[tuple[int, tuple[int, int]], int]
+) -> None:
+    """Class day and ISO week caps and lunch turns (W08, W10)."""
+    gate = ClassHourGate.of(state.snapshot)
+    if gate is None:
+        return
+    weeks: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
+    for (kind, class_id, school_date), rows in sorted(_lunch_resource_rows(state).items()):
+        if kind != "class":
+            continue
+        add_day_rules(state.model, gate, class_id, school_date, rows)
+        weeks[(class_id, iso_week_of(school_date))].extend(
+            (period.duration_minutes, variable)
+            for period, variable in rows
+            if type(variable) is not int
+        )
+    add_week_caps(state.model, state.snapshot, weeks, class_usage)
 
 
 def _absolute_minutes(snapshot: PlanningSnapshot, period: Period) -> tuple[int, int]:
@@ -1227,8 +1256,11 @@ def _add_lunch(
     dispensed = snapshot.lunch_dispensed_teacher_ids
     by_resource = _lunch_resource_rows(state)
     lunch_options_by_resource: dict[tuple[str, int, date], list[tuple[Any, int, int]]] = {}
+    gate = ClassHourGate.of(snapshot)
     for (kind, resource_id, school_date), rows in sorted(by_resource.items()):
         if kind == "teacher" and resource_id in dispensed:
+            continue
+        if kind == "class" and gate is not None and gate.has_turns(resource_id, school_date):
             continue
         own_lunch = kind == "teacher" and (resource_id, school_date) in snapshot.teacher_lunch_days
         extra_boundaries = (
@@ -2345,11 +2377,18 @@ def solve_placement(
         )
     else:
         ordered_scopes = sorted(scopes, key=lambda row: -(row.week or 0))
+    has_class_cap = max_week_minutes(snapshot) is not None
+    if has_class_cap:
+        # The class week cap carries usage forward the same way.
+        ordered_scopes = sorted(
+            scopes, key=lambda row: (row.week is None, row.week if row.week is not None else 0)
+        )
     role_usage: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    class_usage: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
     reserve = min(2.0, max(0.0, deadline - start) * 0.1)
 
     def remember_role_usage(selections: Mapping[int, Sequence]) -> None:
-        if not has_role_cap:
+        if not (has_role_cap or has_class_cap):
             return
         assignments = {row.assignment_id: row for row in snapshot.assignments}
         for assignment_id, rows in selections.items():
@@ -2357,9 +2396,12 @@ def solve_placement(
             if assignment is None:
                 continue
             for period, _room, _credit in rows:
-                role_usage[(assignment.teacher_id, iso_week_of(period.school_date))] += (
-                    period.duration_minutes
-                )
+                week = iso_week_of(period.school_date)
+                if has_role_cap:
+                    role_usage[(assignment.teacher_id, week)] += period.duration_minutes
+                if has_class_cap:
+                    for class_id in assignment.class_ids:
+                        class_usage[(class_id, week)] += period.duration_minutes
 
     try:
         for index, scope in enumerate(ordered_scopes):
@@ -2395,6 +2437,15 @@ def solve_placement(
                     )
                 )
                 scope_salt = f"{scope_salt}|role_usage:{relevant_usage}"
+            if has_class_cap:
+                scope_weeks = {
+                    (class_id, iso_week_of(period.school_date))
+                    for row in scope.assignments.values()
+                    for class_id in row.assignment.class_ids
+                    for period in row.periods
+                }
+                used = sorted((k, v) for k, v in class_usage.items() if k in scope_weeks and v)
+                scope_salt = f"{scope_salt}|class_usage:{used}"
             cache_key = _scope_cache_key(scope, scope_salt)
             cached = cache.get(cache_key)
             if (
@@ -2424,10 +2475,11 @@ def solve_placement(
                 )
             build_start = monotonic()
             diagnostics.phase_started("PLACEMENT", window=scope.week)
+            usage = {"class_usage": class_usage} if class_usage else {}
             state = (
-                _build_scope_state(snapshot, scope, role_usage)
+                _build_scope_state(snapshot, scope, role_usage, **usage)
                 if role_usage
-                else _build_scope_state(snapshot, scope)
+                else _build_scope_state(snapshot, scope, **usage)
             )
             diagnostics.model_built("PLACEMENT", state.model, window=scope.week)
             statistics["build_ms"] += int((monotonic() - build_start) * 1000)
@@ -2526,7 +2578,7 @@ def solve_placement(
                 statistics,
                 message=mismatch,
             )
-    candidate = _build_candidate(snapshot, combined)
+    candidate = repair_short_days(snapshot, periods, _build_candidate(snapshot, combined))
     room_start = monotonic()
     if not optimize_room_continuity and not stop_at_first_complete:
         candidate, room_record = _optimize_rooms(

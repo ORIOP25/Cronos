@@ -28,6 +28,7 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
 from app.scheduler.domain.capacity import available_rooms
 from app.scheduler.domain.class_day_gaps import class_day_excess_cost
+from app.scheduler.domain.class_day_shape import day_reasons
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import _preference_minutes
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
@@ -39,6 +40,7 @@ from app.scheduler.domain.travel import (
     travel_options_for_placements,
     travel_violation_for_placements,
 )
+from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 from app.scheduler.infrastructure.construction_support import _slots_by_day
 
 logger = structlog.get_logger(__name__)
@@ -88,6 +90,7 @@ class _Compaction:
         self._assignments = {row.assignment_id: row for row in snapshot.assignments}
         self._protected = frozenset(row.lesson_id for row in snapshot.protected_lessons)
         self._slots = _slots_by_day(snapshot)
+        self._gate = ClassHourGate.of(snapshot)
         self._linked: defaultdict[int, set[int]] = defaultdict(set)
         for source, target in snapshot.precedences:
             self._linked[source].add(target)
@@ -291,9 +294,16 @@ class _Compaction:
                 self._snapshot, identity, lesson.period.school_date, placements
             )
         rule = self._snapshot.lunch_rule
+        intervals = self._intervals_after(kind, identity, lesson, new_interval)
+        if self._gate is not None:
+            day = lesson.period.school_date
+            shape, slots = self._gate.shape(identity, day)
+            if day_reasons(intervals, slots, shape):
+                return False
+            if shape.turns:
+                return True
         if rule is None:
             return True
-        intervals = self._intervals_after(kind, identity, lesson, new_interval)
         return continuous_break_minutes(intervals, rule) >= rule.minimum_minutes
 
     def _presence_kept(

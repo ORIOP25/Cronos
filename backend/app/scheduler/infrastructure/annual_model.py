@@ -29,6 +29,11 @@ from app.scheduler.domain.candidate import PlanningSnapshot
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.infrastructure import diagnostics
+from app.scheduler.infrastructure.class_hour_model import (
+    add_week_caps,
+    add_window_day_caps,
+    max_week_minutes,
+)
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
 STATUS_FEASIBLE = "FEASIBLE"
@@ -346,6 +351,9 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     has_role_cap = snapshot is not None and any(
         not role.protected for role in snapshot.teacher_roles
     )
+    class_week_cap = snapshot is not None and max_week_minutes(snapshot) is not None
+    class_iso_terms: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
+    class_window_dates: dict[tuple[int, int], set[date]] = defaultdict(set)
     max_week = max((week for _, _, groups in demands for week, _ in groups), default=0)
     for assignment, remaining, groups in demands:
         if monotonic() >= deadline:
@@ -368,17 +376,14 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
-            if has_role_cap:
+            if has_role_cap or class_week_cap:
                 iso_rows: dict[tuple[int, int], list[Period]] = defaultdict(list)
                 for period in rows:
                     iso_rows[iso_week_of(period.school_date)].append(period)
                 if len(iso_rows) == 1:
-                    ((iso_year, iso_week),) = iso_rows
-                    role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
-                        (duration, q[key])
-                    )
+                    iso_vars = [(next(iter(iso_rows)), q[key])]
                 else:
-                    split_vars = []
+                    iso_vars = []
                     for (iso_year, iso_week), iso_periods in sorted(iso_rows.items()):
                         split_var = model.NewIntVar(
                             0,
@@ -386,13 +391,15 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
                             f"qiso_{assignment.assignment_id}_{week}_{duration}_"
                             f"{iso_year}_{iso_week}",
                         )
-                        split_vars.append(split_var)
-                        role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
-                            (duration, split_var)
-                        )
-                    model.Add(q[key] == sum(split_vars))
+                        iso_vars.append(((iso_year, iso_week), split_var))
+                    model.Add(q[key] == sum(variable for _, variable in iso_vars))
+                for iso, variable in iso_vars:
+                    role_load_terms[(assignment.teacher_id, iso)].append((duration, variable))
+                    for class_id in assignment.class_ids:
+                        class_iso_terms[(class_id, iso)].append((duration, variable))
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
+                class_window_dates[(class_id, week)].update(row.school_date for row in rows)
             room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
                 duration * q[key]
             )
@@ -413,6 +420,9 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
 
     _add_teacher_minimum_load(model, snapshot, load_terms)
     _add_role_capacity(model, snapshot, role_load_terms)
+    if snapshot is not None:
+        add_week_caps(model, snapshot, class_iso_terms, {})
+        add_window_day_caps(model, snapshot, load_terms, class_window_dates)
 
     return (
         q,
