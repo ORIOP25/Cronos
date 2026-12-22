@@ -32,22 +32,22 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/foundation` | `Foundation.jsx` | Foundation founder | Organization setup wizard |
 | `/guide` | `Guide.jsx` | Admin | Optional tutorial guide |
 | `/dashboard` | `Dashboard.jsx` | Admin | Administrative command center |
-| `/schedules` | `Schedules.jsx` | Admin | Timetable view, read-only proposal preview, and solver trigger |
+| `/schedules` | `Schedules.jsx` | Admin | Timetable view, read-only proposal preview, and solver trigger; the teacher view also shows roles and meetings of the week |
 | `/progression` | `Progression.jsx` | Admin | Per-class risk and pace, expandable subject and module hours, per-teacher pace, and deadline authorization grant or revocation; "Progressão" in the admin navigation after "Horários" |
 | `/courses` | `Courses.jsx` | Admin | Course catalog management |
-| `/courses/:id` | `CourseDetails.jsx` | Admin | Course details and classes list |
-| `/courses/:courseId/classes/:classId` | `ClassDetails.jsx` | Admin | Class details view |
+| `/courses/:id` | `CourseDetails.jsx` | Admin | Course details, course director and classes list |
+| `/courses/:courseId/classes/:classId` | `ClassDetails.jsx` | Admin | Class details view, class director and, with two or more buildings, the building and the days in another building |
 | `/courses/:courseId/classes/:classId/subjects` | `ClassSubjects.jsx` | Admin | Class subject assignments, selected modules, and the own teacher, hours and order of each module (`features/catalog/ModuleValuesEditor.jsx`) |
 | `/subjects` | `Subjects.jsx` | Admin | Subject catalog management |
-| `/members` | `Members.jsx` | Admin | Team member management (`Equipa`) |
+| `/members` | `Members.jsx` | Admin | Team member management (`Equipa`), with the roles of each teacher |
 | `/rooms` | `Rooms.jsx` | Admin | Room catalog management |
 | `/absences` | `Occurrences.jsx` | Admin | Occurrence and substitution management |
 | `/lesson-approvals` | `LessonApprovals.jsx` | Admin | Approve or reject lessons that teachers sent, one at a time or all of one teacher |
-| `/my-schedules` | `MySchedules.jsx` | Teacher | Personal schedule and lesson logs; the teacher sends each lesson for approval |
+| `/my-schedules` | `MySchedules.jsx` | Teacher | Personal schedule and lesson logs, with roles, meetings and, with two or more buildings, the building of each lesson; the teacher sends each lesson for approval |
 | `/my-availability` | `MyAvailability.jsx` | Teacher | Teacher availability grid with school marks, alternation and lunch |
 | `/my-progress` | `MyProgress.jsx` | Teacher | Teacher assigned class progress |
-| `/config` | `SchoolConfig.jsx` | Admin | School parameters & shift settings; the post-Foundation settings surface for administrators |
-| `/imports` | `BulkImport.jsx` | Admin | Three-step page with one drop area (the third step, hours given before Cronos, has no bundle; its preview lists the value before and after of each changed module); additive CSV validation and atomic commit. One `.xlsx` (up to 5 MiB) is the school plan workbook: the page sends it alone to `/imports/workbook/validate`, asks the pupils of new classes and the joint partners, and confirms through `/imports/workbook/commit` only when the last check matches the answers (`features/imports/SchoolPlanImport.jsx`) |
+| `/config` | `SchoolConfig.jsx` | Admin | School parameters & shift settings, buildings (grid tab) and **Cargos e reuniões**; the post-Foundation settings surface for administrators |
+| `/imports` | `BulkImport.jsx` | Admin | Three-step page with one drop area (the third step, hours given before Cronos, has no bundle; its preview lists the value before and after of each changed module); additive CSV validation and atomic commit. One `.xlsx` (up to 5 MiB) is the school plan workbook: the page sends it alone to `/imports/workbook/validate`, asks the pupils of new classes and the joint partners, and confirms through `/imports/workbook/commit` only when the last check matches the answers (`features/imports/SchoolPlanImport.jsx`). A workbook with the `PROPOSTAS` sheet imports availability proposals (`AvailabilityProposalImport.jsx`) |
 | `*` | `NotFoundPage.jsx` | Public | Not found view (404) |
 
 ## Route Guard Logic

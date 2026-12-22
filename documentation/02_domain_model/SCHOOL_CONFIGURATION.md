@@ -78,7 +78,7 @@ Saving changed priorities invalidates a pending proposal. Saving identical value
 - Withdrawn lessons are not carried into a new version. Their absences stay listed on the version that withdrew them.
 - A class linked to an internship flow has no lessons on the flow's start and end dates, or on any date between them, in the schedule after the flow, after every later update, and after a new generation. The withdrawn hours are re-placed outside the flow.
 - Foundation status is `NOT_STARTED`, `IN_PROGRESS`, or `COMPLETED`.
-- A `class_availability` row stores a level different from Neutral; a missing row means Neutral.
+- A `class_availability` row stores Aulas or Adicionais; see [Class Availability](#class-availability).
 - Saving class availability replaces the class grid in the version visible on `on_date`.
 - Grid regeneration and grid changes copy class rows by block signature, like teacher rows.
 
@@ -143,13 +143,12 @@ is missing.
 ## Class Availability
 
 Administrators set a weekly availability grid for each class, like the teacher grid.
-The four levels are Preferencial, Neutro, Evitar, and Impossível.
-A missing row means Neutro, so the service stores only rows that differ from Neutro.
+The marks are **Aulas** and **Adicionais**; an empty block is not available.
+A class that never saved a grid is available at every hour.
 Only an administrator reads or writes the class grid.
 
 The scheduler reads the class grid as hard and soft unavailability.
-An Impossível block is hard; an Evitar block is soft.
-A class with one Preferencial block treats its other blocks as Evitar, like a teacher.
+For a class with a saved grid, an empty block is hard and an Adicionais block is soft.
 
 Saving, copying, and CSV import replace the whole grid of a class in the visible grid version.
 A changed save bumps the planning revision, so a pending proposal becomes stale.
@@ -157,7 +156,7 @@ That happens only for a class with at least one class-subject link (`active_reso
 A class without links does not invalidate the proposal.
 
 Grid regeneration and grid changes treat class rows like teacher rows.
-A block with the same signature keeps the class level.
+A block with the same signature keeps the class mark.
 A changed block requires an administrator decision.
 See the [Class Availability Tech Spec](CLASS_AVAILABILITY_TECH_SPEC.md) and the [Scheduler Engine](../03_scheduler_engine/README.md).
 
@@ -243,16 +242,40 @@ While lesson logs are off, past published lessons and substitutions count automa
 Saving only these switches is not scheduler state: it records no planning revision. Omitted fields keep their value.
 The rules, error codes and screens are in [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
 
-## Evitar and Preferencial in generation
+## Marcas de disponibilidade
 
-Teachers and classes use the same four levels in generation.
+Teachers and classes use school marks, defined in [`availability_marks.py`](../../backend/app/scheduler/domain/availability_marks.py).
 
-- Impossível: the generator never places a lesson in that block.
-- Evitar: the generator places a lesson there only when the teacher or class could not fit its remaining lessons before the end of the school year without it. An Evitar block still counts as available time.
-- Preferencial: the generator fills the Preferencial blocks first. The other blocks of that teacher or class count as Evitar.
-- Neutro: no preference.
+- **Aulas**: the preferred hours.
+- **Adicionais**: the generator uses them when the lessons do not fit otherwise.
+- **Cargos** (teachers only): hours kept for roles; for lessons they count like Adicionais.
+- Empty: no lesson, when the teacher or class saved a grid. Without a saved grid, every hour is available.
 
-When a shared hour is contested, the teacher or class with the least availability in the school year takes it first, while it stays on pace with its remaining lessons. See the [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors) and [Availability Priority Tech Spec](../03_scheduler_engine/AVAILABILITY_PRIORITY_TECH_SPEC.md).
+The teacher grid also offers **Dia completo**, the two-week alternation (**Alterna de 15 em 15 dias**) and a lunch time per day.
+When a shared hour is contested, the teacher or class with the least availability takes it first, while it stays on pace. See the [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors).
+
+## Edifícios
+
+A school always has at least one building. Each building has its rooms and, unless it is a venue without its own grid, its timetable grid.
+The administrator creates buildings in the **Grelha horária** tab of `/config` and sets one travel time between buildings for the school.
+Each class and room belongs to a building. On the class page, a class can spend some weekdays in another building, between two dates.
+With one building, the screens do not show the word, except **Criar edifício**.
+A building with classes, rooms or future lessons cannot be removed.
+
+**Tipos de sala** also offers **Mover salas e disciplinas para…**, which moves a non-Normal type into another type and removes it.
+
+## Cargos e reuniões
+
+The **Cargos e reuniões** tab of `/config` holds role types, role settings and meetings.
+
+- Each school starts with the role types in `DEFAULT_ROLE_TYPES` of [`foundation_service.py`](../../backend/app/services/foundation_service.py). The initial types are fixed; the school adds others.
+- Role settings are the weeks per year (40) and the margin a role gives to lessons (50%).
+- Weekly role hours are the annual hours divided by the weeks. The administrator sets them per teacher in **Equipa**; the DSD workbook also imports them.
+- A **protected** role has fixed weekly blocks where the teacher never teaches. A role that is not protected keeps the part outside the margin free, without fixed blocks.
+- A meeting has a date, a time and participants: all, a list, or all except a list. Participants do not teach during it.
+- A meeting over published lessons shows them first and asks for confirmation. Confirming withdraws them as absences without substitute. Removing the meeting does not restore them.
+
+The class page sets the **Diretor de turma** and the course page the **Diretor de curso**.
 
 ## Related Documents
 

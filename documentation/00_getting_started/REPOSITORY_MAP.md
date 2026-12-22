@@ -151,7 +151,7 @@ Invariants: Foundation writes use optimistic `expected_version` and row locks; n
 | Hooks | `useMyAvailability`, `useSaveAvailability`, `useTeacherAvailability`, `useSaveTeacherAvailability` in `features/operations/data.js`; draft state in `hooks/useAvailabilityDraft.js` |
 | Endpoints | `api/v1/endpoints/teachers.py` (`/teachers/me/availability`, `/teachers/{id}/availability`) |
 | Services | `services/teacher_service.py`, `availability_matrix_service.py`; every write calls `scheduler_state_service.record_scheduler_change` |
-| Persistence | `availability` (score per teacher and timeslot; a missing row means neutral) |
+| Persistence | `availability` (school mark per teacher, timeslot and week), `teacher.availability_submitted`, `teacher_lunch_preference` |
 | Tests | `integration/committed/test_teacher_role_regression.py`, `test_grid_version_readers.py`; `frontend/src/test/MyAvailability.test.jsx`; `frontend/e2e/foundation/teacher-self-service-availability.spec.js` |
 | Guide | [API Reference](../05_backend_api/API_REFERENCE.md) |
 
@@ -165,11 +165,23 @@ Invariants: `PUT` replaces the whole set for the resolved grid; `/me/...` routes
 | Hooks | `useClassAvailability`, `useSaveClassAvailability`, `useCopyClassAvailability` in `features/catalog/data.js`; shared editor `components/AvailabilityEditorModal.jsx` |
 | Endpoints | `api/v1/endpoints/classes.py` (`/classes/{class_id}/availability`, `/availability/copy`) |
 | Services | `services/class_availability_service.py`; reads in `scheduler/infrastructure/snapshot.py` |
-| Persistence | `class_availability` (score per class and timeslot; a missing row means neutral) |
+| Persistence | `class_availability` (school mark per class and timeslot), `class.availability_submitted` |
 | Tests | `integration/committed/test_class_availability.py`, `unit/test_scheduler_class_capacity_v1.py`, `unit/test_scheduler_snapshot_preferences_v1.py`; `frontend/src/test/ClassAvailabilityModal.test.jsx`; `frontend/e2e/readiness/class-availability.spec.js` |
 | Guides | [Class Availability Tech Spec](../02_domain_model/CLASS_AVAILABILITY_TECH_SPEC.md), [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md) |
 
-Invariants: `PUT` replaces the whole set for the resolved grid; a missing row means Neutro; writing, copying or importing a class grid bumps scheduler revisions; only an administrator reads or writes it.
+Invariants: `PUT` replaces the whole set for the resolved grid; a missing row is empty once the class saved a grid; writing, copying or importing a class grid bumps scheduler revisions; only an administrator reads or writes it.
+
+### Roles, meetings and directors
+
+| Layer | Location |
+| :--- | :--- |
+| Pages | `features/roles/` in `/config` and `/members`; directors in `pages/ClassDetails.jsx` and `CourseDetails.jsx` |
+| Hooks | `features/roles/data.js` |
+| Endpoints | `api/v1/endpoints/roles.py`, `meetings.py` |
+| Services | `services/role_service.py`, `meeting_service.py`; pure rule `scheduler/domain/role_capacity.py` |
+| Persistence | `school_role_type`, `teacher_role`, `teacher_role_slot`, `school_meeting`, `school_meeting_teacher` |
+| Tests | `integration/committed/test_roles_meetings_api.py`, `unit/test_scheduler_roles_v1.py`; `frontend/src/test/TeacherRoles.test.jsx`, `MeetingForm.test.jsx` |
+| Guide | [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md) |
 
 ### Schedule generation and approval
 
@@ -268,6 +280,11 @@ Invariants: removal returns `409 resource_in_use`, archives with history, or del
 | Guide | [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md); samples in `documentation/07_data_and_seed/sample_import_48_classes/` |
 
 Invariants: commit revalidates on the server and is all-or-nothing; validation writes nothing; imported teachers are `scheduler_only`, so no Clerk invitation is sent.
+
+### Availability proposals import
+
+`features/imports/AvailabilityProposalImport.jsx` (`/imports`) calls `/imports/availability-proposals/validate` and `/commit` in `endpoints/imports.py`.
+The service is `services/availability_proposal_import.py` with the pure rules in `availability_proposal_policy.py`; the test is `integration/committed/test_availability_proposal_import.py`. Guide: [Teacher availability import](../02_domain_model/TEACHER_AVAILABILITY_IMPORT_TECH_SPEC.md#propostas-de-disponibilidade-s18).
 
 ### Contact form and email delivery
 

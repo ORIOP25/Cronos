@@ -231,6 +231,36 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 5. Abrir o horário de dois professores que trabalham nos dois edifícios e conferir as viagens à mão.
 6. Registar horas por colocar, tempo e memória, e comparar com a fase 2.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (caminhos em `backend/app/`; PR #317, #319–#330, `S17`, `S18`, `S19`):
+
+- Marcas: `availability.score` e `availability.week`, `teacher.availability_submitted`, `teacher.availability_alternation_start`, `teacher_lunch_preference` (migração `0017_availability_marks`); regras `mark_at` e `alternation_week` em `scheduler/domain/availability_marks.py`.
+- Edifícios: `school_building`, `class_building_day`, `building_id` em `grid_version`, `room` e `class`, `organization_grid_settings.travel_minutes` (`0018_school_buildings`); `/api/v1/buildings` e `/api/v1/classes/{class_id}/building-days/`.
+- Motor: `PlanningSnapshot.class_building_on` e `weekly_teaching_cap`, `capacity.rooms_for`, `scheduler/domain/travel.py` e `role_capacity.py`.
+- Cargos: `school_role_type`, `teacher_role`, `teacher_role_slot`, `school_meeting`, `school_meeting_teacher`, `director_teacher_id` em `class` e `course` (`0019_roles_meetings_directors`); `services/role_service.py` e `meeting_service.py`; `/api/v1/role-types`, `/role-settings`, `/teachers/{teacher_id}/roles` (e `/roles/week`), `/meetings` (e `/preview`).
+- Tipos de sala: `POST /api/v1/room-types/{room_type_id}/merge`.
+- Propostas: `services/availability_proposal_import.py`, `/api/v1/imports/availability-proposals/validate` e `/commit`.
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 3` (`school_acceptance_phase3.py`).
+
+**Desvios:**
+
+- Um dia completo sem edifício no ficheiro usa os edifícios onde o professor marcou células, ou todos.
+- Uma proposta com alternância de duas semanas é recusada, porque o ficheiro não traz a data de início.
+- A aceitação dá o tipo Normal às salas de um edifício onde ficam turmas e que não tem nenhuma sala Normal.
+- Os cargos não protegidos calculam-se na leitura do horário, sem tabela de reservas.
+
+**Riscos abertos:**
+
+- Uma semana letiva partida entre duas janelas da pesquisa pode gastar o limite de cargos na primeira (`placement_model.py`).
+- No horário, um cargo não protegido só ocupa blocos inteiros: o resto das horas da semana, menor do que um bloco, não aparece.
+- Remover uma reunião não repõe as aulas que ela retirou.
+- O almoço não tem edifício: fica para a fase 4 (`W08`).
+
+**Medições** (aceitação local, dados reais, base descartável):
+
+@@MEDICOES@@
+
 ## Source Map
 
 - `backend/app/scheduler/infrastructure/snapshot.py`, `backend/app/scheduler/domain/capacity.py`
