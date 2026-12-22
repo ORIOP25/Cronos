@@ -395,7 +395,7 @@ function ProposalList({ testId, title, rows }) {
   return (
     <details className="context-details mb-3" data-testid={testId}>
       <summary>{title} ({rows.length})</summary>
-      <div className="overflow-auto" style={{ maxHeight: '16rem' }}>
+      <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
         <ul className="small mb-0">
           {rows.map((row, index) => <li key={index}>{row}</li>)}
         </ul>

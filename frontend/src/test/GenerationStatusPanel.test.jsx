@@ -633,14 +633,14 @@ describe('GenerationStatusPanel class hour diagnoses (Phase 4 S8)', () => {
   afterEach(cleanup)
 
   it.each([
-    ['CLASS_HOUR_LIMIT', 'Limite de horas da turma'],
-    ['SHORT_DAY', 'Dia curto'],
-    ['CLASS_LUNCH', 'Almoço da turma'],
-    ['BLOCK_SHAPE', 'Duração das aulas'],
-    ['SCHOOL_RULE', 'Regra da escola'],
-    ['ROOM_RULE', 'Regra de sala'],
-    ['ROOM_TOO_SMALL', 'Sala pequena'],
-  ])('names %s on a partial result', (code, label) => {
+    ['CLASS_HOUR_LIMIT', 'Limite de horas da turma', 'o máximo de horas das turmas impediu colocar algumas horas. Pode aumentar o máximo em Configuração, «Horas das turmas».'],
+    ['SHORT_DAY', 'Dia curto', 'algumas horas ficaram por colocar para não criar dias curtos. Reveja os mínimos em Configuração, «Horas das turmas».'],
+    ['CLASS_LUNCH', 'Almoço da turma', 'o almoço das turmas impediu colocar algumas horas. Reveja os turnos de almoço em Configuração, «Horas das turmas».'],
+    ['BLOCK_SHAPE', 'Duração das aulas', 'não foi possível colocar algumas horas com a duração de aula pedida.'],
+    ['SCHOOL_RULE', 'Regra da escola', 'uma regra da escola impediu colocar algumas horas.'],
+    ['ROOM_RULE', 'Regra de sala', 'uma regra de sala impediu colocar algumas horas.'],
+    ['ROOM_TOO_SMALL', 'Sala pequena', 'não há sala com lugares suficientes para algumas aulas.'],
+  ])('names %s on a partial result', (code, label, advice) => {
     useScheduleTaskStatus.mockReturnValue({
       data: { status: 'SUCCEEDED', result_code: 'PARTIAL', diagnostics: [{ code }] },
       isLoading: false,
@@ -648,6 +648,6 @@ describe('GenerationStatusPanel class hour diagnoses (Phase 4 S8)', () => {
 
     render(<GenerationStatusPanel jobId={200} />)
 
-    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.getByText(label).parentElement).toHaveTextContent(`${label}: ${advice}`)
   })
 })
