@@ -45,7 +45,7 @@ describe('SubjectForm', () => {
     fireEvent.change(screen.getByLabelText(/nome da disciplina/i), { target: { value: ' Programação ' } })
     fireEvent.change(screen.getByLabelText(/nome do módulo/i), { target: { value: ' M1 ' } })
     fireEvent.change(screen.getByLabelText(/código UFCD/i), { target: { value: ' C1 ' } })
-    fireEvent.change(screen.getByLabelText(/horas/i), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('Horas'), { target: { value: '25' } })
     fireEvent.click(screen.getByRole('button', { name: 'Adicionar' }))
     fireEvent.click(screen.getByRole('button', { name: /editar M1/i }))
     fireEvent.change(screen.getByLabelText(/nome do módulo/i), { target: { value: ' Módulo 1 ' } })
@@ -187,5 +187,79 @@ describe('SubjectForm external code', () => {
     fireEvent.change(screen.getByLabelText(/nome da disciplina/i), { target: { value: 'Física' } })
     fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('external_code')
+  })
+})
+
+describe('SubjectForm lesson blocks', () => {
+  beforeEach(() => {
+    useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+  })
+
+  const field = (name) => screen.getByLabelText(name)
+  const technological = () => screen.getByRole('checkbox', { name: 'Disciplina tecnológica' })
+  const singleShift = () => screen.getByRole('checkbox', { name: 'Num só turno (manhã ou tarde)' })
+  const submitNew = () => fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
+
+  it('proposes 2, 4, 4 and one shift only in empty fields and keeps them when unchecked', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit })
+    fireEvent.change(field(/nome da disciplina/i), { target: { value: 'Redes' } })
+    fireEvent.change(field('Máximo de horas seguidas'), { target: { value: '3' } })
+    fireEvent.click(technological())
+    expect(field('Mínimo de horas seguidas')).toHaveValue(2)
+    expect(field('Máximo de horas seguidas')).toHaveValue(3)
+    expect(field('Máximo de horas por dia')).toHaveValue(4)
+    expect(singleShift()).toBeChecked()
+
+    fireEvent.click(technological())
+    expect(field('Mínimo de horas seguidas')).toHaveValue(2)
+    fireEvent.click(screen.getByRole('checkbox', { name: /^Concentrada/ }))
+    submitNew()
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      name: 'Redes',
+      room_type_id: 11,
+      modules: [],
+      block_min: 2,
+      block_max: 3,
+      block_day_max: 4,
+      block_single_shift: true,
+      is_concentrated: true,
+    })
+    expect(screen.queryByLabelText(/computadores/i)).not.toBeInTheDocument()
+  })
+
+  it('shows the stored rules and sends only what changed, null when emptied', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit, initialData: { name: 'Redes', modules: [], is_technological: true, block_min: 2, block_max: 4, block_day_max: 4, block_single_shift: true, is_concentrated: false } })
+    expect(technological()).toBeChecked()
+    fireEvent.change(field('Máximo de horas por dia'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /guardar alterações/i }))
+
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'Redes', room_type_id: 11, modules: [], block_day_max: null })
+  })
+
+  it.each([
+    ['13', '', /entre 1 e 12/],
+    ['4', '2', /mínimo de tempos seguidos não pode passar o máximo/],
+  ])('rejects minimum %s with maximum %s inside the form', (minimum, maximum, message) => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit })
+    fireEvent.change(field(/nome da disciplina/i), { target: { value: 'Redes' } })
+    fireEvent.change(field('Mínimo de horas seguidas'), { target: { value: minimum } })
+    fireEvent.change(field('Máximo de horas seguidas'), { target: { value: maximum } })
+    submitNew()
+
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(field('Mínimo de horas seguidas')).toHaveFocus()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('shows the error the save returns', async () => {
+    renderForm({ onSubmit: vi.fn().mockResolvedValue('Não foi possível guardar.') })
+    fireEvent.change(field(/nome da disciplina/i), { target: { value: 'Redes' } })
+    submitNew()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Não foi possível guardar.')
   })
 })

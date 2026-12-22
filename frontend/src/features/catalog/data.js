@@ -294,6 +294,20 @@ export const useUpdateSubject = () => useUpdateEntity('subjects', ['courses', 'r
 export const useDeleteSubject = () => useDeleteEntity('subjects', ['courses', 'room-types'])
 export const useCreateCourse = () => useCreateEntity('courses')
 
+/** One request changes the same block settings in several subjects. */
+export const useUpdateSubjectBlockSettings = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async (payload) => apiClient.patch('/subjects/block-settings', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, ['subjects', 'courses'])
+      void invalidatePreparationQueries(queryClient, orgId)
+    },
+  })
+}
+
 // ==========================================
 //  GESTÃO DE CURSOS
 //  Hooks específicos para operações de cursos com hierarchia (Course → Class)

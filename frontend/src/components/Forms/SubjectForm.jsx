@@ -3,6 +3,7 @@ import {
   CButton,
   CCol,
   CForm,
+  CFormCheck,
   CFormFeedback,
   CFormInput,
   CFormSelect,
@@ -13,15 +14,41 @@ import { EMPTY_MODULE, normalizeModule } from '../../utils/subjectModules'
 import { useRoomTypes } from '../../features/catalog/data'
 import { TXT } from '../../utils/terminology'
 import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
+import { BLOCK_ERROR_MESSAGES, blockErrorCode, TECHNOLOGICAL_BLOCK_DEFAULT } from '../../utils/subjectBlocks'
+import FeedbackBanner from '../FeedbackBanner'
 
 const SUBJECT_FEEDBACK_ID = 'subjectNameFeedback'
 const MODULES_FEEDBACK_ID = 'subjectModulesFeedback'
+const BLOCKS_FEEDBACK_ID = 'subjectBlocksFeedback'
+const BLOCK_LIMITS = [
+  ['block_min', 'Mínimo de horas seguidas'],
+  ['block_max', 'Máximo de horas seguidas'],
+  ['block_day_max', 'Máximo de horas por dia'],
+]
+const BLOCK_FLAGS = ['is_technological', 'block_single_shift', 'is_concentrated']
+
+const limitValue = (value) => (value === '' || value == null ? null : Number(value))
+
+// Only what changed: a save never rewrites block rules the user did not touch.
+function blockChanges(subject, initialData) {
+  const changes = {}
+  BLOCK_LIMITS.forEach(([field]) => {
+    const value = limitValue(subject[field])
+    if (value !== (initialData?.[field] ?? null)) changes[field] = value
+  })
+  BLOCK_FLAGS.forEach((field) => {
+    if (subject[field] !== Boolean(initialData?.[field])) changes[field] = subject[field]
+  })
+  return changes
+}
 
 function createInitialSubject(initialData) {
   return {
     name: initialData?.name ?? '',
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     external_code: initialData?.external_code ?? '',
+    ...Object.fromEntries(BLOCK_LIMITS.map(([field]) => [field, initialData?.[field] ?? ''])),
+    ...Object.fromEntries(BLOCK_FLAGS.map((field) => [field, Boolean(initialData?.[field])])),
     modules: (initialData?.modules ?? []).map((module) => normalizeModule(module)).filter(Boolean),
   }
 }
@@ -41,12 +68,29 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
   const [validation, setValidation] = useState(null)
   const subjectNameRef = useRef(null)
   const firstModuleRef = useRef(null)
+  const firstBlockRef = useRef(null)
+  const [saveError, setSaveError] = useState('')
 
   const updateSubject = (field, value) => {
     if (readOnly) return
     const next = { ...subject, [field]: value }
     setSubject(next)
     if (validation?.field === 'subject-name' && next.name.trim()) setValidation(null)
+  }
+
+  const updateBlock = (field, value) => {
+    if (readOnly) return
+    setSubject((current) => {
+      const next = { ...current, [field]: value }
+      if (field === 'is_technological' && value) {
+        BLOCK_LIMITS.forEach(([limit]) => {
+          if (next[limit] === '') next[limit] = TECHNOLOGICAL_BLOCK_DEFAULT[limit]
+        })
+        next.block_single_shift = TECHNOLOGICAL_BLOCK_DEFAULT.block_single_shift
+      }
+      return next
+    })
+    if (validation?.field === 'blocks') setValidation(null)
   }
 
   const updateModule = (field, value) => {
@@ -89,7 +133,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
     setEditingIndex(null)
   }
 
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault()
     if (readOnly || roomTypesLoading || roomTypesError || !normalRoomType) return
     const name = subject.name.trim()
@@ -98,13 +142,33 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
       subjectNameRef.current?.focus()
       return
     }
-    onSubmit({
+    const blockCode = blockErrorCode(BLOCK_LIMITS.map(([field]) => limitValue(subject[field])))
+    if (blockCode) {
+      setValidation({ message: BLOCK_ERROR_MESSAGES[blockCode], field: 'blocks' })
+      firstBlockRef.current?.focus()
+      return
+    }
+    setSaveError('')
+    const failure = await onSubmit({
       name,
+      ...blockChanges(subject, initialData),
       ...externalCodeChange(subject.external_code, initialData?.external_code),
       room_type_id: Number(subject.room_type_id || normalRoomType.id),
       modules: subject.modules.map((module, order) => ({ ...module, order })),
     })
+    if (failure) setSaveError(failure)
   }
+
+  const blocksInvalid = validation?.field === 'blocks'
+  const blockCheck = (field, label) => (
+    <CFormCheck
+      id={`subject-${field}`}
+      label={label}
+      checked={subject[field]}
+      onChange={(event) => updateBlock(field, event.target.checked)}
+      disabled={readOnly}
+    />
+  )
 
   const modulesInvalid = validation?.field === 'modules'
   const moduleInputProps = {
@@ -172,6 +236,38 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
         </CRow>
       </fieldset>
 
+      <fieldset className="mb-4" aria-describedby="subject-blocks-help">
+        <legend className="h6 mb-3">Blocos de aulas</legend>
+        {blockCheck('is_technological', 'Disciplina tecnológica')}
+        <CRow className="g-3 my-0">
+          {BLOCK_LIMITS.map(([field, label], index) => (
+            <CCol md={4} key={field}>
+              <CFormInput
+                id={`subject-${field}`}
+                label={label}
+                type="number"
+                min={1}
+                max={12}
+                placeholder="Sem limite"
+                value={subject[field]}
+                onChange={(event) => updateBlock(field, event.target.value)}
+                disabled={readOnly}
+                ref={index === 0 ? firstBlockRef : undefined}
+                invalid={blocksInvalid || undefined}
+                aria-invalid={blocksInvalid || undefined}
+                aria-describedby={blocksInvalid ? BLOCKS_FEEDBACK_ID : undefined}
+              />
+            </CCol>
+          ))}
+        </CRow>
+        {blocksInvalid && (
+          <CFormFeedback id={BLOCKS_FEEDBACK_ID} invalid className="d-block" role="alert">{validation.message}</CFormFeedback>
+        )}
+        <div id="subject-blocks-help" className="form-text mb-2">O mínimo cede quando não há outra forma de dar as horas; o máximo nunca.</div>
+        {blockCheck('block_single_shift', 'Num só turno (manhã ou tarde)')}
+        {blockCheck('is_concentrated', 'Concentrada: acabar numa turma antes de começar na seguinte, com o mesmo professor')}
+      </fieldset>
+
       <fieldset>
         <legend className="h6 mb-3">Módulos</legend>
         {!readOnly && <CRow className="g-2 align-items-end">
@@ -197,6 +293,8 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
           ))}
         </div>
       </fieldset>
+
+      {saveError && <div className="mt-3"><FeedbackBanner tone="danger">{saveError}</FeedbackBanner></div>}
 
       <CModalFooter className="px-0 mt-4 border-0 pb-0">
         <CButton type="button" color="secondary" variant="outline" onClick={onCancel}>{readOnly ? TXT.CLOSE : TXT.CANCEL}</CButton>

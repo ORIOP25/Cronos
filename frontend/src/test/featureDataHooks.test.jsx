@@ -30,6 +30,7 @@ import {
   useUpdateClassSubject,
   useUpdateCourseClass,
   useUpdateJointGroup,
+  useUpdateSubjectBlockSettings,
   useWeekGridVersions,
 } from '../features/catalog/data'
 import {
@@ -415,6 +416,17 @@ describe('vertical feature data hooks', () => {
       ['courses', 'org-a'],
       ['room-types', 'org-a'],
     ]))
+  })
+
+  it('changes the block settings of several subjects in one request', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useUpdateSubjectBlockSettings(), { wrapper })
+
+    await act(() => mutation.result.current.mutateAsync({ subject_ids: [1, 2], is_concentrated: true }))
+
+    expect(apiClient.patch).toHaveBeenCalledWith('/subjects/block-settings', { subject_ids: [1, 2], is_concentrated: true })
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toContainEqual(['subjects', 'org-a'])
   })
 
   it('refreshes the rooms that list a deleted class as their home class', async () => {

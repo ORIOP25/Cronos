@@ -54,6 +54,7 @@ Other client responses stay in context.
 | Create or rename a room type | Invalid, duplicate, or fixed name | `validation_error`, `room_type_name_taken`, `room_type_fixed` | Field feedback in the modal: "Escreva um nome de tipo com até 60 caracteres.", "Já existe um tipo de sala com este nome.", "O tipo Normal é fixo: não pode mudar de nome nem ser removido." | `RoomTypesModal` | Fix the name |
 | Create or rename a room type | Not found | `resource_not_found` | Field feedback in the modal: "Tipo de sala não encontrado." | `RoomTypesModal` | Reopen the window |
 | Remove a room type | Business block | `resource_in_use` | Banner in the modal: "Este tipo é usado por: salas {salas}; disciplinas {disciplinas}. Mude-lhes o tipo primeiro." | `RoomTypesModal` | Change the rooms and subjects first |
+| Save a subject | Block rules broken | `SUBJECT_BLOCK_RANGE`, `SUBJECT_BLOCK_ORDER` | Message inside the subject form | `SubjectForm` | Correct the limits |
 | Remove a room type | Not found or fixed | `resource_not_found`, `room_type_fixed` | Banner in the modal: "Tipo de sala não encontrado." or the fixed-type message | `RoomTypesModal` | Reopen the window |
 | Save or remove a room type | Transient failure | Network, 429, 5xx | Toast, 6 s | `RoomTypesModal` | Retry |
 | Save a class home room | Room not found | `resource_not_found` with context `resource: room` | Field feedback under "Sala da turma": "Sala não encontrada." | `ClassDetails` | Choose another room |

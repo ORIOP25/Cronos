@@ -183,3 +183,68 @@ test('regras: férias de um professor com aulas publicadas, copiar para outro pe
   if (primaryError) throw primaryError
   if (cleanupError) throw cleanupError
 })
+
+test('regras: blocos de aulas em várias disciplinas de uma vez', async ({ page }, testInfo) => {
+  test.setTimeout(300_000)
+
+  attachRuntimeGuards(page)
+  const secretKey = process.env.CLERK_SECRET_KEY
+  if (!secretKey) throw new Error('CLERK_SECRET_KEY is required for the subject blocks journey.')
+  const client = createClerkClient({ secretKey })
+
+  let founder
+  let primaryError = null
+  let cleanupError = null
+
+  try {
+    founder = await createFreshFounder(page, client, 'Blocks')
+    await completeFoundation(page, nextSchoolDates())
+    for (const name of ['Redes', 'Sistemas', 'Português']) {
+      await apiRequest(page, 'POST', '/subjects/', { name, modules: [] })
+    }
+    const row = (name) => page.getByRole('row').filter({ has: page.getByRole('checkbox', { name: `Selecionar ${name}`, exact: true }) })
+    const dialog = page.getByRole('dialog')
+
+    await test.step('marca duas disciplinas como tecnológicas de uma vez', async () => {
+      await goTo(page, '/subjects')
+      await expectRouteReady(page, '/subjects')
+      await page.getByRole('checkbox', { name: 'Selecionar Redes', exact: true }).check()
+      await page.getByRole('checkbox', { name: 'Selecionar Sistemas', exact: true }).check()
+      await page.getByRole('button', { name: 'Marcar', exact: true }).click()
+      await page.getByRole('button', { name: 'Marcar como tecnológicas', exact: true }).click()
+      await expect(dialog).toContainText('Vai mudar 2 disciplinas.')
+      await dialog.getByRole('button', { name: 'Aplicar', exact: true }).click()
+      await expect(dialog).toBeHidden()
+    })
+
+    await test.step('recarrega, vê as marcas e os valores 2, 4, 4', async () => {
+      await page.reload()
+      await expectRouteReady(page, '/subjects')
+      await expect(row('Redes')).toContainText('Tecnológica')
+      await expect(row('Sistemas')).toContainText('Tecnológica')
+      await expect(row('Português')).not.toContainText('Tecnológica')
+      await expectFits(page, testInfo, 'subjects-list')
+      await page.getByRole('button', { name: 'Editar Redes', exact: true }).click()
+      await expect(dialog.getByRole('checkbox', { name: 'Disciplina tecnológica', exact: true })).toBeChecked()
+      await expect(dialog.getByLabel('Mínimo de horas seguidas')).toHaveValue('2')
+      await expect(dialog.getByLabel('Máximo de horas seguidas')).toHaveValue('4')
+      await expect(dialog.getByLabel('Máximo de horas por dia')).toHaveValue('4')
+      await expectFits(page, testInfo, 'subject-form')
+      await expectNoAppCrash(page)
+    })
+  } catch (error) {
+    primaryError = error
+  } finally {
+    try {
+      if (founder) await cleanupFreshFounder(client, founder)
+    } catch (error) {
+      cleanupError = error
+    }
+  }
+
+  if (primaryError && cleanupError) {
+    throw new globalThis.AggregateError([primaryError, cleanupError], 'Subject blocks journey and cleanup failed.')
+  }
+  if (primaryError) throw primaryError
+  if (cleanupError) throw cleanupError
+})

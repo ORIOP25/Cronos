@@ -317,3 +317,16 @@ describe('tutorial v3 local API adapter', () => {
     })
   })
 })
+
+describe('tutorial adapter subject blocks', () => {
+  it('keeps the block settings of one and of several subjects', async () => {
+    const runtime = makeRuntime('curriculum')
+    await runtime.request('/subjects/1', { method: 'patch', data: { block_min: 2, block_max: 3 } })
+    await runtime.request('/subjects/block-settings', { method: 'patch', data: { subject_ids: [1, 2], is_concentrated: true } })
+
+    expect((await runtime.request('/subjects/')).data).toEqual([
+      expect.objectContaining({ id: 1, block_min: 2, block_max: 3, is_concentrated: true }),
+      expect.objectContaining({ id: 2, is_concentrated: true }),
+    ])
+  })
+})

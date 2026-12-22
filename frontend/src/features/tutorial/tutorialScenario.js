@@ -324,7 +324,13 @@ function applyExternalCode(entity, data) {
   if ('external_code' in data) entity.externalCode = String(data.external_code ?? '').trim() || null
 }
 
+const SUBJECT_BLOCK_FIELDS = ['is_technological', 'block_min', 'block_max', 'block_day_max', 'block_single_shift', 'is_concentrated']
+
 function applySubjectUpdate(next, action) {
+  if (action.subjectIds) {
+    action.subjectIds.forEach((subjectId) => applySubjectUpdate(next, { subjectId, data: action.data }))
+    return
+  }
   const subject = requireEntity(next.subjects, action.subjectId ?? action.id, 'A disciplina')
   const data = action.data ?? action
   if (data.name != null) {
@@ -337,6 +343,8 @@ function applySubjectUpdate(next, action) {
     subject.roomType = scenarioRoomTypeValue(roomType.name)
   }
   applyExternalCode(subject, data)
+  const blockSettings = SUBJECT_BLOCK_FIELDS.filter((field) => field in data).map((field) => [field, data[field]])
+  if (blockSettings.length) subject.blockSettings = { ...subject.blockSettings, ...Object.fromEntries(blockSettings) }
   if (data.modules != null) {
     const modules = normalizeSubjectModules(data.modules)
     next.modules = next.modules.filter((module) => module.subjectId !== subject.id)
@@ -488,6 +496,7 @@ function subjectApi(scenario, subject) {
     id: numericId(scenario.subjects, subject.id),
     name: subject.name,
     external_code: subject.externalCode ?? null,
+    ...subject.blockSettings,
     room_type: roomTypeReference(scenario, subject.roomType),
     modules: scenario.modules.filter((module) => module.subjectId === subject.id).map((module, index) => ({
       id: numericId(scenario.modules, module.id),
