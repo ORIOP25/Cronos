@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, time, timedelta
 from types import SimpleNamespace
 
@@ -518,3 +519,40 @@ def test_a_swapped_day_takes_the_weekly_marks_of_the_old_day_hour_by_hour():
     result = _swapped_impossible(day_slots, date(2030, 9, 9), date(2030, 9, 10), frozenset({1, 4}))
 
     assert result == frozenset({2})
+
+
+@pytest.mark.parametrize(
+    ("day_limit", "week_limit", "required", "risk"),
+    [
+        (None, None, 2400, RISK_ON_TRACK),
+        (420, None, 2400, RISK_DOES_NOT_FIT),
+        (None, 2100, 2100, RISK_ON_TRACK),
+        (None, 2100, 2160, RISK_DOES_NOT_FIT),
+    ],
+)
+def test_class_limits_bound_the_free_hours_of_a_class(
+    day_limit, week_limit, required, risk
+) -> None:
+    first = date(2026, 1, 5)
+    calendar = replace(
+        _calendar(first=first, preferred=date(2026, 1, 9), slots=_weekly_slots(per_day=8)),
+        class_max_day_minutes=day_limit,
+        class_max_week_minutes=week_limit,
+    )
+
+    result = _run(calendar, (_class(1, (_module(required_minutes=required),)),))
+
+    assert result.classes[0].risk_status == risk
+
+
+def test_class_above_hours_flag_follows_the_school_week_limit() -> None:
+    first = date(2026, 1, 5)
+    calendar = replace(
+        _calendar(first=first, preferred=date(2026, 1, 9), slots=_weekly_slots(per_day=8)),
+        class_max_week_minutes=1800,
+    )
+
+    result = _run(calendar, (_class(1, (_module(required_minutes=31 * 60),)),))
+
+    assert result.classes[0].above_35_hours is True
+    assert result.teachers[0].above_35_hours is False

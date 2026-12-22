@@ -222,6 +222,17 @@ describe('Progressão page', () => {
     expect(screen.getByText('Precisa de mais dias')).toBeInTheDocument()
   })
 
+  it('names the school weekly limit in the pace mark', async () => {
+    mockApi({
+      ...reportFixture({ classes: [classFixture({ above_35_hours: true })], teachers: [] }),
+      class_max_week_minutes: 1800,
+    })
+    renderWithRouter(<Progression />)
+
+    await screen.findByTestId('expand-class-2')
+    expect(screen.getByText('Acima de 30 h/sem')).toBeInTheDocument()
+  })
+
   it('expands a class on click to show its subjects and modules', async () => {
     const user = userEvent.setup()
     mockApi(reportFixture())

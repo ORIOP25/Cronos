@@ -83,6 +83,7 @@ class TestProgressionEndpoint:
         assert before.status_code == 200
         before_body = before.json()
         assert before_body["is_estimate"] is True
+        assert before_body["class_max_week_minutes"] is None
         before_class = next(
             item for item in before_body["classes"] if item["class_id"] == seed.class_.id
         )

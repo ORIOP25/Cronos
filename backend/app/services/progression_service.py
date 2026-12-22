@@ -55,6 +55,7 @@ from app.scheduler.infrastructure.snapshot import (
 from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
+from app.services.settings_service import get_grid_settings
 
 _ClassSubjectKey = tuple[int, int]  # (class_id, subject_id)
 
@@ -142,7 +143,10 @@ async def get_progression(
         class_impossible=class_impossible,
         teacher_impossible=teacher_impossible,
     )
+    grid_settings = await get_grid_settings(db, organization_id)
     calendar = ProgressionCalendar(
+        class_max_day_minutes=grid_settings.class_max_day_minutes if grid_settings else None,
+        class_max_week_minutes=grid_settings.class_max_week_minutes if grid_settings else None,
         class_dated_slots=class_dated,
         teacher_dated_slots=teacher_dated,
         today=resolved_today,
@@ -163,7 +167,9 @@ async def get_progression(
             has_published_version=has_published_version,
         )
     )
-    return _to_schema(year, resolved_today, has_published_version, result)
+    report = _to_schema(year, resolved_today, has_published_version, result)
+    report.class_max_week_minutes = calendar.class_max_week_minutes
+    return report
 
 
 async def _rule_dated_slots(
