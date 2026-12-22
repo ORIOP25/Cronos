@@ -121,8 +121,18 @@ test.describe('Cargos, reuniões e diretores de turma', () => {
 
     try {
       founder = await createFreshFounder(page, client, 'Roles')
-      await completeFoundation(page, nextSchoolDates())
+      const schoolDates = nextSchoolDates()
+      await completeFoundation(page, schoolDates)
       const seededClass = await seedMinimalSchedulerInputs(page, founder.email)
+      // The shared seed rewrites the school to a start two weeks ago, so the
+      // engine may plan the lessons for today or already-started hours. Move the
+      // year to the next Monday before generating, as the scheduler journey does.
+      await apiRequest(page, 'POST', '/school/settings/', {
+        school_start_date: schoolDates.schoolStartDate,
+        school_hard_end_date: schoolDates.schoolHardEndDate,
+        preferred_end_date: schoolDates.schoolHardEndDate,
+        repair_stability_window_days: 0,
+      })
 
       const members = await apiRequest(page, 'GET', '/members')
       const founderMember = members.items.find((item) => (

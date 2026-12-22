@@ -41,10 +41,11 @@ function hoursInputFromMinutes(minutes) {
 
 const slotKey = (week, timeslotId) => `${week}:${timeslotId}`
 
-function slotLabel(timeslot, week, showWeek) {
+function slotLabel(timeslot, week, showWeek, buildingName) {
   const day = DAY_LABELS[timeslot.day_of_week] ?? `Dia ${Number(timeslot.day_of_week) + 1}`
   const range = `${day} ${normalizeTimeLabel(timeslot.start_time)}–${normalizeTimeLabel(timeslot.end_time)}`
-  return showWeek ? `Semana ${week} · ${range}` : range
+  const label = buildingName ? `${buildingName} · ${range}` : range
+  return showWeek ? `Semana ${week} · ${label}` : label
 }
 
 function missingSlotLabel(timeslotId, week, showWeek) {
@@ -150,6 +151,8 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
   const [formError, setFormError] = useState('')
   const [listError, setListError] = useState('')
   const [deleteTarget, setDeleteTarget] = useState(null)
+  // Slots of buildings already left, so a saved slot keeps its real label.
+  const [seenSlots, setSeenSlots] = useState({})
 
   const roles = rolesQuery.data ?? []
   const roleTypes = useMemo(
@@ -187,6 +190,17 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
   const weeks = alternating || roleHasWeekTwo ? [1, 2] : [1]
   const showWeek = weeks.length > 1
   const isSaving = createMutation.isPending || updateMutation.isPending || deleteMutation.isPending
+
+  const selectBuilding = (nextBuildingId) => {
+    setSeenSlots((current) => ({
+      ...current,
+      ...Object.fromEntries(timeslots.map((timeslot) => [
+        timeslot.id,
+        { timeslot, buildingName: activeBuilding?.name },
+      ])),
+    }))
+    setSelectedBuildingId(nextBuildingId)
+  }
 
   const openCreateForm = () => {
     setFormError('')
@@ -471,7 +485,7 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
                     <AvailabilityBuildingTabs
                       buildings={gridBuildings}
                       selectedBuildingId={activeBuilding?.id}
-                      onChange={setSelectedBuildingId}
+                      onChange={selectBuilding}
                       disabled={isSaving}
                     />
                   )}
@@ -510,11 +524,14 @@ export default function TeacherRolesSection({ teacherId, canEdit = false }) {
                         {(unloadedSlotsByWeek[week] ?? []).map((timeslotId) => {
                           const key = slotKey(week, timeslotId)
                           const id = `teacher-role-${teacherId}-slot-${week}-${timeslotId}`
+                          const seen = seenSlots[timeslotId]
                           return (
                             <CFormCheck
                               key={id}
                               id={id}
-                              label={missingSlotLabel(timeslotId, week, showWeek)}
+                              label={seen
+                                ? slotLabel(seen.timeslot, week, showWeek, seen.buildingName)
+                                : missingSlotLabel(timeslotId, week, showWeek)}
                               checked={Boolean(form.slots[key])}
                               disabled={isSaving}
                               onChange={(event) => setForm((current) => {

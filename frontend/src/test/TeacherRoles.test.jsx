@@ -276,6 +276,47 @@ describe('teacher roles section', () => {
     expect(screen.queryByRole('checkbox', { name: 'Segunda 08:00–09:00' })).not.toBeInTheDocument()
   })
 
+  it('keeps the real label and building for slots of another loaded building', async () => {
+    const sedeTimeslots = [{ id: 11, day_of_week: 0, start_time: '08:00:00', end_time: '09:00:00' }]
+    const poloTimeslots = [{ id: 21, day_of_week: 2, start_time: '10:00:00', end_time: '11:00:00' }]
+    const role = {
+      id: 33,
+      organization_id: 1,
+      teacher_id: 7,
+      role_type_id: 1,
+      role_type_name: ROLE_TYPE.name,
+      role_type_code: ROLE_TYPE.code,
+      annual_minutes: 2400,
+      protected: true,
+      class_id: null,
+      course_id: null,
+      source: 'manual',
+      slots: [{ id: 1, organization_id: 1, teacher_role_id: 33, timeslot_id: 11, week: 1 }],
+    }
+    setupApi({
+      roles: [role],
+      buildings: [
+        { id: 1, name: 'Sede', has_own_grid: true },
+        { id: 2, name: 'Polo', has_own_grid: true },
+      ],
+      timeslotsByBuilding: { 1: sedeTimeslots, 2: poloTimeslots },
+    })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar cargo Direção de turma' }))
+    expect(await screen.findByRole('checkbox', { name: 'Segunda 08:00–09:00' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Polo' }))
+    expect(await screen.findByRole('checkbox', { name: 'Sede · Segunda 08:00–09:00' })).toBeChecked()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Quarta 10:00–11:00' }))
+    expect(screen.queryByRole('checkbox', { name: /não carregado/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Sede' }))
+    expect(await screen.findByRole('checkbox', { name: 'Segunda 08:00–09:00' })).toBeChecked()
+    expect(await screen.findByRole('checkbox', { name: 'Polo · Quarta 10:00–11:00' })).toBeChecked()
+    expect(screen.queryByRole('checkbox', { name: /não carregado/ })).not.toBeInTheDocument()
+  })
+
   it('shows saved slots on unloaded timeslots and lets them be removed', async () => {
     let updated
     const role = {
