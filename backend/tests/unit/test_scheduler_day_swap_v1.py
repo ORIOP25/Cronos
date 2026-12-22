@@ -14,6 +14,7 @@ from app.scheduler.composition import repair_published_schedule
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     HomeRoom,
+    LunchRule,
     ScheduledLesson,
     SchedulingStrategy,
     TeacherPresenceRule,
@@ -360,7 +361,10 @@ def test_a_lesson_without_a_place_does_not_multiply_the_search():
     assert sorted(moves) == list(range(1, 9))
 
 
-def test_one_lesson_that_order_refuses_does_not_hold_the_others():
+@pytest.mark.parametrize(
+    "presence", [(), (TeacherPresenceRule(1, False, 120, 60),)], ids=["no_rule", "presence"]
+)
+def test_one_lesson_that_order_refuses_does_not_hold_the_others(presence):
     """Eight lessons: the first belongs to a unit whose successor stays on Tuesday."""
     hours = [time(hour) for hour in range(8, 20)]
     old_day, tuesday, new_day = (
@@ -368,7 +372,11 @@ def test_one_lesson_that_order_refuses_does_not_hold_the_others():
     )
     units = [assignment(1), assignment(2, minutes=7 * 60), assignment(3, teacher=2)]
     target = snapshot(
-        [*old_day, *tuesday, *new_day], units, now_utc=BEFORE_ALL, precedences=((1, 3),)
+        [*old_day, *tuesday, *new_day],
+        units,
+        now_utc=BEFORE_ALL,
+        precedences=((1, 3),),
+        teacher_presence=presence,
     )
     published = [
         replace(lesson(number, 1 if number == 1 else 2, MONDAY), period=old_day[number - 1])
@@ -385,6 +393,41 @@ def test_one_lesson_that_order_refuses_does_not_hold_the_others():
     )
 
     assert sorted(moves) == list(range(2, 9))
+
+
+def test_a_lesson_left_behind_never_moves_ahead_of_its_predecessor_later():
+    """The lunch hour leaves one lesson out; going again must not put it before unit 1."""
+    hours = [time(hour) for hour in range(8, 12)]
+    old_day, new_day = ([period(offset, hour) for hour in hours] for offset in (MONDAY, WEDNESDAY))
+    units = [
+        assignment(1),
+        assignment(2, classes=(2,), minutes=120),
+        assignment(3, teacher=2),
+    ]
+    target = snapshot(
+        [*old_day, *new_day],
+        units,
+        now_utc=BEFORE_ALL,
+        precedences=((1, 2),),
+        lunch_rule=LunchRule(time(9), time(11), 60),
+    )
+    published = [
+        replace(lesson(1, 1, MONDAY), period=old_day[1]),
+        replace(lesson(2, 2, MONDAY), period=old_day[2]),
+        replace(lesson(3, 2, MONDAY, position=1), period=old_day[3]),
+        replace(lesson(4, 3, WEDNESDAY), period=new_day[0]),
+    ]
+    whole_day = replace(old_day[0], end_local=old_day[-1].end_local, end_utc=old_day[-1].end_utc)
+
+    moves = relocate_swapped_lessons(
+        target,
+        published,
+        published,
+        [DaySwap(1, whole_day, day(WEDNESDAY))],
+        [*old_day, *new_day],
+    )
+
+    assert {row.period.start_local for row in moves.values()} == {time(9), time(11)}
 
 
 def test_a_unit_may_move_later_while_predecessor_hours_are_not_published():

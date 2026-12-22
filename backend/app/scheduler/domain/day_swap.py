@@ -8,7 +8,7 @@ window stays closed to everything else.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
@@ -78,6 +78,7 @@ class _Timetable:
             swaps, key=lambda row: (row.target, row.source.start_utc, row.teacher_id)
         )
         self.moves: dict[int, ScheduledLesson] = {}
+        self.original = {row.lesson_id: row for row in published}
         self.periods: dict[date, list[Period]] = defaultdict(list)
         for period in sorted(periods, key=lambda row: (row.start_utc, row.building_id or 0)):
             if period.start_utc > snapshot.now_utc:
@@ -187,7 +188,7 @@ class _Timetable:
         options: Sequence[Sequence[ScheduledLesson]],
         target: date,
     ) -> dict[int, ScheduledLesson]:
-        """The first of the largest sets of options that no rule refuses."""
+        """The largest set of options found that no rule refuses."""
         teachers = {_teacher(row, self.assignments[row.assignment_id]) for row in movers}
         classes = {
             class_id for row in movers for class_id in self.assignments[row.assignment_id].class_ids
@@ -216,18 +217,21 @@ class _Timetable:
             for key, row in self.of_assignment.get(assignment_id, {}).items()
             if key in mover_ids or key not in self.pending
         ]
-        disorder = _out_of_order(self.snapshot, before)
+        # Against the published timetable: a half-moved one is out of order by itself.
+        disorder = _out_of_order(self.snapshot, [self.original[row.lesson_id] for row in before])
 
-        def allowed(chosen: list[ScheduledLesson]) -> bool:
+        def in_order(chosen: list[ScheduledLesson]) -> bool:
             moved = {row.lesson_id: row for row in chosen}
             after = [
                 moved.get(row.lesson_id, row)
                 for row in before
                 if row.lesson_id in moved or row.lesson_id not in mover_ids
             ]
-            return not (
-                day_rule_breaches(self.snapshot, current + chosen, target) - accepted
-            ) and not (_out_of_order(self.snapshot, after) - disorder)
+            return not _out_of_order(self.snapshot, after) - disorder
+
+        def allowed(chosen: list[ScheduledLesson]) -> bool:
+            breaches = day_rule_breaches(self.snapshot, current + chosen, target)
+            return not breaches - accepted and in_order(chosen)
 
         def choices(
             index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]
@@ -242,19 +246,26 @@ class _Timetable:
                 if not any(option.period.overlaps(row.period) for row in chosen)
             ]
 
-        # One by one first, so that a lesson that no rule accepts never holds the others.
-        best: list[ScheduledLesson] = []
-        refused: list[ScheduledLesson] = []
-        for index, lesson in enumerate(movers):
-            placed = next(
-                (row for row in choices(index, best, refused) if allowed([*best, row])), None
-            )
-            if placed is None:
-                refused.append(lesson)
-            else:
-                best.append(placed)
+        def one_by_one(accepts: Callable[[list[ScheduledLesson]], bool]) -> list[ScheduledLesson]:
+            placed: list[ScheduledLesson] = []
+            refused: list[ScheduledLesson] = []
+            for index, lesson in enumerate(movers):
+                options_left = choices(index, placed, refused)
+                option = next((row for row in options_left if accepts([*placed, row])), None)
+                if option is None:
+                    refused.append(lesson)
+                else:
+                    placed.append(option)
+            return placed
 
-        # Then look for a larger set: some rules only accept several lessons together.
+        # One by one first, so that a lesson that no rule accepts never holds the others.
+        best = one_by_one(allowed)
+        # Some day rules, such as the minimum presence, only accept several lessons together.
+        together = one_by_one(in_order)
+        if len(together) > len(best) and allowed(together):
+            best = together
+
+        # Then look for a larger set.
         possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
         steps = 0
 
