@@ -25,9 +25,9 @@ _IGNORED = frozenset(
         ValidationViolationCode.SLICE_MISMATCH,
     }
 )
-# ponytail: a day holds about ten lessons; the cap only bounds a search in which
-# the day rules refuse every combination, and then nothing moves.
-_MAXIMUM_COMBINATIONS = 2_000
+# ponytail: a day holds about ten lessons. The cap bounds a search in which the day
+# rules or the clashes refuse most combinations; the best set found by then moves.
+_MAXIMUM_STEPS = 2_000
 
 
 @dataclass(frozen=True)
@@ -88,9 +88,6 @@ class _Timetable:
         for lesson in published:
             published_on[lesson.period.school_date].append(lesson)
             self.of_assignment[lesson.assignment_id][lesson.lesson_id] = lesson
-        self.staying_on: dict[date, dict[int, ScheduledLesson]] = defaultdict(dict)
-        for lesson in staying:
-            self.staying_on[lesson.period.school_date][lesson.lesson_id] = lesson
         self.removed = {
             swap: [
                 lesson
@@ -102,10 +99,14 @@ class _Timetable:
         # Lessons without a place where they were published: the search places them later.
         self.pending = {row.lesson_id for row in published} - {row.lesson_id for row in staying}
         self.pending.update(row.lesson_id for rows in self.removed.values() for row in rows)
+        self.staying_on: dict[date, dict[int, ScheduledLesson]] = defaultdict(dict)
+        for lesson in staying:
+            if lesson.lesson_id not in self.pending:
+                self.staying_on[lesson.period.school_date][lesson.lesson_id] = lesson
         self.predecessors: dict[int, set[int]] = defaultdict(set)
         for source, target in snapshot.precedences:
             self.predecessors[target].add(source)
-        self.fits: dict[int, bool] = {}
+        self.missing: dict[int, int] = {}
 
     def apply(self, swap: DaySwap) -> bool:
         """Move what has a place on the new date; say whether anything moved."""
@@ -113,20 +114,19 @@ class _Timetable:
             (
                 row
                 for row in self.removed[swap]
-                if row.lesson_id not in self.moves and self._fits_curriculum(row.assignment_id)
+                # A shrunk curriculum releases lessons; none may enter the window first.
+                if row.lesson_id not in self.moves and self._missing(row.assignment_id) >= 0
             ),
             key=lambda row: (row.period.start_utc, row.lesson_id),
         )
         if not movers:
             return False
         mover_ids = {row.lesson_id for row in movers}
-        on_target = [
-            row for key, row in self.staying_on[swap.target].items() if key not in mover_ids
-        ]
+        on_target = list(self.staying_on[swap.target].values())
         wanted = {row.period.start_local for row in movers}
         options = [
             []
-            if self._blocked(lesson, mover_ids)
+            if self._blocked(lesson, mover_ids, swap.target)
             else _options(
                 self.snapshot,
                 lesson,
@@ -139,24 +139,21 @@ class _Timetable:
         ]
         found = self._best(movers, options, swap.target) if any(options) else {}
         for lesson_id, lesson in found.items():
-            old = self.moves.get(lesson_id) or self.of_assignment[lesson.assignment_id][lesson_id]
-            self.staying_on[old.period.school_date].pop(lesson_id, None)
             self.staying_on[swap.target][lesson_id] = lesson
             self.of_assignment[lesson.assignment_id][lesson_id] = lesson
             self.moves[lesson_id] = lesson
             self.pending.discard(lesson_id)
         return bool(found)
 
-    def _fits_curriculum(self, assignment_id: int) -> bool:
-        """A shrunk curriculum releases lessons; none of them may enter the window first."""
-        if assignment_id not in self.fits:
-            residual = sum(
-                row.required_minutes for row in self.assignments[assignment_id].modules
-            ) - sum(self.snapshot.executed_for(assignment_id).values())
-            self.fits[assignment_id] = residual >= sum(
-                row.credit_minutes for row in self.of_assignment[assignment_id].values()
+    def _missing(self, assignment_id: int) -> int:
+        """The minutes that no published lesson gives yet; negative when they give too many."""
+        if assignment_id not in self.missing:
+            self.missing[assignment_id] = (
+                sum(row.required_minutes for row in self.assignments[assignment_id].modules)
+                - sum(self.snapshot.executed_for(assignment_id).values())
+                - sum(row.credit_minutes for row in self.of_assignment[assignment_id].values())
             )
-        return self.fits[assignment_id]
+        return self.missing[assignment_id]
 
     def _waits_for(self, lesson: ScheduledLesson, earlier: ScheduledLesson) -> bool:
         """True when ``lesson`` cannot move while ``earlier`` has no place.
@@ -172,8 +169,11 @@ class _Timetable:
             )
         )
 
-    def _blocked(self, lesson: ScheduledLesson, mover_ids: set[int]) -> bool:
-        tied = {lesson.assignment_id, *self.predecessors.get(lesson.assignment_id, ())}
+    def _blocked(self, lesson: ScheduledLesson, mover_ids: set[int], target: date) -> bool:
+        before = self.predecessors.get(lesson.assignment_id, set())
+        if target < lesson.period.school_date and any(self._missing(row) > 0 for row in before):
+            return True
+        tied = {lesson.assignment_id, *before}
         return any(
             self._waits_for(lesson, row)
             for assignment_id in tied
@@ -197,12 +197,9 @@ class _Timetable:
         current = [
             row
             for offset in range(7)
-            for key, row in self.staying_on.get(week + timedelta(days=offset), {}).items()
-            if key not in mover_ids
-            and (
-                _teacher(row, self.assignments[row.assignment_id]) in teachers
-                or classes.intersection(self.assignments[row.assignment_id].class_ids)
-            )
+            for row in self.staying_on.get(week + timedelta(days=offset), {}).values()
+            if _teacher(row, self.assignments[row.assignment_id]) in teachers
+            or classes.intersection(self.assignments[row.assignment_id].class_ids)
         ]
         published = current + [
             row for row in movers if iso_week_of(row.period.school_date) == iso_week_of(target)
@@ -220,18 +217,17 @@ class _Timetable:
             if key in mover_ids or key not in self.pending
         ]
         disorder = _out_of_order(self.snapshot, before)
+        # How many of the movers from each position on have an option at all.
+        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
         best: list[ScheduledLesson] = []
-        combinations = 0
+        steps = 0
 
         def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
-            nonlocal best, combinations
-            if (
-                len(chosen) + len(movers) - index <= len(best)
-                or combinations >= _MAXIMUM_COMBINATIONS
-            ):
+            nonlocal best, steps
+            if len(chosen) + possible[index] <= len(best) or steps >= _MAXIMUM_STEPS:
                 return
+            steps += 1
             if index == len(movers):
-                combinations += 1
                 moved = {row.lesson_id: row for row in chosen}
                 after = [
                     moved.get(row.lesson_id, row)

@@ -18,7 +18,7 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
     TeacherPresenceRule,
 )
-from app.scheduler.domain.day_swap import relocate_swapped_lessons
+from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.role_capacity import TeacherRole
@@ -304,6 +304,60 @@ def test_a_unit_does_not_move_while_its_predecessor_has_no_place():
     )
 
     assert moves == {}
+
+
+def test_a_unit_waits_for_predecessor_hours_that_are_not_published():
+    units = [assignment(1, teacher=2, minutes=120), assignment(2, minutes=60)]
+    published = [lesson(1, 1, TUESDAY), lesson(2, 2, LATER_MONDAY)]
+    built = school(units, precedences=((1, 2),))
+
+    _, moves = relocate(built, published, sources=(LATER_MONDAY,))
+
+    assert moves == {}
+
+
+def test_opposite_swaps_trade_their_hours():
+    periods = (period(MONDAY), period(WEDNESDAY))
+    target = snapshot(periods, [assignment(1), assignment(2, teacher=2)], now_utc=BEFORE_ALL)
+    published = [
+        replace(lesson(1, 1, MONDAY), period=periods[0]),
+        replace(lesson(2, 2, WEDNESDAY), period=periods[1]),
+    ]
+    swaps = [DaySwap(1, periods[0], day(WEDNESDAY)), DaySwap(2, periods[1], day(MONDAY))]
+
+    moves = relocate_swapped_lessons(target, published, published, swaps, periods)
+
+    assert places(moves) == {1: on(WEDNESDAY, NINE), 2: on(MONDAY, NINE, 2)}
+
+
+def test_a_lesson_without_a_place_does_not_multiply_the_search():
+    """Nine lessons, twelve hours and one class busy all day: without a bound it never ends."""
+    hours = [time(hour) for hour in range(8, 20)]
+    old_day, new_day = ([period(offset, hour) for hour in hours] for offset in (MONDAY, WEDNESDAY))
+    units = [
+        assignment(1, minutes=8 * 60),
+        assignment(2, classes=(2,)),
+        assignment(3, classes=(2,), teacher=2, minutes=12 * 60),
+    ]
+    target = snapshot([*old_day, *new_day], units, now_utc=BEFORE_ALL)
+    published = [
+        replace(lesson(number, 1 if number < 9 else 2, MONDAY), period=old_day[number - 1])
+        for number in range(1, 10)
+    ] + [
+        replace(lesson(20 + number, 3, WEDNESDAY), period=row) for number, row in enumerate(new_day)
+    ]
+    last = old_day[-1]
+    whole_day = replace(old_day[0], end_local=last.end_local, end_utc=last.end_utc)
+
+    moves = relocate_swapped_lessons(
+        target,
+        published,
+        published,
+        [DaySwap(1, whole_day, day(WEDNESDAY))],
+        [*old_day, *new_day],
+    )
+
+    assert sorted(moves) == list(range(1, 9))
 
 
 @pytest.mark.parametrize("released", [(), (1,)], ids=["outside_window", "inside_window"])
