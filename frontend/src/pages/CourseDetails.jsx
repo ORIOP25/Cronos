@@ -2,7 +2,7 @@ import { useState, useMemo, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   CCard, CCardBody, CCardHeader, CCol, CRow, CButton,
-  CBadge, CSpinner, CFormInput,
+  CBadge, CSpinner, CFormInput, CFormSelect,
 } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
 import {
@@ -30,6 +30,7 @@ import {
   useDeleteCourseClass,
 } from '../features/catalog/data'
 import Breadcrumbs from '../components/Breadcrumbs'
+import { useTeachers } from '../features/members/data'
 
 // ==========================================
 //  HELPER: Linha de turma (grade_level agrupado)
@@ -94,6 +95,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
 
   // --- DATA ---
   const { data: course, isLoading, error } = useCourseDetails(courseId)
+  const { data: teachers = [] } = useTeachers()
   const updateCourse = useUpdateCourse()
   const deleteCourse = useDeleteCourse()
   const createCourseClass = useCreateCourseClass()
@@ -104,7 +106,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
 
   // --- STATE: Edição do header ---
   const [editingHeader, setEditingHeader] = useState(false)
-  const [headerForm, setHeaderForm] = useState({ name: '', abbreviation: '' })
+  const [headerForm, setHeaderForm] = useState({ name: '', abbreviation: '', directorTeacherId: '' })
   const [classModalVisible, setClassModalVisible] = useState(false)
   const [selectedClass, setSelectedClass] = useState(null)
   const [deleteConfirmation, setDeleteConfirmation] = useState(null)
@@ -137,7 +139,11 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
 
   const startEditHeader = useCallback(() => {
     if (!canEditCourse) return
-    setHeaderForm({ name: course.name, abbreviation: course.abbreviation })
+    setHeaderForm({
+      name: course.name,
+      abbreviation: course.abbreviation,
+      directorTeacherId: course.director_teacher_id != null ? String(course.director_teacher_id) : '',
+    })
     setEditingHeader(true)
   }, [canEditCourse, course])
 
@@ -149,8 +155,18 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
     const trimAbbr = headerForm.abbreviation.trim()
     if (!trimName || !trimAbbr) return
 
+    const nextDirectorId = headerForm.directorTeacherId === ''
+      ? null
+      : Number(headerForm.directorTeacherId)
+    const currentDirectorId = course.director_teacher_id ?? null
+    const data = {
+      name: trimName,
+      abbreviation: trimAbbr,
+      ...(nextDirectorId === currentDirectorId ? {} : { director_teacher_id: nextDirectorId }),
+    }
+
     updateCourse.mutate(
-      { courseId, data: { name: trimName, abbreviation: trimAbbr } },
+      { courseId, data },
       attemptScope.guard({
         onSuccess: () => {
           setEditingHeader(false)
@@ -270,6 +286,24 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
   //  RENDER: Page
   // ==========================================
 
+  const directorOptions = teachers
+    .filter((teacher) => teacher.is_active !== false)
+    .sort((left, right) => left.name.localeCompare(right.name))
+  if (
+    course.director_teacher_id != null
+    && !directorOptions.some((teacher) => teacher.id === course.director_teacher_id)
+  ) {
+    const currentDirector = teachers.find((teacher) => teacher.id === course.director_teacher_id)
+    directorOptions.push(currentDirector ?? {
+      id: course.director_teacher_id,
+      name: `Professor ${course.director_teacher_id}`,
+    })
+  }
+  const directorName = course.director_teacher_id == null
+    ? null
+    : teachers.find((teacher) => teacher.id === course.director_teacher_id)?.name
+      ?? `Professor ${course.director_teacher_id}`
+
   return (
     <div className="p-4">
       <Breadcrumbs items={[
@@ -298,7 +332,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
             /* --- MODO EDIÇÃO --- */
             <div>
               <CRow className="g-3 align-items-end">
-                <CCol md={6}>
+                <CCol md={4}>
                   <label htmlFor="courseNameInput" className="form-label fw-semibold">Nome do curso</label>
                   <CFormInput
                     id="courseNameInput"
@@ -308,7 +342,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                     autoFocus
                   />
                 </CCol>
-                <CCol md={3}>
+                <CCol md={2}>
                   <label htmlFor="courseAbbreviationInput" className="form-label fw-semibold">Sigla</label>
                   <CFormInput
                     id="courseAbbreviationInput"
@@ -317,6 +351,19 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                     placeholder="Ex: TGEI"
                     maxLength={10}
                   />
+                </CCol>
+                <CCol md={3}>
+                  <CFormSelect
+                    id="course-director"
+                    label="Diretor de curso"
+                    value={headerForm.directorTeacherId}
+                    onChange={(e) => setHeaderForm(prev => ({ ...prev, directorTeacherId: e.target.value }))}
+                  >
+                    <option value="">Sem diretor</option>
+                    {directorOptions.map(teacher => (
+                      <option key={teacher.id} value={String(teacher.id)}>{teacher.name}</option>
+                    ))}
+                  </CFormSelect>
                 </CCol>
                 <CCol md={3} className="form-actions">
                   <CButton color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateCourse.isPending}>
@@ -346,12 +393,25 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                 <small className="text-muted">
                   {course.subjects?.length || 0} disciplinas · {course.classes?.length || 0} turmas
                 </small>
+                <div className="small text-muted">
+                  {`Diretor de curso: ${directorName ?? 'Sem diretor'}`}
+                </div>
               </div>
               <div className="d-flex gap-2">
-                {canEditCourse && <CButton color="primary" variant="outline" size="sm" className="d-flex align-items-center gap-1" onClick={startEditHeader} title="Editar nome e sigla">
-                  <CIcon icon={cilPencil} size="sm" />
-                  Editar
-                </CButton>}
+                {canEditCourse && (
+                  <CButton
+                    color="primary"
+                    variant="outline"
+                    size="sm"
+                    className="d-flex align-items-center gap-1"
+                    onClick={startEditHeader}
+                    title="Editar nome, sigla e diretor"
+                    aria-description="Altera o nome, a sigla e o diretor de curso."
+                  >
+                    <CIcon icon={cilPencil} size="sm" />
+                    Editar
+                  </CButton>
+                )}
                 {canDelete && <CButton color="danger" variant="ghost" size="sm" className="d-flex align-items-center" onClick={handleDeleteCourse} title="Remover curso">
                   <CIcon icon={cilTrash} size="sm" />
                 </CButton>}

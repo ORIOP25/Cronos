@@ -217,6 +217,46 @@ test('a roles or meetings backend change runs the catalogo area instead of every
   }
 })
 
+test('the roles screens feature runs the catalogo area instead of everything', () => {
+  const plan = planFor({ changedPaths: ['frontend/src/features/roles/data.js'] })
+  assert.equal(plan.backend, false)
+  assert.equal(plan.frontend, true)
+  assert.notEqual(plan.browserSpecs, 'all')
+  assert.match(plan.reason, /catalogo/)
+})
+
+test('the roles browser journey in e2e/roles runs with the catalogo area', () => {
+  const plan = planFor({ changedPaths: ['frontend/src/features/roles/data.js'] })
+  assert.ok(specsOf('catalogo').includes('e2e/roles/roles.spec.js'))
+  assert.ok(plan.browserSpecs.includes('e2e/roles/roles.spec.js'))
+})
+
+test('the shared week grid changes run the timetable area instead of everything', () => {
+  for (const path of [
+    'frontend/src/components/WeekGrid.jsx',
+    'frontend/src/utils/weekGridModel.js',
+  ]) {
+    const plan = planFor({ changedPaths: [path] })
+    assert.equal(plan.backend, false)
+    assert.equal(plan.frontend, true)
+    assert.notEqual(plan.browserSpecs, 'all')
+    assert.match(plan.reason, /horarios/)
+  }
+})
+
+test('availability proposal services run the catalogo area instead of everything', () => {
+  for (const path of [
+    'backend/app/services/availability_proposal_import.py',
+    'backend/app/services/availability_proposal_policy.py',
+  ]) {
+    const plan = planFor({ changedPaths: [path] })
+    assert.equal(plan.backend, true)
+    assert.equal(plan.frontend, false)
+    assert.notEqual(plan.browserSpecs, 'all')
+    assert.match(plan.reason, /catalogo/)
+  }
+})
+
 test('specsIn discovers sorted POSIX spec paths and fails fast on missing directories', () => {
   const expected = globSync('e2e/scheduler/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))

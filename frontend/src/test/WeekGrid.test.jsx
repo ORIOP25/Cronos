@@ -523,3 +523,201 @@ describe('WeekGrid (W07.3 grid versions)', () => {
     expect(container.querySelector('.week-grid__version-badge')).not.toBeInTheDocument()
   })
 })
+
+describe('WeekGrid role and meeting entries', () => {
+  const roleEntries = [
+    {
+      kind: 'protected_role',
+      role_id: 2,
+      role_type_name: 'Direção de turma',
+      day_of_week: 0,
+      start_time: '10:00',
+      end_time: '11:00',
+      week: 1,
+      minutes: 60,
+    },
+    {
+      kind: 'meeting',
+      meeting_id: 4,
+      title: 'Conselho de turma',
+      date: '2026-04-21',
+      day_of_week: 1,
+      start_time: '10:00',
+      end_time: '11:00',
+      week: 1,
+      minutes: 60,
+    },
+  ]
+  const roleBaseTimeslots = [
+    baseSlot.timeslot,
+    { id: 31, day_of_week: 0, start_time: '10:00', end_time: '11:00' },
+    { id: 32, day_of_week: 1, start_time: '10:00', end_time: '11:00' },
+  ]
+
+  it('renders Cargo and Reunião plus the name as read-only cells, apart from lesson actions', () => {
+    const { container } = render(
+      <WeekGrid
+        slots={[baseSlot]}
+        isLoading={false}
+        baseTimeslots={roleBaseTimeslots}
+        weekStart="2026-04-20"
+        roleEntries={roleEntries}
+      />,
+    )
+
+    expect(screen.getByText('Cargo')).toBeInTheDocument()
+    expect(screen.getByText('Direção de turma')).toBeInTheDocument()
+    expect(screen.getByText('Reunião')).toBeInTheDocument()
+    expect(screen.getByText('Conselho de turma')).toBeInTheDocument()
+
+    const roleCells = container.querySelectorAll('.week-grid__cell--roles')
+    expect(roleCells).toHaveLength(2)
+    expect(roleCells[0]).toHaveAttribute('aria-label', 'Cargo Direção de turma 10:00–11:00')
+    expect(roleCells[1]).toHaveAttribute('aria-label', 'Reunião Conselho de turma 10:00–11:00')
+    expect(container.querySelectorAll('.week-grid__role')).toHaveLength(2)
+    expect(within(roleCells[0]).getByText('10:00–11:00')).toBeInTheDocument()
+    roleCells.forEach((cell) => {
+      expect(cell.querySelector('button')).toBeNull()
+    })
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByText('Programação')).toBeInTheDocument()
+  })
+
+  it('shows role cells even when the week has no lessons', () => {
+    render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        baseTimeslots={roleBaseTimeslots}
+        weekStart="2026-04-20"
+        roleEntries={roleEntries}
+      />,
+    )
+    expect(screen.getAllByRole('gridcell').length).toBeGreaterThan(0)
+    expect(screen.getByText('Direção de turma')).toBeInTheDocument()
+    expect(screen.getByText('Conselho de turma')).toBeInTheDocument()
+  })
+
+  it('merges the days and start times of role entries into day grids', () => {
+    const dayGrids = [{
+      date: '2026-04-20',
+      version_id: 1,
+      effective_date: '2026-01-01',
+      blocks: [{ id: 10, day_of_week: 0, start_time: '09:00:00', end_time: '09:50:00' }],
+    }]
+    const model = buildWeekGridModel([], [], '2026-04-20', dayGrids, roleEntries)
+    expect(model.activeDays).toEqual([0, 1])
+    expect(model.uniqueTimes).toEqual(['09:00', '10:00'])
+    expect(model.dayDateMap[1]).toBe('2026-04-21')
+    expect(model.rowEndTime['09:00']).toBe('09:50')
+    expect(model.rowEndTime['10:00']).toBeNull()
+
+    render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        weekStart="2026-04-20"
+        dayGrids={dayGrids}
+        roleEntries={roleEntries}
+      />,
+    )
+    expect(screen.getByText('Direção de turma')).toBeInTheDocument()
+    expect(screen.getByText('Conselho de turma')).toBeInTheDocument()
+    expect(screen.getByRole('gridcell', { name: 'Reunião Conselho de turma 10:00–11:00' })).toBeInTheDocument()
+  })
+
+  it('shows its own start and end without changing the lesson row end', () => {
+    const dayGrids = [
+      {
+        date: '2026-04-20',
+        version_id: 1,
+        effective_date: '2026-01-01',
+        blocks: [
+          { id: 10, day_of_week: 0, start_time: '09:00:00', end_time: '09:50:00' },
+          { id: 11, day_of_week: 0, start_time: '10:00:00', end_time: '10:50:00' },
+        ],
+      },
+    ]
+    const lessonSlot = {
+      ...baseSlot,
+      timeslot: { id: 12, day_of_week: 0, start_time: '09:00', end_time: '09:50' },
+    }
+    const baseTimeslots = [
+      { id: 12, day_of_week: 0, start_time: '09:00', end_time: '09:50' },
+      { id: 13, day_of_week: 0, start_time: '10:00', end_time: '10:50' },
+    ]
+    const meetingEntry = {
+      kind: 'meeting',
+      meeting_id: 5,
+      title: 'Conselho de turma',
+      date: '2026-04-20',
+      day_of_week: 0,
+      start_time: '10:00',
+      end_time: '12:00',
+      week: 1,
+      minutes: 120,
+    }
+    const modelWithoutGrids = buildWeekGridModel([lessonSlot], baseTimeslots, '2026-04-20', null, [meetingEntry])
+    expect(modelWithoutGrids.endTimeMap['10:00']).toBe('10:50')
+    const modelWithGrids = buildWeekGridModel([lessonSlot], baseTimeslots, '2026-04-20', dayGrids, [meetingEntry])
+    expect(modelWithGrids.rowEndTime['10:00']).toBe('10:50')
+
+    const { container } = render(
+      <WeekGrid
+        slots={[lessonSlot]}
+        isLoading={false}
+        baseTimeslots={baseTimeslots}
+        weekStart="2026-04-20"
+        dayGrids={dayGrids}
+        roleEntries={[meetingEntry]}
+      />,
+    )
+    const timeCells = container.querySelectorAll('.week-grid__time')
+    expect(timeCells[0].querySelector('.week-grid__time-end')).toHaveTextContent('09:50')
+    expect(timeCells[1].querySelector('.week-grid__time-end')).toHaveTextContent('10:50')
+    const roleCell = screen.getByRole('gridcell', { name: 'Reunião Conselho de turma 10:00–12:00' })
+    expect(within(roleCell).getByText('10:00–12:00')).toBeInTheDocument()
+  })
+})
+
+describe('WeekGrid role query empty states', () => {
+  it('waits for the roles query before claiming the week is empty', () => {
+    const { rerender } = render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        baseTimeslots={[baseSlot.timeslot]}
+        weekStart="2026-04-20"
+        rolesLoading
+      />,
+    )
+    expect(screen.queryByText('Sem aulas nesta seleção')).not.toBeInTheDocument()
+    expect(screen.getByText('A carregar os cargos e reuniões')).toBeInTheDocument()
+
+    rerender(
+      <WeekGrid
+        slots={[baseSlot]}
+        isLoading={false}
+        baseTimeslots={[baseSlot.timeslot]}
+        weekStart="2026-04-20"
+        rolesLoading
+      />,
+    )
+    expect(screen.getByText('Programação')).toBeInTheDocument()
+    expect(screen.queryByText('A carregar os cargos e reuniões')).not.toBeInTheDocument()
+  })
+
+  it('does not claim the week is empty when the roles request failed', () => {
+    render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        baseTimeslots={[baseSlot.timeslot]}
+        weekStart="2026-04-20"
+        rolesError
+      />,
+    )
+    expect(screen.queryByText('Sem aulas nesta seleção')).not.toBeInTheDocument()
+    expect(screen.getByText('Não foi possível carregar os cargos e reuniões')).toBeInTheDocument()
+  })
+})

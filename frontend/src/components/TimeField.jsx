@@ -1,7 +1,7 @@
 import { CFormFeedback, CFormInput, CFormLabel, CInputGroup, CInputGroupText } from '@coreui/react'
 import { formatTimeOfDay } from '../utils/timeOfDay'
 
-export function TimeField({ id, label, value, error, onChange }) {
+export function TimeField({ id, label, value, error, onChange, disabled = false }) {
   const unitId = `${id}-unit`
   const feedbackId = `${id}-feedback`
   return (
@@ -14,6 +14,7 @@ export function TimeField({ id, label, value, error, onChange }) {
           id={id}
           name={id}
           value={formatTimeOfDay(value)}
+          disabled={disabled}
           invalid={Boolean(error)}
           aria-invalid={Boolean(error) || undefined}
           aria-describedby={error ? `${unitId} ${feedbackId}` : unitId}

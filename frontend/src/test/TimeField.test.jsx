@@ -54,4 +54,12 @@ describe('TimeField', () => {
 
     expect(onChange).toHaveBeenCalledWith('8:3')
   })
+
+  it('disables the input when requested', () => {
+    render(
+      <TimeField id="opening_time" label="Hora de Abertura" value="8:30" disabled onChange={vi.fn()} />,
+    )
+
+    expect(screen.getByLabelText('Hora de Abertura')).toBeDisabled()
+  })
 })

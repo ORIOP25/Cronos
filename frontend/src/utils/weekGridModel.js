@@ -41,13 +41,25 @@ function buildDayGridModel(dayGrids) {
   return { activeDays: sortedDays, uniqueTimes: sortedTimes, endTimeByDay, versionByDay, dayDateMap, rowEndTime }
 }
 
-export function buildWeekGridModel(slots = [], baseTimeslots = [], weekStart = '', dayGrids = null) {
+export function buildWeekGridModel(slots = [], baseTimeslots = [], weekStart = '', dayGrids = null, roleEntries = []) {
+  const entries = Array.isArray(roleEntries) ? roleEntries : []
+  const roleTimes = [...new Set(entries
+    .map((entry) => normalizeTimeLabel(entry?.start_time))
+    .filter(Boolean))]
+  const roleDays = [...new Set(entries
+    .map((entry) => Number(entry?.day_of_week))
+    .filter(Number.isInteger))]
+  const datesFromRoles = Object.fromEntries(entries
+    .filter((entry) => Number.isInteger(Number(entry?.day_of_week)) && entry?.date)
+    .map((entry) => [Number(entry.day_of_week), entry.date]))
   const referenceTimeslots = baseTimeslots.length > 0
     ? baseTimeslots
     : slots.map((slot) => slot.timeslot).filter(Boolean)
-  const uniqueTimes = [...new Set(referenceTimeslots.map((timeslot) => normalizeTimeLabel(timeslot.start_time)))]
+  const baseTimes = [...new Set(referenceTimeslots.map((timeslot) => normalizeTimeLabel(timeslot.start_time)))]
+  const baseDays = [...new Set(referenceTimeslots.map((timeslot) => timeslot.day_of_week))]
+  const uniqueTimes = [...new Set([...baseTimes, ...roleTimes])]
     .sort((left, right) => left.localeCompare(right))
-  const activeDays = [...new Set(referenceTimeslots.map((timeslot) => timeslot.day_of_week))]
+  const activeDays = [...new Set([...baseDays, ...roleDays])]
     .sort((left, right) => left - right)
   const endTimeMap = Object.fromEntries(referenceTimeslots.map((timeslot) => [
     normalizeTimeLabel(timeslot.start_time),
@@ -58,7 +70,7 @@ export function buildWeekGridModel(slots = [], baseTimeslots = [], weekStart = '
     .map((slot) => [slot.timeslot.day_of_week, slot.date]))
   const dayDateMap = Object.fromEntries(activeDays.map((day) => [
     day,
-    datesFromSlots[day] ?? (weekStart ? addDays(weekStart, day) : ''),
+    datesFromSlots[day] ?? datesFromRoles[day] ?? (weekStart ? addDays(weekStart, day) : ''),
   ]))
   const slotMap = {}
   slots.forEach((slot) => {
@@ -80,14 +92,15 @@ export function buildWeekGridModel(slots = [], baseTimeslots = [], weekStart = '
     normalizeTimeLabel(slot.timeslot.start_time),
     normalizeTimeLabel(slot.timeslot.end_time),
   ]))
-  const mergedTimes = [...new Set([...dayModel.uniqueTimes, ...slotTimes])]
+  const mergedTimes = [...new Set([...dayModel.uniqueTimes, ...slotTimes, ...roleTimes])]
     .sort((left, right) => left.localeCompare(right))
-  const mergedDays = [...new Set([...dayModel.activeDays, ...slotDays])]
+  const mergedDays = [...new Set([...dayModel.activeDays, ...slotDays, ...roleDays])]
     .sort((left, right) => left - right)
   const mergedDates = Object.fromEntries(mergedDays.map((day) => [
     day,
     dayModel.dayDateMap[day]
       ?? datesFromSlots[day]
+      ?? datesFromRoles[day]
       ?? (weekStart ? addDays(weekStart, day) : ''),
   ]))
   const mergedRowEnd = Object.fromEntries(mergedTimes.map((start) => {

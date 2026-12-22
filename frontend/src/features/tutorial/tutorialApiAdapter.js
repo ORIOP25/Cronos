@@ -326,6 +326,43 @@ function handleBasicRoutes(context) {
   return null
 }
 
+function handleRolesRoutes(context) {
+  const { method, path, config, scenario, read, fail } = context
+  const teacherRoles = /^\/teachers\/(\d+)\/roles(?:\/week)?$/.exec(path)
+  if (teacherRoles) {
+    if (method !== 'get') return methodNotAllowed(context)
+    const teacherId = Number(teacherRoles[1])
+    if (!findNumeric(scenario.teachers, teacherId)) return fail('O professor indicado não existe no exemplo.', 404, 'DEMO_ENTITY_NOT_FOUND')
+    if (path.endsWith('/week')) {
+      return read({
+        teacher_id: teacherId,
+        week_start: config?.params?.week_start ?? scenario.weekStart,
+        week: 1,
+        entries: [],
+      })
+    }
+    return read([])
+  }
+  if (path === '/role-types') {
+    if (method !== 'get') return methodNotAllowed(context)
+    return read([
+      { id: 1, organization_id: 1, name: 'Direção de turma', code: 'DT', is_system: true, sort_order: 0, is_archived: false },
+      { id: 2, organization_id: 1, name: 'Direção de curso', code: 'DC', is_system: true, sort_order: 1, is_archived: false },
+      { id: 3, organization_id: 1, name: 'Direção', code: 'DIRECAO', is_system: true, sort_order: 2, is_archived: false },
+      { id: 4, organization_id: 1, name: 'Outros', code: 'OUTROS', is_system: true, sort_order: 3, is_archived: false },
+    ])
+  }
+  if (path === '/role-settings') {
+    if (method !== 'get') return methodNotAllowed(context)
+    return read({ role_weeks_per_year: 40, role_margin_percent: 50 })
+  }
+  if (path === '/meetings') {
+    if (method !== 'get') return methodNotAllowed(context)
+    return read([])
+  }
+  return null
+}
+
 function handleSubjectRoute(context) {
   const { method, path, scenario, snapshot, body, read, write, fail } = context
   if (!/^\/subjects\/\d+$/.test(path)) return null
@@ -569,6 +606,7 @@ function handleLessonApprovalRoute(context) {
 
 const TUTORIAL_ROUTE_HANDLERS = [
   handleBasicRoutes,
+  handleRolesRoutes,
   handleSubjectRoute,
   handleRoomRoute,
   handleCourseRoute,

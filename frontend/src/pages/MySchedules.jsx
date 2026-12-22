@@ -12,6 +12,7 @@ import {
 } from '../features/scheduling/data'
 import { useBuildings, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCurrentMember } from '../features/members/data'
+import { useTeacherRoleWeek } from '../features/roles/data'
 import { getCurrentWeekMonday, addDays, formatWeekRange, formatDate, toWeekMonday, isAfterDate } from '../utils/formatUtils'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import { getApiErrorPresentation } from '../utils/apiErrors'
@@ -117,6 +118,14 @@ function MySchedules() {
   ])
 
   const weekSlots = hasWeekError ? EMPTY_ARRAY : fetchedWeekSlots ?? EMPTY_ARRAY
+  const {
+    data: roleWeek,
+    isError: rolesLoadError,
+    isLoading: rolesLoading,
+  } = useTeacherRoleWeek(effectiveTeacherId, weekStart, {
+    enabled: Boolean(effectiveTeacherId) && Boolean(weekStart),
+  })
+  const roleEntries = !rolesLoadError ? roleWeek?.entries ?? EMPTY_ARRAY : EMPTY_ARRAY
 
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
@@ -205,10 +214,13 @@ function MySchedules() {
       onOpenOperationalAction={setSelectedSlot}
       perspective="teacher"
       showBuilding={buildings.length >= 2}
+      roleEntries={roleEntries}
+      rolesLoading={Boolean(rolesLoading)}
+      rolesError={Boolean(rolesLoadError)}
     />
   )
 
-  if (!isLoadingWeek && weekSlots.length === 0) {
+  if (!isLoadingWeek && !rolesLoading && !rolesLoadError && weekSlots.length === 0 && roleEntries.length === 0) {
     weekContent = (
       <div className="text-center p-5 text-muted">
         <CIcon icon={cilCalendar} style={{ fontSize: '2rem', opacity: 0.35 }} />
@@ -270,6 +282,14 @@ function MySchedules() {
           {limitFeedback ? (
             <div className="mb-3"><FeedbackBanner tone="warning">{limitFeedback}</FeedbackBanner></div>
           ) : null}
+
+          {rolesLoadError && (
+            <div className="mb-3">
+              <FeedbackBanner tone="warning">
+                Não foi possível carregar os cargos e reuniões desta semana.
+              </FeedbackBanner>
+            </div>
+          )}
 
           {weekContent}
         </CCardBody>

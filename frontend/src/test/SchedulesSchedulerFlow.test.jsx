@@ -29,6 +29,11 @@ const mocks = vi.hoisted(() => ({
   weekRequest: vi.fn(),
   gridProps: vi.fn(),
   member: { teacher_id: null },
+  teachers: [],
+  roleEntries: [],
+  rolesError: false,
+  rolesLoading: false,
+  roleWeekRequest: vi.fn(),
   prevalidation: { data: null, isFetching: false, isError: false, refetch: vi.fn() },
 }))
 
@@ -63,7 +68,20 @@ vi.mock('../features/scheduling/data', () => ({
 
 vi.mock('../features/members/data', () => ({
   useCurrentMember: () => ({ data: mocks.member }),
-  useTeachers: () => ({ data: [] }),
+  useTeachers: () => ({ data: mocks.teachers }),
+}))
+
+vi.mock('../features/roles/data', () => ({
+  useTeacherRoleWeek: (teacherId, weekStart, options) => {
+    mocks.roleWeekRequest(teacherId, weekStart, options)
+    return {
+      data: mocks.rolesError
+        ? undefined
+        : { teacher_id: teacherId, week_start: weekStart, week: 1, entries: mocks.roleEntries },
+      isError: mocks.rolesError,
+      isLoading: mocks.rolesLoading,
+    }
+  },
 }))
 
 vi.mock('../features/catalog/data', () => ({
@@ -148,6 +166,11 @@ describe('Schedules scheduler flow', () => {
     mocks.weekRequest.mockReset()
     mocks.gridProps.mockReset()
     mocks.member = { teacher_id: null }
+    mocks.teachers = []
+    mocks.roleEntries = []
+    mocks.rolesError = false
+    mocks.rolesLoading = false
+    mocks.roleWeekRequest.mockReset()
     mocks.currentDraft = null
     mocks.jobData = null
     mocks.classes = []
@@ -681,5 +704,62 @@ describe('Schedules scheduler flow', () => {
     view.rerender(<MemoryRouter><Schedules allowedActions={['GENERATE_SCHEDULE']} /></MemoryRouter>)
     expect(screen.queryByRole('button', { name: 'Autorizar teste' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Revogar teste' })).toBeNull()
+  })
+
+  it('does not request role entries in the class view', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    renderClassGrid()
+
+    expect(mocks.roleWeekRequest).toHaveBeenLastCalledWith(null, expect.any(String), { enabled: false })
+    expect(mocks.gridProps.mock.lastCall[0].roleEntries).toEqual([])
+  })
+
+  it('passes teacher role and meeting entries to the grid without changing the lesson slots', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    mocks.roleEntries = [
+      { kind: 'protected_role', role_type_name: 'Direção de turma', day_of_week: 0, start_time: '08:00', end_time: '09:00', week: 1 },
+      { kind: 'meeting', meeting_id: 3, title: 'Conselho de turma', date: '2026-05-05', day_of_week: 1, start_time: '10:00', end_time: '11:00', week: 1 },
+    ]
+    renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
+
+    await waitFor(() => expect(mocks.gridProps.mock.lastCall?.[0]?.roleEntries).toHaveLength(2))
+    expect(mocks.gridProps.mock.lastCall[0].roleEntries).toEqual(mocks.roleEntries)
+    expect(mocks.gridProps.mock.lastCall[0].slots).toEqual([])
+    expect(mocks.roleWeekRequest).toHaveBeenLastCalledWith(7, expect.any(String), { enabled: true })
+  })
+
+  it('does not request role entries while previewing a proposal', async () => {
+    mocks.status = proposalStatus({ publication_state: 'PUBLISHED', active_version_id: 5, default_strategy: 'ADAPTIVE_RECOVERY' })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
+
+    await waitFor(() => expect(mocks.roleWeekRequest).toHaveBeenLastCalledWith(7, expect.any(String), { enabled: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
+
+    expect(mocks.roleWeekRequest).toHaveBeenLastCalledWith(7, expect.any(String), { enabled: false })
+  })
+
+  it('keeps the grid and warns when the role entries fail', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    mocks.rolesError = true
+    renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
+
+    await waitFor(() => expect(mocks.gridProps).toHaveBeenCalled())
+    expect(screen.getByText('Week grid')).toBeInTheDocument()
+    expect(screen.getByText('Não foi possível carregar os cargos e reuniões desta semana.')).toBeInTheDocument()
+    expect(mocks.gridProps.mock.lastCall[0].roleEntries).toEqual([])
+    expect(mocks.gridProps.mock.lastCall[0].rolesError).toBe(true)
+  })
+
+  it('passes the roles loading state to the grid for the teacher view', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    mocks.rolesLoading = true
+    renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
+
+    await waitFor(() => expect(mocks.gridProps).toHaveBeenCalled())
+    expect(mocks.gridProps.mock.lastCall[0].rolesLoading).toBe(true)
   })
 })

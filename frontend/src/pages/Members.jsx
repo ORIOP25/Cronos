@@ -38,6 +38,7 @@ import {
 import { useSubjects } from '../features/catalog/data'
 import ConfirmationModal from '../components/ConfirmationModal'
 import TeacherAvailabilityModal from '../components/TeacherAvailabilityModal'
+import TeacherRolesSection from '../features/roles/TeacherRolesSection'
 
 const emptyDraft = {
   organization_display_name: '',
@@ -220,6 +221,14 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
             />
           )}
         </fieldset>
+        {member?.teacher_id && (
+          <div className="mt-4">
+            <TeacherRolesSection
+              teacherId={member.teacher_id}
+              canEdit={Boolean(canEdit) && !competenciesOnly}
+            />
+          </div>
+        )}
       </CModalBody>
       <CModalFooter>
         <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>Cancelar</CButton>
