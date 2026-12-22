@@ -541,3 +541,36 @@ def test_the_refusing_rules_are_looked_up_once_per_proposal(monkeypatch) -> None
 
     assert [row["cause_code"] for row in rows] == ["SCHOOL_RULE"]
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("build", [_partial, _solve], ids=["constructive", "cp"])
+def test_exactly_six_hours_are_placed_in_every_week(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 24), (OWN, 20)]}, None, weeks=4)
+    exactly = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 360, "max_minutes": 360})
+    snapshot = _with(snapshot, periods, exactly)
+
+    candidate = build(snapshot, periods)
+
+    assert rule_shortfalls(snapshot, candidate) == ()
+    assert [minutes for minutes, _ in _taught(snapshot, candidate).values()] == [360] * 4
+    assert sum(lesson.period.duration_minutes for lesson in candidate.lessons) == 44 * 60
+
+
+def test_a_minimum_the_distribution_cannot_reach_is_reported_and_keeps_every_hour() -> None:
+    snapshot, periods = _school({1: [(SHARED, 24), (OWN, 20)]}, None, weeks=4)
+    snapshot = _with(snapshot, periods, _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 360}))
+
+    candidate = _solve(snapshot, periods)
+
+    assert sum(lesson.period.duration_minutes for lesson in candidate.lessons) == 44 * 60
+    assert [row.missing_minutes for row in rule_shortfalls(snapshot, candidate)] == [120]
+
+
+def test_exactly_twelve_hours_are_placed_in_every_week() -> None:
+    snapshot, periods = _school({1: [(SHARED, 48), (OWN, 20)]}, None, weeks=4)
+    exactly = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720, "max_minutes": 720})
+    snapshot = _with(snapshot, periods, exactly)
+
+    for candidate in (_partial(snapshot, periods), _solve(snapshot, periods)):
+        assert [minutes for minutes, _ in _taught(snapshot, candidate).values()] == [720] * 4
+        assert rule_shortfalls(snapshot, candidate) == ()
