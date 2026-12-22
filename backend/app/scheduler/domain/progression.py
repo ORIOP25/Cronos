@@ -32,7 +32,9 @@ Formulas
   version left unplaced minutes for an authorized class, or the class or a
   teacher capacity until the hard end date is below the remaining demand;
   ``NEEDS_EXTENSION`` when the preferred capacity is short but the hard
-  capacity fits; otherwise ``ON_TRACK``. Pace above 35 h/week only sets
+  capacity fits; otherwise ``ON_TRACK``. A class never counts more free
+  hours than its day and week limits. Pace above the school's week limit (35 h
+  without one, and always 35 h for a teacher) only sets
   ``above_35_hours`` and never changes the risk (F2-D21/W12).
 * A teacher sums their unique units: a joint module shared by several classes
   with the same teacher counts once (F2-D25/F2-R21). A joint unit's required
@@ -139,6 +141,11 @@ class ProgressionCalendar:
     # The full impossible set of one date, where school rules make it differ from the week.
     class_dated_slots: Mapping[tuple[int, date], frozenset[int]] = field(default_factory=dict)
     teacher_dated_slots: Mapping[tuple[int, date], frozenset[int]] = field(default_factory=dict)
+    # School limits on the lessons of one class; ``None`` means no limit (F4-D01).
+    class_max_day_minutes: int | None = None
+    class_max_week_minutes: int | None = None
+    # Minutes of each class already given in the ISO week of ``today``.
+    class_week_given_minutes: Mapping[int, int] = field(default_factory=dict)
 
     def class_impossible_on(self, class_id: int, day: date) -> frozenset[int]:
         weekly = self.class_impossible_slots.get(class_id, frozenset())
@@ -388,7 +395,9 @@ def _class_progress(
     weeks_left = school_days_left / 5.0
     required_weekly_hours = _weekly_pace(remaining_minutes, school_days_left)
     no_school_days = remaining_minutes > 0 and not hard_days
-    above_35_hours = required_weekly_hours is not None and required_weekly_hours > ABOVE_35_HOURS
+    week_limit = calendar.class_max_week_minutes
+    weekly_threshold = ABOVE_35_HOURS if week_limit is None else week_limit / 60
+    above_35_hours = required_weekly_hours is not None and required_weekly_hours > weekly_threshold
 
     risk_causes: list[str] = []
     if evaluation.missing_teacher:
@@ -752,9 +761,25 @@ def _class_capacity(
     class_id: int,
     slots_by_weekday: Mapping[int, tuple[Slot, ...]],
 ) -> int:
+    """Free grid minutes of a class, never above its day and week limits."""
+    by_week: dict[tuple[int, int], int] = defaultdict(int)
+    for day in days:
+        impossible = calendar.class_impossible_on(class_id, day)
+        free = sum(
+            slot.minutes
+            for slot in slots_by_weekday.get(day.weekday(), ())
+            if slot.slot_id not in impossible
+        )
+        by_week[day.isocalendar()[:2]] += _capped(free, calendar.class_max_day_minutes)
+    week_limit = calendar.class_max_week_minutes
+    this_week = calendar.today.isocalendar()[:2]
+    given = calendar.class_week_given_minutes.get(class_id, 0)
+    left_this_week = None if week_limit is None else max(week_limit - given, 0)
     return sum(
-        slot.minutes
-        for day in days
-        for slot in slots_by_weekday.get(day.weekday(), ())
-        if slot.slot_id not in calendar.class_impossible_on(class_id, day)
+        _capped(minutes, left_this_week if week == this_week else week_limit)
+        for week, minutes in by_week.items()
     )
+
+
+def _capped(minutes: int, limit: int | None) -> int:
+    return minutes if limit is None else min(minutes, limit)

@@ -3383,6 +3383,7 @@ class ProgressionRead(BaseModel):
     preferred_end_date: date | None = None
     hard_end_date: date | None = None
     is_estimate: bool
+    class_max_week_minutes: int | None = None
     classes: list[ProgressionClassRead] = Field(default_factory=list)
     teachers: list[ProgressionTeacherRead] = Field(default_factory=list)
 

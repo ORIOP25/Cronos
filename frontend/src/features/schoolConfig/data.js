@@ -6,6 +6,7 @@ import { invalidatePreparationQueries } from '../readiness/data'
 
 const RESOURCES = {
   calendar: 'calendar-events',
+  classHours: 'class-hour-settings',
   gridChangesPending: 'grid-change-pending',
   gridConfiguration: 'grid-configuration',
   gridSettings: 'org-grid-settings',
@@ -119,6 +120,28 @@ export function useUpdateSchedulePriorities() {
     onSuccess: (data) => {
       queryClient.setQueryData(orgQueryKey(RESOURCES.schedulePriorities, orgId), data)
       void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft'])
+    },
+  })
+}
+
+export function useClassHourSettings() {
+  const orgId = useOrganizationId()
+  return useQuery({
+    queryKey: orgQueryKey(RESOURCES.classHours, orgId),
+    enabled: Boolean(orgId),
+    queryFn: () => apiClient.get('/school/settings/class-hours'),
+  })
+}
+
+export function useUpdateClassHourSettings() {
+  const orgId = useOrganizationId()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationKey: orgQueryKey(RESOURCES.classHours, orgId),
+    mutationFn: (payload) => apiClient.put('/school/settings/class-hours', payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(orgQueryKey(RESOURCES.classHours, orgId), data)
+      void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft', 'progression'])
     },
   })
 }

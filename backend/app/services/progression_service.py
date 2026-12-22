@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import partial
 
 from sqlalchemy import and_, select
@@ -55,6 +55,7 @@ from app.scheduler.infrastructure.snapshot import (
 from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
+from app.services.settings_service import get_grid_settings
 
 _ClassSubjectKey = tuple[int, int]  # (class_id, subject_id)
 
@@ -104,7 +105,7 @@ async def get_progression(
     executed = await _load_executed(db, organization_id, assignment_info)
     active_version_id = await load_active_version_id(db, organization_id, year.id)
     has_published_version = active_version_id is not None
-    scheduled, unplaced = await _load_published_demand(
+    scheduled, unplaced, week_given = await _load_published_demand(
         db,
         organization_id,
         year.id,
@@ -142,7 +143,11 @@ async def get_progression(
         class_impossible=class_impossible,
         teacher_impossible=teacher_impossible,
     )
+    grid_settings = await get_grid_settings(db, organization_id)
     calendar = ProgressionCalendar(
+        class_max_day_minutes=grid_settings.class_max_day_minutes if grid_settings else None,
+        class_max_week_minutes=grid_settings.class_max_week_minutes if grid_settings else None,
+        class_week_given_minutes=week_given,
         class_dated_slots=class_dated,
         teacher_dated_slots=teacher_dated,
         today=resolved_today,
@@ -163,7 +168,9 @@ async def get_progression(
             has_published_version=has_published_version,
         )
     )
-    return _to_schema(year, resolved_today, has_published_version, result)
+    report = _to_schema(year, resolved_today, has_published_version, result)
+    report.class_max_week_minutes = calendar.class_max_week_minutes
+    return report
 
 
 async def _rule_dated_slots(
@@ -481,21 +488,31 @@ async def _load_published_demand(
     active_version_id: int | None,
     today: date,
     assignment_info: dict[int, _ClassSubjectKey],
-) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int, int], int]]:
+) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int, int], int], dict[int, int]]:
+    """Planned and unplaced minutes still ahead, and class minutes given this week."""
     if active_version_id is None:
-        return {}, {}
-    logged_lesson_ids = set(
-        (
-            await db.scalars(
-                select(SchedulerLessonLogV1.lesson_id).where(
-                    SchedulerLessonLogV1.organization_id == organization_id,
-                    SchedulerLessonLogV1.school_year_id == school_year_id,
-                    SchedulerLessonLogV1.withdrawn_at.is_(None),
-                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
-                )
+        return {}, {}, {}
+    week_given: dict[int, int] = defaultdict(int)
+    logs = (
+        await db.execute(
+            select(
+                SchedulerLessonLogV1.lesson_id,
+                SchedulerLessonLogV1.status,
+                SchedulerLessonLogV1.decision,
+            ).where(
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.school_year_id == school_year_id,
+                SchedulerLessonLogV1.withdrawn_at.is_(None),
+                SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
             )
-        ).all()
-    )
+        )
+    ).all()
+    logged_lesson_ids = {lesson_id for lesson_id, _, _ in logs}
+    missed_lesson_ids = {
+        lesson_id
+        for lesson_id, status, decision in logs
+        if status == "OCCURRENCE" and decision not in ("GIVEN", "SUBSTITUTED")
+    }
     scheduled: dict[tuple[int, int], int] = defaultdict(int)
     lesson_rows = (
         await db.execute(
@@ -505,6 +522,7 @@ async def _load_published_demand(
                 SchedulerLessonV1.source_lesson_id,
                 SchedulerLessonSliceV1.module_id,
                 SchedulerLessonSliceV1.minutes,
+                SchedulerLessonV1.school_date,
             )
             .join(
                 SchedulerLessonSliceV1,
@@ -518,14 +536,17 @@ async def _load_published_demand(
                 SchedulerLessonV1.organization_id == organization_id,
                 SchedulerLessonV1.school_year_id == school_year_id,
                 SchedulerLessonV1.version_id == active_version_id,
-                SchedulerLessonV1.school_date >= today,
+                SchedulerLessonV1.school_date >= today - timedelta(days=today.weekday()),
             )
         )
     ).all()
-    for lesson_id, assignment_id, source_lesson_id, module_id, minutes in lesson_rows:
-        if lesson_id in logged_lesson_ids or (
-            source_lesson_id is not None and source_lesson_id in logged_lesson_ids
-        ):
+    for lesson_id, assignment_id, source_lesson_id, module_id, minutes, day in lesson_rows:
+        identities = {lesson_id, source_lesson_id}
+        if day < today or identities & logged_lesson_ids:
+            key = assignment_info.get(assignment_id)
+            missed = identities & missed_lesson_ids
+            if key is not None and not missed and day.isocalendar()[:2] == today.isocalendar()[:2]:
+                week_given[key[0]] += minutes
             continue
         scheduled[(assignment_id, module_id)] += minutes
 
@@ -548,7 +569,7 @@ async def _load_published_demand(
         if key is None:
             continue
         unplaced[(key[0], key[1], module_id)] += minutes
-    return dict(scheduled), dict(unplaced)
+    return dict(scheduled), dict(unplaced), dict(week_given)
 
 
 async def _authorized_class_ids(

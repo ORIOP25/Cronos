@@ -59,6 +59,9 @@ async function completeVisibleInvitationAuth(page, email) {
     await page.getByRole('button', { name: /continuar|continue|entrar|criar conta/i }).last().click()
   }
 
+  // Clerk can take longer than the attempts below to show the form of the invitation.
+  await expect(page.locator('input[name="code"], input[name="firstName"], input[name="password"]').first())
+    .toBeVisible({ timeout: 30_000 })
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const codeInput = page.locator('input[name="code"]')
     if (await codeInput.isVisible().catch(() => false)) {

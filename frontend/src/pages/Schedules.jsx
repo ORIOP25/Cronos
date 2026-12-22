@@ -572,6 +572,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           )}
           {hasPendingDraft && (currentDraft || schedulerStatus?.pending_proposal) && (
             <DraftPanel
+              classes={classes}
               draft={currentDraft || schedulerStatus.pending_proposal}
               onApprove={async (proposalId) => {
                 const attempt = attemptScope.capture()

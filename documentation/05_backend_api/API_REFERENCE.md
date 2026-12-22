@@ -272,6 +272,8 @@ The API has no observability summary routes, no `POST /api/v1/occurrences/` crea
 
 `GET /api/v1/progression` returns the read-only progression report of the active school year for one school.
 Each class carries hours, school days left, weeks left, required weekly pace, and its risk status and causes, all defined in [`domain/progression.py`](../../backend/app/scheduler/domain/progression.py).
+The free hours of a class never exceed the school's class hour limits. The weekly limit of the current week also counts the lessons already given in it.
+`class_max_week_minutes` is the school's weekly limit or `null`; the class flag `above_35_hours` compares the pace with that limit, or with 35 hours without one. The teacher flag always uses 35 hours.
 Subjects and modules carry their own hours and missing minutes.
 Each active teacher appears once, with joint lessons counted once.
 `is_estimate` is `true` when no active schedule version exists.

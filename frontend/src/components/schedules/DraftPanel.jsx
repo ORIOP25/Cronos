@@ -4,7 +4,8 @@ import CIcon from '@coreui/icons-react'
 import { cilBan, cilCheckCircle, cilList, cilWarning } from '@coreui/icons'
 import { useScheduleDiff } from '../../features/scheduling/data'
 import { SCHEDULE_PRIORITY_CRITERIA } from '../../features/schoolConfig/schedulePriorities'
-import { formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
+import { formatDate, formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
+import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
 
 // The finish date is a measure of the proposal, not a school criterion, so it is listed here only.
@@ -31,6 +32,15 @@ const WARNING_LABELS = {
   TEACHER_NO_MARKS_IN_BUILDING:
     `${TEACHER_NO_MARKS_IN_BUILDING_LABEL}: peça ao professor que marque a disponibilidade nesse edifício.`,
 }
+
+const CLASS_HOURS_PLACE = 'em Configuração, «Horas das turmas»'
+// What follows "… por colocar" for each rule cause; the others only state the fact.
+const RULE_CAUSE_ADVICE = {
+  CLASS_HOUR_LIMIT: `. Pode aumentar o máximo ${CLASS_HOURS_PLACE}.`,
+  SHORT_DAY: ` para não ficar com um dia curto. Reveja os mínimos ${CLASS_HOURS_PLACE}.`,
+  CLASS_LUNCH: `. Reveja os turnos de almoço ${CLASS_HOURS_PLACE}.`,
+}
+const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto' }
 
 const pastLessonsWithoutCreditLabel = (count) => (count === 1
   ? 'Uma aula passada sem registo ficou no histórico e não conta horas.'
@@ -180,6 +190,13 @@ function otherCauseLine({ item, classNames }) {
       showModuleSubtext: true,
     }
   }
+  if (Object.hasOwn(SCHEDULE_RULE_CAUSE_LABELS, item.cause_code)) {
+    const verb = classNames.length > 1 ? 'têm' : 'tem'
+    return {
+      text: `${SCHEDULE_RULE_CAUSE_LABELS[item.cause_code]}: ${classPhrase} ${verb} ${duration} por colocar${RULE_CAUSE_ADVICE[item.cause_code] ?? '.'}`,
+      showModuleSubtext: true,
+    }
+  }
   return {
     text: `${classNames.length > 0 ? classLabel : 'Turma'}${item.subject_name ? ` · ${item.subject_name}` : ''}${item.module_name ? ` (${item.module_name})` : ''}: ${duration} por colocar.`,
     showModuleSubtext: false,
@@ -316,6 +333,7 @@ const PartialProposalSummary = ({
               className="small border-top pt-2"
             >
               <div>{text}</div>
+              {group.item.cause_detail && <div className="text-muted">{group.item.cause_detail}</div>}
               {moduleText && <div className="text-muted">{moduleText}</div>}
             </div>
           )
@@ -366,6 +384,26 @@ function formatPriorityMeasure(key, value) {
   return value
 }
 
+const exceptionHours = (minutes) => {
+  if (minutes % 60 !== 0) return formatDurationMinutes(minutes)
+  return minutes === 60 ? '1 hora' : `${minutes / 60} horas`
+}
+
+// A school year can bring hundreds of rows: closed by default and scrollable when open.
+function ProposalList({ testId, title, rows }) {
+  if (rows.length === 0) return null
+  return (
+    <details className="context-details mb-3" data-testid={testId}>
+      <summary>{title} ({rows.length})</summary>
+      <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
+        <ul className="small mb-0">
+          {rows.map((row, index) => <li key={index}>{row}</li>)}
+        </ul>
+      </div>
+    </details>
+  )
+}
+
 const DraftPanel = ({
   draft,
   onApprove,
@@ -380,6 +418,7 @@ const DraftPanel = ({
   isAuthorizing = false,
   isRevoking = false,
   allowAuthorize = true,
+  classes = [],
 }) => {
   const [showDiff, setShowDiff] = useState(false)
   const proposalId = draft.proposal_id
@@ -411,6 +450,15 @@ const DraftPanel = ({
         .filter(Boolean),
     ),
     [deadlineAuthorizations],
+  )
+  const classNames = new Map(classes.map((row) => [row.id, row.name]))
+  const exceptionRows = (draft.exceptions || []).map((row) => [
+    classNames.get(row.class_id) ?? `Turma ${row.class_id}`,
+    formatDate(row.day),
+    `${EXCEPTION_LABELS[row.kind] ?? 'Exceção'}: ${exceptionHours(row.minutes)}`,
+  ].join(' · '))
+  const shortfallRows = (draft.rule_shortfalls || []).map(
+    (row) => `${row.sentence} Faltam ${formatDurationMinutes(row.missing_minutes)}.`,
   )
   const approveLabel = isPartial
     ? (unplacedTotalMinutes > 0
@@ -473,6 +521,13 @@ const DraftPanel = ({
               isAuthorizing={isAuthorizing}
               allowAuthorize={allowAuthorize}
             />
+          )}
+
+          {!stale && (
+            <>
+              <ProposalList testId="proposal-exceptions" title="Exceções" rows={exceptionRows} />
+              <ProposalList testId="proposal-rule-shortfalls" title="Regras não cumpridas" rows={shortfallRows} />
+            </>
           )}
 
           {prioritySummary?.proposal && (

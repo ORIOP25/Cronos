@@ -17,6 +17,7 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.progress import record_execution
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
+from app.services.progression_service import get_progression
 from tests._support.db_fixtures import (
     TestingSessionLocal,
     create_completed_organization,
@@ -83,6 +84,7 @@ class TestProgressionEndpoint:
         assert before.status_code == 200
         before_body = before.json()
         assert before_body["is_estimate"] is True
+        assert before_body["class_max_week_minutes"] is None
         before_class = next(
             item for item in before_body["classes"] if item["class_id"] == seed.class_.id
         )
@@ -184,6 +186,115 @@ class TestProgressionEndpoint:
         assert after_class["remaining_minutes"] == 120
         assert after_class["subjects"][0]["modules"][0]["executed_minutes"] == 60
         assert after_body["teachers"][0]["executed_minutes"] == 60
+
+    async def test_class_hour_limits_of_the_school_change_the_report(
+        self,
+        async_client,
+        db_session,
+    ):
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_limits_admin",
+            clerk_org_id="s9_limits_org",
+            module_minutes=1200,
+        )
+        today = date.today()
+        seed.year.start_date = today - timedelta(days=14)
+        seed.year.preferred_end_date = today + timedelta(days=180)
+        seed.year.hard_end_date = today + timedelta(days=200)
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed.organization.id,
+                day_of_week=0,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+            )
+        )
+        await db_session.commit()
+        headers = _auth_headers("s9_limits_admin")
+
+        async def class_row():
+            body = (await async_client.get(BASE_URL, headers=headers)).json()
+            row = next(item for item in body["classes"] if item["class_id"] == seed.class_.id)
+            return body["class_max_week_minutes"], row["risk_status"]
+
+        assert await class_row() == (None, "ON_TRACK")
+        saved = await async_client.put(
+            "/api/v1/school/settings/class-hours",
+            headers=headers,
+            json={"class_max_day_minutes": 30, "class_max_week_minutes": 1800},
+        )
+        assert saved.status_code == 200, saved.text
+        assert await class_row() == (1800, "DOES_NOT_FIT")
+
+    async def test_a_lesson_given_earlier_this_week_uses_up_the_week_limit(self, db_session):
+        monday, wednesday = date(2026, 10, 5), date(2026, 10, 7)
+        seed = await seed_v1_assignment(
+            db_session,
+            clerk_user_id="s9_week_admin",
+            clerk_org_id="s9_week_org",
+            module_minutes=120,
+        )
+        seed.year.start_date = monday
+        seed.year.preferred_end_date = seed.year.hard_end_date = date(2026, 10, 9)
+        for weekday in (2, 3):
+            db_session.add(
+                models.Timeslot(
+                    organization_id=seed.organization.id,
+                    day_of_week=weekday,
+                    start_time=time(9, 0),
+                    end_time=time(10, 0),
+                )
+            )
+        db_session.add(
+            models.OrganizationGridSettings(
+                organization_id=seed.organization.id, class_max_week_minutes=120
+            )
+        )
+        version = await add_version(db_session, seed)
+
+        async def risk():
+            await db_session.commit()
+            report = await get_progression(db_session, seed.organization.id, today=wednesday)
+            return report.classes[0].risk_status
+
+        assert await risk() == "ON_TRACK"
+        start, end = lesson_interval(monday, 9)
+        lesson = await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="monday",
+            school_date=monday,
+            start=start,
+            end=end,
+        )
+        db_session.add(
+            SchedulerLessonSliceV1(
+                organization_id=seed.organization.id,
+                school_year_id=seed.year.id,
+                lesson_id=lesson.id,
+                module_id=seed.module.id,
+                offset_minutes=0,
+                minutes=60,
+            )
+        )
+        assert await risk() == "DOES_NOT_FIT"
+        # A reported absence means that the class did not have the lesson.
+        db_session.add(
+            SchedulerLessonLogV1(
+                organization_id=seed.organization.id,
+                school_year_id=seed.year.id,
+                lesson_id=lesson.id,
+                status="OCCURRENCE",
+                revision=1,
+                logged_by_membership_id=seed.membership.id,
+                logged_at=end,
+                created_at=end,
+                updated_at=end,
+            )
+        )
+        assert await risk() == "ON_TRACK"
 
     async def test_f2_r20_tenant_isolation_hides_other_school_data(
         self,

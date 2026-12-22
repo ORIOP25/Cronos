@@ -85,6 +85,9 @@ function HoursSummary({ item }) {
   )
 }
 
+// The pace that the report flags when the school has no weekly limit.
+const DEFAULT_WEEK_LIMIT_MINUTES = 35 * 60
+
 function RiskBadge({ status }) {
   return (
     <CBadge color={RISK_COLORS[status] ?? 'secondary'}>
@@ -109,7 +112,7 @@ function PaceSummary({ classItem }) {
     <>
       <div>{paceText(classItem.required_weekly_hours, classItem.no_school_days)}</div>
       {classItem.above_35_hours && (
-        <CBadge color="info">Acima de 35 h/sem</CBadge>
+        <CBadge color="info">Acima de {classItem.weekLimitHours.toLocaleString('pt-PT')} h/sem</CBadge>
       )}
       <div className="text-muted">Semanas que faltam: {formatWeeks(classItem.weeks_left)}</div>
     </>
@@ -334,7 +337,8 @@ function Progression() {
   const revokeAuthorization = useRevokeDeadlineAuthorization()
   const { data: schedulerStatus } = useSchedulerStatus()
 
-  const classes = data?.classes ?? []
+  const weekLimitHours = (data?.class_max_week_minutes ?? DEFAULT_WEEK_LIMIT_MINUTES) / 60
+  const classes = (data?.classes ?? []).map((item) => ({ ...item, weekLimitHours }))
   const teachers = data?.teachers ?? []
   const authorizations = authorizationsQuery.data?.items ?? []
 

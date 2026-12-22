@@ -5,10 +5,13 @@ from __future__ import annotations
 from functools import partial
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app import models
+from app.api import deps
 from app.config import settings
+from app.main import app
 from app.scheduler.infrastructure import constructive
 from app.scheduler.infrastructure.models import SchedulerProposalV1, SchedulerVersionUnplacedV1
 from app.scheduler.infrastructure.proposals import approve_proposal
@@ -16,6 +19,10 @@ from app.scheduler.infrastructure.queries import current_proposal
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_org_and_user
 from tests._support.scheduler_v1 import seed_generatable_school
+from tests.contracts.test_foundation_endpoints import (
+    _create_org_and_admin,
+    override_auth_actor,  # noqa: F401 - pytest fixture
+)
 from tests.integration.committed.test_partial_proposal_lifecycle import (
     MOMENT,
     _enqueue,
@@ -270,3 +277,47 @@ async def test_the_cause_detail_survives_publication_and_the_new_lists_are_empty
     assert (await db_session.scalars(select(SchedulerVersionUnplacedV1.cause_detail))).all() == [
         "Sala Oficina"
     ]
+
+
+async def test_a_new_school_is_born_with_the_recommended_limits(db_session, override_auth_actor):  # noqa: F811
+    org, user, membership = await _create_org_and_admin(
+        db_session, "New Hours", "p4s8_new", models.OrganizationFoundationStatus.NOT_STARTED
+    )
+    await db_session.commit()
+    override_auth_actor(
+        deps.Actor(
+            account_id=user.id,
+            clerk_user_id=user.clerk_user_id,
+            organization_id=org.id,
+            membership_id=membership.id,
+            can_admin=True,
+            can_teach=False,
+            teacher_id=None,
+        )
+    )
+    draft = {
+        "school_start_date": "2025-09-15",
+        "school_hard_end_date": "2026-07-31",
+        "repair_stability_window_days": 14,
+        "days_of_week": [0, 1, 2, 3, 4],
+        "opening_time": "08:30:00",
+        "closing_time": "17:30:00",
+        "slot_duration_minutes": 50,
+        "break_duration_minutes": 10,
+        "lunch_window_start": "12:30:00",
+        "lunch_window_end": "14:00:00",
+        "lunch_min_duration_minutes": 60,
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        saved = await client.put(
+            "/api/v1/foundation/draft",
+            json={"expected_version": 0, "current_step": 2, "data": draft},
+        )
+        completed = await client.post(
+            "/api/v1/foundation/complete", json={"expected_version": 1, "confirmed": True}
+        )
+        read = await client.get(API)
+
+    assert (saved.status_code, completed.status_code) == (200, 200), completed.text
+    assert read.json() == {**DEFAULTS, "class_max_day_minutes": 420, "class_max_week_minutes": 2100}

@@ -28,6 +28,10 @@ DEFAULT_ROLE_TYPES: tuple[tuple[str, str, int], ...] = (
 )
 
 
+NEW_SCHOOL_CLASS_MAX_DAY_MINUTES = 7 * 60
+NEW_SCHOOL_CLASS_MAX_WEEK_MINUTES = 35 * 60
+
+
 async def ensure_default_role_types(db: AsyncSession, organization_id: int) -> None:
     """Create the four default role types of a school, idempotent by name and code."""
     existing = (
@@ -413,6 +417,17 @@ class FoundationService:
             raise FoundationIncompleteDraftError(
                 "Nenhum bloco de horário pôde ser gerado com a configuração fornecida"
             )
+
+        # 2b. New schools are born with the recommended class hour limits (F4-D02).
+        await settings_service.replace_class_hour_settings(
+            self.db,
+            organization_id,
+            schemas.ClassHourSettings(
+                class_max_day_minutes=NEW_SCHOOL_CLASS_MAX_DAY_MINUTES,
+                class_max_week_minutes=NEW_SCHOOL_CLASS_MAX_WEEK_MINUTES,
+            ),
+            changed_by_membership_id=membership_id,
+        )
 
         # 3. Create the optional internship flows without classes
         await self._create_internship_flows(
