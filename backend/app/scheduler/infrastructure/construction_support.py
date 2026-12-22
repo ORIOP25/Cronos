@@ -20,6 +20,7 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     PlanningSnapshot,
     TeacherPresenceRule,
+    day_timeline,
 )
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
@@ -110,32 +111,24 @@ def _presence_left_fits(left: int, rule: TeacherPresenceRule, longest: int) -> b
     return presence_minutes_fit(left, minimum=rule.minimum_minutes, longest=longest)
 
 
-def _grid_intervals_by_day(
-    slots_by_day: Mapping[int, Sequence[GridSlot]],
-) -> dict[int, tuple[tuple[int, int], ...]]:
-    return {
-        day: tuple(_grid_interval(slot) for slot in day_slots)
-        for day, day_slots in slots_by_day.items()
-    }
-
-
 def _presence_day_complies(
     intervals: Iterable[tuple[int, int]],
     protected: AbstractSet[tuple[int, int]],
     rule: TeacherPresenceRule,
     lunch_rule: LunchRule | None,
-    grid_slots: Sequence[tuple[int, int]],
+    day_slots: Sequence[GridSlot],
     own_lunch: Sequence[tuple[int, int]] = (),
     extra_occupied: Sequence[tuple[int, int]] = (),
     extra_occupied_options: Sequence[Sequence[tuple[int, int]]] | None = None,
 ) -> bool:
     """True when a teacher's booked intervals on one day meet the presence rule."""
     lessons = [PresenceLesson(start, end, (start, end) in protected) for start, end in intervals]
+    timeline = day_timeline(day_slots, ((row.start_minute, row.end_minute) for row in lessons))
     return teacher_day_complies(
         lessons,
         rule,
         lunch_rule=lunch_rule,
-        grid_slots=grid_slots,
+        grid_slots=[slot.local_minutes for slot in timeline],
         own_lunch=own_lunch,
         extra_occupied=extra_occupied,
         extra_occupied_options=extra_occupied_options,
@@ -215,14 +208,16 @@ def _continues_open_presence(
     """
     if teacher_id not in presence_rules:
         return False
-    slots = slots_by_day.get(period.school_date.weekday(), ())
-    position = _slot_position_for_interval(slots, _local_interval(period))
+    interval = _local_interval(period)
+    booked = occupancy[("teacher", teacher_id, period.school_date)]
+    slots = day_timeline(slots_by_day.get(period.school_date.weekday(), ()), (*booked, interval))
+    position = _slot_position_for_interval(slots, interval)
     if position is None:
         return False
     return any(
         (other := _slot_position_for_interval(slots, row)) is not None
         and abs(other - position) == 1
-        for row in occupancy[("teacher", teacher_id, period.school_date)]
+        for row in booked
     )
 
 

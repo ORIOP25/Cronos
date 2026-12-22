@@ -16,6 +16,7 @@ from app.scheduler.domain.constraint_policy import (
     assess_room_eligibility,
 )
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
+from app.scheduler.domain.role_capacity import union_minutes
 from app.scheduler.domain.teacher_presence import (
     PresenceSlot,
     impossible_presence_teacher_ids,
@@ -490,11 +491,11 @@ def _hours_text(minutes: float) -> str:
 async def _weekly_availability_minutes(
     db: AsyncSession, organization_id: int, teacher_ids: set[int], timeslots: list[models.Timeslot]
 ) -> dict[int, float]:
-    """Aulas plus Adicionais minutes per week, averaging the two weeks when alternating."""
-    minutes_by_slot = {
-        slot.id: _minutes_of_day(slot.end_time) - _minutes_of_day(slot.start_time)
-        for slot in timeslots
-    }
+    """Aulas plus Adicionais minutes per week, averaging the two weeks when alternating.
+
+    Hours marked in two building grids at the same time count once.
+    """
+    slots_by_id = {slot.id: slot for slot in timeslots}
     alternating = set(
         await db.scalars(
             sa_select(models.Teacher.id).where(
@@ -506,15 +507,25 @@ async def _weekly_availability_minutes(
     )
     totals: dict[int, float] = dict.fromkeys(teacher_ids, 0.0)
     rows = await db.execute(
-        sa_select(models.Availability.teacher_id, models.Availability.timeslot_id).where(
+        sa_select(
+            models.Availability.teacher_id,
+            models.Availability.timeslot_id,
+            models.Availability.week,
+        ).where(
             models.Availability.organization_id == organization_id,
             models.Availability.teacher_id.in_(teacher_ids),
-            models.Availability.timeslot_id.in_(minutes_by_slot),
+            models.Availability.timeslot_id.in_(slots_by_id),
             models.Availability.score.in_((LESSONS_SCORE, ADDITIONAL_SCORE)),
         )
     )
-    for teacher_id, timeslot_id in rows.all():
-        totals[teacher_id] += minutes_by_slot[timeslot_id]
+    days: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
+    for teacher_id, timeslot_id, week in rows.all():
+        slot = slots_by_id[timeslot_id]
+        days.setdefault((teacher_id, week, slot.day_of_week), []).append(
+            (_minutes_of_day(slot.start_time), _minutes_of_day(slot.end_time))
+        )
+    for (teacher_id, _week, _weekday), intervals in days.items():
+        totals[teacher_id] += union_minutes(intervals)
     # Rows of both weeks were summed, so an alternating teacher's total is halved.
     return {tid: total / 2 if tid in alternating else total for tid, total in totals.items()}
 

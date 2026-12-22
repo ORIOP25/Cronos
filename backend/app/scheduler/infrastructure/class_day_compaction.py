@@ -23,6 +23,7 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     UnavailableResource,
     continuous_break_minutes,
+    day_timeline,
 )
 from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
 from app.scheduler.domain.capacity import available_rooms
@@ -314,8 +315,11 @@ class _Compaction:
             for start, end in self._intervals_after(TEACHER, teacher_id, lesson, new_interval)
         ]
         grid = tuple(
-            (_minutes(slot.start_local), _minutes(slot.end_local))
-            for slot in self._slots.get(school_date.weekday(), ())
+            slot.local_minutes
+            for slot in day_timeline(
+                self._slots.get(school_date.weekday(), ()),
+                ((row.start_minute, row.end_minute) for row in lessons),
+            )
         )
         return teacher_day_complies(
             lessons,

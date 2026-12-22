@@ -16,6 +16,7 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     UnavailableResource,
+    day_timeline,
     incomplete_class_ids,
 )
 from app.scheduler.domain.teacher_presence import break_minutes_in
@@ -233,6 +234,14 @@ def _gap_minutes(
             (slot for slot in grid_slots if slot.day_of_week == school_date.weekday()),
             key=lambda slot: (slot.start_local, slot.end_local),
         )
+        # Positions index every building's slots; measure them in the day's own timeline.
+        booked = {
+            slots[position].local_minutes for position in positions if 0 <= position < len(slots)
+        }
+        slots = day_timeline(slots, booked)
+        positions = {index for index, slot in enumerate(slots) if slot.local_minutes in booked}
+        if len(positions) < 2:
+            continue
         first, last = min(positions), max(positions)
         empty = [
             (

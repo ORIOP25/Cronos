@@ -24,6 +24,7 @@ from app.scheduler.domain.candidate_validation import (
     validate_candidate,
 )
 from app.scheduler.domain.serialization import period_to_dict
+from app.scheduler.infrastructure.jobs import enqueue_generation
 from app.scheduler.infrastructure.models import (
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
@@ -604,3 +605,58 @@ async def test_marks_in_one_building_generate_and_approve_with_different_hours(
     assert ValidationViolationCode.RESOURCE_UNAVAILABLE not in {
         violation.code for violation in report.violations
     }
+
+
+async def test_presence_of_marks_in_one_building_is_accepted_for_generation(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="s19-presence-admin",
+        clerk_org_id="s19-presence-org",
+        module_minutes=120,
+    )
+    organization_id = seed.organization.id
+    polo = await _first_building(db_session, organization_id)
+    sede = await _add_building(db_session, organization_id, name="Sede", code="SD")
+    await _active_grid(
+        db_session,
+        organization_id,
+        polo.id,
+        [(0, time(hour), time(hour + 1)) for hour in (9, 10, 11)],
+    )
+    await _active_grid(
+        db_session,
+        organization_id,
+        sede.id,
+        [(0, time(hour, 30), time(hour + 1, 30)) for hour in (8, 9, 10)],
+    )
+    seed.class_.building_id = polo.id
+    seed.room.building_id = polo.id
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    teacher.minimum_presence_hours = 2
+    teacher.maximum_presence_gap_hours = 0
+    slot_ids = await db_session.scalars(
+        select(models.Timeslot.id)
+        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+        .where(
+            models.Timeslot.organization_id == organization_id,
+            models.GridVersion.building_id == polo.id,
+        )
+    )
+    db_session.add_all(
+        models.Availability(
+            organization_id=organization_id, teacher_id=teacher.id, timeslot_id=slot_id, score=2
+        )
+        for slot_id in slot_ids
+    )
+    await db_session.commit()
+
+    job = await enqueue_generation(
+        db_session,
+        organization_id,
+        idempotency_key="presence",
+        requested_by_membership_id=seed.membership.id,
+        now_utc=MOMENT,
+    )
+
+    assert job.job.status == "QUEUED"

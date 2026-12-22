@@ -16,7 +16,7 @@ prove it, and the evidence marks the contiguous certified prefix.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from time import monotonic
@@ -1279,6 +1279,38 @@ def _teacher_presence_occupancy(state: _ScopeState):
     return editable, protected
 
 
+def _gap_positions(slots: Sequence[GridSlot], used: Iterable[int]) -> dict[int, tuple[int, ...]]:
+    """Positions that can be a gap of a resource day, with the positions filling each one.
+
+    ``slots`` holds every building's slots; ``used`` the positions the day may
+    occupy. Inside one building only its positions count. ponytail: a day that
+    may use two buildings ignores hours overlapping a counted or occupied one, so
+    it can miss part of a travel gap; the validator still checks the result.
+    """
+    if len({slot.building_id for slot in slots}) < 2:
+        return {position: (position,) for position in range(len(slots))}
+    used = set(used)
+    buildings = {slots[position].building_id for position in used}
+    home = buildings if len(buildings) == 1 else None
+    counted: dict[int, tuple[int, ...]] = {}
+    end = -1
+    for position, slot in enumerate(slots):
+        start, stop = slot.local_minutes
+        if (home and slot.building_id not in home) or start < end:
+            continue
+        end = stop
+        counted[position] = tuple(
+            other
+            for other, row in enumerate(slots)
+            if row.local_minutes[0] < stop and start < row.local_minutes[1]
+        )
+    return counted
+
+
+def _filled(model: Any, name: str, occupied: Sequence[Any]) -> Any:
+    return occupied[0] if len(occupied) == 1 else _or_expressions(model, name, list(occupied))
+
+
 def _add_presence_segment(
     state: _ScopeState,
     rule: Any,
@@ -1330,7 +1362,10 @@ def _add_presence_segment(
         active
     )
     gap_terms: list[Any] = []
+    counted = _gap_positions(slots, [*editable, *protected])
     for index in range(1, len(positions) - 1):
+        if positions[index] not in counted:
+            continue
         before = _or_expressions(model, f"before_{tag}_{positions[index]}", occupied[:index])
         after = _or_expressions(model, f"after_{tag}_{positions[index]}", occupied[index + 1 :])
         if (type(before) is int and before == 0) or (type(after) is int and after == 0):
@@ -1341,7 +1376,11 @@ def _add_presence_segment(
         )
         if gap_minutes <= 0:
             continue
-        current = occupied[index]
+        current = _filled(
+            model,
+            f"fill_{tag}_{positions[index]}",
+            [occupied[positions.index(p)] for p in counted[positions[index]] if p in positions],
+        )
         gap = model.NewBoolVar(f"gap_{tag}_{positions[index]}")
         model.Add(gap <= before)
         model.Add(gap <= after)
@@ -1610,7 +1649,10 @@ def _resource_gap_terms(state, kind, resource_id, school_date, by_position):
         if kind == "teacher"
         else ()
     )
+    counted = _gap_positions(slots, by_position)
     for position in range(1, len(slots) - 1):
+        if position not in counted:
+            continue
         prefix = f"{kind}_{resource_id}_{school_date.isoformat()}_{position}"
         before = _or_expressions(model, f"{prefix}_before", occupancies[:position])
         after = _or_expressions(model, f"{prefix}_after", occupancies[position + 1 :])
@@ -1622,7 +1664,9 @@ def _resource_gap_terms(state, kind, resource_id, school_date, by_position):
         )
         if gap_minutes <= 0:
             continue
-        occupied = occupancies[position]
+        occupied = _filled(
+            model, f"{prefix}_fill", [occupancies[other] for other in counted[position]]
+        )
         gap = model.NewBoolVar(f"{prefix}_gap")
         model.Add(gap <= before)
         model.Add(gap <= after)

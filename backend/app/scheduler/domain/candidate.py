@@ -8,7 +8,7 @@ philosophy-free data only; no clock, database, solver or environment access.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -526,6 +526,10 @@ class GridSlot:
     def duration_minutes(self) -> int:
         return _minute_of_day(self.end_local) - _minute_of_day(self.start_local)
 
+    @property
+    def local_minutes(self) -> tuple[int, int]:
+        return _minute_of_day(self.start_local), _minute_of_day(self.end_local)
+
     def matches(self, period: Period) -> bool:
         return (
             self.day_of_week == period.school_date.weekday()
@@ -537,6 +541,35 @@ class GridSlot:
                 or self.building_id == period.building_id
             )
         )
+
+
+def day_timeline(
+    slots: Sequence[GridSlot], occupied: Iterable[tuple[int, int]]
+) -> Sequence[GridSlot]:
+    """The hours one resource day follows, out of the weekday slots of every building.
+
+    Gaps and neighbours are only meaningful inside one timeline: the slots of the
+    building that holds all the ``occupied`` local-minute intervals (of the
+    buildings they touch when none does), without overlapping hours. Slots of one
+    building are returned unchanged.
+    """
+    hours: dict[int | None, set[tuple[int, int]]] = {}
+    for slot in slots:
+        hours.setdefault(slot.building_id, set()).add(slot.local_minutes)
+    if len(hours) < 2:
+        return slots
+    taken = set(occupied)
+    home = [building for building, rows in hours.items() if taken <= rows][:1]
+    used = home or [building for building, rows in hours.items() if taken & rows]
+    kept: list[GridSlot] = []
+    for slot in sorted(
+        (slot for slot in slots if slot.building_id in used),
+        key=lambda slot: (slot.local_minutes not in taken, slot.local_minutes),
+    ):
+        start, end = slot.local_minutes
+        if all(end <= other.local_minutes[0] or other.local_minutes[1] <= start for other in kept):
+            kept.append(slot)
+    return sorted(kept, key=lambda slot: slot.local_minutes)
 
 
 class UnavailableResource(StrEnum):

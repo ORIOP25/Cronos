@@ -17,6 +17,7 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     PlanningSnapshot,
     UnavailableResource,
+    day_timeline,
 )
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.quality import lunch_minutes_in
@@ -127,7 +128,8 @@ def _gap_minutes(
     own_lunch: Sequence[tuple[int, int]] = (),
 ) -> int:
     """Free minutes between the first and last lesson: empty grid slots minus lunch."""
-    grid = [_grid_interval(slot) for slot in slots]
+    intervals = tuple(intervals)
+    grid = [_grid_interval(slot) for slot in day_timeline(slots, intervals)]
     positions = {interval: index for index, interval in enumerate(grid)}
     occupied = {positions[interval] for interval in intervals if interval in positions}
     if len(occupied) < 2:
@@ -158,7 +160,7 @@ def _gap_option_measure(
     removed = _gap_minutes(intervals, slots, lunch_rule, own_lunch) - _gap_minutes(
         (*intervals, interval), slots, lunch_rule, own_lunch
     )
-    grid = [_grid_interval(slot) for slot in slots]
+    grid = [_grid_interval(slot) for slot in day_timeline(slots, (*intervals, interval))]
     position = grid.index(interval) if interval in grid else None
     continues = position is not None and any(
         neighbour in intervals

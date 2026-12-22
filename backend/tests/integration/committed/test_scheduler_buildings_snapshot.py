@@ -28,7 +28,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonSliceV1,
 )
 from app.scheduler.infrastructure.snapshot import load_snapshot
-from app.services.preflight_service import PreflightService
+from app.services.preflight_service import PreflightService, _weekly_availability_minutes
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.scheduler_v1 import (
     MOMENT,
@@ -1135,3 +1135,38 @@ async def test_f3_i08_single_building_without_overrides_keeps_legacy_shape(db_se
     assert all(slot.building_id is None for slot in snapshot.grid_slots)
     assert all(period.building_id is None for period in bundle.periods)
     assert bundle.digest == "0eed5724bea7c7b3ea08b56c0a9d6b4878dadfb21ebf9772f850c5304eba5270"
+
+
+async def test_weekly_availability_counts_an_hour_of_two_buildings_once(db_session):
+    seed = await seed_generatable_school(
+        db_session, clerk_user_id="s19-union-admin", clerk_org_id="s19-union-org"
+    )
+    polo = await _first_building(db_session, seed.organization.id)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, polo.id, [(0, time(9), time(10))])
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(8, 30), time(9, 30))])
+    slots = list(
+        await db_session.scalars(
+            select(models.Timeslot).where(
+                models.Timeslot.organization_id == seed.organization.id,
+                models.Timeslot.grid_version_id.is_not(None),
+            )
+        )
+    )
+    teacher_id = seed.assignment.teacher_id
+    db_session.add_all(
+        models.Availability(
+            organization_id=seed.organization.id,
+            teacher_id=teacher_id,
+            timeslot_id=slot.id,
+            score=2,
+        )
+        for slot in slots
+    )
+    await db_session.commit()
+
+    minutes = await _weekly_availability_minutes(
+        db_session, seed.organization.id, {teacher_id}, slots
+    )
+
+    assert minutes == {teacher_id: 90}
