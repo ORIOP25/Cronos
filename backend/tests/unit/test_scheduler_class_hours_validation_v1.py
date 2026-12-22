@@ -534,3 +534,14 @@ def test_the_short_day_is_the_cause_only_when_the_missing_hours_cannot_fill_a_da
     )
 
     assert unplaced_cause_map(snapshot, candidate, periods) == {(10, 10): cause}
+
+
+def test_the_day_that_the_missing_hours_fill_keeps_the_hours_already_given() -> None:
+    # One hour is given on Monday morning. Three afternoon hours alone would make a
+    # full day, but with the given hour they always leave a morning of one hour.
+    given = _lessons((10, MONDAY, (0,)))
+    rules = ClassHourRules(short_day=SHORT)
+    snapshot, candidate, _ = _unplaced(given, rules, minutes=180, lunch_rule=LUNCH)
+    periods = tuple(_period(MONDAY, 1, FIRST_GRID[index][0]) for index in (0, 4, 5, 6, 7))
+
+    assert unplaced_cause_map(snapshot, candidate, periods) == {(10, 10): DiagnosisCode.SHORT_DAY}

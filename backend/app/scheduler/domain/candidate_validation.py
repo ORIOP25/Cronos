@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
+from itertools import combinations
 
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
@@ -32,6 +33,7 @@ from app.scheduler.domain.class_day_shape import (
     DayShape,
     Interval,
     compliant_day_possible,
+    day_complies,
     day_reasons,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
@@ -1097,13 +1099,13 @@ def missing_hours_fill_day(
     day = free[0].school_date
     shape, slots = class_day_shape(snapshot, class_id, day)
     given = [_interval(lesson) for lesson in lessons]
-    most = missing_minutes + sum(end - start for start, end in given)
-    if shape.max_day is None or shape.max_day > most:
-        shape = replace(shape, max_day=most)
-    possible = given + [
-        (_local_minutes(row.start_local), _local_minutes(row.end_local)) for row in free
-    ]
-    return compliant_day_possible(possible, slots, shape)
+    hours = [(_local_minutes(row.start_local), _local_minutes(row.end_local)) for row in free]
+    return any(
+        sum(end - start for start, end in extra) <= missing_minutes
+        and day_complies([*given, *extra], slots, shape)
+        for size in range(1, len(hours) + 1)
+        for extra in combinations(hours, size)
+    )
 
 
 def accepted_short_days(

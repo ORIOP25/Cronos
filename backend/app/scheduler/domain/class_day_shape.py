@@ -144,6 +144,15 @@ def day_reasons(
     return () if complies else (DayReason.SHORT_DAY,)
 
 
+def day_complies(intervals: Sequence[Interval], slots: Sequence[Interval], shape: DayShape) -> bool:
+    """True when the day keeps the cap, a free lunch and the shape."""
+    return (
+        within_minutes(intervals, shape.max_day)
+        and bool(shape.turns or not shape.lunch or _lunch_breaks(intervals, shape.lunch))
+        and not day_reasons(intervals, slots, shape)
+    )
+
+
 def _nearest(side: Sequence[Interval], minutes: int) -> list[Interval]:
     """The first hours of ``side``, ordered from the lunch outwards, that reach ``minutes``."""
     chosen: list[Interval] = []
@@ -164,13 +173,6 @@ def compliant_day_possible(
     lengths the nearest hours may pass the cap where others fit, so it then
     looks at every subset.
     """
-
-    def complies(day: Sequence[Interval]) -> bool:
-        return (
-            within_minutes(day, shape.max_day)
-            and bool(shape.turns or not shape.lunch or _lunch_breaks(day, shape.lunch))
-            and not day_reasons(day, slots, shape)
-        )
 
     hours = sorted(possible)
     short = shape.short_day
@@ -194,12 +196,12 @@ def compliant_day_possible(
             _nearest(after, single),
             _nearest(before, each) + _nearest(after, each),
         ]
-        if any(attempt and complies(attempt) for attempt in attempts):
+        if any(attempt and day_complies(attempt, slots, shape) for attempt in attempts):
             return True
     if len({end - start for start, end in hours}) < 2:
         return False
     return any(
-        complies(subset)
+        day_complies(subset, slots, shape)
         for size in range(1, len(hours) + 1)
         for subset in combinations(hours, size)
     )
