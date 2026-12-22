@@ -268,6 +268,10 @@ A building with classes, rooms, class building days, a grid version or future le
 
 The **Horas das turmas** tab of `/config` holds the daily and weekly class limits, the **Evitar dias curtos** switch with its three minimums, and up to two lunch turns per building. The screen shows hours; the API stores minutes. An empty limit means no limit. A building without turns keeps the school's lunch window. One **Guardar** replaces the whole configuration through the [class hours endpoint](../05_backend_api/API_REFERENCE.md#class-hours).
 
+- A school that completes Foundation starts with 7 hours per day and 35 per week, short days off and no lunch turns ([`foundation_service.py`](../../backend/app/services/foundation_service.py)). Other schools have no limit until they set one.
+- The minimum in each part counts twice against the daily limit, because it applies to the morning and to the afternoon.
+- The pending proposal lists the accepted short days under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
+
 ## Cargos e reuniões
 
 The **Cargos e reuniões** tab of `/config` holds role types, role settings and meetings.
