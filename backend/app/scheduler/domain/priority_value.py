@@ -14,6 +14,7 @@ from app.scheduler.domain.calendar import Period, grid_dates
 from app.scheduler.domain.candidate import (
     Assignment,
     GridSlot,
+    LessonInterval,
     LunchRule,
     PlanningSnapshot,
     UnavailableResource,
@@ -107,11 +108,8 @@ class WeeklyHistory:
         return self._teaching_days[key]
 
 
-def _local_interval(period: Period) -> tuple[int, int]:
-    return (
-        period.start_local.hour * 60 + period.start_local.minute,
-        period.end_local.hour * 60 + period.end_local.minute,
-    )
+def _local_interval(period: Period) -> LessonInterval:
+    return LessonInterval.of(period)
 
 
 def _grid_interval(slot: GridSlot) -> tuple[int, int]:

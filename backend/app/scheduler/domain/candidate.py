@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from types import MappingProxyType
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -543,33 +544,129 @@ class GridSlot:
         )
 
 
+class LessonInterval(tuple):
+    """(start, end) local minutes of a booked lesson that remembers its building.
+
+    It equals and hashes as the plain pair, so slot matching ignores the building.
+    """
+
+    building_id: int | None
+
+    def __new__(cls, start: int, end: int, building_id: int | None = None) -> LessonInterval:
+        interval = super().__new__(cls, (start, end))
+        interval.building_id = building_id
+        return interval
+
+    def __getnewargs__(self) -> tuple[int, int, int | None]:
+        return (*self, self.building_id)
+
+    @classmethod
+    def of(cls, period: Period) -> LessonInterval:
+        return cls(
+            _minute_of_day(period.start_local),
+            _minute_of_day(period.end_local),
+            period.building_id,
+        )
+
+
+def _building_order(building_id: int | None) -> int:
+    return building_id or 0
+
+
+class DayGrid(tuple):
+    """The slots of one weekday in time order.
+
+    ``hours`` holds each building's local-minute intervals, and is ``None`` when
+    there is only one building, the case that needs no work.
+    """
+
+    hours: Mapping[int | None, set[tuple[int, int]]] | None
+
+    def __new__(cls, slots: Iterable[GridSlot] = ()) -> DayGrid:
+        grid = super().__new__(
+            cls,
+            sorted(
+                slots,
+                key=lambda slot: (
+                    slot.start_local,
+                    slot.end_local,
+                    _building_order(slot.building_id),
+                ),
+            ),
+        )
+        hours: dict[int | None, set[tuple[int, int]]] = {}
+        for slot in grid:
+            hours.setdefault(slot.building_id, set()).add(slot.local_minutes)
+        grid.hours = hours if len(hours) > 1 else None
+        return grid
+
+    def __getnewargs__(self) -> tuple[tuple[GridSlot, ...]]:
+        return (tuple(self),)
+
+
+def _day_buildings(
+    hours: Mapping[int | None, set[tuple[int, int]]], lessons: Sequence[tuple[int, int]]
+) -> set[int | None]:
+    """The buildings of the lessons; minutes decide only for a lesson without one."""
+    order = sorted(hours, key=_building_order)
+    used = {
+        row.building_id
+        for row in lessons
+        if isinstance(row, LessonInterval) and row.building_id in hours
+    }
+    loose = {
+        tuple(row)
+        for row in lessons
+        if getattr(row, "building_id", None) not in hours
+        and not any(tuple(row) in hours[building] for building in used)
+    }
+    if loose:
+        whole = [building for building in order if loose <= hours[building]][:1]
+        used.update(
+            whole
+            or [
+                building
+                for interval in loose
+                for building in [row for row in order if interval in hours[row]][:1]
+            ]
+        )
+    return used or {order[0]}
+
+
 def day_timeline(
     slots: Sequence[GridSlot], occupied: Iterable[tuple[int, int]]
 ) -> Sequence[GridSlot]:
     """The hours one resource day follows, out of the weekday slots of every building.
 
-    Gaps and neighbours are only meaningful inside one timeline: the slots of the
-    building that holds all the ``occupied`` local-minute intervals (of the
-    buildings they touch when none does), without overlapping hours. Slots of one
-    building are returned unchanged.
+    A day in one building follows that building's slots. A travel day, with
+    lessons in two buildings, follows its lessons plus every hour of either
+    building that no lesson overlaps, shared time counted once. So a break that
+    only the other building teaches through is no gap.
     """
-    hours: dict[int | None, set[tuple[int, int]]] = {}
-    for slot in slots:
-        hours.setdefault(slot.building_id, set()).add(slot.local_minutes)
-    if len(hours) < 2:
-        return slots
-    taken = set(occupied)
-    home = [building for building, rows in hours.items() if taken <= rows][:1]
-    used = home or [building for building, rows in hours.items() if taken & rows]
-    kept: list[GridSlot] = []
-    for slot in sorted(
-        (slot for slot in slots if slot.building_id in used),
-        key=lambda slot: (slot.local_minutes not in taken, slot.local_minutes),
-    ):
-        start, end = slot.local_minutes
-        if all(end <= other.local_minutes[0] or other.local_minutes[1] <= start for other in kept):
-            kept.append(slot)
-    return sorted(kept, key=lambda slot: slot.local_minutes)
+    grid = slots if type(slots) is DayGrid else DayGrid(slots)
+    if grid.hours is None:
+        return grid
+    lessons = tuple(occupied)
+    used = _day_buildings(grid.hours, lessons)
+    taught = [slot for slot in grid if slot.building_id in used]
+    if len(used) == 1:
+        return taught
+    busy = {tuple(row) for row in lessons}
+    holes = [
+        (start, end)
+        for start, end in (slot.local_minutes for slot in taught)
+        if not any(left < end and start < right for left, right in busy)
+    ]
+    marks = sorted({minute for interval in holes for minute in interval})
+    free = {
+        (start, end)
+        for start, end in pairwise(marks)
+        if any(left <= start and end <= right for left, right in holes)
+    }
+    return [
+        GridSlot(grid[0].day_of_week, time(*divmod(start, 60)), time(*divmod(end, 60)))
+        for start, end in sorted(busy | free)
+    ]
 
 
 class UnavailableResource(StrEnum):
@@ -1015,6 +1112,19 @@ class PlanningSnapshot:
             "_grid_intervals_by_weekday",
             MappingProxyType({key: tuple(rows) for key, rows in slots_by_weekday.items()}),
         )
+        object.__setattr__(
+            self,
+            "_day_grids",
+            MappingProxyType(
+                {
+                    day: DayGrid(slot for slot in self.grid_slots if slot.day_of_week == day)
+                    for day in slots_by_weekday
+                }
+            ),
+        )
+
+    def day_grid(self, weekday: int) -> DayGrid:
+        return self._day_grids.get(weekday) or DayGrid()
 
     @property
     def grid_weekdays(self) -> frozenset[int]:

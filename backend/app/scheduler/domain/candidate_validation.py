@@ -17,7 +17,7 @@ from enum import StrEnum
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
-    GridSlot,
+    LessonInterval,
     PlanningSnapshot,
     ScheduledLesson,
     UnavailableResource,
@@ -433,9 +433,6 @@ def _check_teacher_presence(
         if teacher_id not in rules:
             continue
         scheduled_by_teacher_day[(teacher_id, lesson.period.school_date)].append(lesson)
-    slots_by_weekday: dict[int, list[GridSlot]] = defaultdict(list)
-    for slot in snapshot.grid_slots:
-        slots_by_weekday[slot.day_of_week].append(slot)
     for (teacher_id, school_date), scheduled in sorted(
         scheduled_by_teacher_day.items(), key=lambda item: (item[0][0], item[0][1])
     ):
@@ -455,8 +452,8 @@ def _check_teacher_presence(
             grid_slots=[
                 slot.local_minutes
                 for slot in day_timeline(
-                    slots_by_weekday.get(school_date.weekday(), ()),
-                    ((row.start_minute, row.end_minute) for row in lessons),
+                    snapshot.day_grid(school_date.weekday()),
+                    (LessonInterval.of(lesson.period) for lesson in scheduled),
                 )
             ],
             own_lunch=snapshot.teacher_lunch_intervals(teacher_id, school_date),
