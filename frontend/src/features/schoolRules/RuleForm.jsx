@@ -306,7 +306,7 @@ export default function RuleForm({
         <div className="mt-3">
           <FeedbackBanner tone="warning">
             {lostTarget(rule)
-              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`
+              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Se só valia para uma turma, disciplina ou edifício, pode ter perdido esse limite. Reveja a quem se aplica antes de guardar.`
               : `A cópia deixa de fora destinatários arquivados: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`}
           </FeedbackBanner>
           <CFormCheck

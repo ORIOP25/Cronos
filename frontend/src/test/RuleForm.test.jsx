@@ -329,7 +329,7 @@ describe('RuleForm never widens a rule in silence', () => {
   ])('asks who it applies to before saving: %s', async (_, rule) => {
     const api = setupApi()
     renderForm({ rule })
-    expect(screen.getByText(/«Frase original»/)).toBeInTheDocument()
+    expect(screen.getByText(/«Frase original».*pode ter perdido esse limite/)).toBeInTheDocument()
     submit()
     expect(screen.getByText('Confirme a quem se aplica a regra.')).toBeInTheDocument()
     expect(api.writes).toHaveLength(0)
