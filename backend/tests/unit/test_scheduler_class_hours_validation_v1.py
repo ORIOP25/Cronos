@@ -78,6 +78,20 @@ def test_possible_day_matches_enumeration(seed: int) -> None:
     assert compliant_day_possible(possible, grid, shape) is expected
 
 
+def _keeps_lunch_free(day, window_start: int, window_end: int, minimum: int) -> bool:
+    return any(
+        all(end <= start or begin >= start + minimum for begin, end in day)
+        for start in range(window_start, window_end - minimum + 1)
+    )
+
+
+def test_a_day_without_a_free_lunch_is_not_possible() -> None:
+    shape = DayShape(lunch=(720, 840, 60), short_day=SHORT)
+    hours = ((690, 780), (790, 850), (1030, 1120))
+
+    assert not compliant_day_possible(hours, hours, shape)
+
+
 MIXED_GRID = ((540, 590), (600, 690), (700, 760), (860, 910), (925, 985), (1000, 1090))
 
 
@@ -92,7 +106,9 @@ def test_possible_day_matches_enumeration_with_lessons_of_different_lengths(seed
     )
     possible = tuple(sorted(random_.sample(MIXED_GRID, random_.randint(1, 6))))
     expected = any(
-        not day_reasons(list(subset), MIXED_GRID, shape) and within_minutes(subset, shape.max_day)
+        not day_reasons(list(subset), MIXED_GRID, shape)
+        and within_minutes(subset, shape.max_day)
+        and (shape.turns or not shape.lunch or _keeps_lunch_free(subset, *shape.lunch))
         for size in range(1, len(possible) + 1)
         for subset in combinations(possible, size)
     )
@@ -499,6 +515,9 @@ def test_unplaced_hours_name_the_class_rule_that_refuses_them(lessons, rules, ca
         # Monday is free and four hours make a full day: the short day refuses nothing.
         (240, range(8), DiagnosisCode.INSUFFICIENT_INTERSECTION),
         (120, range(8), DiagnosisCode.SHORT_DAY),
+        # Two hours before lunch and two after: only the four together make a full day.
+        (180, (1, 2, 4, 5), DiagnosisCode.SHORT_DAY),
+        (240, (1, 2, 4, 5), DiagnosisCode.INSUFFICIENT_INTERSECTION),
         # Four hours are missing, but no day has room for more than two of them.
         (240, (0, 1), DiagnosisCode.SHORT_DAY),
     ],

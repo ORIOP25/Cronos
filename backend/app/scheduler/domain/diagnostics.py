@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
+from functools import cache
 
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
@@ -551,6 +552,13 @@ def _refusing_class_rule(
         other = snapshot.assignment_for(entry.assignment_id)
         for class_id in other.class_ids if other else ():
             missing[class_id] += entry.minutes
+
+    @cache
+    def fills_day(class_id: int, day: date) -> bool:
+        return missing_hours_fill_day(
+            snapshot, class_id, days[(class_id, day)], free[day], missing[class_id]
+        )
+
     refusals: Counter[DiagnosisCode] = Counter()
     for period in (row for rows in free.values() for row in rows):
         day = period.school_date
@@ -571,10 +579,7 @@ def _refusing_class_rule(
             )
             # One hour alone is always short: it only refuses a day that the missing hours
             # cannot fill.
-            if row.code is not ValidationViolationCode.SHORT_DAY
-            or not missing_hours_fill_day(
-                snapshot, class_id, days[(class_id, day)], free[day], missing[class_id]
-            )
+            if row.code is not ValidationViolationCode.SHORT_DAY or not fills_day(class_id, day)
         ]
         if not codes:
             return None

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, time, timedelta
 from enum import StrEnum
 
@@ -1096,12 +1096,10 @@ def missing_hours_fill_day(
     """True when the class's missing hours can turn the day into one that is not short."""
     day = free[0].school_date
     shape, slots = class_day_shape(snapshot, class_id, day)
-    short = shape.short_day
     given = [_interval(lesson) for lesson in lessons]
-    if short and missing_minutes + sum(end - start for start, end in given) < min(
-        short.single, 2 * short.each
-    ):
-        return False
+    most = missing_minutes + sum(end - start for start, end in given)
+    if shape.max_day is None or shape.max_day > most:
+        shape = replace(shape, max_day=most)
     possible = given + [
         (_local_minutes(row.start_local), _local_minutes(row.end_local)) for row in free
     ]

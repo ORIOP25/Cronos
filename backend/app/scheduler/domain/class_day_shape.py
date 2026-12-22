@@ -166,7 +166,11 @@ def compliant_day_possible(
     """
 
     def complies(day: Sequence[Interval]) -> bool:
-        return within_minutes(day, shape.max_day) and not day_reasons(day, slots, shape)
+        return (
+            within_minutes(day, shape.max_day)
+            and bool(shape.turns or not shape.lunch or _lunch_breaks(day, shape.lunch))
+            and not day_reasons(day, slots, shape)
+        )
 
     hours = sorted(possible)
     short = shape.short_day
