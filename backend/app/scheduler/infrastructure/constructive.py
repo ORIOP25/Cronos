@@ -79,6 +79,7 @@ from app.scheduler.domain.priority_value import (
 )
 from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
     option_building,
     teacher_day_lunch_complies,
@@ -625,6 +626,7 @@ class _ConstructionPass:
         self.initialize_weekly_reference()
         self.initialize_identities()
         self.class_gate = ClassHourGate.of(snapshot)
+        self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.initialize_protected()
         self.initialize_precedence()
 
@@ -847,6 +849,10 @@ class _ConstructionPass:
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
+        if self.teacher_weeks is not None:
+            self.teacher_weeks.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes
+            )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
             period.duration_minutes
         )
@@ -956,6 +962,17 @@ class _ConstructionPass:
                     used += sum(row.duration_minutes for row in rows)
             if used + period.duration_minutes > cap:
                 return ()
+        if self.teacher_weeks is not None and self.teacher_weeks.refusing(
+            assignment.teacher_id,
+            assignment.class_ids,
+            school_date,
+            period.duration_minutes,
+            [
+                (row.class_ids, later.school_date, later.duration_minutes)
+                for row, later, _ in (self.preview_booked if pending else ())
+            ],
+        ):
+            return ()
         gate = self.class_gate
         lunch_keys = class_keys
         if gate is not None:
@@ -1193,6 +1210,12 @@ class _ConstructionPass:
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused, False
 
+    def wants(self, assignment, period) -> bool:
+        """A teacher week minimum goes first, as an order only (W11)."""
+        return self.teacher_weeks is not None and self.teacher_weeks.wants(
+            assignment.teacher_id, assignment.class_ids, period.school_date
+        )
+
     def rooms_for_option(self, assignment, period, signature):
         preferred = self.weekly_preferred(assignment, signature)
         preferred_room = (
@@ -1233,6 +1256,8 @@ class _ConstructionPass:
                 options.append((assignment, admitted))
         if scores is not None:
             self.sort_weighted_options(options, scores)
+        if self.teacher_weeks is not None:
+            options.sort(key=lambda row: not self.wants(row[0], period))
         return options, scores
 
     def place_period(self, period, options, scores):
@@ -1327,7 +1352,9 @@ class _ConstructionPass:
     def weighted_rooms(self, assignment, period, rooms, scores):
         """Admit rooms using necessity, scarcity, school values and pass policy."""
         identity = assignment.assignment_id
-        necessary = self._ledger.is_necessary(assignment, period, evitar_kinds=self.evitar_kinds)
+        necessary = self.wants(assignment, period) or self._ledger.is_necessary(
+            assignment, period, evitar_kinds=self.evitar_kinds
+        )
         urgency = self._ledger.urgency(assignment, period)
         allowed_rooms = []
         credit = min(self.remaining[identity], period.duration_minutes)

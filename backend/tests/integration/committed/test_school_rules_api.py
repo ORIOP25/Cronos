@@ -13,9 +13,11 @@ from sqlalchemy import delete, event, func, select
 
 from app import models
 from app.config import settings
+from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonV1
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
+from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import school_rule_service
 from app.services.preflight_service import PreflightService
 from app.services.progression_service import _rule_dated_slots, get_progression
@@ -106,7 +108,7 @@ async def _lesson_rows(db_session):
 
 
 async def _insert_teacher_hours(db_session, seed, minutes: int) -> models.SchoolRule:
-    """The API does not accept this kind yet."""
+    """Inserted directly, so that a test can use a value the API would not create."""
     rule = models.SchoolRule(
         organization_id=seed.organization.id,
         kind="TEACHER_HOURS",
@@ -217,6 +219,35 @@ async def test_the_list_uses_the_same_number_of_queries_for_any_number_of_rules(
     assert await count() == with_one > 0
 
 
+async def test_teacher_limit_rules_created_through_the_api_reach_the_snapshot(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "teacher_limits")
+    teacher_id = seed.assignment.teacher_id
+    teacher = ("teacher", teacher_id)
+    for kind, params in (
+        ("TEACHER_HOURS", {"max_minutes": 600}),
+        ("TEACHER_DAYS", {"max_days": 3}),
+        ("ROLE_MARGIN", {"margin_percent": 100}),
+    ):
+        await _create(async_client, headers, teacher, kind=kind, params=params)
+
+    rules = (
+        await load_snapshot(
+            db_session,
+            seed.organization.id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2030, 9, 1, tzinfo=UTC),
+            school_year_id=seed.year.id,
+        )
+    ).snapshot.school_rules
+
+    assert {limit.max_minutes for limit in rules.teacher_limits} == {600, None}
+    assert {limit.max_days for limit in rules.teacher_limits} == {None, 3}
+    assert {limit.teacher_id for limit in rules.teacher_limits} == {teacher_id}
+    assert {(row.teacher_id, row.percent) for row in rules.role_margins} == {(teacher_id, 100)}
+
+
 async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_client, db_session):
     seed, headers = await _school(db_session, "codes")
     teacher = ("teacher", seed.assignment.teacher_id)
@@ -225,8 +256,8 @@ async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_clien
         response = await async_client.post(API, headers=headers, json=payload)
         return response.status_code, response.json()["detail"]["code"]
 
-    hours = _payload(teacher, kind="TEACHER_HOURS", params={"min_minutes": 60})
-    assert await code(hours) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
+    limit = _payload(teacher, kind="MAX_SIMULTANEOUS", params={"max_lessons": 1})
+    assert await code(limit) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
     assert await code(_payload(teacher, start_time="10:00:00", end_time="09:00:00")) == (
         422,
         "SCHOOL_RULE_TIME_RANGE_INVALID",
