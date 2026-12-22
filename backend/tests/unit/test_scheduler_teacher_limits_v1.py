@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.scheduler.application import publishing
+from app.scheduler.domain import diagnostics
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -35,7 +37,9 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     TargetKind,
     TargetRole,
+    TeachingDay,
     proportional_minutes,
+    rule_conflicts,
     rule_sentence,
 )
 from app.scheduler.domain.teacher_limits import remaining_limits
@@ -495,3 +499,45 @@ def test_the_substitute_rounds_with_the_common_lesson_length_of_the_school() -> 
     exclusions = _teacher_limit_exclusions(context, SimpleNamespace(id=SHARED), lesson, [1])
 
     assert [row["code"] for row in exclusions] == ["school_rule"]
+
+
+@pytest.mark.parametrize(
+    ("minimum_classes", "maximum_classes", "maximum", "expected"),
+    [
+        ((), (), 360, 1),
+        ((1,), (), 360, 1),
+        ((), (1,), 360, 0),
+        ((1,), (2,), 360, 0),
+        ((), (), 720, 0),
+    ],
+)
+def test_a_minimum_above_another_rules_maximum_is_a_contradiction(
+    minimum_classes, maximum_classes, maximum, expected
+) -> None:
+    at_least = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720}, classes=minimum_classes)
+    at_most = _rule(
+        RuleKind.TEACHER_HOURS, {"max_minutes": maximum}, classes=maximum_classes, identity=8
+    )
+    days = [TeachingDay(day, {None: ((time(9), time(17)),)}) for day in WEEK]
+
+    assert len(rule_conflicts([at_least, at_most], days)) == expected
+
+
+def test_the_refusing_rules_are_looked_up_once_per_proposal(monkeypatch) -> None:
+    snapshot, periods = _school({1: [(SHARED, 10)]}, None, weeks=1)
+    snapshot = _with(snapshot, periods, _rule(RuleKind.TEACHER_HOURS, {"max_minutes": 120}))
+    candidate = _partial(snapshot, periods)
+    calls = []
+    real = diagnostics.unplaced_rule_sentences
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(diagnostics, "unplaced_rule_sentences", counted)
+    monkeypatch.setattr(publishing, "unplaced_rule_sentences", counted)
+
+    rows = publishing._partial_metrics(snapshot, candidate, periods, None)["unplaced"]
+
+    assert [row["cause_code"] for row in rows] == ["SCHOOL_RULE"]
+    assert len(calls) == 1
