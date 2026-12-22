@@ -841,6 +841,25 @@ def _check_role_capacity(
         )
 
 
+def day_rule_breaches(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson], day: date
+) -> set[tuple[ValidationViolationCode, str | None, int | None]]:
+    """The lunch, presence, travel and role cap breaches around one date."""
+    week = iso_week_of(day)
+    on_day = CandidateSchedule(tuple(row for row in lessons if row.period.school_date == day))
+    in_week = CandidateSchedule(
+        tuple(row for row in lessons if iso_week_of(row.period.school_date) == week)
+    )
+    violations: list[ValidationViolation] = []
+    _check_lunch(snapshot, on_day, violations)
+    _check_teacher_presence(snapshot, on_day, frozenset(), violations)
+    _check_travel(snapshot, on_day, violations)
+    _check_role_capacity(
+        snapshot, in_week, {row.assignment_id: row for row in snapshot.assignments}, violations
+    )
+    return {(row.code, row.resource_type, row.resource_id) for row in violations}
+
+
 def validate_candidate(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,

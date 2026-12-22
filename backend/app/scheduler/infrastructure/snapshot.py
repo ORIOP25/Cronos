@@ -10,7 +10,7 @@ injects ``school_today`` and ``now_utc``.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from functools import partial
@@ -59,6 +59,7 @@ from app.scheduler.domain.constraint_policy import (
     SchoolConstraintPolicy,
     assess_room_eligibility,
 )
+from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.grid_versions import (
     GridVersionRef,
@@ -376,6 +377,53 @@ async def load_snapshot(
     )
     class_ids_by_unit = {unit.unit_id: unit.class_ids for unit in unit_plan.units}
     accounting_classes = {row.id: row.class_id for row in assignments}
+    priority_levels = await db.scalar(
+        select(models.OrganizationSettings.schedule_priorities).where(
+            models.OrganizationSettings.organization_id == organization_id
+        )
+    )
+    # Everything but the published lessons: a day swap needs it to place them.
+    draft = partial(
+        PlanningSnapshot,
+        strategy=strategy,
+        origin=year.start_date,
+        preferred_end_date=year.preferred_end_date,
+        hard_end_date=year.hard_end_date,
+        timezone_name=year.timezone,
+        grid_slots=calendar.grid_slots,
+        assignments=domain_assignments,
+        executed_minutes=executed,
+        blocked_dates=calendar.blocked_dates,
+        class_blocked_dates=calendar.class_blocked_dates,
+        soft_unavailable=loaded.soft,
+        role_unavailable=loaded.roles,
+        protected_dates=protected_dates,
+        now_utc=now_utc,
+        open_debt_minutes=open_debt,
+        claim_assignments=claim_assignments,
+        claim_classes=claim_classes if joint_mode else {},
+        precedences=unit_plan.precedences,
+        active_version_id=active_version.id if active_version is not None else None,
+        lunch_rule=lunch_rule,
+        teacher_lunch_days=loaded.teacher_lunch_days,
+        teacher_lunch_blocks=loaded.teacher_lunch_blocks,
+        teacher_presence=teacher_presence,
+        home_rooms=home_rooms,
+        priority_weights=school_priority_weights(priority_levels),
+        authorized_after_preferred_class_ids=authorized_ids,
+        inactive_teacher_ids=inactive_teacher_ids,
+        class_building_ids=class_building_ids,
+        class_building_days=building_days,
+        room_building=room_building,
+        building_grid=building_grid,
+        travel_minutes=travel_minutes,
+        role_weeks_per_year=role_weeks_per_year,
+        role_margin_percent=role_margin_percent,
+        teacher_roles=loaded.teacher_roles,
+        protected_role_slots=loaded.protected_role_slots,
+        teacher_meetings=loaded.teacher_meetings,
+        school_rules=rule_effects.school_rules,
+    )
     (
         baseline_lessons,
         protected_lessons,
@@ -384,6 +432,7 @@ async def load_snapshot(
         history_unavailable,
         base_lesson_classes,
         uncredited_count,
+        relocated_from,
     ) = await _load_baseline(
         db,
         organization_id,
@@ -401,59 +450,19 @@ async def load_snapshot(
         calendar=calendar,
         unavailable=unavailable,
         school_rules=rule_effects.school_rules,
-    )
-    priority_levels = await db.scalar(
-        select(models.OrganizationSettings.schedule_priorities).where(
-            models.OrganizationSettings.organization_id == organization_id
-        )
+        draft=draft,
+        swaps=rule_effects.swaps,
     )
     try:
-        snapshot = PlanningSnapshot(
-            strategy=strategy,
-            origin=year.start_date,
-            preferred_end_date=year.preferred_end_date,
-            hard_end_date=year.hard_end_date,
-            timezone_name=year.timezone,
-            grid_slots=calendar.grid_slots,
-            assignments=domain_assignments,
-            executed_minutes=executed,
-            blocked_dates=calendar.blocked_dates,
-            class_blocked_dates=calendar.class_blocked_dates,
+        snapshot = draft(
             unavailable=(*unavailable, *history_unavailable),
-            soft_unavailable=loaded.soft,
-            role_unavailable=loaded.roles,
             protected_lessons=protected_lessons,
             baseline_lessons=baseline_lessons,
-            protected_dates=protected_dates,
-            now_utc=now_utc,
             reservations=tuple(row for row in reservations if row.claim_id in open_debt),
-            open_debt_minutes=open_debt,
-            claim_assignments=claim_assignments,
-            claim_classes=claim_classes if joint_mode else {},
-            precedences=unit_plan.precedences,
-            active_version_id=active_version.id if active_version is not None else None,
-            lunch_rule=lunch_rule,
-            teacher_lunch_days=loaded.teacher_lunch_days,
-            teacher_lunch_blocks=loaded.teacher_lunch_blocks,
-            teacher_presence=teacher_presence,
-            home_rooms=home_rooms,
-            priority_weights=school_priority_weights(priority_levels),
-            authorized_after_preferred_class_ids=authorized_ids,
             reserved_lesson_ids=frozenset(base_lesson_ids).difference(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
-            inactive_teacher_ids=inactive_teacher_ids,
-            class_building_ids=class_building_ids,
-            class_building_days=building_days,
-            room_building=room_building,
-            building_grid=building_grid,
-            travel_minutes=travel_minutes,
-            role_weeks_per_year=role_weeks_per_year,
-            role_margin_percent=role_margin_percent,
-            teacher_roles=loaded.teacher_roles,
-            protected_role_slots=loaded.protected_role_slots,
-            teacher_meetings=loaded.teacher_meetings,
-            school_rules=rule_effects.school_rules,
+            relocated_from=relocated_from,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -2156,6 +2165,8 @@ async def _load_baseline(
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
     school_rules: SchoolRuleSet | None,
+    draft: Callable[..., PlanningSnapshot] | None = None,
+    swaps: tuple[DaySwap, ...] = (),
 ) -> tuple[
     tuple[ScheduledLesson, ...],
     tuple[ScheduledLesson, ...],
@@ -2164,10 +2175,11 @@ async def _load_baseline(
     tuple[Unavailability, ...],
     Mapping[int, Mapping[int, int]],
     int,
+    Mapping[int, ScheduledLesson],
 ]:
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0
+        return (), (), (), empty, (), empty, 0, empty
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2203,6 +2215,7 @@ async def _load_baseline(
     )
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
+    relocated_from: dict[int, ScheduledLesson] = {}
     if assignments is not None and executed is not None:
         history, baseline, uncredited_count = await _split_version_history(
             db,
@@ -2237,16 +2250,28 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
-        baseline = _reproject_baseline(
-            _without_released_lessons(
+        keep = partial(
+            _without_released_lessons,
+            assignments=assignments,
+            now_utc=now_utc,
+            protected_dates=protected_dates,
+            calendar=calendar,
+            unavailable=unavailable,
+            school_rules=school_rules,
+        )
+        if swaps:
+            # Before the release: the lessons of the old date move instead of leaving.
+            moves = relocate_swapped_lessons(
+                draft(unavailable=(*unavailable, *history_unavailable)),
                 baseline,
-                assignments,
-                now_utc=now_utc,
-                protected_dates=protected_dates,
-                calendar=calendar,
-                unavailable=unavailable,
-                school_rules=school_rules,
-            ),
+                keep(baseline),
+                swaps,
+                calendar.periods,
+            )
+            relocated_from = {row.lesson_id: row for row in baseline if row.lesson_id in moves}
+            baseline = tuple(moves.get(row.lesson_id, row) for row in baseline)
+        baseline = _reproject_baseline(
+            keep(baseline),
             assignments,
             executed,
             now_utc=now_utc,
@@ -2283,6 +2308,7 @@ async def _load_baseline(
         tuple(history_unavailable),
         version_lessons.db_ids_by_identity_class,
         uncredited_count,
+        MappingProxyType(relocated_from),
     )
 
 

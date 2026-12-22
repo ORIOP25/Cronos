@@ -19,8 +19,11 @@ from app.scheduler.infrastructure.models import (
     CurricularRequirement,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
+    SchedulerProposalV1,
 )
 from app.scheduler.infrastructure.operations import record_lesson_log
+from app.scheduler.infrastructure.proposals import approve_proposal
+from app.scheduler.infrastructure.queries import current_proposal, proposal_diff
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
@@ -31,6 +34,7 @@ from tests._support.scheduler_v1 import (
     add_version,
     seed_generatable_school,
 )
+from tests.integration.committed.test_partial_proposal_lifecycle import _enqueue, _run_worker
 from tests.integration.committed.test_scheduler_buildings_snapshot import (
     _active_grid,
     _add_building,
@@ -84,16 +88,14 @@ async def _load(db_session, seed, *, strategy=SchedulingStrategy.ADAPTIVE_RECOVE
     )
 
 
-async def _published_school(db_session, suffix: str):
-    """One lesson already given and two inside the stability window."""
-    seed = await _school(db_session, suffix, module_minutes=300)
-    version = await add_version(db_session, seed, approved_at=NOW)
-    for key, school_date in enumerate((PAST, FIRST, SECOND), start=101):
+async def _publish(db_session, seed, version, lessons: dict[str, tuple[date, int]]):
+    """Each stable key maps to its date and its position in the module."""
+    for stable_key, (school_date, position) in lessons.items():
         lesson = await add_lesson(
             db_session,
             seed,
             version,
-            stable_key=str(key),
+            stable_key=stable_key,
             school_date=school_date,
             start=datetime.combine(school_date, time(8), tzinfo=UTC),
             end=datetime.combine(school_date, time(8, 50), tzinfo=UTC),
@@ -104,10 +106,19 @@ async def _published_school(db_session, suffix: str):
                 school_year_id=seed.year.id,
                 lesson_id=lesson.id,
                 module_id=seed.module.id,
-                offset_minutes=(key - 101) * 50,
+                offset_minutes=position * 50,
                 minutes=50,
             )
         )
+
+
+async def _published_school(db_session, suffix: str):
+    """One lesson already given and two inside the stability window."""
+    seed = await _school(db_session, suffix, module_minutes=300)
+    version = await add_version(db_session, seed, approved_at=NOW)
+    await _publish(
+        db_session, seed, version, {"101": (PAST, 0), "102": (FIRST, 1), "103": (SECOND, 2)}
+    )
     await db_session.commit()
     return seed
 
@@ -702,3 +713,76 @@ async def test_a_rule_that_reaches_one_class_excludes_the_joint_substitute(db_se
     ):
         codes = await _codes_under(db_session, seed, joint, targets, dates=[MONDAY_14], **fields)
         assert codes == [{"school_rule"}]
+
+
+# ------------------------------------------------------------------ day swap inside the window
+
+
+async def test_a_day_swap_moves_the_published_lesson_through_update_and_approval(
+    db_session, monkeypatch
+):
+    """W27: decision of 22 December 2026, with the window closed to everything else."""
+    seed = await _school(db_session, "swap_move", module_minutes=150)
+    organization_id = seed.organization.id
+    db_session.add(
+        models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=2,
+            start_time=time(9),
+            end_time=time(9, 50),
+        )
+    )
+    monday, tuesday, wednesday = date(2026, 9, 7), date(2026, 9, 8), date(2026, 9, 9)
+    version = await add_version(db_session, seed, approved_at=MOMENT)
+    await _publish(
+        db_session, seed, version, {"101": (monday, 0), "102": (tuesday, 1), "103": (MONDAY_21, 2)}
+    )
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await db_session.commit()
+    plain = await _load(db_session, seed, now=MOMENT)
+    rule = await _add_rule(
+        db_session,
+        organization_id,
+        [{"teacher_id": seed.assignment.teacher_id}],
+        status="OFF",
+        **_swap(monday, wednesday),
+    )
+    off = await _load(db_session, seed, now=MOMENT)
+    assert (off.digest, off.snapshot.relocated_from) == (plain.digest, {})
+
+    rule.status = "ACTIVE"
+    seed.state.input_revision += 1
+    seed.state.planning_revision += 1
+    await db_session.commit()
+    await _enqueue(db_session, seed, key="w27-swap", now=MOMENT)
+    await db_session.commit()
+    worker = await _run_worker(monkeypatch, now=MOMENT)
+    assert worker["processed"][0]["status"] == "SUCCEEDED", worker
+
+    proposal = await current_proposal(db_session, organization_id)
+    diff = await proposal_diff(db_session, organization_id, proposal["proposal_id"])
+    (moved,) = diff["physical"]
+    assert moved["change_type"] == "MOVED"
+    assert (moved["before"]["date"], moved["after"]["date"]) == (
+        monday.isoformat(),
+        wednesday.isoformat(),
+    )
+    assert diff["counts"]["moved"] == 1
+    metrics = (await db_session.get(SchedulerProposalV1, proposal["proposal_id"])).metrics_json
+    assert metrics["changed_lessons"] == 1
+    await approve_proposal(
+        db_session,
+        organization_id=organization_id,
+        proposal_id=proposal["proposal_id"],
+        decided_by_membership_id=seed.membership.id,
+        now_utc=MOMENT,
+    )
+
+    after = (await _load(db_session, seed, now=MOMENT)).snapshot
+    assert after.relocated_from == {}
+    assert sorted(row.period.school_date for row in after.baseline_lessons) == [
+        tuesday,
+        wednesday,
+        MONDAY_21,
+    ]

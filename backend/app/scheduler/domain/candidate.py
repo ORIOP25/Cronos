@@ -915,6 +915,9 @@ class PlanningSnapshot:
     teacher_meetings: tuple[TeacherMeeting, ...] = ()
     # Dated school rules the unavailability rows cannot carry (W04); None without any.
     school_rules: SchoolRuleSet | None = None
+    # Published lessons that a day swap moved, as they were (W27). Only the diff and
+    # the comparison with the published timetable read them; never part of the digest.
+    relocated_from: Mapping[int, ScheduledLesson] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
