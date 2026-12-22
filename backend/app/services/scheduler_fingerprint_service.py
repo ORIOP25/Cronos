@@ -17,12 +17,14 @@ from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
 )
+from app.scheduler.domain.school_rules import SchoolRule
 from app.scheduler.domain.serialization import (
     canonical_json,
     canonical_json_value,
     payload_digest,
 )
 from app.scheduler.infrastructure.models import SchedulerClassDeadlineAuthorization
+from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.services import grid_version_service
 
 
@@ -51,6 +53,24 @@ def _constraint_payload(row) -> dict:
         "day_of_week": row.day_of_week,
     }
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _rule_input(rule: SchoolRule) -> dict:
+    """What a school rule asks for; not who wrote it or when."""
+    return {
+        "kind": rule.kind,
+        "strength": rule.strength,
+        "starts_on": rule.starts_on,
+        "ends_on": rule.ends_on,
+        "weekdays": sorted(rule.weekdays),
+        "dates": sorted(rule.dates),
+        "repeat_weeks": rule.repeat_weeks,
+        "repeat_anchor": rule.repeat_anchor,
+        "start_time": rule.start_time,
+        "end_time": rule.end_time,
+        "params": dict(rule.params),
+        "targets": sorted((row.kind, row.id, row.role) for row in rule.targets),
+    }
 
 
 def _teacher_snapshot(row) -> dict:
@@ -1120,6 +1140,12 @@ class SchedulerFingerprintService:
                     row["participant_mode"],
                     tuple(row["teacher_ids"]),
                 ),
+            )
+
+        school_rules = await load_school_rules(self._db, organization_id)
+        if school_rules:
+            snapshot["school_rules"] = sorted(
+                (_rule_input(rule) for rule in school_rules), key=repr
             )
 
         return canonical_json_value(snapshot)

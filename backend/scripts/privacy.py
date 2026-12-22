@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, time
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -63,6 +63,8 @@ PRIVACY_TABLES = {
     "teacher_role_slot": "delete",
     "school_meeting": "delete",
     "school_meeting_teacher": "delete",
+    "school_rule": "delete",
+    "school_rule_target": "delete",
     "grid_version": "delete",
     "organization_grid_settings": "delete",
     "organization_membership": "delete",
@@ -120,7 +122,7 @@ SECRET_PARTS = ("secret", "token", "password", "api_key")
 
 
 def _json_value(value: Any) -> Any:
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     if isinstance(value, Enum):
         return value.value

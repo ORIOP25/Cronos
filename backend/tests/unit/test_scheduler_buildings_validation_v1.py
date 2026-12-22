@@ -918,6 +918,20 @@ def test_substitute_capacity_counts_a_teacher_constraint_in_every_building() -> 
         constraint_date_timeslots={},
         published_intervals_by_teacher={},
         block_intervals_by_teacher={},
+        school_rules=(),
+        has_buildings=True,
+        class_building_ids={},
+        class_building_days=(),
+        timeslot_keys={
+            1: (None, time(9), time(10)),
+            2: (None, time(8, 30), time(9, 30)),
+            3: (None, time(8, 30), time(9, 30)),
+        },
+        timeslot_by_key={
+            (None, 0, time(9), time(10)): 1,
+            (None, 0, time(8, 30), time(9, 30)): 2,
+            (None, 1, time(8, 30), time(9, 30)): 3,
+        },
     )
     hour = _period(tuesday, time(8, 30), time(9, 30))
 

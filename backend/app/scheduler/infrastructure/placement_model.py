@@ -211,6 +211,8 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
     Both constrain the same windows, so a changed rule must change the key.
     """
     result = salt
+    if snapshot.school_rules is not None:
+        result = f"{result}|school_rules:{snapshot.school_rules.cache_text()}"
     lunch = snapshot.lunch_rule
     if lunch is not None:
         result = (

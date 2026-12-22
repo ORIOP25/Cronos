@@ -29,7 +29,7 @@ from sqlalchemy import (
 from sqlalchemy import (
     Enum as SAEnum,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 from sqlalchemy.types import JSON
@@ -854,6 +854,163 @@ class SchoolMeetingTeacher(Base):
 
 # Modelo "Organization" (O Colégio)
 # Esta é a tabela "mãe" de quase todas as outras.
+_RULE_TARGET_COLUMNS = (
+    "teacher",
+    "class",
+    "subject",
+    "module",
+    "course",
+    "room",
+    "building",
+)
+
+
+def _rule_target_constraints() -> list:
+    """One tenant key and one delete index per kind of target."""
+    constraints: list = []
+    for kind in _RULE_TARGET_COLUMNS:
+        column = f"{kind}_id"
+        table = "school_building" if kind == "building" else kind
+        constraints.append(
+            ForeignKeyConstraint(
+                ["organization_id", column],
+                [f"{table}.organization_id", f"{table}.id"],
+                name=f"fk_school_rule_target_{kind}_org",
+                ondelete="CASCADE",
+            )
+        )
+        constraints.append(
+            Index(
+                f"ix_school_rule_target_{kind}",
+                "organization_id",
+                column,
+                postgresql_where=text(f"{column} IS NOT NULL"),
+            )
+        )
+    return constraints
+
+
+class SchoolRule(Base):
+    """A rule with dates written by the school (F4-D18..D26, W01)."""
+
+    __tablename__ = "school_rule"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_school_rule_organization"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    strength: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="ACTIVE", server_default=text("'ACTIVE'")
+    )
+    starts_on: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    ends_on: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    weekdays: Mapped[list[int] | None] = mapped_column(ARRAY(SmallInteger), nullable=True)
+    dates: Mapped[list[date_type] | None] = mapped_column(ARRAY(Date), nullable=True)
+    repeat_weeks: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    repeat_anchor: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    start_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    end_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    params: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    target_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    targets: Mapped[list["SchoolRuleTarget"]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, order_by="SchoolRuleTarget.id"
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "created_by_membership_id"],
+            ["organization_membership.organization_id", FK_MEMBERSHIP_ID],
+            name="fk_school_rule_created_by_membership_id_org",
+            ondelete="SET NULL (created_by_membership_id)",
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_school_rule_org_id"),
+        CheckConstraint(
+            "kind IN ('UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'SUBJECT_WINDOW', "
+            "'ROLE_MARGIN', 'TEACHER_HOURS', 'TEACHER_DAYS', 'MAX_SIMULTANEOUS', "
+            "'BLOCK_EXCEPTION', 'BALANCE_CLASSES', 'PRIORITY_CLASSES', 'ROOM_REQUIRED', "
+            "'ROOM_PREFERRED', 'ROOM_RESERVED', 'ROOM_FORBIDDEN', 'ROOM_EXCEPTION', "
+            "'FIXED_LESSON')",
+            name="ck_school_rule_kind",
+        ),
+        CheckConstraint("strength IN ('HARD', 'PREFERENCE')", name="ck_school_rule_strength"),
+        CheckConstraint("status IN ('ACTIVE', 'OFF', 'TO_CONFIRM')", name="ck_school_rule_status"),
+        CheckConstraint("ends_on >= starts_on", name="ck_school_rule_date_range"),
+        CheckConstraint(
+            "(start_time IS NULL) = (end_time IS NULL) AND start_time < end_time",
+            name="ck_school_rule_time_range",
+        ),
+        CheckConstraint(
+            "repeat_weeks IN (1, 2) AND (repeat_weeks = 1 OR repeat_anchor IS NOT NULL)",
+            name="ck_school_rule_repeat",
+        ),
+        CheckConstraint("target_count >= 0", name="ck_school_rule_target_count"),
+    )
+
+
+class SchoolRuleTarget(Base):
+    """One target of a rule; deleting the target deletes only this row."""
+
+    __tablename__ = "school_rule_target"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_school_rule_target_organization"),
+        nullable=False,
+    )
+    rule_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="INCLUDE", server_default=text("'INCLUDE'")
+    )
+    teacher_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    class_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    subject_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    module_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    course_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    building_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "rule_id"],
+            ["school_rule.organization_id", "school_rule.id"],
+            name="fk_school_rule_target_rule_org",
+            ondelete="CASCADE",
+        ),
+        *_rule_target_constraints(),
+        # Also the lookup index by rule; NULLs compare equal so duplicates are refused.
+        UniqueConstraint(
+            "organization_id",
+            "rule_id",
+            *(f"{kind}_id" for kind in _RULE_TARGET_COLUMNS),
+            name="uq_school_rule_target_target",
+            postgresql_nulls_not_distinct=True,
+        ),
+        CheckConstraint(
+            f"num_nonnulls({', '.join(f'{kind}_id' for kind in _RULE_TARGET_COLUMNS)}) = 1",
+            name="ck_school_rule_target_one",
+        ),
+        CheckConstraint("role IN ('INCLUDE', 'EXCEPT')", name="ck_school_rule_target_role"),
+    )
+
+
 class Organization(Base):
     __tablename__ = "organization"
 

@@ -23,7 +23,6 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import (
-    VALIDATOR_VERSION,
     ValidationViolationCode,
     validate_candidate,
 )
@@ -670,7 +669,3 @@ def test_f3_r33_the_converted_marks_produce_the_same_candidate_digest_as_the_fou
     assert set(old_snapshot.soft_unavailable) != set(new_snapshot.soft_unavailable)
     assert old_candidate is not None and new_candidate is not None
     assert candidate_digest(old_candidate) == candidate_digest(new_candidate)
-
-
-def test_the_validator_version_moves_with_the_new_rule():
-    assert VALIDATOR_VERSION == "v14"

@@ -35,7 +35,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v14"
+VALIDATOR_VERSION = "v15"
 
 
 class ValidationViolationCode(StrEnum):
@@ -684,6 +684,23 @@ def lesson_violations(
                     resource_id=resource_id,
                 )
             )
+    if (
+        applicable
+        and snapshot.school_rules
+        and snapshot.school_rules.blocks(assignment.assignment_id, lesson.period)
+        and (UnavailableResource.TEACHER.value, teacher_id) not in reported
+    ):
+        reported.add((UnavailableResource.TEACHER.value, teacher_id))
+        violations.append(
+            ValidationViolation(
+                ValidationViolationCode.RESOURCE_UNAVAILABLE,
+                "The lesson falls in hours that a school rule forbids.",
+                assignment_id=assignment.assignment_id,
+                lesson_id=lesson.lesson_id,
+                resource_type="teacher",
+                resource_id=teacher_id,
+            )
+        )
     if applicable and snapshot.teacher_forbidden(teacher_id, lesson.period):
         key = (UnavailableResource.TEACHER.value, teacher_id)
         if key not in reported:

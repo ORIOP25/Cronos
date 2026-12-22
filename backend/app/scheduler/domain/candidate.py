@@ -33,6 +33,7 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
 
 
 class SchedulingStrategy(StrEnum):
@@ -845,6 +846,24 @@ def _validate_building_map(values: Mapping[int, int], name: str) -> None:
         raise ValueError(f"{name} must map positive integer identifiers.")
 
 
+def building_of_class_on(
+    day_rules: Iterable[ClassBuildingDayRule],
+    default_buildings: Mapping[int, int],
+    class_id: int,
+    day: date,
+) -> int | None:
+    """Building of a class on a date: the active day rule, else its default (F3-D08)."""
+    for rule in day_rules:
+        if (
+            rule.class_id == class_id
+            and rule.weekday == day.weekday()
+            and (rule.valid_from is None or rule.valid_from <= day)
+            and (rule.valid_until is None or day <= rule.valid_until)
+        ):
+            return rule.building_id
+    return default_buildings.get(class_id)
+
+
 @dataclass(frozen=True)
 class PlanningSnapshot:
     strategy: SchedulingStrategy
@@ -894,6 +913,8 @@ class PlanningSnapshot:
     teacher_roles: tuple[TeacherRole, ...] = ()
     protected_role_slots: tuple[ProtectedRoleSlot, ...] = ()
     teacher_meetings: tuple[TeacherMeeting, ...] = ()
+    # Dated school rules the unavailability rows cannot carry (W04); None without any.
+    school_rules: SchoolRuleSet | None = None
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
@@ -1153,16 +1174,9 @@ class PlanningSnapshot:
         )
 
     def class_building_on(self, class_id: int, day: date) -> int | None:
-        """Building of a class on a date: the active day rule, else its default (F3-D08)."""
-        for rule in self.class_building_days:
-            if (
-                rule.class_id == class_id
-                and rule.weekday == day.weekday()
-                and (rule.valid_from is None or rule.valid_from <= day)
-                and (rule.valid_until is None or day <= rule.valid_until)
-            ):
-                return rule.building_id
-        return self.class_building_ids.get(class_id)
+        return building_of_class_on(
+            self.class_building_days, self.class_building_ids, class_id, day
+        )
 
     def grid_building_for_class_on(self, class_id: int, day: date) -> int | None:
         """Building whose grid the class follows on the date.

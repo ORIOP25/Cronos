@@ -28,6 +28,19 @@ from .models import (
     OrganizationFoundationStatus,
 )
 from .scheduler.domain.priorities import validate_school_levels
+from .scheduler.domain.school_rules import (
+    RuleKind,
+    RuleState,
+    RuleStatus,
+    RuleStrength,
+    RuleTarget,
+    SchoolRule,
+    TargetKind,
+    TargetRole,
+    effective_status,
+    state_on,
+    validate_rule,
+)
 from .scheduler.domain.timetable import BreakOverride, build_daily_slots
 
 END_BEFORE_START_MESSAGE = "A data de fim não pode ser anterior à data de início"
@@ -3293,3 +3306,88 @@ class ProgressionRead(BaseModel):
     is_estimate: bool
     classes: list[ProgressionClassRead] = Field(default_factory=list)
     teachers: list[ProgressionTeacherRead] = Field(default_factory=list)
+
+
+# School rules (F4-D18..D26). The per-kind validation lives in the domain.
+
+
+class SchoolRuleTargetSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    kind: TargetKind
+    id: int = Field(..., ge=1)
+    role: TargetRole = TargetRole.INCLUDE
+
+
+class SchoolRuleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: RuleKind
+    strength: RuleStrength = RuleStrength.HARD
+    status: RuleStatus = RuleStatus.ACTIVE
+    starts_on: date | None = None
+    ends_on: date | None = None
+    weekdays: list[int] = Field(default_factory=list)
+    dates: list[date] = Field(default_factory=list)
+    repeat_weeks: int = 1
+    repeat_anchor: date | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    targets: list[SchoolRuleTargetSchema]
+
+    def to_rule(self) -> SchoolRule:
+        fields = self.model_dump(exclude={"targets", "weekdays", "dates"})
+        targets = tuple(RuleTarget(t.kind, t.id, t.role) for t in self.targets)
+        return SchoolRule(
+            **fields,
+            weekdays=tuple(self.weekdays),
+            dates=tuple(self.dates),
+            targets=targets,
+            target_count=len(targets),
+        )
+
+    @model_validator(mode="after")
+    def validate_school_rule(self):
+        validate_rule(self.to_rule())
+        return self
+
+
+class SchoolRuleUpdate(SchoolRuleCreate):
+    """A full replacement: a rule is one sentence, validated as a whole."""
+
+
+class SchoolRuleRead(BaseModel):
+    id: int
+    organization_id: int
+    kind: RuleKind
+    strength: RuleStrength
+    status: RuleStatus
+    effective_status: RuleStatus
+    state: RuleState
+    starts_on: date | None = None
+    ends_on: date | None = None
+    weekdays: list[int]
+    dates: list[date]
+    repeat_weeks: int
+    repeat_anchor: date | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    params: dict[str, Any]
+    targets: list[SchoolRuleTargetSchema]
+    target_count: int
+
+    @classmethod
+    def from_rule(cls, rule: SchoolRule, *, organization_id: int, today: date) -> SchoolRuleRead:
+        stored = {
+            name: getattr(rule, name)
+            for name in cls.model_fields
+            if name not in {"organization_id", "effective_status", "state", "targets"}
+        }
+        return cls(
+            **stored,
+            organization_id=organization_id,
+            effective_status=effective_status(rule),
+            state=state_on(rule, today),
+            targets=[SchoolRuleTargetSchema.model_validate(t) for t in rule.targets],
+        )
