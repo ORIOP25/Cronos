@@ -7,8 +7,8 @@ export const TECHNOLOGICAL_BLOCK_DEFAULT = {
 }
 
 export const BLOCK_ERROR_MESSAGES = {
-  SUBJECT_BLOCK_RANGE: 'Os tempos por bloco e por dia têm de estar entre 1 e 12.',
-  SUBJECT_BLOCK_ORDER: 'O mínimo de tempos seguidos não pode passar o máximo, e nenhum dos dois pode passar o máximo de tempos por dia.',
+  SUBJECT_BLOCK_RANGE: 'As horas seguidas e por dia têm de estar entre 1 e 12.',
+  SUBJECT_BLOCK_ORDER: 'O mínimo de horas seguidas não pode passar o máximo, e nenhum dos dois pode passar o máximo de horas por dia.',
 }
 
 /** The broken rule of these limits, or null. An absent limit means no rule. */

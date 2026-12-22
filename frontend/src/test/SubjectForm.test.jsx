@@ -241,7 +241,7 @@ describe('SubjectForm lesson blocks', () => {
 
   it.each([
     ['13', '', /entre 1 e 12/],
-    ['4', '2', /mínimo de tempos seguidos não pode passar o máximo/],
+    ['4', '2', /mínimo de horas seguidas não pode passar o máximo/],
   ])('rejects minimum %s with maximum %s inside the form', (minimum, maximum, message) => {
     const onSubmit = vi.fn()
     renderForm({ onSubmit })

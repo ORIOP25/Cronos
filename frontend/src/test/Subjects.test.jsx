@@ -148,7 +148,6 @@ describe('Subjects block settings in batch', () => {
 
   it.each([
     ['Marcar como concentradas', { is_concentrated: true }],
-    ['Retirar a marca tecnológica', { is_technological: false }],
     ['Retirar a marca concentrada', { is_concentrated: false }],
   ])('%s sends only that change', async (action, changes) => {
     renderWithRouter(<Subjects />, { withToaster: true })
@@ -159,6 +158,24 @@ describe('Subjects block settings in batch', () => {
 
     await toastRegion().findByText('1 disciplina atualizada.')
     expect(blockSettingsMock).toHaveBeenCalledWith({ subject_ids: [2], ...changes })
+  })
+
+  it('Retirar a marca tecnológica also clears the block rules and says so', async () => {
+    renderWithRouter(<Subjects />, { withToaster: true })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Sistemas' }))
+    const dialog = await choose('Retirar a marca tecnológica')
+    expect(dialog).toHaveTextContent('Deixam de ser tecnológicas e ficam sem regras de blocos.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Aplicar' }))
+
+    await toastRegion().findByText('1 disciplina atualizada.')
+    expect(blockSettingsMock).toHaveBeenCalledWith({
+      subject_ids: [2],
+      is_technological: false,
+      block_min: null,
+      block_max: null,
+      block_day_max: null,
+      block_single_shift: false,
+    })
   })
 
   it('shows the marks and says when no subject matches', () => {

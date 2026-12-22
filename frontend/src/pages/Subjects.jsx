@@ -51,8 +51,8 @@ const BATCH_ACTIONS = [
   },
   {
     label: 'Retirar a marca tecnológica',
-    changes: { is_technological: false },
-    effect: 'As regras de blocos de cada disciplina mantêm-se. Pode mudá-las em cada disciplina.',
+    changes: { is_technological: false, block_min: null, block_max: null, block_day_max: null, block_single_shift: false },
+    effect: 'Deixam de ser tecnológicas e ficam sem regras de blocos.',
   },
   {
     label: 'Retirar a marca concentrada',
