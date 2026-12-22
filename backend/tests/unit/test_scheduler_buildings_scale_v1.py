@@ -19,6 +19,7 @@ from app.config import settings
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import TeacherPresenceRule
 from app.scheduler.domain.candidate_validation import ValidationViolationCode
+from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
 from app.scheduler.domain.teacher_presence import (
     PresenceLesson,
@@ -35,6 +36,8 @@ from app.scheduler.lab.pilot_shape import (
 
 MEMORY_LIMIT_BYTES = 1024**3
 FAST_TIME_LIMIT_SECONDS = 60.0
+# With class hour rules, the share of each class's weekly capacity that must be placed.
+MINIMUM_PLACED_SHARE = 0.90
 FORBIDDEN_CODES = {
     ValidationViolationCode.TRAVEL_VIOLATION,
     ValidationViolationCode.RESOURCE_CONFLICT,
@@ -155,6 +158,39 @@ def _idle_teachers(shape: BuildingsPilotShape, candidate) -> set[int]:
     return {row.teacher_id for row in assignments.values()} - taught
 
 
+def _class_capacity_minutes(shape: BuildingsPilotShape) -> dict[int, int]:
+    """Minutes each class could receive: its school days, 420 a day and 2100 an ISO week."""
+    snapshot = shape.snapshot
+    capacity = {}
+    for class_id, building_id in snapshot.class_building_ids.items():
+        week_days: dict[tuple[int, int], int] = defaultdict(int)
+        for day in {p.school_date for p in shape.periods if p.building_id == building_id}:
+            if not snapshot.blocked_on(class_id, day):
+                week_days[day.isocalendar()[:2]] += 1
+        capacity[class_id] = sum(min(2100, 420 * days) for days in week_days.values())
+    return capacity
+
+
+def _class_shares(shape: BuildingsPilotShape, candidate) -> dict[int, float]:
+    placed: dict[int, int] = defaultdict(int)
+    for lesson in candidate.lessons:
+        for class_id in shape.snapshot.assignment_for(lesson.assignment_id).class_ids:
+            placed[class_id] += lesson.credit_minutes
+    return {
+        class_id: placed[class_id] / capacity
+        for class_id, capacity in _class_capacity_minutes(shape).items()
+    }
+
+
+def _short_day_minutes(shape: BuildingsPilotShape, candidate) -> int:
+    causes = unplaced_cause_map(shape.snapshot, candidate, shape.periods)
+    return sum(
+        entry.minutes
+        for entry in candidate.unplaced
+        if causes[(entry.assignment_id, entry.module_id)] is DiagnosisCode.SHORT_DAY
+    )
+
+
 def _generate_in_child(class_count: int, class_hour_rules: bool = False) -> dict[str, object]:
     shape = build_buildings_pilot_shape(class_count, class_hour_rules=class_hour_rules)
     started = monotonic()
@@ -197,6 +233,9 @@ def _generate_in_child(class_count: int, class_hour_rules: bool = False) -> dict
             )
         summary.update(_f3_checks(shape.snapshot, candidate))
         summary["idle_teachers"] = len(_idle_teachers(shape, candidate))
+        if class_hour_rules:
+            summary["class_shares"] = _class_shares(shape, candidate)
+            summary["short_day_minutes"] = _short_day_minutes(shape, candidate)
     return summary
 
 
@@ -316,6 +355,17 @@ def _prove_scale(record_property, *, class_hour_rules: bool) -> None:
     record_property("peak_mib", round(peak_bytes / 1024**2))
     record_property("placed_hours", round(placed_hours, 1))
     record_property("unplaced_hours", round(unplaced_hours, 1))
+    if class_hour_rules:
+        shares = summary["class_shares"]
+        record_property(
+            "class_placed_share", {key: round(value, 3) for key, value in shares.items()}
+        )
+        record_property("minimum_class_placed_share", round(min(shares.values()), 3))
+        record_property("short_day_unplaced_hours", round(summary["short_day_minutes"] / 60, 1))
+        print(
+            f"class hour rules: minimum class share={min(shares.values()):.3f} "
+            f"SHORT_DAY unplaced={summary['short_day_minutes'] / 60:.1f} h"
+        )
     print(
         f"F3-R34 scale proof: outcome={summary['outcome']} placed={placed_hours:.1f} h "
         f"unplaced={unplaced_hours:.1f} h elapsed={elapsed:.1f} s "
@@ -335,3 +385,5 @@ def _prove_scale(record_property, *, class_hour_rules: bool) -> None:
     assert summary["overlaps"] == 0
     assert summary["travel_violations"] == 0
     assert peak_bytes <= MEMORY_LIMIT_BYTES
+    if class_hour_rules:
+        assert min(summary["class_shares"].values()) >= MINIMUM_PLACED_SHARE

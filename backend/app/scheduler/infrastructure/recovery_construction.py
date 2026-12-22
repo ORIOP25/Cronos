@@ -52,7 +52,7 @@ from app.scheduler.domain.travel import (
     travel_options_for_placements,
     travel_violation_for_placements,
 )
-from app.scheduler.infrastructure.class_day_repair import repair_short_days
+from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
@@ -735,7 +735,16 @@ class _RecoveryPass:
             return None, self._ledger.refused
         else:
             candidate = _build_candidate(self.snapshot, self.selections)
-        candidate = repair_short_days(self.snapshot, self.periods, candidate)
+        candidate = repair_class_days(
+            self.snapshot,
+            self.periods,
+            candidate,
+            deadline=self.deadline,
+            should_cancel=self.should_cancel,
+            weights=self.weights,
+            strict=self.strict,
+            fill=self.fill,
+        )
         if candidate.unplaced and not self.allow_partial:
             return None, self._ledger.refused
         valid = validate_candidate(self.snapshot, candidate).valid

@@ -65,7 +65,7 @@ from app.scheduler.infrastructure.annual_model import (
     QuotaDistribution,
     week_index,
 )
-from app.scheduler.infrastructure.class_day_repair import repair_short_days
+from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 from app.scheduler.infrastructure.class_hour_model import (
     add_day_rules,
@@ -75,6 +75,8 @@ from app.scheduler.infrastructure.class_hour_model import (
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
 STATUS_COMPLETE = "COMPLETE"
+# Valid, but the repair of class days left hours without a place.
+STATUS_PARTIAL = "PARTIAL"
 STATUS_INFEASIBLE = "INFEASIBLE"
 STATUS_INCONCLUSIVE = "INCONCLUSIVE"
 STATUS_FAILED = "FAILED"
@@ -2191,8 +2193,9 @@ def _optimize_rooms(
             }
         if incumbent is not None:
             current_rooms = {**current_rooms, **incumbent}
-    candidate = CandidateSchedule(
-        tuple(replace(row, room_id=current_rooms[row.lesson_id]) for row in lessons)
+    candidate = replace(
+        candidate,
+        lessons=tuple(replace(row, room_id=current_rooms[row.lesson_id]) for row in lessons),
     )
     diagnostics.phase_finished("ROOMS", started_at=room_start, status=STAGE_ROOM_CHANGES)
     return candidate, _StageRecord(
@@ -2214,13 +2217,14 @@ def _quality_vector(snapshot: PlanningSnapshot, candidate: CandidateSchedule):
 
 
 def _replace_lesson(candidate: CandidateSchedule, lesson: ScheduledLesson) -> CandidateSchedule:
-    return CandidateSchedule(
-        tuple(
+    return replace(
+        candidate,
+        lessons=tuple(
             sorted(
                 (lesson if row.lesson_id == lesson.lesson_id else row for row in candidate.lessons),
                 key=lambda row: (row.period.school_date, row.period.start_local, row.lesson_id),
             )
-        )
+        ),
     )
 
 
@@ -2585,7 +2589,14 @@ def solve_placement(
                 statistics,
                 message=mismatch,
             )
-    candidate = repair_short_days(snapshot, periods, _build_candidate(snapshot, combined))
+    candidate = repair_class_days(
+        snapshot,
+        periods,
+        _build_candidate(snapshot, combined),
+        deadline=deadline,
+        should_cancel=should_cancel,
+        weights=snapshot.priority_weights,
+    )
     room_start = monotonic()
     if not optimize_room_continuity and not stop_at_first_complete:
         candidate, room_record = _optimize_rooms(
@@ -2620,7 +2631,7 @@ def solve_placement(
             global_stop = STOP_FEASIBLE
     statistics["room_ms"] += int((monotonic() - room_start) * 1000)
     return PlacementOutcome(
-        STATUS_COMPLETE,
+        STATUS_PARTIAL if candidate.unplaced else STATUS_COMPLETE,
         candidate,
         _objective_days(snapshot, candidate),
         monotonic() - start,

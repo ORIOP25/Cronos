@@ -79,6 +79,7 @@ from app.scheduler.infrastructure.placement_model import (
     STATUS_FAILED,
     STATUS_INCONCLUSIVE,
     STATUS_INFEASIBLE,
+    STATUS_PARTIAL,
     NoEligiblePeriodsError,
     _replace_lesson,
     solve_placement,
@@ -514,6 +515,8 @@ def _joint_search(
     rounds = 0
     exhausted = False
     interrupted = False
+    # A placement that left hours unplaced proves nothing about the other distributions.
+    left_unplaced = False
     controller_reason: str | None = None
     trajectory: list[TrajectoryPoint] = []
     room_cost = _room_cost_for_profile(snapshot, profile)
@@ -689,7 +692,8 @@ def _joint_search(
                             break
             excluded.append(plan.distribution)
             continue
-        if feedback_cut(placement.status):
+        if placement.status == STATUS_PARTIAL or feedback_cut(placement.status):
+            left_unplaced = left_unplaced or placement.status == STATUS_PARTIAL
             excluded.append(plan.distribution)
             continue
         if placement.status == STATUS_FAILED:
@@ -715,9 +719,9 @@ def _joint_search(
         and profile.vector(snapshot, constructed) < best_vector
     ):
         return constructive_outcome()
-    full_horizon_infeasible = False
+    needs_partial = False
     if incumbent is None and monotonic() < hard_deadline - MIN_SEARCH_SECONDS:
-        fallback, full_horizon_infeasible = _unrestricted_fallback(
+        fallback, needs_partial = _unrestricted_fallback(
             snapshot,
             periods,
             profile,
@@ -737,7 +741,7 @@ def _joint_search(
         if fallback is not None:
             return fallback
     if incumbent is None:
-        if allow_partial and (exhausted or full_horizon_infeasible):
+        if allow_partial and (exhausted or left_unplaced or needs_partial):
             return _run_partial_construction(
                 snapshot,
                 periods,
@@ -749,7 +753,7 @@ def _joint_search(
                 rounds=rounds,
                 excluded=excluded,
             )
-        if exhausted:
+        if exhausted and not left_unplaced:
             # A single joint unit left without any eligible period is a proven
             # isolation, not a generic relaxation failure (WBS 3.9).
             isolation = diagnose_joint_isolation(snapshot, periods)
@@ -1124,8 +1128,8 @@ def _unrestricted_fallback(
 ) -> tuple[SearchOutcome | None, bool]:
     """Place the residual demand without an annual quota distribution.
 
-    Returns ``(outcome, full_horizon_infeasible)``. Only a proven
-    ``STATUS_INFEASIBLE`` on the full horizon sets the second flag; timeouts,
+    Returns ``(outcome, needs_partial)``. A proven ``STATUS_INFEASIBLE`` or a
+    ``STATUS_PARTIAL`` on the full horizon sets the second flag; timeouts,
     inconclusive results and failures leave it ``False``.
     """
     weeks = sorted({week_index(snapshot.origin, period) for period in periods})
@@ -1137,7 +1141,7 @@ def _unrestricted_fallback(
             for fraction in FALLBACK_HORIZON_FRACTIONS
         }
     )
-    full_horizon_infeasible = False
+    needs_partial = False
     for index, horizon_week in enumerate(horizons):
         if should_cancel is not None and should_cancel():
             return (
@@ -1168,7 +1172,7 @@ def _unrestricted_fallback(
             )
         except NoEligiblePeriodsError:
             if index == len(horizons) - 1:
-                full_horizon_infeasible = True
+                needs_partial = True
             continue
         _merge_statistics(phase_totals, placement.statistics)
         if placement.status == STATUS_CANCELLED:
@@ -1213,15 +1217,15 @@ def _unrestricted_fallback(
                 ),
                 False,
             )
-        if placement.status == STATUS_INFEASIBLE:
+        if placement.status in (STATUS_INFEASIBLE, STATUS_PARTIAL):
             if index == len(horizons) - 1:
-                full_horizon_infeasible = True
+                needs_partial = True
             continue
         if placement.status == STATUS_INCONCLUSIVE:
             continue
         if placement.status == STATUS_FAILED:
             break
-    return None, full_horizon_infeasible
+    return None, needs_partial
 
 
 def _profile_cache_salt(profile: _SearchProfile, snapshot: PlanningSnapshot) -> str:
