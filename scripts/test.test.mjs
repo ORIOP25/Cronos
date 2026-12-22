@@ -53,9 +53,22 @@ import {
   WARM_E2E_PROJECT_PREFIX,
   warmE2eDbResetStatements,
   warmStackIdentity,
+  composeContainerListArgs,
 } from './test.mjs'
 import { redactSecrets, sanitizeDirectory } from './sanitize-test-artifacts.mjs'
 import { classifyPath, collectFiles, countNonBlankLines, measureFiles } from './loc-report.mjs'
+
+test('cleanup never lists a container started with docker run', () => {
+  // The test image carries the project label of the stack that built it.
+  const onlyCompose = 'label=com.docker.compose.project.working_dir'
+  assert.deepEqual(composeContainerListArgs('{{.ID}}'), [
+    'ps', '--all', '--filter', onlyCompose, '--format', '{{.ID}}',
+  ])
+  assert.deepEqual(composeContainerListArgs('{{.ID}}', 'cronos-e2e-warm-0123456789ab'), [
+    'ps', '--all', '--filter', onlyCompose,
+    '--filter', 'label=com.docker.compose.project=cronos-e2e-warm-0123456789ab', '--format', '{{.ID}}',
+  ])
+})
 
 test('the isolated E2E frontend uses the Clerk test browser policy', () => {
   const compose = readFileSync(join(ROOT, 'docker-compose.test.yml'), 'utf8')

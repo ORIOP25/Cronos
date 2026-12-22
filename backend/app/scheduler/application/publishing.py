@@ -95,11 +95,22 @@ def _class_entries(assignment: Assignment) -> list[dict[str, Any]]:
     return [{"class_id": class_id, "joint_class_ids": class_ids} for class_id in class_ids]
 
 
+def _published(snapshot: PlanningSnapshot) -> tuple[ScheduledLesson, ...]:
+    """The baseline as published: a day swap changes where some lessons stand (W27)."""
+    return tuple(
+        snapshot.relocated_from.get(lesson.lesson_id, lesson)
+        for lesson in snapshot.baseline_lessons
+    )
+
+
 def build_diff(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> dict[str, Any]:
     """Physical changes and modular projection updates against the baseline."""
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     protected = {lesson.lesson_id for lesson in snapshot.protected_lessons}
-    base = [lesson for lesson in snapshot.baseline_lessons if lesson.lesson_id not in protected]
+    # A lesson that a day swap moved is compared with where it was published, even
+    # inside the window.
+    protected -= snapshot.relocated_from.keys()
+    base = [lesson for lesson in _published(snapshot) if lesson.lesson_id not in protected]
     planned = [lesson for lesson in candidate.lessons if lesson.lesson_id not in protected]
     unmatched = list(base)
     physical: list[dict[str, Any]] = []
@@ -541,24 +552,29 @@ def recovery_proposal_payload(
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
 ) -> ProposalPayload:
+    # The search sees a moved lesson as already in place; the approver does not.
+    changed = {row.source_lesson_id for row in quality.disruption.changes}
+    changed_lessons = len(quality.disruption.changes) + len(
+        snapshot.relocated_from.keys() - changed
+    )
     metrics = _base_metrics(
         snapshot,
         report,
         evidence,
         disruption_cost=quality.disruption.total_cost,
-        changed_lessons=len(quality.disruption.changes),
+        changed_lessons=changed_lessons,
         candidate=candidate,
         periods=periods,
         capacity=capacity,
     )
     _apply_quality(metrics, quality.initial)
     _apply_home_rooms(metrics, snapshot, candidate)
-    published = CandidateSchedule(snapshot.baseline_lessons) if snapshot.baseline_lessons else None
+    published = CandidateSchedule(_published(snapshot)) if snapshot.baseline_lessons else None
     metrics["priority_summary"] = _priority_summary(
         snapshot,
         candidate,
         published=published,
-        changed_lessons=len(quality.disruption.changes),
+        changed_lessons=changed_lessons,
     )
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
     metrics["warnings"] = [*_warnings(metrics), *warnings]

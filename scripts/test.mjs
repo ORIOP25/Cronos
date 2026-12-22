@@ -1096,11 +1096,20 @@ function warmContainer(stack, service) {
   return `${stack.project}-${service}-1`
 }
 
+// Compose puts its project label on the images it builds, and `docker run`
+// inherits it. Only the containers of a real stack have a working_dir.
+export function composeContainerListArgs(format, project = null) {
+  return [
+    'ps', '--all', '--filter', 'label=com.docker.compose.project.working_dir',
+    ...(project ? ['--filter', `label=com.docker.compose.project=${project}`] : []),
+    '--format', format,
+  ]
+}
+
 async function listWarmContainersByProject() {
-  const listed = await runCapture(childSpec(executable('docker'), [
-    'ps', '--all',
-    '--format', '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.State}}',
-  ]))
+  const listed = await runCapture(childSpec(executable('docker'), composeContainerListArgs(
+    '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.State}}',
+  )))
   const byProject = new Map()
   for (const line of listed.split(/\r?\n/)) {
     if (!line) continue
@@ -1131,9 +1140,9 @@ async function removeComposeProjectAndOrphans(project, containerIds = [], { env 
   await spawnProcess(composeSpec({ project, rest: ['down', '--volumes', '--remove-orphans'] }), {
     env: composeDownEnv(env), label,
   })
-  const remaining = await runCapture(childSpec(executable('docker'), [
-    'ps', '--all', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}',
-  ])).catch(() => '')
+  const remaining = await runCapture(
+    childSpec(executable('docker'), composeContainerListArgs('{{.ID}}', project)),
+  ).catch(() => '')
   const leftoverIds = [...new Set([...containerIds, ...remaining.split(/\r?\n/).filter(Boolean)])]
     .filter((id) => remaining.split(/\r?\n/).includes(id))
   if (leftoverIds.length > 0) {

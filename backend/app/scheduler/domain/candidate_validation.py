@@ -8,7 +8,7 @@ the candidate.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -839,6 +839,37 @@ def _check_role_capacity(
                 resource_id=teacher_id,
             )
         )
+
+
+def day_rule_breaches(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson], day: date
+) -> Counter[tuple[ValidationViolationCode, str | None, int | None]]:
+    """How much the lunch, presence, travel and role cap rules are broken around one date.
+
+    Lunch, presence and travel count breaches; a week above the role cap counts its
+    minutes, so subtracting two results shows what got worse.
+    """
+    week = iso_week_of(day)
+    on_day = CandidateSchedule(tuple(row for row in lessons if row.period.school_date == day))
+    in_week = CandidateSchedule(
+        tuple(row for row in lessons if iso_week_of(row.period.school_date) == week)
+    )
+    violations: list[ValidationViolation] = []
+    _check_lunch(snapshot, on_day, violations)
+    _check_teacher_presence(snapshot, on_day, frozenset(), violations)
+    _check_travel(snapshot, on_day, violations)
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    _check_role_capacity(snapshot, in_week, assignments, violations)
+    breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)
+    for key in breaches:
+        code, _, teacher_id = key
+        if code is ValidationViolationCode.ROLE_CAPACITY:
+            breaches[key] = sum(
+                row.period.duration_minutes
+                for row in in_week.lessons
+                if _teacher_for(row, assignments[row.assignment_id]) == teacher_id
+            )
+    return breaches
 
 
 def validate_candidate(

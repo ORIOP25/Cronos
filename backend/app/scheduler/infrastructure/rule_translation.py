@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 from app import models
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import Unavailability, UnavailableResource
+from app.scheduler.domain.day_swap import DaySwap
 from app.scheduler.domain.rule_primitives import AssignmentBlock, SchoolRuleSet
 from app.scheduler.domain.school_rules import (
     RuleKind,
@@ -72,6 +73,7 @@ class RuleEffects(NamedTuple):
     school_rules: SchoolRuleSet | None
     # (teacher, date, building or None for every building) -> date whose marks count.
     swapped_days: SwappedDays
+    swaps: tuple[DaySwap, ...] = ()
 
 
 @dataclass
@@ -79,6 +81,7 @@ class _Sink:
     unavailable: list[Unavailability] = field(default_factory=list)
     blocks: list[AssignmentBlock] = field(default_factory=list)
     swapped_days: SwappedDays = field(default_factory=dict)
+    swaps: set[DaySwap] = field(default_factory=set)
 
 
 # ------------------------------------------------------------------ loading
@@ -257,6 +260,10 @@ def _translate_swap_day(
             )
         if target not in days:
             continue
+        if source in days:
+            sink.swaps.add(
+                DaySwap(teacher_id, _rule_period(rule, source, scope.timezone_name), target)
+            )
         for building_id in buildings:
             key = (teacher_id, target, building_id)
             # Two swaps into one day: the earlier source wins, whatever the row order.
@@ -286,4 +293,9 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
             row.period.end_utc,
         ),
     )
-    return RuleEffects(tuple(unavailable), SchoolRuleSet.of(sink.blocks), sink.swapped_days)
+    return RuleEffects(
+        tuple(unavailable),
+        SchoolRuleSet.of(sink.blocks),
+        sink.swapped_days,
+        tuple(sink.swaps),
+    )

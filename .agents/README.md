@@ -7,6 +7,7 @@ This directory holds the agent skills for Cronos. [AGENTS.md](../AGENTS.md) defi
 - `.agents/skills/<name>/SKILL.md` is the source of every skill. Codex and other agents read it here.
 - `.claude/skills/<name>/SKILL.md` is a thin adapter so Claude Code discovers the same skill. It repeats the source frontmatter and points to the source.
   When you change a skill `name` or `description`, update its adapter in the same commit.
+- `.claude/agents/cronos-worker.md` is a Claude Code subagent with few tools. Implementers and reviewers start with a smaller context.
 
 ## Cronos Skills
 

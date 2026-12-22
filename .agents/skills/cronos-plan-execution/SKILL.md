@@ -27,9 +27,10 @@ A lane is a chain of slices that run one after the other. Each slice gets a new 
 - Each slice has its own branch and becomes its own pull request. Name the branch with the slice id.
 - The implementer writes the tests, implements, runs the slice proof, commits, and returns. It does not wait for approval, review, CI, or merge.
 - Start the implementer of the next slice as soon as the slice before it is committed, from its branch, while that one is in review or CI.
-- The implementer of a slice also fixes its review findings. It already knows the code, and its conversation is short.
-  Resume its conversation with the list of confirmed findings only (SendMessage in Claude Code). Do not start a new fixer. A fresh fixer reads the slice again and cost more than the implementer in phase 2 group 1.
-  Start a new fixer only when the implementer can no longer be resumed. Give it the findings, the diff, and the proof commands; keep it on the implementer's model, under 25 turns.
+- The implementer of a slice also fixes its review findings: send it only the confirmed findings (SendMessage in Claude Code).
+  Resume it only when its context is below about 120k or it stopped less than 5 minutes ago: its cache expires, and the whole context is paid again.
+  Otherwise give a new agent the findings, the diff, and the proof commands, on the implementer's model, under 25 turns.
+  The coordinator may fix up to about 30 lines in code that it has already read.
 - A slice that depends on another lane starts from that lane's branch, or waits until that branch is on `main`. Never copy files between worktrees by hand.
 - Run the hot-file slice of the WBS first, alone. Start the parallel lanes from its commit.
 - You stay the coordinator. Review each slice once, before its pull request.
@@ -38,7 +39,7 @@ A lane is a chain of slices that run one after the other. Each slice gets a new 
 
 For each slice, in lane order:
 
-1. Write the slice's risk scenarios (`R..`) with the exact expected result from the spec. Run them and see them fail for the expected reason.
+1. Write the slice's risk scenarios (`R..`) with the exact expected result from the spec. Run them and see them fail for the expected reason. For a pure search, matching, or allocation function, include a seeded brute-force comparison on small random cases; the reviewer runs it again with other seeds.
 2. Implement the smallest change that passes.
 3. Run only the slice proof: one test file, a `-k` filter, or one E2E scenario. When a slice removes or renames a schema, database constraint, or UI label, grep `backend/tests/`, `frontend/src/test/`, and `frontend/e2e/` in the same slice to update stale fixtures and specs without weakening assertions.
 4. Commit with the slice id, for example `feat(classes): accept module_ids (S2)`.
@@ -84,6 +85,8 @@ The [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERE
 - When a broad run fails, rerun only the failing tests until they pass, then rerun the broad command once.
 - Never run tests while any agent edits the same worktree. The results are not valid.
 - While a test runs, write the next test or the next unit in another file. Do not wait for a result that does not decide the next step.
+- Unplanned fix: the brief starts with the invariant, what must not change, and one rejected alternative. Review first; start the broad proofs after the last review fix.
+- Run at most two heavy jobs at once (a suite with several workers, a real-data run). Repeat a failed timed test alone before you treat it as a defect.
 - Run long commands in the background. While they run, review or plan. Do not edit files that the run imports.
 - Use `node scripts/test.mjs e2e --warm` when iterating locally on Playwright specs (never in CI).
 
@@ -171,12 +174,12 @@ These caused past features to take three to nine hours:
 - One pull request with eight slices in one queue: the first user value arrived after four hours, and one late defect held all of it.
 - A ban on commits in worktrees, then files copied by hand between worktrees that went stale.
 - Weak first proofs: a test that accepts an impossible outcome, an assertion that never reaches the new path, a raised query budget.
-- `slow_solver` and unfiltered `integration` runs repeated locally, although CI runs them.
+- `slow_solver`, full `fast`, and unfiltered `integration` runs repeated locally, although CI or Nightly runs them.
 - A pull request pushed before its E2E proof or documentation was ready, so CI ran twice.
 - Manual checks on a local stack built from an old checkout.
 - Two agents in one worktree, so tests ran against half-edited files.
 - Leaving temporary worktrees, merged local branches, or orphan `cronos-test-warm-*` / `cronos-e2e-warm-*` stacks behind after merge.
 - A scale fixture built below the load of its risk row, found by the review: in phase 2 group 1 it cost 45 of 95 minutes and about 13% of the tokens.
-- A new fixer agent for each review, or a fixer that reran broad suites: the fixes cost more than the implementation.
+- A fixer that reran broad suites: the fixes cost more than the implementation.
 - One multi-layer feature in one subagent of more than 50 turns, or a coordinator that polls.
 - A hung test run again with a longer limit: seven waits on one forgotten commit cost 22 minutes in phase 3 group 4.
