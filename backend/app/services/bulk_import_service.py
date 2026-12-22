@@ -576,6 +576,7 @@ async def commit_import(
                 name=item.name,
                 room_type_id=room_type_ids[fold_text(item.room_type_name)],
                 capacity=item.capacity,
+                computers=item.computers,
             ),
             organization_id,
             changed_by_membership_id=current_admin.membership_id,
@@ -589,6 +590,7 @@ async def commit_import(
             schemas.SubjectCreate(
                 name=item.name,
                 room_type_id=room_type_ids[fold_text(item.room_type_name)],
+                **item.settings,
                 modules=[
                     schemas.ModuleCreate(
                         name=module.name,
@@ -634,6 +636,7 @@ async def commit_import(
             subject_id
         )
 
+    created_course_ids: dict[str, int] = {}
     for item in result.courses:
         course = await course_service.create_course(
             db,
@@ -656,6 +659,7 @@ async def commit_import(
             changed_by_membership_id=current_admin.membership_id,
         )
         created_counts["courses"] += 1
+        created_course_ids[item.abbreviation.upper()] = course.id
         created_counts["classes"] += len(item.classes)
         for class_item in course.classes:
             class_ids[(item.abbreviation.upper(), class_item.name.casefold())] = class_item.id
@@ -668,6 +672,21 @@ async def commit_import(
                 course.id,
                 class_ids[(item.abbreviation.upper(), class_item.name.casefold())],
                 schemas.ClassUpdateInCourse(home_room_id=room_ids[fold_text(class_item.home_room)]),
+                organization_id,
+                changed_by_membership_id=current_admin.membership_id,
+            )
+
+    # A room's courses may come in this batch, so they are linked after the courses.
+    course_ids = {item.abbreviation.upper(): item.id for item in snapshot.courses}
+    course_ids.update(created_course_ids)
+    for item in result.rooms:
+        if item.course_abbreviations:
+            await room_service.update_room(
+                db,
+                room_ids[fold_text(item.name)],
+                schemas.RoomUpdate(
+                    course_ids=[course_ids[name] for name in item.course_abbreviations]
+                ),
                 organization_id,
                 changed_by_membership_id=current_admin.membership_id,
             )

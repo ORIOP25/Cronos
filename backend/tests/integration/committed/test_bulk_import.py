@@ -268,7 +268,7 @@ async def test_bulk_import_template_has_bom_and_safe_filename(
     assert response.content.startswith(b"\xef\xbb\xbf")
     assert 'filename="Cronos_Salas_Template.csv"' in response.headers["content-disposition"]
     assert response.content.decode("utf-8-sig").splitlines()[0] == (
-        "Nome da sala;Tipo de sala;Capacidade"
+        "Nome da sala;Tipo de sala;Capacidade;Computadores;Cursos"
     )
 
     unknown = await async_client.get(
@@ -296,7 +296,9 @@ async def test_bulk_import_template_bundle_zips_the_requested_models(
         ]
         rooms = bundle.read("Cronos_Salas_Template.csv")
     assert rooms.startswith(b"\xef\xbb\xbf")
-    assert rooms.decode("utf-8-sig").splitlines()[0] == "Nome da sala;Tipo de sala;Capacidade"
+    assert rooms.decode("utf-8-sig").splitlines()[0] == (
+        "Nome da sala;Tipo de sala;Capacidade;Computadores;Cursos"
+    )
 
     unknown = await async_client.get(
         f"{API}/imports/templates",

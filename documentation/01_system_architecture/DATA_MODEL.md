@@ -66,6 +66,8 @@ Migration `0012_teacher_process_number_and_lesson_switches` adds `teacher.proces
 
 Migration `0021_class_hour_rules` adds the class hour limits (null means no limit) and the short day fields (off by default) to `organization_grid_settings`, the table `building_lunch_turn`, and the optional `scheduler_version_unplaced_v1.cause_detail` (a rule sentence or a room name). No schedule generation reads the limits or the lunch turns yet.
 
+Migration `0022_subject_blocks_room_equip` adds the block limits (null means no rule) and the flags `is_technological`, `block_single_shift`, `is_concentrated` and `requires_computers` to `subject`, `room.computers`, and the table `room_course` (the courses a room prefers). No schedule generation reads them yet.
+
 `organization_settings.schedule_priorities` is a nullable JSONB column (migration `0008_schedule_priorities`); null means the default priorities. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md).
 
 `organization_settings.public_timetable_enabled` (default `false`) and the unique `public_timetable_token` hold the public class timetable link (migration `0010_public_class_timetable`). The `app_security.resolve_public_timetable_organization` function resolves a token to its organization without a tenant context. See the [Public Class Timetable Tech Spec](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).

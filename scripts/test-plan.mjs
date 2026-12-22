@@ -90,7 +90,7 @@ export const AREAS = {
         'role', 'meeting', 'school_rule']
         .map((name) => `${SERVICES}${name}_`),
       `${SERVICES}availability_grid_marks.py`,
-      `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`,
+      `${SERVICES}resource_removal.py`, `${SERVICES}workbook_reader.py`, 'backend/app/core/subject_blocks.py',
       ...['buildings', 'classes', 'courses', 'subjects', 'rooms', 'room_types', 'teachers', 'timeslots', 'org_settings',
         'imports', 'joint_lesson_groups', 'roles', 'meetings', 'school_rules'].map((name) => `${ENDPOINTS}${name}.py`),
       'frontend/e2e/fixtures/school-plan-',
