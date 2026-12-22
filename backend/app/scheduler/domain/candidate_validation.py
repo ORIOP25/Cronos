@@ -1011,6 +1011,15 @@ def _day_can_comply(
     return compliant_day_possible(possible, slots, shape)
 
 
+def last_compliant_day(snapshot: PlanningSnapshot, class_id: int) -> date:
+    """The last day on which the class can still have a compliant day."""
+    units = [row for row in snapshot.assignments if class_id in row.class_ids]
+    current = max(snapshot.assignment_end_date(unit) for unit in units)
+    while current >= snapshot.origin and not _day_can_comply(snapshot, class_id, units, current):
+        current -= timedelta(days=1)
+    return current
+
+
 def _short_day_exceptions(
     snapshot: PlanningSnapshot,
     days: Mapping[tuple[int, date], Sequence[ScheduledLesson]],
@@ -1039,13 +1048,7 @@ def _short_day_exceptions(
             accepted.add((class_id, day))
             continue
         if class_id not in last_possible:
-            units = [row for row in snapshot.assignments if class_id in row.class_ids]
-            current = max(snapshot.assignment_end_date(unit) for unit in units)
-            while current >= snapshot.origin and not _day_can_comply(
-                snapshot, class_id, units, current
-            ):
-                current -= timedelta(days=1)
-            last_possible[class_id] = current
+            last_possible[class_id] = last_compliant_day(snapshot, class_id)
         if day > last_possible[class_id]:
             accepted.add((class_id, day))
     return accepted

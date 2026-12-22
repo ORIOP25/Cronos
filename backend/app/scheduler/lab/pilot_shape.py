@@ -28,7 +28,9 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     UnavailableResource,
 )
+from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.projection import ModuleRequirement
+from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
     JointGroupPlan,
@@ -222,6 +224,14 @@ TWO_BUILDING_TRAVEL_MINUTES = 30
 TWO_BUILDING_CLASSES_PER_TEACHER = 4
 GYM_SUBJECTS = frozenset({4})
 LAB_SUBJECTS_TWO_BUILDINGS = frozenset({6, 7, 8})
+# Teaches in both buildings and marked availability in building one only.
+_ONE_SIDE_MARKS_TEACHER = TWO_BUILDING_SHARED_TEACHERS + 1
+PILOT_CLASS_HOURS = ClassHourRules(
+    max_day_minutes=420,
+    max_week_minutes=2100,
+    short_day=ShortDay(180, 120, 180),
+    lunch_turns=((BUILDING_ONE, ((750, 810), (810, 870))),),
+)
 
 
 @dataclass(frozen=True)
@@ -295,8 +305,14 @@ def _own_building_marks(
     )
 
 
-def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
-    """Deterministic two-building pilot fixture with ~1 050 h per class (F3-R34)."""
+def build_buildings_pilot_shape(
+    class_count: int = 36, *, class_hour_rules: bool = False
+) -> BuildingsPilotShape:
+    """Deterministic two-building pilot fixture with ~1 050 h per class (F3-R34).
+
+    ``class_hour_rules`` switches on 7 h a day, 35 h a week, the short day and, in
+    building one only, two lunch turns (Phase 4).
+    """
     if class_count < 4:
         raise ValueError("A two-building pilot shape needs at least four classes.")
     building_one_classes = class_count - CLASSES_IN_BUILDING_TWO
@@ -343,7 +359,9 @@ def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
             assignment_id=class_id * 100 + subject,
             class_ids=(class_id,),
             subject_id=subject,
-            teacher_id=_two_building_teacher(
+            teacher_id=_ONE_SIDE_MARKS_TEACHER
+            if subject == TWO_BUILDING_SUBJECTS[-1] and class_id in (1, building_one_classes + 1)
+            else _two_building_teacher(
                 class_id,
                 subject,
                 building_one_classes=building_one_classes,
@@ -380,7 +398,17 @@ def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
         blocked_dates=frozenset(
             day for day in _school_days(YEAR_START, HARD_END) if day.weekday() < 5 and _blocked(day)
         ),
-        unavailable=_own_building_marks(assignments, class_building_ids, periods),
+        unavailable=(
+            *_own_building_marks(assignments, class_building_ids, periods),
+            *(
+                Unavailability(UnavailableResource.TEACHER, _ONE_SIDE_MARKS_TEACHER, period)
+                for period in periods
+                if period.building_id == BUILDING_ONE
+                and period.school_date.weekday() == 0
+                and period.start_local == BUILDING_ONE_STARTS[0]
+            ),
+        ),
+        school_rules=SchoolRuleSet.of((), PILOT_CLASS_HOURS) if class_hour_rules else None,
         class_building_ids=class_building_ids,
         room_building=room_building,
         building_grid={BUILDING_ONE: BUILDING_ONE, BUILDING_TWO: BUILDING_TWO},
@@ -389,5 +417,5 @@ def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
     return BuildingsPilotShape(
         snapshot,
         periods,
-        tuple(range(1, shared_teachers + 1)),
+        (*range(1, shared_teachers + 1), _ONE_SIDE_MARKS_TEACHER),
     )

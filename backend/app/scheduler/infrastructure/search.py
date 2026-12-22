@@ -79,6 +79,7 @@ from app.scheduler.infrastructure.placement_model import (
     STATUS_FAILED,
     STATUS_INCONCLUSIVE,
     STATUS_INFEASIBLE,
+    STATUS_PARTIAL,
     NoEligiblePeriodsError,
     _replace_lesson,
     solve_placement,
@@ -514,6 +515,9 @@ def _joint_search(
     rounds = 0
     exhausted = False
     interrupted = False
+    # A placement that left hours unplaced proves nothing about the other distributions.
+    # Valid placements with unplaced hours, kept in case nothing better is built.
+    partials: list[CandidateSchedule] = []
     controller_reason: str | None = None
     trajectory: list[TrajectoryPoint] = []
     room_cost = _room_cost_for_profile(snapshot, profile)
@@ -689,7 +693,9 @@ def _joint_search(
                             break
             excluded.append(plan.distribution)
             continue
-        if feedback_cut(placement.status):
+        if placement.status == STATUS_PARTIAL or feedback_cut(placement.status):
+            if placement.status == STATUS_PARTIAL and placement.candidate is not None:
+                partials.append(placement.candidate)
             excluded.append(plan.distribution)
             continue
         if placement.status == STATUS_FAILED:
@@ -715,9 +721,9 @@ def _joint_search(
         and profile.vector(snapshot, constructed) < best_vector
     ):
         return constructive_outcome()
-    full_horizon_infeasible = False
+    needs_partial = False
     if incumbent is None and monotonic() < hard_deadline - MIN_SEARCH_SECONDS:
-        fallback, full_horizon_infeasible = _unrestricted_fallback(
+        fallback, needs_partial = _unrestricted_fallback(
             snapshot,
             periods,
             profile,
@@ -732,13 +738,14 @@ def _joint_search(
             phase_totals=phase_totals,
             excluded=excluded,
             rounds=rounds,
+            partials=partials,
             stop_at_first_complete=stop_at_first_complete,
         )
         if fallback is not None:
             return fallback
     if incumbent is None:
-        if allow_partial and (exhausted or full_horizon_infeasible):
-            return _run_partial_construction(
+        if allow_partial and (exhausted or partials or needs_partial):
+            outcome = _run_partial_construction(
                 snapshot,
                 periods,
                 profile,
@@ -749,7 +756,17 @@ def _joint_search(
                 rounds=rounds,
                 excluded=excluded,
             )
-        if exhausted:
+            return _best_partial(
+                snapshot,
+                profile,
+                outcome,
+                partials,
+                start=start,
+                phase_totals=phase_totals,
+                rounds=rounds,
+                excluded=excluded,
+            )
+        if exhausted and not partials:
             # A single joint unit left without any eligible period is a proven
             # isolation, not a generic relaxation failure (WBS 3.9).
             isolation = diagnose_joint_isolation(snapshot, periods)
@@ -840,6 +857,47 @@ _CONSTRUCTIVE_SCOPES = {
     (True, False): "CONSTRUCTIVE_RECOVERY",
     (False, False): "CONSTRUCTIVE_INITIAL",
 }
+
+
+def _unplaced_minutes(candidate: CandidateSchedule) -> int:
+    return sum(row.minutes for row in candidate.unplaced)
+
+
+def _best_partial(
+    snapshot: PlanningSnapshot,
+    profile: _SearchProfile,
+    built: SearchOutcome,
+    partials: list[CandidateSchedule],
+    *,
+    start: float,
+    phase_totals: dict[str, int],
+    rounds: int,
+    excluded: list[QuotaDistribution],
+) -> SearchOutcome:
+    """``built``, or the best valid placement when it leaves fewer hours unplaced."""
+    kept = min(partials, key=_unplaced_minutes, default=None)
+    if (
+        kept is None
+        or built.status == OUTCOME_CANCELLED
+        or (
+            built.candidate is not None
+            and _unplaced_minutes(built.candidate) <= _unplaced_minutes(kept)
+        )
+    ):
+        return built
+    return _constructive_outcome(
+        snapshot,
+        profile,
+        _room_pass(snapshot, profile, kept, guarded=False),
+        start=start,
+        exploration=None,
+        trajectory_out=None,
+        phase_totals=phase_totals,
+        excluded=excluded,
+        rounds=rounds,
+        best_bound=None,
+        best_bound_proven=False,
+    )
 
 
 def _constructive_outcome(
@@ -1120,13 +1178,15 @@ def _unrestricted_fallback(
     phase_totals: dict[str, int],
     excluded: list[QuotaDistribution],
     rounds: int,
+    partials: list[CandidateSchedule],
     stop_at_first_complete: bool = False,
 ) -> tuple[SearchOutcome | None, bool]:
     """Place the residual demand without an annual quota distribution.
 
-    Returns ``(outcome, full_horizon_infeasible)``. Only a proven
-    ``STATUS_INFEASIBLE`` on the full horizon sets the second flag; timeouts,
-    inconclusive results and failures leave it ``False``.
+    Returns ``(outcome, needs_partial)``. A proven ``STATUS_INFEASIBLE`` or a
+    ``STATUS_PARTIAL`` on the full horizon sets the second flag; timeouts,
+    inconclusive results and failures leave it ``False``. Placements with unplaced
+    hours are added to ``partials``.
     """
     weeks = sorted({week_index(snapshot.origin, period) for period in periods})
     if not weeks:
@@ -1137,7 +1197,7 @@ def _unrestricted_fallback(
             for fraction in FALLBACK_HORIZON_FRACTIONS
         }
     )
-    full_horizon_infeasible = False
+    needs_partial = False
     for index, horizon_week in enumerate(horizons):
         if should_cancel is not None and should_cancel():
             return (
@@ -1168,7 +1228,7 @@ def _unrestricted_fallback(
             )
         except NoEligiblePeriodsError:
             if index == len(horizons) - 1:
-                full_horizon_infeasible = True
+                needs_partial = True
             continue
         _merge_statistics(phase_totals, placement.statistics)
         if placement.status == STATUS_CANCELLED:
@@ -1213,15 +1273,17 @@ def _unrestricted_fallback(
                 ),
                 False,
             )
-        if placement.status == STATUS_INFEASIBLE:
+        if placement.status in (STATUS_INFEASIBLE, STATUS_PARTIAL):
+            if placement.status == STATUS_PARTIAL and placement.candidate is not None:
+                partials.append(placement.candidate)
             if index == len(horizons) - 1:
-                full_horizon_infeasible = True
+                needs_partial = True
             continue
         if placement.status == STATUS_INCONCLUSIVE:
             continue
         if placement.status == STATUS_FAILED:
             break
-    return None, full_horizon_infeasible
+    return None, needs_partial
 
 
 def _profile_cache_salt(profile: _SearchProfile, snapshot: PlanningSnapshot) -> str:
@@ -1405,6 +1467,7 @@ def search_adaptive_schedule(
             if row is not None
         ]
         if not candidates:
+            partials: list[CandidateSchedule] = []
             fallback, full_horizon_infeasible = _unrestricted_fallback(
                 planning,
                 periods,
@@ -1420,18 +1483,29 @@ def search_adaptive_schedule(
                 phase_totals={},
                 excluded=[],
                 rounds=0,
+                partials=partials,
                 stop_at_first_complete=True,
             )
             if fallback is not None:
                 return fallback
-            if allow_partial and full_horizon_infeasible:
-                return _run_partial_construction(
+            if allow_partial and (full_horizon_infeasible or partials):
+                built = _run_partial_construction(
                     planning,
                     periods,
                     profile,
                     start=start,
                     deadline=deadline,
                     should_cancel=should_cancel,
+                    phase_totals={},
+                    rounds=0,
+                    excluded=[],
+                )
+                return _best_partial(
+                    planning,
+                    profile,
+                    built,
+                    partials,
+                    start=start,
                     phase_totals={},
                     rounds=0,
                     excluded=[],

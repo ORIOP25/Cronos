@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from time import monotonic
 from types import MappingProxyType
@@ -29,6 +29,12 @@ from app.scheduler.domain.candidate import PlanningSnapshot
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.infrastructure import diagnostics
+from app.scheduler.infrastructure.class_hour_model import (
+    add_week_caps,
+    add_week_part_caps,
+    add_window_day_caps,
+    max_week_minutes,
+)
 from app.scheduler.infrastructure.solver_cancellation import solve_with_cancellation
 
 STATUS_FEASIBLE = "FEASIBLE"
@@ -53,6 +59,10 @@ class QuotaDistribution:
 
     counts: Mapping[QuotaKey, int]
     final_groups: Mapping[int, FinalGroup]
+    # Planned minutes per (class, ISO week, window), only with a class week cap.
+    class_iso_minutes: Mapping[tuple[int, tuple[int, int], int], int] = field(
+        default_factory=dict, compare=False
+    )
 
     def __post_init__(self) -> None:
         frozen = {}
@@ -80,6 +90,9 @@ class QuotaDistribution:
             finals[assignment_id] = group
         object.__setattr__(self, "counts", MappingProxyType(frozen))
         object.__setattr__(self, "final_groups", MappingProxyType(finals))
+        object.__setattr__(
+            self, "class_iso_minutes", MappingProxyType(dict(self.class_iso_minutes))
+        )
 
     def key(self) -> tuple[tuple[Any, ...], ...]:
         rows = [
@@ -141,6 +154,13 @@ def _availability_minutes(
 def _counts(q: Mapping[QuotaKey, Any], solver: cp_model.CpSolver) -> dict[QuotaKey, int]:
     return {
         key: solver.Value(variable) for key, variable in q.items() if solver.Value(variable) > 0
+    }
+
+
+def _shares(terms: Mapping, solver: cp_model.CpSolver) -> dict:
+    return {
+        key: sum(duration * solver.Value(variable) for duration, variable in rows)
+        for key, rows in terms.items()
     }
 
 
@@ -346,6 +366,13 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     has_role_cap = snapshot is not None and any(
         not role.protected for role in snapshot.teacher_roles
     )
+    class_week_cap = snapshot is not None and max_week_minutes(snapshot) is not None
+    class_iso_terms: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
+    class_window_terms: dict[tuple[int, tuple[int, int], int], list[tuple[int, Any]]] = defaultdict(
+        list
+    )
+    class_window_dates: dict[tuple[int, int], set[date]] = defaultdict(set)
+    class_window_periods: dict[tuple[int, tuple[int, int], int], set[Period]] = defaultdict(set)
     max_week = max((week for _, _, groups in demands for week, _ in groups), default=0)
     for assignment, remaining, groups in demands:
         if monotonic() >= deadline:
@@ -368,17 +395,14 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
-            if has_role_cap:
+            if has_role_cap or class_week_cap:
                 iso_rows: dict[tuple[int, int], list[Period]] = defaultdict(list)
                 for period in rows:
                     iso_rows[iso_week_of(period.school_date)].append(period)
                 if len(iso_rows) == 1:
-                    ((iso_year, iso_week),) = iso_rows
-                    role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
-                        (duration, q[key])
-                    )
+                    iso_vars = [(next(iter(iso_rows)), q[key])]
                 else:
-                    split_vars = []
+                    iso_vars = []
                     for (iso_year, iso_week), iso_periods in sorted(iso_rows.items()):
                         split_var = model.NewIntVar(
                             0,
@@ -386,13 +410,17 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
                             f"qiso_{assignment.assignment_id}_{week}_{duration}_"
                             f"{iso_year}_{iso_week}",
                         )
-                        split_vars.append(split_var)
-                        role_load_terms[(assignment.teacher_id, (iso_year, iso_week))].append(
-                            (duration, split_var)
-                        )
-                    model.Add(q[key] == sum(split_vars))
+                        iso_vars.append(((iso_year, iso_week), split_var))
+                    model.Add(q[key] == sum(variable for _, variable in iso_vars))
+                for iso, variable in iso_vars:
+                    role_load_terms[(assignment.teacher_id, iso)].append((duration, variable))
+                    for class_id in assignment.class_ids:
+                        class_iso_terms[(class_id, iso)].append((duration, variable))
+                        class_window_terms[(class_id, iso, week)].append((duration, variable))
+                        class_window_periods[(class_id, iso, week)].update(iso_rows[iso])
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
+                class_window_dates[(class_id, week)].update(row.school_date for row in rows)
             room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
                 duration * q[key]
             )
@@ -413,6 +441,11 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
 
     _add_teacher_minimum_load(model, snapshot, load_terms)
     _add_role_capacity(model, snapshot, role_load_terms)
+    if snapshot is not None:
+        add_week_caps(model, snapshot, class_iso_terms, {})
+        add_window_day_caps(model, snapshot, load_terms, class_window_dates)
+        if class_week_cap:
+            add_week_part_caps(model, snapshot, class_window_terms, class_window_periods)
 
     return (
         q,
@@ -423,6 +456,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         load_terms,
         room_set_terms,
         max_week,
+        class_window_terms if class_week_cap else {},
     )
 
 
@@ -608,6 +642,7 @@ def plan_annual_quotas(
         load_terms,
         room_set_terms,
         max_week,
+        class_window_terms,
     ) = variables
     available, room_minutes = _availability_minutes(snapshot, demands)
     for key, minutes in sorted(available.items()):
@@ -687,6 +722,7 @@ def plan_annual_quotas(
     latest_proven = status == cp_model.OPTIMAL
     bound_value = math.ceil(solver.BestObjectiveBound())
     counts = _counts(q, solver)
+    shares = _shares(class_window_terms, solver)
     finals = {
         assignment_id: (week, duration)
         for (assignment_id, week, duration), variable in final.items()
@@ -709,6 +745,7 @@ def plan_annual_quotas(
             return cancelled_plan(statistics)
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             counts = _counts(q, solver)
+            shares = _shares(class_window_terms, solver)
             finals = {
                 assignment_id: (week, duration)
                 for (assignment_id, week, duration), variable in final.items()
@@ -718,7 +755,7 @@ def plan_annual_quotas(
     diagnostics.phase_finished("ANNUAL", started_at=start, status=STATUS_FEASIBLE)
     return AnnualPlan(
         STATUS_FEASIBLE,
-        QuotaDistribution(counts, finals),
+        QuotaDistribution(counts, finals, shares),
         latest_value,
         bound_value,
         waste_minutes,

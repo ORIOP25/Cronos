@@ -52,6 +52,8 @@ from app.scheduler.domain.travel import (
     travel_options_for_placements,
     travel_violation_for_placements,
 )
+from app.scheduler.infrastructure.class_day_repair import repair_class_days
+from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
     _evitar_kinds,
@@ -262,6 +264,7 @@ class _RecoveryPass:
         self.initialize_reference()
         self.initialize_presence()
         self.initialize_precedence()
+        self.class_gate = ClassHourGate.of(snapshot)
         self.initialize_protected()
 
     def initialize_progress(self):
@@ -448,6 +451,8 @@ class _RecoveryPass:
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
             period.duration_minutes
         )
+        if self.class_gate is not None:
+            self.class_gate.add(assignment.class_ids, period)
         for class_id in assignment.class_ids:
             self.weekly_history.record(
                 class_id,
@@ -468,6 +473,8 @@ class _RecoveryPass:
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] -= (
             period.duration_minutes
         )
+        if self.class_gate is not None:
+            self.class_gate.add(assignment.class_ids, period, -1)
         for class_id in assignment.class_ids:
             self.weekly_history.release(
                 class_id, period.school_date, period.start_local, period.end_local
@@ -490,7 +497,12 @@ class _RecoveryPass:
                 for row in self.busy[key]
             ):
                 return ()
-            if lunch is not None and (
+            gate = self.class_gate
+            if gate is not None and gate.refuses(class_id, period, self.occupancy[key]):
+                return ()
+            if (
+                lunch is not None and (gate is None or not gate.has_turns(class_id, school_date))
+            ) and (
                 continuous_break_minutes((*self.occupancy[key], _local_interval(period)), lunch)
                 < lunch.minimum_minutes
             ):
@@ -723,6 +735,18 @@ class _RecoveryPass:
             return None, self._ledger.refused
         else:
             candidate = _build_candidate(self.snapshot, self.selections)
+        candidate = repair_class_days(
+            self.snapshot,
+            self.periods,
+            candidate,
+            deadline=self.deadline,
+            should_cancel=self.should_cancel,
+            weights=self.weights,
+            strict=self.strict,
+            fill=self.fill,
+        )
+        if candidate.unplaced and not self.allow_partial:
+            return None, self._ledger.refused
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused
 

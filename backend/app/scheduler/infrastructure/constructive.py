@@ -85,6 +85,8 @@ from app.scheduler.domain.travel import (
     travel_options_for_placements,
     travel_violation_for_placements,
 )
+from app.scheduler.infrastructure.class_day_repair import repair_class_days
+from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence as _continues_open_presence,
 )
@@ -622,6 +624,7 @@ class _ConstructionPass:
         self.initialize_progress()
         self.initialize_weekly_reference()
         self.initialize_identities()
+        self.class_gate = ClassHourGate.of(snapshot)
         self.initialize_protected()
         self.initialize_precedence()
 
@@ -835,6 +838,8 @@ class _ConstructionPass:
                     period.end_local,
                     assignment.assignment_id,
                 )
+        if self.class_gate is not None:
+            self.class_gate.add(assignment.class_ids, period)
         for key in _resource_keys(assignment, room, teacher, period.school_date):
             self.busy[key].append(period)
             if key[0] != "room":
@@ -951,6 +956,18 @@ class _ConstructionPass:
                     used += sum(row.duration_minutes for row in rows)
             if used + period.duration_minutes > cap:
                 return ()
+        gate = self.class_gate
+        lunch_keys = class_keys
+        if gate is not None:
+            for class_id, key in zip(assignment.class_ids, class_keys, strict=True):
+                if gate.refuses(
+                    class_id,
+                    period,
+                    [_local_interval(occupied) for occupied in booked(key)],
+                    _pending_week_minutes(pending, class_id, school_date),
+                ):
+                    return ()
+            lunch_keys = tuple(key for key in class_keys if not gate.has_turns(key[1], school_date))
         lunch_rule = self.snapshot.lunch_rule
         if lunch_rule is not None and any(
             continuous_break_minutes(
@@ -958,7 +975,7 @@ class _ConstructionPass:
                 lunch_rule,
             )
             < lunch_rule.minimum_minutes
-            for key in class_keys
+            for key in lunch_keys
         ):
             return ()
         rooms = tuple(
@@ -1159,12 +1176,20 @@ class _ConstructionPass:
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
-        unplaced = self.build_unplaced()
-        if unplaced and not self.allow_partial:
+        candidate = repair_class_days(
+            self.snapshot,
+            self.periods,
+            CandidateSchedule(lessons, unplaced=self.build_unplaced()),
+            deadline=self.deadline,
+            should_cancel=self.should_cancel,
+            weights=self.weights,
+            strict=self.strict,
+            fill=self.fill,
+        )
+        if candidate.unplaced and not self.allow_partial:
             return None, self._ledger.refused, False
-        if unplaced and not lessons:
+        if candidate.unplaced and not candidate.lessons:
             return None, self._ledger.refused, False
-        candidate = CandidateSchedule(lessons, unplaced=unplaced)
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused, False
 
@@ -1377,6 +1402,21 @@ class _ConstructionPass:
             )
             return
         options.sort(key=_weighted_key)
+
+
+def _pending_week_minutes(
+    pending: Mapping[tuple, list[Period]], class_id: int, school_date: date
+) -> int:
+    """The class minutes of a tentative presence run in the ISO week of ``school_date``."""
+    if not pending:
+        return 0
+    week = iso_week_of(school_date)
+    return sum(
+        period.duration_minutes
+        for key, rows in pending.items()
+        if key[0] == "class" and key[1] == class_id and iso_week_of(key[2]) == week
+        for period in rows
+    )
 
 
 def _construct_pass(
