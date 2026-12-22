@@ -94,12 +94,20 @@ def _rule(kind=RuleKind.UNAVAILABLE, targets=((TEACHER, 1),), lost=0, **fields) 
             "04/01/2027",
         ),
         (
-            _rule(lost=1),
-            "Ana Silva não está disponível em todos os dias (falta um destinatário)",
+            _rule(targets=((CLASS, 1),), lost=1, starts_on=FROM, ends_on=UNTIL),
+            "Regra «não disponível» incompleta, porque se apagou um dos elementos a que se "
+            "aplicava. Resta: a turma 10A; de 12/01/2027 a 21/01/2027. Confirme a quem se aplica",
+        ),
+        (
+            _rule(targets=((TEACHER, 1), (CLASS, 1, TargetRole.EXCEPT)), lost=1),
+            "Regra «não disponível» incompleta, porque se apagou um dos elementos a que se "
+            "aplicava. Resta: o professor Ana Silva, exceto a turma 10A; em todos os dias. "
+            "Confirme a quem se aplica",
         ),
         (
             _rule(targets=(), lost=2),
-            "(destinatário apagado) não está disponível em todos os dias (faltam 2 destinatários)",
+            "Regra «não disponível» incompleta, porque se apagaram 2 dos elementos a que se "
+            "aplicava. Não resta nenhum; em todos os dias. Confirme a quem se aplica",
         ),
         (
             _rule(

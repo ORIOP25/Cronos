@@ -17,7 +17,8 @@ from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerL
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from app.services.preflight_service import PreflightService
-from app.services.progression_service import get_progression
+from app.services.progression_service import _rule_dated_slots, get_progression
+from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_org_and_user, test_engine
 from tests._support.scheduler_v1 import (
     MOMENT,
@@ -394,6 +395,7 @@ async def test_a_teacher_without_the_direction_capability_gets_403(async_client,
 async def test_f4_r36_a_contradiction_is_warned_with_both_sentences(async_client, db_session):
     seed, headers = await _school(db_session, "r36")
     name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    await _make_ready(db_session, seed)
     await _insert_teacher_hours(db_session, seed, 100)
     report_before, issues = await _rule_issues(db_session, seed)
     assert issues == []
@@ -419,7 +421,8 @@ async def test_f4_r36_a_contradiction_is_warned_with_both_sentences(async_client
         )
     ]
     # Generation stays as enabled as it was without the rules.
-    assert (report.status == "BLOCKED") is (report_before.status == "BLOCKED")
+    assert report_before.status != "BLOCKED"
+    assert report.status == "READY_WITH_WARNINGS"
 
 
 async def test_f4_r47_a_rule_that_lost_a_target_waits_for_confirmation(async_client, db_session):
@@ -442,7 +445,10 @@ async def test_f4_r47_a_rule_that_lost_a_target_waits_for_confirmation(async_cli
     await db_session.execute(delete(models.Class).where(models.Class.id == class_b.id))
     await db_session.commit()
 
-    sentence = f"{name} não está disponível em todos os dias (falta um destinatário)"
+    sentence = (
+        "Regra «não disponível» incompleta, porque se apagou um dos elementos a que se "
+        f"aplicava. Resta: o professor {name}; em todos os dias. Confirme a quem se aplica"
+    )
     (listed,) = (await async_client.get(API, headers=headers)).json()
     assert (listed["effective_status"], listed["sentence"]) == ("TO_CONFIRM", sentence)
     _report, issues = await _rule_issues(db_session, seed)
@@ -642,3 +648,208 @@ async def test_turning_a_rule_off_also_makes_the_pending_proposal_stale(
             decided_by_membership_id=seed.membership.id,
             now_utc=MOMENT,
         )
+
+
+async def _make_ready(db_session, seed) -> None:
+    """Everything else the preflight asks for, so that only the rules can speak."""
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=seed.organization.id,
+            school_start_date=seed.year.start_date,
+            school_hard_end_date=seed.year.hard_end_date,
+        )
+    )
+    await db_session.execute(
+        models.teacher_subject_link.insert().values(
+            organization_id=seed.organization.id,
+            teacher_id=seed.assignment.teacher_id,
+            subject_id=seed.subject.id,
+        )
+    )
+    await db_session.commit()
+
+
+async def _move_tuesday_to_the_afternoon(db_session, seed) -> None:
+    """Monday 09:00-09:50 and Tuesday 14:00-14:50."""
+    slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.Timeslot.day_of_week == 1,
+        )
+    )
+    slot.start_time, slot.end_time = time(14, 0), time(14, 50)
+    await db_session.commit()
+
+
+@pytest.mark.parametrize("case", ["weekly_minimum", "swap"])
+async def test_each_weekday_has_only_its_own_hours(async_client, db_session, case):
+    seed, headers = await _school(db_session, f"weekday_{case}")
+    await _move_tuesday_to_the_afternoon(db_session, seed)
+    teacher = ("teacher", seed.assignment.teacher_id)
+    if case == "weekly_minimum":
+        await _insert_teacher_hours(db_session, seed, 100)
+    else:
+        swap = {"from_date": TUESDAY.isoformat(), "to_date": MONDAY.isoformat()}
+        await _create(async_client, headers, teacher, kind="SWAP_DAY", params=swap)
+    morning = {"dates": [MONDAY.isoformat()], "start_time": "09:00:00", "end_time": "10:00:00"}
+
+    await _create(async_client, headers, teacher, **morning)
+
+    _report, issues = await _rule_issues(db_session, seed)
+    assert [issue.code for issue in issues] == ["RULE_CONFLICT"]
+
+
+async def test_editing_a_rule_replaces_its_old_version_in_the_conflicts(async_client, db_session):
+    seed, headers = await _school(db_session, "replace")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    # One of the two lesson hours of the week is enough to meet the minimum.
+    await _insert_teacher_hours(db_session, seed, 50)
+    rule = await _create(async_client, headers, teacher, dates=[MONDAY.isoformat()])
+    moved = _payload(teacher, dates=[TUESDAY.isoformat()])
+
+    async def conflicts(body) -> int:
+        response = await async_client.post(f"{API}/preview", headers=headers, json=body)
+        return len(response.json()["conflicts"])
+
+    # A second rule would leave the week empty; the edited one replaces the first.
+    assert await conflicts(moved) == 1
+    assert await conflicts({**moved, "rule_id": rule["id"]}) == 0
+
+
+@pytest.mark.parametrize("case", ["teacher", "no_lessons", "one_class"])
+async def test_a_joint_lesson_counts_once(async_client, db_session, case):
+    seed, headers = await _school(db_session, f"joint_{case}")
+    class_b = models.Class(
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+    )
+    db_session.add(class_b)
+    await db_session.flush()
+    assignment_b = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=class_b.id,
+        subject_id=seed.subject.id,
+        teacher_id=seed.assignment.teacher_id,
+    )
+    db_session.add(assignment_b)
+    await db_session.flush()
+    version = await add_version(db_session, seed)
+    begins = datetime.combine(MONDAY, time(9, 0), tzinfo=LISBON).astimezone(UTC)
+    for assignment_id in (None, assignment_b.id):
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="joint-1",
+            school_date=MONDAY,
+            start=begins,
+            end=begins + LESSON,
+            assignment_id=assignment_id,
+        )
+    await db_session.commit()
+    teacher = ("teacher", seed.assignment.teacher_id)
+    targets, kind = {
+        "teacher": ([teacher], "UNAVAILABLE"),
+        "no_lessons": ([("subject", seed.subject.id)], "NO_LESSONS"),
+        "one_class": ([teacher, ("class", class_b.id)], "UNAVAILABLE"),
+    }[case]
+
+    preview = await async_client.post(
+        f"{API}/preview", headers=headers, json=_payload(*targets, kind=kind)
+    )
+
+    assert preview.json()["affected_lessons"] == 1
+
+
+async def test_changing_a_rule_that_already_ended_changes_nothing_for_the_engine(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "ended")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    ended = {"starts_on": "2020-09-07", "ends_on": "2020-09-11"}
+    fingerprints = SchedulerFingerprintService(db_session)
+
+    async def state() -> tuple[int, str]:
+        await db_session.refresh(seed.state)
+        fingerprint = await fingerprints.generation_input_fingerprint(
+            seed.organization.id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+        return seed.state.input_revision, fingerprint.value
+
+    before = await state()
+    rule = await _create(async_client, headers, teacher, **ended)
+    edited = await async_client.put(
+        f"{API}/{rule['id']}",
+        headers=headers,
+        json=_payload(teacher, **ended, weekdays=[0]),
+    )
+    assert edited.status_code == 200, edited.text
+    assert (await async_client.delete(f"{API}/{rule['id']}", headers=headers)).status_code == 200
+    assert await state() == before
+
+    # Extending an ended rule into the future is a change.
+    rule = await _create(async_client, headers, teacher, **ended)
+    await async_client.put(
+        f"{API}/{rule['id']}",
+        headers=headers,
+        json=_payload(teacher, starts_on="2020-09-07", ends_on="2030-09-09"),
+    )
+    revision, fingerprint = await state()
+    assert revision == before[0] + 1
+    assert fingerprint != before[1]
+
+
+async def test_a_swap_in_another_building_keeps_the_marks_of_the_grid_in_use(db_session):
+    seed, _headers = await _school(db_session, "swapgrid")
+    organization_id = seed.organization.id
+    first = await _first_building(db_session, organization_id)
+    second = await _add_building(db_session, organization_id, name="Sul", code="SUL")
+    teacher_id = seed.assignment.teacher_id
+    monday_slot = await db_session.scalar(
+        select(models.Timeslot.id).where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == 0,
+        )
+    )
+
+    async def dated_days(building_id: int) -> set[date]:
+        await db_session.execute(delete(models.SchoolRule))
+        db_session.add(
+            models.SchoolRule(
+                organization_id=organization_id,
+                kind="SWAP_DAY",
+                strength="HARD",
+                target_count=2,
+                params={"from_date": TUESDAY.isoformat(), "to_date": MONDAY.isoformat()},
+                targets=[
+                    models.SchoolRuleTarget(organization_id=organization_id, teacher_id=teacher_id),
+                    models.SchoolRuleTarget(
+                        organization_id=organization_id, building_id=building_id
+                    ),
+                ],
+            )
+        )
+        await db_session.commit()
+        _classes, teachers = await _rule_dated_slots(
+            db_session,
+            organization_id,
+            seed.year,
+            date(2026, 12, 22),
+            teachers={teacher_id: None},
+            links_by_class={},
+            class_impossible={},
+            teacher_impossible={teacher_id: frozenset({monday_slot})},
+        )
+        return {day for _teacher, day in teachers}
+
+    # The day left is lost anywhere; only the grid in use takes the swapped marks.
+    assert await dated_days(first.id) == {MONDAY, TUESDAY}
+    assert await dated_days(second.id) == {TUESDAY}

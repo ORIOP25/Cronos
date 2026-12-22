@@ -234,8 +234,12 @@ async def _rule_dated_slots(
     unavailable = defaultdict(list)
     for row in effects.unavailable:
         unavailable[(row.resource_type, row.resource_id, row.period.school_date)].append(row)
+    # A swap limited to another building says nothing about the marks of this grid.
+    grid_building = await _grid_building_id(db, organization_id, blocks, buildings)
     swaps = {
-        (teacher_id, day): source for (teacher_id, day, _), source in effects.swapped_days.items()
+        (teacher_id, day): source
+        for (teacher_id, day, building_id), source in effects.swapped_days.items()
+        if building_id in (None, grid_building)
     }
     day_slots = defaultdict(list)
     for row in blocks:
@@ -280,6 +284,24 @@ async def _rule_dated_slots(
                 if impossible != base:
                     result[(identity, day)] = impossible
     return class_dated, teacher_dated
+
+
+async def _grid_building_id(
+    db: AsyncSession,
+    organization_id: int,
+    blocks: list[models.Timeslot],
+    buildings: tuple[models.SchoolBuilding, ...],
+) -> int | None:
+    """Building of the weekly grid in use; blocks without a version are the first one's."""
+    version_id = blocks[0].grid_version_id if blocks else None
+    if version_id is None:
+        return buildings[0].id if buildings else None
+    return await db.scalar(
+        select(models.GridVersion.building_id).where(
+            models.GridVersion.organization_id == organization_id,
+            models.GridVersion.id == version_id,
+        )
+    )
 
 
 def _swapped_impossible(day_slots, day: date, source: date, weekly: frozenset[int]):

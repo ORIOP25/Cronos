@@ -223,6 +223,8 @@ A target of another school, or a new target that is archived or inactive, return
 A rule that lost a target reads as `TO_CONFIRM` and cannot be switched on until it is saved again; switching it off always works.
 Each rule carries one Portuguese `sentence`; the preview adds `affected_lessons` (future published lessons against the rule) and `conflicts`.
 Saving a rule changes no lesson. The preflight reports `RULE_CONFLICT` and `RULE_TO_CONFIRM` as warnings.
+`affected_lessons` counts a joint lesson once. It does not include the lessons that the teacher gives as a substitute.
+The progression report uses one weekly grid per school, as before: rules limited to another building follow that grid's hours.
 
 ### Scheduler and schedule operations
 

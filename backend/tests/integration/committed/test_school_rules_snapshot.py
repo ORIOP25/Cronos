@@ -23,6 +23,7 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.operations import record_lesson_log
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.scheduler.infrastructure.snapshot import load_snapshot
+from app.services import grid_version_service
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import (
@@ -149,7 +150,14 @@ async def test_f4_r48_holidays_inside_the_window_release_the_future_lessons(db_s
     # F4-R24: the past lesson stays, and loading changes no published row.
 
 
-async def test_f4_r26_a_rule_created_and_turned_off_gives_back_digest_and_fingerprint(db_session):
+async def test_f4_r26_a_rule_created_and_turned_off_gives_back_digest_and_fingerprint(
+    db_session, monkeypatch
+):
+    # The fingerprint leaves ended rules out: keep the holidays ahead of "today".
+    async def before_the_holidays(*_args):
+        return NOW.date()
+
+    monkeypatch.setattr(grid_version_service, "school_today", before_the_holidays)
     seed = await _school(db_session, "r26")
     await db_session.commit()
     service = SchedulerFingerprintService(db_session)

@@ -34,6 +34,7 @@ from app.scheduler.domain.school_rules import (
     SchoolRuleError,
     TargetKind,
     TeachingDay,
+    applies_from,
     effective_status,
     rule_conflicts,
     rule_sentence,
@@ -90,6 +91,8 @@ class _PublishedLesson(NamedTuple):
     room_id: int | None
     class_id: int
     subject_id: int
+    # Shared by the class rows of one joint lesson.
+    stable_key: str
 
 
 # ------------------------------------------------------------------ errors
@@ -316,7 +319,8 @@ async def _record(
     after: SchoolRule | None,
     changed_by_membership_id: int | None,
 ) -> None:
-    """The engine sees a change only when the rule was or becomes effectively active."""
+    """The engine sees a change only when the rule applied, or will, from today on."""
+    today = await school_today(db, organization_id)
     await record_scheduler_change(
         db,
         organization_id,
@@ -326,9 +330,7 @@ async def _record(
         before=None if before is None else asdict(before),
         after=None if after is None else asdict(after),
         changed_by_membership_id=changed_by_membership_id,
-        active_resource=any(
-            effective_status(rule) is RuleStatus.ACTIVE for rule in (before, after) if rule
-        ),
+        active_resource=any(applies_from(rule, today) for rule in (before, after) if rule),
     )
 
 
@@ -482,7 +484,10 @@ async def _teaching_days(
             continue
         intervals: dict[int | None, list] = defaultdict(list)
         for period in periods:
-            intervals[period.building_id].append((period.start_local, period.end_local))
+            # A school with one building crosses each date with every weekday's slots.
+            slot = (period.building_id, day.weekday(), period.start_local, period.end_local)
+            if slot in calendar.timeslots_by_signature:
+                intervals[period.building_id].append((period.start_local, period.end_local))
         days.append(TeachingDay(day, {key: tuple(value) for key, value in intervals.items()}))
     return tuple(days)
 
@@ -537,6 +542,7 @@ async def _future_lessons(
             lesson.room_id,
             class_id,
             subject_id,
+            lesson.stable_key,
         )
         for lesson, class_id, subject_id in rows.all()
     ]
@@ -582,7 +588,7 @@ async def _affected_lessons(db: AsyncSession, organization_id: int, rule: School
     unavailable = defaultdict(list)
     for row in effects.unavailable:
         unavailable[row.period.school_date].append(row)
-    released, on_new_day = 0, []
+    released, on_new_day = set(), []
     for lesson in lessons:
         day = lesson.period.school_date
         if is_released_from_window(
@@ -595,7 +601,7 @@ async def _affected_lessons(db: AsyncSession, organization_id: int, rule: School
             unavailable=unavailable[day],
             school_rules=effects.school_rules,
         ):
-            released += 1
+            released.add(lesson.stable_key)
             continue
         building_id = building_on(lesson.class_id, day) if len(buildings) > 1 else None
         source = effects.swapped_days.get(
@@ -604,17 +610,18 @@ async def _affected_lessons(db: AsyncSession, organization_id: int, rule: School
         )
         if source is not None:
             on_new_day.append((lesson, source))
-    return released + await _outside_swapped_marks(db, organization_id, on_new_day)
+    # A joint lesson is one lesson, however many of its class rows are against the rule.
+    return len(released | await _outside_swapped_marks(db, organization_id, on_new_day))
 
 
 async def _outside_swapped_marks(
     db: AsyncSession,
     organization_id: int,
     lessons: Sequence[tuple[_PublishedLesson, date]],
-) -> int:
+) -> set[str]:
     """Lessons on the new day of a swap that the marks of the old day do not allow."""
     if not lessons:
-        return 0
+        return set()
     teacher_ids = {lesson.teacher_id for lesson, _source in lessons}
     alternation_starts = dict(
         (
@@ -642,7 +649,7 @@ async def _outside_swapped_marks(
         ).all()
     )
     grids: dict[tuple[int, date], dict] = {}
-    refused = 0
+    refused = set()
     for lesson, source in lessons:
         # A teacher who did not deliver availability is free on any day.
         if lesson.teacher_id not in alternation_starts:
@@ -655,7 +662,7 @@ async def _outside_swapped_marks(
         )
         week = alternation_week(source, alternation_starts[lesson.teacher_id])
         if (lesson.teacher_id, timeslot_id, week) not in marks:
-            refused += 1
+            refused.add(lesson.stable_key)
     return refused
 
 
@@ -679,7 +686,8 @@ async def preview_rule(
         if row.id != data.rule_id
     ]
     directory = await _directory(db, organization_id, [active, *others])
-    days = await _teaching_days(db, organization_id, await school_today(db, organization_id))
+    today = await school_today(db, organization_id)
+    days = await _teaching_days(db, organization_id, today)
     conflicts = [
         schemas.SchoolRuleConflictRead(
             rule_id=first.id,
@@ -687,7 +695,7 @@ async def preview_rule(
             other_rule_id=second.id,
             other_sentence=_sentence(second, directory),
         )
-        for first, second in rule_conflicts([*others, active], days)
+        for first, second in rule_conflicts([*others, active], days, since=today)
         if first is active or second is active
     ]
     return schemas.SchoolRulePreviewRead(
@@ -726,7 +734,7 @@ async def preflight_warnings(
                 rule_id=first.id,
                 other_rule_id=second.id,
             )
-            for first, second in rule_conflicts(rules, days)
+            for first, second in rule_conflicts(rules, days, since=today)
         ]
     for rule in rules:
         if state_on(rule, today) is RuleState.ENDED:

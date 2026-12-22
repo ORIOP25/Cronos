@@ -17,7 +17,7 @@ from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
 )
-from app.scheduler.domain.school_rules import SchoolRule
+from app.scheduler.domain.school_rules import SchoolRule, applies_from
 from app.scheduler.domain.serialization import (
     canonical_json,
     canonical_json_value,
@@ -1142,7 +1142,12 @@ class SchedulerFingerprintService:
                 ),
             )
 
-        school_rules = await load_school_rules(self._db, organization_id)
+        # A rule that ended changes nothing that can still be scheduled.
+        school_rules = [
+            rule
+            for rule in await load_school_rules(self._db, organization_id)
+            if applies_from(rule, today)
+        ]
         if school_rules:
             snapshot["school_rules"] = sorted(
                 (_rule_input(rule) for rule in school_rules), key=repr

@@ -154,6 +154,13 @@ def state_on(rule: SchoolRule, today: date) -> RuleState:
     return RuleState.IN_FORCE
 
 
+def applies_from(rule: SchoolRule, today: date) -> bool:
+    """The engine can still see the rule: it is in effect and has not ended."""
+    return (
+        effective_status(rule) is RuleStatus.ACTIVE and state_on(rule, today) is not RuleState.ENDED
+    )
+
+
 # ------------------------------------------------------------------ validation
 
 RULE_ERROR_MESSAGES = {
@@ -379,7 +386,10 @@ def _blockers(
 
 
 def _weekly_minimum_conflicts(
-    hours: SchoolRule, unavailabilities: Sequence[SchoolRule], days: Sequence[TeachingDay]
+    hours: SchoolRule,
+    unavailabilities: Sequence[SchoolRule],
+    days: Sequence[TeachingDay],
+    since: date,
 ) -> list[SchoolRule]:
     """Unavailabilities that leave some week of ``hours`` short of its minimum."""
     minimum = hours.params.get("min_minutes")
@@ -396,7 +406,8 @@ def _weekly_minimum_conflicts(
                 total = left = 0
                 for interval in intervals:
                     found = _blockers(unavailabilities, teaching_day.day, building_id, interval)
-                    week_blockers += found
+                    # The past still counts in the week, but is nothing left to decide.
+                    week_blockers += found if teaching_day.day >= since else []
                     total += _minutes(*interval)
                     left += 0 if found else _minutes(*interval)
                 day_possible.append(total)
@@ -460,10 +471,14 @@ def _swap_chain_conflicts(
 
 
 def rule_conflicts(
-    rules: Sequence[SchoolRule], days: Sequence[TeachingDay]
+    rules: Sequence[SchoolRule], days: Sequence[TeachingDay], *, since: date = date.min
 ) -> tuple[tuple[SchoolRule, SchoolRule], ...]:
-    """Pairs of hard rules that cannot both be met on these teaching days."""
+    """Pairs of hard rules that cannot both be met on these teaching days.
+
+    ``days`` are whole weeks; a pair that only blocks days before ``since`` is left out.
+    """
     days = sorted(days, key=lambda item: item.day)
+    upcoming = [item for item in days if item.day >= since]
     hard = [rule for rule in rules if rule.strength is RuleStrength.HARD]
     pairs: dict[tuple[int, int], tuple[SchoolRule, SchoolRule]] = {}
     for rule in hard:
@@ -474,14 +489,14 @@ def rule_conflicts(
                 other for other in hard if _is_general_unavailability_of(other, teacher_id)
             ]
             if rule.kind is RuleKind.TEACHER_HOURS:
-                blocking = _weekly_minimum_conflicts(rule, unavailabilities, days)
+                blocking = _weekly_minimum_conflicts(rule, unavailabilities, days, since)
             else:
-                blocking = _swap_target_conflicts(rule, teacher_id, unavailabilities, days)
+                blocking = _swap_target_conflicts(rule, teacher_id, unavailabilities, upcoming)
             # Keyed by identity: each pair appears once, in the order first seen.
             for other in blocking:
                 pairs.setdefault((id(rule), id(other)), (rule, other))
     swaps = [rule for rule in hard if rule.kind is RuleKind.SWAP_DAY]
-    for first, second in _swap_chain_conflicts(swaps, days):
+    for first, second in _swap_chain_conflicts(swaps, upcoming):
         pairs.setdefault((id(first), id(second)), (first, second))
     return tuple(pairs.values())
 
@@ -576,17 +591,15 @@ def _unavailable_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int
     classes = _names(rule, names, TargetKind.CLASS)
     if teachers:
         who, plural, scope = _join(teachers), len(teachers) > 1, _class_scope(rule, names)
-    elif classes:
+    else:
         who = _plural(classes, "A turma", "As turmas")
         plural, scope = len(classes) > 1, ""
-    else:
-        who, plural, scope = "(destinatário apagado)", False, _class_scope(rule, names)
     verb = "não estão disponíveis" if plural else "não está disponível"
     return f"{who} {verb}{scope} {_when_text(rule, names)}"
 
 
 def _no_lessons_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
-    subjects = _join(_names(rule, names, TargetKind.SUBJECT)) or "(disciplina apagada)"
+    subjects = _join(_names(rule, names, TargetKind.SUBJECT))
     teachers = _names(rule, names, TargetKind.TEACHER)
     teacher = f" com {_join(teachers)}" if teachers else ""
     scope = _class_scope(rule, names)
@@ -597,12 +610,12 @@ def _swap_day_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], 
     teachers = _names(rule, names, TargetKind.TEACHER)
     source, target = (_day_text(day) for day in _loose_dates(rule))
     verb = "trocam" if len(teachers) > 1 else "troca"
-    swap = f"{_join(teachers) or '(destinatário apagado)'} {verb} o dia {source} pelo dia {target}"
+    swap = f"{_join(teachers)} {verb} o dia {source} pelo dia {target}"
     return ", ".join([swap, *_building_part(rule, names)])
 
 
 def _teacher_hours_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
-    teacher = _join(_names(rule, names, TargetKind.TEACHER)) or "(destinatário apagado)"
+    teacher = _join(_names(rule, names, TargetKind.TEACHER))
     minimum, maximum = (rule.params.get(key) for key in ("min_minutes", "max_minutes"))
     if minimum == maximum:
         limits = [f"exatamente {_duration_text(minimum)}"]
@@ -625,12 +638,44 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
 }
 
 
+_KIND_LABELS = {
+    RuleKind.UNAVAILABLE: "não disponível",
+    RuleKind.SWAP_DAY: "troca de dia",
+    RuleKind.NO_LESSONS: "sem aulas",
+    RuleKind.TEACHER_HOURS: "horas por semana",
+}
+_TARGET_NOUNS = {
+    TargetKind.TEACHER: ("o professor", "os professores"),
+    TargetKind.CLASS: ("a turma", "as turmas"),
+    TargetKind.SUBJECT: ("a disciplina", "as disciplinas"),
+}
+
+
+def _incomplete_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    """A rule that lost a target never reads as a statement about what is left."""
+    remaining = []
+    for role, prefix in ((TargetRole.INCLUDE, ""), (TargetRole.EXCEPT, "exceto ")):
+        for kind, (one, many) in _TARGET_NOUNS.items():
+            if found := _names(rule, names, kind, role):
+                remaining.append(prefix + _plural(found, one, many))
+    who = f"Resta: {', '.join(remaining)}" if remaining else "Não resta nenhum"
+    if rule.kind is RuleKind.SWAP_DAY:
+        source, target = (_day_text(day) for day in _loose_dates(rule))
+        swap = f"o dia {source} pelo dia {target}"
+        when = ", ".join([swap, *_building_part(rule, names)])
+    else:
+        when = _when_text(rule, names)
+    lost = rule.target_count - len(rule.targets)
+    gone = "se apagou um" if lost == 1 else f"se apagaram {lost}"
+    return (
+        f"Regra «{_KIND_LABELS[rule.kind]}» incompleta, porque {gone} dos elementos a que se "
+        f"aplicava. {who}; {when}. Confirme a quem se aplica"
+    )
+
+
 def rule_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
     """The rule as the school reads it (F4-D17). ``names`` covers every stored target."""
     _require(rule.kind in _SENTENCES, "KIND_NOT_SUPPORTED")
-    sentence = _SENTENCES[rule.kind](rule, names)
-    lost = rule.target_count - len(rule.targets)
-    if lost > 0:
-        missing = "falta um destinatário" if lost == 1 else f"faltam {lost} destinatários"
-        sentence += f" ({missing})"
-    return sentence
+    if len(rule.targets) < rule.target_count:
+        return _incomplete_sentence(rule, names)
+    return _SENTENCES[rule.kind](rule, names)

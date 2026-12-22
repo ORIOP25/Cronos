@@ -451,3 +451,17 @@ def test_swapping_two_days_into_each_other_blocks_both_and_is_one_pair():
     assert rule_conflicts([there, back, other_teacher], _weekdays(1)) == ((there, back),)
     # A week that is not in the teaching days reports nothing.
     assert rule_conflicts([there, back], _weekdays(1)[:0]) == ()
+
+
+def test_conflicts_whose_blocked_days_are_past_are_not_reported():
+    monday, friday = _day(0), _day(4)
+    away = _rule(dates=(monday,))
+    later = _rule(dates=(friday,))
+    swap = _swap(_day(1), monday)
+
+    assert rule_conflicts([_hours(2400), away], _weekdays(1), since=friday) == ()
+    assert rule_conflicts([swap, away], _weekdays(1), since=friday) == ()
+    assert len(rule_conflicts([swap, away], _weekdays(1), since=monday)) == 1
+    # The minutes still count the whole week: Monday is gone, and it still counts as lost.
+    hours = _hours(1500)
+    assert rule_conflicts([hours, away, later], _weekdays(1), since=_day(2)) == ((hours, later),)
