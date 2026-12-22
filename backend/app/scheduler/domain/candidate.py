@@ -1330,7 +1330,11 @@ class PlanningSnapshot:
             iso_year,
             iso_week,
             weeks_per_year=self.role_weeks_per_year,
-            margin_percent=self.role_margin_percent,
+            margin_percent=self.role_margin_percent
+            if self.school_rules is None
+            else self.school_rules.margin_percent(
+                teacher_id, iso_year, iso_week, self.role_margin_percent
+            ),
         )
         if reserved is None:
             return None

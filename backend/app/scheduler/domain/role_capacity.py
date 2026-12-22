@@ -163,7 +163,7 @@ def non_yielding_minutes(
     iso_week: int,
     *,
     weeks_per_year: int = DEFAULT_ROLE_WEEKS_PER_YEAR,
-    margin_percent: int = DEFAULT_ROLE_MARGIN_PERCENT,
+    margin_percent: int | Fraction = DEFAULT_ROLE_MARGIN_PERCENT,
 ) -> int | None:
     """Weekly role minutes that cannot yield to lessons, or None without roles.
 
@@ -174,7 +174,7 @@ def non_yielding_minutes(
     """
     if type(weeks_per_year) is not int or weeks_per_year <= 0:
         raise ValueError("Role weeks per year must be a positive integer.")
-    if type(margin_percent) is not int or not 0 <= margin_percent <= 100:
+    if type(margin_percent) not in (int, Fraction) or not 0 <= margin_percent <= 100:
         raise ValueError("The role margin must be between 0 and 100 percent.")
     annual_by_type: dict[int, int] = defaultdict(int)
     for role in roles:
@@ -196,7 +196,7 @@ def non_yielding_minutes(
         role_type_id: sum(union_minutes(intervals) for intervals in by_day.values())
         for role_type_id, by_day in meeting_intervals.items()
     }
-    kept_fraction = Fraction(100 - margin_percent, 100)
+    kept_fraction = Fraction(100 - margin_percent) / 100
     total = 0
     for role_type_id, annual_minutes in annual_by_type.items():
         weekly = Fraction(annual_minutes, weeks_per_year)

@@ -7,13 +7,15 @@ off or to be confirmed never gets here.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from itertools import groupby
 from typing import NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -22,7 +24,13 @@ from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import Unavailability, UnavailableResource
 from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.day_swap import DaySwap
-from app.scheduler.domain.rule_primitives import AssignmentBlock, ClassHourRules, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import (
+    AssignmentBlock,
+    ClassHourRules,
+    RoleMarginDay,
+    SchoolRuleSet,
+    TeacherWeekLimit,
+)
 from app.scheduler.domain.school_rules import (
     RuleKind,
     RuleStatus,
@@ -33,6 +41,8 @@ from app.scheduler.domain.school_rules import (
     TargetRole,
     effective_status,
     in_force_on,
+    proportional_minutes,
+    rule_sentence,
 )
 
 WHOLE_DAY = (time(0, 0), time(23, 59))
@@ -65,6 +75,9 @@ class RuleScope:
     # With one building, a building limit has nothing to tell apart.
     has_buildings: bool
     class_hours: ClassHourRules | None = None
+    lesson_minutes: int = 60
+    # Names for the rule sentences the engine reports.
+    names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]
@@ -84,9 +97,70 @@ class _Sink:
     blocks: list[AssignmentBlock] = field(default_factory=list)
     swapped_days: SwappedDays = field(default_factory=dict)
     swaps: set[DaySwap] = field(default_factory=set)
+    limits: list[TeacherWeekLimit] = field(default_factory=list)
+    margins: list[RoleMarginDay] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
+
+
+_NAMED_MODELS = {
+    TargetKind.CLASS: models.Class,
+    TargetKind.SUBJECT: models.Subject,
+    TargetKind.MODULE: models.Module,
+    TargetKind.COURSE: models.Course,
+    TargetKind.ROOM: models.Room,
+    TargetKind.BUILDING: models.SchoolBuilding,
+}
+
+
+class TargetInfo(NamedTuple):
+    name: str
+    archived: bool
+
+
+Directory = dict[tuple[TargetKind, int], TargetInfo]
+
+
+async def load_target_directory(
+    db: AsyncSession, organization_id: int, rules: Sequence[SchoolRule]
+) -> Directory:
+    """Name and archive state of every target, one query per kind in use."""
+    wanted: dict[TargetKind, set[int]] = defaultdict(set)
+    for rule in rules:
+        for target in rule.targets:
+            wanted[target.kind].add(target.id)
+    found: Directory = {}
+    for kind, ids in wanted.items():
+        if kind is TargetKind.TEACHER:
+            membership = models.OrganizationMembership
+            query = (
+                select(
+                    models.Teacher.id,
+                    membership.organization_display_name,
+                    ~and_(
+                        membership.lifecycle_status == models.MembershipLifecycleStatus.active,
+                        membership.can_teach.is_(True),
+                    ),
+                )
+                .join(
+                    membership,
+                    and_(
+                        membership.id == models.Teacher.organization_membership_id,
+                        membership.organization_id == organization_id,
+                    ),
+                )
+                .where(models.Teacher.organization_id == organization_id)
+                .where(models.Teacher.id.in_(ids))
+            )
+        else:
+            model = _NAMED_MODELS[kind]
+            query = select(
+                model.id, model.name, getattr(model, "is_archived", literal(False))
+            ).where(model.organization_id == organization_id, model.id.in_(ids))
+        for identity, name, archived in (await db.execute(query)).all():
+            found[(kind, identity)] = TargetInfo(name, bool(archived))
+    return found
 
 
 def school_rule_from_row(row: models.SchoolRule) -> SchoolRule:
@@ -314,10 +388,86 @@ def _translate_swap_day(
             sink.swapped_days[key] = min(source, sink.swapped_days.get(key, source))
 
 
+def _iso_weeks(days: Sequence[date]) -> list[tuple[date, ...]]:
+    return [tuple(week) for _, week in groupby(sorted(days), key=lambda day: day.isocalendar()[:2])]
+
+
+def _sentence_of(rule: SchoolRule, scope: RuleScope) -> str:
+    named = all((target.kind, target.id) in scope.names for target in rule.targets)
+    return rule_sentence(rule, scope.names) if named else ""
+
+
+def _week_limits(
+    rule: SchoolRule,
+    scope: RuleScope,
+    teacher_id: int,
+    week: tuple[date, ...],
+    **limits: int | None,
+) -> TeacherWeekLimit:
+    return TeacherWeekLimit(
+        teacher_id,
+        week,
+        tuple(sorted(rule.ids(TargetKind.CLASS))),
+        rule_id=rule.id,
+        sentence=_sentence_of(rule, scope),
+        **limits,
+    )
+
+
+def _translate_teacher_hours(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    for week in _iso_weeks(days):
+        values = {f"{key}_minutes": rule.params.get(f"{key}_minutes") for key in ("min", "max")}
+        if rule.params.get("proportional"):
+            values = {
+                key: value
+                if value is None
+                else proportional_minutes(
+                    value,
+                    school_days=len(week),
+                    week_days=len(rule.weekdays) or 5,
+                    lesson_minutes=scope.lesson_minutes,
+                )
+                for key, value in values.items()
+            }
+        sink.limits.extend(
+            _week_limits(rule, scope, teacher_id, week, **values)
+            for teacher_id in rule.ids(TargetKind.TEACHER)
+        )
+
+
+def _translate_teacher_days(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    for week in _iso_weeks(days):
+        sink.limits.extend(
+            _week_limits(rule, scope, teacher_id, week, max_days=rule.params["max_days"])
+            for teacher_id in rule.ids(TargetKind.TEACHER)
+        )
+
+
+def _translate_role_margin(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    # Whole Monday to Friday weeks: a holiday keeps its share of the average (W14).
+    mondays = {day - timedelta(days=day.weekday()) for day in scope.dates}
+    sink.margins.extend(
+        RoleMarginDay(teacher_id, day, rule.params["margin_percent"])
+        for teacher_id in rule.ids(TargetKind.TEACHER)
+        for monday in mondays
+        for offset in range(5)
+        if in_force_on(rule, day := monday + timedelta(days=offset))
+    )
+
+
 TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Sink], None]] = {
     RuleKind.UNAVAILABLE: _translate_unavailable,
     RuleKind.SWAP_DAY: _translate_swap_day,
     RuleKind.NO_LESSONS: _translate_no_lessons,
+    RuleKind.TEACHER_HOURS: _translate_teacher_hours,
+    RuleKind.TEACHER_DAYS: _translate_teacher_days,
+    RuleKind.ROLE_MARGIN: _translate_role_margin,
 }
 
 
@@ -326,7 +476,8 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
     sink = _Sink()
     for rule in rules:
         days = [day for day in scope.dates if in_force_on(rule, day)]
-        if days:
+        # A margin averages the whole week, so it also reads days outside the scope.
+        if days or rule.kind is RuleKind.ROLE_MARGIN:
             TRANSLATORS[rule.kind](rule, scope, days, sink)
     unavailable = sorted(
         set(sink.unavailable),
@@ -339,7 +490,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
     )
     return RuleEffects(
         tuple(unavailable),
-        SchoolRuleSet.of(sink.blocks, scope.class_hours),
+        SchoolRuleSet.of(sink.blocks, scope.class_hours, sink.limits, sink.margins),
         sink.swapped_days,
         tuple(sink.swaps),
     )

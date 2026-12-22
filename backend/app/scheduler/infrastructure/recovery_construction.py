@@ -46,6 +46,7 @@ from app.scheduler.domain.projection import (
     project_module_slices,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
     option_building,
     teacher_day_lunch_complies,
@@ -265,6 +266,7 @@ class _RecoveryPass:
         self.initialize_presence()
         self.initialize_precedence()
         self.class_gate = ClassHourGate.of(snapshot)
+        self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.initialize_protected()
 
     def initialize_progress(self):
@@ -448,6 +450,10 @@ class _RecoveryPass:
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
+        if self.teacher_weeks is not None:
+            self.teacher_weeks.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes
+            )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
             period.duration_minutes
         )
@@ -470,6 +476,10 @@ class _RecoveryPass:
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].remove(
             (period, option_building(self.snapshot, assignment, room, period))
         )
+        if self.teacher_weeks is not None:
+            self.teacher_weeks.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes, -1
+            )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] -= (
             period.duration_minutes
         )
@@ -518,6 +528,13 @@ class _RecoveryPass:
             self._teacher_week_minutes[(assignment.teacher_id, iso_week_of(school_date))]
             + period.duration_minutes
             > cap
+        ):
+            return ()
+        if self.teacher_weeks is not None and self.teacher_weeks.refusing(
+            assignment.teacher_id,
+            assignment.class_ids,
+            school_date,
+            period.duration_minutes,
         ):
             return ()
         teacher_day = list(self.teacher_day_buildings[teacher_key])
@@ -783,6 +800,8 @@ class _RecoveryPass:
             self.sort_unweighted_options(options, period)
         else:
             options = self.weighted_options(options, period, scores)
+        if self.teacher_weeks is not None:
+            options.sort(key=lambda item: not self.wants(item[0], period))
         return options, scores
 
     def weighted_options(self, options, period, scores):
@@ -820,6 +839,12 @@ class _RecoveryPass:
         ):
             for booking in self.book(assignment, period, room):
                 self._ledger.place(booking.assignment, booking.credit)
+
+    def wants(self, assignment, period) -> bool:
+        """A teacher week minimum goes first, as an order only (W11)."""
+        return self.teacher_weeks is not None and self.teacher_weeks.wants(
+            assignment.teacher_id, assignment.class_ids, period.school_date
+        )
 
     def sort_unweighted_options(self, options, period):
         if self.allow_partial:
@@ -863,7 +888,9 @@ class _RecoveryPass:
     def weighted_option(self, assignment, rooms, period, scores):
         """Keep recovery's value-first room and assignment ordering explicit."""
         identity = assignment.assignment_id
-        necessary = self._ledger.is_necessary(assignment, period, evitar_kinds=self.evitar_kinds)
+        necessary = self.wants(assignment, period) or self._ledger.is_necessary(
+            assignment, period, evitar_kinds=self.evitar_kinds
+        )
         urgency = self._ledger.urgency(assignment, period)
         credit = min(self.remaining[identity], period.duration_minutes)
         measures = _option_measures(

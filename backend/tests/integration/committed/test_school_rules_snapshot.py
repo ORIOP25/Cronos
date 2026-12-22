@@ -300,7 +300,7 @@ async def test_f4_r29_a_building_rule_follows_the_building_of_the_class_that_day
     }
 
 
-@pytest.mark.parametrize("case", ["general", "limited_to_class", "no_lessons"])
+@pytest.mark.parametrize("case", ["general", "limited_to_class", "no_lessons", "max_hours"])
 async def test_a_rule_excludes_the_substitute(db_session, case):
     seed, _version, lesson, teacher, assignment = await _occurrence_school(
         db_session, suffix=f"_rule_{case}"
@@ -314,10 +314,16 @@ async def test_a_rule_excludes_the_substitute(db_session, case):
             "UNAVAILABLE",
         ),
         "no_lessons": ([{"subject_id": assignment.subject_id}], "NO_LESSONS"),
+        "max_hours": ([{"teacher_id": teacher.id}], "TEACHER_HOURS"),
     }[case]
 
     await _add_rule(
-        db_session, seed.organization.id, targets, kind=kind, dates=[lesson.school_date]
+        db_session,
+        seed.organization.id,
+        targets,
+        kind=kind,
+        dates=[lesson.school_date],
+        params={"max_minutes": 1} if case == "max_hours" else {},
     )
     _, candidate = await _candidate_diagnostics(db_session, seed)
 

@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from fractions import Fraction
 from functools import partial
 from zoneinfo import ZoneInfo
 
@@ -62,6 +63,7 @@ from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import teacher_day_lunch_complies, travel_violation_for_placements
 from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
@@ -1395,6 +1397,8 @@ class _SubstituteWeekContext:
     constraint_date_timeslots: Mapping[int, frozenset[tuple[date, int]]]
     published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
+    # teacher -> (class ids, date, minutes) of each lesson of the week (W11).
+    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int], ...]]
     school_rules: tuple[SchoolRule, ...]
     has_buildings: bool
     class_building_ids: Mapping[int, int]
@@ -1727,7 +1731,16 @@ async def _substitute_week_context(
                 SchedulerLessonV1.school_date,
                 SchedulerLessonV1.starts_at,
                 SchedulerLessonV1.ends_at,
-            ).where(
+                CurricularAssignment.class_id,
+            )
+            .join(
+                CurricularAssignment,
+                and_(
+                    CurricularAssignment.organization_id == organization_id,
+                    CurricularAssignment.id == SchedulerLessonV1.assignment_id,
+                ),
+            )
+            .where(
                 SchedulerLessonV1.organization_id == organization_id,
                 SchedulerLessonV1.school_year_id == year.id,
                 SchedulerLessonV1.version_id == version.id,
@@ -1740,12 +1753,23 @@ async def _substitute_week_context(
     ).all()
     published_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
     seen_stable_keys: set[str] = set()
-    for stable_key, teacher_id, school_date, starts_at, ends_at in lesson_rows:
+    classes_by_key: dict[str, set[int]] = defaultdict(set)
+    for stable_key, *_, class_id in lesson_rows:
+        classes_by_key[stable_key].add(class_id)
+    teaching_by_teacher: dict[int, list[tuple[tuple[int, ...], date, int]]] = defaultdict(list)
+    for stable_key, teacher_id, school_date, starts_at, ends_at, _class_id in lesson_rows:
         if stable_key in seen_stable_keys:
             continue
         seen_stable_keys.add(stable_key)
         start_local = starts_at.astimezone(zone)
         end_local = ends_at.astimezone(zone)
+        teaching_by_teacher[teacher_id].append(
+            (
+                tuple(sorted(classes_by_key[stable_key])),
+                school_date,
+                int((ends_at - starts_at).total_seconds() // 60),
+            )
+        )
         published_intervals_by_teacher[teacher_id].append(
             (
                 school_date,
@@ -1760,6 +1784,7 @@ async def _substitute_week_context(
                 models.OperationalScheduleBlock.date,
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
+                models.OperationalScheduleBlock.class_id,
             )
             .join(
                 models.Timeslot,
@@ -1777,7 +1802,14 @@ async def _substitute_week_context(
         )
     ).all()
     block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
-    for teacher_id, block_date, start_time, end_time in block_rows:
+    for teacher_id, block_date, start_time, end_time, class_id in block_rows:
+        teaching_by_teacher[teacher_id].append(
+            (
+                (class_id,),
+                block_date,
+                (end_time.hour - start_time.hour) * 60 + end_time.minute - start_time.minute,
+            )
+        )
         block_intervals_by_teacher[teacher_id].append(
             (
                 block_date,
@@ -1786,6 +1818,7 @@ async def _substitute_week_context(
             )
         )
     return _SubstituteWeekContext(
+        teaching_by_teacher={key: tuple(rows) for key, rows in teaching_by_teacher.items()},
         monday=monday,
         sunday=sunday,
         iso_year=iso_year,
@@ -1913,6 +1946,73 @@ def _school_rule_exclusions(
     ]
 
 
+def _teacher_limit_exclusions(
+    week_context: _SubstituteWeekContext,
+    teacher: models.Teacher,
+    lesson: SchedulerLessonV1,
+    class_ids: Sequence[int],
+) -> list[dict]:
+    """The lesson must not take the teacher above the week's hours or days (W11)."""
+    rules = [
+        rule
+        for rule in week_context.school_rules
+        if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
+    ]
+    if not rules:
+        return []
+    school_days = tuple(
+        day
+        for day, blocks in week_context.grid_by_day.items()
+        if blocks
+        and day.weekday() < 5
+        and day not in week_context.blocked_dates
+        and week_context.week_start <= day <= week_context.week_end
+    )
+    minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
+    effects = translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=week_context.timezone_name,
+            dates=school_days,
+            assignments=(),
+            building_on=lambda class_id, day: None,
+            has_buildings=False,
+            lesson_minutes=minutes,
+        ),
+    )
+    weeks = TeacherWeeks.of(effects.school_rules)
+    if weeks is None:
+        return []
+    for classes, day, taught in week_context.teaching_by_teacher.get(teacher.id, ()):
+        weeks.add(teacher.id, classes, day, taught)
+    if weeks.refusing(teacher.id, tuple(class_ids), lesson.school_date, minutes) is None:
+        return []
+    return [
+        _substitution_exclusion(
+            "school_rule",
+            "Uma regra da escola limita as horas ou os dias de aulas deste professor.",
+            "availability",
+        )
+    ]
+
+
+def _role_margin(week_context: _SubstituteWeekContext, teacher_id: int) -> int | Fraction:
+    """The margin of the teacher's roles this week, as the snapshot computes it."""
+    rules = [rule for rule in week_context.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
+    if not rules:
+        return week_context.margin_percent
+    effects = week_context.rule_effects(
+        rules,
+        LessonScope(0, teacher_id, None, ()),
+        tuple(week_context.monday + timedelta(days=offset) for offset in range(5)),
+    )
+    if effects.school_rules is None:
+        return week_context.margin_percent
+    return effects.school_rules.margin_percent(
+        teacher_id, week_context.iso_year, week_context.iso_week, week_context.margin_percent
+    )
+
+
 def _role_meeting_exclusions(
     week_context: _SubstituteWeekContext,
     teacher: models.Teacher,
@@ -1966,7 +2066,7 @@ def _role_meeting_exclusions(
         week_context.iso_year,
         week_context.iso_week,
         weeks_per_year=week_context.weeks_per_year,
-        margin_percent=week_context.margin_percent,
+        margin_percent=_role_margin(week_context, teacher.id),
     )
     if reserved is None:
         return exclusions
@@ -2420,6 +2520,7 @@ async def _substitute_exclusions(
     exclusions.extend(
         _school_rule_exclusions(week_context, teacher, lesson, subject_id, class_ids, zone)
     )
+    exclusions.extend(_teacher_limit_exclusions(week_context, teacher, lesson, class_ids))
     exclusions.extend(_role_meeting_exclusions(week_context, teacher, lesson, zone))
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
