@@ -360,6 +360,48 @@ def test_a_lesson_without_a_place_does_not_multiply_the_search():
     assert sorted(moves) == list(range(1, 9))
 
 
+def test_one_lesson_that_order_refuses_does_not_hold_the_others():
+    """Eight lessons: the first belongs to a unit whose successor stays on Tuesday."""
+    hours = [time(hour) for hour in range(8, 20)]
+    old_day, tuesday, new_day = (
+        [period(offset, hour) for hour in hours] for offset in (MONDAY, TUESDAY, WEDNESDAY)
+    )
+    units = [assignment(1), assignment(2, minutes=7 * 60), assignment(3, teacher=2)]
+    target = snapshot(
+        [*old_day, *tuesday, *new_day], units, now_utc=BEFORE_ALL, precedences=((1, 3),)
+    )
+    published = [
+        replace(lesson(number, 1 if number == 1 else 2, MONDAY), period=old_day[number - 1])
+        for number in range(1, 9)
+    ] + [replace(lesson(20, 3, TUESDAY), period=tuesday[0])]
+    whole_day = replace(old_day[0], end_local=old_day[-1].end_local, end_utc=old_day[-1].end_utc)
+
+    moves = relocate_swapped_lessons(
+        target,
+        published,
+        published,
+        [DaySwap(1, whole_day, day(WEDNESDAY))],
+        [*old_day, *tuesday, *new_day],
+    )
+
+    assert sorted(moves) == list(range(2, 9))
+
+
+def test_a_unit_may_move_later_while_predecessor_hours_are_not_published():
+    units = [assignment(1, teacher=2, minutes=120), assignment(2, minutes=60)]
+    published = [lesson(1, 1, 0), lesson(2, 2, MONDAY)]
+
+    _, moves = relocate(school(units, precedences=((1, 2),)), published)
+
+    assert sorted(moves) == [2]
+
+
+def test_a_curriculum_with_less_hours_than_published_moves_nothing():
+    _, moves = relocate(school([assignment(1, minutes=60)]), four_on_monday()[:2])
+
+    assert moves == {}
+
+
 @pytest.mark.parametrize("released", [(), (1,)], ids=["outside_window", "inside_window"])
 def test_a_unit_follows_the_predecessor_that_another_teacher_moves(released):
     units = [assignment(1, teacher=2, minutes=60), assignment(2, minutes=60)]

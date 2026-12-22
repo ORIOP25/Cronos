@@ -217,9 +217,45 @@ class _Timetable:
             if key in mover_ids or key not in self.pending
         ]
         disorder = _out_of_order(self.snapshot, before)
-        # How many of the movers from each position on have an option at all.
-        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
+
+        def allowed(chosen: list[ScheduledLesson]) -> bool:
+            moved = {row.lesson_id: row for row in chosen}
+            after = [
+                moved.get(row.lesson_id, row)
+                for row in before
+                if row.lesson_id in moved or row.lesson_id not in mover_ids
+            ]
+            return not (
+                day_rule_breaches(self.snapshot, current + chosen, target) - accepted
+            ) and not (_out_of_order(self.snapshot, after) - disorder)
+
+        def choices(
+            index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]
+        ) -> list[ScheduledLesson]:
+            # ``movers`` is chronological: what a lesson waits for was decided before it.
+            if any(self._waits_for(movers[index], row) for row in left):
+                return []
+            # The movers share one teacher, so two of them never share a time.
+            return [
+                option
+                for option in options[index]
+                if not any(option.period.overlaps(row.period) for row in chosen)
+            ]
+
+        # One by one first, so that a lesson that no rule accepts never holds the others.
         best: list[ScheduledLesson] = []
+        refused: list[ScheduledLesson] = []
+        for index, lesson in enumerate(movers):
+            placed = next(
+                (row for row in choices(index, best, refused) if allowed([*best, row])), None
+            )
+            if placed is None:
+                refused.append(lesson)
+            else:
+                best.append(placed)
+
+        # Then look for a larger set: some rules only accept several lessons together.
+        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
         steps = 0
 
         def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
@@ -228,25 +264,12 @@ class _Timetable:
                 return
             steps += 1
             if index == len(movers):
-                moved = {row.lesson_id: row for row in chosen}
-                after = [
-                    moved.get(row.lesson_id, row)
-                    for row in before
-                    if row.lesson_id in moved or row.lesson_id not in mover_ids
-                ]
-                if not (
-                    day_rule_breaches(self.snapshot, current + chosen, target) - accepted
-                ) and not (_out_of_order(self.snapshot, after) - disorder):
-                    best = list(chosen)
+                if allowed(chosen):
+                    best = chosen
                 return
-            lesson = movers[index]
-            # ``movers`` is chronological: what it waits for was decided before it.
-            if not any(self._waits_for(lesson, row) for row in left):
-                for option in options[index]:
-                    # The movers share one teacher, so two of them never share a time.
-                    if not any(option.period.overlaps(row.period) for row in chosen):
-                        search(index + 1, [*chosen, option], left)
-            search(index + 1, chosen, [*left, lesson])
+            for option in choices(index, chosen, left):
+                search(index + 1, [*chosen, option], left)
+            search(index + 1, chosen, [*left, movers[index]])
 
         search(0, [], [])
         return {row.lesson_id: row for row in best}
