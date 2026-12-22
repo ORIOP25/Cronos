@@ -66,6 +66,9 @@ async def _changes(db_session, organization_id: int) -> int:
         select(models.SchedulerStateVersionEvent.id).where(
             models.SchedulerStateVersionEvent.organization_id == organization_id,
             models.SchedulerStateVersionEvent.entity_type == "CLASS_HOUR_SETTINGS",
+            # Only these events make a pending proposal stale.
+            models.SchedulerStateVersionEvent.change_scope
+            == models.SchedulerStateChangeScope.FUTURE_IMPACTING,
         )
     )
     return len(rows.all())
@@ -114,8 +117,10 @@ async def test_an_existing_school_has_no_limits_and_the_values_round_trip(async_
         [_turn("11:00", "12:00"), _turn("12:00", "13:00"), _turn("13:00", "14:00")],
         [_turn("13:00", "13:00")],
         [_turn("14:00", "13:00")],
+        [{"start_time": "12:00:00Z", "end_time": "13:00:00"}],
+        [{"start_time": "12:00:00Z", "end_time": "13:00:00Z"}],
     ],
-    ids=["overlap", "third_turn", "empty", "backwards"],
+    ids=["overlap", "third_turn", "empty", "backwards", "mixed_zones", "with_zone"],
 )
 async def test_invalid_lunch_turns_are_refused(async_client, db_session, turns):
     seed, headers = await _school(db_session, "turns")
@@ -144,6 +149,25 @@ async def test_non_positive_minutes_are_refused(async_client, db_session, field)
     response = await async_client.put(API, headers=headers, json=_body(**{field: 0}))
 
     assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({"short_day_single_minutes": 241}, 422),
+        ({"short_day_each_minutes": 121}, 422),
+        ({"short_day_with_group_minutes": 241}, 422),
+        ({}, 200),
+        ({"short_day_single_minutes": 241, "short_day_enabled": False}, 200),
+    ],
+)
+async def test_a_short_day_above_the_day_limit_is_refused(async_client, db_session, fields, status):
+    _seed, headers = await _school(db_session, "short")
+    body = _body(**{"class_max_day_minutes": 240, "short_day_enabled": True, **fields})
+
+    response = await async_client.put(API, headers=headers, json=body)
+
+    assert response.status_code == status, response.text
 
 
 async def test_another_schools_building_is_not_found(async_client, db_session):
@@ -235,6 +259,7 @@ async def test_the_cause_detail_survives_publication_and_the_new_lists_are_empty
     assert pending["rule_shortfalls"] == []
     assert pending["exceptions"] == []
     row = await db_session.scalar(select(SchedulerProposalV1))
+    assert row.metrics_json["rule_shortfalls"] == row.metrics_json["exceptions"] == []
     await approve_proposal(
         db_session,
         organization_id=seed.organization.id,

@@ -818,6 +818,8 @@ class LunchTurn(BaseModel):
 
     @model_validator(mode="after")
     def _ends_after_start(self) -> Self:
+        if self.start_time.tzinfo or self.end_time.tzinfo:
+            raise ValueError("Indique a hora local, sem fuso horário.")
         if self.start_time >= self.end_time:
             raise ValueError("O turno de almoço tem de acabar depois de começar.")
         return self
@@ -856,6 +858,18 @@ class ClassHourSettings(BaseModel):
         if len({row.building_id for row in self.lunch_turns}) != len(self.lunch_turns):
             raise ValueError("Cada edifício só pode aparecer uma vez.")
         self.lunch_turns.sort(key=lambda row: row.building_id)
+        return self
+
+    @model_validator(mode="after")
+    def _short_day_fits_the_day_limit(self) -> Self:
+        shortest = max(
+            self.short_day_single_minutes,
+            2 * self.short_day_each_minutes,
+            self.short_day_with_group_minutes,
+        )
+        limit = self.class_max_day_minutes
+        if self.short_day_enabled and limit is not None and shortest > limit:
+            raise ValueError("O mínimo de um dia curto não pode ser superior ao máximo por dia.")
         return self
 
 
