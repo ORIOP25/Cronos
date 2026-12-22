@@ -662,7 +662,30 @@ def test_summarize_unplaced_reports_totals_per_class_and_cause_counts():
             "INSUFFICIENT_TEACHER_TIME": 2,
             "JOINT_NO_COMMON_TIME": 2,
         },
+        "cause_minutes": {
+            "INSUFFICIENT_CLASS_TIME": 30,
+            "INSUFFICIENT_TEACHER_TIME": 105,
+            "JOINT_NO_COMMON_TIME": 50,
+        },
     }
+
+
+def test_summarize_unplaced_counts_every_module_of_a_unit_once():
+    def row(class_id, unit, module_id):
+        return {
+            "class_id": class_id,
+            "unplaced_minutes": 100,
+            "cause_code": "INSUFFICIENT_TEACHER_TIME",
+            "teaching_unit_key": unit,
+            "module_id": module_id,
+        }
+
+    summary = summarize_unplaced(
+        [row(10, "A:1", 1), row(10, "A:1", 2), row(20, "J:1", 3), row(30, "J:1", 3)]
+    )
+
+    assert summary["total_minutes"] == 300
+    assert summary["cause_minutes"] == {"INSUFFICIENT_TEACHER_TIME": 300}
 
 
 def test_summarize_progression_risk_counts_statuses_flags_and_estimate():

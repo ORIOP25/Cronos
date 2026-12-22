@@ -11,6 +11,7 @@ import pytest
 import scripts.school_acceptance as school_acceptance
 from scripts.school_acceptance import PHASE_RUNNERS, parse_args, run_phase_3
 from scripts.school_acceptance_phase3 import (
+    _require_hours,
     _require_proof,
     _school_zone,
     alternation_week_for,
@@ -25,6 +26,7 @@ from scripts.school_acceptance_phase3 import (
     compare_imported_marks,
     first_date_with_weekday_after,
     grid_signatures,
+    hours_balance,
     ordered_marked_slots,
     parse_grid_sheet,
     parse_transport_settings,
@@ -32,6 +34,7 @@ from scripts.school_acceptance_phase3 import (
     plan_buildings,
     plan_class_building_days,
     sample_building_trips,
+    school_weeks,
     weekly_marked_minutes,
 )
 
@@ -443,42 +446,34 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
 # --- Protected role choice, meeting date and trip sample (pure) ---
 
 
-def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks():
-    slot = {"timeslot_id": 5, "day_of_week": 0, "start_time": time(8, 30), "end_time": time(9, 20)}
-    other = {**slot, "timeslot_id": 6, "start_time": time(10, 0), "end_time": time(10, 50)}
+def test_choose_protected_role_teacher_takes_the_busiest_one_the_role_does_not_hurt():
+    def slot(identity, start, day=0):
+        return {
+            "timeslot_id": identity,
+            "day_of_week": day,
+            "start_time": time(start, 0),
+            "end_time": time(start, 50),
+        }
+
+    def candidate(teacher_id, remaining, needed, slots):
+        return {
+            "teacher_id": teacher_id,
+            "remaining_minutes": remaining,
+            "needed_weekly_minutes": needed,
+            "marked_slots": slots,
+        }
+
+    three = [slot(1, 8), slot(2, 9), slot(3, 10)]
+    fits = candidate(3, 500, 100, three)
     candidates = [
-        {
-            "teacher_id": 1,
-            "remaining_minutes": 500,
-            "needed_weekly_minutes": 50,
-            "marked_weekly_minutes": 100,
-            "marked_slots": [slot, other],
-        },
-        {
-            "teacher_id": 2,
-            "remaining_minutes": 200,
-            "needed_weekly_minutes": 50,
-            "marked_weekly_minutes": 40,
-            "marked_slots": [slot, other],
-        },
-        {
-            "teacher_id": 3,
-            "remaining_minutes": 300,
-            "needed_weekly_minutes": 60,
-            "marked_weekly_minutes": 80,
-            "marked_slots": [slot, other],
-        },
+        candidate(1, 900, 101, three),  # the role would take an hour it needs
+        candidate(2, 400, 50, three),
+        fits,
+        candidate(4, 800, 10, [slot(1, 8), slot(9, 8)]),  # one interval, two buildings
     ]
 
-    chosen = choose_protected_role_teacher(candidates)
-    assert chosen is not None and chosen["teacher_id"] == 3
-
-    tie = [dict(candidates[0]), {**candidates[2], "teacher_id": 9, "remaining_minutes": 500}]
-    assert choose_protected_role_teacher(tie)["teacher_id"] == 1
-    assert choose_protected_role_teacher([candidates[1]]) is None
-    # The same interval in two buildings leaves no other time for the meeting.
-    twin = {**slot, "timeslot_id": 7}
-    assert choose_protected_role_teacher([{**candidates[0], "marked_slots": [slot, twin]}]) is None
+    assert choose_protected_role_teacher(candidates)["teacher_id"] == 3
+    assert choose_protected_role_teacher([candidates[0], candidates[3]]) is None
 
 
 def test_weekly_marked_minutes_counts_each_hour_once_across_buildings():
@@ -736,6 +731,77 @@ def test_compare_imported_marks_sees_marks_stored_on_another_weekday():
     broken = compare_imported_marks(proposals, wrong, blocks=blocks, grid_codes=codes)
     assert broken["explicit"] == {"workbook": 2, "stored": 2}
     assert broken["differences"] == 2
+
+
+# --- Hours balance (pure) ---
+
+
+def test_school_weeks_skips_weeks_without_a_school_day():
+    monday = date(2030, 9, 2)
+    holidays = {date(2030, 9, day) for day in range(9, 14)}
+
+    assert school_weeks(monday, date(2030, 9, 20), holidays) == 2
+    assert school_weeks(monday, date(2030, 9, 8), set()) == 1
+
+
+def _teacher(remaining: int, *, marked: int = 600, lessons: bool = True, active: bool = True):
+    return {
+        "remaining_minutes": remaining,
+        "marked_weekly_minutes": marked,
+        "has_lessons": lessons,
+        "active": active,
+    }
+
+
+def test_hours_balance_reports_hours_and_the_bound_of_teacher_time():
+    report = hours_balance(
+        demand={(10, 1): 600, (10, 2): 300, (20, 1): 300},
+        placed={(10, 1): 600, (20, 1): 120},
+        unplaced={(10, 2): 300, (20, 1): 180},
+        teachers=[_teacher(900), _teacher(2000, marked=60), _teacher(0)],
+        weeks=10,
+    )
+
+    assert report == {
+        "demand_hours": 20.0,
+        "placed_hours": 12.0,
+        "unplaced_hours": 8.0,
+        "placed_percent": 60.0,
+        "teacher_time_bound_hours": 25.0,
+        "teachers_with_demand": 2,
+        "teachers_with_lessons": 2,
+        "teachers_expected_to_teach": 1,
+        "teachers_without_lessons": 0,
+        "unbalanced_classes": {},
+    }
+    _require_hours("R", report)
+
+
+def test_hours_balance_fails_on_a_difference_or_too_many_idle_teachers():
+    lost = hours_balance(
+        demand={(10, 1): 600},
+        placed={(10, 1): 300},
+        unplaced={},
+        teachers=[_teacher(600)],
+        weeks=10,
+    )
+    assert lost["unbalanced_classes"] == {"10": 300}
+    with pytest.raises(AssertionError, match="R"):
+        _require_hours("R", lost)
+
+    def report(idle: int, **extra):
+        teachers = [_teacher(600) for _ in range(10 - idle)]
+        teachers += [_teacher(600, lessons=False) for _ in range(idle)]
+        # Neither counts: too few marked hours, or not active.
+        teachers += [_teacher(600, lessons=False, marked=299)]
+        teachers += [_teacher(600, lessons=False, active=False)]
+        return hours_balance(
+            demand={(10, 1): 600}, placed={(10, 1): 600}, unplaced={}, teachers=teachers, weeks=1
+        )
+
+    _require_hours("R", report(1))
+    with pytest.raises(AssertionError, match="without lessons"):
+        _require_hours("R", report(2))
 
 
 # --- CLI and report shell ---

@@ -509,12 +509,13 @@ def clamp_preferred_end(existing_preferred: date, start: date, hard_end: date) -
 
 
 def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Summarize unplaced demand rows with joint teaching units counted once in the total."""
+    """Summarize unplaced demand rows; a module of a joint unit counts once in the totals."""
     total_minutes = 0
     classes_with_unplaced: set[str] = set()
     minutes_by_class: dict[str, int] = defaultdict(int)
     cause_counts: dict[str, int] = defaultdict(int)
-    seen_units: set[str] = set()
+    cause_minutes: dict[str, int] = defaultdict(int)
+    seen_units: set[tuple[str, Any]] = set()
     for row in rows:
         minutes = int(row["unplaced_minutes"])
         if minutes <= 0:
@@ -524,15 +525,17 @@ def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         classes_with_unplaced.add(class_key)
         cause_counts[str(row["cause_code"])] += 1
         unit = row.get("teaching_unit_key")
-        if unit is None or unit not in seen_units:
+        key = (unit, row.get("module_id"))
+        if unit is None or key not in seen_units:
             total_minutes += minutes
-            if unit is not None:
-                seen_units.add(unit)
+            cause_minutes[str(row["cause_code"])] += minutes
+            seen_units.add(key)
     return {
         "total_minutes": total_minutes,
         "classes_with_unplaced": len(classes_with_unplaced),
         "minutes_by_class": dict(sorted(minutes_by_class.items())),
         "cause_counts": dict(sorted(cause_counts.items())),
+        "cause_minutes": dict(sorted(cause_minutes.items())),
     }
 
 
@@ -2272,6 +2275,7 @@ async def _proposal_metrics(loaded: _LoadedSchool, *, version_id: int) -> dict[s
                 "unplaced_minutes": row.unplaced_minutes,
                 "cause_code": row.cause_code,
                 "teaching_unit_key": row.teaching_unit_key,
+                "module_id": row.module_id,
             }
             for row in unplaced_rows
         ]

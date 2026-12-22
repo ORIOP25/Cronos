@@ -622,20 +622,18 @@ def check_protected_overlaps(
 def choose_protected_role_teacher(
     candidates: Sequence[Mapping[str, Any]],
 ) -> Mapping[str, Any] | None:
-    """Lowest remaining load among the candidates with enough Aulas marks.
-
-    The marks hold two different intervals: one for the role, one for the meeting.
-    """
-    eligible = [
-        candidate
-        for candidate in candidates
-        if len({_interval(slot) for slot in candidate.get("marked_slots", ())}) > 1
-        and float(candidate.get("marked_weekly_minutes", 0))
-        > float(candidate.get("needed_weekly_minutes", 0))
-    ]
+    """Most remaining hours among those whose role takes no hour that they need."""
+    eligible = []
+    for candidate in candidates:
+        slots = ordered_marked_slots(candidate["marked_slots"])
+        free = [slot for slot in slots if not _overlapping(slot, slots[0])]
+        if free and weekly_marked_minutes(free) >= float(candidate["needed_weekly_minutes"]):
+            eligible.append(candidate)
     if not eligible:
         return None
-    return min(eligible, key=lambda item: (int(item["remaining_minutes"]), int(item["teacher_id"])))
+    return min(
+        eligible, key=lambda item: (-int(item["remaining_minutes"]), int(item["teacher_id"]))
+    )
 
 
 def ordered_marked_slots(slots: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -658,6 +656,12 @@ def _interval(slot: Mapping[str, Any]) -> tuple[int, int, int]:
     )
 
 
+def _overlapping(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    day, start, end = _interval(left)
+    other_day, other_start, other_end = _interval(right)
+    return day == other_day and start < other_end and other_start < end
+
+
 def weekly_marked_minutes(slots: Sequence[Mapping[str, Any]]) -> int:
     """Union of the marked intervals per weekday over the buildings (W22)."""
     total = 0
@@ -672,7 +676,7 @@ def choose_meeting_slot(
     slots: Sequence[Mapping[str, Any]], protected: Mapping[str, Any]
 ) -> Mapping[str, Any]:
     """A marked slot on the weekday with most other marks, so lessons can share the date."""
-    free = [slot for slot in slots if _interval(slot) != _interval(protected)]
+    free = [slot for slot in slots if not _overlapping(slot, protected)]
     per_day = Counter(day for day, _start, _end in set(map(_interval, free)))
     return max(free, key=lambda slot: per_day[int(slot["day_of_week"])])
 
@@ -825,6 +829,68 @@ def compare_imported_marks(
         "differences": differences,
         "mismatches": dict(sorted(mismatches.items())),
     }
+
+
+# --- Pure rules: hours balance ---
+
+
+def school_weeks(start: date, end: date, blocked: Collection[date]) -> int:
+    """Weeks from ``start`` to ``end`` with at least one school weekday."""
+    days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+    return len(
+        {day.isocalendar()[:2] for day in days if day.weekday() in WEEKDAYS and day not in blocked}
+    )
+
+
+def hours_balance(
+    *,
+    demand: Mapping[tuple[int, int], int],
+    placed: Mapping[tuple[int, int], int],
+    unplaced: Mapping[tuple[int, int], int],
+    teachers: Sequence[Mapping[str, Any]],
+    weeks: int,
+) -> dict[str, Any]:
+    """Every demanded minute of a class module is placed or reported as unplaced.
+
+    Minutes are class hours: a joint lesson counts for each of its classes.
+    """
+    unbalanced: dict[str, int] = defaultdict(int)
+    for key in {*demand, *placed, *unplaced}:
+        difference = abs(demand.get(key, 0) - placed.get(key, 0) - unplaced.get(key, 0))
+        if difference:
+            unbalanced[str(key[0])] += difference
+    total, done = sum(demand.values()), sum(placed.values())
+    with_demand = [teacher for teacher in teachers if teacher["remaining_minutes"] > 0]
+    expected = [
+        teacher
+        for teacher in with_demand
+        if teacher["active"] and teacher["marked_weekly_minutes"] >= 5 * 60
+    ]
+    bound = sum(
+        min(teacher["remaining_minutes"], teacher["marked_weekly_minutes"] * weeks)
+        for teacher in with_demand
+    )
+    return {
+        "demand_hours": total / 60,
+        "placed_hours": done / 60,
+        "unplaced_hours": sum(unplaced.values()) / 60,
+        "placed_percent": round(100 * done / total, 1) if total else 0.0,
+        "teacher_time_bound_hours": bound / 60,
+        "teachers_with_demand": len(with_demand),
+        "teachers_with_lessons": sum(teacher["has_lessons"] for teacher in with_demand),
+        "teachers_expected_to_teach": len(expected),
+        "teachers_without_lessons": sum(not teacher["has_lessons"] for teacher in expected),
+        "unbalanced_classes": dict(sorted(unbalanced.items())),
+    }
+
+
+def _require_hours(round_label: str, report: Mapping[str, Any]) -> None:
+    if report["unbalanced_classes"] or not report["demand_hours"]:
+        raise AssertionError(f"{round_label} hours do not balance: {dict(report)}")
+    if report["teachers_without_lessons"] * 10 > report["teachers_expected_to_teach"]:
+        raise AssertionError(
+            f"{round_label} more than 10 % of the teachers are without lessons: {dict(report)}"
+        )
 
 
 # --- Database steps ---
@@ -1352,14 +1418,13 @@ async def _create_protected_role_and_meeting(
                     "teacher_id": teacher_id,
                     "remaining_minutes": int(row.remaining_minutes),
                     "needed_weekly_minutes": float(needed) * 60.0,
-                    "marked_weekly_minutes": float(weekly_marked_minutes(marked_slots)),
                     "marked_slots": marked_slots,
                 }
             )
         chosen = choose_protected_role_teacher(candidates)
         if chosen is None:
             raise AssertionError(
-                "No active teacher with modules has more marked Aulas hours than needed."
+                "No active teacher with modules has Aulas hours to spare for a protected role."
             )
         teacher_id = int(chosen["teacher_id"])
         ordered_slots = ordered_marked_slots(chosen["marked_slots"])
@@ -1453,7 +1518,7 @@ async def _create_protected_role_and_meeting(
                 "end": protected_slot["end_time"].strftime("%H:%M"),
                 "remaining_minutes": int(chosen["remaining_minutes"]),
                 "needed_weekly_minutes": float(chosen["needed_weekly_minutes"]),
-                "marked_weekly_minutes": float(chosen["marked_weekly_minutes"]),
+                "marked_weekly_minutes": weekly_marked_minutes(chosen["marked_slots"]),
             },
             "meeting": {
                 "meeting_id": int(meeting.id),
@@ -1970,6 +2035,203 @@ async def _check_version(
     return violations, sample_building_trips(trip_lessons)
 
 
+async def _hours_report(
+    loaded: Any, *, version_id: int, start: date, to_hard_end: bool
+) -> dict[str, Any]:
+    """Read demand from the curricular tables, apart from the engine, and balance it."""
+    from sqlalchemy import func, select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        CurricularAssignment,
+        CurricularExecution,
+        CurricularExecutionCredit,
+        CurricularRequirement,
+        SchedulerLessonSliceV1,
+        SchedulerLessonV1,
+        SchedulerVersionUnplacedV1,
+    )
+    from app.scheduler.infrastructure.snapshot import _load_blocked_dates
+    from app.services import grid_version_service
+
+    org = loaded.org_id
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, org)
+        year = await db.scalar(
+            select(models.SchedulerSchoolYear).where(
+                models.SchedulerSchoolYear.organization_id == org,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+        )
+        assignments = {
+            row.id: row
+            for row in await db.scalars(
+                select(CurricularAssignment).where(
+                    CurricularAssignment.organization_id == org,
+                    CurricularAssignment.school_year_id == year.id,
+                )
+            )
+        }
+        credited = {
+            (assignment_id, module_id): int(minutes)
+            for assignment_id, module_id, minutes in (
+                await db.execute(
+                    select(
+                        CurricularExecution.assignment_id,
+                        CurricularExecutionCredit.module_id,
+                        func.sum(CurricularExecutionCredit.delta_minutes),
+                    )
+                    .join(
+                        CurricularExecutionCredit,
+                        CurricularExecutionCredit.execution_id == CurricularExecution.id,
+                    )
+                    .where(
+                        CurricularExecution.organization_id == org,
+                        CurricularExecutionCredit.organization_id == org,
+                    )
+                    .group_by(
+                        CurricularExecution.assignment_id, CurricularExecutionCredit.module_id
+                    )
+                )
+            ).all()
+        }
+        requirements = (
+            await db.scalars(
+                select(CurricularRequirement).where(
+                    CurricularRequirement.organization_id == org,
+                    CurricularRequirement.assignment_id.in_(assignments),
+                    CurricularRequirement.planned.is_(True),
+                )
+            )
+        ).all()
+        members = models.joint_lesson_group_member.c
+        modules = models.joint_lesson_group_module.c
+        joint = {
+            (class_id, module_id): group_id
+            for class_id, module_id, group_id in (
+                await db.execute(
+                    select(models.ClassSubjectLink.class_id, modules.module_id, members.group_id)
+                    .join(
+                        models.joint_lesson_group_member,
+                        members.class_subject_link_id == models.ClassSubjectLink.id,
+                    )
+                    .join(models.joint_lesson_group_module, modules.group_id == members.group_id)
+                    .where(models.ClassSubjectLink.organization_id == org)
+                )
+            ).all()
+        }
+        placed: dict[tuple[int, int], int] = defaultdict(int)
+        lesson_teachers: set[int] = set()
+        for assignment_id, teacher_id, module_id, minutes in (
+            await db.execute(
+                select(
+                    SchedulerLessonV1.assignment_id,
+                    SchedulerLessonV1.teacher_id,
+                    SchedulerLessonSliceV1.module_id,
+                    SchedulerLessonSliceV1.minutes,
+                )
+                .join(
+                    SchedulerLessonSliceV1,
+                    SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id,
+                )
+                .where(
+                    SchedulerLessonV1.organization_id == org,
+                    SchedulerLessonV1.version_id == version_id,
+                    SchedulerLessonSliceV1.organization_id == org,
+                )
+            )
+        ).all():
+            placed[(assignments[assignment_id].class_id, module_id)] += minutes
+            lesson_teachers.add(teacher_id)
+        unplaced: dict[tuple[int, int], int] = defaultdict(int)
+        for row in await db.scalars(
+            select(SchedulerVersionUnplacedV1).where(
+                SchedulerVersionUnplacedV1.organization_id == org,
+                SchedulerVersionUnplacedV1.version_id == version_id,
+            )
+        ):
+            key = (assignments[row.assignment_id].class_id, row.module_id)
+            unplaced[key] += row.unplaced_minutes
+
+        demand: dict[tuple[int, int], int] = defaultdict(int)
+        # A joint module takes the teacher's time once, for all its classes.
+        teacher_units: dict[int, dict[tuple, int]] = defaultdict(dict)
+        for row in requirements:
+            remaining = row.required_minutes - credited.get((row.assignment_id, row.module_id), 0)
+            if remaining <= 0:
+                continue
+            assignment = assignments[row.assignment_id]
+            key = (assignment.class_id, row.module_id)
+            demand[key] += remaining
+            unit = (joint.get(key), row.module_id) if key in joint else key
+            units = teacher_units[assignment.teacher_id]
+            units[unit] = max(units.get(unit, 0), remaining)
+
+        today = await grid_version_service.school_today(db, org)
+        slots: dict[int, dict[str, Any]] = {}
+        for building in await db.scalars(
+            select(models.SchoolBuilding).where(
+                models.SchoolBuilding.organization_id == org,
+                models.SchoolBuilding.has_own_grid.is_(True),
+            )
+        ):
+            resolved = await grid_version_service.resolve_grid(
+                db, org, today, building_id=building.id
+            )
+            for block in resolved.blocks:
+                slots[block.id] = {
+                    "day_of_week": block.day_of_week,
+                    "start_time": block.start_time,
+                    "end_time": block.end_time,
+                }
+        marked: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for teacher_id, timeslot_id in (
+            await db.execute(
+                select(models.Availability.teacher_id, models.Availability.timeslot_id).where(
+                    models.Availability.organization_id == org, models.Availability.week == 1
+                )
+            )
+        ).all():
+            if timeslot_id in slots:
+                marked[teacher_id].append(slots[timeslot_id])
+        teachers = [
+            {
+                "remaining_minutes": sum(teacher_units.get(teacher_id, {}).values()),
+                "marked_weekly_minutes": weekly_marked_minutes(
+                    marked[teacher_id] if submitted else list(slots.values())
+                ),
+                "has_lessons": teacher_id in lesson_teachers,
+                "active": status == models.MembershipLifecycleStatus.active and can_teach,
+            }
+            for teacher_id, submitted, status, can_teach in (
+                await db.execute(
+                    select(
+                        models.Teacher.id,
+                        models.Teacher.availability_submitted,
+                        models.OrganizationMembership.lifecycle_status,
+                        models.OrganizationMembership.can_teach,
+                    )
+                    .join(
+                        models.OrganizationMembership,
+                        models.OrganizationMembership.id
+                        == models.Teacher.organization_membership_id,
+                    )
+                    .where(models.Teacher.organization_id == org)
+                )
+            ).all()
+        ]
+        blocked, _class_blocked = await _load_blocked_dates(db, org, year.start_date.year)
+        end = year.hard_end_date if to_hard_end else year.preferred_end_date
+    return hours_balance(
+        demand=demand,
+        placed=placed,
+        unplaced=unplaced,
+        teachers=teachers,
+        weeks=school_weeks(start, end, blocked),
+    )
+
+
 async def _run_phase_3_checks(
     loaded: Any,
     config: argparse.Namespace,
@@ -2085,6 +2347,11 @@ async def _run_phase_3_checks(
         loaded, version_id=active_version_id
     )
     round_1_metrics["violations"] = round_1_violations
+    progress["step"] = "round_1_hours_balance"
+    round_1_metrics["hours_balance"] = await _hours_report(
+        loaded, version_id=active_version_id, start=generation_start, to_hard_end=False
+    )
+    _require_hours("Round 1", round_1_metrics["hours_balance"])
     final_violations = round_1_violations
     _require_proof("Round 1", round_1_violations, lunch=lunch_expected)
 
@@ -2126,6 +2393,11 @@ async def _run_phase_3_checks(
             loaded, version_id=active_version_id
         )
         round_2_metrics["violations"] = round_2_violations
+        progress["step"] = "round_2_hours_balance"
+        round_2_metrics["hours_balance"] = await _hours_report(
+            loaded, version_id=active_version_id, start=generation_start, to_hard_end=True
+        )
+        _require_hours("Round 2", round_2_metrics["hours_balance"])
         final_violations = round_2_violations
         _require_proof("Round 2", round_2_violations, lunch=lunch_expected)
     else:
