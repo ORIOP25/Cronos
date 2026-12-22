@@ -124,6 +124,32 @@ describe('availability proposals workbook import', () => {
     expect(screen.queryByRole('button', { name: 'Importar disponibilidade' })).not.toBeInTheDocument()
   })
 
+  it('tells a total-mode option apart from a full-day option in a tie', async () => {
+    mocks.validate.mockResolvedValueOnce(
+      preview({
+        can_commit: false,
+        questions: [
+          {
+            teacher_id: 'P001',
+            teacher_name: 'Ana Exemplo',
+            options: [
+              { proposal_id: 'P1', lessons: 0, extras: 0, roles: 0, total_mode: true, full_days: 0 },
+              { proposal_id: 'P2', lessons: 0, extras: 0, roles: 0, total_mode: false, full_days: 2 },
+            ],
+          },
+        ],
+      }),
+    )
+    renderPanel()
+
+    expect(
+      await screen.findByLabelText('Proposta P1: Disponibilidade total, 0 Aulas, 0 Adicionais, 0 Cargos'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Proposta P2: 0 Aulas, 0 Adicionais, 0 Cargos, Dias completos: 2'),
+    ).toBeInTheDocument()
+  })
+
   it('shows the sheet line of each issue and keeps the import blocked', async () => {
     mocks.validate.mockResolvedValueOnce(
       preview({

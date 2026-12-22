@@ -1602,6 +1602,8 @@ class AvailabilityProposalOption(BaseModel):
     lessons: int
     extras: int
     roles: int
+    total_mode: bool
+    full_days: int
 
 
 class AvailabilityProposalQuestion(BaseModel):

@@ -23,6 +23,12 @@ function answersBody(answers) {
     .map(([teacher_id, proposal_id]) => ({ teacher_id, proposal_id }))
 }
 
+function optionLabel(option) {
+  const mode = option.total_mode ? 'Disponibilidade total, ' : ''
+  const fullDays = option.full_days ? `, Dias completos: ${option.full_days}` : ''
+  return `Proposta ${option.proposal_id}: ${mode}${option.lessons} Aulas, ${option.extras} Adicionais, ${option.roles} Cargos${fullDays}`
+}
+
 function formatIssue(issue) {
   if (!issue.line && !issue.field) return issue.message
   const parts = []
@@ -63,7 +69,7 @@ function QuestionField({ question, answers, busy, onChoose }) {
               onChange={() => onChoose(question.teacher_id, option.proposal_id)}
             />
             <label className="form-check-label" htmlFor={id}>
-              {`Proposta ${option.proposal_id}: ${option.lessons} Aulas, ${option.extras} Adicionais, ${option.roles} Cargos`}
+              {optionLabel(option)}
             </label>
           </div>
         )

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 
 from app.scheduler.domain.availability_marks import (
@@ -118,12 +118,6 @@ class _ResolvedCell:
 
 
 @dataclass(frozen=True)
-class _ResolvedFullDay:
-    day: int
-    site_building_id: int | None
-
-
-@dataclass(frozen=True)
 class _ResolvedLunch:
     day: int
     start_minutes: int
@@ -134,9 +128,8 @@ class _ValidProposal:
     parsed: ParsedProposal
     teacher: TeacherInfo
     cells: tuple[_ResolvedCell, ...]
-    full_days: tuple[_ResolvedFullDay, ...]
+    full_day_timeslot_ids: frozenset[int]
     lunches: tuple[_ResolvedLunch, ...]
-    cell_building_ids: frozenset[int]
 
 
 @dataclass(frozen=True)
@@ -145,6 +138,8 @@ class ProposalQuestionOption:
     lessons: int
     extras: int
     roles: int
+    total_mode: bool
+    full_days: int
 
 
 @dataclass(frozen=True)
@@ -598,6 +593,32 @@ def _kind_counts(cells: Sequence[_Cell]) -> tuple[int, int, int]:
     return lessons, extras, roles
 
 
+def _full_day_blocks(
+    day: int,
+    site: GridBuilding | None,
+    cell_building_ids: Collection[int],
+    school: SchoolContext,
+) -> list[GridBlock]:
+    """Blocks of ``day`` in the site, else the cell buildings, else every grid."""
+    if site is not None:
+        targets = [site]
+    elif cell_building_ids:
+        targets = [building for building in school.buildings if building.id in cell_building_ids]
+    else:
+        targets = [building for building in school.buildings if building.has_own_grid]
+    return [block for building in targets for block in building.blocks if block.day_of_week == day]
+
+
+def _no_blocks(issues: list[BulkImportIssue], line: int, path: str) -> None:
+    _issue(
+        issues,
+        "full_day_without_blocks",
+        "Não há blocos na grelha para marcar este dia completo ou a disponibilidade total.",
+        line,
+        path,
+    )
+
+
 def _resolve_proposal(
     parsed: ParsedProposal,
     school: SchoolContext,
@@ -657,10 +678,10 @@ def _resolve_proposal(
         cells.append(resolved)
         cell_buildings.add(building.id)
 
-    full_days: list[_ResolvedFullDay] = []
+    full_day_timeslot_ids: set[int] = set()
     for item in parsed.full_days:
         path = f"payload.fullDays[{item.index}]"
-        site_id: int | None = None
+        site_building = None
         if item.site is not None:
             site_building = _building_by_code(school.buildings, item.site)
             if site_building is None:
@@ -672,8 +693,15 @@ def _resolve_proposal(
                     f"{path}.site",
                 )
                 continue
-            site_id = site_building.id
-        full_days.append(_ResolvedFullDay(item.day, site_id))
+        if parsed.mode == MODE_TOTAL:
+            continue
+        blocks = _full_day_blocks(item.day, site_building, cell_buildings, school)
+        if not blocks:
+            _no_blocks(issues, parsed.line, f"{path}.day")
+        full_day_timeslot_ids.update(block.timeslot_id for block in blocks)
+
+    if parsed.mode == MODE_TOTAL and not any(building.blocks for building in school.buildings):
+        _no_blocks(issues, parsed.line, "payload.mode")
 
     lunches: list[_ResolvedLunch] = []
     lunch_by_day: dict[int, _ResolvedLunch] = {}
@@ -710,9 +738,8 @@ def _resolve_proposal(
         parsed=parsed,
         teacher=teacher,
         cells=tuple(cells),
-        full_days=tuple(full_days),
+        full_day_timeslot_ids=frozenset(full_day_timeslot_ids),
         lunches=tuple(lunches),
-        cell_building_ids=frozenset(cell_buildings),
     )
 
 
@@ -725,25 +752,7 @@ def _expand_marks(
             for block in building.blocks:
                 marks[block.timeslot_id] = LESSONS_SCORE
     else:
-        for full_day in proposal.full_days:
-            if full_day.site_building_id is not None:
-                targets = [
-                    building
-                    for building in school.buildings
-                    if building.id == full_day.site_building_id
-                ]
-            elif proposal.cell_building_ids:
-                targets = [
-                    building
-                    for building in school.buildings
-                    if building.id in proposal.cell_building_ids
-                ]
-            else:
-                targets = [building for building in school.buildings if building.has_own_grid]
-            for building in targets:
-                for block in building.blocks:
-                    if block.day_of_week == full_day.day:
-                        marks[block.timeslot_id] = LESSONS_SCORE
+        marks = dict.fromkeys(proposal.full_day_timeslot_ids, LESSONS_SCORE)
         # An explicit cell of the same timeslot wins over the full day.
         for cell in proposal.cells:
             marks[cell.timeslot_id] = cell.score
@@ -810,8 +819,23 @@ def analyse_proposals(
 
     valid_by_teacher: dict[str, list[_ValidProposal]] = defaultdict(list)
     failed: set[str] = set()
+    first_rows: dict[tuple[str, str, datetime], ParsedProposal] = {}
     for proposal in parsed.proposals:
         if not proposal.active:
+            continue
+        # One proposal id at one instant is one proposal, whatever rows repeat it.
+        first = first_rows.setdefault(
+            (proposal.teacher_process, proposal.proposal_id, proposal.at), proposal
+        )
+        if first is not proposal:
+            if replace(proposal, line=first.line) != first:
+                _issue(
+                    issues,
+                    "proposal_id_repeated",
+                    "A mesma proposta aparece noutra linha com um conteúdo diferente.",
+                    proposal.line,
+                    "id",
+                )
             continue
         valid = _resolve_proposal(proposal, school, issues)
         if valid is None:
@@ -866,6 +890,8 @@ def analyse_proposals(
                             lessons=lessons,
                             extras=extras,
                             roles=roles,
+                            total_mode=proposal.parsed.mode == MODE_TOTAL,
+                            full_days=len(proposal.parsed.full_days),
                         )
                     )
                 questions.append(

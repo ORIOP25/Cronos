@@ -718,3 +718,81 @@ def test_the_same_block_with_two_kinds_conflicts_on_any_weekday():
     _, analysis = _analyse([proposal], school=school)
 
     assert [issue.code for issue in analysis.issues] == ["cell_conflict"]
+
+
+@pytest.mark.parametrize(
+    "full_day",
+    [_full(3), _full(1, site="B")],
+    ids=["no-building-has-the-day", "the-site-lacks-the-day"],
+)
+def test_a_full_day_without_blocks_is_an_error(full_day):
+    school, _ = _week_school()
+
+    _, analysis = _analyse(
+        [_proposal(cells=(_cell(0, "A-0", "main"),), full_days=(_full(0), full_day))],
+        school=school,
+    )
+
+    [issue] = analysis.issues
+    assert (issue.code, issue.line, issue.field) == (
+        "full_day_without_blocks",
+        2,
+        "payload.fullDays[1].day",
+    )
+    assert analysis.can_commit is False
+    assert analysis.selected == ()
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"mode": "total"}, "payload.mode"),
+        ({"full_days": (_full(0),)}, "payload.fullDays[0].day"),
+    ],
+    ids=["total", "full-day"],
+)
+def test_a_school_without_a_grid_cannot_expand_total_mode_or_a_full_day(changes, field):
+    school = SchoolContext({"P1": TeacherInfo(11, "Ana Exemplo")}, ())
+
+    _, analysis = _analyse([_proposal(**changes)], school=school)
+
+    [issue] = analysis.issues
+    assert (issue.code, issue.line, issue.field) == ("full_day_without_blocks", 2, field)
+    assert analysis.can_commit is False
+
+
+def test_a_tie_between_total_mode_and_full_days_shows_the_difference():
+    total = _proposal("P1", "A", mode="total")
+    full_days = _proposal("P1", "B", full_days=(_full(0), _full(1)))
+
+    _, analysis = _analyse([total, full_days])
+
+    [question] = analysis.questions
+    assert [
+        (option.proposal_id, option.total_mode, option.full_days) for option in question.options
+    ] == [("A", True, 0), ("B", False, 2)]
+
+
+def test_an_identical_row_of_the_same_proposal_counts_once():
+    row = _proposal("P1", "A", cells=(_cell(0, "E1-0", "main"),))
+    other_offset = {**row, "at": "2026-09-01T09:00:00+00:00"}
+
+    _, analysis = _analyse([row, row, other_offset])
+
+    assert analysis.issues == ()
+    assert analysis.questions == ()
+    assert analysis.counts["proposals"] == 1
+    assert analysis.counts["lessons"] == 1
+    assert [item.proposal_id for item in analysis.selected] == ["A"]
+
+
+def test_two_different_rows_with_one_proposal_id_at_one_instant_are_an_error():
+    first = _proposal("P1", "A", cells=(_cell(0, "E1-0", "main"),))
+    second = _proposal("P1", "A", cells=(_cell(0, "E1-1", "main"),))
+
+    _, analysis = _analyse([first, second])
+
+    [issue] = analysis.issues
+    assert (issue.code, issue.line, issue.field) == ("proposal_id_repeated", 3, "id")
+    assert analysis.questions == ()
+    assert analysis.can_commit is False

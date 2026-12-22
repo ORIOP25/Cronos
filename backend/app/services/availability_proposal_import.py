@@ -196,6 +196,8 @@ def _preview(
                     lessons=option.lessons,
                     extras=option.extras,
                     roles=option.roles,
+                    total_mode=option.total_mode,
+                    full_days=option.full_days,
                 )
                 for option in question.options
             ],

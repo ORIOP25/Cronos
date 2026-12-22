@@ -1002,3 +1002,35 @@ async def test_each_mark_is_stored_on_its_own_weekday(
         ("P-2", 4, time(14, 0), 1, ADDITIONAL_SCORE),
     }
     assert await _lunches(db_session, org_id) == [(teacher.id, 2, 1, time(12, 30))]
+
+
+async def test_a_tie_shows_mode_and_full_days_and_an_empty_full_day_blocks(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    clerk_admin_headers: dict,
+):
+    org_id = await _org_id(db_session)
+    await _setup_school(db_session, org_id)
+    await _teacher(db_session, org_id, "P001", "Ana Exemplo")
+    await _teacher(db_session, org_id, "P002", "Bruno Exemplo")
+    proposals = [
+        _proposal("P001", "A", mode="total"),
+        _proposal("P001", "B", full_days=(_full(0), _full(1))),
+        _proposal("P002", "C", full_days=(_full(5, site="E1"),)),
+    ]
+
+    validated = await async_client.post(
+        VALIDATE, json=_body(proposals), headers=clerk_admin_headers
+    )
+
+    assert validated.status_code == 200
+    preview = validated.json()
+    assert preview["can_commit"] is False
+    [question] = preview["questions"]
+    assert [(o["total_mode"], o["full_days"]) for o in question["options"]] == [
+        (True, 0),
+        (False, 2),
+    ]
+    assert [(i["code"], i["line"], i["field"]) for i in preview["issues"]] == [
+        ("full_day_without_blocks", 4, "payload.fullDays[0].day")
+    ]
