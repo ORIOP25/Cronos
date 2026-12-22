@@ -556,3 +556,18 @@ def test_class_above_hours_flag_follows_the_school_week_limit() -> None:
 
     assert result.classes[0].above_35_hours is True
     assert result.teachers[0].above_35_hours is False
+
+
+def test_hours_already_given_this_week_count_against_the_week_limit() -> None:
+    """Wednesday: 30 h of a 35 h week are given, so only 5 h are left this week."""
+    first = date(2026, 1, 7)
+    last = date(2026, 1, 9)
+    calendar = replace(
+        _calendar(first=first, preferred=last, slots=_weekly_slots(per_day=8)),
+        class_max_week_minutes=2100,
+        class_week_given_minutes={1: 1800},
+    )
+
+    result = _run(calendar, (_class(1, (_module(required_minutes=360),)),))
+
+    assert result.classes[0].risk_status == RISK_DOES_NOT_FIT

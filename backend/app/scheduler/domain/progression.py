@@ -144,6 +144,8 @@ class ProgressionCalendar:
     # School limits on the lessons of one class; ``None`` means no limit (F4-D01).
     class_max_day_minutes: int | None = None
     class_max_week_minutes: int | None = None
+    # Minutes of each class already given in the ISO week of ``today``.
+    class_week_given_minutes: Mapping[int, int] = field(default_factory=dict)
 
     def class_impossible_on(self, class_id: int, day: date) -> frozenset[int]:
         weekly = self.class_impossible_slots.get(class_id, frozenset())
@@ -769,7 +771,14 @@ def _class_capacity(
             if slot.slot_id not in impossible
         )
         by_week[day.isocalendar()[:2]] += _capped(free, calendar.class_max_day_minutes)
-    return sum(_capped(minutes, calendar.class_max_week_minutes) for minutes in by_week.values())
+    week_limit = calendar.class_max_week_minutes
+    this_week = calendar.today.isocalendar()[:2]
+    given = calendar.class_week_given_minutes.get(class_id, 0)
+    left_this_week = None if week_limit is None else max(week_limit - given, 0)
+    return sum(
+        _capped(minutes, left_this_week if week == this_week else week_limit)
+        for week, minutes in by_week.items()
+    )
 
 
 def _capped(minutes: int, limit: int | None) -> int:
