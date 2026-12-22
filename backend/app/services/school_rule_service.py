@@ -635,10 +635,10 @@ def _teacher_limits(
             assignments=(),
             building_on=lambda class_id, day: None,
             has_buildings=False,
-            lesson_minutes=lengths.most_common(1)[0][0],
+            lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
         ),
     )
-    return effects.school_rules.teacher_limits
+    return effects.school_rules.teacher_limits if effects.school_rules else ()
 
 
 def _incomplete_weeks(

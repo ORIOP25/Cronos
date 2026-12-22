@@ -68,7 +68,8 @@ function whenOf(rule) {
 }
 
 const text = (value) => (value === undefined || value === null ? '' : String(value))
-const hoursText = (minutes) => (minutes ? String(minutes / 60) : '')
+// Two decimals at most; validation refuses anything but whole hours, so the value is never saved rounded.
+const hoursText = (minutes) => (minutes ? String(Math.round((minutes / 60) * 100) / 100).replace('.', ',') : '')
 
 function limitsFromParams(params = {}) {
   const { min_minutes: minimum, max_minutes: maximum } = params

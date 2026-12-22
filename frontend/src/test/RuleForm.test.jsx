@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
@@ -620,7 +620,10 @@ describe('RuleForm limit and exception types', () => {
     expect(screen.getByText('O máximo nunca é ultrapassado. O mínimo é um pedido: se não der, a proposta diz o que falta.')).toBeInTheDocument()
     choose('Tipo de regra', 'ROLE_MARGIN')
     expect(screen.getByText(/Com 100%, pode ceder todas\./)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Ver a margem geral em Configuração, «Cargos e reuniões»' })).toHaveAttribute('href', '/config')
+    const link = screen.getByRole('link', { name: 'Ver a margem geral em Configuração, «Cargos e reuniões» (abre num novo separador)' })
+    expect(link).toHaveAttribute('href', '/config')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener')
     choose('Tipo de regra', 'BLOCK_EXCEPTION')
     expect(screen.getByText('Só muda as disciplinas que já têm regras de blocos, e só nas datas desta regra.')).toBeInTheDocument()
   })
@@ -643,11 +646,50 @@ describe('RuleForm limit and exception types', () => {
     setupApi(() => HttpResponse.json({ ...PREVIEW, affected_lessons: 2 }))
     renderForm()
     hours('atMost', { 'Horas por semana': '1' })()
-    expect(await screen.findByText('2 aulas publicadas ficam contra esta regra. Nada muda até atualizar o horário.')).toBeInTheDocument()
+    expect(await screen.findByText('2 aulas publicadas estão em semanas acima do limite. Nada muda até atualizar o horário.')).toBeInTheDocument()
     choose('Tipo de regra', 'ROLE_MARGIN')
     check('Ana Silva')
     choose('Margem que pode ceder às aulas (%)', '50')
     expect(await screen.findByText(PREVIEW.sentence)).toBeInTheDocument()
     expect(screen.queryByText(/contra esta regra/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['TEACHER_HOURS', 1, '1 aula publicada está numa semana acima do limite. Nada muda até atualizar o horário.'],
+    ['TEACHER_DAYS', 3, '3 aulas publicadas estão em semanas acima do limite. Nada muda até atualizar o horário.'],
+  ])('says that the published lessons of a %s rule are in weeks above the limit', async (kind, count, text) => {
+    setupApi(() => HttpResponse.json({ ...PREVIEW, affected_lessons: count }))
+    renderForm()
+    if (kind === 'TEACHER_HOURS') hours('atMost', { 'Horas por semana': '1' })()
+    else {
+      choose('Tipo de regra', kind)
+      check('Ana Silva')
+      choose('No máximo quantos dias por semana', '1')
+    }
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it('shows the teacher list loading and lets the user retry when it fails', () => {
+    const refetch = vi.fn()
+    renderForm({ teachers: { isLoading: true } })
+    choose('Tipo de regra', 'TEACHER_HOURS')
+    expect(screen.getByRole('status')).toHaveTextContent('A carregar')
+    expect(screen.queryByLabelText('Professor')).not.toBeInTheDocument()
+    cleanup()
+    renderForm({ teachers: { isError: true, refetch } })
+    choose('Tipo de regra', 'TEACHER_HOURS')
+    expect(screen.queryByLabelText('Professor')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
+    expect(refetch).toHaveBeenCalledOnce()
+  })
+
+  it('shows stored minutes that are not whole hours with a comma and asks for whole hours', () => {
+    const api = setupApi()
+    renderForm({ rule: stored('TEACHER_HOURS', { min_minutes: 100, max_minutes: 150 }, [TEACHER]) })
+    expect(screen.getByLabelText('Mínimo de horas por semana')).toHaveValue('1,67')
+    expect(screen.getByLabelText('Máximo de horas por semana')).toHaveValue('2,5')
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    expect(screen.getByText('Indique um número inteiro de horas, maior que 0.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
   })
 })

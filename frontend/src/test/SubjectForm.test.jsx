@@ -200,7 +200,7 @@ describe('SubjectForm lesson blocks', () => {
   const singleShift = () => screen.getByRole('checkbox', { name: 'Num só turno (manhã ou tarde)' })
   const submitNew = () => fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
 
-  it('proposes 2, 4, 4 and one shift only in empty fields and keeps them when unchecked', () => {
+  it('proposes 2, 4, 4 and one shift only in empty fields and takes them back when unchecked', () => {
     const onSubmit = vi.fn()
     renderForm({ onSubmit })
     fireEvent.change(field(/nome da disciplina/i), { target: { value: 'Redes' } })
@@ -212,7 +212,10 @@ describe('SubjectForm lesson blocks', () => {
     expect(singleShift()).toBeChecked()
 
     fireEvent.click(technological())
-    expect(field('Mínimo de horas seguidas')).toHaveValue(2)
+    expect(field('Mínimo de horas seguidas')).toHaveValue(null)
+    expect(field('Máximo de horas seguidas')).toHaveValue(3)
+    expect(field('Máximo de horas por dia')).toHaveValue(null)
+    expect(singleShift()).not.toBeChecked()
     fireEvent.click(screen.getByRole('checkbox', { name: /^Concentrada/ }))
     submitNew()
 
@@ -220,10 +223,7 @@ describe('SubjectForm lesson blocks', () => {
       name: 'Redes',
       room_type_id: 11,
       modules: [],
-      block_min: 2,
       block_max: 3,
-      block_day_max: 4,
-      block_single_shift: true,
       is_concentrated: true,
     })
     expect(screen.queryByLabelText(/computadores/i)).not.toBeInTheDocument()

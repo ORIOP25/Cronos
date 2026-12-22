@@ -71,13 +71,10 @@ function useDebounced(value, delay) {
   return debounced
 }
 
-function CheckList({ legend, items, selected, onChange, disabled, list }) {
-  const id = useId()
-  const [filter, setFilter] = useState('')
-  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
-  let content
+/** What a list shows while it cannot be chosen from; null once it can. */
+function listState(list) {
   if (list?.isError) {
-    content = (
+    return (
       <FeedbackBanner
         tone="warning"
         action={<CButton type="button" color="link" className="p-0" onClick={() => list.refetch()}>Tentar novamente</CButton>}
@@ -85,8 +82,17 @@ function CheckList({ legend, items, selected, onChange, disabled, list }) {
         Não foi possível carregar a lista.
       </FeedbackBanner>
     )
-  } else if (list?.isLoading) {
-    content = <span className="small text-body-secondary" role="status">A carregar…</span>
+  }
+  return list?.isLoading ? <span className="small text-body-secondary" role="status">A carregar…</span> : null
+}
+
+function CheckList({ legend, items, selected, onChange, disabled, list }) {
+  const id = useId()
+  const [filter, setFilter] = useState('')
+  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
+  let content = listState(list)
+  if (content) {
+    // Loading or failed: nothing to choose yet.
   } else if (items.length === 0) {
     content = <span className="small text-body-secondary">Sem registos.</span>
   } else {
@@ -142,10 +148,16 @@ function FieldError({ message }) {
   return message ? <p className="text-danger small mt-1 mb-0" role="alert">{message}</p> : null
 }
 
-function lessonsText(count) {
+// A teacher limit counts every published lesson of the weeks above it, not only the ones in excess.
+const WEEKLY_LIMIT_KINDS = new Set(['TEACHER_HOURS', 'TEACHER_DAYS'])
+
+function lessonsText(count, kind) {
   if (count === 0) return 'Nenhuma aula publicada fica contra esta regra.'
-  const lessons = count === 1 ? '1 aula publicada fica' : `${count} aulas publicadas ficam`
-  return `${lessons} contra esta regra. Nada muda até atualizar o horário.`
+  const one = count === 1
+  const lessons = one ? '1 aula publicada' : `${count} aulas publicadas`
+  let effect = `${one ? 'fica' : 'ficam'} contra esta regra`
+  if (WEEKLY_LIMIT_KINDS.has(kind)) effect = one ? 'está numa semana acima do limite' : 'estão em semanas acima do limite'
+  return `${lessons} ${effect}. Nada muda até atualizar o horário.`
 }
 
 /** Only a missing answer or a server failure leaves the effect unknown; a refusal is final. */
@@ -172,7 +184,7 @@ function Preview({ body, settled, query }) {
       <>
         <p className="fw-semibold mb-1">{query.data.sentence}</p>
         {KINDS_WITH_AFFECTED_LESSONS.has(body.kind) && (
-          <p className="mb-0">{lessonsText(query.data.affected_lessons)}</p>
+          <p className="mb-0">{lessonsText(query.data.affected_lessons, body.kind)}</p>
         )}
         <WeekValues weeks={query.data.weeks} />
         {query.data.conflicts.length > 0 && (
@@ -390,16 +402,18 @@ export default function RuleForm({
         <>
           <CRow className="mt-3">
             <CCol md={6}>
-              <CFormSelect
-                id={`${id}-teacher`}
-                label="Professor"
-                value={form.teacherIds[0] ?? ''}
-                disabled={busy}
-                onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
-              >
-                <option value="">Escolha o professor</option>
-                {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
-              </CFormSelect>
+              {listState(teachers) ?? (
+                <CFormSelect
+                  id={`${id}-teacher`}
+                  label="Professor"
+                  value={form.teacherIds[0] ?? ''}
+                  disabled={busy}
+                  onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
+                >
+                  <option value="">Escolha o professor</option>
+                  {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                </CFormSelect>
+              )}
             </CCol>
           </CRow>
           {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}

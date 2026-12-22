@@ -10,6 +10,9 @@ const BLOCK_FIELDS = [
   ['blockDayMax', 'Máximo de horas por dia'],
 ]
 
+// Text, so that stored minutes that are not whole hours show as "1,67" instead of an empty field.
+const HOURS_INPUT = { type: 'text', inputMode: 'numeric', step: undefined, min: undefined }
+
 const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
 
 /** The values of the rules that set a limit or an exception; who they reach is asked in RuleForm. */
@@ -52,8 +55,8 @@ export default function LimitFields({ form, set, disabled }) {
               {HOURS_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </CFormSelect>
           </CCol>
-          {number('hours', between ? 'Mínimo de horas por semana' : 'Horas por semana')}
-          {between && number('hoursMax', 'Máximo de horas por semana')}
+          {number('hours', between ? 'Mínimo de horas por semana' : 'Horas por semana', HOURS_INPUT)}
+          {between && number('hoursMax', 'Máximo de horas por semana', HOURS_INPUT)}
         </CRow>
         {check('proportional', 'Nas semanas com menos dias de aulas, pedir só a parte proporcional')}
         <Note>O máximo nunca é ultrapassado. O mínimo é um pedido: se não der, a proposta diz o que falta.</Note>
@@ -78,7 +81,10 @@ export default function LimitFields({ form, set, disabled }) {
         <CRow className="g-3 mt-0">{number('margin', 'Margem que pode ceder às aulas (%)', { min: '0', max: '100' })}</CRow>
         <Note>
           A margem é a parte das horas dos cargos não protegidos que o professor pode ceder às aulas. Com 100%, pode ceder todas.{' '}
-          <Link to="/config">Ver a margem geral em Configuração, «Cargos e reuniões»</Link>
+          {/* A new tab, so that what was typed in this form is not lost. */}
+          <Link to="/config" target="_blank" rel="noopener">
+            Ver a margem geral em Configuração, «Cargos e reuniões» (abre num novo separador)
+          </Link>
         </Note>
       </>
     )

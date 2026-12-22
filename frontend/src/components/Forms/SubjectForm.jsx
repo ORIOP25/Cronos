@@ -69,6 +69,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
   const subjectNameRef = useRef(null)
   const firstModuleRef = useRef(null)
   const firstBlockRef = useRef(null)
+  const filledByTick = useRef([])
   const [saveError, setSaveError] = useState('')
 
   const updateSubject = (field, value) => {
@@ -80,16 +81,20 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
 
   const updateBlock = (field, value) => {
     if (readOnly) return
-    setSubject((current) => {
-      const next = { ...current, [field]: value }
-      if (field === 'is_technological' && value) {
-        BLOCK_LIMITS.forEach(([limit]) => {
-          if (next[limit] === '') next[limit] = TECHNOLOGICAL_BLOCK_DEFAULT[limit]
-        })
-        next.block_single_shift = TECHNOLOGICAL_BLOCK_DEFAULT.block_single_shift
-      }
-      return next
-    })
+    const next = { ...subject, [field]: value }
+    if (field === 'is_technological' && value) {
+      // Only empty limits are proposed; unticking takes back what the tick filled in.
+      filledByTick.current = [
+        ...BLOCK_LIMITS.map(([limit]) => limit).filter((limit) => next[limit] === ''),
+        'block_single_shift',
+      ]
+      filledByTick.current.forEach((filled) => { next[filled] = TECHNOLOGICAL_BLOCK_DEFAULT[filled] })
+    } else if (field === 'is_technological') {
+      const initial = createInitialSubject(initialData)
+      filledByTick.current.forEach((filled) => { next[filled] = initial[filled] })
+      filledByTick.current = []
+    }
+    setSubject(next)
     if (validation?.field === 'blocks') setValidation(null)
   }
 

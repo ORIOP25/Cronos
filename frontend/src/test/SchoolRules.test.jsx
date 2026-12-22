@@ -170,6 +170,12 @@ describe('SchoolRules page', () => {
     await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Só Direção' })).not.toBeInTheDocument())
   })
 
+  it('says in the empty state what rules are for', async () => {
+    setupApi({ rules: [] })
+    renderWithProviders(<SchoolRules />)
+    expect(await screen.findByText('Crie uma regra para férias, trocas de dia, disciplinas sem aulas, limites de professores ou exceções aos blocos.')).toBeInTheDocument()
+  })
+
   it('shows the error state with a retry', async () => {
     setupApi({ fail: true })
     renderWithProviders(<SchoolRules />)
