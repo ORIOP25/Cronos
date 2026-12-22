@@ -9,6 +9,7 @@ import {
 } from '@coreui/react'
 import { useOrganization } from '@clerk/react'
 import PageHeader from '../components/PageHeader'
+import ClassHoursSection from '../features/schoolConfig/ClassHoursSection'
 import LessonSwitchesSection from '../features/schoolConfig/LessonSwitchesSection'
 import PublicTimetableSection from '../features/schoolConfig/PublicTimetableSection'
 import SchedulePrioritiesSection from '../features/schoolConfig/SchedulePrioritiesSection'
@@ -24,6 +25,7 @@ const TAB_DEFINITIONS = [
   { key: 'settings', label: 'Período letivo', heading: 'Definição do período letivo', component: SettingsSection },
   { key: 'calendar', label: 'Calendário e interrupções', heading: 'Calendário e interrupções', component: CalendarSection },
   { key: 'grid', label: 'Grelha horária', heading: 'Definição da grelha horária', component: GridSection },
+  { key: 'class-hours', label: 'Horas das turmas', heading: 'Horas das turmas', component: ClassHoursSection },
   { key: 'room-types', label: 'Tipos de sala', heading: 'Tipos de sala', component: RoomTypesSection },
   { key: 'roles', label: 'Cargos e reuniões', heading: 'Cargos e reuniões', component: RolesMeetingsSection },
   { key: 'priorities', label: 'Prioridades do horário', heading: 'Prioridades do horário', component: SchedulePrioritiesSection },
