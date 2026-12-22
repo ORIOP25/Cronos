@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from zoneinfo import ZoneInfo
 
 from app.scheduler.domain.block_shape import runs
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot
@@ -41,14 +42,16 @@ def rule_shortfalls(
 ) -> tuple[RuleShortfall, ...]:
     """The minimums of the teacher week that the timetable does not reach (W11).
 
-    Lessons already given are not in the snapshot, so a week with school days
-    before the origin is not judged. Nor is a week after the last lesson the
+    A week with no day left to plan is not judged; the current one is judged on
+    what is left of its limits (``remaining_limits``). Nor is a week after the last lesson the
     rule could count, when nothing of it is left to place.
     """
     weeks = TeacherWeeks.of(snapshot.school_rules)
     if weeks is None:
         return ()
     assignments = {row.assignment_id: row for row in snapshot.assignments}
+    now = snapshot.now_utc
+    today = now.astimezone(ZoneInfo(snapshot.timezone_name)).date() if now else date.min
     lessons = []
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
@@ -61,7 +64,7 @@ def rule_shortfalls(
     unplaced = [assignments[row.assignment_id] for row in candidate.unplaced]
     missing: dict[tuple[int | None, str], int] = defaultdict(int)
     for index, limit in enumerate(weeks.limits):
-        if limit.min_minutes is None or limit.days[0] < snapshot.origin:
+        if limit.min_minutes is None or not any(_open(snapshot, day, today) for day in limit.days):
             continue
         short = limit.min_minutes - weeks.minutes(index)
         if short <= 0:
@@ -85,6 +88,10 @@ def rule_shortfalls(
             missing.items(), key=lambda item: (item[0][0] or 0, item[0][1])
         )
     )
+
+
+def _open(snapshot: PlanningSnapshot, day: date, today: date) -> bool:
+    return day >= today and day not in snapshot.protected_dates
 
 
 def schedule_exceptions(
@@ -119,10 +126,15 @@ def _short_blocks(
         if context is None or context[0].block_min is None:
             continue
         rows = {local_interval(lesson.period): lesson for lesson in lessons}
-        for run in runs(list(rows), context[1]):
-            editable = any(rows[interval].lesson_id not in protected for interval in run)
+        taught = snapshot.school_rules.block_rules.given_on(identity, day)
+        for run in runs([*taught, *rows], context[1]):
+            editable = any(
+                interval in rows and rows[interval].lesson_id not in protected for interval in run
+            )
             if len(run) < context[0].block_min and editable:
-                minutes = sum(rows[interval].period.duration_minutes for interval in run)
+                minutes = sum(
+                    rows[interval].period.duration_minutes for interval in run if interval in rows
+                )
                 for class_id in assignment.class_ids:
                     short[(class_id, day, assignment.subject_id)] += minutes
                 subject_names[assignment.subject_id] = names.get(identity)

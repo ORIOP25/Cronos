@@ -9,9 +9,9 @@ the subject actually taught, and reversal revises the debt and revokes the log.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from fractions import Fraction
 from functools import partial
@@ -1397,8 +1397,6 @@ class _SubstituteWeekContext:
     constraint_date_timeslots: Mapping[int, frozenset[tuple[date, int]]]
     published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
-    # teacher -> (class ids, date, minutes) of each lesson of the week (W11).
-    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int], ...]]
     school_rules: tuple[SchoolRule, ...]
     has_buildings: bool
     class_building_ids: Mapping[int, int]
@@ -1406,6 +1404,10 @@ class _SubstituteWeekContext:
     # id -> (grid version, start, end), and (grid version, weekday, start, end) -> id.
     timeslot_keys: Mapping[int, tuple[int | None, time, time]]
     timeslot_by_key: Mapping[tuple[int | None, int, time, time], int]
+    # teacher -> (class ids, date, minutes, local start) of each lesson of the week (W11).
+    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int, time], ...]] = field(
+        default_factory=dict
+    )
 
     def rule_effects(
         self, rules: Iterable[SchoolRule], lesson: LessonScope, dates: tuple[date, ...]
@@ -1768,6 +1770,7 @@ async def _substitute_week_context(
                 tuple(sorted(classes_by_key[stable_key])),
                 school_date,
                 int((ends_at - starts_at).total_seconds() // 60),
+                start_local.time(),
             )
         )
         published_intervals_by_teacher[teacher_id].append(
@@ -1802,12 +1805,17 @@ async def _substitute_week_context(
         )
     ).all()
     block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
+    # A joint substitution has one block per class and counts once.
+    block_classes: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
     for teacher_id, block_date, start_time, end_time, class_id in block_rows:
+        block_classes[(teacher_id, block_date, start_time, end_time)].add(class_id)
+    for (teacher_id, block_date, start_time, end_time), classes in block_classes.items():
         teaching_by_teacher[teacher_id].append(
             (
-                (class_id,),
+                tuple(sorted(classes)),
                 block_date,
                 (end_time.hour - start_time.hour) * 60 + end_time.minute - start_time.minute,
+                start_time,
             )
         )
         block_intervals_by_teacher[teacher_id].append(
@@ -1969,6 +1977,13 @@ def _teacher_limit_exclusions(
         and week_context.week_start <= day <= week_context.week_end
     )
     minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
+    # Proportional values round to the school's common lesson length, as the snapshot does.
+    lengths = Counter(
+        block.end_minute - block.start_minute
+        for blocks in week_context.grid_by_day.values()
+        for block in blocks
+    )
+    start = lesson.starts_at.astimezone(ZoneInfo(week_context.timezone_name)).time()
     effects = translate_rules(
         rules,
         RuleScope(
@@ -1977,13 +1992,16 @@ def _teacher_limit_exclusions(
             assignments=(),
             building_on=lambda class_id, day: None,
             has_buildings=False,
-            lesson_minutes=minutes,
+            lesson_minutes=lengths.most_common(1)[0][0] if lengths else minutes,
         ),
     )
     weeks = TeacherWeeks.of(effects.school_rules)
     if weeks is None:
         return []
-    for classes, day, taught in week_context.teaching_by_teacher.get(teacher.id, ()):
+    for classes, day, taught, begins in week_context.teaching_by_teacher.get(teacher.id, ()):
+        # The block of this very lesson: confirming it again adds nothing.
+        if (day, begins) == (lesson.school_date, start) and set(classes) & set(class_ids):
+            continue
         weeks.add(teacher.id, classes, day, taught)
     if weeks.refusing(teacher.id, tuple(class_ids), lesson.school_date, minutes) is None:
         return []

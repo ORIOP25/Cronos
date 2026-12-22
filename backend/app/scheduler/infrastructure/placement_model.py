@@ -914,7 +914,10 @@ def _add_blocks(state: _ScopeState) -> None:
             if context is None:
                 continue
             limits, slots, shape = context
-            facts = fixed.get((identity, day), [])
+            facts = [
+                *fixed.get((identity, day), ()),
+                *snapshot.school_rules.block_rules.given_on(identity, day),
+            ]
             items = sorted(
                 [*chosen, *((interval, 1) for interval in facts)], key=lambda item: item[0]
             )

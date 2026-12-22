@@ -9,7 +9,7 @@ interruption never becomes an impossibility claim.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
@@ -454,6 +454,7 @@ def unplaced_cause_map(
     periods: tuple[Period, ...],
     *,
     capacity: CapacityCheck | None = None,
+    teacher_rules: Mapping[tuple[int, int], str] | None = None,
 ) -> dict[tuple[int, int], DiagnosisCode]:
     """Classify each unplaced (assignment_id, module_id) with the most specific cause."""
     if not candidate.unplaced:
@@ -466,7 +467,8 @@ def unplaced_cause_map(
     travel_cache: dict[int, bool] = {}
     class_cache: dict[int, DiagnosisCode | None] = {}
     causes: dict[tuple[int, int], DiagnosisCode] = {}
-    teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
+    if teacher_rules is None:
+        teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         key = (entry.assignment_id, entry.module_id)
@@ -548,38 +550,44 @@ def unplaced_rule_sentences(
     eligible_cache = {} if eligible_cache is None else eligible_cache
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     weeks.add_lessons(candidate.lessons, assignments)
+    teacher_busy: dict[int, list[Period]] = defaultdict(list)
+    class_busy: dict[int, list[Period]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        other = assignments.get(lesson.assignment_id)
+        if other is None:
+            continue
+        teacher_busy[lesson.teacher_id or other.teacher_id].append(lesson.period)
+        for class_id in other.class_ids:
+            class_busy[class_id].append(lesson.period)
     found: dict[tuple[int, int], str] = {}
+    refused: dict[int, str | None] = {}
     for entry in candidate.unplaced:
         assignment = assignments.get(entry.assignment_id)
         if assignment is None:
             continue
         identity = assignment.assignment_id
-        if identity not in eligible_cache:
-            eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
-        classes = set(assignment.class_ids)
-        busy = [
-            lesson.period
-            for lesson in candidate.lessons
-            if (other := assignments.get(lesson.assignment_id)) is not None
-            and (
-                (lesson.teacher_id or other.teacher_id) == assignment.teacher_id
-                or classes & set(other.class_ids)
-            )
-        ]
-        refusing = None
-        for period in eligible_cache[identity]:
-            if any(period.overlaps(other) for other in busy):
-                continue
-            refusing = weeks.refusing(
-                assignment.teacher_id,
-                assignment.class_ids,
-                period.school_date,
-                period.duration_minutes,
-            )
-            if refusing is None:
-                break
-        if refusing is not None:
-            found[(entry.assignment_id, entry.module_id)] = refusing.sentence
+        if identity not in refused:
+            if identity not in eligible_cache:
+                eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+            busy = [
+                *teacher_busy[assignment.teacher_id],
+                *(row for class_id in assignment.class_ids for row in class_busy[class_id]),
+            ]
+            refusing = None
+            for period in eligible_cache[identity]:
+                if any(period.overlaps(other) for other in busy):
+                    continue
+                refusing = weeks.refusing(
+                    assignment.teacher_id,
+                    assignment.class_ids,
+                    period.school_date,
+                    period.duration_minutes,
+                )
+                if refusing is None:
+                    break
+            refused[identity] = None if refusing is None else refusing.sentence
+        if (sentence := refused[identity]) is not None:
+            found[(entry.assignment_id, entry.module_id)] = sentence
     return found
 
 

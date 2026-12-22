@@ -77,7 +77,7 @@ Os modelos descarregados trazem estas colunas depois das colunas da tabela. Um f
 
 - Uma disciplina com várias linhas pode indicar os valores em qualquer linha. Dois valores diferentes devolvem `parent_contradiction`.
 - O mínimo não pode passar o máximo, e nenhum dos dois pode passar o máximo por dia (`block_rule_invalid`).
-- Uma disciplina tecnológica sem nenhum valor de bloco (mínimo, máximo, máximo por dia e turno) fica com 2, 4, 4 e um só turno.
+- Uma disciplina tecnológica sem mínimo, máximo e máximo por dia fica com 2, 4, 4 e um só turno. Um «Não» em «Um só turno» mantém-se.
 - Uma sigla desconhecida em `Cursos` devolve `course_not_found`.
 
 ## Sala da turma

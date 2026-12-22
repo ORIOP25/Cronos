@@ -77,6 +77,9 @@ class BlockRules:
 
     shapes: tuple[AssignmentShape, ...]
     exceptions: tuple[BlockException, ...] = ()
+    # ``(assignment_id, day, start_minute, end_minute)`` already given from today on,
+    # which the snapshot's lessons do not hold.
+    given: tuple[tuple[int, date, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         shapes = tuple(sorted(self.shapes))
@@ -94,6 +97,14 @@ class BlockRules:
                 by_day.setdefault((row.assignment_id, day), []).append(row)
         object.__setattr__(self, "_shapes", {row.assignment_id: row for row in shapes})
         object.__setattr__(self, "_by_day", by_day)
+        object.__setattr__(self, "given", tuple(sorted(self.given)))
+        taught: dict[tuple[int, date], list[Interval]] = {}
+        for assignment_id, day, start, end in self.given:
+            taught.setdefault((assignment_id, day), []).append((start, end))
+        object.__setattr__(self, "_given", taught)
+
+    def given_on(self, assignment_id: int, day: date) -> list[Interval]:
+        return list(self._given.get((assignment_id, day), ()))
 
     def limits_on(self, assignment_id: int, day: date) -> BlockLimits | None:
         """An exception never creates a rule for a subject without block values."""
@@ -119,6 +130,10 @@ class BlockRules:
                 {**_row_dict(row), "days": [day.isoformat() for day in row.days]}
                 for row in self.exceptions
             ]
+        if self.given:
+            data["given"] = [
+                [identity, day.isoformat(), start, end] for identity, day, start, end in self.given
+            ]
         return data
 
     @classmethod
@@ -130,6 +145,10 @@ class BlockRules:
                     **{**row, "days": tuple(date.fromisoformat(day) for day in row["days"])}
                 )
                 for row in data.get("exceptions", ())
+            ),
+            tuple(
+                (identity, date.fromisoformat(day), start, end)
+                for identity, day, start, end in data.get("given", ())
             ),
         )
 

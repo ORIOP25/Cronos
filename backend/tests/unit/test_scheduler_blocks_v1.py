@@ -551,3 +551,21 @@ def test_later_walks_keep_the_module_order(build) -> None:
     assert not candidate.unplaced
     report = validate_candidate(_ruled(snapshot, shapes, (), periods), candidate)
     assert report.violations == ()
+
+
+@ROUTES
+def test_lessons_given_today_count_for_the_day_maximum(build) -> None:
+    """An update at midday: today's morning is history, not a lesson of the snapshot."""
+    snapshot, periods = _school({2: [(SHARED, 2)]}, None, weeks=1)
+    snapshot = _ruled(snapshot, _shapes(snapshot, day_max=2), (), periods)
+    today = min(period.school_date for period in periods)
+    identity = snapshot.assignments[0].assignment_id
+    given = tuple((identity, today, minute, minute + 50) for minute in (0, 60))
+    blocks = replace(snapshot.school_rules.block_rules, given=given)
+    snapshot = replace(snapshot, school_rules=replace(snapshot.school_rules, block_rules=blocks))
+
+    candidate = build(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert today not in {lesson.period.school_date for lesson in candidate.lessons}
+    assert type(blocks).from_dict(blocks.to_dict()) == blocks

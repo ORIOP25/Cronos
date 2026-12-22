@@ -1056,7 +1056,14 @@ def block_violations(
         limits, slots, shape = context
         editable = frozenset(_interval(row) for row in rows if not _is_fact(snapshot, row))
         for name in block_breaches(
-            [_interval(row) for row in rows], limits, slots, shape, editable
+            [
+                *snapshot.school_rules.block_rules.given_on(identity, day),
+                *(_interval(row) for row in rows),
+            ],
+            limits,
+            slots,
+            shape,
+            editable,
         ):
             found.append(
                 ValidationViolation(
@@ -1129,6 +1136,9 @@ def week_violations(
     if not rules or rules.max_week_minutes is None:
         return []
     minutes = sum(lesson.period.duration_minutes for lesson in lessons)
+    if lessons:
+        week = iso_week_of(lessons[0].period.school_date)
+        minutes += rules.given_minutes().get((class_id, week), 0)
     if minutes <= rules.max_week_minutes or not _any_editable(snapshot, lessons):
         return []
     return [

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -97,3 +98,46 @@ class TeacherWeeks:
             for index, used in enumerate(self._used)
             if used
         )
+
+
+def remaining_limits(
+    limits: Sequence[TeacherWeekLimit], given: Sequence[tuple[int, Sequence[int], date, int]]
+) -> tuple[TeacherWeekLimit, ...]:
+    """What is left of each limit after the lessons already given (W11).
+
+    ``given`` holds ``(teacher_id, class_ids, day, minutes)``, one row per lesson.
+    Hours go down; a day already used leaves a day limit, because another lesson
+    on it costs nothing; a minimum that is met disappears.
+    """
+    if not given:
+        return tuple(limits)
+    weeks = TeacherWeeks(limits)
+    for row in given:
+        weeks.add(*row)
+    remaining = []
+    for index, limit in enumerate(weeks.limits):
+        used = weeks.minutes(index)
+        if not used:
+            remaining.append(limit)
+            continue
+        minimum, maximum, days = limit.min_minutes, limit.max_minutes, limit.days
+        max_days = limit.max_days
+        if minimum is not None:
+            minimum = max(0, minimum - used) or None
+        if maximum is not None:
+            maximum = max(0, maximum - used)
+        if max_days is not None:
+            taken = weeks.days(index)
+            days = tuple(day for day in days if day not in taken)
+            max_days = max(0, max_days - len(taken))
+        if days and (minimum, maximum, max_days) != (None, None, None):
+            remaining.append(
+                replace(
+                    limit,
+                    days=days,
+                    min_minutes=minimum,
+                    max_minutes=maximum,
+                    max_days=max_days,
+                )
+            )
+    return tuple(remaining)

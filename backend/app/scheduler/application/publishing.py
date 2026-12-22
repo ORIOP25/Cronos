@@ -359,8 +359,10 @@ def _partial_metrics(
         return {}
     if periods is None:
         raise ValueError("Periods are required to describe unplaced demand.")
-    causes = unplaced_cause_map(snapshot, candidate, periods, capacity=capacity)
     sentences = unplaced_rule_sentences(snapshot, candidate, periods)
+    causes = unplaced_cause_map(
+        snapshot, candidate, periods, capacity=capacity, teacher_rules=sentences
+    )
     rows: list[dict[str, Any]] = []
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)

@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
+from fractions import Fraction
 from itertools import combinations, groupby
 from typing import Any
 
@@ -477,6 +478,37 @@ def _weekly_minimum_conflicts(
     return blocking
 
 
+def _share_of_week(rule: SchoolRule, value: int, days: Sequence[date]) -> Fraction:
+    """``value`` scaled to the days of one week, in exact fifths."""
+    if not rule.params.get("proportional"):
+        return Fraction(value)
+    return Fraction(value * len(days), len(rule.weekdays) or 5)
+
+
+def _minimum_above_maximum(low: SchoolRule, high: SchoolRule, days: Sequence[TeachingDay]) -> bool:
+    """True when a week asks ``low`` for more lessons than ``high`` allows of the same ones."""
+    minimum, maximum = low.params.get("min_minutes"), high.params.get("max_minutes")
+    if minimum is None or maximum is None:
+        return False
+    if not low.ids(TargetKind.TEACHER) & high.ids(TargetKind.TEACHER):
+        return False
+    # The maximum must count every lesson the minimum counts.
+    classes = high.ids(TargetKind.CLASS)
+    if classes and not (low.ids(TargetKind.CLASS) and low.ids(TargetKind.CLASS) <= classes):
+        return False
+    for _, week in groupby(days, key=lambda item: item.day.isocalendar()[:2]):
+        week = [item.day for item in week]
+        asked = [day for day in week if in_force_on(low, day)]
+        allowed = [day for day in week if in_force_on(high, day)]
+        if (
+            asked
+            and set(asked) <= set(allowed)
+            and _share_of_week(low, minimum, asked) > _share_of_week(high, maximum, allowed)
+        ):
+            return True
+    return False
+
+
 def _swap_target_conflicts(
     swap: SchoolRule,
     teacher_id: int,
@@ -551,6 +583,11 @@ def rule_conflicts(
             # Keyed by identity: each pair appears once, in the order first seen.
             for other in blocking:
                 pairs.setdefault((id(rule), id(other)), (rule, other))
+    limits = [rule for rule in hard if rule.kind is RuleKind.TEACHER_HOURS]
+    for low in limits:
+        for high in limits:
+            if low is not high and _minimum_above_maximum(low, high, upcoming):
+                pairs.setdefault((id(low), id(high)), (low, high))
     swaps = [rule for rule in hard if rule.kind is RuleKind.SWAP_DAY]
     for first, second in _swap_chain_conflicts(swaps, upcoming):
         pairs.setdefault((id(first), id(second)), (first, second))

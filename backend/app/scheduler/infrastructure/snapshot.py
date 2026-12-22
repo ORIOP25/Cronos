@@ -55,6 +55,7 @@ from app.scheduler.domain.candidate import (
     split_consumed_lessons,
     split_uncredited_lessons,
 )
+from app.scheduler.domain.candidate_validation import local_interval
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
 from app.scheduler.domain.constraint_policy import (
     SchoolConstraintPolicy,
@@ -80,10 +81,12 @@ from app.scheduler.domain.role_capacity import (
     ProtectedRoleSlot,
     TeacherMeeting,
     TeacherRole,
+    iso_week_of,
 )
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
+from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
 from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
@@ -456,6 +459,7 @@ async def load_snapshot(
         base_lesson_classes,
         uncredited_count,
         relocated_from,
+        school_rules,
     ) = await _load_baseline(
         db,
         organization_id,
@@ -486,6 +490,7 @@ async def load_snapshot(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
             relocated_from=relocated_from,
+            school_rules=school_rules,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -538,6 +543,101 @@ async def load_snapshot(
         ),
         warnings=(WARNING_PAST_LESSON_WITHOUT_CREDIT,) * uncredited_count,
     )
+
+
+async def _untaught_stable_keys(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    version: SchedulerVersionV1,
+) -> set[str]:
+    """Stable keys nobody taught: every log of the lesson is an absence."""
+    rows = (
+        await db.execute(
+            select(SchedulerLessonV1.stable_key, SchedulerLessonLogV1.status)
+            .join(
+                SchedulerLessonLogV1,
+                or_(
+                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
+                ),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.school_year_id == school_year_id,
+                SchedulerLessonV1.version_id == version.id,
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.school_year_id == school_year_id,
+                SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+            )
+        )
+    ).all()
+    taught = {key for key, status in rows if status == "COMPLETED"}
+    return {key for key, _ in rows} - taught
+
+
+async def _load_substitute_lessons(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> list[tuple[int, tuple[int, ...], date, int]]:
+    """``(teacher, classes, day, minutes)`` of each active substitution, joint ones once."""
+    rows = (
+        await db.execute(
+            select(
+                models.OperationalScheduleBlock.teacher_id,
+                models.OperationalScheduleBlock.date,
+                models.OperationalScheduleBlock.class_id,
+                models.Timeslot.start_time,
+                models.Timeslot.end_time,
+            )
+            .join(
+                SchedulerLessonLogV1,
+                (
+                    SchedulerLessonLogV1.organization_id
+                    == models.OperationalScheduleBlock.organization_id
+                )
+                & (
+                    SchedulerLessonLogV1.id
+                    == models.OperationalScheduleBlock.source_v1_lesson_log_id
+                ),
+            )
+            .join(
+                models.Timeslot,
+                (models.Timeslot.organization_id == models.OperationalScheduleBlock.organization_id)
+                & (models.Timeslot.id == models.OperationalScheduleBlock.timeslot_id),
+            )
+            .where(
+                models.OperationalScheduleBlock.organization_id == organization_id,
+                models.OperationalScheduleBlock.origin_kind == models.OperationalBlockOrigin.V1,
+                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+                SchedulerLessonLogV1.school_year_id == school_year_id,
+            )
+        )
+    ).all()
+    lessons: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
+    for teacher_id, day, class_id, start, end in rows:
+        lessons[(teacher_id, day, start, end)].add(class_id)
+    return [
+        (
+            teacher_id,
+            tuple(sorted(classes)),
+            day,
+            (end.hour - start.hour) * 60 + end.minute - start.minute,
+        )
+        for (teacher_id, day, start, end), classes in lessons.items()
+    ]
+
+
+def _class_week_minutes(
+    given: Sequence[tuple[int, tuple[int, ...], date, int]], *, since: tuple[int, int]
+) -> tuple[tuple[int, int, int, int], ...]:
+    """Minutes each class already had in the ISO weeks still being planned."""
+    minutes: Counter[tuple[int, int, int]] = Counter()
+    for _, class_ids, day, length in given:
+        week = iso_week_of(day)
+        if week >= since:
+            for class_id in class_ids:
+                minutes[(class_id, *week)] += length
+    return tuple(sorted((*key, value) for key, value in minutes.items()))
 
 
 async def _load_operational_reservations(
@@ -2239,10 +2339,11 @@ async def _load_baseline(
     Mapping[int, Mapping[int, int]],
     int,
     Mapping[int, ScheduledLesson],
+    SchoolRuleSet | None,
 ]:
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0, empty
+        return (), (), (), empty, (), empty, 0, empty, school_rules
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2279,6 +2380,7 @@ async def _load_baseline(
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     relocated_from: dict[int, ScheduledLesson] = {}
+    given: list[tuple[int, tuple[int, ...], date, int]] = []
     if assignments is not None and executed is not None:
         history, baseline, uncredited_count = await _split_version_history(
             db,
@@ -2291,11 +2393,19 @@ async def _load_baseline(
             now_utc=now_utc,
             retired_ids=unresolved,
         )
+        limits = school_rules.teacher_limits if school_rules else ()
+        hours = school_rules.class_hours if school_rules else None
+        capped = hours is not None and hours.max_week_minutes is not None
+        untaught = (
+            await _untaught_stable_keys(db, organization_id, school_year_id, active_version)
+            if limits or capped or (school_rules and school_rules.block_rules)
+            else set()
+        )
+        today = now_utc.astimezone(zone).date()
+        taught_today: list[tuple[int, date, int, int]] = []
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:
-            if lesson.period.end_utc <= now_utc:
-                continue
             if lesson.lesson_id in unresolved:
                 # No unit plans it any more: its classes come from its own rows.
                 class_ids = tuple(version_lessons.db_ids_by_identity_class[lesson.lesson_id])
@@ -2304,6 +2414,14 @@ async def _load_baseline(
                 assignment = assignments[lesson.assignment_id]
                 class_ids = assignment.class_ids
                 teacher_id = lesson.teacher_id or assignment.teacher_id
+            if str(lesson.lesson_id) not in untaught:
+                day = lesson.period.school_date
+                if day >= today and lesson.lesson_id not in unresolved:
+                    start, end = local_interval(lesson.period)
+                    taught_today.append((lesson.assignment_id, day, start, end))
+                given.append((teacher_id, class_ids, day, lesson.period.duration_minutes))
+            if lesson.period.end_utc <= now_utc:
+                continue
             for resource_type, resource_id in (
                 *((UnavailableResource.CLASS, class_id) for class_id in class_ids),
                 (UnavailableResource.TEACHER, teacher_id),
@@ -2313,6 +2431,18 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
+        if limits or capped:
+            given += await _load_substitute_lessons(db, organization_id, school_year_id)
+            school_rules = replace(school_rules, teacher_limits=remaining_limits(limits, given))
+        if capped:
+            this_week = iso_week_of(today)
+            school_rules = replace(
+                school_rules,
+                class_hours=replace(hours, given=_class_week_minutes(given, since=this_week)),
+            )
+        if school_rules and school_rules.block_rules and taught_today:
+            blocks = replace(school_rules.block_rules, given=tuple(taught_today))
+            school_rules = replace(school_rules, block_rules=blocks)
         keep = partial(
             _without_released_lessons,
             assignments=assignments,
@@ -2325,7 +2455,7 @@ async def _load_baseline(
         if swaps:
             # Before the release: the lessons of the old date move instead of leaving.
             moves = relocate_swapped_lessons(
-                draft(unavailable=(*unavailable, *history_unavailable)),
+                draft(unavailable=(*unavailable, *history_unavailable), school_rules=school_rules),
                 baseline,
                 keep(baseline),
                 swaps,
@@ -2372,6 +2502,7 @@ async def _load_baseline(
         version_lessons.db_ids_by_identity_class,
         uncredited_count,
         MappingProxyType(relocated_from),
+        school_rules,
     )
 
 

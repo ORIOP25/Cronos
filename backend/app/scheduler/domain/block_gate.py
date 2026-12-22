@@ -19,6 +19,8 @@ class BlockGate:
         self.snapshot = snapshot
         self.rules = snapshot.school_rules.block_rules
         self.days: dict[tuple[int, date], list] = {}
+        for assignment_id, day, start, end in self.rules.given:
+            self.days.setdefault((assignment_id, day), []).append((start, end))
         self.earlier: dict[int, tuple[int, ...]] = {}
         self.later: dict[int, tuple[int, ...]] = {}
         for chain in concentration_chains(snapshot):

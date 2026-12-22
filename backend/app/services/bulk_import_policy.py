@@ -1334,8 +1334,8 @@ def _subject_settings(rows: list[dict], issues: list[BulkImportIssue]) -> dict[s
                         field=name,
                     )
                 )
-    if settings.get("is_technological") and not stated & set(TECHNOLOGICAL_BLOCK_DEFAULT):
-        settings.update(TECHNOLOGICAL_BLOCK_DEFAULT)
+    if settings.get("is_technological") and not stated & set(BLOCK_FIELDS):
+        settings = {**TECHNOLOGICAL_BLOCK_DEFAULT, **settings}
     code = block_error_code(*(settings.get(name) for name in BLOCK_FIELDS))
     if code is not None:
         issues.append(
