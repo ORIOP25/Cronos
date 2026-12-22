@@ -1,15 +1,14 @@
-"""What a proposal could not honour: rule shortfalls and dated schedule exceptions.
-
-Rule shortfalls stay empty until the rules that ask for a minimum exist (S9).
-"""
+"""What a proposal could not honour: rule shortfalls and dated schedule exceptions."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot
 from app.scheduler.domain.candidate_validation import accepted_short_days
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 
 
 @dataclass(frozen=True)
@@ -34,7 +33,52 @@ class ScheduleException:
 def rule_shortfalls(
     snapshot: PlanningSnapshot, candidate: CandidateSchedule
 ) -> tuple[RuleShortfall, ...]:
-    return ()
+    """The minimums of the teacher week that the timetable does not reach (W11).
+
+    Lessons already given are not in the snapshot, so a week with school days
+    before the origin is not judged. Nor is a week after the last lesson the
+    rule could count, when nothing of it is left to place.
+    """
+    weeks = TeacherWeeks.of(snapshot.school_rules)
+    if weeks is None:
+        return ()
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    lessons = []
+    for lesson in candidate.lessons:
+        assignment = assignments.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        teacher_id = lesson.teacher_id or assignment.teacher_id
+        day = lesson.period.school_date
+        weeks.add(teacher_id, assignment.class_ids, day, lesson.period.duration_minutes)
+        lessons.append((teacher_id, assignment.class_ids, day))
+    unplaced = [assignments[row.assignment_id] for row in candidate.unplaced]
+    missing: dict[tuple[int | None, str], int] = defaultdict(int)
+    for index, limit in enumerate(weeks.limits):
+        if limit.min_minutes is None or limit.days[0] < snapshot.origin:
+            continue
+        short = limit.min_minutes - weeks.minutes(index)
+        if short <= 0:
+            continue
+        last = max(
+            (
+                day
+                for teacher_id, class_ids, day in lessons
+                if teacher_id == limit.teacher_id and limit.counts(class_ids)
+            ),
+            default=None,
+        )
+        pending = any(
+            row.teacher_id == limit.teacher_id and limit.counts(row.class_ids) for row in unplaced
+        )
+        if pending or last is None or limit.days[0] <= last:
+            missing[(limit.rule_id, limit.sentence)] += short
+    return tuple(
+        RuleShortfall(rule_id, sentence, minutes)
+        for (rule_id, sentence), minutes in sorted(
+            missing.items(), key=lambda item: (item[0][0] or 0, item[0][1])
+        )
+    )
 
 
 def schedule_exceptions(

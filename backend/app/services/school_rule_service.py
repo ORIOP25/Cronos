@@ -16,7 +16,7 @@ from functools import partial
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, literal, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -49,8 +49,10 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.rule_translation import (
     TRANSLATORS,
+    Directory,
     LessonScope,
     RuleScope,
+    load_target_directory,
     school_rule_from_row,
     translate_rules,
 )
@@ -64,22 +66,6 @@ from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
 
 RULES_ROUTE = "/school-rules"
-_NAMED_MODELS = {
-    TargetKind.CLASS: models.Class,
-    TargetKind.SUBJECT: models.Subject,
-    TargetKind.MODULE: models.Module,
-    TargetKind.COURSE: models.Course,
-    TargetKind.ROOM: models.Room,
-    TargetKind.BUILDING: models.SchoolBuilding,
-}
-
-
-class TargetInfo(NamedTuple):
-    name: str
-    archived: bool
-
-
-Directory = dict[tuple[TargetKind, int], TargetInfo]
 
 
 class _PublishedLesson(NamedTuple):
@@ -142,47 +128,6 @@ async def _row(
     return row
 
 
-async def _directory(
-    db: AsyncSession, organization_id: int, rules: Sequence[SchoolRule]
-) -> Directory:
-    """Name and archive state of every target, one query per kind in use."""
-    wanted: dict[TargetKind, set[int]] = defaultdict(set)
-    for rule in rules:
-        for target in rule.targets:
-            wanted[target.kind].add(target.id)
-    found: Directory = {}
-    for kind, ids in wanted.items():
-        if kind is TargetKind.TEACHER:
-            membership = models.OrganizationMembership
-            query = (
-                select(
-                    models.Teacher.id,
-                    membership.organization_display_name,
-                    ~and_(
-                        membership.lifecycle_status == models.MembershipLifecycleStatus.active,
-                        membership.can_teach.is_(True),
-                    ),
-                )
-                .join(
-                    membership,
-                    and_(
-                        membership.id == models.Teacher.organization_membership_id,
-                        membership.organization_id == organization_id,
-                    ),
-                )
-                .where(models.Teacher.organization_id == organization_id)
-                .where(models.Teacher.id.in_(ids))
-            )
-        else:
-            model = _NAMED_MODELS[kind]
-            query = select(
-                model.id, model.name, getattr(model, "is_archived", literal(False))
-            ).where(model.organization_id == organization_id, model.id.in_(ids))
-        for identity, name, archived in (await db.execute(query)).all():
-            found[(kind, identity)] = TargetInfo(name, bool(archived))
-    return found
-
-
 def _sentence(rule: SchoolRule, directory: Directory) -> str:
     return rule_sentence(rule, {key: info.name for key, info in directory.items()})
 
@@ -193,7 +138,7 @@ async def _reads(
     if not rows:
         return []
     rules = [school_rule_from_row(row) for row in rows]
-    directory = await _directory(db, organization_id, rules)
+    directory = await load_target_directory(db, organization_id, rules)
     author_ids = {row.created_by_membership_id for row in rows}
     membership = models.OrganizationMembership
     authors = dict(
@@ -267,7 +212,7 @@ async def _check_targets(
     existing: SchoolRule | None = None,
 ) -> Directory:
     """Every target is of this school; an archived one only stays where it already was."""
-    directory = await _directory(db, organization_id, [rule])
+    directory = await load_target_directory(db, organization_id, [rule])
     kept = {(t.kind, t.id) for t in existing.targets} if existing else set()
     for target in rule.targets:
         key = (target.kind, target.id)
@@ -687,7 +632,7 @@ async def preview_rule(
         for row in await _rows(db, organization_id)
         if row.id != data.rule_id
     ]
-    directory = await _directory(db, organization_id, [active, *others])
+    directory = await load_target_directory(db, organization_id, [active, *others])
     today = await school_today(db, organization_id)
     days = await _teaching_days(db, organization_id, today)
     conflicts = [
@@ -724,7 +669,7 @@ async def preflight_warnings(
     if not rules:
         return []
     today = await school_today(db, organization_id)
-    directory = await _directory(db, organization_id, rules)
+    directory = await load_target_directory(db, organization_id, rules)
     issues = []
     if any(rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.SWAP_DAY) for rule in rules):
         days = await _teaching_days(db, organization_id, today)

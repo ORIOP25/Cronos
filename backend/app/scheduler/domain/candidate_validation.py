@@ -37,6 +37,8 @@ from app.scheduler.domain.class_day_shape import (
     day_reasons,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.rule_primitives import TeacherWeekLimit
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
     building_switches,
@@ -44,7 +46,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v16"
+VALIDATOR_VERSION = "v17"
 
 
 class ValidationViolationCode(StrEnum):
@@ -75,6 +77,8 @@ class ValidationViolationCode(StrEnum):
     TRAVEL_VIOLATION = "TRAVEL_VIOLATION"
     ROLE_CAPACITY = "ROLE_CAPACITY"
     CLASS_HOUR_LIMIT = "CLASS_HOUR_LIMIT"
+    TEACHER_HOUR_LIMIT = "TEACHER_HOUR_LIMIT"
+    TEACHER_DAY_LIMIT = "TEACHER_DAY_LIMIT"
     SHORT_DAY = "SHORT_DAY"
     CLASS_LUNCH = "CLASS_LUNCH"
 
@@ -856,6 +860,64 @@ def _check_role_capacity(
         )
 
 
+def _broken_teacher_limits(
+    snapshot: PlanningSnapshot,
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+) -> list[tuple[ValidationViolationCode, TeacherWeekLimit, int]]:
+    """``(code, limit, amount)`` of each teacher week above a maximum.
+
+    The amount is in minutes or in days. Facts are never revalidated: a week is
+    reported only when an editable lesson adds to what the facts already use.
+    """
+    weeks = TeacherWeeks.of(snapshot.school_rules)
+    if weeks is None:
+        return []
+    facts = TeacherWeeks(weeks.limits)
+    protected_ids = frozenset(lesson.lesson_id for lesson in snapshot.protected_lessons)
+    editable = TeacherWeeks(weeks.limits)
+    for lesson in lessons:
+        assignment = assignments.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        row = (
+            _teacher_for(lesson, assignment),
+            assignment.class_ids,
+            lesson.period.school_date,
+            lesson.period.duration_minutes,
+        )
+        weeks.add(*row)
+        fact = lesson.lesson_id in protected_ids or _has_started(snapshot, lesson)
+        (facts if fact else editable).add(*row)
+    broken: list[tuple[ValidationViolationCode, TeacherWeekLimit, int]] = []
+    for index, limit in enumerate(weeks.limits):
+        minutes, days = weeks.minutes(index), len(weeks.days(index))
+        if limit.max_minutes is not None and minutes > limit.max_minutes:
+            if editable.minutes(index):
+                broken.append((ValidationViolationCode.TEACHER_HOUR_LIMIT, limit, minutes))
+        if limit.max_days is not None and days > limit.max_days:
+            if days > len(facts.days(index)):
+                broken.append((ValidationViolationCode.TEACHER_DAY_LIMIT, limit, days))
+    return broken
+
+
+def teacher_week_violations(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
+) -> list[ValidationViolation]:
+    """The teacher week maxima that ``lessons`` break (C09)."""
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    return [
+        ValidationViolation(
+            code,
+            f"A teacher is above a school rule in the week of {limit.days[0].isoformat()}: "
+            f"{limit.sentence or code.value}",
+            resource_type="teacher",
+            resource_id=limit.teacher_id,
+        )
+        for code, limit, _ in _broken_teacher_limits(snapshot, lessons, assignments)
+    ]
+
+
 def _class_hours(snapshot: PlanningSnapshot):
     return snapshot.school_rules.class_hours if snapshot.school_rules else None
 
@@ -1140,6 +1202,8 @@ def day_rule_breaches(
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     _check_role_capacity(snapshot, in_week, assignments, violations)
     breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)
+    for code, limit, amount in _broken_teacher_limits(snapshot, in_week.lessons, assignments):
+        breaches[(code, "teacher", limit.teacher_id)] += amount
     for (class_id, lesson_day), rows in _class_days(on_day, assignments).items():
         for row in day_violations(snapshot, class_id, lesson_day, rows):
             minutes = sum(lesson.period.duration_minutes for lesson in rows)
@@ -1299,6 +1363,7 @@ def validate_candidate(
     _check_teacher_presence(snapshot, candidate, protected_ids, violations)
     _check_travel(snapshot, candidate, violations)
     _check_role_capacity(snapshot, candidate, assignments, violations)
+    violations.extend(teacher_week_violations(snapshot, candidate.lessons))
     violations.extend(_class_hour_report(snapshot, candidate, assignments)[0])
 
     credited_minutes = {

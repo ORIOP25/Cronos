@@ -229,6 +229,10 @@ def _persist_unplaced(
     """Persist unplaced curricular modules expanded to real per-class assignment FKs (W09)."""
     if not candidate.unplaced:
         return
+    detail_by_key = {
+        (row["assignment_id"], row["module_id"]): row.get("cause_detail")
+        for row in payload.metrics.get("unplaced") or ()
+    }
     cause_by_key = {
         (row["assignment_id"], row["module_id"]): row["cause_code"]
         for row in payload.metrics.get("unplaced") or ()
@@ -259,7 +263,8 @@ def _persist_unplaced(
                     module_id=entry.module_id,
                     unplaced_minutes=entry.minutes,
                     cause_code=cause_code,
-                    cause_detail=entry.cause_detail,
+                    cause_detail=entry.cause_detail
+                    or detail_by_key.get((entry.assignment_id, entry.module_id)),
                     created_at=now_utc,
                 )
             )

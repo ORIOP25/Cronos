@@ -9,7 +9,7 @@ injects ``school_today`` and ``now_utc``.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -81,6 +81,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherRole,
 )
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
+from app.scheduler.domain.school_rules import RuleKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
 from app.scheduler.domain.teaching_units import (
@@ -105,6 +106,7 @@ from app.scheduler.infrastructure.rule_translation import (
     SwappedDays,
     load_class_hour_rules,
     load_school_rules,
+    load_target_directory,
     translate_rules,
 )
 
@@ -331,9 +333,24 @@ async def load_snapshot(
         role_weeks_per_year,
         role_margin_percent,
     ) = await _load_grid_settings(db, organization_id)
+    school_rules = await load_school_rules(db, organization_id)
+    # Only the teacher week limits are named back to the school by the engine.
+    named = [
+        rule
+        for rule in school_rules
+        if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
+    ]
+    lengths = Counter(
+        period.duration_minutes for rows in calendar.periods_by_date.values() for period in rows
+    )
     rule_effects = translate_rules(
-        await load_school_rules(db, organization_id),
+        school_rules,
         RuleScope(
+            lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
+            names={
+                key: info.name
+                for key, info in (await load_target_directory(db, organization_id, named)).items()
+            },
             timezone_name=year.timezone,
             dates=tuple(sorted(calendar.periods_by_date)),
             assignments=domain_assignments,

@@ -38,6 +38,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
 from app.scheduler.domain.travel import (
     lesson_building,
@@ -464,6 +465,7 @@ def unplaced_cause_map(
     travel_cache: dict[int, bool] = {}
     class_cache: dict[int, DiagnosisCode | None] = {}
     causes: dict[tuple[int, int], DiagnosisCode] = {}
+    teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         key = (entry.assignment_id, entry.module_id)
@@ -487,6 +489,8 @@ def unplaced_cause_map(
             causes[key] = DiagnosisCode.INSUFFICIENT_CLASS_TIME
         elif cap.deficits.get(assignment.assignment_id, 0) > 0:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+        elif key in teacher_rules:
+            causes[key] = DiagnosisCode.SCHOOL_RULE
         elif rule := _class_rule_cause(
             snapshot, candidate, periods, assignment, eligible_cache, class_cache
         ):
@@ -498,6 +502,54 @@ def unplaced_cause_map(
         else:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
     return causes
+
+
+def unplaced_rule_sentences(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    eligible_cache: dict[int, tuple[Period, ...]] | None = None,
+) -> dict[tuple[int, int], str]:
+    """The teacher rule behind each unplaced unit whose every free hour it refuses."""
+    weeks = TeacherWeeks.of(snapshot.school_rules)
+    if weeks is None or not candidate.unplaced:
+        return {}
+    eligible_cache = {} if eligible_cache is None else eligible_cache
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    weeks.add_lessons(candidate.lessons, assignments)
+    found: dict[tuple[int, int], str] = {}
+    for entry in candidate.unplaced:
+        assignment = assignments.get(entry.assignment_id)
+        if assignment is None:
+            continue
+        identity = assignment.assignment_id
+        if identity not in eligible_cache:
+            eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+        classes = set(assignment.class_ids)
+        busy = [
+            lesson.period
+            for lesson in candidate.lessons
+            if (other := assignments.get(lesson.assignment_id)) is not None
+            and (
+                (lesson.teacher_id or other.teacher_id) == assignment.teacher_id
+                or classes & set(other.class_ids)
+            )
+        ]
+        refusing = None
+        for period in eligible_cache[identity]:
+            if any(period.overlaps(other) for other in busy):
+                continue
+            refusing = weeks.refusing(
+                assignment.teacher_id,
+                assignment.class_ids,
+                period.school_date,
+                period.duration_minutes,
+            )
+            if refusing is None:
+                break
+        if refusing is not None:
+            found[(entry.assignment_id, entry.module_id)] = refusing.sentence
+    return found
 
 
 def _class_rule_cause(

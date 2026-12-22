@@ -27,7 +27,8 @@ from ortools.sat.python import cp_model
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
-from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.class_hour_model import (
     add_week_caps,
@@ -367,6 +368,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         not role.protected for role in snapshot.teacher_roles
     )
     class_week_cap = snapshot is not None and max_week_minutes(snapshot) is not None
+    teacher_weeks = None if snapshot is None else TeacherWeeks.of(snapshot.school_rules)
+    limit_terms: dict[tuple[int, tuple[int, int]], list[_LimitTerm]] = defaultdict(list)
     class_iso_terms: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
     class_window_terms: dict[tuple[int, tuple[int, int], int], list[tuple[int, Any]]] = defaultdict(
         list
@@ -395,7 +398,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
-            if has_role_cap or class_week_cap:
+            if has_role_cap or class_week_cap or teacher_weeks is not None:
                 iso_rows: dict[tuple[int, int], list[Period]] = defaultdict(list)
                 for period in rows:
                     iso_rows[iso_week_of(period.school_date)].append(period)
@@ -414,6 +417,9 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
                     model.Add(q[key] == sum(variable for _, variable in iso_vars))
                 for iso, variable in iso_vars:
                     role_load_terms[(assignment.teacher_id, iso)].append((duration, variable))
+                    limit_terms[(assignment.teacher_id, iso)].append(
+                        (assignment.class_ids, duration, variable, iso_rows[iso])
+                    )
                     for class_id in assignment.class_ids:
                         class_iso_terms[(class_id, iso)].append((duration, variable))
                         class_window_terms[(class_id, iso, week)].append((duration, variable))
@@ -441,6 +447,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
 
     _add_teacher_minimum_load(model, snapshot, load_terms)
     _add_role_capacity(model, snapshot, role_load_terms)
+    if teacher_weeks is not None:
+        _add_teacher_maxima(model, snapshot, teacher_weeks, limit_terms)
     if snapshot is not None:
         add_week_caps(model, snapshot, class_iso_terms, {})
         add_window_day_caps(model, snapshot, load_terms, class_window_dates)
@@ -484,6 +492,62 @@ def _add_teacher_minimum_load(model, snapshot, load_terms) -> None:
         has_load = model.NewBoolVar(f"tmin_{resource_id}_{week}")
         model.Add(sum(terms) >= minimums[resource_id]).OnlyEnforceIf(has_load)
         model.Add(sum(terms) == 0).OnlyEnforceIf(has_load.Not())
+
+
+_LimitTerm = tuple[tuple[int, ...], int, Any, list[Period]]
+
+
+def _add_teacher_maxima(model, snapshot, weeks: TeacherWeeks, limit_terms) -> None:
+    """Teacher week maxima on the quotas, as an upper bound the placement can meet.
+
+    A day limit caps the minutes at the fullest ``max_days`` days; periods outside
+    the rule's days stay free. ponytail: the exact days are the placement's job.
+    """
+    weeks.add_lessons(
+        snapshot.protected_lessons, {row.assignment_id: row for row in snapshot.assignments}
+    )
+    for index, limit in enumerate(weeks.limits):
+        if limit.max_minutes is None and limit.max_days is None:
+            continue
+        terms = [
+            term
+            for term in limit_terms.get((limit.teacher_id, iso_week_of(limit.days[0])), ())
+            if limit.counts(term[0])
+        ]
+        if not terms:
+            continue
+        inside: dict[date, set[Period]] = defaultdict(set)
+        outside: set[Period] = set()
+        for _classes, _duration, _variable, periods in terms:
+            for period in periods:
+                if period.school_date in limit.days:
+                    inside[period.school_date].add(period)
+                else:
+                    outside.add(period)
+        budget = sum(period.duration_minutes for period in outside)
+        # Two buildings may give overlapping periods: a day holds their union.
+        capacity = {
+            day: union_minutes(
+                [
+                    (
+                        row.start_local.hour * 60 + row.start_local.minute,
+                        row.end_local.hour * 60 + row.end_local.minute,
+                    )
+                    for row in periods
+                ]
+            )
+            for day, periods in inside.items()
+        }
+        used = weeks.days(index)
+        new = sorted((value for day, value in capacity.items() if day not in used), reverse=True)
+        if limit.max_days is not None:
+            new = new[: max(0, limit.max_days - len(used))]
+        allowed = sum(new) + sum(value for day, value in capacity.items() if day in used)
+        if limit.max_minutes is not None:
+            allowed = min(allowed, max(0, limit.max_minutes - weeks.minutes(index)))
+        model.Add(
+            sum(duration * variable for _, duration, variable, _ in terms) <= budget + allowed
+        )
 
 
 def _add_role_capacity(model, snapshot, role_load_terms) -> None:
