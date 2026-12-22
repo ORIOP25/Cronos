@@ -145,3 +145,16 @@ async def test_path_override_applies_only_to_the_configured_route():
     assert ordinary.status_code == 200
     assert ordinary.json() == {"size": 17}
     assert probe.calls == 1
+
+
+def test_availability_proposal_routes_allow_eight_mib():
+    from app.main import app
+
+    middleware = next(
+        item for item in app.user_middleware if item.cls is RequestBodyLimitMiddleware
+    )
+    limits = middleware.kwargs["path_limits"]
+    eight_mib = 8 * 1024 * 1024
+
+    assert limits[("POST", "/api/v1/imports/availability-proposals/validate")] == eight_mib
+    assert limits[("POST", "/api/v1/imports/availability-proposals/commit")] == eight_mib

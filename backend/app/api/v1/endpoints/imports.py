@@ -5,7 +5,11 @@ from fastapi import APIRouter, Query, Response
 
 from app import schemas
 from app.api import deps
-from app.services import bulk_import_service, school_plan_service
+from app.services import (
+    availability_proposal_import,
+    bulk_import_service,
+    school_plan_service,
+)
 from app.services.bulk_import_policy import template_filename
 
 router = APIRouter()
@@ -90,5 +94,25 @@ async def commit_workbook(
     current_user: deps.AdminActor,
 ) -> schemas.SchoolWorkbookCommitResponse:
     return await school_plan_service.commit_import(
+        db, request, current_user.organization_id, current_user
+    )
+
+
+@router.post("/availability-proposals/validate")
+async def validate_availability_proposals(
+    request: schemas.AvailabilityProposalRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.AvailabilityProposalPreview:
+    return await availability_proposal_import.validate(db, request, current_user.organization_id)
+
+
+@router.post("/availability-proposals/commit", status_code=201)
+async def commit_availability_proposals(
+    request: schemas.AvailabilityProposalRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.AvailabilityProposalCommitResponse:
+    return await availability_proposal_import.commit_import(
         db, request, current_user.organization_id, current_user
     )

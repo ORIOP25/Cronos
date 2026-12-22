@@ -360,6 +360,24 @@ Use os perfis da [Command Reference](../00_getting_started/COMMAND_REFERENCE.md#
 - Mensagens: `backend/app/services/preflight_service.py`, `backend/app/services/school_readiness_service.py`
 - Interface: `frontend/src/pages/BulkImport.jsx`, `frontend/src/features/imports/data.js`
 
+## Propostas de disponibilidade (S18)
+
+O administrador carrega um livro `.xlsx` com a folha `PROPOSTAS`. A primeira linha tem `key` e `json`; cada linha seguinte traz uma proposta em JSON na coluna B.
+A proposta tem `key`, `id`, `teacherId` (o `process_number` do professor), `at` (ISO 8601 com fuso), `status`, `counts.met` e `payload`.
+O `payload` tem `mode` (`weekly` ou `total`), `cells`, `fullDays`, `lunches` e `notes` opcional. As notas nunca são guardadas, registadas nem devolvidas.
+- Uma proposta válida tem `status` `submitted` e `counts.met` verdadeiro. As outras são ignoradas e cada professor sem proposta válida recebe um aviso.
+- `cells`: `day` (0 = segunda a 6), `slot` (`<código do edifício>-<posição>`; a posição começa em 0 e conta, por hora de início, só os blocos do próprio `day` na grelha do edifício), `kind` (`main` = Aulas, `extra` = Adicionais, `roles` = Cargos) e `week` 0.
+- Um dia completo (`fullDays`) marca Aulas em todos os blocos desse dia no edifício de `site`; sem `site`, nos edifícios das células da proposta; sem células, em todos os edifícios com grelha. Uma célula explícita do mesmo bloco prevalece. Um dia completo que não encontra blocos nesses edifícios é erro.
+- `mode: total` marca Aulas em todos os blocos de todos os edifícios com grelha; um edifício sem grelha própria usa a grelha do primeiro edifício e cada bloco é escrito uma só vez. Numa escola sem grelha é erro.
+- `lunches`: `day`, `site`, `start` (minutos após a meia-noite) e `week` 0; fica a preferência de almoço desse dia.
+- Semana diferente de 0 dá erro e pede para preencher a alternância de duas semanas na grelha do professor.
+- Por professor escolhe-se a proposta válida com o instante `at` mais recente. Duas ou mais com o mesmo instante dão uma pergunta com as opções (Aulas, Adicionais, Cargos, disponibilidade total e número de dias completos); sem resposta não se importa nada. Linhas com o mesmo `id` e instante e conteúdo igual contam uma vez; com conteúdo diferente dão erro. Uma resposta que não nomeia uma opção é erro.
+- A importação substitui a disponibilidade do professor nas grelhas visíveis hoje em todos os edifícios (marcas, almoço, alternância) e todas as marcas da semana 2; as marcas da semana 1 de outras versões da grelha ficam. Marca-a como submetida. Os professores ausentes ficam iguais.
+- Erros de JSON, campos, tipos, professor, edifício, posição, marca, modo, fuso, células repetidas com marcas diferentes, almoços diferentes no mesmo dia e respostas inválidas bloqueiam tudo.
+- A importação é tudo ou nada, com o mesmo bloqueio do plano da escola, regista `school_import.kind = "availability_proposals"` e regista uma alteração de estado do motor com o número de professores alterados quando existem alterações.
+
+Rotas: `POST /api/v1/imports/availability-proposals/validate` e `/commit`. O `/imports/workbook/validate` devolve `kind: "availability_proposals"` quando o livro tem a folha `PROPOSTAS` e não é o plano da escola, para a área de importação o reconhecer.
+
 ## Related Documents
 
 Documentação a atualizar no PR 2. O PR 1 atualiza o [Glossário](../00_getting_started/GLOSSARY.md): entradas "Nível de disponibilidade" e "Tipo de sala", e o nome da página do professor na entrada "Disponibilidade".

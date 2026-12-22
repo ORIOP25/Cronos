@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast'
 import { CAlert, CBadge, CButton, CFormInput, CFormSelect, CSpinner } from '@coreui/react'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
 import { getApiErrorMessage } from '../../utils/apiErrors'
+import AvailabilityProposalImport from './AvailabilityProposalImport'
 import { useCommitSchoolWorkbook, useValidateSchoolWorkbook } from './data'
 
 const CHANGE_LABELS = Object.freeze({
@@ -219,6 +220,16 @@ export default function SchoolPlanImport({ file, onRemove, onLockChange }) {
   }, [])
 
   useEffect(() => { if (committed) successRef.current?.focus() }, [committed])
+
+  if (validation?.kind === 'availability_proposals') {
+    return (
+      <AvailabilityProposalImport
+        file={file}
+        onRemove={onRemove}
+        onLockChange={onLockChange}
+      />
+    )
+  }
 
   const commit = async () => {
     const attempt = attemptScope.capture()

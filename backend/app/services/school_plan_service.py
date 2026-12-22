@@ -27,6 +27,7 @@ from app.scheduler.infrastructure.occurrences import load_open_debt_by_module
 from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.services import school_plan_diff_policy as diff
 from app.services import school_plan_writer
+from app.services.availability_proposal_policy import PROPOSALS_SHEET
 from app.services.bulk_import_policy import BulkImportIssue
 from app.services.joint_lesson_service import _lock_scheduler_state
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
@@ -37,7 +38,11 @@ from app.services.school_plan_policy import (
     SchoolPlanParse,
     parse_school_plan,
 )
-from app.services.workbook_reader import WorkbookReadError, read_workbook
+from app.services.workbook_reader import (
+    WorkbookReadError,
+    read_workbook,
+    sheet_key,
+)
 
 WORKBOOK_KIND = "school_plan"
 _SHEETS = frozenset({DSD, MATRIX, ABBREVIATIONS})
@@ -52,10 +57,13 @@ class Analysis:
     parse: SchoolPlanParse | None
     state: diff.SchoolState | None = None
     raw: bytes = b""
+    proposals_sheet: bool = False
 
 
-def _parse_workbook(raw: bytes) -> SchoolPlanParse:
-    return parse_school_plan(read_workbook(raw, only=_SHEETS))
+def _parse_workbook(raw: bytes) -> tuple[SchoolPlanParse, bool]:
+    sheets = read_workbook(raw, only=_SHEETS | {PROPOSALS_SHEET})
+    has_proposals = any(sheet_key(name) == sheet_key(PROPOSALS_SHEET) for name in sheets)
+    return parse_school_plan(sheets), has_proposals
 
 
 def _read_issue(code: str, message: str, filename: str) -> BulkImportIssue:
@@ -303,10 +311,12 @@ async def analyse(
         )
     try:
         # openpyxl is synchronous and CPU-bound: keep it off the event loop.
-        parsed = await asyncio.to_thread(_parse_workbook, raw)
+        parsed, has_proposals = await asyncio.to_thread(_parse_workbook, raw)
     except WorkbookReadError as error:
         return Analysis((_read_issue(error.code, error.message, filename),), None, None)
     if not parsed.recognised:
+        if has_proposals:
+            return Analysis((), None, None, None, raw, True)
         message = (
             "O ficheiro não é o plano da escola: faltam as folhas DSD, Matrizes e Abreviaturas."
         )
@@ -329,6 +339,8 @@ def _merged_issues(analysis: Analysis) -> list[BulkImportIssue]:
 
 
 def _preview(analysis: Analysis) -> schemas.SchoolWorkbookPreview:
+    if analysis.proposals_sheet:
+        return schemas.SchoolWorkbookPreview(kind="availability_proposals", can_commit=False)
     comparison = analysis.comparison
     issues = [schemas.BulkImportIssue(**issue.as_dict()) for issue in _merged_issues(analysis)]
     parsed = analysis.parse

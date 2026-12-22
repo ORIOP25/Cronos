@@ -150,10 +150,13 @@ A room or a subject takes the school type it needs as `room_type_id`. `POST /api
 | `GET` | `/api/v1/imports/templates/{resource}` | Admin |
 | `POST` | `/api/v1/imports/validate` | Admin; body limit 8 MiB |
 | `POST` | `/api/v1/imports/commit` | Admin; body limit 8 MiB; returns `201` |
-| `POST` | `/api/v1/imports/workbook/validate` | Admin; school plan `.xlsx` in base64; body limit 8 MiB; `200` with `can_commit` and `kind` (null when not recognised); writes nothing |
+| `POST` | `/api/v1/imports/workbook/validate` | Admin; school plan `.xlsx` in base64; body limit 8 MiB; `200` with `can_commit` and `kind` (`school_plan`, `availability_proposals` when the workbook has the PROPOSTAS sheet and is not the school plan, or null when not recognised); writes nothing |
 | `POST` | `/api/v1/imports/workbook/commit` | Admin; same body as validate; revalidates under the school-year locks and writes all or nothing; `201` with `import_id`, `change_counts`, `warnings`; `422` `bulk_import_validation_failed` with the preview in `detail.context` when it cannot commit |
+| `POST` | `/api/v1/imports/availability-proposals/validate` | Admin; proposals `.xlsx` in base64 plus `answers`; `200` preview with `can_commit`, `counts`, `questions` and `issues`; writes nothing |
+| `POST` | `/api/v1/imports/availability-proposals/commit` | Admin; same body as validate; revalidates under the school-year locks and replaces the chosen teachers' availability in the grids visible today in every building (marks, lunch, alternation and every week 2 mark; week 1 marks of other grid versions stay) or writes nothing; `201` with `import_id`, `changed_teachers`, `counts`, `warnings`; `422` `bulk_import_validation_failed` with the preview in `detail.context` when it cannot commit |
 
 See [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md) for the exact templates, limits, issues and atomicity rules.
+See [Teacher availability import](../02_domain_model/TEACHER_AVAILABILITY_IMPORT_TECH_SPEC.md#propostas-de-disponibilidade-s18) for the PROPOSTAS workbook format and rules.
 The `class_availability`, `teacher_availability` and `teacher_presence` resources accept `files.class_availability`, `files.teacher_availability` and `files.teacher_presence`.
 
 ### School configuration
@@ -459,6 +462,8 @@ storage fails. Endpoint-specific limits are:
 | `POST /api/v1/imports/commit` | `8 MiB` |
 | `POST /api/v1/imports/workbook/validate` | `8 MiB` |
 | `POST /api/v1/imports/workbook/commit` | `8 MiB` |
+| `POST /api/v1/imports/availability-proposals/validate` | `8 MiB` |
+| `POST /api/v1/imports/availability-proposals/commit` | `8 MiB` |
 
 A body over its limit returns `413 request_body_too_large`.
 
