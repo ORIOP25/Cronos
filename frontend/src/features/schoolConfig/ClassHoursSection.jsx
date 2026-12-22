@@ -116,11 +116,12 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
     turns.map((turn, position) => (position === index ? { ...turn, [part]: value } : turn)),
   )
   const addButton = useRef(null)
-  const removed = useRef(false)
+  const lastStart = useRef(null)
+  // The pressed button can leave the page: the focus goes to the new turn or to the add button.
+  const nextFocus = useRef(null)
   useEffect(() => {
-    if (!removed.current) return
-    removed.current = false
-    addButton.current?.focus()
+    nextFocus.current?.current?.focus()
+    nextFocus.current = null
   }, [turns.length])
   return (
     <fieldset className="mb-3" aria-describedby={error ? `${id}-error` : undefined}>
@@ -133,6 +134,7 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
             <div key={part} className="col-6 col-sm-4 col-lg-3">
               <label className="form-label" htmlFor={`${id}-${index}-${part}`}>{`${label} do turno ${index + 1}`}</label>
               <input
+                ref={part === 'start' && index === turns.length - 1 ? lastStart : undefined}
                 id={`${id}-${index}-${part}`}
                 className={`form-control${error ? ' is-invalid' : ''}`}
                 type="time"
@@ -149,7 +151,7 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
               className="btn btn-outline-danger"
               aria-label={`Remover turno ${index + 1}`}
               onClick={() => {
-                removed.current = true
+                nextFocus.current = addButton
                 onChange(turns.filter((_, position) => position !== index))
               }}
             >
@@ -164,7 +166,10 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
           ref={addButton}
           type="button"
           className="btn btn-outline-secondary"
-          onClick={() => onChange([...turns, { start: '', end: '' }])}
+          onClick={() => {
+            nextFocus.current = lastStart
+            onChange([...turns, { start: '', end: '' }])
+          }}
         >
           Adicionar turno de almoço
         </button>

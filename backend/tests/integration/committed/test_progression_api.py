@@ -280,6 +280,21 @@ class TestProgressionEndpoint:
             )
         )
         assert await risk() == "DOES_NOT_FIT"
+        # A reported absence means that the class did not have the lesson.
+        db_session.add(
+            SchedulerLessonLogV1(
+                organization_id=seed.organization.id,
+                school_year_id=seed.year.id,
+                lesson_id=lesson.id,
+                status="OCCURRENCE",
+                revision=1,
+                logged_by_membership_id=seed.membership.id,
+                logged_at=end,
+                created_at=end,
+                updated_at=end,
+            )
+        )
+        assert await risk() == "ON_TRACK"
 
     async def test_f2_r20_tenant_isolation_hides_other_school_data(
         self,

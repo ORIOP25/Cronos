@@ -249,6 +249,14 @@ describe('SchoolConfig class hours', () => {
     expect(saveButton()).toBeDisabled()
   })
 
+  it('moves the focus to the start of a turn that was added', async () => {
+    await openTab()
+    addTurn()
+    expect(screen.getByLabelText('Início do turno 1')).toHaveFocus()
+    addTurn()
+    expect(screen.getByLabelText('Início do turno 2')).toHaveFocus()
+  })
+
   it('moves the focus to the add button after a turn is removed', async () => {
     await openTab()
     addTurn()

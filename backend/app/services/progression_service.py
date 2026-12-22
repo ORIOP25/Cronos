@@ -493,18 +493,26 @@ async def _load_published_demand(
     if active_version_id is None:
         return {}, {}, {}
     week_given: dict[int, int] = defaultdict(int)
-    logged_lesson_ids = set(
-        (
-            await db.scalars(
-                select(SchedulerLessonLogV1.lesson_id).where(
-                    SchedulerLessonLogV1.organization_id == organization_id,
-                    SchedulerLessonLogV1.school_year_id == school_year_id,
-                    SchedulerLessonLogV1.withdrawn_at.is_(None),
-                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
-                )
+    logs = (
+        await db.execute(
+            select(
+                SchedulerLessonLogV1.lesson_id,
+                SchedulerLessonLogV1.status,
+                SchedulerLessonLogV1.decision,
+            ).where(
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.school_year_id == school_year_id,
+                SchedulerLessonLogV1.withdrawn_at.is_(None),
+                SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
             )
-        ).all()
-    )
+        )
+    ).all()
+    logged_lesson_ids = {lesson_id for lesson_id, _, _ in logs}
+    missed_lesson_ids = {
+        lesson_id
+        for lesson_id, status, decision in logs
+        if status == "OCCURRENCE" and decision not in ("GIVEN", "SUBSTITUTED")
+    }
     scheduled: dict[tuple[int, int], int] = defaultdict(int)
     lesson_rows = (
         await db.execute(
@@ -533,12 +541,11 @@ async def _load_published_demand(
         )
     ).all()
     for lesson_id, assignment_id, source_lesson_id, module_id, minutes, day in lesson_rows:
-        logged = lesson_id in logged_lesson_ids or (
-            source_lesson_id is not None and source_lesson_id in logged_lesson_ids
-        )
-        if logged or day < today:
+        identities = {lesson_id, source_lesson_id}
+        if day < today or identities & logged_lesson_ids:
             key = assignment_info.get(assignment_id)
-            if key is not None and day.isocalendar()[:2] == today.isocalendar()[:2]:
+            missed = identities & missed_lesson_ids
+            if key is not None and not missed and day.isocalendar()[:2] == today.isocalendar()[:2]:
                 week_given[key[0]] += minutes
             continue
         scheduled[(assignment_id, module_id)] += minutes
