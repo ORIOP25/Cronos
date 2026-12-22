@@ -1,0 +1,98 @@
+import { useId } from 'react'
+import { Link } from 'react-router-dom'
+import { CCol, CFormCheck, CFormInput, CFormSelect, CRow } from '@coreui/react'
+import { HOURS_MODES } from './ruleModel'
+
+const DAY_OPTIONS = [1, 2, 3, 4, 5]
+const BLOCK_FIELDS = [
+  ['blockMin', 'Mínimo de horas seguidas'],
+  ['blockMax', 'Máximo de horas seguidas'],
+  ['blockDayMax', 'Máximo de horas por dia'],
+]
+
+const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
+
+/** The values of the rules that set a limit or an exception; who they reach is asked in RuleForm. */
+export default function LimitFields({ form, set, disabled }) {
+  const id = useId()
+  const number = (field, label, limits = {}) => (
+    <CCol sm={6} md={4} key={field}>
+      <CFormInput
+        id={`${id}-${field}`}
+        type="number"
+        inputMode="numeric"
+        step="1"
+        min="1"
+        {...limits}
+        label={label}
+        value={form[field]}
+        disabled={disabled}
+        onChange={(event) => set(field)(event.target.value)}
+      />
+    </CCol>
+  )
+  const check = (field, label) => (
+    <CFormCheck
+      className="mt-3"
+      id={`${id}-${field}`}
+      label={label}
+      checked={form[field]}
+      disabled={disabled}
+      onChange={(event) => set(field)(event.target.checked)}
+    />
+  )
+
+  if (form.kind === 'TEACHER_HOURS') {
+    const between = form.hoursMode === 'between'
+    return (
+      <>
+        <CRow className="g-3 mt-0">
+          <CCol sm={6} md={4}>
+            <CFormSelect id={`${id}-mode`} label="Que limite" value={form.hoursMode} disabled={disabled} onChange={(event) => set('hoursMode')(event.target.value)}>
+              {HOURS_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </CFormSelect>
+          </CCol>
+          {number('hours', between ? 'Mínimo de horas por semana' : 'Horas por semana')}
+          {between && number('hoursMax', 'Máximo de horas por semana')}
+        </CRow>
+        {check('proportional', 'Nas semanas com menos dias de aulas, pedir só a parte proporcional')}
+        <Note>O máximo nunca é ultrapassado. O mínimo é um pedido: se não der, a proposta diz o que falta.</Note>
+      </>
+    )
+  }
+  if (form.kind === 'TEACHER_DAYS') {
+    return (
+      <CRow className="g-3 mt-0">
+        <CCol sm={6} md={4}>
+          <CFormSelect id={`${id}-days`} label="No máximo quantos dias por semana" value={form.maxDays} disabled={disabled} onChange={(event) => set('maxDays')(event.target.value)}>
+            <option value="">Escolha</option>
+            {DAY_OPTIONS.map((days) => <option key={days} value={days}>{days === 1 ? '1 dia' : `${days} dias`}</option>)}
+          </CFormSelect>
+        </CCol>
+      </CRow>
+    )
+  }
+  if (form.kind === 'ROLE_MARGIN') {
+    return (
+      <>
+        <CRow className="g-3 mt-0">{number('margin', 'Margem que pode ceder às aulas (%)', { min: '0', max: '100' })}</CRow>
+        <Note>
+          A margem é a parte das horas dos cargos não protegidos que o professor pode ceder às aulas. Com 100%, pode ceder todas.{' '}
+          <Link to="/config">Ver a margem geral em Configuração, «Cargos e reuniões»</Link>
+        </Note>
+      </>
+    )
+  }
+  if (form.kind === 'BLOCK_EXCEPTION') {
+    return (
+      <>
+        <CRow className="g-3 mt-0">
+          {BLOCK_FIELDS.map(([field, label]) => number(field, label, { max: '12' }))}
+        </CRow>
+        {check('bothShifts', 'Pode usar a manhã e a tarde')}
+        <Note>Só muda as disciplinas que já têm regras de blocos, e só nas datas desta regra.</Note>
+      </>
+    )
+  }
+  return null
+}

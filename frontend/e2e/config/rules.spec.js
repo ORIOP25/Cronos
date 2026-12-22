@@ -248,3 +248,105 @@ test('regras: blocos de aulas em várias disciplinas de uma vez', async ({ page 
   if (primaryError) throw primaryError
   if (cleanupError) throw cleanupError
 })
+
+// A school of its own with one class, one teacher and a Monday to Friday grid of one-hour lessons.
+async function withTeachingSchool(page, label, run) {
+  attachRuntimeGuards(page)
+  const secretKey = process.env.CLERK_SECRET_KEY
+  if (!secretKey) throw new Error('CLERK_SECRET_KEY is required for the school rules journey.')
+  const client = createClerkClient({ secretKey })
+
+  let founder
+  let primaryError = null
+  let cleanupError = null
+
+  try {
+    founder = await createFreshFounder(page, client, label)
+    await completeFoundation(page, nextSchoolDates())
+    const seededClass = await seedMinimalSchedulerInputs(page, founder.email)
+    const classSubjects = await apiRequest(page, 'GET', `/classes/${seededClass.id}/subjects`)
+    const teachers = await apiRequest(page, 'GET', '/teachers/')
+    await run(teachers.find((teacher) => teacher.id === classSubjects.subjects[0].teacher_id).name)
+  } catch (error) {
+    primaryError = error
+  } finally {
+    try {
+      if (founder) await cleanupFreshFounder(client, founder)
+    } catch (error) {
+      cleanupError = error
+    }
+  }
+
+  if (primaryError && cleanupError) {
+    throw new globalThis.AggregateError([primaryError, cleanupError], 'School rules journey and cleanup failed.')
+  }
+  if (primaryError) throw primaryError
+  if (cleanupError) throw cleanupError
+}
+
+async function openNewRule(page, kind) {
+  await goTo(page, '/school-rules')
+  await expectRouteReady(page, '/school-rules')
+  await page.getByRole('button', { name: 'Nova regra', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('Tipo de regra').selectOption(kind)
+}
+
+test('regras: exatamente 12 horas de um professor, proporcional nas semanas incompletas', async ({ page }, testInfo) => {
+  test.setTimeout(300_000)
+
+  await withTeachingSchool(page, 'Hours', async (teacherName) => {
+    // From a Wednesday to the Friday of the week after: the first week is always short.
+    const from = addDaysIso(weekStartOf(isoDate(new Date())), 16)
+    const to = addDaysIso(from, 9)
+    const dialog = page.getByRole('dialog')
+    const rules = page.getByRole('list', { name: 'Lista de regras' }).getByRole('listitem')
+    const sentence = `${teacherName} tem exatamente 12 horas por semana de ${formatDateInput(from)} a ${formatDateInput(to)}, proporcional nas semanas incompletas`
+
+    await test.step('cria a regra e vê a frase e as semanas incompletas antes de guardar', async () => {
+      await openNewRule(page, 'TEACHER_HOURS')
+      await dialog.getByLabel('Professor', { exact: true }).selectOption({ label: teacherName })
+      await dialog.getByLabel('Que limite').selectOption('exactly')
+      await dialog.getByLabel('Horas por semana').fill('12')
+      await dialog.getByRole('checkbox', { name: 'Nas semanas com menos dias de aulas, pedir só a parte proporcional' }).check()
+      await dialog.getByLabel('Quando').selectOption('range')
+      await fillDate(dialog, 'Desde', from)
+      await fillDate(dialog, 'Até', to)
+      await expect(dialog.getByText(sentence, { exact: true })).toBeVisible({ timeout: 30_000 })
+      const weeks = dialog.getByRole('region', { name: 'Semanas com menos dias de aulas' }).getByRole('listitem')
+      await expect(weeks.first()).toHaveText(/^Semana de .+: [1-3] dias? de aulas, .+ horas?$/)
+      await expectFits(page, testInfo, 'rule-hours-form')
+      await dialog.getByRole('button', { name: 'Criar regra', exact: true }).click()
+      await expect(dialog).toBeHidden()
+    })
+
+    await test.step('recarrega e vê a regra na lista', async () => {
+      await page.reload()
+      await expectRouteReady(page, '/school-rules')
+      await expect(rules).toHaveCount(1)
+      await expect(rules.first()).toContainText(sentence)
+      await expectFits(page, testInfo, 'rule-hours-list')
+      await expectNoAppCrash(page)
+    })
+  })
+})
+
+test('regras: exceção aos blocos de um professor', async ({ page }, testInfo) => {
+  test.setTimeout(300_000)
+
+  await withTeachingSchool(page, 'Exception', async (teacherName) => {
+    const dialog = page.getByRole('dialog')
+    const rules = page.getByRole('list', { name: 'Lista de regras' }).getByRole('listitem')
+
+    await openNewRule(page, 'BLOCK_EXCEPTION')
+    await dialog.getByRole('checkbox', { name: teacherName, exact: true }).check()
+    await dialog.getByLabel('Máximo de horas por dia').fill('6')
+    await expectFits(page, testInfo, 'rule-exception-form')
+    await dialog.getByRole('button', { name: 'Criar regra', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await page.reload()
+    await expectRouteReady(page, '/school-rules')
+    await expect(rules).toHaveCount(1)
+    await expect(rules.first()).toContainText(teacherName)
+    await expectNoAppCrash(page)
+  })
+})

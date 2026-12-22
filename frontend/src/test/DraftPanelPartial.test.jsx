@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DraftPanel from '../components/schedules/DraftPanel'
 import { useScheduleDiff } from '../features/scheduling/data'
@@ -569,6 +569,42 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     const rules = screen.getByTestId('proposal-rule-shortfalls')
     expect(rules).toHaveTextContent('Regras não cumpridas (1)')
     expect(rules).toHaveTextContent('A turma 10A tem aulas à sexta. Faltam 1 h 30 min.')
+    expect(rules).toHaveTextContent('O horário é válido na mesma.')
+  })
+
+  it('ends each rule sentence and agrees the missing hours', () => {
+    renderDraft({
+      rule_shortfalls: [
+        { rule_id: 3, sentence: 'Ana Silva tem exatamente 12 horas por semana', missing_minutes: 60 },
+        { rule_id: 4, sentence: 'Rui Costa tem no mínimo 3 horas por semana', missing_minutes: 120 },
+      ],
+    })
+
+    const rows = within(screen.getByTestId('proposal-rule-shortfalls')).getAllByRole('listitem', { hidden: true })
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'Ana Silva tem exatamente 12 horas por semana. Falta 1 hora.',
+      'Rui Costa tem no mínimo 3 horas por semana. Faltam 2 horas.',
+    ])
+  })
+
+  it('says each short lesson block in its own sentence', () => {
+    renderDraft(
+      {
+        exceptions: [
+          { kind: 'SHORT_BLOCK', class_id: 7, day: '2027-03-12', minutes: 60, subject_name: 'Torno' },
+          { kind: 'SHORT_BLOCK', class_id: 7, day: '2027-03-15', minutes: 120 },
+          { kind: 'ANOTHER_KIND', class_id: 7, day: '2027-03-16', minutes: 60 },
+        ],
+      },
+      { classes: [{ id: 7, name: '10.º A' }] },
+    )
+
+    const rows = within(screen.getByTestId('proposal-exceptions')).getAllByRole('listitem', { hidden: true })
+    expect(rows.map((row) => row.textContent)).toEqual([
+      '10.º A, 12 de março: 1 hora seguida de Torno, menos do que o mínimo do bloco',
+      '10.º A, 15 de março: 2 horas seguidas, menos do que o mínimo do bloco',
+      '10.º A · 16/03/2027 · Exceção: 1 hora',
+    ])
   })
 
   it('hides both parts when there is nothing to show', () => {

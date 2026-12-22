@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 import { server } from './msw.setup'
 import RuleForm from '../features/schoolRules/RuleForm'
 
@@ -43,7 +43,7 @@ function setupApi(preview = () => HttpResponse.json(PREVIEW)) {
   return { previews, writes }
 }
 
-const renderForm = (props = {}) => renderWithProviders(<RuleForm {...LISTS} onSaved={vi.fn()} onCancel={vi.fn()} {...props} />)
+const renderForm = (props = {}) => renderWithRouter(<RuleForm {...LISTS} onSaved={vi.fn()} onCancel={vi.fn()} {...props} />)
 const choose = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 const check = (name) => fireEvent.click(screen.getByRole('checkbox', { name }))
 const type = (label, value) => {
@@ -494,5 +494,160 @@ describe('RuleForm lists', () => {
     expect(screen.getAllByRole('checkbox', { name: /Professor|Zélia/ })).toHaveLength(1)
     // Enter in the filter must not submit the form.
     expect(fireEvent.keyDown(screen.getByLabelText('Filtrar professores'), { key: 'Enter' })).toBe(false)
+  })
+})
+
+describe('RuleForm limit and exception types', () => {
+  const TEACHER = { kind: 'teacher', id: 1, role: 'INCLUDE' }
+  const CLASS = { kind: 'class', id: 10, role: 'INCLUDE' }
+  const SUBJECT = { kind: 'subject', id: 20, role: 'INCLUDE' }
+  const rule = (kind, params, targets = [TEACHER]) => ({ ...BASE, kind, params, targets })
+
+  const hours = (mode, values) => () => {
+    choose('Tipo de regra', 'TEACHER_HOURS')
+    choose('Professor', '1')
+    choose('Que limite', mode)
+    Object.entries(values).forEach(([label, value]) => choose(label, value))
+  }
+
+  it.each([
+    ['exactly 12 hours, proportional, in one class', () => {
+      hours('exactly', { 'Horas por semana': '12' })()
+      check('10.º A')
+      check('Nas semanas com menos dias de aulas, pedir só a parte proporcional')
+    }, rule('TEACHER_HOURS', { min_minutes: 720, max_minutes: 720, proportional: true }, [TEACHER, CLASS])],
+    ['at least', hours('atLeast', { 'Horas por semana': '3' }),
+      rule('TEACHER_HOURS', { min_minutes: 180, proportional: false })],
+    ['at most', hours('atMost', { 'Horas por semana': '4' }),
+      rule('TEACHER_HOURS', { max_minutes: 240, proportional: false })],
+    ['between', hours('between', { 'Mínimo de horas por semana': '2', 'Máximo de horas por semana': '5' }),
+      rule('TEACHER_HOURS', { min_minutes: 120, max_minutes: 300, proportional: false })],
+    ['teaching days', () => {
+      choose('Tipo de regra', 'TEACHER_DAYS')
+      check('Ana Silva')
+      check('Rui Costa')
+      choose('No máximo quantos dias por semana', '3')
+    }, rule('TEACHER_DAYS', { max_days: 3 }, [TEACHER, { kind: 'teacher', id: 2, role: 'INCLUDE' }])],
+    ['role margin of zero', () => {
+      choose('Tipo de regra', 'ROLE_MARGIN')
+      check('Ana Silva')
+      choose('Margem que pode ceder às aulas (%)', '0')
+    }, rule('ROLE_MARGIN', { margin_percent: 0 })],
+    ['block exception with every limit', () => {
+      choose('Tipo de regra', 'BLOCK_EXCEPTION')
+      check('10.º A')
+      check('Matemática')
+      choose('Mínimo de horas seguidas', '1')
+      choose('Máximo de horas seguidas', '3')
+      choose('Máximo de horas por dia', '6')
+      check('Pode usar a manhã e a tarde')
+    }, rule('BLOCK_EXCEPTION', { block_min: 1, block_max: 3, block_day_max: 6, block_single_shift: false }, [CLASS, SUBJECT])],
+    ['block exception with only the two shifts', () => {
+      choose('Tipo de regra', 'BLOCK_EXCEPTION')
+      check('Ana Silva')
+      check('Pode usar a manhã e a tarde')
+    }, rule('BLOCK_EXCEPTION', { block_single_shift: false })],
+  ])('sends exactly %s', async (_, prepare, expected) => {
+    const api = setupApi()
+    renderForm()
+    prepare()
+    expect(screen.queryByLabelText('Hora de início')).not.toBeInTheDocument()
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(expected)
+  })
+
+  it.each([
+    ['TEACHER_HOURS', () => {}, ['Escolha um professor.', 'Indique um número inteiro de horas, maior que 0.']],
+    ['TEACHER_HOURS', () => {
+      choose('Que limite', 'between')
+      choose('Mínimo de horas por semana', '5')
+      choose('Máximo de horas por semana', '2')
+    }, ['O mínimo não pode passar o máximo.']],
+    ['TEACHER_HOURS', () => choose('Horas por semana', '1.5'), ['Indique um número inteiro de horas, maior que 0.']],
+    ['TEACHER_DAYS', () => {}, ['Escolha pelo menos um professor.', 'Escolha o número de dias.']],
+    ['ROLE_MARGIN', () => choose('Margem que pode ceder às aulas (%)', '101'), ['A margem tem de estar entre 0 e 100.']],
+    ['BLOCK_EXCEPTION', () => {}, [
+      'Escolha pelo menos um professor ou uma turma.',
+      'Indique pelo menos um limite ou marque "Pode usar a manhã e a tarde".',
+    ]],
+    ['BLOCK_EXCEPTION', () => choose('Máximo de horas por dia', '13'), ['As horas seguidas e por dia têm de estar entre 1 e 12.']],
+  ])('blocks an incomplete %s rule', (kind, prepare, messages) => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', kind)
+    prepare()
+    save()
+    for (const message of messages) expect(screen.getByText(message)).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  const STORED = [
+    ['TEACHER_HOURS', { min_minutes: 720, max_minutes: 720, proportional: true }, [TEACHER, CLASS]],
+    ['TEACHER_HOURS', { max_minutes: 240, proportional: false }, [TEACHER]],
+    ['TEACHER_DAYS', { max_days: 2 }, [TEACHER, CLASS]],
+    ['ROLE_MARGIN', { margin_percent: 100 }, [TEACHER]],
+    ['BLOCK_EXCEPTION', { block_max: 3, block_single_shift: false }, [TEACHER, CLASS, SUBJECT]],
+  ]
+  const stored = (kind, params, targets) => ({
+    ...rule(kind, params, targets.map((target) => ({ ...target, name: 'Nome', archived: false }))),
+    id: 7,
+    target_count: targets.length,
+    sentence: 'Frase',
+    state: 'IN_FORCE',
+  })
+
+  it.each(STORED)('edits a stored %s %j without changing it', async (kind, params, targets) => {
+    const api = setupApi()
+    renderForm({ rule: stored(kind, params, targets) })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(rule(kind, params, targets))
+  })
+
+  it.each(STORED)('copies a stored %s %j', async (kind, params, targets) => {
+    const api = setupApi()
+    renderForm({ rule: stored(kind, params, targets), isCopy: true })
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(rule(kind, params, targets))
+  })
+
+  it('explains what each type does', () => {
+    setupApi()
+    renderForm()
+    choose('Tipo de regra', 'TEACHER_HOURS')
+    expect(screen.getByText('O máximo nunca é ultrapassado. O mínimo é um pedido: se não der, a proposta diz o que falta.')).toBeInTheDocument()
+    choose('Tipo de regra', 'ROLE_MARGIN')
+    expect(screen.getByText(/Com 100%, pode ceder todas\./)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Ver a margem geral em Configuração, «Cargos e reuniões»' })).toHaveAttribute('href', '/config')
+    choose('Tipo de regra', 'BLOCK_EXCEPTION')
+    expect(screen.getByText('Só muda as disciplinas que já têm regras de blocos, e só nas datas desta regra.')).toBeInTheDocument()
+  })
+
+  it('shows each shorter week before saving, with the values the server computed', async () => {
+    setupApi(() => HttpResponse.json({
+      ...PREVIEW,
+      weeks: [
+        { week_start: '2026-12-07', school_days: 3, min_minutes: 420, max_minutes: 420 },
+        { week_start: '2026-11-30', school_days: 1, min_minutes: null, max_minutes: 100 },
+      ],
+    }))
+    renderForm()
+    hours('exactly', { 'Horas por semana': '12' })()
+    expect(await screen.findByText('Semana de 7 a 11 de dezembro: 3 dias de aulas, 7 horas')).toBeInTheDocument()
+    expect(screen.getByText('Semana de 30 de novembro a 4 de dezembro: 1 dia de aulas, no máximo 1 hora e 40 minutos')).toBeInTheDocument()
+  })
+
+  it('counts published lessons for a limit and says nothing about them for an exception', async () => {
+    setupApi(() => HttpResponse.json({ ...PREVIEW, affected_lessons: 2 }))
+    renderForm()
+    hours('atMost', { 'Horas por semana': '1' })()
+    expect(await screen.findByText('2 aulas publicadas ficam contra esta regra. Nada muda até atualizar o horário.')).toBeInTheDocument()
+    choose('Tipo de regra', 'ROLE_MARGIN')
+    check('Ana Silva')
+    choose('Margem que pode ceder às aulas (%)', '50')
+    expect(await screen.findByText(PREVIEW.sentence)).toBeInTheDocument()
+    expect(screen.queryByText(/contra esta regra/)).not.toBeInTheDocument()
   })
 })
