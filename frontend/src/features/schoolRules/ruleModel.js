@@ -162,14 +162,14 @@ export function ruleBody(form, currentStatus = 'ACTIVE') {
   }
 }
 
-function targetError(form) {
+function targetError(form, unknownWho) {
   if (form.kind === 'NO_LESSONS') {
     if (!form.subjectIds.length) return 'Escolha pelo menos uma disciplina.'
   } else if (form.kind === 'UNAVAILABLE' && form.who === 'class') {
     if (!form.classIds.length) return 'Escolha pelo menos uma turma.'
     return ''
   } else if (!form.teacherIds.length) {
-    return 'Escolha pelo menos um professor.'
+    return unknownWho ? 'Escolha se a regra é de um professor ou de uma turma.' : 'Escolha pelo menos um professor.'
   }
   if (form.kind !== 'SWAP_DAY' && form.classScope !== 'ALL' && !form.classIds.length) {
     return 'Escolha as turmas ou selecione "Todas as turmas".'
@@ -201,10 +201,10 @@ function timeError(form) {
 }
 
 /** Mirrors the server rules that need no school data; only the fields with a problem. */
-export function validateForm(form, { datesRequired = false } = {}) {
+export function validateForm(form, { datesRequired = false, unknownWho = false } = {}) {
   if (!form.kind) return { kind: 'Escolha o tipo de regra.' }
   return Object.fromEntries(
-    Object.entries({ targets: targetError(form), when: whenError(form, datesRequired), time: timeError(form) })
+    Object.entries({ targets: targetError(form, unknownWho), when: whenError(form, datesRequired), time: timeError(form) })
       .filter(([, message]) => message),
   )
 }

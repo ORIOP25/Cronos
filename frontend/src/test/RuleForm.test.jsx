@@ -344,7 +344,7 @@ describe('RuleForm never widens a rule in silence', () => {
     expect(screen.getByRole('radio', { name: 'Professor' })).toBeChecked()
     check(CONFIRM)
     submit()
-    expect(screen.getByText('Escolha pelo menos um professor.')).toBeInTheDocument()
+    expect(screen.getByText('Escolha se a regra é de um professor ou de uma turma.')).toBeInTheDocument()
     expect(api.writes).toHaveLength(0)
   })
 
@@ -368,8 +368,54 @@ describe('RuleForm never widens a rule in silence', () => {
 
   it('offers only active teachers, keeping those the edited rule already has', () => {
     setupApi()
-    renderForm({ rule: stored() })
+    const { unmount } = renderForm({ rule: stored() })
     expect(screen.queryByRole('checkbox', { name: /Saiu da Escola/ })).not.toBeInTheDocument()
+    unmount()
+    renderForm({ rule: stored({ targets: [teacher(3, { name: 'Saiu da Escola' })] }) })
+    expect(screen.getByRole('checkbox', { name: /Saiu da Escola/ })).toBeChecked()
+  })
+
+  it.each([
+    ['the class limit', () => choose('Em que turmas', 'ALL')],
+    ['a teacher', () => check('Rui Costa')],
+    ['a class', () => check('10.º A')],
+    ['a building', () => check('Sede')],
+  ])('asks again when %s changes after the tick', (_, change) => {
+    const api = setupApi()
+    renderForm({ rule: stored({ targets: [teacher(), target('class', 11)], target_count: 3 }) })
+    check(CONFIRM)
+    change()
+    expect(screen.getByRole('checkbox', { name: CONFIRM })).not.toBeChecked()
+    submit()
+    expect(screen.getByText('Confirme a quem se aplica a regra.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it('does not take a class rule that lost a target for a teacher rule', async () => {
+    const api = setupApi()
+    renderForm({ rule: stored({ targets: [target('class', 11)], target_count: 2 }) })
+    check(CONFIRM)
+    submit()
+    expect(screen.getByText('Escolha se a regra é de um professor ou de uma turma.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Turma' }))
+    expect(screen.getByRole('checkbox', { name: '10.º B' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: CONFIRM })).not.toBeChecked()
+    submit()
+    expect(api.writes).toHaveLength(0)
+    check(CONFIRM)
+    submit()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0].targets).toEqual([{ kind: 'class', id: 11, role: 'INCLUDE' }])
+  })
+
+  it.each(['UNAVAILABLE', 'SWAP_DAY'])('shows the building of a rule when the school has one left: %s', (kind) => {
+    setupApi()
+    renderForm({
+      rule: stored({ kind, targets: [teacher(), target('building', 30)], target_count: 2, params: kind === 'SWAP_DAY' ? { from_date: '2030-01-07', to_date: '2030-01-08' } : {} }),
+      buildings: { data: [{ id: 30, name: 'Sede', has_own_grid: true }] },
+    })
+    if (kind === 'SWAP_DAY') expect(screen.getByLabelText('Edifício')).toHaveValue('30')
+    else expect(screen.getByRole('checkbox', { name: 'Sede' })).toBeChecked()
   })
 })
 
@@ -446,5 +492,7 @@ describe('RuleForm lists', () => {
     choose('Tipo de regra', 'UNAVAILABLE')
     fireEvent.change(screen.getByLabelText('Filtrar professores'), { target: { value: 'zelia' } })
     expect(screen.getAllByRole('checkbox', { name: /Professor|Zélia/ })).toHaveLength(1)
+    // Enter in the filter must not submit the form.
+    expect(fireEvent.keyDown(screen.getByLabelText('Filtrar professores'), { key: 'Enter' })).toBe(false)
   })
 })

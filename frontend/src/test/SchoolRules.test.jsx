@@ -41,7 +41,11 @@ function setupApi({ rules = RULES, fail = false } = {}) {
   const writes = []
   server.use(
     http.get('*/api/v1/school-rules', () => (fail ? HttpResponse.json({}, { status: 500 }) : HttpResponse.json(rules))),
-    http.get('*/api/v1/teachers/', () => HttpResponse.json([{ id: 1, name: 'Ana Silva' }])),
+    http.get('*/api/v1/teachers/', () => HttpResponse.json([{ id: 1, name: 'Ana Silva' }, { id: 2, name: 'Só Direção' }])),
+    http.get('*/api/v1/members', () => HttpResponse.json({ items: [
+      { id: 11, teacher_id: 1, capabilities: ['teacher'] },
+      { id: 12, teacher_id: 2, capabilities: ['admin'] },
+    ] })),
     http.get('*/api/v1/classes/', () => HttpResponse.json([])),
     http.get('*/api/v1/subjects/', () => HttpResponse.json([])),
     http.get('*/api/v1/buildings/', () => HttpResponse.json([])),
@@ -155,6 +159,15 @@ describe('SchoolRules page', () => {
     renderWithProviders(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }))
     expect(await screen.findByRole('dialog', { name: 'Nova regra' })).toBeInTheDocument()
+  })
+
+  it('does not offer people who no longer teach', async () => {
+    setupApi()
+    renderWithProviders(<SchoolRules />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }))
+    fireEvent.change(await screen.findByLabelText('Tipo de regra'), { target: { value: 'UNAVAILABLE' } })
+    await screen.findByRole('checkbox', { name: 'Ana Silva' })
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Só Direção' })).not.toBeInTheDocument())
   })
 
   it('shows the error state with a retry', async () => {

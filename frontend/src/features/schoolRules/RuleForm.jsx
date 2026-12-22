@@ -35,6 +35,8 @@ const WHEN_OPTIONS = [
 ]
 
 const FILTER_FROM = 9
+// Changing any of these changes who the rule reaches, so it has to be confirmed again.
+const PEOPLE_FIELDS = new Set(['teacherIds', 'classIds', 'classScope', 'subjectIds', 'buildingIds'])
 const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
 
 /** Active records by name, plus those the edited rule already has, so editing keeps them. */
@@ -93,6 +95,7 @@ function CheckList({ legend, items, selected, onChange, disabled, list }) {
             placeholder="Procurar por nome"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }}
           />
         )}
         <div className="d-flex flex-wrap gap-3 overflow-auto" style={{ maxHeight: '12rem' }}>
@@ -208,7 +211,10 @@ export default function RuleForm({
   const attemptScope = useAttemptScope()
 
   const mustConfirm = needsPeopleConfirmation(rule, isCopy)
-  const errors = validateForm(form, { datesRequired: isCopy && rule?.state === 'ENDED' })
+  // A rule that lost its only teacher cannot be told from a class rule that lost a class.
+  const incomplete = Boolean(rule) && lostTarget(rule)
+  const unknownWho = incomplete && form.kind === 'UNAVAILABLE' && !rule.targets.some((target) => target.kind === 'teacher')
+  const errors = validateForm(form, { datesRequired: isCopy && rule?.state === 'ENDED', unknownWho })
   const shown = submitted ? errors : {}
   const valid = Object.keys(errors).length === 0
   const body = valid ? ruleBody(form, editing?.status) : null
@@ -220,12 +226,14 @@ export default function RuleForm({
   const busy = save.isPending
   const set = (field) => (value) => {
     setSaveError('')
+    if (PEOPLE_FIELDS.has(field)) setConfirmed(false)
     setForm((current) => ({ ...current, [field]: value }))
   }
   const fromEvent = (field) => (event) => set(field)(event.target.value)
   // Switching type drops everything chosen for the other one.
   const restart = (changes) => {
     setSubmitted(false)
+    setConfirmed(false)
     setSaveError('')
     setForm((current) => ({ ...emptyForm(), toConfirm: current.toConfirm, ...changes }))
   }
@@ -248,7 +256,13 @@ export default function RuleForm({
 
   const changeWho = (who) => {
     setSubmitted(false)
-    setForm((current) => ({ ...current, who, teacherIds: [], classIds: [], classScope: 'ALL' }))
+    setConfirmed(false)
+    setForm((current) => {
+      // The classes left in an incomplete rule stay; excluded classes never become the subject.
+      const classIds = incomplete && current.classScope !== 'EXCEPT' ? current.classIds : []
+      const classScope = who === 'teacher' && classIds.length ? 'ONLY' : 'ALL'
+      return { ...current, who, teacherIds: [], classIds, classScope }
+    })
   }
   const list = (field, legend, records, kind) => (
     <CheckList legend={legend} list={records} items={options(records, editing, kind)} selected={form[field]} onChange={set(field)} disabled={busy} />
@@ -265,10 +279,13 @@ export default function RuleForm({
       {form.classScope !== 'ALL' && list('classIds', 'Turmas', classes, 'class')}
     </>
   )
-  const hasBuildings = (buildings.data?.length ?? 0) >= 2
+  // A rule that has a building always shows it, so it can be seen and unticked.
+  const hasBuildings = (buildings.data?.length ?? 0) >= 2 || form.buildingIds.length > 0
+    || Boolean(rule?.targets.some((target) => target.kind === 'building'))
   const buildingList = (hasBuildings || buildings.isError) && list('buildingIds', 'Edifícios (nenhum marcado: todos)', buildings, 'building')
   // Only a building with its own grid has marks of its own to swap.
-  const swapBuildings = (buildings.data ?? []).filter((building) => building.has_own_grid !== false)
+  const swapBuildings = options(buildings, editing, 'building')
+    .filter((building) => building.has_own_grid !== false || form.buildingIds.includes(building.id))
 
   return (
     <form onSubmit={submit} noValidate>

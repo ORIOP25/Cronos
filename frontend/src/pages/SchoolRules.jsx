@@ -8,7 +8,7 @@ import FeedbackBanner from '../components/FeedbackBanner'
 import PageHeader from '../components/PageHeader'
 import StatePanel from '../components/StatePanel'
 import { useBuildings, useClasses, useSubjects } from '../features/catalog/data'
-import { useTeachers } from '../features/members/data'
+import { useMembers, useTeachers } from '../features/members/data'
 import { useDeleteRule, useSchoolRules, useSetRuleStatus } from '../features/schoolRules/data'
 import { getRuleErrorMessage } from '../features/schoolRules/errors'
 import RuleForm from '../features/schoolRules/RuleForm'
@@ -38,6 +38,7 @@ function noticeText(count) {
 const SchoolRules = () => {
   const rules = useSchoolRules()
   const teachers = useTeachers()
+  const members = useMembers()
   const classes = useClasses()
   const subjects = useSubjects()
   const buildings = useBuildings()
@@ -53,6 +54,11 @@ const SchoolRules = () => {
   const [editor, setEditor] = useState(null)
   const [deleting, setDeleting] = useState(null)
 
+  // Only the team list says who no longer teaches; the server refuses them.
+  const notTeaching = new Set((members.data?.items ?? [])
+    .filter((member) => !member.capabilities.includes('teacher'))
+    .map((member) => member.teacher_id))
+  const teaching = { ...teachers, data: teachers.data?.filter((teacher) => !notTeaching.has(teacher.id)) }
   const all = rules.data ?? []
   const toConfirm = all.filter((rule) => rule.state !== 'ENDED' && rule.effective_status === 'TO_CONFIRM').length
   const inTab = all.filter((rule) => (rule.state === 'ENDED') === history)
@@ -177,7 +183,7 @@ const SchoolRules = () => {
             <RuleForm
               rule={editor.rule}
               isCopy={editor.isCopy}
-              teachers={teachers}
+              teachers={teaching}
               classes={classes}
               subjects={subjects}
               buildings={buildings}
