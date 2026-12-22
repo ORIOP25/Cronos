@@ -9,7 +9,7 @@ database, the solver or the clock.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from app.scheduler.domain.calendar import Period
@@ -33,6 +33,7 @@ from app.scheduler.domain.priority_metrics import measure_priority_metrics
 from app.scheduler.domain.quality import InitialQualityMetrics, SearchEvidence
 from app.scheduler.domain.recovery import RecoveryQualityMetrics
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
+from app.scheduler.domain.rule_shortfalls import rule_shortfalls, schedule_exceptions
 
 WARNING_AFTER_PREFERENCE = "COMPLETION_AFTER_PREFERENCE"
 WARNING_SEARCH_INTERRUPTED = "SEARCH_INTERRUPTED"
@@ -370,6 +371,8 @@ def _partial_metrics(
                 "cause_code": causes[(entry.assignment_id, entry.module_id)].value,
             }
         )
+        if entry.cause_detail is not None:
+            rows[-1]["cause_detail"] = entry.cause_detail
     return {
         "incomplete_class_ids": list(incomplete_class_ids(snapshot, candidate)),
         "unplaced_total_minutes": sum(entry.minutes for entry in candidate.unplaced),
@@ -380,6 +383,20 @@ def _partial_metrics(
                 snapshot, candidate, periods
             ).items()
         },
+    }
+
+
+def _rule_outcomes(
+    snapshot: PlanningSnapshot, candidate: CandidateSchedule | None
+) -> dict[str, list[dict[str, Any]]]:
+    if candidate is None:
+        return {"rule_shortfalls": [], "exceptions": []}
+    return {
+        "rule_shortfalls": [asdict(row) for row in rule_shortfalls(snapshot, candidate)],
+        "exceptions": [
+            {**asdict(row), "day": row.day.isoformat()}
+            for row in schedule_exceptions(snapshot, candidate)
+        ],
     }
 
 
@@ -432,6 +449,7 @@ def _base_metrics(
         in {"CONSTRUCTIVE_PRIORITIES", "CONSTRUCTIVE_RECOVERY_PRIORITIES"},
         "result_code": OUTCOME_PARTIAL if partial else OUTCOME_COMPLETE,
         **partial,
+        **_rule_outcomes(snapshot, candidate),
         "validation": {
             "validator_version": report.validator_version,
             "valid": report.valid,

@@ -11,9 +11,11 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, time, timedelta
 from enum import StrEnum
+from itertools import combinations
 
+from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -27,6 +29,13 @@ from app.scheduler.domain.candidate import (
     incomplete_class_ids,
 )
 from app.scheduler.domain.capacity import period_in_building, rooms_for
+from app.scheduler.domain.class_day_shape import (
+    DayShape,
+    Interval,
+    compliant_day_possible,
+    day_complies,
+    day_reasons,
+)
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
@@ -35,7 +44,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v15"
+VALIDATOR_VERSION = "v16"
 
 
 class ValidationViolationCode(StrEnum):
@@ -65,6 +74,9 @@ class ValidationViolationCode(StrEnum):
     PRECEDENCE_VIOLATION = "PRECEDENCE_VIOLATION"
     TRAVEL_VIOLATION = "TRAVEL_VIOLATION"
     ROLE_CAPACITY = "ROLE_CAPACITY"
+    CLASS_HOUR_LIMIT = "CLASS_HOUR_LIMIT"
+    SHORT_DAY = "SHORT_DAY"
+    CLASS_LUNCH = "CLASS_LUNCH"
 
 
 @dataclass(frozen=True)
@@ -349,6 +361,8 @@ def _check_lunch(
 ) -> None:
     """Reject any class or teacher without a continuous break inside the window.
 
+    The lunch turns of a building replace the window for its classes (W07).
+
     A teacher whose presence rule dispenses the lunch break is exempt. A teacher
     who chose their own lunch for that day (W08) keeps that break whole: on a
     travel day the chosen interval must stay clear of lessons and of one travel
@@ -371,7 +385,8 @@ def _check_lunch(
             _local_minutes(lesson.period.end_local),
         )
         for class_id in assignment.class_ids:
-            occupied[("class", class_id, lesson.period.school_date)].append(interval)
+            if not _has_lunch_turns(snapshot, class_id, lesson.period.school_date):
+                occupied[("class", class_id, lesson.period.school_date)].append(interval)
         occupied[("teacher", teacher_id, lesson.period.school_date)].append(interval)
         teacher_lessons[(teacher_id, lesson.period.school_date)].append(lesson)
     for (resource_type, resource_id, school_date), intervals in sorted(occupied.items()):
@@ -841,13 +856,274 @@ def _check_role_capacity(
         )
 
 
+def _class_hours(snapshot: PlanningSnapshot):
+    return snapshot.school_rules.class_hours if snapshot.school_rules else None
+
+
+def _has_lunch_turns(snapshot: PlanningSnapshot, class_id: int, day: date) -> bool:
+    rules = _class_hours(snapshot)
+    return bool(rules and rules.turns_for(snapshot.class_building_on(class_id, day)))
+
+
+def class_day_shape(
+    snapshot: PlanningSnapshot, class_id: int, day: date
+) -> tuple[DayShape, tuple[Interval, ...]]:
+    """The class hour rules of one class day and the grid hours of its building."""
+    rules = _class_hours(snapshot)
+    lunch = snapshot.lunch_rule
+    building = snapshot.grid_building_for_class_on(class_id, day)
+    shape = DayShape(
+        turns=rules.turns_for(snapshot.class_building_on(class_id, day)) if rules else (),
+        lunch=(lunch.window_start_minutes, lunch.window_end_minutes, lunch.minimum_minutes)
+        if lunch
+        else None,
+        short_day=rules.short_day if rules else None,
+        max_day=rules.max_day_minutes if rules else None,
+    )
+    slots = tuple(
+        slot.local_minutes
+        for slot in snapshot.day_grid(day.weekday())
+        if slot.building_id in (None, building)
+    )
+    return shape, slots
+
+
+def _interval(lesson: ScheduledLesson) -> Interval:
+    return (_local_minutes(lesson.period.start_local), _local_minutes(lesson.period.end_local))
+
+
+def _any_editable(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]) -> bool:
+    """Facts are never revalidated: something must be neither protected nor started."""
+    return any(
+        not _has_started(snapshot, lesson)
+        and all(
+            row.lesson_id != lesson.lesson_id
+            for row in snapshot.protected_on(lesson.period.school_date)
+        )
+        for lesson in lessons
+    )
+
+
+def _class_violation(
+    code: ValidationViolationCode, class_id: int, message: str
+) -> ValidationViolation:
+    return ValidationViolation(code, message, resource_type="class", resource_id=class_id)
+
+
+def day_violations(
+    snapshot: PlanningSnapshot, class_id: int, day: date, lessons: Sequence[ScheduledLesson]
+) -> list[ValidationViolation]:
+    """The daily cap, lunch turns and short day of the ``lessons`` of one class day (C09).
+
+    A short day is reported as it stands: ``validate_candidate`` drops the ones
+    that ``accepted_short_days`` proves unavoidable.
+    """
+    if not _class_hours(snapshot) or not _any_editable(snapshot, lessons):
+        return []
+    shape, slots = class_day_shape(snapshot, class_id, day)
+    intervals = [_interval(lesson) for lesson in lessons]
+    found = []
+    minutes = sum(lesson.period.duration_minutes for lesson in lessons)
+    if shape.max_day is not None and minutes > shape.max_day:
+        found.append(
+            _class_violation(
+                ValidationViolationCode.CLASS_HOUR_LIMIT,
+                class_id,
+                f"A class has {minutes} minutes on {day.isoformat()}, above {shape.max_day}.",
+            )
+        )
+    for reason in day_reasons(intervals, slots, shape):
+        found.append(
+            _class_violation(
+                ValidationViolationCode(reason.value),
+                class_id,
+                f"A class day breaks {reason.value} on {day.isoformat()}.",
+            )
+        )
+    return found
+
+
+def week_violations(
+    snapshot: PlanningSnapshot, class_id: int, lessons: Sequence[ScheduledLesson]
+) -> list[ValidationViolation]:
+    """The weekly cap of the ``lessons`` of one class in one ISO week (C09).
+
+    The weekly cap of a teacher is ``ROLE_CAPACITY``.
+    """
+    rules = _class_hours(snapshot)
+    if not rules or rules.max_week_minutes is None:
+        return []
+    minutes = sum(lesson.period.duration_minutes for lesson in lessons)
+    if minutes <= rules.max_week_minutes or not _any_editable(snapshot, lessons):
+        return []
+    return [
+        _class_violation(
+            ValidationViolationCode.CLASS_HOUR_LIMIT,
+            class_id,
+            f"A class has {minutes} minutes in one week, above {rules.max_week_minutes}.",
+        )
+    ]
+
+
+def _class_days(
+    candidate: CandidateSchedule, assignments: Mapping[int, Assignment]
+) -> dict[tuple[int, date], list[ScheduledLesson]]:
+    """A joint lesson counts once for each of its classes."""
+    days: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        assignment = assignments.get(lesson.assignment_id)
+        if assignment is None:
+            continue
+        for class_id in assignment.class_ids:
+            days[(class_id, lesson.period.school_date)].append(lesson)
+    return days
+
+
+def _day_can_comply(
+    snapshot: PlanningSnapshot, class_id: int, units: Sequence[Assignment], day: date
+) -> bool:
+    """True when the hours the class can still use on ``day`` make a compliant day."""
+    if day.weekday() not in snapshot.grid_weekdays or snapshot.blocked_on(class_id, day):
+        return False
+    if day in snapshot.protected_dates:
+        return False
+    shape, slots = class_day_shape(snapshot, class_id, day)
+    building = snapshot.grid_building_for_class_on(class_id, day)
+    closed = snapshot.hard_unavailable_on(UnavailableResource.CLASS, class_id, day)
+    possible = []
+    for start, end in slots:
+        period = normalize_period(
+            day,
+            time(start // 60, start % 60),
+            time(end // 60, end % 60),
+            snapshot.timezone_name,
+            building_id=building,
+        )
+        if snapshot.now_utc is not None and period.start_utc <= snapshot.now_utc:
+            continue
+        if any(row.overlaps(period) for row in closed):
+            continue
+        if snapshot.school_rules and all(
+            snapshot.school_rules.blocks(unit.assignment_id, period) for unit in units
+        ):
+            continue
+        possible.append((start, end))
+    return compliant_day_possible(possible, slots, shape)
+
+
+def _short_day_exceptions(
+    snapshot: PlanningSnapshot,
+    days: Mapping[tuple[int, date], Sequence[ScheduledLesson]],
+    short: Sequence[tuple[int, date]],
+) -> set[tuple[int, date]]:
+    """The short days that the candidate itself proves unavoidable (W10)."""
+    accepted = set()
+    last_possible: dict[int, date] = {}
+    minutes_by_class: dict[int, list[tuple[date, int]]] = {}
+    single = _class_hours(snapshot).short_day.single
+    for class_id, day in short:
+        lessons = days[(class_id, day)]
+        if any(not _any_editable(snapshot, (lesson,)) for lesson in lessons):
+            accepted.add((class_id, day))
+            continue
+        if class_id not in minutes_by_class:
+            minutes_by_class[class_id] = [
+                (other_day, sum(lesson.period.duration_minutes for lesson in rows))
+                for (other_class, other_day), rows in days.items()
+                if other_class == class_id
+            ]
+        remaining = sum(
+            minutes for other_day, minutes in minutes_by_class[class_id] if other_day >= day
+        )
+        if remaining < single:
+            accepted.add((class_id, day))
+            continue
+        if class_id not in last_possible:
+            units = [row for row in snapshot.assignments if class_id in row.class_ids]
+            current = max(snapshot.assignment_end_date(unit) for unit in units)
+            while current >= snapshot.origin and not _day_can_comply(
+                snapshot, class_id, units, current
+            ):
+                current -= timedelta(days=1)
+            last_possible[class_id] = current
+        if day > last_possible[class_id]:
+            accepted.add((class_id, day))
+    return accepted
+
+
+def _class_hour_report(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    assignments: Mapping[int, Assignment],
+) -> tuple[list[ValidationViolation], list[tuple[int, date, int]]]:
+    """Violations of every class day and week, and the accepted short days."""
+    if not _class_hours(snapshot):
+        return [], []
+    days = _class_days(candidate, assignments)
+    weeks: dict[tuple[int, tuple[int, int]], list[ScheduledLesson]] = defaultdict(list)
+    for (class_id, day), lessons in days.items():
+        weeks[(class_id, iso_week_of(day))].extend(lessons)
+    by_day = {
+        key: day_violations(snapshot, key[0], key[1], lessons)
+        for key, lessons in sorted(days.items())
+    }
+    short = [
+        key
+        for key, found in by_day.items()
+        if any(row.code is ValidationViolationCode.SHORT_DAY for row in found)
+    ]
+    accepted = _short_day_exceptions(snapshot, days, short) if short else set()
+    violations = [
+        row
+        for key, found in by_day.items()
+        for row in found
+        if not (key in accepted and row.code is ValidationViolationCode.SHORT_DAY)
+    ]
+    for (class_id, _week), lessons in sorted(weeks.items()):
+        violations.extend(week_violations(snapshot, class_id, lessons))
+    exceptions = [
+        (class_id, day, sum(row.period.duration_minutes for row in days[(class_id, day)]))
+        for class_id, day in sorted(accepted)
+    ]
+    return violations, exceptions
+
+
+def missing_hours_fill_day(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    lessons: Sequence[ScheduledLesson],
+    free: Sequence[Period],
+    missing_minutes: int,
+) -> bool:
+    """True when the class's missing hours can turn the day into one that is not short."""
+    day = free[0].school_date
+    shape, slots = class_day_shape(snapshot, class_id, day)
+    given = [_interval(lesson) for lesson in lessons]
+    hours = [(_local_minutes(row.start_local), _local_minutes(row.end_local)) for row in free]
+    return any(
+        sum(end - start for start, end in extra) <= missing_minutes
+        and day_complies([*given, *extra], slots, shape)
+        for size in range(1, len(hours) + 1)
+        for extra in combinations(hours, size)
+    )
+
+
+def accepted_short_days(
+    snapshot: PlanningSnapshot, candidate: CandidateSchedule
+) -> list[tuple[int, date, int]]:
+    """``(class_id, date, minutes)`` of the short days the validator accepts (W12)."""
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    return _class_hour_report(snapshot, candidate, assignments)[1]
+
+
 def day_rule_breaches(
     snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson], day: date
 ) -> Counter[tuple[ValidationViolationCode, str | None, int | None]]:
-    """How much the lunch, presence, travel and role cap rules are broken around one date.
+    """How much the lunch, presence, travel and cap rules are broken around one date.
 
-    Lunch, presence and travel count breaches; a week above the role cap counts its
-    minutes, so subtracting two results shows what got worse.
+    Lunch, presence and travel count breaches; a day or week above a cap counts
+    its minutes, so subtracting two results shows what got worse. A short day is
+    not counted: moving a lesson out of a day may shorten it.
     """
     week = iso_week_of(day)
     on_day = CandidateSchedule(tuple(row for row in lessons if row.period.school_date == day))
@@ -861,6 +1137,21 @@ def day_rule_breaches(
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     _check_role_capacity(snapshot, in_week, assignments, violations)
     breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)
+    for (class_id, lesson_day), rows in _class_days(on_day, assignments).items():
+        for row in day_violations(snapshot, class_id, lesson_day, rows):
+            minutes = sum(lesson.period.duration_minutes for lesson in rows)
+            if row.code is ValidationViolationCode.CLASS_HOUR_LIMIT:
+                breaches[(row.code, "class", class_id)] += minutes
+            elif row.code is ValidationViolationCode.CLASS_LUNCH:
+                breaches[(row.code, "class", class_id)] += 1
+    class_weeks: dict[int, list[ScheduledLesson]] = defaultdict(list)
+    for (class_id, _), rows in _class_days(in_week, assignments).items():
+        class_weeks[class_id].extend(rows)
+    for class_id, rows in class_weeks.items():
+        for row in week_violations(snapshot, class_id, rows):
+            breaches[(row.code, "class", class_id)] += sum(
+                lesson.period.duration_minutes for lesson in rows
+            )
     for key in breaches:
         code, _, teacher_id = key
         if code is ValidationViolationCode.ROLE_CAPACITY:
@@ -1005,6 +1296,7 @@ def validate_candidate(
     _check_teacher_presence(snapshot, candidate, protected_ids, violations)
     _check_travel(snapshot, candidate, violations)
     _check_role_capacity(snapshot, candidate, assignments, violations)
+    violations.extend(_class_hour_report(snapshot, candidate, assignments)[0])
 
     credited_minutes = {
         assignment.assignment_id: sum(

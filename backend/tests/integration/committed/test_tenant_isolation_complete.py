@@ -621,3 +621,32 @@ async def test_school_rule_and_target_isolated_between_orgs(
     targets = (await runtime_db_session.scalars(select(models.SchoolRuleTarget))).all()
     assert [(row.id, row.organization_id) for row in rules] == [(rule_a.id, org_a.id)]
     assert [(row.rule_id, row.organization_id) for row in targets] == [(rule_a.id, org_a.id)]
+
+
+async def test_building_lunch_turn_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    (org_a, _), (org_b, _) = await _setup_pair(db_session, "lunch_turn")
+    building_a = models.SchoolBuilding(organization_id=org_a.id, name="Turn A", code="TA")
+    db_session.add(building_a)
+    await db_session.flush()
+    turn = dict(
+        organization_id=org_a.id,
+        building_id=building_a.id,
+        start_time=time(12, 0),
+        end_time=time(13, 0),
+    )
+    turn_a = models.BuildingLunchTurn(**turn)
+    db_session.add(turn_a)
+    await db_session.commit()
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    assert (await runtime_db_session.scalars(select(models.BuildingLunchTurn))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(models.BuildingLunchTurn(**{**turn, "start_time": time(11, 0)}))
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_a.id)
+    rows = (await runtime_db_session.scalars(select(models.BuildingLunchTurn))).all()
+    assert [(row.id, row.organization_id) for row in rows] == [(turn_a.id, org_a.id)]

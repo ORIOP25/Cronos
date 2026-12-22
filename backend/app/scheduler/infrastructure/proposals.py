@@ -259,6 +259,7 @@ def _persist_unplaced(
                     module_id=entry.module_id,
                     unplaced_minutes=entry.minutes,
                     cause_code=cause_code,
+                    cause_detail=entry.cause_detail,
                     created_at=now_utc,
                 )
             )
@@ -300,7 +301,9 @@ async def _load_version_unplaced(
         minutes_values = {row.unplaced_minutes for row in group}
         if len(minutes_values) != 1:
             raise ValueError("Unplaced sibling rows disagree on unplaced minutes.")
-        reconstructed.append(UnplacedModule(unit_id, module_id, group[0].unplaced_minutes))
+        reconstructed.append(
+            UnplacedModule(unit_id, module_id, group[0].unplaced_minutes, group[0].cause_detail)
+        )
     return tuple(reconstructed)
 
 

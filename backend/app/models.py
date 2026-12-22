@@ -2223,6 +2223,21 @@ class OrganizationGridSettings(Base):
     role_margin_percent: Mapped[int] = mapped_column(
         Integer, nullable=False, default=50, server_default=text("50")
     )
+    # Null means no limit.
+    class_max_day_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    class_max_week_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    short_day_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    short_day_single_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=180, server_default=text("180")
+    )
+    short_day_each_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=120, server_default=text("120")
+    )
+    short_day_with_group_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=180, server_default=text("180")
+    )
 
     organization: Mapped["Organization"] = relationship(back_populates="grid_settings")
 
@@ -2236,10 +2251,47 @@ class OrganizationGridSettings(Base):
             "role_margin_percent >= 0 AND role_margin_percent <= 100",
             name="ck_organization_grid_settings_role_margin_percent",
         ),
+        *(
+            CheckConstraint(f"{column} > 0", name=f"ck_organization_grid_settings_{column}")
+            for column in (
+                "class_max_day_minutes",
+                "class_max_week_minutes",
+                "short_day_single_minutes",
+                "short_day_each_minutes",
+                "short_day_with_group_minutes",
+            )
+        ),
     )
 
     def __repr__(self) -> str:
         return f"<OrganizationGridSettings(organization_id={self.organization_id})>"
+
+
+class BuildingLunchTurn(Base):
+    """A lunch turn of one building. A building has at most two, never overlapping."""
+
+    __tablename__ = "building_lunch_turn"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_building_lunch_turn_organization")
+    )
+    building_id: Mapped[int] = mapped_column(Integer)
+    start_time: Mapped[time] = mapped_column(Time)
+    end_time: Mapped[time] = mapped_column(Time)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "building_id"],
+            ["school_building.organization_id", "school_building.id"],
+            ondelete="CASCADE",
+            name="fk_building_lunch_turn_building_org",
+        ),
+        UniqueConstraint(
+            "organization_id", "building_id", "start_time", name="uq_building_lunch_turn_start"
+        ),
+        CheckConstraint("start_time < end_time", name="ck_building_lunch_turn_range"),
+    )
 
 
 class SchoolCalendarEvent(Base):

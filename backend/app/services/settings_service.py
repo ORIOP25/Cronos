@@ -30,7 +30,12 @@ from app.scheduler.infrastructure.planned_credit import (
     settle_past_lessons,
 )
 from app.scheduler.infrastructure.progress import configure_school_year
-from app.services import internship_flow_service, lesson_approval_service, timeslot_service
+from app.services import (
+    building_service,
+    internship_flow_service,
+    lesson_approval_service,
+    timeslot_service,
+)
 from app.services.scheduler_state_service import (
     SchedulerStateService,
     record_scheduler_change,
@@ -603,6 +608,96 @@ async def update_role_settings(
     )
     await db.flush()
     return schemas.RoleSettingsRead(**after)
+
+
+CLASS_HOUR_FIELDS = tuple(
+    name for name in schemas.ClassHourSettings.model_fields if name != "lunch_turns"
+)
+
+
+async def _lunch_turn_rows(
+    db: AsyncSession, organization_id: int
+) -> list[models.BuildingLunchTurn]:
+    rows = await db.scalars(
+        select(models.BuildingLunchTurn)
+        .where(models.BuildingLunchTurn.organization_id == organization_id)
+        .order_by(models.BuildingLunchTurn.building_id, models.BuildingLunchTurn.start_time)
+    )
+    return list(rows)
+
+
+async def get_class_hour_settings(
+    db: AsyncSession, organization_id: int
+) -> schemas.ClassHourSettings:
+    """Class hour limits and lunch turns; a school without a grid row has none."""
+    settings = await get_grid_settings(db, organization_id)
+    turns: dict[int, list[schemas.LunchTurn]] = {}
+    for row in await _lunch_turn_rows(db, organization_id):
+        turns.setdefault(row.building_id, []).append(
+            schemas.LunchTurn(start_time=row.start_time, end_time=row.end_time)
+        )
+    return schemas.ClassHourSettings(
+        **({} if settings is None else {f: getattr(settings, f) for f in CLASS_HOUR_FIELDS}),
+        lunch_turns=[
+            schemas.BuildingLunchTurns(building_id=building_id, turns=rows)
+            for building_id, rows in turns.items()
+        ],
+    )
+
+
+async def replace_class_hour_settings(
+    db: AsyncSession,
+    organization_id: int,
+    data: schemas.ClassHourSettings,
+    changed_by_membership_id: int | None = None,
+) -> schemas.ClassHourSettings:
+    """Replace the whole configuration and make pending proposals stale."""
+    await db.execute(
+        select(models.Organization.id)
+        .where(models.Organization.id == organization_id)
+        .with_for_update()
+    )
+    for entry in data.lunch_turns:
+        await building_service.resolve_building(db, organization_id, entry.building_id)
+    before = await get_class_hour_settings(db, organization_id)
+    if before == data:
+        return before
+
+    settings = await get_grid_settings(db, organization_id)
+    operation = models.SchedulerStateChangeOperation.UPDATE
+    if settings is None:
+        settings = models.OrganizationGridSettings(organization_id=organization_id)
+        db.add(settings)
+        operation = models.SchedulerStateChangeOperation.CREATE
+    for field in CLASS_HOUR_FIELDS:
+        setattr(settings, field, getattr(data, field))
+    await db.execute(
+        delete(models.BuildingLunchTurn).where(
+            models.BuildingLunchTurn.organization_id == organization_id
+        )
+    )
+    db.add_all(
+        models.BuildingLunchTurn(
+            organization_id=organization_id,
+            building_id=entry.building_id,
+            start_time=turn.start_time,
+            end_time=turn.end_time,
+        )
+        for entry in data.lunch_turns
+        for turn in entry.turns
+    )
+    await db.flush()
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="CLASS_HOUR_SETTINGS",
+        entity_id=settings.id,
+        operation=operation,
+        before=before.model_dump(),
+        after=data.model_dump(),
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    return data
 
 
 async def upsert_grid_settings(

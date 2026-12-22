@@ -209,6 +209,40 @@ class SchedulerFingerprintService:
         )
         return SchedulerFingerprint(value=payload_digest(snapshot), snapshot=snapshot)
 
+    async def _class_hour_inputs(
+        self, organization_id: int, grid_settings: models.OrganizationGridSettings | None
+    ) -> dict:
+        """Only what is set, so a school without limits keeps its fingerprint."""
+        inputs: dict = {}
+        if grid_settings is not None:
+            limits = {
+                name: value
+                for name in ("class_max_day_minutes", "class_max_week_minutes")
+                if (value := getattr(grid_settings, name)) is not None
+            }
+            if limits:
+                inputs["class_hour_limits"] = limits
+            if grid_settings.short_day_enabled:
+                inputs["short_day"] = {
+                    name: getattr(grid_settings, name)
+                    for name in (
+                        "short_day_single_minutes",
+                        "short_day_each_minutes",
+                        "short_day_with_group_minutes",
+                    )
+                }
+        turn = models.BuildingLunchTurn
+        turns = (
+            await self._db.execute(
+                select(turn.building_id, turn.start_time, turn.end_time)
+                .where(turn.organization_id == organization_id)
+                .order_by(turn.building_id, turn.start_time)
+            )
+        ).all()
+        if turns:
+            inputs["lunch_turns"] = [list(row) for row in turns]
+        return inputs
+
     async def generation_input_snapshot(
         self,
         organization_id: int,
@@ -1147,5 +1181,6 @@ class SchedulerFingerprintService:
             snapshot["school_rules"] = sorted(
                 (_rule_input(rule) for rule in school_rules), key=repr
             )
+        snapshot.update(await self._class_hour_inputs(organization_id, grid_settings))
 
         return canonical_json_value(snapshot)

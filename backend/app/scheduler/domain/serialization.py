@@ -167,7 +167,9 @@ def candidate_to_dict(candidate: CandidateSchedule) -> dict[str, Any]:
     payload: dict[str, Any] = {"lessons": [lesson_to_dict(lesson) for lesson in candidate.lessons]}
     if candidate.unplaced:
         payload["unplaced"] = sorted(
-            [entry.assignment_id, entry.module_id, entry.minutes] for entry in candidate.unplaced
+            [entry.assignment_id, entry.module_id, entry.minutes]
+            + ([] if entry.cause_detail is None else [entry.cause_detail])
+            for entry in candidate.unplaced
         )
     return payload
 
@@ -175,7 +177,7 @@ def candidate_to_dict(candidate: CandidateSchedule) -> dict[str, Any]:
 def candidate_from_dict(data: Mapping[str, Any]) -> CandidateSchedule:
     return CandidateSchedule(
         tuple(lesson_from_dict(row) for row in data["lessons"]),
-        unplaced=tuple(UnplacedModule(row[0], row[1], row[2]) for row in data.get("unplaced", ())),
+        unplaced=tuple(UnplacedModule(*row) for row in data.get("unplaced", ())),
     )
 
 

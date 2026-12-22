@@ -8,11 +8,12 @@ interruption never becomes an impossibility claim.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
+from functools import cache
 
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
@@ -22,7 +23,13 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     incomplete_class_ids,
 )
-from app.scheduler.domain.candidate_validation import ValidationViolationCode, lesson_violations
+from app.scheduler.domain.candidate_validation import (
+    ValidationViolationCode,
+    day_violations,
+    lesson_violations,
+    missing_hours_fill_day,
+    week_violations,
+)
 from app.scheduler.domain.capacity import (
     CapacityCheck,
     aggregate_capacity_check,
@@ -30,6 +37,7 @@ from app.scheduler.domain.capacity import (
     eligible_periods,
     residual_minutes,
 )
+from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
 from app.scheduler.domain.travel import (
     lesson_building,
@@ -54,6 +62,13 @@ class DiagnosisCode(StrEnum):
     TEACHER_PRESENCE_IMPOSSIBLE = "TEACHER_PRESENCE_IMPOSSIBLE"
     MODULE_WITHOUT_ACTIVE_TEACHER = "MODULE_WITHOUT_ACTIVE_TEACHER"
     TRAVEL_BETWEEN_BUILDINGS = "TRAVEL_BETWEEN_BUILDINGS"
+    CLASS_HOUR_LIMIT = "CLASS_HOUR_LIMIT"
+    SHORT_DAY = "SHORT_DAY"
+    CLASS_LUNCH = "CLASS_LUNCH"
+    BLOCK_SHAPE = "BLOCK_SHAPE"
+    SCHOOL_RULE = "SCHOOL_RULE"
+    ROOM_RULE = "ROOM_RULE"
+    ROOM_TOO_SMALL = "ROOM_TOO_SMALL"
 
 
 class EvidenceKind(StrEnum):
@@ -62,6 +77,13 @@ class EvidenceKind(StrEnum):
     ESTIMATE = "ESTIMATE"
     UNKNOWN = "UNKNOWN"
 
+
+_CLASS_RULE_MESSAGES = {
+    DiagnosisCode.CLASS_HOUR_LIMIT: "The class hour limit prevented placing remaining demand.",
+    DiagnosisCode.SHORT_DAY: "The minimum hours of a class day prevented placing remaining demand.",
+    DiagnosisCode.CLASS_LUNCH: "The class lunch turns prevented placing remaining demand.",
+}
+_TRIAL_LESSON = 2**62
 
 REVIEW_AVAILABILITY = "REVIEW_AVAILABILITY"
 REVIEW_END_DATE = "REVIEW_END_DATE"
@@ -440,6 +462,7 @@ def unplaced_cause_map(
     }
     eligible_cache: dict[int, tuple[Period, ...]] = {}
     travel_cache: dict[int, bool] = {}
+    class_cache: dict[int, DiagnosisCode | None] = {}
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -464,6 +487,10 @@ def unplaced_cause_map(
             causes[key] = DiagnosisCode.INSUFFICIENT_CLASS_TIME
         elif cap.deficits.get(assignment.assignment_id, 0) > 0:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
+        elif rule := _class_rule_cause(
+            snapshot, candidate, periods, assignment, eligible_cache, class_cache
+        ):
+            causes[key] = rule
         elif _travel_cause(snapshot, candidate, periods, assignment, travel_cache):
             causes[key] = DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
         elif assignment.teacher_id in presence_teacher_ids:
@@ -471,6 +498,93 @@ def unplaced_cause_map(
         else:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
     return causes
+
+
+def _class_rule_cause(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    assignment: Assignment,
+    eligible_cache: dict[int, tuple[Period, ...]],
+    cache: dict[int, DiagnosisCode | None],
+) -> DiagnosisCode | None:
+    """The class rule that refuses every hour where teacher and class are still free."""
+    identity = assignment.assignment_id
+    if identity not in cache:
+        cache[identity] = None
+        if snapshot.school_rules and snapshot.school_rules.class_hours:
+            if identity not in eligible_cache:
+                eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+            cache[identity] = _refusing_class_rule(
+                snapshot, candidate, assignment, eligible_cache[identity]
+            )
+    return cache[identity]
+
+
+def _refusing_class_rule(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    assignment: Assignment,
+    eligible: tuple[Period, ...],
+) -> DiagnosisCode | None:
+    classes = set(assignment.class_ids)
+    days: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
+    weeks: dict[tuple[int, tuple[int, int]], list[ScheduledLesson]] = defaultdict(list)
+    busy: dict[date, list[Period]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        other = snapshot.assignment_for(lesson.assignment_id)
+        if other is None:
+            continue
+        day = lesson.period.school_date
+        teacher_id = lesson.teacher_id or other.teacher_id
+        if teacher_id == assignment.teacher_id or classes & set(other.class_ids):
+            busy[day].append(lesson.period)
+        for class_id in classes & set(other.class_ids):
+            days[(class_id, day)].append(lesson)
+            weeks[(class_id, iso_week_of(day))].append(lesson)
+    free: dict[date, list[Period]] = defaultdict(list)
+    for period in eligible:
+        day = period.school_date
+        if not any(period.overlaps(other) for other in busy.get(day, ())):
+            free[day].append(period)
+    missing: Counter[int] = Counter()
+    for entry in candidate.unplaced:
+        other = snapshot.assignment_for(entry.assignment_id)
+        for class_id in other.class_ids if other else ():
+            missing[class_id] += entry.minutes
+
+    @cache
+    def fills_day(class_id: int, day: date) -> bool:
+        return missing_hours_fill_day(
+            snapshot, class_id, days[(class_id, day)], free[day], missing[class_id]
+        )
+
+    refusals: Counter[DiagnosisCode] = Counter()
+    for period in (row for rows in free.values() for row in rows):
+        day = period.school_date
+        trial = ScheduledLesson(
+            lesson_id=_TRIAL_LESSON,
+            assignment_id=assignment.assignment_id,
+            period=period,
+            room_id=min(assignment.eligible_room_ids, default=1),
+            credit_minutes=period.duration_minutes,
+            slices=(),
+        )
+        codes = [
+            row.code
+            for class_id in assignment.class_ids
+            for row in (
+                *day_violations(snapshot, class_id, day, [*days[(class_id, day)], trial]),
+                *week_violations(snapshot, class_id, [*weeks[(class_id, iso_week_of(day))], trial]),
+            )
+            # One hour alone is always short: it only refuses a day that the missing hours
+            # cannot fill.
+            if row.code is not ValidationViolationCode.SHORT_DAY or not fills_day(class_id, day)
+        ]
+        if not codes:
+            return None
+        refusals.update(DiagnosisCode(code.value) for code in codes[:1])
+    return refusals.most_common(1)[0][0] if refusals else None
 
 
 def _module_without_active_teacher_diagnosis(assignment: Assignment) -> Diagnosis:
@@ -540,6 +654,7 @@ def diagnose_partial(
         d.scope for d in diagnoses if d.code is DiagnosisCode.INSUFFICIENT_INTERSECTION
     }
     covered_travel_teachers: set[int] = set()
+    covered_rule_classes: set[int] = set()
     causes = unplaced_cause_map(snapshot, candidate, periods, capacity=cap)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -582,6 +697,20 @@ def diagnose_partial(
                         )
                     )
                     covered_classes.add(cid)
+        elif cause in _CLASS_RULE_MESSAGES:
+            for cid in assignment.class_ids:
+                if cid not in covered_rule_classes:
+                    diagnoses.append(
+                        Diagnosis(
+                            code=cause,
+                            evidence_kind=EvidenceKind.ESTIMATE,
+                            message=_CLASS_RULE_MESSAGES[cause],
+                            scope=f"CLASS:{cid}",
+                            affected_class_ids=(cid,),
+                            suggestions=(REVIEW_AVAILABILITY, REVIEW_END_DATE),
+                        )
+                    )
+                    covered_rule_classes.add(cid)
         elif cause is DiagnosisCode.TEACHER_PRESENCE_RULES:
             if assignment.teacher_id not in covered_teachers:
                 diagnoses.append(

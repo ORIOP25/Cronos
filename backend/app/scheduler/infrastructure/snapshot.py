@@ -103,6 +103,7 @@ from app.scheduler.infrastructure.progress import load_open_debt, load_planning_
 from app.scheduler.infrastructure.rule_translation import (
     RuleScope,
     SwappedDays,
+    load_class_hour_rules,
     load_school_rules,
     translate_rules,
 )
@@ -338,6 +339,9 @@ async def load_snapshot(
             assignments=domain_assignments,
             building_on=partial(building_of_class_on, building_days, class_building_ids),
             has_buildings=not legacy_buildings,
+            class_hours=await load_class_hour_rules(
+                db, organization_id, has_buildings=not legacy_buildings
+            ),
         ),
     )
     loaded = await _load_unavailability(

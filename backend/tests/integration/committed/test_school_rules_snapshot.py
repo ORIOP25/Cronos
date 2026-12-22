@@ -13,7 +13,9 @@ from sqlalchemy import select
 from app import models
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.capacity import eligible_periods
+from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.diagnostics import diagnose_protected_availability
+from app.scheduler.domain.rule_primitives import ClassHourRules
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
@@ -53,6 +55,7 @@ pytestmark = pytest.mark.postgresql
 NOW = datetime(2026, 9, 8, 12, 0, tzinfo=UTC)
 PAST, FIRST, SECOND = date(2026, 9, 7), date(2026, 9, 14), date(2026, 9, 15)
 HOLIDAYS = {"starts_on": FIRST, "ends_on": SECOND}
+COMPLETE = SchedulingStrategy.COMPLETE_GENERATION
 
 
 async def _add_rule(db_session, organization_id, targets, *, kind="UNAVAILABLE", **fields):
@@ -849,3 +852,60 @@ async def test_a_day_swap_moves_the_published_lesson_through_update_and_approval
     assert wednesday in _dates(
         (await _load(db_session, seed, now=MOMENT)).snapshot.baseline_lessons
     )
+
+
+async def test_class_hour_rules_reach_the_snapshot_by_building(db_session):
+    seed = await _school(db_session, "class_hours")
+    organization_id = seed.organization.id
+    polo = await _first_building(db_session, organization_id)
+    sede = await _add_building(db_session, organization_id, name="Sede", code="SD")
+    await _active_grid(db_session, organization_id, polo.id, [(0, time(9), time(10))])
+    await _active_grid(db_session, organization_id, sede.id, [(0, time(8, 30), time(9, 30))])
+    seed.class_.building_id = polo.id
+    await db_session.commit()
+    assert (await _load(db_session, seed, strategy=COMPLETE)).snapshot.school_rules is None
+
+    settings = await db_session.scalar(
+        select(models.OrganizationGridSettings).where(
+            models.OrganizationGridSettings.organization_id == organization_id
+        )
+    )
+    if settings is None:
+        settings = models.OrganizationGridSettings(organization_id=organization_id)
+        db_session.add(settings)
+    settings.class_max_day_minutes = 420
+    settings.class_max_week_minutes = 2100
+    settings.short_day_enabled = True
+    db_session.add(
+        models.BuildingLunchTurn(
+            organization_id=organization_id,
+            building_id=sede.id,
+            start_time=time(12, 30),
+            end_time=time(13, 30),
+        )
+    )
+    await db_session.commit()
+
+    hours = (await _load(db_session, seed, strategy=COMPLETE)).snapshot.school_rules.class_hours
+
+    assert hours == ClassHourRules(420, 2100, ShortDay(180, 120, 180), ((sede.id, ((750, 810),)),))
+
+
+async def test_lunch_turns_of_a_single_building_apply_to_classes_without_a_building(db_session):
+    seed = await _school(db_session, "class_hours_one")
+    organization_id = seed.organization.id
+    building = await _first_building(db_session, organization_id)
+    db_session.add(
+        models.BuildingLunchTurn(
+            organization_id=organization_id,
+            building_id=building.id,
+            start_time=time(12, 30),
+            end_time=time(13, 30),
+        )
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, strategy=COMPLETE)).snapshot
+
+    class_building = snapshot.class_building_on(seed.class_.id, snapshot.origin)
+    assert snapshot.school_rules.class_hours.turns_for(class_building) == ((750, 810),)
