@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
@@ -26,6 +25,7 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
+from app.scheduler.domain.role_capacity import union_minutes
 from app.scheduler.domain.teacher_presence import (
     PresenceLesson,
     longest_presence_minutes,
@@ -85,32 +85,33 @@ def _longest_presences(
     result: dict[int, int] = {}
     for teacher_id, rule in rules.items():
         durations = [
-            longest_presence_minutes(rule, hours, lunch_rule=snapshot.lunch_rule)
-            for slots in slots_by_day.values()
-            for hours in _hours_by_building(slots)
+            _longest_on(rule, slots, snapshot.lunch_rule) for slots in slots_by_day.values()
         ]
         for lunch_teacher, day in snapshot.teacher_lunch_days:
             if lunch_teacher != teacher_id:
                 continue
-            for hours in _hours_by_building(slots_by_day.get(day.weekday(), ())):
-                durations.append(
-                    longest_presence_minutes(
-                        rule,
-                        hours,
-                        lunch_rule=snapshot.lunch_rule,
-                        own_lunch=snapshot.teacher_lunch_intervals(teacher_id, day),
-                    )
-                )
+            slots = slots_by_day.get(day.weekday(), ())
+            if slots:
+                own_lunch = snapshot.teacher_lunch_intervals(teacher_id, day)
+                durations.append(_longest_on(rule, slots, snapshot.lunch_rule, own_lunch))
         result[teacher_id] = max(durations, default=0)
     return result
 
 
-def _hours_by_building(slots: Sequence[GridSlot]) -> Iterable[list[tuple[int, int]]]:
-    """One presence cannot add up the hours of two buildings' grids."""
-    hours: dict[int | None, list[tuple[int, int]]] = defaultdict(list)
-    for slot in slots:
-        hours[slot.building_id].append(_grid_interval(slot))
-    return hours.values()
+def _longest_on(
+    rule: TeacherPresenceRule,
+    slots: Sequence[GridSlot],
+    lunch_rule: LunchRule | None,
+    own_lunch: Sequence[tuple[int, int]] = (),
+) -> int:
+    """An upper bound of one presence on these weekday slots.
+
+    Two buildings may add up to one presence, so their shared time counts once.
+    """
+    hours = [_grid_interval(slot) for slot in slots]
+    if len({slot.building_id for slot in slots}) > 1:
+        return union_minutes(hours)
+    return longest_presence_minutes(rule, hours, lunch_rule=lunch_rule, own_lunch=own_lunch)
 
 
 def _presence_left_fits(left: int, rule: TeacherPresenceRule, longest: int) -> bool:

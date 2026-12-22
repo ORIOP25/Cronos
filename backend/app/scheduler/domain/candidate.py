@@ -548,6 +548,7 @@ class LessonInterval(tuple):
     """(start, end) local minutes of a booked lesson that remembers its building.
 
     It equals and hashes as the plain pair, so slot matching ignores the building.
+    Rebuilding it as ``(start, end)`` loses the building.
     """
 
     building_id: int | None

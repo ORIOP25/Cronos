@@ -635,13 +635,25 @@ class _ConstructionPass:
         for slot in slots:
             by_building.setdefault(slot.building_id, []).append(slot)
         # The neighbour of a slot is the previous one of its own building.
+        self.several_buildings = len(by_building) > 1
         self.preceding_ends = {
-            (right.day_of_week, right.start_local, right.end_local): left.end_local.hour * 60
-            + left.end_local.minute
+            (
+                right.building_id if self.several_buildings else None,
+                right.day_of_week,
+                right.start_local,
+                right.end_local,
+            ): left.end_local.hour * 60 + left.end_local.minute
             for rows in by_building.values()
             for left, right in zip(rows, rows[1:], strict=False)
             if left.day_of_week == right.day_of_week and left.end_local <= right.start_local
         }
+
+    def preceding_end(self, period: Period) -> int | None:
+        # Periods of a one-building school carry no building.
+        building_id = period.building_id if self.several_buildings else None
+        return self.preceding_ends.get(
+            (building_id, period.school_date.weekday(), period.start_local, period.end_local)
+        )
 
     def initialize_progress(self):
         self.assignments = {row.assignment_id: row for row in self.snapshot.assignments}
@@ -1178,9 +1190,7 @@ class _ConstructionPass:
         ]
         if not active:
             return None
-        preceding_end = self.preceding_ends.get(
-            (period.school_date.weekday(), period.start_local, period.end_local)
-        )
+        preceding_end = self.preceding_end(period)
         signature = (period.school_date.weekday(), period.start_local, period.end_local)
         options = []
         scores = {} if self.weights is not None else None

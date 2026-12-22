@@ -27,7 +27,12 @@ from app.scheduler.domain.priority_metrics import measure_priority_metrics
 from app.scheduler.domain.priority_value import _gap_minutes, _gap_option_measure, _local_interval
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.quality import measure_initial_quality
-from app.scheduler.infrastructure.construction_support import _longest_presences, _slots_by_day
+from app.scheduler.infrastructure.construction_support import (
+    _longest_presences,
+    _presence_left_fits,
+    _slots_by_day,
+)
+from app.scheduler.infrastructure.constructive import _ConstructionPass
 from app.scheduler.infrastructure.placement_model import (
     _add_presence_segment,
     _resource_gap_terms,
@@ -290,7 +295,7 @@ def test_exact_model_with_both_buildings_never_offers_a_rejected_day(blocked_hou
     assert (0 if outcome.candidate is None else len(outcome.candidate.lessons)) == placed
 
 
-def test_longest_presence_does_not_add_up_two_buildings() -> None:
+def test_longest_presence_counts_the_time_two_buildings_share_once() -> None:
     snapshot = _school({1: [540, 600, 660], 2: [540, 600]}, minutes={1: 120, 2: 120}, max_gap=600)
 
     longest = _longest_presences(
@@ -335,3 +340,27 @@ def test_a_morning_presence_counts_the_hours_of_the_afternoons_building(max_gap,
     )
 
     assert (cp_model.CpSolver().Solve(model) == cp_model.OPTIMAL) is accepted
+
+
+def test_a_presence_may_need_the_hours_of_both_buildings() -> None:
+    snapshot = _school({1: [540, 600], 2: [690, 840]}, minutes={1: 120, 2: 120}, max_gap=600)
+    rule = TeacherPresenceRule(TEACHER, False, 180, 600)
+
+    longest = _longest_presences(snapshot, {TEACHER: rule}, _slots_by_day(snapshot))
+
+    assert _presence_left_fits(180, rule, longest[TEACHER])
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_the_preceding_hour_is_the_one_of_the_same_building(order) -> None:
+    """Both buildings teach at 9:00, after an hour that ends at 8:50 in 1 and at 8:00 in 2."""
+    grids = {1: [470, 540], 2: [420, 540]}
+    snapshot = _school({b: grids[b] for b in order}, minutes={1: 60, 2: 60})
+    construction = SimpleNamespace(snapshot=snapshot, periods=())
+
+    _ConstructionPass.initialize_calendar(construction)
+    ends = [
+        _ConstructionPass.preceding_end(construction, _period(540, building)) for building in (1, 2)
+    ]
+
+    assert ends == [530, 480]
