@@ -159,13 +159,16 @@ def _idle_teachers(shape: BuildingsPilotShape, candidate) -> set[int]:
 
 
 def _class_capacity_minutes(shape: BuildingsPilotShape) -> dict[int, int]:
-    """Minutes each class could receive: its school days, 420 a day and 2100 an ISO week."""
+    """Minutes each class may receive: 420 a school day and 2100 an ISO week.
+
+    Only up to the preferred end: no class of the shape is authorised to go past it.
+    """
     snapshot = shape.snapshot
     capacity = {}
     for class_id, building_id in snapshot.class_building_ids.items():
         week_days: dict[tuple[int, int], int] = defaultdict(int)
         for day in {p.school_date for p in shape.periods if p.building_id == building_id}:
-            if not snapshot.blocked_on(class_id, day):
+            if day <= snapshot.preferred_end_date and not snapshot.blocked_on(class_id, day):
                 week_days[day.isocalendar()[:2]] += 1
         capacity[class_id] = sum(min(2100, 420 * days) for days in week_days.values())
     return capacity
