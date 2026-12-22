@@ -87,6 +87,10 @@ async function expectFits(page, testInfo, name) {
   for (const width of [375, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    // A fixed dialog never widens the document: measure inside it too.
+    for (const body of await page.locator('.modal.show .modal-body').all()) {
+      expect(await body.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    }
     await page.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`) })
   }
   await page.setViewportSize({ width: 1280, height: 720 })

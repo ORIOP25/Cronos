@@ -54,6 +54,10 @@ function setupApi({ rules = RULES, fail = false } = {}) {
       writes.push({ created: await request.json() })
       return HttpResponse.json(rule(), { status: 201 })
     }),
+    http.delete('*/api/v1/school-rules/:id', ({ params }) => {
+      writes.push({ removed: Number(params.id) })
+      return HttpResponse.json({ ok: true })
+    }),
   )
   return writes
 }
@@ -125,6 +129,32 @@ describe('SchoolRules page', () => {
       params: {},
       targets: [{ kind: 'teacher', id: 1, role: 'INCLUDE' }],
     })
+  })
+
+  it('names the current tab and shows the time state only where it makes sense', async () => {
+    setupApi({ rules: [rule(), rule({ id: 2, sentence: 'Regra desligada', status: 'OFF', effective_status: 'OFF' })] })
+    renderWithProviders(<SchoolRules />)
+    await screen.findByText('Regra em vigor')
+    expect(screen.getByRole('tab', { name: 'Atuais' })).toHaveAttribute('aria-selected', 'true')
+    expect(rows()[0]).toHaveTextContent('Em vigor')
+    expect(within(rows()[1]).queryByText('Em vigor')).not.toBeInTheDocument()
+  })
+
+  it('removes a rule only after confirmation, in a named dialog', async () => {
+    const writes = setupApi({ rules: [rule()] })
+    renderWithProviders(<SchoolRules />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remover: Regra em vigor' }))
+    expect(writes).toEqual([])
+    const dialog = await screen.findByRole('dialog', { name: 'Remover regra' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remover' }))
+    await waitFor(() => expect(writes).toEqual([{ removed: 1 }]))
+  })
+
+  it('gives the editor dialog an accessible name', async () => {
+    setupApi()
+    renderWithProviders(<SchoolRules />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }))
+    expect(await screen.findByRole('dialog', { name: 'Nova regra' })).toBeInTheDocument()
   })
 
   it('shows the error state with a retry', async () => {

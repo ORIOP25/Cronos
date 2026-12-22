@@ -6,14 +6,19 @@ import { renderWithProviders } from './testUtils'
 import { server } from './msw.setup'
 import RuleForm from '../features/schoolRules/RuleForm'
 
+const TEACHERS = [
+  { id: 1, name: 'Ana Silva' },
+  { id: 2, name: 'Rui Costa' },
+  { id: 3, name: 'Saiu da Escola', is_active: false },
+]
 const LISTS = {
-  teachers: [{ id: 1, name: 'Ana Silva' }, { id: 2, name: 'Rui Costa' }],
-  classes: [{ id: 10, name: '10.º A' }, { id: 11, name: '10.º B' }],
-  subjects: [{ id: 20, name: 'Matemática' }],
-  buildings: [
+  teachers: { data: TEACHERS },
+  classes: { data: [{ id: 10, name: '10.º A' }, { id: 11, name: '10.º B' }] },
+  subjects: { data: [{ id: 20, name: 'Matemática' }] },
+  buildings: { data: [
     { id: 30, name: 'Sede', has_own_grid: true },
     { id: 31, name: 'Polo', has_own_grid: false },
-  ],
+  ] },
 }
 const PREVIEW = { sentence: 'Ana Silva não está disponível em todos os dias', affected_lessons: 0, conflicts: [] }
 
@@ -29,6 +34,10 @@ function setupApi(preview = () => HttpResponse.json(PREVIEW)) {
     http.post('*/api/v1/school-rules', async ({ request }) => {
       writes.push(await request.json())
       return HttpResponse.json({ id: 1 }, { status: 201 })
+    }),
+    http.put('*/api/v1/school-rules/:id', async ({ request }) => {
+      writes.push(await request.json())
+      return HttpResponse.json({ id: 7 })
     }),
   )
   return { previews, writes }
@@ -266,15 +275,176 @@ describe('RuleForm preview', () => {
     expect(screen.queryByText(/^9 aulas/)).not.toBeInTheDocument()
   })
 
-  it('says it could not check and still saves', async () => {
-    const api = setupApi(() => HttpResponse.json(
+  it('says it could not check after a server failure and still saves', async () => {
+    const api = setupApi(() => HttpResponse.json({}, { status: 503 }))
+    renderForm()
+    fill()
+    expect(await screen.findByText(/Não foi possível verificar o efeito da regra\. Pode guardar na mesma\./)).toBeInTheDocument()
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+  })
+
+  it('shows only the message of the server when the rule is refused', async () => {
+    setupApi(() => HttpResponse.json(
       { detail: { code: 'SCHOOL_RULE_NEVER_IN_FORCE', message: 'A regra nunca se aplica.' } },
       { status: 422 },
     ))
     renderForm()
     fill()
-    expect(await screen.findByText(/Não foi possível verificar o efeito da regra/)).toHaveTextContent('A regra nunca se aplica.')
-    save()
+    expect(await screen.findByText('A regra nunca se aplica.')).toBeInTheDocument()
+    expect(screen.queryByText(/Pode guardar na mesma/)).not.toBeInTheDocument()
+  })
+})
+
+const teacher = (id = 1, over) => ({ kind: 'teacher', id, role: 'INCLUDE', name: 'Ana Silva', archived: false, ...over })
+const target = (kind, id, over) => ({ kind, id, role: 'INCLUDE', name: `${kind} ${id}`, archived: false, ...over })
+const stored = (over) => ({
+  id: 7,
+  kind: 'UNAVAILABLE',
+  status: 'ACTIVE',
+  effective_status: 'ACTIVE',
+  state: 'IN_FORCE',
+  starts_on: null,
+  ends_on: null,
+  weekdays: [],
+  dates: [],
+  repeat_weeks: 1,
+  repeat_anchor: null,
+  start_time: null,
+  end_time: null,
+  params: {},
+  targets: [teacher()],
+  target_count: 1,
+  sentence: 'Frase original',
+  ...over,
+})
+const submit = (name = 'Guardar alterações') => fireEvent.click(screen.getByRole('button', { name }))
+const CONFIRM = 'Confirmo a quem se aplica'
+
+describe('RuleForm never widens a rule in silence', () => {
+  it.each([
+    ['teacher A only in class B, B gone', stored({ target_count: 2 })],
+    ['a subject rule without its teacher', stored({ kind: 'NO_LESSONS', targets: [target('subject', 20)], target_count: 2 })],
+    ['a lost building', stored({ target_count: 2 })],
+  ])('asks who it applies to before saving: %s', async (_, rule) => {
+    const api = setupApi()
+    renderForm({ rule })
+    expect(screen.getByText(/«Frase original»/)).toBeInTheDocument()
+    submit()
+    expect(screen.getByText('Confirme a quem se aplica a regra.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+    check(CONFIRM)
+    submit()
     await waitFor(() => expect(api.writes).toHaveLength(1))
+  })
+
+  it('leaves the teacher empty when the teacher was lost, never a rule for the whole class', async () => {
+    const api = setupApi()
+    renderForm({ rule: stored({ targets: [target('class', 11)], target_count: 2 }) })
+    expect(screen.getByRole('radio', { name: 'Professor' })).toBeChecked()
+    check(CONFIRM)
+    submit()
+    expect(screen.getByText('Escolha pelo menos um professor.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it('asks before copying a rule that has an archived target', async () => {
+    const api = setupApi()
+    renderForm({ isCopy: true, rule: stored({ targets: [teacher(), target('building', 31, { archived: true })], target_count: 2 }) })
+    submit('Criar regra')
+    expect(api.writes).toHaveLength(0)
+    expect(screen.getByText('Confirme a quem se aplica a regra.')).toBeInTheDocument()
+  })
+
+  it('requires the teacher when the copy drops an archived one', async () => {
+    const api = setupApi()
+    renderForm({ isCopy: true, rule: stored({ targets: [teacher(3, { archived: true }), target('class', 11)], target_count: 2 }) })
+    expect(screen.getByRole('radio', { name: 'Professor' })).toBeChecked()
+    check(CONFIRM)
+    submit('Criar regra')
+    expect(screen.getByText('Escolha pelo menos um professor.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it('offers only active teachers, keeping those the edited rule already has', () => {
+    setupApi()
+    renderForm({ rule: stored() })
+    expect(screen.queryByRole('checkbox', { name: /Saiu da Escola/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('RuleForm editing and copying', () => {
+  it('previews with the rule id, keeps an off rule off and the hours as typed', async () => {
+    const api = setupApi()
+    renderForm({ rule: stored({ status: 'OFF', effective_status: 'OFF', start_time: '09:00:00', end_time: '10:00:00' }) })
+    // Earlier renders can still deliver their preview here: look for the one of this off rule.
+    await waitFor(() => expect(api.previews).toContainEqual(expect.objectContaining({ rule_id: 7, status: 'OFF' })))
+    submit()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toMatchObject({ status: 'OFF', start_time: '09:00', end_time: '10:00' })
+  })
+
+  it.each([
+    ['a period', { starts_on: '2020-01-01', ends_on: '2020-01-31' }],
+    ['weekdays in a period', { starts_on: '2020-01-01', ends_on: '2020-01-31', weekdays: [0] }],
+    ['loose dates', { dates: ['2020-01-07'] }],
+  ])('copies an ended rule without its dates, which become required: %s', (_, when) => {
+    const api = setupApi()
+    renderForm({ isCopy: true, rule: stored({ state: 'ENDED', ...when }) })
+    expect(screen.queryByDisplayValue(/2020/)).not.toBeInTheDocument()
+    submit('Criar regra')
+    expect(screen.getByText(/Indique (a data de início ou a data de fim|pelo menos uma data)\./)).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it('says a copy of an off rule is active and keeps "to confirm" in a copy', () => {
+    setupApi()
+    const { unmount } = renderForm({ isCopy: true, rule: stored({ status: 'OFF', effective_status: 'OFF' }) })
+    expect(screen.getByText('A cópia fica ativa.')).toBeInTheDocument()
+    unmount()
+    renderForm({ isCopy: true, rule: stored({ status: 'TO_CONFIRM', effective_status: 'TO_CONFIRM' }) })
+    expect(screen.getByRole('checkbox', { name: 'Por confirmar (não se aplica até ser confirmada)' })).toBeChecked()
+  })
+
+  it('opens "only A and B, except B" as only A', () => {
+    setupApi()
+    renderForm({ rule: stored({ targets: [teacher(), target('class', 10), target('class', 11), target('class', 11, { role: 'EXCEPT' })], target_count: 4 }) })
+    expect(screen.getByRole('checkbox', { name: '10.º A' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '10.º B' })).not.toBeChecked()
+  })
+
+  it('sends loose dates once each and in order', async () => {
+    const api = setupApi()
+    renderForm({ rule: stored({ dates: ['2030-09-11', '2030-09-09', '2030-09-11'] }) })
+    submit()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0].dates).toEqual(['2030-09-09', '2030-09-11'])
+  })
+})
+
+describe('RuleForm lists', () => {
+  it('does not call targets archived while the lists load', () => {
+    setupApi()
+    renderForm({ rule: stored(), teachers: { isLoading: true } })
+    expect(screen.queryByText(/arquivado/)).not.toBeInTheDocument()
+    expect(screen.getByText('A carregar…')).toBeInTheDocument()
+  })
+
+  it('offers a retry when a list fails', () => {
+    setupApi()
+    const refetch = vi.fn()
+    renderForm({ rule: stored(), teachers: { isError: true, refetch } })
+    expect(screen.queryByText('Sem registos.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
+    expect(refetch).toHaveBeenCalled()
+  })
+
+  it('filters a long list by name', () => {
+    setupApi()
+    const many = Array.from({ length: 12 }, (_, index) => ({ id: index + 1, name: `Professor ${index + 1}` }))
+    renderForm({ teachers: { data: [...many, { id: 99, name: 'Zélia' }] } })
+    choose('Tipo de regra', 'UNAVAILABLE')
+    fireEvent.change(screen.getByLabelText('Filtrar professores'), { target: { value: 'zelia' } })
+    expect(screen.getAllByRole('checkbox', { name: /Professor|Zélia/ })).toHaveLength(1)
   })
 })

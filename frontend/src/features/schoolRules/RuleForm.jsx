@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { CButton, CCol, CFormCheck, CFormSelect, CRow, CSpinner } from '@coreui/react'
+import { CButton, CCol, CFormCheck, CFormInput, CFormSelect, CRow, CSpinner } from '@coreui/react'
 import FeedbackBanner from '../../components/FeedbackBanner'
 import PortugueseDateInput from '../../components/PortugueseDateInput'
 import { TimeField } from '../../components/TimeField'
@@ -8,7 +8,17 @@ import { useAttemptScope } from '../../hooks/useAttemptScope'
 import { TXT } from '../../utils/terminology'
 import { useRulePreview, useSaveRule } from './data'
 import { getRuleErrorMessage } from './errors'
-import { emptyForm, formFromRule, KIND_LABELS, ruleBody, validateForm, WEEKDAY_LABELS } from './ruleModel'
+import {
+  emptyForm,
+  formForCopy,
+  formFromRule,
+  KIND_LABELS,
+  lostTarget,
+  needsPeopleConfirmation,
+  ruleBody,
+  validateForm,
+  WEEKDAY_LABELS,
+} from './ruleModel'
 
 const PREVIEW_DELAY_MS = 400
 const CLASS_SCOPES = [
@@ -24,20 +34,25 @@ const WHEN_OPTIONS = [
   ['fortnight', 'De 15 em 15 dias'],
 ]
 
-/** The archived records a rule already has stay listed, so editing keeps them. */
-function options(records, rule, kind) {
-  const current = records.filter((record) => !record.is_archived)
+const FILTER_FROM = 9
+const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
+
+/** Active records by name, plus those the edited rule already has, so editing keeps them. */
+function options(list, rule, kind) {
+  // Without the list nothing can be called archived.
+  if (!list.data) return []
+  const current = list.data
+    .filter((record) => !record.is_archived && record.is_active !== false)
+    .sort((left, right) => left.name.localeCompare(right.name, 'pt-PT'))
   const kept = (rule?.targets ?? [])
     .filter((target) => target.kind === kind && !current.some((record) => record.id === target.id))
     .map((target) => ({ id: target.id, name: `${target.name} (arquivado)` }))
   return [...current, ...kept]
 }
 
-/** A copy is a new rule, and a new rule cannot point at archived records. */
 function initialForm(rule, isCopy) {
   if (!rule) return emptyForm()
-  if (!isCopy) return formFromRule(rule)
-  return formFromRule({ ...rule, targets: rule.targets.filter((target) => !target.archived) })
+  return isCopy ? formForCopy(rule) : formFromRule(rule)
 }
 
 function useDebounced(value, delay) {
@@ -49,14 +64,39 @@ function useDebounced(value, delay) {
   return debounced
 }
 
-function CheckList({ legend, items, selected, onChange, disabled }) {
+function CheckList({ legend, items, selected, onChange, disabled, list }) {
   const id = useId()
-  return (
-    <fieldset className="border rounded p-2 mt-3">
-      <legend className="fs-6 fw-semibold float-none w-auto px-2 mb-1">{legend}</legend>
-      {items.length === 0 ? <span className="small text-body-secondary">Sem registos.</span> : (
+  const [filter, setFilter] = useState('')
+  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
+  let content
+  if (list?.isError) {
+    content = (
+      <FeedbackBanner
+        tone="warning"
+        action={<CButton type="button" color="link" className="p-0" onClick={() => list.refetch()}>Tentar novamente</CButton>}
+      >
+        Não foi possível carregar a lista.
+      </FeedbackBanner>
+    )
+  } else if (list?.isLoading) {
+    content = <span className="small text-body-secondary" role="status">A carregar…</span>
+  } else if (items.length === 0) {
+    content = <span className="small text-body-secondary">Sem registos.</span>
+  } else {
+    content = (
+      <>
+        {items.length >= FILTER_FROM && (
+          <CFormInput
+            type="search"
+            className="mb-2"
+            aria-label={`Filtrar ${legend.split(' (')[0].toLocaleLowerCase('pt-PT')}`}
+            placeholder="Procurar por nome"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+        )}
         <div className="d-flex flex-wrap gap-3 overflow-auto" style={{ maxHeight: '12rem' }}>
-          {items.map((item) => (
+          {shown.map((item) => (
             <CFormCheck
               key={item.id}
               id={`${id}-${item.id}`}
@@ -69,7 +109,13 @@ function CheckList({ legend, items, selected, onChange, disabled }) {
             />
           ))}
         </div>
-      )}
+      </>
+    )
+  }
+  return (
+    <fieldset className="border rounded p-2 mt-3">
+      <legend className="fs-6 fw-semibold float-none w-auto px-2 mb-1">{legend}</legend>
+      {content}
     </fieldset>
   )
 }
@@ -94,6 +140,14 @@ function lessonsText(count) {
   return `${lessons} contra esta regra. Nada muda até atualizar o horário.`
 }
 
+/** Only a missing answer or a server failure leaves the effect unknown; a refusal is final. */
+function previewError(error) {
+  const status = error.response?.status
+  const message = getRuleErrorMessage(error, 'Não foi possível verificar o efeito da regra.')
+  if (status && status < 500) return message
+  return `Não foi possível verificar o efeito da regra. Pode guardar na mesma. ${message}`
+}
+
 function Preview({ body, settled, query }) {
   if (!body) return null
   let content
@@ -102,7 +156,7 @@ function Preview({ body, settled, query }) {
   } else if (query.isError) {
     content = (
       <FeedbackBanner tone="warning">
-        {`Não foi possível verificar o efeito da regra. Pode guardar na mesma. ${getRuleErrorMessage(query.error, '')}`}
+        {previewError(query.error)}
       </FeedbackBanner>
     )
   } else if (query.data) {
@@ -137,10 +191,10 @@ function Preview({ body, settled, query }) {
 export default function RuleForm({
   rule = null,
   isCopy = false,
-  teachers = [],
-  classes = [],
-  subjects = [],
-  buildings = [],
+  teachers = {},
+  classes = {},
+  subjects = {},
+  buildings = {},
   onSaved,
   onCancel,
 }) {
@@ -148,11 +202,13 @@ export default function RuleForm({
   const editing = rule && !isCopy ? rule : null
   const [form, setForm] = useState(() => initialForm(rule, isCopy))
   const [submitted, setSubmitted] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
   const [saveError, setSaveError] = useState('')
   const save = useSaveRule()
   const attemptScope = useAttemptScope()
 
-  const errors = validateForm(form)
+  const mustConfirm = needsPeopleConfirmation(rule, isCopy)
+  const errors = validateForm(form, { datesRequired: isCopy && rule?.state === 'ENDED' })
   const shown = submitted ? errors : {}
   const valid = Object.keys(errors).length === 0
   const body = valid ? ruleBody(form, editing?.status) : null
@@ -167,7 +223,7 @@ export default function RuleForm({
     setForm((current) => ({ ...current, [field]: value }))
   }
   const fromEvent = (field) => (event) => set(field)(event.target.value)
-  // Switching type or "who" drops the people chosen for the other one.
+  // Switching type drops everything chosen for the other one.
   const restart = (changes) => {
     setSubmitted(false)
     setSaveError('')
@@ -177,7 +233,7 @@ export default function RuleForm({
   const submit = async (event) => {
     event.preventDefault()
     setSubmitted(true)
-    if (!body || busy) return
+    if (!body || busy || (mustConfirm && !confirmed)) return
     const attempt = attemptScope.capture()
     try {
       await save.mutateAsync({ id: editing?.id, body })
@@ -190,8 +246,12 @@ export default function RuleForm({
     }
   }
 
+  const changeWho = (who) => {
+    setSubmitted(false)
+    setForm((current) => ({ ...current, who, teacherIds: [], classIds: [], classScope: 'ALL' }))
+  }
   const list = (field, legend, records, kind) => (
-    <CheckList legend={legend} items={options(records, editing, kind)} selected={form[field]} onChange={set(field)} disabled={busy} />
+    <CheckList legend={legend} list={records} items={options(records, editing, kind)} selected={form[field]} onChange={set(field)} disabled={busy} />
   )
   const classScope = (
     <>
@@ -205,9 +265,10 @@ export default function RuleForm({
       {form.classScope !== 'ALL' && list('classIds', 'Turmas', classes, 'class')}
     </>
   )
-  const buildingList = buildings.length >= 2 && list('buildingIds', 'Edifícios (nenhum marcado: todos)', buildings, 'building')
+  const hasBuildings = (buildings.data?.length ?? 0) >= 2
+  const buildingList = (hasBuildings || buildings.isError) && list('buildingIds', 'Edifícios (nenhum marcado: todos)', buildings, 'building')
   // Only a building with its own grid has marks of its own to swap.
-  const swapBuildings = buildings.filter((building) => building.has_own_grid !== false)
+  const swapBuildings = (buildings.data ?? []).filter((building) => building.has_own_grid !== false)
 
   return (
     <form onSubmit={submit} noValidate>
@@ -223,6 +284,26 @@ export default function RuleForm({
       </CFormSelect>
       <FieldError message={shown.kind} />
 
+      {isCopy && rule.status === 'OFF' && <p className="small text-body-secondary mt-2 mb-0">A cópia fica ativa.</p>}
+      {mustConfirm && (
+        <div className="mt-3">
+          <FeedbackBanner tone="warning">
+            {lostTarget(rule)
+              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`
+              : `A cópia deixa de fora destinatários arquivados: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`}
+          </FeedbackBanner>
+          <CFormCheck
+            className="mt-2"
+            id={`${id}-people`}
+            label="Confirmo a quem se aplica"
+            checked={confirmed}
+            disabled={busy}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          <FieldError message={submitted && !confirmed ? 'Confirme a quem se aplica a regra.' : ''} />
+        </div>
+      )}
+
       {form.kind === 'UNAVAILABLE' && (
         <>
           <fieldset className="mt-3">
@@ -237,7 +318,7 @@ export default function RuleForm({
                 label={label}
                 checked={form.who === value}
                 disabled={busy}
-                onChange={() => restart({ kind: form.kind, who: value })}
+                onChange={() => changeWho(value)}
               />
             ))}
           </fieldset>
@@ -261,7 +342,7 @@ export default function RuleForm({
         <>
           {list('teacherIds', 'Professores', teachers, 'teacher')}
           <CRow className="g-3 mt-0">
-            {buildings.length >= 2 && (
+            {hasBuildings && (
               <CCol sm={6} md={4}>
                 <CFormSelect
                   id={`${id}-building`}

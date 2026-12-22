@@ -46,7 +46,9 @@ export function formFromRule(rule) {
   const teacherIds = targetIds(rule, 'teacher')
   const included = targetIds(rule, 'class')
   const excepted = targetIds(rule, 'class', 'EXCEPT')
-  const classesAreWho = rule.kind === 'UNAVAILABLE' && teacherIds.length === 0 && included.length > 0
+  // A lost target may have been the teacher: never read the classes left as the subject of the rule.
+  const classesAreWho = rule.kind === 'UNAVAILABLE' && !lostTarget(rule)
+    && teacherIds.length === 0 && included.length > 0
   const scope = included.length ? 'ONLY' : excepted.length ? 'EXCEPT' : 'ALL'
   return {
     ...emptyForm(),
@@ -54,7 +56,7 @@ export function formFromRule(rule) {
     who: classesAreWho ? 'class' : 'teacher',
     teacherIds,
     classScope: classesAreWho ? 'ALL' : scope,
-    classIds: classesAreWho || included.length ? included : excepted,
+    classIds: included.length ? included.filter((id) => !excepted.includes(id)) : excepted,
     subjectIds: targetIds(rule, 'subject'),
     buildingIds: targetIds(rule, 'building'),
     when: whenOf(rule),
@@ -68,6 +70,28 @@ export function formFromRule(rule) {
     fromDate: rule.params?.from_date ?? '',
     toDate: rule.params?.to_date ?? '',
     toConfirm: rule.status === 'TO_CONFIRM',
+  }
+}
+
+/** Saving could apply the rule to more people than the original: someone has to say who (F4-R47). */
+export const needsPeopleConfirmation = (rule, isCopy) => Boolean(rule)
+  && (lostTarget(rule) || (isCopy && rule.targets.some((target) => target.archived)))
+
+/** A new rule cannot point at archived records, and an ended one needs new dates. */
+export function formForCopy(rule) {
+  const form = formFromRule(rule)
+  const archived = (kind) => new Set(rule.targets
+    .filter((target) => target.kind === kind && target.archived)
+    .map((target) => target.id))
+  const kept = (ids, kind) => ids.filter((id) => !archived(kind).has(id))
+  const ended = rule.state === 'ENDED'
+  return {
+    ...form,
+    teacherIds: kept(form.teacherIds, 'teacher'),
+    classIds: kept(form.classIds, 'class'),
+    subjectIds: kept(form.subjectIds, 'subject'),
+    buildingIds: kept(form.buildingIds, 'building'),
+    ...(ended && { startsOn: '', endsOn: '', dates: [''], anchor: '', fromDate: '', toDate: '' }),
   }
 }
 
@@ -114,7 +138,7 @@ function whenBody(form) {
     end_time: normalizeTimeOfDay(form.endTime) || null,
   }
   if (form.when === 'always') return { ...empty, ...times }
-  if (form.when === 'dates') return { ...empty, ...times, dates: form.dates.filter(Boolean) }
+  if (form.when === 'dates') return { ...empty, ...times, dates: [...new Set(form.dates.filter(Boolean))].sort() }
   return {
     ...empty,
     ...times,
@@ -153,12 +177,13 @@ function targetError(form) {
   return ''
 }
 
-function whenError(form) {
+function whenError(form, datesRequired) {
   if (form.kind === 'SWAP_DAY') {
     if (!form.fromDate || !form.toDate) return 'Indique os dois dias.'
     return form.fromDate === form.toDate ? 'Os dois dias têm de ser diferentes.' : ''
   }
-  if (form.when === 'range' && !form.startsOn && !form.endsOn) return 'Indique a data de início ou a data de fim.'
+  const needsPeriod = form.when === 'range' || (datesRequired && ['weekdays', 'fortnight'].includes(form.when))
+  if (needsPeriod && !form.startsOn && !form.endsOn) return 'Indique a data de início ou a data de fim.'
   if (form.when === 'weekdays' && !form.weekdays.length) return 'Escolha pelo menos um dia da semana.'
   if (form.when === 'dates' && !form.dates.some(Boolean)) return 'Indique pelo menos uma data.'
   if (form.when === 'fortnight' && !form.anchor) return 'Indique a data de início da quinzena.'
@@ -176,10 +201,10 @@ function timeError(form) {
 }
 
 /** Mirrors the server rules that need no school data; only the fields with a problem. */
-export function validateForm(form) {
+export function validateForm(form, { datesRequired = false } = {}) {
   if (!form.kind) return { kind: 'Escolha o tipo de regra.' }
   return Object.fromEntries(
-    Object.entries({ targets: targetError(form), when: whenError(form), time: timeError(form) })
+    Object.entries({ targets: targetError(form), when: whenError(form, datesRequired), time: timeError(form) })
       .filter(([, message]) => message),
   )
 }

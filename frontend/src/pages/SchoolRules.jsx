@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { CButton, CCol, CFormInput, CFormSelect, CModal, CModalBody, CModalHeader, CModalTitle, CNav, CNavItem, CNavLink, CRow } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
@@ -28,7 +28,6 @@ const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, ''
 const toConfirmFirst = (left, right) => (
   Number(right.effective_status === 'TO_CONFIRM') - Number(left.effective_status === 'TO_CONFIRM')
 )
-const byName = (records = []) => [...records].sort((left, right) => left.name.localeCompare(right.name, 'pt-PT'))
 
 function noticeText(count) {
   return count === 1
@@ -45,6 +44,7 @@ const SchoolRules = () => {
   const setStatus = useSetRuleStatus()
   const remove = useDeleteRule()
   const attemptScope = useAttemptScope()
+  const editorTitleId = useId()
 
   const [history, setHistory] = useState(false)
   const [filter, setFilter] = useState('')
@@ -139,7 +139,7 @@ const SchoolRules = () => {
       {toConfirm > 0 && <div className="mb-3"><FeedbackBanner tone="warning">{noticeText(toConfirm)}</FeedbackBanner></div>}
 
       <CNav variant="underline" role="tablist" className="mb-3">
-        {[[false, 'Ativas'], [true, 'Histórico']].map(([value, label]) => (
+        {[[false, 'Atuais'], [true, 'Histórico']].map(([value, label]) => (
           <CNavItem key={label}>
             <CNavLink as="button" type="button" role="tab" aria-selected={history === value} active={history === value} onClick={() => setHistory(value)}>
               {label}
@@ -168,19 +168,19 @@ const SchoolRules = () => {
 
       {content}
 
-      <CModal visible={editor !== null} onClose={() => setEditor(null)} size="lg" backdrop="static" scrollable>
+      <CModal aria-labelledby={editorTitleId} visible={editor !== null} onClose={() => setEditor(null)} size="lg" backdrop="static" scrollable>
         <CModalHeader>
-          <CModalTitle>{editorTitle}</CModalTitle>
+          <CModalTitle id={editorTitleId}>{editorTitle}</CModalTitle>
         </CModalHeader>
         <CModalBody>
           {editor && (
             <RuleForm
               rule={editor.rule}
               isCopy={editor.isCopy}
-              teachers={byName(teachers.data)}
-              classes={byName(classes.data)}
-              subjects={byName(subjects.data)}
-              buildings={buildings.data ?? []}
+              teachers={teachers}
+              classes={classes}
+              subjects={subjects}
+              buildings={buildings}
               onSaved={() => setEditor(null)}
               onCancel={() => setEditor(null)}
             />

@@ -29,7 +29,7 @@ export default function RuleRow({ rule, disabled, onEdit, onCopy, onStatus, onDe
       <p className="fw-semibold mb-1">{rule.sentence}</p>
       <div className="d-flex flex-wrap align-items-center gap-2 small text-body-secondary">
         <CBadge color={color}>{label}</CBadge>
-        <span>{STATE_LABELS[rule.state]}</span>
+        {(rule.effective_status === 'ACTIVE' || rule.state === 'ENDED') && <span>{STATE_LABELS[rule.state]}</span>}
         <span>{createdText(rule)}</span>
       </div>
       {lostTarget(rule) && (
