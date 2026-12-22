@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { createTestQueryClient, renderWithProviders } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -208,5 +208,52 @@ describe('SchoolConfig class hours', () => {
       ...EMPTY,
       lunch_turns: [{ building_id: 2, turns: [{ start_time: '12:00:00', end_time: '13:00:00' }] }],
     }))
+  })
+
+  it('refreshes the progression report after saving', async () => {
+    const queryClient = createTestQueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    renderWithProviders(<SchoolConfig />, { queryClient })
+    fireEvent.click(screen.getByRole('tab', { name: 'Horas das turmas' }))
+    type(await screen.findByLabelText(DAY), '7')
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(JSON.stringify(invalidate.mock.calls)).toContain('progression'))
+  })
+
+  it('treats text that is not a number as an error, not as no limit', async () => {
+    settings = { ...EMPTY, class_max_day_minutes: 420 }
+    await openTab()
+    const day = screen.getByLabelText(DAY)
+    type(day, '')
+    Object.defineProperty(day, 'validity', { configurable: true, value: { badInput: true } })
+    fireEvent.input(day)
+
+    expect(day).toHaveAccessibleDescription(/Indique um número válido de horas\./)
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('sends the lunch turns in time order and has nothing left to save', async () => {
+    await openTab()
+    addTurn()
+    type(screen.getByLabelText('Início do turno 1'), '13:30')
+    type(screen.getByLabelText('Fim do turno 1'), '14:30')
+    addTurn()
+    type(screen.getByLabelText('Início do turno 2'), '12:30')
+    type(screen.getByLabelText('Fim do turno 2'), '13:30')
+    fireEvent.click(saveButton())
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Horas das turmas guardadas.')
+    expect(apiClient.put.mock.calls[0][1].lunch_turns[0].turns.map((turn) => turn.start_time))
+      .toEqual(['12:30:00', '13:30:00'])
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('moves the focus to the add button after a turn is removed', async () => {
+    await openTab()
+    addTurn()
+    fireEvent.click(screen.getByRole('button', { name: 'Remover turno 1' }))
+
+    expect(screen.getByRole('button', { name: 'Adicionar turno de almoço' })).toHaveFocus()
   })
 })

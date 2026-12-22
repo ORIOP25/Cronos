@@ -141,7 +141,7 @@ export function useUpdateClassHourSettings() {
     mutationFn: (payload) => apiClient.put('/school/settings/class-hours', payload),
     onSuccess: (data) => {
       queryClient.setQueryData(orgQueryKey(RESOURCES.classHours, orgId), data)
-      void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft'])
+      void invalidateOrgQueries(queryClient, orgId, ['scheduler-status', 'scheduler-current-draft', 'progression'])
     },
   })
 }

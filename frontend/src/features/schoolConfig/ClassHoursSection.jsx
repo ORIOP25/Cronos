@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useOrganization } from '@clerk/react'
 import { getApiErrorMessage } from '../../utils/apiErrors'
 import { useBuildings } from '../catalog/data'
@@ -45,7 +45,9 @@ const toPayload = (form, saved) => ({
     .filter(([, turns]) => turns.length)
     .map(([buildingId, turns]) => ({
       building_id: Number(buildingId),
-      turns: turns.map((turn) => ({ start_time: `${turn.start}:00`, end_time: `${turn.end}:00` })),
+      turns: [...turns]
+        .sort((left, right) => left.start.localeCompare(right.start))
+        .map((turn) => ({ start_time: `${turn.start}:00`, end_time: `${turn.end}:00` })),
     })),
 })
 
@@ -57,16 +59,20 @@ const turnsError = (turns) => {
   return null
 }
 
-const validate = (form) => {
+// `badInput` marks number fields whose text the browser cannot read: their value is ''.
+const validate = (form, badInput) => {
   const errors = {}
+  const unreadable = 'Indique um número válido de horas.'
   const positive = 'Indique um número de horas maior do que zero.'
   LIMIT_FIELDS.forEach(({ key }) => {
-    if (form[key] !== '' && !(toMinutes(form[key]) > 0)) errors[key] = positive
+    if (badInput[key]) errors[key] = unreadable
+    else if (form[key] !== '' && !(toMinutes(form[key]) > 0)) errors[key] = positive
   })
   const dayLimit = toMinutes(form.class_max_day_minutes)
   if (form.short_day_enabled) {
     SHORT_DAY_FIELDS.forEach(({ key, parts = 1 }) => {
-      if (!(toMinutes(form[key]) > 0)) errors[key] = positive
+      if (badInput[key]) errors[key] = unreadable
+      else if (!(toMinutes(form[key]) > 0)) errors[key] = positive
       else if (dayLimit > 0 && parts * toMinutes(form[key]) > dayLimit) {
         errors[key] = 'Não pode ser superior ao máximo de horas por dia.'
       }
@@ -79,7 +85,7 @@ const validate = (form) => {
   return errors
 }
 
-function HoursField({ field, value, error, onChange }) {
+function HoursField({ field, value, error, onChange, onBadInput }) {
   const id = `class-hours-${field.key}`
   const describedBy = [field.hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ')
   return (
@@ -95,6 +101,8 @@ function HoursField({ field, value, error, onChange }) {
         aria-invalid={Boolean(error)}
         aria-describedby={describedBy || undefined}
         onChange={(event) => onChange(field.key, event.target.value)}
+        // onChange is silent while the unreadable text keeps the value at ''.
+        onInput={(event) => onBadInput(field.key, event.target.validity.badInput)}
       />
       {field.hint && <div id={`${id}-hint`} className="form-text">{field.hint}</div>}
       {error && <div id={`${id}-error`} className="invalid-feedback d-block" role="alert">{error}</div>}
@@ -107,6 +115,13 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
   const changeTurn = (index, part, value) => onChange(
     turns.map((turn, position) => (position === index ? { ...turn, [part]: value } : turn)),
   )
+  const addButton = useRef(null)
+  const removed = useRef(false)
+  useEffect(() => {
+    if (!removed.current) return
+    removed.current = false
+    addButton.current?.focus()
+  }, [turns.length])
   return (
     <fieldset className="mb-3" aria-describedby={error ? `${id}-error` : undefined}>
       <legend className={showName ? 'float-none fs-6 fw-semibold' : 'visually-hidden'}>
@@ -133,7 +148,10 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
               type="button"
               className="btn btn-outline-danger"
               aria-label={`Remover turno ${index + 1}`}
-              onClick={() => onChange(turns.filter((_, position) => position !== index))}
+              onClick={() => {
+                removed.current = true
+                onChange(turns.filter((_, position) => position !== index))
+              }}
             >
               Remover
             </button>
@@ -143,6 +161,7 @@ function BuildingTurns({ building, showName, turns, error, onChange }) {
       {error && <div id={`${id}-error`} className="invalid-feedback d-block mb-2" role="alert">{error}</div>}
       {turns.length < MAX_TURNS && (
         <button
+          ref={addButton}
           type="button"
           className="btn btn-outline-secondary"
           onClick={() => onChange([...turns, { start: '', end: '' }])}
@@ -160,6 +179,7 @@ export default function ClassHoursSection() {
   const buildingsQuery = useBuildings()
   const updateMutation = useUpdateClassHourSettings()
   const [draft, setDraft] = useState(null)
+  const [badInput, setBadInput] = useState({})
 
   if (settingsQuery.isLoading || buildingsQuery.isLoading) {
     return <div className="d-flex justify-content-center p-5" role="status">A carregar as horas das turmas…</div>
@@ -177,7 +197,7 @@ export default function ClassHoursSection() {
   if (!saved || !buildings) return null
 
   const form = draft?.organizationId === organization?.id ? draft.form : toForm(saved)
-  const errors = validate(form)
+  const errors = validate(form, badInput)
   const payload = toPayload(form, saved)
   const unchanged = JSON.stringify(payload) === JSON.stringify(toPayload(toForm(saved), saved))
 
@@ -198,6 +218,7 @@ export default function ClassHoursSection() {
       value={form[definition.key]}
       error={errors[definition.key]}
       onChange={change}
+      onBadInput={(key, bad) => setBadInput((current) => ({ ...current, [key]: bad }))}
     />
   )
 
