@@ -561,7 +561,7 @@ def test_f4_i07_a_rule_starting_mid_week_never_refuses_lessons_already_given(fut
         [assignment(minutes=8 * 60)],
         role_weeks_per_year=40,
         role_margin_percent=0,
-        teacher_roles=(TeacherRole(1, 1, 4800),),
+        teacher_roles=(TeacherRole(1, 1, 7200),),
         now_utc=datetime(2026, 9, 22, 18, tzinfo=UTC),
         protected_dates=frozenset({day(2)}) if future_protected else frozenset(),
         protected_lessons=protected,
@@ -569,9 +569,11 @@ def test_f4_i07_a_rule_starting_mid_week_never_refuses_lessons_already_given(fut
     thursday_on = rule(teachers=(1,), starts_on=day(3), ends_on=day(4))
     target = with_rules(base, periods, thursday_on)
     week = iso_week_of(ORIGIN)
-    assert base.weekly_teaching_cap(1, *week) == 480
-    assert target.weekly_teaching_cap(1, *week) == 240
-    assert sum(row.period.duration_minutes for row in protected) >= 240
+    assert base.weekly_teaching_cap(1, *week) == 420
+    assert target.weekly_teaching_cap(1, *week) == 180
+    assert sum(row.period.duration_minutes for row in protected) == (
+        300 if future_protected else 240
+    )
 
     assert ValidationViolationCode.ROLE_CAPACITY not in codes(target, *protected)
     result = generate_schedule(target, periods, time_limit_seconds=10)
