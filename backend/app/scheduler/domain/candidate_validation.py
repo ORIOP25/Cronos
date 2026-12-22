@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
 
-from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -1084,6 +1084,28 @@ def _class_hour_report(
         for class_id, day in sorted(accepted)
     ]
     return violations, exceptions
+
+
+def missing_hours_fill_day(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    lessons: Sequence[ScheduledLesson],
+    free: Sequence[Period],
+    missing_minutes: int,
+) -> bool:
+    """True when the class's missing hours can turn the day into one that is not short."""
+    day = free[0].school_date
+    shape, slots = class_day_shape(snapshot, class_id, day)
+    short = shape.short_day
+    given = [_interval(lesson) for lesson in lessons]
+    if short and missing_minutes + sum(end - start for start, end in given) < min(
+        short.single, 2 * short.each
+    ):
+        return False
+    possible = given + [
+        (_local_minutes(row.start_local), _local_minutes(row.end_local)) for row in free
+    ]
+    return compliant_day_possible(possible, slots, shape)
 
 
 def accepted_short_days(

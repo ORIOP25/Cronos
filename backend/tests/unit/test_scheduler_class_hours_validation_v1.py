@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import random
 from collections import Counter
+from dataclasses import replace
 from datetime import date, time, timedelta
 from itertools import combinations
 
@@ -43,6 +44,7 @@ from app.scheduler.domain.diagnostics import DiagnosisCode, diagnose_partial, un
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.rule_primitives import AssignmentBlock, ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.rule_shortfalls import ScheduleException, schedule_exceptions
+from app.scheduler.domain.serialization import snapshot_from_dict, snapshot_to_dict
 
 SHORT = ShortDay(single=180, each=120, with_group=180)
 TURNS = ((750, 810), (810, 870))  # 12:30-13:30 and 13:30-14:30
@@ -74,6 +76,28 @@ def test_possible_day_matches_enumeration(seed: int) -> None:
     )
 
     assert compliant_day_possible(possible, grid, shape) is expected
+
+
+MIXED_GRID = ((540, 590), (600, 690), (700, 760), (860, 910), (925, 985), (1000, 1090))
+
+
+@pytest.mark.parametrize("seed", range(400))
+def test_possible_day_matches_enumeration_with_lessons_of_different_lengths(seed: int) -> None:
+    random_ = random.Random(seed)
+    shape = DayShape(
+        turns=random_.choice((((720, 780), (780, 840)), ((720, 780),), ())),
+        lunch=random_.choice(((690, 870, 60), None)),
+        short_day=random_.choice((ShortDay(120, 60, 180), SHORT)),
+        max_day=random_.choice((180, 210, 240, 300)),
+    )
+    possible = tuple(sorted(random_.sample(MIXED_GRID, random_.randint(1, 6))))
+    expected = any(
+        not day_reasons(list(subset), MIXED_GRID, shape) and within_minutes(subset, shape.max_day)
+        for size in range(1, len(possible) + 1)
+        for subset in combinations(possible, size)
+    )
+
+    assert compliant_day_possible(possible, MIXED_GRID, shape) is expected
 
 
 # Validator: building 1 (09:00, 10:15...) has lunch turns, building 2 (08:30, 09:30...) none.
@@ -298,6 +322,18 @@ def test_r42_a_school_with_only_blocks_keeps_its_serialized_and_cache_forms() ->
     assert SchoolRuleSet.of((), ClassHourRules()) is None
 
 
+def test_r42_a_school_without_class_hours_keeps_its_snapshot_form_and_report() -> None:
+    lessons = _lessons((10, MONDAY, (0,)), (11, TUESDAY, (1, 2)))
+    snapshot = _snapshot(lessons, ClassHourRules())
+    form = snapshot_to_dict(snapshot)
+
+    assert form == snapshot_to_dict(replace(snapshot, school_rules=None))
+    assert "school_rules" not in form
+    assert snapshot_from_dict(form).school_rules is None
+    assert _report(lessons, ClassHourRules()).valid
+    assert _exceptions(lessons, ClassHourRules()) == []
+
+
 def test_class_hours_round_trip_through_the_serialized_form() -> None:
     rules = SchoolRuleSet.of((), ClassHourRules(420, 2100, SHORT, TURNS_IN_FIRST))
 
@@ -341,6 +377,64 @@ def test_short_days_are_accepted_when_no_later_day_can_be_compliant() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # Every later day is closed but one, and that one is closed by something else.
+        ({}, ["SHORT_DAY"]),
+        ({"blocked_dates": frozenset({ORIGIN + timedelta(8)})}, []),
+        ({"protected_dates": frozenset({ORIGIN + timedelta(8)})}, []),
+        ({"blocks": True}, []),
+    ],
+)
+def test_a_later_day_that_the_class_cannot_use_does_not_refuse_a_short_day(
+    changes, expected
+) -> None:
+    lessons = _lessons((10, THURSDAY, (0,)), (10, FRIDAY, (0,)), (10, ORIGIN + timedelta(7), (0,)))
+    later = ORIGIN + timedelta(8)
+    closed = tuple(
+        row for row in _closed_except_first_hour(THURSDAY) if row.period.school_date != later
+    )
+    if changes.pop("blocks", False):
+        blocks = tuple(
+            AssignmentBlock(10, _period(later, 1, start, tagged=False)) for start, _ in FIRST_GRID
+        )
+        changes["school_rules"] = SchoolRuleSet.of(blocks, SHORT_RULES)
+
+    assert _codes(lessons, SHORT_RULES, unavailable=closed, **changes) == expected
+
+
+def test_a_day_that_already_started_may_stay_short() -> None:
+    lessons = _lessons((10, MONDAY, (0, 1)), (10, TUESDAY, (0, 1, 2)))
+    first, second = (row.period.start_utc for row in lessons[:2])
+
+    assert _codes(lessons, SHORT_RULES, now_utc=first - timedelta(hours=1)) == ["SHORT_DAY"]
+    # The rest of a started day cannot change either; only the short day matters here.
+    started = _codes(lessons, SHORT_RULES, now_utc=first + (second - first) / 2)
+    assert "SHORT_DAY" not in started
+
+
+def test_a_joint_lesson_counts_once_for_each_class() -> None:
+    lessons = _lessons((10, MONDAY, (0, 1)))
+    snapshot = _snapshot(lessons, ClassHourRules(max_day_minutes=60))
+    joint = tuple(replace(row, class_ids=(10, 11)) for row in snapshot.assignments)
+
+    report = validate_candidate(replace(snapshot, assignments=joint), CandidateSchedule(lessons))
+
+    over = [row for row in report.violations if row.code.value == "CLASS_HOUR_LIMIT"]
+    assert [row.resource_id for row in over] == [10, 11]
+    assert all("120 minutes" in row.message for row in over)
+
+
+def test_day_breaches_count_the_week_above_its_limit() -> None:
+    lessons = _lessons((10, MONDAY, (0, 1)), (10, TUESDAY, (0,)))
+    snapshot = _snapshot(lessons, ClassHourRules(max_week_minutes=60))
+
+    assert day_rule_breaches(snapshot, lessons, MONDAY) == Counter(
+        {(ValidationViolationCode.CLASS_HOUR_LIMIT, "class", 10): 180}
+    )
+
+
 def test_short_day_is_refused_while_a_later_day_can_be_compliant() -> None:
     lessons = _lessons((10, THURSDAY, (0,)), (10, FRIDAY, (0,)), (10, ORIGIN + timedelta(7), (0,)))
     closed = tuple(
@@ -367,8 +461,8 @@ def test_day_breaches_count_caps_and_turns_but_not_short_days() -> None:
     )
 
 
-def _unplaced(lessons, rules, **changes):
-    entry = UnplacedModule(10, 10, 60)
+def _unplaced(lessons, rules, *, minutes=60, **changes):
+    entry = UnplacedModule(10, 10, minutes)
     snapshot = _snapshot(lessons, rules, extra=(entry,), **changes)
     candidate = CandidateSchedule(lessons, unplaced=(entry,))
     periods = tuple(_period(day, 1, start) for day in (MONDAY,) for start, _ in FIRST_GRID)
@@ -397,3 +491,27 @@ def test_unplaced_hours_name_the_class_rule_that_refuses_them(lessons, rules, ca
 
     assert unplaced_cause_map(snapshot, candidate, periods) == {(10, 10): cause}
     assert [row.code for row in diagnose_partial(snapshot, candidate, periods)] == [cause]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "monday", "cause"),
+    [
+        # Monday is free and four hours make a full day: the short day refuses nothing.
+        (240, range(8), DiagnosisCode.INSUFFICIENT_INTERSECTION),
+        (120, range(8), DiagnosisCode.SHORT_DAY),
+        # Four hours are missing, but no day has room for more than two of them.
+        (240, (0, 1), DiagnosisCode.SHORT_DAY),
+    ],
+)
+def test_the_short_day_is_the_cause_only_when_the_missing_hours_cannot_fill_a_day(
+    minutes, monday, cause
+) -> None:
+    given = _lessons((10, TUESDAY, (0, 1, 2)))
+    snapshot, candidate, _ = _unplaced(given, SHORT_RULES, minutes=minutes)
+    free = [(MONDAY, index) for index in monday] + [(WEDNESDAY, 0), (THURSDAY, 0)]
+    periods = tuple(
+        _period(day, 1, FIRST_GRID[index][0])
+        for day, index in [*free, *((TUESDAY, index) for index in range(3))]
+    )
+
+    assert unplaced_cause_map(snapshot, candidate, periods) == {(10, 10): cause}

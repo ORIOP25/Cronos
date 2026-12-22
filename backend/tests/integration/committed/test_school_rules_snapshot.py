@@ -889,3 +889,23 @@ async def test_class_hour_rules_reach_the_snapshot_by_building(db_session):
     hours = (await _load(db_session, seed, strategy=COMPLETE)).snapshot.school_rules.class_hours
 
     assert hours == ClassHourRules(420, 2100, ShortDay(180, 120, 180), ((sede.id, ((750, 810),)),))
+
+
+async def test_lunch_turns_of_a_single_building_apply_to_classes_without_a_building(db_session):
+    seed = await _school(db_session, "class_hours_one")
+    organization_id = seed.organization.id
+    building = await _first_building(db_session, organization_id)
+    db_session.add(
+        models.BuildingLunchTurn(
+            organization_id=organization_id,
+            building_id=building.id,
+            start_time=time(12, 30),
+            end_time=time(13, 30),
+        )
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, strategy=COMPLETE)).snapshot
+
+    class_building = snapshot.class_building_on(seed.class_.id, snapshot.origin)
+    assert snapshot.school_rules.class_hours.turns_for(class_building) == ((750, 810),)

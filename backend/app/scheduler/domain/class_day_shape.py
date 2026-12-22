@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import combinations
 
 Interval = tuple[int, int]
 
@@ -159,8 +160,14 @@ def compliant_day_possible(
     """True when some of the ``possible`` hours make a day within the cap and the shape.
 
     It tries, around each possible lunch, the fewest hours nearest to it on one
-    side or on both, so it needs no enumeration of subsets.
+    side or on both. That settles a grid with hours of one length; with several
+    lengths the nearest hours may pass the cap where others fit, so it then
+    looks at every subset.
     """
+
+    def complies(day: Sequence[Interval]) -> bool:
+        return within_minutes(day, shape.max_day) and not day_reasons(day, slots, shape)
+
     hours = sorted(possible)
     short = shape.short_day
     single = short.single if short else 1
@@ -183,11 +190,12 @@ def compliant_day_possible(
             _nearest(after, single),
             _nearest(before, each) + _nearest(after, each),
         ]
-        for attempt in attempts:
-            if (
-                attempt
-                and within_minutes(attempt, shape.max_day)
-                and not day_reasons(attempt, slots, shape)
-            ):
-                return True
-    return False
+        if any(attempt and complies(attempt) for attempt in attempts):
+            return True
+    if len({end - start for start, end in hours}) < 2:
+        return False
+    return any(
+        complies(subset)
+        for size in range(1, len(hours) + 1)
+        for subset in combinations(hours, size)
+    )

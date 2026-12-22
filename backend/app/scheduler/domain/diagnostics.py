@@ -26,6 +26,7 @@ from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
     day_violations,
     lesson_violations,
+    missing_hours_fill_day,
     week_violations,
 )
 from app.scheduler.domain.capacity import (
@@ -540,11 +541,19 @@ def _refusing_class_rule(
         for class_id in classes & set(other.class_ids):
             days[(class_id, day)].append(lesson)
             weeks[(class_id, iso_week_of(day))].append(lesson)
-    refusals: Counter[DiagnosisCode] = Counter()
+    free: dict[date, list[Period]] = defaultdict(list)
     for period in eligible:
         day = period.school_date
-        if any(period.overlaps(other) for other in busy.get(day, ())):
-            continue
+        if not any(period.overlaps(other) for other in busy.get(day, ())):
+            free[day].append(period)
+    missing: Counter[int] = Counter()
+    for entry in candidate.unplaced:
+        other = snapshot.assignment_for(entry.assignment_id)
+        for class_id in other.class_ids if other else ():
+            missing[class_id] += entry.minutes
+    refusals: Counter[DiagnosisCode] = Counter()
+    for period in (row for rows in free.values() for row in rows):
+        day = period.school_date
         trial = ScheduledLesson(
             lesson_id=_TRIAL_LESSON,
             assignment_id=assignment.assignment_id,
@@ -559,6 +568,12 @@ def _refusing_class_rule(
             for row in (
                 *day_violations(snapshot, class_id, day, [*days[(class_id, day)], trial]),
                 *week_violations(snapshot, class_id, [*weeks[(class_id, iso_week_of(day))], trial]),
+            )
+            # One hour alone is always short: it only refuses a day that the missing hours
+            # cannot fill.
+            if row.code is not ValidationViolationCode.SHORT_DAY
+            or not missing_hours_fill_day(
+                snapshot, class_id, days[(class_id, day)], free[day], missing[class_id]
             )
         ]
         if not codes:
