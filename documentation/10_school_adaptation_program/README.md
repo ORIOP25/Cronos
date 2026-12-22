@@ -186,6 +186,8 @@ Medição do grupo 3, a 16 de dezembro de 2026: cinco slices gastaram um pouco m
 
 Medição do grupo 4 da fase 3, a 21 de dezembro de 2026: 57 minutos e 77 respostas do orquestrador. Cerca de metade dos tokens foi para diffs lidos por inteiro e para respostas que só esperavam ou acompanhavam o CI.
 
+Medição do grupo 5 da fase 3, a 22 de dezembro de 2026: a aceitação com dados reais, corrida logo na primeira versão, encontrou cinco defeitos que os testes e as revisões anteriores não viram. Um slice que muda uma dimensão do domínio (dia, semana, edifício) precisa de testes em que essa dimensão varia.
+
 As regras estão só em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
 
 ## Data or Request Flow
