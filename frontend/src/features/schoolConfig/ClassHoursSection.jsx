@@ -13,8 +13,12 @@ const LIMIT_FIELDS = [
 
 const SHORT_DAY_FIELDS = [
   { key: 'short_day_single_minutes', label: 'Mínimo num dia só de manhã ou só de tarde (horas)' },
-  { key: 'short_day_each_minutes', label: 'Mínimo em cada parte, com manhã e tarde (horas)' },
-  { key: 'short_day_with_group_minutes', label: 'Mínimo de outras aulas num dia com aula de grupo de 2 horas (horas)' },
+  { key: 'short_day_each_minutes', label: 'Mínimo em cada parte, com manhã e tarde (horas)', parts: 2 },
+  {
+    key: 'short_day_with_group_minutes',
+    label: 'Mínimo de outras aulas num dia com aula de grupo de 2 horas (horas)',
+    hint: 'Só conta quando houver aulas de grupo.',
+  },
 ]
 
 const toHours = (minutes) => (minutes === null ? '' : String(minutes / 60))
@@ -61,9 +65,9 @@ const validate = (form) => {
   })
   const dayLimit = toMinutes(form.class_max_day_minutes)
   if (form.short_day_enabled) {
-    SHORT_DAY_FIELDS.forEach(({ key }) => {
+    SHORT_DAY_FIELDS.forEach(({ key, parts = 1 }) => {
       if (!(toMinutes(form[key]) > 0)) errors[key] = positive
-      else if (dayLimit > 0 && toMinutes(form[key]) > dayLimit) {
+      else if (dayLimit > 0 && parts * toMinutes(form[key]) > dayLimit) {
         errors[key] = 'Não pode ser superior ao máximo de horas por dia.'
       }
     })

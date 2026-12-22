@@ -143,8 +143,25 @@ describe('SchoolConfig class hours', () => {
     type(screen.getByLabelText(DAY), '2.5')
     fireEvent.click(screen.getByRole('checkbox', { name: SHORT }))
     expect(screen.getByLabelText(SINGLE)).toHaveAccessibleDescription('Não pode ser superior ao máximo de horas por dia.')
-    expect(screen.getByLabelText(EACH)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText(EACH)).toHaveAttribute('aria-invalid', 'true')
     expect(saveButton()).toBeDisabled()
+  })
+
+  it('refuses a minimum for each part when both parts together are above the daily limit', async () => {
+    await openTab()
+    type(screen.getByLabelText(DAY), '3.5')
+    fireEvent.click(screen.getByRole('checkbox', { name: SHORT }))
+
+    expect(screen.getByLabelText(EACH)).toHaveAccessibleDescription('Não pode ser superior ao máximo de horas por dia.')
+    expect(screen.getByLabelText(SINGLE)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('says when the group minimum counts', async () => {
+    await openTab()
+    fireEvent.click(screen.getByRole('checkbox', { name: SHORT }))
+
+    expect(screen.getByLabelText(GROUP)).toHaveAccessibleDescription('Só conta quando houver aulas de grupo.')
   })
 
   it('blocks saving turns that overlap or end before they start', async () => {
