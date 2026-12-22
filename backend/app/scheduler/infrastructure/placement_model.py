@@ -25,6 +25,7 @@ from typing import Any
 
 from ortools.sat.python import cp_model
 
+from app.scheduler.domain.block_shape import adjacent, shifts_apart
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -36,7 +37,12 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     allocate_lesson_identity,
 )
-from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.candidate_validation import (
+    block_day,
+    concentration_pairs,
+    local_interval,
+    validate_candidate,
+)
 from app.scheduler.domain.capacity import (
     available_rooms,
     canonical_periods,
@@ -85,6 +91,7 @@ STATUS_CANCELLED = "CANCELLED"
 
 STAGE_THRESHOLD = "COMPLETION_THRESHOLD"
 STAGE_ROOM_DISRUPTION = "RECOVERY_ROOM_DISRUPTION"
+STAGE_BLOCK_SIZE = "BLOCK_SIZE"
 STAGE_TEACHER_MINIMUM = "TEACHER_MINIMUM"
 STAGE_TEACHER_GAPS = "TEACHER_GAP_MINUTES"
 STAGE_CLASS_GAPS = "CLASS_GAP_MINUTES"
@@ -111,10 +118,12 @@ MAX_PLACEMENT_VARIABLES = 1_000_000
 _COMPONENT_ORDER = {
     STAGE_THRESHOLD: 0,
     STAGE_ROOM_DISRUPTION: 1,
-    STAGE_TEACHER_GAPS: 2,
-    STAGE_CLASS_GAPS: 3,
-    STAGE_PREFERENCES: 4,
-    STAGE_ROOM_CHANGES: 5,
+    STAGE_BLOCK_SIZE: 2,
+    STAGE_TEACHER_MINIMUM: 3,
+    STAGE_TEACHER_GAPS: 4,
+    STAGE_CLASS_GAPS: 5,
+    STAGE_PREFERENCES: 6,
+    STAGE_ROOM_CHANGES: 7,
 }
 
 
@@ -171,6 +180,8 @@ class _ScopeState:
     threshold_counts: dict[int, Any] = field(default_factory=dict)
     minimum_shortfalls: list[Any] = field(default_factory=list)
     room_pairs: dict[tuple[int, int], dict[int, list[Any]]] = field(default_factory=dict)
+    # Starts of blocks shorter than the requested size.
+    short_blocks: list[Any] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -768,6 +779,7 @@ def _build_scope_state(
     _add_teacher_presence(state, lunch_options_by_resource)
     _add_completion_measure(state)
     _add_precedence_constraints(state)
+    _add_blocks(state)
     return state
 
 
@@ -882,6 +894,74 @@ def _absolute_minutes(snapshot: PlanningSnapshot, period: Period) -> tuple[int, 
     return start, end
 
 
+def _add_blocks(state: _ScopeState) -> None:
+    """Block limits by assignment day; the requested block size is a measure."""
+    snapshot = state.snapshot
+    if not snapshot.school_rules or snapshot.school_rules.block_rules is None:
+        return
+    model = state.model
+    fixed: dict[tuple[int, date], list] = defaultdict(list)
+    for lesson in snapshot.protected_lessons:
+        fixed[(lesson.assignment_id, lesson.period.school_date)].append(
+            local_interval(lesson.period)
+        )
+    for identity, row in state.scope.assignments.items():
+        days: dict[date, list] = defaultdict(list)
+        for period in row.periods:
+            days[period.school_date].append((local_interval(period), state.x[(identity, period)]))
+        for day, chosen in days.items():
+            context = block_day(snapshot, state.assignment_by_id[identity], day)
+            if context is None:
+                continue
+            limits, slots, shape = context
+            facts = fixed.get((identity, day), [])
+            items = sorted(
+                [*chosen, *((interval, 1) for interval in facts)], key=lambda item: item[0]
+            )
+            if limits.day_max is not None:
+                model.Add(
+                    sum(variable for _, variable in chosen) <= max(0, limits.day_max - len(facts))
+                )
+            if limits.single_shift:
+                for first, variable in chosen:
+                    for second, other in items:
+                        if shifts_apart(first, second, shape):
+                            model.Add(variable + other <= 1)
+            _add_block_sizes(state, items, limits, slots, len(facts))
+
+
+def _add_block_sizes(state: _ScopeState, items, limits, slots, fact_count) -> None:
+    model = state.model
+    links = [
+        adjacent(left[0], right[0], slots) for left, right in zip(items, items[1:], strict=False)
+    ]
+
+    def facts(window) -> int:
+        return sum(1 for _, variable in window if type(variable) is int)
+
+    if limits.block_max is not None:
+        size = limits.block_max + 1
+        for start in range(len(items) - size + 1):
+            window = items[start : start + size]
+            if all(links[start : start + size - 1]) and facts(window) < size:
+                free = [variable for _, variable in window if type(variable) is not int]
+                model.Add(sum(free) <= max(0, limits.block_max - facts(window)))
+    if limits.block_min is None:
+        return
+    for index, (_, variable) in enumerate(items):
+        if type(variable) is int:
+            continue
+        before = items[index - 1][1] if index and links[index - 1] else 0
+        short = model.NewBoolVar(f"short_block_{len(state.short_blocks)}")
+        state.short_blocks.append(short)
+        for offset in range(1, limits.block_min):
+            after = index + offset
+            if after >= len(items) or not all(links[index:after]):
+                model.Add(short >= variable - before)
+                break
+            model.Add(short >= variable - before - items[after][1])
+
+
 def _add_precedence_constraints(state: _ScopeState) -> None:
     """Stagger a successor after its predecessor inside one window (WBS 3.6.2).
 
@@ -891,7 +971,8 @@ def _add_precedence_constraints(state: _ScopeState) -> None:
     Protected target lessons are facts and stay outside the constraint.
     """
     snapshot = state.snapshot
-    if not snapshot.precedences:
+    pairs = (*snapshot.precedences, *concentration_pairs(snapshot))
+    if not pairs:
         return
     model = state.model
     scope_assignments = state.scope.assignments
@@ -903,7 +984,7 @@ def _add_precedence_constraints(state: _ScopeState) -> None:
         horizon = max(horizon, _absolute_minutes(snapshot, lesson.period)[1])
     if horizon <= 0:
         return
-    for source, target in snapshot.precedences:
+    for source, target in pairs:
         if source not in scope_assignments or target not in scope_assignments:
             continue
         source_periods = scope_assignments[source].periods
@@ -2002,6 +2083,8 @@ def _solve_scope(
         room_disruption = _room_disruption_expression(state, room_cost)
         if room_disruption is not None:
             subordinate.append((STAGE_ROOM_DISRUPTION, room_disruption, None))
+    if state.short_blocks:
+        subordinate.append((STAGE_BLOCK_SIZE, sum(state.short_blocks), None))
     if state.minimum_shortfalls:
         subordinate.append((STAGE_TEACHER_MINIMUM, sum(state.minimum_shortfalls), None))
     teacher_gaps = _gap_expression(state, "teacher")

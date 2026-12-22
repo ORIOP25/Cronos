@@ -14,6 +14,7 @@ from datetime import date
 
 import structlog
 
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -25,7 +26,11 @@ from app.scheduler.domain.candidate import (
     continuous_break_minutes,
     day_timeline,
 )
-from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
+from app.scheduler.domain.candidate_validation import (
+    lesson_violations,
+    local_interval,
+    validate_candidate,
+)
 from app.scheduler.domain.capacity import available_rooms
 from app.scheduler.domain.class_day_gaps import class_day_excess_cost
 from app.scheduler.domain.class_day_shape import day_reasons
@@ -91,6 +96,7 @@ class _Compaction:
         self._protected = frozenset(row.lesson_id for row in snapshot.protected_lessons)
         self._slots = _slots_by_day(snapshot)
         self._gate = ClassHourGate.of(snapshot)
+        self._blocks = BlockGate.of(snapshot)
         self._linked: defaultdict[int, set[int]] = defaultdict(set)
         for source, target in snapshot.precedences:
             self._linked[source].add(target)
@@ -230,6 +236,8 @@ class _Compaction:
     ) -> bool:
         school_date = period.school_date
         teacher_id = _teacher_for(lesson, assignment)
+        if not self._blocks_kept(lesson, assignment, period):
+            return False
         for kind, identity in self._resources(lesson, assignment):
             if self._hard_blocked(kind, identity, period):
                 return False
@@ -250,6 +258,21 @@ class _Compaction:
             if not self._lunch_kept(kind, identity, lesson, new_interval, placements):
                 return False
         return self._presence_kept(lesson, teacher_id, new_interval, placements)
+
+    def _blocks_kept(self, lesson: ScheduledLesson, assignment: Assignment, period) -> bool:
+        """No hard block or order limit breaks, and no block gets shorter than asked."""
+        gate = self._blocks
+        if gate is None:
+            return True
+        identity, day = assignment.assignment_id, period.school_date
+        gate.add(identity, lesson.period, -1)
+        refused = gate.refuses(assignment, period)
+        before = [*gate.days.get((identity, day), ()), local_interval(lesson.period)]
+        after = [*gate.days.get((identity, day), ()), local_interval(period)]
+        gate.add(identity, lesson.period)
+        return not refused and gate.short_lessons(assignment, day, after) <= gate.short_lessons(
+            assignment, day, before
+        )
 
     def _resources(self, lesson: ScheduledLesson, assignment: Assignment):
         yield TEACHER, _teacher_for(lesson, assignment)
@@ -420,6 +443,10 @@ class _Compaction:
 
     def _index(self, lesson: ScheduledLesson) -> None:
         assignment = self._assignments[lesson.assignment_id]
+        if self._blocks is not None:
+            self._blocks.add(
+                lesson.assignment_id, lesson.period, fact=lesson.lesson_id in self._protected
+            )
         for kind, identity in (*self._resources(lesson, assignment), (ROOM, lesson.room_id)):
             self._occupancy[(kind, identity, lesson.period.school_date)][lesson.lesson_id] = (
                 _local_interval(lesson.period)
@@ -427,6 +454,10 @@ class _Compaction:
 
     def _unindex(self, lesson: ScheduledLesson) -> None:
         assignment = self._assignments[lesson.assignment_id]
+        if self._blocks is not None:
+            self._blocks.add(
+                lesson.assignment_id, lesson.period, -1, fact=lesson.lesson_id in self._protected
+            )
         for kind, identity in (*self._resources(lesson, assignment), (ROOM, lesson.room_id)):
             del self._occupancy[(kind, identity, lesson.period.school_date)][lesson.lesson_id]
 

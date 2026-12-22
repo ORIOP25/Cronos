@@ -15,6 +15,7 @@ from datetime import date
 from enum import StrEnum
 from functools import cache
 
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -495,6 +496,8 @@ def unplaced_cause_map(
             snapshot, candidate, periods, assignment, eligible_cache, class_cache
         ):
             causes[key] = rule
+        elif _block_cause(snapshot, candidate, periods, assignment, eligible_cache):
+            causes[key] = DiagnosisCode.BLOCK_SHAPE
         elif _travel_cause(snapshot, candidate, periods, assignment, travel_cache):
             causes[key] = DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
         elif assignment.teacher_id in presence_teacher_ids:
@@ -502,6 +505,34 @@ def unplaced_cause_map(
         else:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
     return causes
+
+
+BLOCK_CAUSE_DETAIL = (
+    "As horas que faltam não cabem nas regras de blocos ou de concentração desta disciplina."
+)
+
+
+def _block_cause(snapshot, candidate, periods, assignment, eligible_cache) -> bool:
+    """True when an hour with a free class and teacher is refused by a block rule."""
+    gate = BlockGate.of(snapshot)
+    if gate is None:
+        return False
+    identity = assignment.assignment_id
+    if identity not in eligible_cache:
+        eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+    busy: dict = defaultdict(list)
+    for lesson in candidate.lessons:
+        gate.add(lesson.assignment_id, lesson.period)
+        other = snapshot.assignment_for(lesson.assignment_id)
+        if other.teacher_id == assignment.teacher_id or set(other.class_ids) & set(
+            assignment.class_ids
+        ):
+            busy[lesson.period.school_date].append(lesson.period)
+    return any(
+        not any(period.overlaps(row) for row in busy[period.school_date])
+        and gate.refuses(assignment, period)
+        for period in eligible_cache[identity]
+    )
 
 
 def unplaced_rule_sentences(

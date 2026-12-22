@@ -25,6 +25,7 @@ from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window_days
 from app.scheduler.application.publishing import WARNING_PAST_LESSON_WITHOUT_CREDIT
 from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
+from app.scheduler.domain.block_shape import AssignmentShape
 from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
     Period,
@@ -356,6 +357,7 @@ async def load_snapshot(
             assignments=domain_assignments,
             building_on=partial(building_of_class_on, building_days, class_building_ids),
             has_buildings=not legacy_buildings,
+            block_shapes=await _load_block_shapes(db, organization_id, domain_assignments),
             class_hours=await load_class_hour_rules(
                 db, organization_id, has_buildings=not legacy_buildings
             ),
@@ -1693,6 +1695,46 @@ async def _build_assignments(
         unit_executed,
         _valid_home_rooms(home_room_by_class, class_sizes, rooms),
     )
+
+
+async def _load_block_shapes(
+    db: AsyncSession, organization_id: int, assignments: Sequence[Assignment]
+) -> tuple[AssignmentShape, ...]:
+    """The assignments whose subject has a block or concentration rule (Phase 4)."""
+    subject = models.Subject
+    values = {
+        row.id: row
+        for row in (
+            await db.execute(
+                select(
+                    subject.id,
+                    subject.name,
+                    subject.block_min,
+                    subject.block_max,
+                    subject.block_day_max,
+                    subject.block_single_shift,
+                    subject.is_concentrated,
+                ).where(
+                    subject.organization_id == organization_id,
+                    subject.id.in_({row.subject_id for row in assignments}),
+                )
+            )
+        ).all()
+    }
+    shapes = (
+        AssignmentShape(
+            row.assignment_id,
+            values[row.subject_id].block_min,
+            values[row.subject_id].block_max,
+            values[row.subject_id].block_day_max,
+            bool(values[row.subject_id].block_single_shift),
+            bool(values[row.subject_id].is_concentrated),
+            values[row.subject_id].name,
+        )
+        for row in assignments
+        if row.subject_id in values
+    )
+    return tuple(row for row in shapes if row.limits is not None or row.concentrated)
 
 
 def _valid_home_rooms(

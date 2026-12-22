@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from fractions import Fraction
 from time import monotonic
@@ -22,6 +23,7 @@ from app.scheduler.domain.availability_priority import (
     AvailabilityLedger,
     PaceWatch,
 )
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -77,7 +79,12 @@ from app.scheduler.domain.priority_value import (
 from app.scheduler.domain.priority_value import (
     _room_value as _room_value,
 )
-from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
+from app.scheduler.domain.projection import (
+    FutureLesson,
+    ModuleSlice,
+    UnplacedModule,
+    project_module_slices,
+)
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
@@ -627,6 +634,12 @@ class _ConstructionPass:
         self.initialize_identities()
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
+        self.block_gate = BlockGate.of(snapshot)
+        self.strict_blocks = self.hold_order = False
+        # Only these can gain from a later walk, which saves walking for everyone again.
+        self.held_back: set[int] = set()
+        self.walk = 0
+        self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
         self.initialize_precedence()
 
@@ -746,7 +759,7 @@ class _ConstructionPass:
         for lesson in self.snapshot.protected_lessons:
             assignment = self.assignments[lesson.assignment_id]
             teacher = lesson.teacher_id or assignment.teacher_id
-            self.occupy(assignment, lesson.period, lesson.room_id, teacher)
+            self.occupy(assignment, lesson.period, lesson.room_id, teacher, fact=True)
             self.protected_intervals[("teacher", teacher, lesson.period.school_date)].add(
                 _local_interval(lesson.period)
             )
@@ -779,6 +792,8 @@ class _ConstructionPass:
                 continue
             eligible = eligible_periods(self.snapshot, assignment, self.canonical)
             self.eligible_by_assignment[identity] = eligible
+            if eligible:
+                self.last_eligible[identity] = eligible[-1].start_utc
             for period in eligible:
                 self.options_by_period[period].append(assignment)
             for class_id in assignment.class_ids:
@@ -823,7 +838,17 @@ class _ConstructionPass:
         for row in self.snapshot.assignments:
             self.assignments_by_teacher[row.teacher_id].append(row)
 
-    def occupy(self, assignment: Assignment, period: Period, room: int, teacher: int) -> None:
+    def occupy(
+        self,
+        assignment: Assignment,
+        period: Period,
+        room: int,
+        teacher: int,
+        *,
+        fact: bool = False,
+    ) -> None:
+        if self.block_gate is not None:
+            self.block_gate.add(assignment.assignment_id, period, fact=fact)
         for class_id in assignment.class_ids:
             slot_key = (
                 class_id,
@@ -937,6 +962,9 @@ class _ConstructionPass:
         run; the main loop passes none. Every hard check runs here, so both paths share it.
         """
         school_date = period.school_date
+        if self.block_gate is not None and self.blocks_refuse(assignment, period, bool(pending)):
+            self.held_back.add(assignment.assignment_id)
+            return ()
 
         def booked(key: tuple) -> list[Period]:
             return [*self.busy[key], *pending.get(key, ())]
@@ -1051,7 +1079,20 @@ class _ConstructionPass:
             return ()
         return rooms
 
-    def plan_presence_run(self, assignment: Assignment, period: Period, room: int):
+    def blocks_refuse(self, assignment: Assignment, period: Period, previewing: bool) -> bool:
+        identity = assignment.assignment_id
+        if self.hold_order and self.block_gate.waits(
+            identity, period, self.remaining, self.last_eligible
+        ):
+            return True
+        pending = [
+            row
+            for other, row, _ in (self.preview_booked if previewing else ())
+            if other.assignment_id == identity
+        ]
+        return self.block_gate.refuses(assignment, period, pending)
+
+    def plan_presence_run(self, assignment: Assignment, period: Period, room: int, length: int = 1):
         """Preview later lessons without committing resources or curricular credit."""
         teacher_id = assignment.teacher_id
         school_date = period.school_date
@@ -1064,11 +1105,26 @@ class _ConstructionPass:
         for later in self.periods_by_date[school_date]:
             if later.start_utc <= period.start_utc:
                 continue
-            choice = self.next_presence_lesson(teacher_id, later)
-            if choice is None:
-                continue
-            self.add_preview((choice[0], later, choice[1]), teacher_id)
-            if self.preview_complete(teacher_id, school_date):
+            if len(self.preview_booked) < length:
+                if later not in self.eligible_by_assignment[assignment.assignment_id]:
+                    continue
+                if not self.block_gate.follows(assignment, self.preview_booked[-1][1], later):
+                    return None
+                rooms = self.open_rooms(
+                    assignment, later, self.preview_pending, self.preview_planned
+                )
+                if not rooms:
+                    return None
+                self.add_preview((assignment, later, rooms[0]), teacher_id)
+            else:
+                choice = self.next_presence_lesson(teacher_id, later)
+                if choice is None:
+                    continue
+                self.add_preview((choice[0], later, choice[1]), teacher_id)
+            if len(self.preview_booked) >= length and (
+                teacher_id not in self.presence_rules
+                or self.preview_complete(teacher_id, school_date)
+            ):
                 return self.preview_booked
         return None
 
@@ -1136,6 +1192,15 @@ class _ConstructionPass:
         minutes that no split into valid presences could ever teach.
         """
         teacher_id = assignment.teacher_id
+        if self.strict_blocks:
+            length = self.block_gate.length(
+                assignment, period, self.remaining[assignment.assignment_id]
+            )
+            if length is None:
+                self.held_back.add(assignment.assignment_id)
+                return None
+            if length > 1:
+                return self.plan_presence_run(assignment, period, room, length)
         if teacher_id not in self.presence_rules:
             return [(assignment, period, room)]
         building = option_building(self.snapshot, assignment, room, period)
@@ -1152,23 +1217,31 @@ class _ConstructionPass:
             return None, 0, False
         self.initialize_presence()
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
-        for period in self.canonical:
-            stop, paced_out = self.stop_before_period(period)
-            if stop:
-                return None, self._ledger.refused, paced_out
-            options = self.period_options(period)
-            if options is None:
-                continue
-            if not self.place_period(period, *options):
-                return None, self._ledger.refused, False
+        stages = self.block_gate.stages() if self.block_gate else ((False, False),)
+        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
+            self.walk = stage
+            if stage and not any(self.remaining[identity] for identity in self.held_back):
+                break
+            for period in self.canonical:
+                # An earlier walk leaves hours for the next one, so only the last gives up.
+                stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
+                if stop:
+                    return None, self._ledger.refused, paced_out
+                options = self.period_options(period)
+                if options is None:
+                    continue
+                if not self.place_period(period, *options):
+                    return None, self._ledger.refused, False
+                if not any(self.remaining.values()):
+                    break
             if not any(self.remaining.values()):
                 break
         return self.build_candidate()
 
-    def stop_before_period(self, period):
+    def stop_before_period(self, period, may_give_up: bool = True):
         if _interrupted(self.deadline, self.should_cancel):
             return True, False
-        if self.allow_partial:
+        if self.allow_partial or not may_give_up:
             return False, False
         if _gives_up(self._ledger, period, strict=self.strict):
             return True, False
@@ -1192,6 +1265,8 @@ class _ConstructionPass:
             return None, self._ledger.refused, False
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
+        if self.block_gate:
+            self.restore_module_order()
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
         candidate = repair_class_days(
             self.snapshot,
@@ -1209,6 +1284,37 @@ class _ConstructionPass:
             return None, self._ledger.refused, False
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused, False
+
+    def restore_module_order(self) -> None:
+        """A later block walk books earlier times, so the modules follow the dates again."""
+        completed: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+        for lesson in self.snapshot.protected_lessons:
+            for row in lesson.slices:
+                completed[lesson.assignment_id][row.module_id] += row.credit_minutes
+        booked: dict[int, list[ScheduledLesson]] = defaultdict(list)
+        for lesson in self.lessons:
+            booked[lesson.assignment_id].append(lesson)
+        slices: dict[int, list[ModuleSlice]] = defaultdict(list)
+        for identity, lessons in booked.items():
+            for row in project_module_slices(
+                self.assignments[identity].modules,
+                completed_minutes=completed[identity],
+                lessons=tuple(
+                    FutureLesson(
+                        lesson.lesson_id,
+                        lesson.period.school_date,
+                        lesson.period.start_local.hour * 60 + lesson.period.start_local.minute,
+                        lesson.period.duration_minutes,
+                        lesson.credit_minutes,
+                    )
+                    for lesson in lessons
+                ),
+                require_complete=False,
+            ):
+                slices[row.lesson_id].append(row)
+        self.lessons = [
+            replace(lesson, slices=tuple(slices[lesson.lesson_id])) for lesson in self.lessons
+        ]
 
     def wants(self, assignment, period) -> bool:
         """A teacher week minimum goes first, as an order only (W11)."""
@@ -1234,7 +1340,9 @@ class _ConstructionPass:
         active = [
             row
             for row in self.options_by_period[period]
-            if self.remaining[row.assignment_id] > 0 and self.ready(row.assignment_id, period)
+            if self.remaining[row.assignment_id] > 0
+            and (self.walk == 0 or row.assignment_id in self.held_back)
+            and self.ready(row.assignment_id, period)
         ]
         if not active:
             return None

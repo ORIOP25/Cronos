@@ -15,6 +15,7 @@ from fractions import Fraction
 from functools import cached_property
 from typing import Any
 
+from .block_shape import BlockRules
 from .calendar import Period, normalize_period
 from .class_day_shape import Interval, ShortDay
 
@@ -141,6 +142,7 @@ class SchoolRuleSet:
     class_hours: ClassHourRules | None = None
     teacher_limits: tuple[TeacherWeekLimit, ...] = ()
     role_margins: tuple[RoleMarginDay, ...] = ()
+    block_rules: BlockRules | None = None
 
     def __post_init__(self) -> None:
         limits: dict[str, TeacherWeekLimit] = {}
@@ -176,14 +178,15 @@ class SchoolRuleSet:
         class_hours: ClassHourRules | None = None,
         teacher_limits: Iterable[TeacherWeekLimit] = (),
         role_margins: Iterable[RoleMarginDay] = (),
+        block_rules: BlockRules | None = None,
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
         limits, margins = tuple(teacher_limits), tuple(role_margins)
-        if not (blocks or hours or limits or margins):
+        if not (blocks or hours or limits or margins or block_rules):
             return None
-        return cls(blocks, hours, limits, margins)
+        return cls(blocks, hours, limits, margins, block_rules)
 
     def blocks(self, assignment_id: int, period: Period) -> bool:
         return any(
@@ -222,6 +225,8 @@ class SchoolRuleSet:
             data["role_margins"] = [
                 [row.teacher_id, row.day.isoformat(), row.percent] for row in self.role_margins
             ]
+        if self.block_rules:
+            data["block_rules"] = self.block_rules.to_dict()
         return data
 
     @classmethod
@@ -258,7 +263,14 @@ class SchoolRuleSet:
             RoleMarginDay(teacher_id, date.fromisoformat(day), percent)
             for teacher_id, day, percent in data.get("role_margins", ())
         )
-        return cls.of(blocks, ClassHourRules.from_dict(hours) if hours else None, limits, margins)
+        shapes = data.get("block_rules")
+        return cls.of(
+            blocks,
+            ClassHourRules.from_dict(hours) if hours else None,
+            limits,
+            margins,
+            BlockRules.from_dict(shapes) if shapes else None,
+        )
 
     def cache_text(self) -> str:
         """A short key of the whole set: every cached window appends it."""
@@ -275,4 +287,6 @@ class SchoolRuleSet:
         if self.teacher_limits or self.role_margins:
             data = self.to_dict()
             text += f"|{data.get('teacher_limits')}|{data.get('role_margins')}"
+        if self.block_rules:
+            text += f"|{self.block_rules.to_dict()}"
         return hashlib.sha256(text.encode()).hexdigest()

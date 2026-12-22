@@ -10,6 +10,7 @@ from time import monotonic
 from typing import NamedTuple
 
 from app.scheduler.domain.availability_priority import AvailabilityLedger, is_avoided
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -267,6 +268,9 @@ class _RecoveryPass:
         self.initialize_precedence()
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
+        self.block_gate = BlockGate.of(snapshot)
+        self.strict_blocks = self.hold_order = False
+        self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
 
     def initialize_progress(self):
@@ -360,7 +364,7 @@ class _RecoveryPass:
         for row in self.snapshot.protected_lessons:
             assignment = self.assignments[row.assignment_id]
             teacher = row.teacher_id or assignment.teacher_id
-            self.occupy(assignment, row.period, row.room_id, teacher)
+            self.occupy(assignment, row.period, row.room_id, teacher, fact=True)
             self.protected_intervals[("teacher", teacher, row.period.school_date)].add(
                 _local_interval(row.period)
             )
@@ -442,7 +446,17 @@ class _RecoveryPass:
             self.predecessors, self.remaining, self.last_end, identity, period
         )
 
-    def occupy(self, assignment: Assignment, period: Period, room: int, teacher: int) -> None:
+    def occupy(
+        self,
+        assignment: Assignment,
+        period: Period,
+        room: int,
+        teacher: int,
+        *,
+        fact: bool = False,
+    ) -> None:
+        if self.block_gate is not None:
+            self.block_gate.add(assignment.assignment_id, period, fact=fact)
         for key in _resource_keys(assignment, room, teacher, period.school_date):
             self.busy[key].append(period)
             if key[0] != "room":
@@ -469,6 +483,8 @@ class _RecoveryPass:
             )
 
     def release(self, assignment: Assignment, period: Period, room: int, teacher: int) -> None:
+        if self.block_gate is not None:
+            self.block_gate.add(assignment.assignment_id, period, -1)
         for key in _resource_keys(assignment, room, teacher, period.school_date):
             self.busy[key].remove(period)
             if key[0] != "room":
@@ -500,6 +516,15 @@ class _RecoveryPass:
     def free_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
         school_date = period.school_date
         lunch = self.snapshot.lunch_rule
+        gate = self.block_gate
+        if gate is not None and (
+            (
+                self.hold_order
+                and gate.waits(assignment.assignment_id, period, self.remaining, self.last_eligible)
+            )
+            or gate.refuses(assignment, period)
+        ):
+            return ()
         for class_id in assignment.class_ids:
             key = ("class", class_id, school_date)
             if any(
@@ -705,12 +730,55 @@ class _RecoveryPass:
             self.undo(booking)
         return []
 
+    def book_block(
+        self, assignment: Assignment, period: Period, room: int, length: int
+    ) -> list[_Booking]:
+        """Retain a whole block and what its teacher's day still needs, or nothing."""
+        teacher_id = assignment.teacher_id
+        booked = [self.retain(assignment, period, room)]
+        for later in self.periods_by_date[period.school_date]:
+            if later.start_utc <= period.start_utc:
+                continue
+            if len(booked) < length:
+                if later not in self.eligible[assignment.assignment_id]:
+                    continue
+                if not self.block_gate.follows(assignment, booked[-1].period, later):
+                    break
+                rooms = self.free_rooms(assignment, later)
+                if not rooms:
+                    break
+                booked.append(self.retain(assignment, later, rooms[0]))
+            else:
+                choice = self.next_presence_lesson(teacher_id, later, booked)
+                if choice is None:
+                    continue
+                booked.append(self.retain(choice[0], later, choice[1]))
+            if len(booked) >= length and (
+                teacher_id not in self.minimum_teachers
+                or (
+                    self.complies(teacher_id, period.school_date)
+                    and self.left_fits(teacher_id, self.minutes_left(teacher_id))
+                )
+            ):
+                return booked
+        for booking in reversed(booked):
+            self.undo(booking)
+        return []
+
     def book(self, assignment: Assignment, period: Period, room: int) -> list[_Booking]:
         """Retain a selected lesson, or the presence run that completes its teacher's day.
 
         Returns the lessons to commit, or an empty list when the lesson must wait.
         """
         teacher_id = assignment.teacher_id
+        if self.strict_blocks:
+            length = self.block_gate.length(
+                assignment, period, self.remaining[assignment.assignment_id]
+            )
+            if length is None:
+                return []
+            if length > 1:
+                return self.book_block(assignment, period, room, length)
         if teacher_id not in self.minimum_teachers:
             return [self.retain(assignment, period, room)]
         placement = (period, option_building(self.snapshot, assignment, room, period))
@@ -725,16 +793,29 @@ class _RecoveryPass:
         return [self.retain(assignment, period, room)]
 
     def run(self) -> tuple[CandidateSchedule | None, int]:
-        if not self.prepare_eligible() or not self.retain_baseline():
+        if not self.prepare_eligible():
+            return None, 0
+        stages = self.block_gate.stages() if self.block_gate else ((False, False),)
+        self.hold_order = stages[0][1]
+        self.last_eligible = {
+            identity: max(row.start_utc for row in rows)
+            for identity, rows in self.eligible.items()
+            if rows
+        }
+        if not self.retain_baseline():
             return None, 0
         self.initialize_options()
-        for period in self.canonical:
-            if self.interrupted() or (
-                not self.allow_partial and _gives_up(self._ledger, period, strict=self.strict)
-            ):
-                return None, self._ledger.refused
-            options, scores = self.period_options(period)
-            self.book_period(period, options, scores)
+        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
+            for period in self.canonical:
+                may_give_up = not self.allow_partial and stage == len(stages) - 1
+                if self.interrupted() or (
+                    may_give_up and _gives_up(self._ledger, period, strict=self.strict)
+                ):
+                    return None, self._ledger.refused
+                options, scores = self.period_options(period)
+                self.book_period(period, options, scores)
+                if not any(self.remaining.values()):
+                    break
             if not any(self.remaining.values()):
                 break
         return self.finish()

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import models
+from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import Unavailability, UnavailableResource
 from app.scheduler.domain.class_day_shape import ShortDay
@@ -78,6 +79,8 @@ class RuleScope:
     lesson_minutes: int = 60
     # Names for the rule sentences the engine reports.
     names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
+    # The block values of the subjects; only the planning snapshot needs them.
+    block_shapes: tuple[AssignmentShape, ...] = ()
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]
@@ -99,6 +102,7 @@ class _Sink:
     swaps: set[DaySwap] = field(default_factory=set)
     limits: list[TeacherWeekLimit] = field(default_factory=list)
     margins: list[RoleMarginDay] = field(default_factory=list)
+    exceptions: list[BlockException] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
@@ -343,6 +347,31 @@ def _translate_unavailable(
     )
 
 
+def _translate_block_exception(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    """Only subjects that already have block values get an exception."""
+    teachers = rule.ids(TargetKind.TEACHER)
+    classes = rule.ids(TargetKind.CLASS)
+    subjects = rule.ids(TargetKind.SUBJECT)
+    blocked = {row.assignment_id for row in scope.block_shapes if row.limits is not None}
+    sink.exceptions.extend(
+        BlockException(
+            row.assignment_id,
+            tuple(days),
+            rule.params.get("block_min"),
+            rule.params.get("block_max"),
+            rule.params.get("block_day_max"),
+            rule.params.get("block_single_shift") is False,
+        )
+        for row in scope.assignments
+        if row.assignment_id in blocked
+        and (not teachers or row.teacher_id in teachers)
+        and (not classes or classes.intersection(row.class_ids))
+        and (not subjects or row.subject_id in subjects)
+    )
+
+
 def _translate_no_lessons(
     rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
 ) -> None:
@@ -465,6 +494,7 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.UNAVAILABLE: _translate_unavailable,
     RuleKind.SWAP_DAY: _translate_swap_day,
     RuleKind.NO_LESSONS: _translate_no_lessons,
+    RuleKind.BLOCK_EXCEPTION: _translate_block_exception,
     RuleKind.TEACHER_HOURS: _translate_teacher_hours,
     RuleKind.TEACHER_DAYS: _translate_teacher_days,
     RuleKind.ROLE_MARGIN: _translate_role_margin,
@@ -490,7 +520,13 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
     )
     return RuleEffects(
         tuple(unavailable),
-        SchoolRuleSet.of(sink.blocks, scope.class_hours, sink.limits, sink.margins),
+        SchoolRuleSet.of(
+            sink.blocks,
+            scope.class_hours,
+            sink.limits,
+            sink.margins,
+            BlockRules(scope.block_shapes, tuple(sink.exceptions)) if scope.block_shapes else None,
+        ),
         sink.swapped_days,
         tuple(sink.swaps),
     )

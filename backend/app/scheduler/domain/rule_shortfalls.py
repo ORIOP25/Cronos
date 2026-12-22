@@ -6,8 +6,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 
+from app.scheduler.domain.block_shape import runs
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot
-from app.scheduler.domain.candidate_validation import accepted_short_days
+from app.scheduler.domain.candidate_validation import (
+    accepted_short_days,
+    block_day,
+    local_interval,
+)
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 
 
@@ -28,6 +33,7 @@ class ScheduleException:
     class_id: int
     day: date
     minutes: int
+    subject_name: str | None = None
 
 
 def rule_shortfalls(
@@ -84,8 +90,43 @@ def rule_shortfalls(
 def schedule_exceptions(
     snapshot: PlanningSnapshot, candidate: CandidateSchedule
 ) -> tuple[ScheduleException, ...]:
-    """The short days the validator accepts, one per class and date (W12)."""
-    return tuple(
+    """Accepted short days (W12) and shorter blocks than requested, by class and date."""
+    short_days = (
         ScheduleException("SHORT_DAY", class_id, day, minutes)
         for class_id, day, minutes in accepted_short_days(snapshot, candidate)
     )
+    return (*short_days, *_short_blocks(snapshot, candidate))
+
+
+def _short_blocks(
+    snapshot: PlanningSnapshot, candidate: CandidateSchedule
+) -> list[ScheduleException]:
+    """Lessons the proposal leaves in a block below the requested size (F4-R09)."""
+    if not snapshot.school_rules or snapshot.school_rules.block_rules is None:
+        return []
+    days: dict[tuple[int, date], list] = defaultdict(list)
+    for lesson in candidate.lessons:
+        days[(lesson.assignment_id, lesson.period.school_date)].append(lesson)
+    protected = {row.lesson_id for row in snapshot.protected_lessons}
+    short: dict[tuple[int, date, int], int] = defaultdict(int)
+    names = {
+        row.assignment_id: row.subject_name for row in snapshot.school_rules.block_rules.shapes
+    }
+    subject_names = {}
+    for (identity, day), lessons in days.items():
+        assignment = snapshot.assignment_for(identity)
+        context = block_day(snapshot, assignment, day)
+        if context is None or context[0].block_min is None:
+            continue
+        rows = {local_interval(lesson.period): lesson for lesson in lessons}
+        for run in runs(list(rows), context[1]):
+            editable = any(rows[interval].lesson_id not in protected for interval in run)
+            if len(run) < context[0].block_min and editable:
+                minutes = sum(rows[interval].period.duration_minutes for interval in run)
+                for class_id in assignment.class_ids:
+                    short[(class_id, day, assignment.subject_id)] += minutes
+                subject_names[assignment.subject_id] = names.get(identity)
+    return [
+        ScheduleException("SHORT_BLOCK", class_id, day, minutes, subject_names[subject_id])
+        for (class_id, day, subject_id), minutes in sorted(short.items())
+    ]
