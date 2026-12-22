@@ -2297,14 +2297,21 @@ async def _load_baseline(
                 assignment = assignments[lesson.assignment_id]
                 class_ids = assignment.class_ids
                 teacher_id = lesson.teacher_id or assignment.teacher_id
+            # The teacher is busy in every building (role capacity counts each one).
+            teacher_period = replace(lesson.period, building_id=None)
             for resource_type, resource_id in (
                 *((UnavailableResource.CLASS, class_id) for class_id in class_ids),
                 (UnavailableResource.TEACHER, teacher_id),
                 (UnavailableResource.ROOM, lesson.room_id),
             ):
                 if resource_id is not None:
+                    row_period = (
+                        teacher_period
+                        if resource_type is UnavailableResource.TEACHER
+                        else lesson.period
+                    )
                     history_unavailable.append(
-                        Unavailability(resource_type, resource_id, lesson.period)
+                        Unavailability(resource_type, resource_id, row_period)
                     )
         baseline = _reproject_baseline(
             _without_released_lessons(

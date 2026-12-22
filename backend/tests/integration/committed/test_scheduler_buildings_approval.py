@@ -14,13 +14,18 @@ import pytest
 from sqlalchemy import select
 
 from app import models
-from app.scheduler.domain.candidate import CandidateSchedule, SchedulingStrategy
+from app.scheduler.domain.candidate import (
+    CandidateSchedule,
+    SchedulingStrategy,
+    UnavailableResource,
+)
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
     validate_candidate,
 )
 from app.scheduler.domain.serialization import period_to_dict
 from app.scheduler.infrastructure.models import (
+    SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
     SchedulerProposalV1,
     SchedulerVersionV1,
@@ -34,6 +39,7 @@ from tests._support.scheduler_v1 import (
     add_version,
     run_job,
     seed_generatable_school,
+    seed_joint_school,
 )
 
 pytestmark = pytest.mark.postgresql
@@ -305,10 +311,13 @@ async def test_move_between_generation_and_approval_is_refused(db_session, monke
     assert proposal.reason == "VALIDATION_FAILED"
 
 
-async def test_past_lesson_in_old_building_does_not_block_next_generation(db_session, monkeypatch):
+@pytest.mark.parametrize("moved", ["class", "class_and_room"])
+async def test_past_lesson_in_old_building_does_not_block_next_generation(
+    db_session, monkeypatch, moved
+):
     seed, polo, sede, _room_sede, _second = await _two_building_school(
         db_session,
-        prefix="s19-past",
+        prefix=f"s19-past-{moved}",
         module_minutes=100,
         second_class=False,
     )
@@ -335,6 +344,8 @@ async def test_past_lesson_in_old_building_does_not_block_next_generation(db_ses
         )
     )
     seed.class_.building_id = sede.id
+    if moved == "class_and_room":
+        seed.room.building_id = sede.id
     seed.state.active_schedule_version_id = str(version.id)
     seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
     seed.state.lock_version += 1
@@ -351,7 +362,8 @@ async def test_past_lesson_in_old_building_does_not_block_next_generation(db_ses
     )
     snapshot = bundle.snapshot
     assert len(snapshot.protected_lessons) == 1
-    assert snapshot.protected_lessons[0].period.building_id == polo.id
+    stored_building = sede if moved == "class_and_room" else polo
+    assert snapshot.protected_lessons[0].period.building_id == stored_building.id
     report = validate_candidate(snapshot, CandidateSchedule(snapshot.protected_lessons))
     assert ValidationViolationCode.NOT_IN_GRID not in {
         violation.code for violation in report.violations
@@ -360,12 +372,101 @@ async def test_past_lesson_in_old_building_does_not_block_next_generation(db_ses
         violation.code for violation in report.violations
     }
 
-    await run_job(db_session, monkeypatch, seed, key="past-next", now=now)
+    await run_job(db_session, monkeypatch, seed, key=f"past-{moved}", now=now)
     proposal = await _pending_proposal(db_session, seed.organization.id)
     approval = await _approve(db_session, seed, proposal.id, now=now)
     active = await db_session.get(SchedulerVersionV1, approval.active_version_id)
     await db_session.refresh(active)
     assert active.status == "ACTIVE"
+
+
+async def test_future_history_keeps_the_teacher_busy_in_every_building(db_session):
+    seed, polo, _sede, _room_sede, _second = await _two_building_school(
+        db_session, prefix="s19-history", module_minutes=100, second_class=False
+    )
+    version = await add_version(db_session, seed, status="ACTIVE", approved_at=MOMENT)
+    lesson = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="101",
+        school_date=date(2026, 9, 7),
+        start=datetime(2026, 9, 7, 8, 0, tzinfo=UTC),
+        end=datetime(2026, 9, 7, 8, 50, tzinfo=UTC),
+        credit_minutes=50,
+        room_id=seed.room.id,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            module_id=seed.module.id,
+            offset_minutes=0,
+            minutes=50,
+        )
+    )
+    # Logged while it still runs: history whose interval is not over yet.
+    now = datetime(2026, 9, 7, 8, 10, tzinfo=UTC)
+    db_session.add(
+        SchedulerLessonLogV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            revision=1,
+            logged_by_membership_id=seed.membership.id,
+            logged_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    seed.organization.first_real_schedule_approved_at = MOMENT
+    await db_session.commit()
+
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=now,
+        school_year_id=seed.year.id,
+    )
+    assert {row.resource_type: row.period.building_id for row in bundle.snapshot.unavailable} == {
+        UnavailableResource.CLASS: polo.id,
+        UnavailableResource.ROOM: polo.id,
+        UnavailableResource.TEACHER: None,
+    }
+
+
+async def test_joint_lesson_is_approved_with_the_grid_of_its_rooms(db_session, monkeypatch):
+    joint = await seed_joint_school(db_session, module_minutes=50)
+    seed = joint.base
+    polo = await _first_building(db_session, seed.organization.id)
+    sede = await _add_building(db_session, seed.organization.id, name="Sede", code="SD")
+    await _active_grid(db_session, seed.organization.id, polo.id, [(0, time(9, 0), time(9, 50))])
+    await _active_grid(db_session, seed.organization.id, sede.id, [(0, time(10, 30), time(11, 20))])
+    seed.class_.building_id = sede.id
+    joint.second_class.building_id = sede.id
+    rooms = await db_session.scalars(
+        select(models.Room).where(models.Room.organization_id == seed.organization.id)
+    )
+    for room in rooms:
+        room.building_id = sede.id
+    await db_session.commit()
+
+    await run_job(db_session, monkeypatch, seed, key="joint", now=MOMENT)
+    proposal = await _pending_proposal(db_session, seed.organization.id)
+    version = await db_session.get(SchedulerVersionV1, proposal.version_id)
+    stored = await load_version_lessons(
+        db_session, seed.organization.id, seed.year.id, version, LISBON
+    )
+    assert [lesson.period.building_id for lesson in stored.lessons] == [sede.id]
+
+    await _approve(db_session, seed, proposal.id)
+    await db_session.refresh(proposal)
+    assert proposal.status == "APPROVED"
 
 
 async def test_single_building_stored_lessons_stay_untagged_and_keep_digest(db_session):
