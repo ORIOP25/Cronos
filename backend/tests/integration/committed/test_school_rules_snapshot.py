@@ -6,6 +6,7 @@ F4-R24, F4-R26, F4-R29 and F4-R48 against the real schema and tenant keys.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -962,3 +963,73 @@ async def test_lessons_already_given_this_week_count_for_the_teacher_maxima(db_s
     assert {(limit.max_minutes, limit.max_days) for limit in week} == {(50, None), (None, 1)}
     assert all(PAST not in limit.days for limit in week if limit.max_days is not None)
     assert rules.class_hours.given == ((seed.class_.id, *iso_week_of(PAST), 50),)
+
+
+@pytest.mark.parametrize("case", ["own_block", "joint_block", "max_days"])
+async def test_substitution_blocks_and_the_teacher_week(db_session, case):
+    seed, _version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix=f"_blocks_{case}"
+    )
+    organization_id = seed.organization.id
+    local = lesson.starts_at.astimezone(ZoneInfo(seed.year.timezone))
+    own = case == "own_block"
+    day = lesson.school_date if own else lesson.school_date + timedelta(days=1)
+    slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == day.weekday(),
+            models.Timeslot.start_time == local.time(),
+        )
+        .limit(1)
+    )
+    log_id = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(SchedulerLessonLogV1.lesson_id == lesson.id)
+    )
+    class_ids = [seed.class_.id]
+    if case == "joint_block":
+        second = models.Class(
+            organization_id=organization_id,
+            course_id=seed.class_.course_id,
+            name="Turma B",
+            size=20,
+            start_year=seed.class_.start_year,
+            end_year=seed.class_.end_year,
+            grade_level=seed.class_.grade_level,
+        )
+        db_session.add(second)
+        await db_session.flush()
+        class_ids.append(second.id)
+    # In production each class has its own log; here the revision keeps the rows apart.
+    for revision, class_id in enumerate(class_ids, start=1):
+        db_session.add(
+            models.OperationalScheduleBlock(
+                organization_id=organization_id,
+                origin_kind=models.OperationalBlockOrigin.V1,
+                source_occurrence_revision=revision,
+                source_v1_lesson_log_id=log_id,
+                substitute_curricular_assignment_id=assignment.id,
+                date=day,
+                timeslot_id=slot.id,
+                room_id=None,
+                class_id=class_id,
+                teacher_id=teacher.id,
+                subject_id=assignment.subject_id,
+                status=models.OperationalBlockStatus.ACTIVE,
+                execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+            )
+        )
+    lesson_minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
+    kind, params = {
+        "own_block": ("TEACHER_HOURS", {"max_minutes": lesson_minutes}),
+        "joint_block": ("TEACHER_HOURS", {"max_minutes": 2 * lesson_minutes}),
+        "max_days": ("TEACHER_DAYS", {"max_days": 1}),
+    }[case]
+    await _add_rule(
+        db_session, organization_id, [{"teacher_id": teacher.id}], kind=kind, params=params
+    )
+
+    _, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    refused = "school_rule" in {row["code"] for row in candidate["exclusions"]}
+    assert refused is (case == "max_days")

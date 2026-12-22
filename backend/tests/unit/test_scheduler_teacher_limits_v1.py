@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,7 @@ from app.scheduler.domain.school_rules import (
 )
 from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.occurrences import _teacher_limit_exclusions
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_class_hours_construction_v1 import (
@@ -471,3 +473,25 @@ def test_the_hours_already_had_break_the_week_limit_and_survive_serialization() 
     assert [row.code.value for row in week_violations(snapshot, 1, lessons)] == ["CLASS_HOUR_LIMIT"]
     assert ClassHourRules.from_dict(hours.to_dict()) == hours
     assert "given" not in ClassHourRules(max_week_minutes=600).to_dict()
+
+
+def test_the_substitute_rounds_with_the_common_lesson_length_of_the_school() -> None:
+    """250 minutes over 4 of 5 days is 200: 180 in 60-minute lessons, 240 in 120-minute ones."""
+    days = [MONDAY + timedelta(days=offset) for offset in range(4)]
+    context = SimpleNamespace(
+        school_rules=(_rule(RuleKind.TEACHER_HOURS, {"max_minutes": 250, "proportional": True}),),
+        grid_by_day={day: [SimpleNamespace(start_minute=540, end_minute=600)] for day in days},
+        blocked_dates=frozenset(),
+        week_start=MONDAY,
+        week_end=MONDAY + timedelta(days=6),
+        timezone_name="Europe/Lisbon",
+        teaching_by_teacher={SHARED: (((1,), MONDAY, 120, time(9)),)},
+    )
+    starts = datetime.combine(days[1], time(9), tzinfo=UTC)
+    lesson = SimpleNamespace(
+        school_date=days[1], starts_at=starts, ends_at=starts + timedelta(minutes=120)
+    )
+
+    exclusions = _teacher_limit_exclusions(context, SimpleNamespace(id=SHARED), lesson, [1])
+
+    assert [row["code"] for row in exclusions] == ["school_rule"]
