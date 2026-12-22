@@ -30,7 +30,7 @@ Also:
 ## Skills
 
 Load `cronos-base`, `ponytail`, and the specialist skill for the area.
-The skills live in `.agents/skills/`. `.claude/skills/` holds thin adapters so Claude Code discovers the same skills.
+The skills live in `.agents/skills/`. `.claude/skills/` holds thin adapters so Claude Code discovers the same skills. `.claude/agents/` holds the small-context worker for subagents.
 
 | Area | Skill |
 | :--- | :--- |
