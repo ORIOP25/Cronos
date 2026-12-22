@@ -1,5 +1,7 @@
 """Migration 0020, tenant keys, constraints and target deletion (F4-D18, F4-R27, F4-R47)."""
 
+import json
+import zipfile
 from datetime import date, time
 
 import pytest
@@ -11,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from alembic import command
 from app import models
 from app.scheduler.domain import school_rules as domain
+from scripts.privacy import _load_export_from_session, _write_export
 from tests._support.db_fixtures import (
     _alembic_config,
     create_org_and_user,
@@ -117,6 +120,9 @@ async def test_check_constraints_are_enforced(clean_database, db_session):
     school_class = await _class(db_session, org.id)
     target = {"teacher_id": teacher.id}
 
+    db_session.add_all([_rule(org.id), _rule(org.id, [target])])
+    await db_session.flush()
+
     invalid = [
         {"strength": "SOFT"},
         {"status": "ENDED"},
@@ -173,3 +179,17 @@ async def test_f4_r47_deleting_a_target_keeps_the_rule_to_confirm(clean_database
     await db_session.delete(stored)
     await db_session.commit()
     assert (await db_session.scalars(select(models.SchoolRuleTarget.id))).all() == []
+
+
+async def test_privacy_export_writes_a_timed_rule(clean_database, db_session, tmp_path):
+    org = await _school(db_session, "export")
+    db_session.add(_rule(org.id, start_time=time(9), end_time=time(10, 30)))
+    await db_session.commit()
+    output = tmp_path / "export.zip"
+
+    _write_export(output, await _load_export_from_session(db_session, org.id))
+
+    with zipfile.ZipFile(output) as archive:
+        member = next(name for name in archive.namelist() if name.endswith("school_rule.json"))
+        (stored,) = json.loads(archive.read(member))
+    assert (stored["start_time"], stored["end_time"]) == ("09:00:00", "10:30:00")

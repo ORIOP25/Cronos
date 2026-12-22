@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, time, timedelta
 from enum import StrEnum
 from itertools import groupby
 from typing import Any
@@ -134,6 +134,10 @@ def in_force_on(rule: SchoolRule, day: date) -> bool:
         return day in loose
     if (rule.starts_on and day < rule.starts_on) or (rule.ends_on and day > rule.ends_on):
         return False
+    return _matches_repetition(rule, day)
+
+
+def _matches_repetition(rule: SchoolRule, day: date) -> bool:
     if rule.weekdays and day.weekday() not in rule.weekdays:
         return False
     # Every second week counts from the anchor's own week, never from today (F4-R45).
@@ -159,6 +163,10 @@ _MESSAGES = {
     "TIME_RANGE_INVALID": "Indique a hora de início e de fim, por esta ordem.",
     "REPEAT_INVALID": "A repetição é semanal ou de 15 em 15 dias, com uma data de referência.",
     "WEEKDAY_INVALID": "Dia da semana inválido.",
+    "NEVER_IN_FORCE": (
+        "A regra nunca se aplica: nenhum dia do período coincide com os dias da semana "
+        "ou com a quinzena."
+    ),
     "DATES_EXCLUSIVE": "Com datas soltas não há período, dias da semana nem quinzena.",
     "WHEN_NOT_ALLOWED": "Este tipo de regra não aceita esse quando.",
     "TARGET_REPEATED": "O mesmo destinatário aparece duas vezes.",
@@ -186,9 +194,15 @@ def _require_when_fields(rule: SchoolRule) -> None:
         not (rule.starts_on and rule.ends_on) or rule.ends_on >= rule.starts_on,
         "DATE_RANGE_INVALID",
     )
+    # Lesson times are local clock times: one with a time zone cannot be compared.
     _require(
         (rule.start_time is None and rule.end_time is None)
-        or (rule.start_time and rule.end_time and rule.start_time < rule.end_time),
+        or (
+            rule.start_time
+            and rule.end_time
+            and not (rule.start_time.tzinfo or rule.end_time.tzinfo)
+            and rule.start_time < rule.end_time
+        ),
         "TIME_RANGE_INVALID",
     )
     _require(
@@ -201,6 +215,16 @@ def _require_when_fields(rule: SchoolRule) -> None:
         or not (rule.starts_on or rule.ends_on or rule.weekdays or rule.repeat_weeks != 1),
         "DATES_EXCLUSIVE",
     )
+    _require(_has_a_day_in_force(rule), "NEVER_IN_FORCE")
+
+
+def _has_a_day_in_force(rule: SchoolRule) -> bool:
+    """Only a closed period can be empty of matching days; stops at the first one."""
+    if not (rule.starts_on and rule.ends_on):
+        return True
+    span = (rule.ends_on - rule.starts_on).days + 1
+    days = (rule.starts_on + timedelta(days=offset) for offset in range(span))
+    return any(_matches_repetition(rule, day) for day in days)
 
 
 def _check_unavailable(rule: SchoolRule) -> None:
@@ -211,10 +235,12 @@ def _check_unavailable(rule: SchoolRule) -> None:
 
 
 def _iso_date(value: object) -> date | None:
+    """The canonical YYYY-MM-DD text only, read by the same parser vigency uses."""
     try:
-        return datetime.strptime(value, "%Y-%m-%d").date()
+        parsed = date.fromisoformat(value)
     except (TypeError, ValueError):
         return None
+    return parsed if parsed.isoformat() == value else None
 
 
 def _check_swap_day(rule: SchoolRule) -> None:

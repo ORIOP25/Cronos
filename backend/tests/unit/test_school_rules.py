@@ -384,3 +384,59 @@ def test_swap_day_onto_a_blocked_date_is_a_conflict():
         (swap, afternoon),
     )
     assert rule_conflicts([swap, _rule(dates=(_day(0),))], _weekdays(1)) == ()
+
+
+@pytest.mark.parametrize("value", ["2027-1-4", "20270104", "2027-W01-1", 20270104])
+def test_swap_day_accepts_only_canonical_iso_dates(value):
+    params = {"from_date": value, "to_date": "2027-01-05"}
+
+    assert _code(_rule(RuleKind.SWAP_DAY, params=params)) == "PARAM_INVALID"
+
+
+@pytest.mark.parametrize("times", [("09:00Z", "10:00Z"), ("09:00", "10:00+01:00")])
+def test_times_with_a_time_zone_are_refused(times):
+    start, end = (time.fromisoformat(value) for value in times)
+
+    assert _code(_rule(start_time=start, end_time=end)) == "TIME_RANGE_INVALID"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"starts_on": _day(0), "ends_on": _day(0), "weekdays": (1,)},
+        {"starts_on": _day(7), "ends_on": _day(11), "repeat_weeks": 2, "repeat_anchor": _day(0)},
+    ],
+    ids=["no-such-weekday", "only-the-off-week"],
+)
+def test_a_rule_that_can_never_be_in_force_is_refused(fields):
+    assert _code(_rule(**fields)) == "NEVER_IN_FORCE"
+
+
+def test_a_rule_with_one_matching_day_or_an_open_end_is_accepted():
+    validate_rule(_rule(starts_on=_day(0), ends_on=_day(1), weekdays=(1,)))
+    validate_rule(_rule(starts_on=_day(0), weekdays=(1,)))
+
+
+LONGER_SECOND_BUILDING = {
+    1: (_hour("09:00", "10:00"), _hour("10:10", "11:10")),
+    2: (_hour("08:30", "09:30"), _hour("09:40", "10:40"), _hour("10:50", "11:50")),
+}
+
+
+@pytest.mark.parametrize(("minimum", "conflicts"), [(600, False), (601, True)])
+def test_f4_r36_a_building_limited_unavailability_can_conflict(minimum, conflicts):
+    days = _weekdays(1, LONGER_SECOND_BUILDING)
+    away = _rule(targets=(TEACHER_A, BUILDING_2))  # 900 possible, 600 left in building 1
+    hours = _hours(minimum)
+
+    assert rule_conflicts([hours, away], days) == (((hours, away),) if conflicts else ())
+
+
+def test_swap_day_to_a_building_only_needs_that_building_blocked():
+    days = _weekdays(1, LONGER_SECOND_BUILDING)
+    swap = _swap(_day(0), _day(1), targets=(TEACHER_A, BUILDING_2))
+    there = _rule(targets=(TEACHER_A, BUILDING_2), dates=(_day(1),))
+    elsewhere = _rule(targets=(TEACHER_A, BUILDING_1), dates=(_day(1),))
+
+    assert rule_conflicts([swap, there], days) == ((swap, there),)
+    assert rule_conflicts([swap, elsewhere], days) == ()

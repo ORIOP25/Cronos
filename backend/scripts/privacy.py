@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, time
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -122,7 +122,7 @@ SECRET_PARTS = ("secret", "token", "password", "api_key")
 
 
 def _json_value(value: Any) -> Any:
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     if isinstance(value, Enum):
         return value.value
