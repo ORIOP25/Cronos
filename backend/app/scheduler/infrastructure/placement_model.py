@@ -2437,14 +2437,21 @@ def solve_placement(
                     )
                 )
                 scope_salt = f"{scope_salt}|role_usage:{relevant_usage}"
+            taken = class_usage
             if has_class_cap:
+                # Later windows of a shared ISO week keep what the annual plan gave them.
+                if distribution is not None and scope.week is not None:
+                    taken = class_usage.copy()
+                    for (class_id, week, window), minutes in distribution.class_iso_minutes.items():
+                        if window > scope.week:
+                            taken[(class_id, week)] += minutes
                 scope_weeks = {
                     (class_id, iso_week_of(period.school_date))
                     for row in scope.assignments.values()
                     for class_id in row.assignment.class_ids
                     for period in row.periods
                 }
-                used = sorted((k, v) for k, v in class_usage.items() if k in scope_weeks and v)
+                used = sorted((k, v) for k, v in taken.items() if k in scope_weeks and v)
                 scope_salt = f"{scope_salt}|class_usage:{used}"
             cache_key = _scope_cache_key(scope, scope_salt)
             cached = cache.get(cache_key)
@@ -2475,7 +2482,7 @@ def solve_placement(
                 )
             build_start = monotonic()
             diagnostics.phase_started("PLACEMENT", window=scope.week)
-            usage = {"class_usage": class_usage} if class_usage else {}
+            usage = {"class_usage": taken} if taken else {}
             state = (
                 _build_scope_state(snapshot, scope, role_usage, **usage)
                 if role_usage

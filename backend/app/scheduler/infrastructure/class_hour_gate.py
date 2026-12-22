@@ -27,6 +27,7 @@ class ClassHourGate:
         self.max_week = rules.max_week_minutes
         self.week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._shapes: dict[tuple[int, date], tuple[DayShape, tuple[Interval, ...]]] = {}
+        self._gate_shapes: dict[tuple[int, date], DayShape] = {}
 
     @classmethod
     def of(cls, snapshot: PlanningSnapshot) -> ClassHourGate | None:
@@ -59,7 +60,9 @@ class ClassHourGate:
     ) -> bool:
         """True when the period would break a cap or leave the day without its lunch turn.
 
-        ``day_intervals`` are the class's booked local intervals of that date.
+        ``day_intervals`` are the class's booked local intervals of that date. A lunch
+        longer than allowed counts only its hours before the period: the constructors
+        walk forward in time, so later hours can still be filled.
         """
         if self.max_week is not None:
             used = self.week_minutes[(class_id, iso_week_of(period.school_date))]
@@ -68,7 +71,14 @@ class ClassHourGate:
         shape, slots = self.shape(class_id, period.school_date)
         if shape.max_day is None and not shape.turns:
             return False
-        intervals = [*day_intervals, _local_interval(period)]
-        return not within_minutes(intervals, shape.max_day) or bool(
-            shape.turns and day_reasons(intervals, slots, replace(shape, short_day=None))
-        )
+        new = _local_interval(period)
+        intervals = [*day_intervals, new]
+        if not within_minutes(intervals, shape.max_day):
+            return True
+        if not shape.turns:
+            return False
+        key = (class_id, period.school_date)
+        if key not in self._gate_shapes:
+            self._gate_shapes[key] = replace(shape, short_day=None)
+        past = [slot for slot in slots if slot[1] <= new[0]]
+        return bool(day_reasons(intervals, past, self._gate_shapes[key]))
