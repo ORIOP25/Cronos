@@ -756,18 +756,16 @@ def _joint_search(
                 rounds=rounds,
                 excluded=excluded,
             )
-            kept = min(partials, key=_unplaced_minutes, default=None)
-            if (
-                kept is None
-                or outcome.status == OUTCOME_CANCELLED
-                or (
-                    outcome.candidate is not None
-                    and _unplaced_minutes(outcome.candidate) <= _unplaced_minutes(kept)
-                )
-            ):
-                return outcome
-            constructed = _room_pass(snapshot, profile, kept, guarded=False)
-            return constructive_outcome()
+            return _best_partial(
+                snapshot,
+                profile,
+                outcome,
+                partials,
+                start=start,
+                phase_totals=phase_totals,
+                rounds=rounds,
+                excluded=excluded,
+            )
         if exhausted and not partials:
             # A single joint unit left without any eligible period is a proven
             # isolation, not a generic relaxation failure (WBS 3.9).
@@ -863,6 +861,43 @@ _CONSTRUCTIVE_SCOPES = {
 
 def _unplaced_minutes(candidate: CandidateSchedule) -> int:
     return sum(row.minutes for row in candidate.unplaced)
+
+
+def _best_partial(
+    snapshot: PlanningSnapshot,
+    profile: _SearchProfile,
+    built: SearchOutcome,
+    partials: list[CandidateSchedule],
+    *,
+    start: float,
+    phase_totals: dict[str, int],
+    rounds: int,
+    excluded: list[QuotaDistribution],
+) -> SearchOutcome:
+    """``built``, or the best valid placement when it leaves fewer hours unplaced."""
+    kept = min(partials, key=_unplaced_minutes, default=None)
+    if (
+        kept is None
+        or built.status == OUTCOME_CANCELLED
+        or (
+            built.candidate is not None
+            and _unplaced_minutes(built.candidate) <= _unplaced_minutes(kept)
+        )
+    ):
+        return built
+    return _constructive_outcome(
+        snapshot,
+        profile,
+        _room_pass(snapshot, profile, kept, guarded=False),
+        start=start,
+        exploration=None,
+        trajectory_out=None,
+        phase_totals=phase_totals,
+        excluded=excluded,
+        rounds=rounds,
+        best_bound=None,
+        best_bound_proven=False,
+    )
 
 
 def _constructive_outcome(
@@ -1432,6 +1467,7 @@ def search_adaptive_schedule(
             if row is not None
         ]
         if not candidates:
+            partials: list[CandidateSchedule] = []
             fallback, full_horizon_infeasible = _unrestricted_fallback(
                 planning,
                 periods,
@@ -1447,18 +1483,29 @@ def search_adaptive_schedule(
                 phase_totals={},
                 excluded=[],
                 rounds=0,
+                partials=partials,
                 stop_at_first_complete=True,
             )
             if fallback is not None:
                 return fallback
-            if allow_partial and full_horizon_infeasible:
-                return _run_partial_construction(
+            if allow_partial and (full_horizon_infeasible or partials):
+                built = _run_partial_construction(
                     planning,
                     periods,
                     profile,
                     start=start,
                     deadline=deadline,
                     should_cancel=should_cancel,
+                    phase_totals={},
+                    rounds=0,
+                    excluded=[],
+                )
+                return _best_partial(
+                    planning,
+                    profile,
+                    built,
+                    partials,
+                    start=start,
                     phase_totals={},
                     rounds=0,
                     excluded=[],

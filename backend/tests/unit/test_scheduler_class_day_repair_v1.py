@@ -10,11 +10,14 @@ from dataclasses import replace
 from datetime import timedelta
 from time import monotonic
 
+import pytest
+
 from app.scheduler.application.generation import generate_complete
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     ModuleSlice,
     ScheduledLesson,
+    SchedulingStrategy,
     TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
@@ -38,6 +41,7 @@ from tests.unit.test_scheduler_class_hours_construction_v1 import (
     _clock,
     _school,
 )
+from tests.unit.test_scheduler_search_fallback_v1 import POLICY
 
 SHORT_RULES = ClassHourRules(short_day=SHORT)
 
@@ -121,15 +125,29 @@ def test_generation_returns_the_valid_partial_schedule() -> None:
     assert _minutes(result.candidate) == 120
 
 
+@pytest.mark.parametrize("update", [False, True], ids=["generation", "update"])
 def test_a_partial_placement_is_kept_when_the_partial_construction_builds_nothing(
-    monkeypatch,
+    monkeypatch, update
 ) -> None:
     snapshot, periods = _only_two_mornings()
-    monkeypatch.setattr(search_module, "construct_schedule", lambda *args, **kwargs: None)
+    for name in ("construct_schedule", "construct_recovery"):
+        monkeypatch.setattr(search_module, name, lambda *args, **kwargs: None)
 
-    outcome = search_complete_schedule(
-        snapshot, periods, time_limit_seconds=30.0, allow_partial=True
-    )
+    if update:
+        snapshot = replace(snapshot, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+        outcome = search_module.search_adaptive_schedule(
+            snapshot,
+            periods,
+            CandidateSchedule(()),
+            POLICY,
+            time_limit_seconds=30.0,
+            stop_at_first_complete=True,
+            allow_partial=True,
+        )
+    else:
+        outcome = search_complete_schedule(
+            snapshot, periods, time_limit_seconds=30.0, allow_partial=True
+        )
 
     assert outcome.status == OUTCOME_PARTIAL, outcome.message
     _assert_valid(snapshot, outcome.candidate)
