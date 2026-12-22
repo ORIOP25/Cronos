@@ -25,6 +25,7 @@ from app.scheduler.domain.school_rules import (
 
 MONDAY = date(2027, 1, 4)
 TEACHER_A = RuleTarget(TargetKind.TEACHER, 1)
+TEACHER_B = RuleTarget(TargetKind.TEACHER, 3)
 CLASS_B = RuleTarget(TargetKind.CLASS, 2)
 BUILDING_1 = RuleTarget(TargetKind.BUILDING, 1)
 BUILDING_2 = RuleTarget(TargetKind.BUILDING, 2)
@@ -440,3 +441,13 @@ def test_swap_day_to_a_building_only_needs_that_building_blocked():
 
     assert rule_conflicts([swap, there], days) == ((swap, there),)
     assert rule_conflicts([swap, elsewhere], days) == ()
+
+
+def test_swapping_two_days_into_each_other_blocks_both_and_is_one_pair():
+    there = _swap(_day(0), _day(2))
+    back = _swap(_day(2), _day(0))
+    other_teacher = _swap(_day(2), _day(0), targets=(TEACHER_B,))
+
+    assert rule_conflicts([there, back, other_teacher], _weekdays(1)) == ((there, back),)
+    # A week that is not in the teaching days reports nothing.
+    assert rule_conflicts([there, back], _weekdays(1)[:0]) == ()

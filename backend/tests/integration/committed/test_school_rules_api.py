@@ -1,0 +1,644 @@
+"""Phase 4 S3: the school rules API, its preview and the preflight warnings.
+
+F4-R24, F4-R27, F4-R36, F4-R47 against the real schema and tenant keys.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import delete, event, func, select
+
+from app import models
+from app.config import settings
+from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonV1
+from app.scheduler.infrastructure.proposals import approve_proposal
+from app.scheduler.infrastructure.queries import current_proposal
+from app.services.preflight_service import PreflightService
+from app.services.progression_service import get_progression
+from tests._support.db_fixtures import create_org_and_user, test_engine
+from tests._support.scheduler_v1 import (
+    MOMENT,
+    add_lesson,
+    add_version,
+    run_job,
+    seed_generatable_school,
+)
+from tests.integration.committed.test_scheduler_buildings_snapshot import (
+    _active_grid,
+    _add_building,
+    _first_building,
+)
+
+pytestmark = pytest.mark.postgresql
+
+API = f"{settings.API_V1_STR}/school-rules"
+LISBON = ZoneInfo("Europe/Lisbon")
+# Far in the future, so that "future lessons" never depends on the day the test runs.
+GIVEN, MONDAY, TUESDAY, LATER = (
+    date(2020, 9, 7),
+    date(2030, 9, 9),
+    date(2030, 9, 10),
+    date(2030, 10, 7),
+)
+TEN_DAYS = {"starts_on": "2030-09-09", "ends_on": "2030-09-18"}
+LESSON = timedelta(minutes=50)
+
+
+async def _school(db_session, suffix: str):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id=f"p4s3_{suffix}",
+        clerk_org_id=f"p4s3_org_{suffix}",
+        module_minutes=300,
+    )
+    seed.year.preferred_end_date = date(2031, 6, 30)
+    seed.year.hard_end_date = date(2031, 7, 31)
+    await db_session.commit()
+    return seed, {"Authorization": f"Bearer test_p4s3_{suffix}"}
+
+
+async def _teacher_name(db_session, teacher_id: int) -> str:
+    return await db_session.scalar(
+        select(models.OrganizationMembership.organization_display_name)
+        .join(
+            models.Teacher,
+            models.Teacher.organization_membership_id == models.OrganizationMembership.id,
+        )
+        .where(models.Teacher.id == teacher_id)
+    )
+
+
+def _payload(*targets, kind="UNAVAILABLE", **fields):
+    return {
+        "kind": kind,
+        "targets": [{"kind": target[0], "id": target[1]} for target in targets],
+        **fields,
+    }
+
+
+async def _create(async_client, headers, *targets, **fields) -> dict:
+    response = await async_client.post(API, headers=headers, json=_payload(*targets, **fields))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _lesson(db_session, seed, version, day, start, *, assignment_id=None):
+    begins = datetime.combine(day, start, tzinfo=LISBON).astimezone(UTC)
+    return await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key=f"{assignment_id}-{day}-{start}",
+        school_date=day,
+        start=begins,
+        end=begins + LESSON,
+        assignment_id=assignment_id,
+    )
+
+
+async def _lesson_rows(db_session):
+    columns = SchedulerLessonV1.__table__.columns
+    return (await db_session.execute(select(*columns).order_by(SchedulerLessonV1.id))).all()
+
+
+async def _insert_teacher_hours(db_session, seed, minutes: int) -> models.SchoolRule:
+    """The API does not accept this kind yet."""
+    rule = models.SchoolRule(
+        organization_id=seed.organization.id,
+        kind="TEACHER_HOURS",
+        strength="HARD",
+        target_count=1,
+        params={"min_minutes": minutes, "max_minutes": minutes},
+        targets=[
+            models.SchoolRuleTarget(
+                organization_id=seed.organization.id, teacher_id=seed.assignment.teacher_id
+            )
+        ],
+    )
+    db_session.add(rule)
+    await db_session.commit()
+    return rule
+
+
+async def _rule_issues(db_session, seed):
+    report = await PreflightService(db_session).evaluate(organization_id=seed.organization.id)
+    issues = [issue for issue in report.issues if issue.code.startswith("RULE_")]
+    return report, issues
+
+
+async def test_crud_reads_each_rule_as_a_sentence_with_author_and_state(async_client, db_session):
+    seed, headers = await _school(db_session, "crud")
+    teacher_id = seed.assignment.teacher_id
+    name = await _teacher_name(db_session, teacher_id)
+
+    created = await _create(
+        async_client,
+        headers,
+        ("teacher", teacher_id),
+        ("class", seed.class_.id),
+        start_time="09:00:00",
+        end_time="10:00:00",
+        **TEN_DAYS,
+    )
+
+    assert created["sentence"] == (
+        f"{name} não está disponível na turma A de 09/09/2030 a 18/09/2030, das 09:00 às 10:00"
+    )
+    assert created["targets"] == [
+        {"kind": "teacher", "id": teacher_id, "role": "INCLUDE", "name": name, "archived": False},
+        {
+            "kind": "class",
+            "id": seed.class_.id,
+            "role": "INCLUDE",
+            "name": "A",
+            "archived": False,
+        },
+    ]
+    assert (created["effective_status"], created["state"]) == ("ACTIVE", "NOT_STARTED")
+    membership = await db_session.get(models.OrganizationMembership, seed.membership.id)
+    assert created["created_by_name"] == membership.organization_display_name
+    assert created["created_at"]
+
+    # The update keeps one target (the unique key per rule and target must not trip).
+    updated = await async_client.put(
+        f"{API}/{created['id']}",
+        headers=headers,
+        json=_payload(("teacher", teacher_id), dates=["2030-09-09"]),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["sentence"] == f"{name} não está disponível no dia 09/09/2030"
+    assert updated.json()["target_count"] == 1
+    assert updated.json()["created_by_name"] == created["created_by_name"]
+
+    off = await async_client.patch(
+        f"{API}/{created['id']}/status", headers=headers, json={"status": "OFF"}
+    )
+    assert (off.status_code, off.json()["effective_status"]) == (200, "OFF")
+    listed = (await async_client.get(API, headers=headers)).json()
+    assert [(row["id"], row["status"]) for row in listed] == [(created["id"], "OFF")]
+
+    assert (await async_client.delete(f"{API}/{created['id']}", headers=headers)).status_code == 200
+    assert (await async_client.get(API, headers=headers)).json() == []
+    operations = await db_session.scalars(
+        select(models.SchedulerStateVersionEvent.operation)
+        .where(models.SchedulerStateVersionEvent.entity_type == "school_rule")
+        .order_by(models.SchedulerStateVersionEvent.id)
+    )
+    assert list(operations) == ["CREATE", "UPDATE", "UPDATE", "DELETE"]
+
+
+async def test_the_list_uses_the_same_number_of_queries_for_any_number_of_rules(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "queries")
+    targets = (("teacher", seed.assignment.teacher_id), ("class", seed.class_.id))
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    async def count() -> int:
+        statements.clear()
+        event.listen(test_engine.sync_engine, "before_cursor_execute", record)
+        try:
+            assert (await async_client.get(API, headers=headers)).status_code == 200
+        finally:
+            event.remove(test_engine.sync_engine, "before_cursor_execute", record)
+        return len(statements)
+
+    await _create(async_client, headers, *targets)
+    with_one = await count()
+    for _ in range(4):
+        await _create(async_client, headers, *targets)
+    assert await count() == with_one > 0
+
+
+async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_client, db_session):
+    seed, headers = await _school(db_session, "codes")
+    teacher = ("teacher", seed.assignment.teacher_id)
+
+    async def code(payload) -> tuple[int, str]:
+        response = await async_client.post(API, headers=headers, json=payload)
+        return response.status_code, response.json()["detail"]["code"]
+
+    hours = _payload(teacher, kind="TEACHER_HOURS", params={"min_minutes": 60})
+    assert await code(hours) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
+    assert await code(_payload(teacher, start_time="10:00:00", end_time="09:00:00")) == (
+        422,
+        "SCHOOL_RULE_TIME_RANGE_INVALID",
+    )
+    # A building without its own grid has no marks of its own to swap.
+    await _add_building(
+        db_session, seed.organization.id, name="Anexo", code="AX", has_own_grid=False
+    )
+    await db_session.commit()
+    building = await db_session.scalar(
+        select(models.SchoolBuilding).where(
+            models.SchoolBuilding.organization_id == seed.organization.id,
+            models.SchoolBuilding.code == "AX",
+        )
+    )
+    swap = _payload(
+        teacher,
+        ("building", building.id),
+        kind="SWAP_DAY",
+        params={"from_date": "2030-09-09", "to_date": "2030-09-10"},
+    )
+    assert await code(swap) == (422, "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID")
+    # Also on preview and on replacing a rule that exists.
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=swap)
+    assert (preview.status_code, preview.json()["detail"]["code"]) == (
+        422,
+        "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID",
+    )
+    allowed = {**swap, "targets": swap["targets"][:1]}
+    rule = (await async_client.post(API, headers=headers, json=allowed)).json()
+    replaced = await async_client.put(f"{API}/{rule['id']}", headers=headers, json=swap)
+    assert (replaced.status_code, replaced.json()["detail"]["code"]) == (
+        422,
+        "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID",
+    )
+    assert (await async_client.delete(f"{API}/{rule['id']}", headers=headers)).status_code == 200
+    assert await db_session.scalar(select(func.count(models.SchoolRule.id))) == 0
+
+
+async def test_archived_and_inactive_targets_are_refused_and_existing_rules_warn(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "archived")
+    name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    rule = await _create(async_client, headers, ("class", seed.class_.id))
+    seed.class_.is_archived = True
+    await db_session.commit()
+
+    refused = await async_client.post(
+        API, headers=headers, json=_payload(("class", seed.class_.id))
+    )
+    assert refused.status_code == 404
+    (listed,) = (await async_client.get(API, headers=headers)).json()
+    assert listed["targets"][0]["archived"] is True
+    _report, issues = await _rule_issues(db_session, seed)
+    assert [(issue.code, issue.severity, issue.message) for issue in issues] == [
+        (
+            "RULE_TO_CONFIRM",
+            "WARNING",
+            "Regra sobre alguém arquivado ou inativo: «A turma A não está disponível em todos "
+            "os dias».",
+        )
+    ]
+    # The rule that already exists can still be saved with the same target.
+    saved = await async_client.put(
+        f"{API}/{rule['id']}", headers=headers, json=_payload(("class", seed.class_.id))
+    )
+    assert saved.status_code == 200, saved.text
+
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    membership = await db_session.get(
+        models.OrganizationMembership, teacher.organization_membership_id
+    )
+    membership.lifecycle_status = models.MembershipLifecycleStatus.archived
+    await db_session.commit()
+    inactive = await async_client.post(
+        API, headers=headers, json=_payload(("teacher", seed.assignment.teacher_id))
+    )
+    assert inactive.status_code == 404, name
+
+
+async def test_f4_r24_creating_a_rule_changes_no_lesson_and_counts_the_future_ones(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "r24")
+    version = await add_version(db_session, seed)
+    for day in (GIVEN, MONDAY, TUESDAY, LATER):
+        await _lesson(db_session, seed, version, day, time(9, 0))
+    await db_session.commit()
+    before = await _lesson_rows(db_session)
+    body = _payload(("teacher", seed.assignment.teacher_id), ends_on="2030-09-30")
+
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["affected_lessons"] == 2
+    assert preview.json()["conflicts"] == []
+    assert await db_session.scalar(select(func.count(models.SchoolRule.id))) == 0
+
+    created = await async_client.post(API, headers=headers, json=body)
+    assert created.status_code == 201
+    assert await _lesson_rows(db_session) == before
+
+    # Editing replaces the old version of the rule in the calculation.
+    edited = await async_client.post(
+        f"{API}/preview",
+        headers=headers,
+        json={**body, "ends_on": "2030-09-09", "rule_id": created.json()["id"]},
+    )
+    assert edited.json()["affected_lessons"] == 1
+
+
+async def test_f4_r27_another_school_never_shows_or_is_reachable(async_client, db_session):
+    seed, headers = await _school(db_session, "r27_a")
+    other, other_headers = await _school(db_session, "r27_b")
+    foreign_teacher = ("teacher", other.assignment.teacher_id)
+    mine = await _create(async_client, headers, ("teacher", seed.assignment.teacher_id))
+    theirs = await _create(async_client, other_headers, foreign_teacher)
+
+    body = _payload(foreign_teacher)
+    responses = [
+        await async_client.post(API, headers=headers, json=body),
+        await async_client.put(f"{API}/{mine['id']}", headers=headers, json=body),
+        await async_client.post(f"{API}/preview", headers=headers, json=body),
+        await async_client.put(
+            f"{API}/{theirs['id']}",
+            headers=headers,
+            json=_payload(("teacher", seed.assignment.teacher_id)),
+        ),
+        await async_client.patch(
+            f"{API}/{theirs['id']}/status", headers=headers, json={"status": "OFF"}
+        ),
+        await async_client.delete(f"{API}/{theirs['id']}", headers=headers),
+        await async_client.post(
+            f"{API}/preview",
+            headers=headers,
+            json={**_payload(("teacher", seed.assignment.teacher_id)), "rule_id": theirs["id"]},
+        ),
+    ]
+    assert [response.status_code for response in responses] == [404] * 7
+    assert [row["id"] for row in (await async_client.get(API, headers=headers)).json()] == [
+        mine["id"]
+    ]
+    assert (await async_client.get(API, headers=other_headers)).json()[0]["status"] == "ACTIVE"
+
+
+async def test_a_teacher_without_the_direction_capability_gets_403(async_client, db_session):
+    seed, _headers = await _school(db_session, "perm")
+    await create_org_and_user(
+        db_session,
+        clerk_user_id="p4s3_plain",
+        email="p4s3_plain@test.pt",
+        role="teacher",
+        clerk_org_id="p4s3_org_perm",
+    )
+    await db_session.commit()
+    headers = {"Authorization": "Bearer test_p4s3_plain"}
+    body = _payload(("teacher", seed.assignment.teacher_id))
+    responses = [
+        await async_client.get(API, headers=headers),
+        await async_client.post(API, headers=headers, json=body),
+        await async_client.post(f"{API}/preview", headers=headers, json=body),
+    ]
+    assert [response.status_code for response in responses] == [403] * 3
+
+
+async def test_f4_r36_a_contradiction_is_warned_with_both_sentences(async_client, db_session):
+    seed, headers = await _school(db_session, "r36")
+    name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    await _insert_teacher_hours(db_session, seed, 100)
+    report_before, issues = await _rule_issues(db_session, seed)
+    assert issues == []
+    unavailable = (
+        f"{name} não está disponível de 09/09/2030 a 18/09/2030",
+        f"{name} tem exatamente 1 hora e 40 minutos por semana",
+    )
+
+    body = _payload(("teacher", seed.assignment.teacher_id), **TEN_DAYS)
+    preview = (await async_client.post(f"{API}/preview", headers=headers, json=body)).json()
+    (conflict,) = preview["conflicts"]
+    assert (conflict["other_sentence"], conflict["sentence"]) == unavailable
+    await _create(async_client, headers, ("teacher", seed.assignment.teacher_id), **TEN_DAYS)
+
+    report, issues = await _rule_issues(db_session, seed)
+    assert [(issue.code, issue.severity, issue.route, issue.message) for issue in issues] == [
+        (
+            "RULE_CONFLICT",
+            "WARNING",
+            "/school-rules",
+            "Duas regras não se conseguem cumprir em conjunto: "
+            f"«{unavailable[1]}» e «{unavailable[0]}».",
+        )
+    ]
+    # Generation stays as enabled as it was without the rules.
+    assert (report.status == "BLOCKED") is (report_before.status == "BLOCKED")
+
+
+async def test_f4_r47_a_rule_that_lost_a_target_waits_for_confirmation(async_client, db_session):
+    seed, headers = await _school(db_session, "r47")
+    class_b = models.Class(
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+    )
+    db_session.add(class_b)
+    await db_session.commit()
+    teacher = ("teacher", seed.assignment.teacher_id)
+    name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    rule = await _create(async_client, headers, teacher, ("class", class_b.id))
+
+    await db_session.execute(delete(models.Class).where(models.Class.id == class_b.id))
+    await db_session.commit()
+
+    sentence = f"{name} não está disponível em todos os dias (falta um destinatário)"
+    (listed,) = (await async_client.get(API, headers=headers)).json()
+    assert (listed["effective_status"], listed["sentence"]) == ("TO_CONFIRM", sentence)
+    _report, issues = await _rule_issues(db_session, seed)
+    assert [(issue.code, issue.message) for issue in issues] == [
+        ("RULE_TO_CONFIRM", f"Regra por confirmar, não é aplicada: «{sentence}».")
+    ]
+
+    status_url = f"{API}/{rule['id']}/status"
+    off = await async_client.patch(status_url, headers=headers, json={"status": "OFF"})
+    assert (off.status_code, off.json()["target_count"]) == (200, 2)
+    refused = await async_client.patch(status_url, headers=headers, json={"status": "ACTIVE"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (
+        422,
+        "SCHOOL_RULE_TARGETS_MISSING",
+    )
+
+    saved = await async_client.put(
+        f"{API}/{rule['id']}", headers=headers, json=_payload(teacher, ("class", seed.class_.id))
+    )
+    assert (saved.json()["effective_status"], saved.json()["target_count"]) == ("ACTIVE", 2)
+    assert (await _rule_issues(db_session, seed))[1] == []
+
+
+@pytest.mark.parametrize(("status", "stale"), [("ACTIVE", True), ("OFF", False)])
+async def test_only_a_rule_the_engine_sees_makes_the_pending_proposal_stale(
+    async_client, db_session, monkeypatch, status, stale
+):
+    seed = await seed_generatable_school(
+        db_session, clerk_user_id=f"p4s3_stale_{status}", clerk_org_id=f"p4s3_org_stale_{status}"
+    )
+    await db_session.commit()
+    await run_job(db_session, monkeypatch, seed, key=f"stale-{status}")
+    proposal = await current_proposal(db_session, seed.organization.id)
+    revision = seed.state.input_revision
+
+    await _create(
+        async_client,
+        {"Authorization": f"Bearer test_p4s3_stale_{status}"},
+        ("teacher", seed.assignment.teacher_id),
+        status=status,
+    )
+    await db_session.refresh(seed.state)
+    assert (seed.state.input_revision != revision) is stale
+
+    async def approve():
+        return await approve_proposal(
+            db_session,
+            organization_id=seed.organization.id,
+            proposal_id=proposal["proposal_id"],
+            decided_by_membership_id=seed.membership.id,
+            now_utc=MOMENT,
+        )
+
+    if stale:
+        with pytest.raises(Exception, match="alterações mais recentes"):
+            await approve()
+    else:
+        assert (await approve()).active_version_id
+
+
+async def _two_buildings(db_session, suffix: str):
+    """Building 1 starts at 09:00 and 10:10, building 2 at 08:30 and 09:40.
+
+    One teacher teaches class A in building 1 and class B in building 2, and has
+    marks only in building 1 (Tuesday 09:00).
+    """
+    seed, headers = await _school(db_session, suffix)
+    organization_id = seed.organization.id
+    first = await _first_building(db_session, organization_id)
+    second = await _add_building(db_session, organization_id, name="Sul", code="SUL")
+    grids = {}
+    hours_of = {first.id: (time(9, 0), time(10, 10)), second.id: (time(8, 30), time(9, 40))}
+    for building_id, hours in hours_of.items():
+        grids[building_id] = await _active_grid(
+            db_session,
+            organization_id,
+            building_id,
+            [
+                (weekday, start, (datetime.combine(MONDAY, start) + LESSON).time())
+                for weekday in (0, 1)
+                for start in hours
+            ],
+        )
+    class_b = models.Class(
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=organization_id,
+        building_id=second.id,
+    )
+    db_session.add(class_b)
+    await db_session.flush()
+    assignment_b = CurricularAssignment(
+        organization_id=organization_id,
+        school_year_id=seed.year.id,
+        class_id=class_b.id,
+        subject_id=seed.subject.id,
+        teacher_id=seed.assignment.teacher_id,
+    )
+    db_session.add(assignment_b)
+    await db_session.flush()
+
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    marked = await db_session.scalar(
+        select(models.Timeslot.id).where(
+            models.Timeslot.grid_version_id == grids[first.id].id,
+            models.Timeslot.day_of_week == 1,
+            models.Timeslot.start_time == time(9, 0),
+        )
+    )
+    db_session.add(
+        models.Availability(
+            organization_id=organization_id, teacher_id=teacher.id, timeslot_id=marked, score=2
+        )
+    )
+    version = await add_version(db_session, seed)
+    for start in (time(9, 0), time(10, 10)):
+        await _lesson(db_session, seed, version, MONDAY, start)
+    for start in (time(8, 30), time(9, 40)):
+        await _lesson(db_session, seed, version, MONDAY, start, assignment_id=assignment_b.id)
+    await _lesson(db_session, seed, version, TUESDAY, time(9, 0))
+    await db_session.commit()
+    return seed, headers, first
+
+
+async def test_affected_lessons_follow_the_real_hours_of_each_building(async_client, db_session):
+    seed, headers, first = await _two_buildings(db_session, "hours")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    rule = {"dates": ["2030-09-09"], "start_time": "09:00:00", "end_time": "10:00:00"}
+
+    async def affected(*targets, **fields) -> int:
+        response = await async_client.post(
+            f"{API}/preview", headers=headers, json=_payload(*targets, **fields)
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["affected_lessons"]
+
+    # 09:00 in building 1; 08:30 and 09:40 in building 2; never 10:10.
+    assert await affected(teacher, **rule) == 3
+    assert await affected(teacher, ("building", first.id), **rule) == 1
+    # The Tuesday lesson is lost, and on Monday only the hour marked for Tuesdays remains.
+    swap = {"from_date": "2030-09-10", "to_date": "2030-09-09"}
+    assert await affected(teacher, kind="SWAP_DAY", params=swap) == 1 + 3
+
+
+async def test_progression_capacity_takes_the_rules_into_account(async_client, db_session):
+    seed, headers = await _school(db_session, "progression")
+    today = date(2026, 12, 22)
+
+    async def school_days_left() -> int:
+        report = await get_progression(db_session, seed.organization.id, today=today)
+        return next(
+            row.school_days_left for row in report.classes if row.class_id == seed.class_.id
+        )
+
+    before = await school_days_left()
+    await _create(async_client, headers, ("class", seed.class_.id), **TEN_DAYS)
+
+    # Mondays and Tuesdays from 9 to 18 September 2030: 9, 10, 16 and 17.
+    assert await school_days_left() == before - 4
+
+
+async def test_turning_a_rule_off_also_makes_the_pending_proposal_stale(
+    async_client, db_session, monkeypatch
+):
+    seed = await seed_generatable_school(
+        db_session, clerk_user_id="p4s3_off", clerk_org_id="p4s3_org_off"
+    )
+    await db_session.commit()
+    headers = {"Authorization": "Bearer test_p4s3_off"}
+    rule = await _create(
+        async_client, headers, ("teacher", seed.assignment.teacher_id), dates=["2030-09-09"]
+    )
+    # The API wrote the revision in its own session.
+    await db_session.refresh(seed.state)
+    await run_job(db_session, monkeypatch, seed, key="off")
+    proposal = await current_proposal(db_session, seed.organization.id)
+    await db_session.refresh(seed.state)
+    revision = seed.state.input_revision
+
+    response = await async_client.patch(
+        f"{API}/{rule['id']}/status", headers=headers, json={"status": "OFF"}
+    )
+
+    assert response.status_code == 200, response.text
+    await db_session.refresh(seed.state)
+    assert seed.state.input_revision != revision
+    with pytest.raises(Exception, match="alterações mais recentes"):
+        await approve_proposal(
+            db_session,
+            organization_id=seed.organization.id,
+            proposal_id=proposal["proposal_id"],
+            decided_by_membership_id=seed.membership.id,
+            now_utc=MOMENT,
+        )

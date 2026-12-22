@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
-from itertools import groupby
+from itertools import combinations, groupby
 from typing import Any
 
 from .availability_marks import alternation_week
@@ -156,7 +156,7 @@ def state_on(rule: SchoolRule, today: date) -> RuleState:
 
 # ------------------------------------------------------------------ validation
 
-_MESSAGES = {
+RULE_ERROR_MESSAGES = {
     "KIND_NOT_SUPPORTED": "Este tipo de regra ainda não está disponível.",
     "STRENGTH_NOT_ALLOWED": "Este tipo de regra é sempre obrigatório.",
     "DATE_RANGE_INVALID": "A data de fim não pode ser anterior à data de início.",
@@ -180,7 +180,7 @@ _MESSAGES = {
 
 class SchoolRuleError(ValueError):
     def __init__(self, code: str) -> None:
-        super().__init__(_MESSAGES[code])
+        super().__init__(RULE_ERROR_MESSAGES[code])
         self.code = code
 
 
@@ -432,6 +432,33 @@ def _swap_target_conflicts(
     return [rule for blockers in found for rule in blockers]
 
 
+def _swaps_into_each_other(
+    first: SchoolRule, second: SchoolRule, days: Sequence[TeachingDay]
+) -> bool:
+    """One swap moves a teacher to the day another swap takes away: both days are lost."""
+    for moving, leaving in ((first, second), (second, first)):
+        target = _loose_dates(moving)[1]
+        if (
+            target == _loose_dates(leaving)[0]
+            and in_force_on(moving, target)
+            and in_force_on(leaving, target)
+            and any(teaching_day.day == target for teaching_day in days)
+        ):
+            return True
+    return False
+
+
+def _swap_chain_conflicts(
+    swaps: Sequence[SchoolRule], days: Sequence[TeachingDay]
+) -> list[tuple[SchoolRule, SchoolRule]]:
+    return [
+        (first, second)
+        for first, second in combinations(swaps, 2)
+        if first.ids(TargetKind.TEACHER) & second.ids(TargetKind.TEACHER)
+        and _swaps_into_each_other(first, second, days)
+    ]
+
+
 def rule_conflicts(
     rules: Sequence[SchoolRule], days: Sequence[TeachingDay]
 ) -> tuple[tuple[SchoolRule, SchoolRule], ...]:
@@ -453,4 +480,157 @@ def rule_conflicts(
             # Keyed by identity: each pair appears once, in the order first seen.
             for other in blocking:
                 pairs.setdefault((id(rule), id(other)), (rule, other))
+    swaps = [rule for rule in hard if rule.kind is RuleKind.SWAP_DAY]
+    for first, second in _swap_chain_conflicts(swaps, days):
+        pairs.setdefault((id(first), id(second)), (first, second))
     return tuple(pairs.values())
+
+
+# ------------------------------------------------------------------ sentence
+
+_WEEKDAY_NAMES = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+
+def _join(items: Sequence[str]) -> str:
+    return " e ".join(filter(None, (", ".join(items[:-1]), items[-1]))) if items else ""
+
+
+def _day_text(day: date) -> str:
+    return day.strftime("%d/%m/%Y")
+
+
+def _names(
+    rule: SchoolRule,
+    names: Mapping[tuple[TargetKind, int], str],
+    kind: TargetKind,
+    role: TargetRole = TargetRole.INCLUDE,
+) -> list[str]:
+    return [names[(t.kind, t.id)] for t in rule.targets if (t.kind, t.role) == (kind, role)]
+
+
+def _plural(items: Sequence[str], one: str, many: str) -> str:
+    return f"{many if len(items) > 1 else one} {_join(items)}"
+
+
+def _class_scope(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    included = _names(rule, names, TargetKind.CLASS)
+    excepted = _names(rule, names, TargetKind.CLASS, TargetRole.EXCEPT)
+    text = f" {_plural(included, 'na turma', 'nas turmas')}" if included else ""
+    if excepted:
+        text += f"{'' if included else ' em todas as turmas'} exceto {_join(excepted)}"
+    return text
+
+
+def _weekdays_text(weekdays: Sequence[int]) -> str:
+    """Portuguese: Monday to Friday are feminine ("-feiras"), the weekend is masculine."""
+    days = sorted(set(weekdays))
+    working = [_WEEKDAY_NAMES[day] + "s" for day in days if day < 5]
+    parts = [f"às {_join(working)}-feiras"] if working else []
+    parts += [f"aos {_WEEKDAY_NAMES[day]}s" for day in days if day >= 5]
+    return _join(parts)
+
+
+def _when_parts(rule: SchoolRule) -> list[str]:
+    parts = []
+    if rule.dates:
+        days = [_day_text(day) for day in sorted(rule.dates)]
+        parts.append(_plural(days, "no dia", "nos dias"))
+    if rule.starts_on and rule.ends_on:
+        parts.append(f"de {_day_text(rule.starts_on)} a {_day_text(rule.ends_on)}")
+    elif rule.starts_on:
+        parts.append(f"a partir de {_day_text(rule.starts_on)}")
+    elif rule.ends_on:
+        parts.append(f"até {_day_text(rule.ends_on)}")
+    if rule.weekdays:
+        parts.append(_weekdays_text(rule.weekdays))
+    if rule.repeat_weeks == 2:
+        parts.append(f"de 15 em 15 dias a contar de {_day_text(rule.repeat_anchor)}")
+    return parts
+
+
+def _time_part(rule: SchoolRule) -> list[str]:
+    if rule.start_time is None:
+        return []
+    return [f"das {rule.start_time:%H:%M} às {rule.end_time:%H:%M}"]
+
+
+def _building_part(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> list[str]:
+    buildings = _names(rule, names, TargetKind.BUILDING)
+    return [_plural(buildings, "no edifício", "nos edifícios")] if buildings else []
+
+
+def _duration_text(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    parts = [f"{hours} hora{'s' if hours > 1 else ''}"] if hours else []
+    parts += [f"{rest} minuto{'s' if rest > 1 else ''}"] if rest else []
+    return _join(parts)
+
+
+def _when_text(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    when = _when_parts(rule) or ["em todos os dias"]
+    return ", ".join(when + _time_part(rule) + _building_part(rule, names))
+
+
+def _unavailable_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    classes = _names(rule, names, TargetKind.CLASS)
+    if teachers:
+        who, plural, scope = _join(teachers), len(teachers) > 1, _class_scope(rule, names)
+    elif classes:
+        who = _plural(classes, "A turma", "As turmas")
+        plural, scope = len(classes) > 1, ""
+    else:
+        who, plural, scope = "(destinatário apagado)", False, _class_scope(rule, names)
+    verb = "não estão disponíveis" if plural else "não está disponível"
+    return f"{who} {verb}{scope} {_when_text(rule, names)}"
+
+
+def _no_lessons_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    subjects = _join(_names(rule, names, TargetKind.SUBJECT)) or "(disciplina apagada)"
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    teacher = f" com {_join(teachers)}" if teachers else ""
+    scope = _class_scope(rule, names)
+    return f"Não há aulas de {subjects}{teacher}{scope} {_when_text(rule, names)}"
+
+
+def _swap_day_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    source, target = (_day_text(day) for day in _loose_dates(rule))
+    verb = "trocam" if len(teachers) > 1 else "troca"
+    swap = f"{_join(teachers) or '(destinatário apagado)'} {verb} o dia {source} pelo dia {target}"
+    return ", ".join([swap, *_building_part(rule, names)])
+
+
+def _teacher_hours_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teacher = _join(_names(rule, names, TargetKind.TEACHER)) or "(destinatário apagado)"
+    minimum, maximum = (rule.params.get(key) for key in ("min_minutes", "max_minutes"))
+    if minimum == maximum:
+        limits = [f"exatamente {_duration_text(minimum)}"]
+    else:
+        limits = [f"no mínimo {_duration_text(minimum)}"] if minimum else []
+        limits += [f"no máximo {_duration_text(maximum)}"] if maximum else []
+    when = ", ".join(_when_parts(rule) + _building_part(rule, names))
+    sentence = f"{teacher} tem {_join(limits)} por semana{_class_scope(rule, names)}"
+    sentence += f" {when}" if when else ""
+    if rule.params.get("proportional"):
+        sentence += ", proporcional nas semanas incompletas"
+    return sentence
+
+
+_SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
+    RuleKind.UNAVAILABLE: _unavailable_sentence,
+    RuleKind.SWAP_DAY: _swap_day_sentence,
+    RuleKind.NO_LESSONS: _no_lessons_sentence,
+    RuleKind.TEACHER_HOURS: _teacher_hours_sentence,
+}
+
+
+def rule_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    """The rule as the school reads it (F4-D17). ``names`` covers every stored target."""
+    _require(rule.kind in _SENTENCES, "KIND_NOT_SUPPORTED")
+    sentence = _SENTENCES[rule.kind](rule, names)
+    lost = rule.target_count - len(rule.targets)
+    if lost > 0:
+        missing = "falta um destinatário" if lost == 1 else f"faltam {lost} destinatários"
+        sentence += f" ({missing})"
+    return sentence

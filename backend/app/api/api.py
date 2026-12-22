@@ -26,6 +26,7 @@ from app.api.v1.endpoints import (
     rooms,
     schedule,
     scheduler,
+    school_rules,
     session,
     subjects,
     teachers,
@@ -67,6 +68,7 @@ api_router.include_router(
     roles.teacher_roles_router, prefix="/teachers", tags=["Cargos dos Professores"]
 )
 api_router.include_router(meetings.router, prefix="/meetings", tags=["Reuniões"])
+api_router.include_router(school_rules.router, prefix="/school-rules", tags=["Regras do horário"])
 api_router.include_router(timeslots.router, prefix="/timeslots", tags=["timeslots"])
 api_router.include_router(scheduler.router, prefix="/scheduler", tags=["Scheduler"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Progressão"])

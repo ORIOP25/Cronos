@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.scheduler.domain.calendar import grid_dates, normalize_period
+from app.scheduler.domain.candidate import UnavailableResource, building_of_class_on
 from app.scheduler.domain.class_curriculum import ClassModule
 from app.scheduler.domain.constraint_policy import SchoolConstraintPolicy
 from app.scheduler.domain.progression import (
@@ -37,7 +40,18 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.progress import load_active_version_id, load_executed_minutes
-from app.scheduler.infrastructure.snapshot import _load_blocked_dates, _resolve_grid_blocks
+from app.scheduler.infrastructure.rule_translation import (
+    LessonScope,
+    RuleScope,
+    load_school_rules,
+    translate_rules,
+)
+from app.scheduler.infrastructure.snapshot import (
+    _load_blocked_dates,
+    _load_buildings,
+    _resolve_grid_blocks,
+    load_class_building_days,
+)
 from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService
@@ -118,7 +132,19 @@ async def get_progression(
         )
         for class_row in sorted(classes.values(), key=lambda row: row.id)
     )
+    class_dated, teacher_dated = await _rule_dated_slots(
+        db,
+        organization_id,
+        year,
+        resolved_today,
+        teachers=teachers,
+        links_by_class=links_by_class,
+        class_impossible=class_impossible,
+        teacher_impossible=teacher_impossible,
+    )
     calendar = ProgressionCalendar(
+        class_dated_slots=class_dated,
+        teacher_dated_slots=teacher_dated,
         today=resolved_today,
         start_date=year.start_date,
         preferred_end_date=year.preferred_end_date or year.hard_end_date,
@@ -138,6 +164,134 @@ async def get_progression(
         )
     )
     return _to_schema(year, resolved_today, has_published_version, result)
+
+
+async def _rule_dated_slots(
+    db: AsyncSession,
+    organization_id: int,
+    year: models.SchedulerSchoolYear,
+    today: date,
+    *,
+    teachers: dict[int, TeacherRef],
+    links_by_class: dict[int, tuple[ClassSubjectModules, ...]],
+    class_impossible: dict[int, frozenset[int]],
+    teacher_impossible: dict[int, frozenset[int]],
+) -> tuple[dict[tuple[int, date], frozenset[int]], dict[tuple[int, date], frozenset[int]]]:
+    """Impossible slots of each class and teacher on the dates the school rules change.
+
+    A slot is lost when the resource is unavailable, or when every lesson it
+    could have then is blocked. Without rules both results are empty.
+    """
+    rules = await load_school_rules(db, organization_id)
+    if not rules:
+        return {}, {}
+    blocks = await _resolve_grid_blocks(
+        db, organization_id, school_today=today, pinned_version_id=None
+    )
+    dates = tuple(
+        grid_dates(
+            max(today, year.start_date), year.hard_end_date, {row.day_of_week for row in blocks}
+        )
+    )
+    # What each teacher and class teaches, plus one bare row each so that the
+    # translation also answers for the resource itself.
+    lessons = sorted(
+        {
+            (module.teacher_id, link.subject_id, class_id)
+            for class_id, links in links_by_class.items()
+            for link in links
+            for module in link.selected
+            if module.teacher_id is not None
+        }
+    )
+    scopes = [
+        LessonScope(index, teacher_id, subject_id, (class_id,))
+        for index, (teacher_id, subject_id, class_id) in enumerate(lessons)
+    ]
+    bare = [LessonScope(-1, teacher_id, None, ()) for teacher_id in teachers]
+    bare += [LessonScope(-1, 0, None, (class_id,)) for class_id in links_by_class]
+    buildings = await _load_buildings(db, organization_id)
+    day_rules = await load_class_building_days(db, organization_id)
+    class_buildings = dict(
+        (
+            await db.execute(
+                select(models.Class.id, models.Class.building_id).where(
+                    models.Class.organization_id == organization_id
+                )
+            )
+        ).all()
+    )
+    effects = translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=year.timezone,
+            dates=dates,
+            assignments=(*scopes, *bare),
+            building_on=partial(building_of_class_on, day_rules, class_buildings),
+            has_buildings=len(buildings) > 1,
+        ),
+    )
+    unavailable = defaultdict(list)
+    for row in effects.unavailable:
+        unavailable[(row.resource_type, row.resource_id, row.period.school_date)].append(row)
+    swaps = {
+        (teacher_id, day): source for (teacher_id, day, _), source in effects.swapped_days.items()
+    }
+    day_slots = defaultdict(list)
+    for row in blocks:
+        day_slots[row.day_of_week].append(row)
+
+    by_teacher, by_class = defaultdict(list), defaultdict(list)
+    for scope in scopes:
+        by_teacher[scope.teacher_id].append(scope.assignment_id)
+        by_class[scope.class_ids[0]].append(scope.assignment_id)
+
+    class_dated: dict[tuple[int, date], frozenset[int]] = {}
+    teacher_dated: dict[tuple[int, date], frozenset[int]] = {}
+    for day in dates:
+        periods = {
+            row.id: normalize_period(day, row.start_time, row.end_time, year.timezone)
+            for row in day_slots[day.weekday()]
+        }
+        for resource_type, weekly, assigned, result in (
+            (UnavailableResource.TEACHER, teacher_impossible, by_teacher, teacher_dated),
+            (UnavailableResource.CLASS, class_impossible, by_class, class_dated),
+        ):
+            identities = teachers if result is teacher_dated else links_by_class
+            for identity in identities:
+                base = weekly.get(identity, frozenset())
+                source = swaps.get((identity, day)) if result is teacher_dated else None
+                impossible = base
+                if source is not None:
+                    impossible = _swapped_impossible(day_slots, day, source, base)
+                away = unavailable.get((resource_type, identity, day), ())
+                lesson_ids = assigned.get(identity, ())
+                lost = {
+                    slot_id
+                    for slot_id, period in periods.items()
+                    if any(row.overlaps(period) for row in away)
+                    or (
+                        lesson_ids
+                        and effects.school_rules
+                        and all(effects.school_rules.blocks(i, period) for i in lesson_ids)
+                    )
+                }
+                impossible = impossible | lost
+                if impossible != base:
+                    result[(identity, day)] = impossible
+    return class_dated, teacher_dated
+
+
+def _swapped_impossible(day_slots, day: date, source: date, weekly: frozenset[int]):
+    """On the new day of a swap the marks of the old day count, hour by hour."""
+    marks = {
+        (row.start_time, row.end_time): row.id in weekly for row in day_slots[source.weekday()]
+    }
+    return frozenset(
+        row.id
+        for row in day_slots[day.weekday()]
+        if marks.get((row.start_time, row.end_time), True)
+    )
 
 
 async def _teacher_unavailable_timeslots(

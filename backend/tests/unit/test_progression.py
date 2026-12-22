@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, time, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ from app.scheduler.domain.progression import (
     TeacherRef,
     compute_progression,
 )
+from app.services.progression_service import _swapped_impossible
 
 TEACHER_ID = 1
 SUBJECT_ID = 10
@@ -503,3 +505,16 @@ def test_authorized_class_with_unplaced_minutes_does_not_fit() -> None:
     assert progression_class.risk_status == RISK_DOES_NOT_FIT
     assert CAUSE_NO_SCHOOL_DAYS not in progression_class.risk_causes
     assert CAUSE_CLASS_WITHOUT_FREE_HOURS not in progression_class.risk_causes
+
+
+def test_a_swapped_day_takes_the_weekly_marks_of_the_old_day_hour_by_hour():
+    def block(slot_id, weekday, hour):
+        return SimpleNamespace(
+            id=slot_id, day_of_week=weekday, start_time=time(hour), end_time=time(hour + 1)
+        )
+
+    day_slots = {0: [block(1, 0, 9), block(2, 0, 11)], 1: [block(3, 1, 9), block(4, 1, 11)]}
+    # Tuesday 11:00 is blank in the week; Monday takes that over and frees its 09:00.
+    result = _swapped_impossible(day_slots, date(2030, 9, 9), date(2030, 9, 10), frozenset({1, 4}))
+
+    assert result == frozenset({2})

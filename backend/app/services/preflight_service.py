@@ -29,6 +29,7 @@ from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.progression_service import get_progression
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
+from app.services.school_rule_service import preflight_warnings as school_rule_warnings
 
 COURSES_ROUTE = "/courses"
 ROOMS_ROUTE = "/rooms"
@@ -1447,6 +1448,8 @@ class PreflightService:
                     route="/schedules",
                 )
             )
+
+        issues.extend(await school_rule_warnings(self.db, organization_id))
 
         teacher_ids = await _collect_generation_teacher_ids(self.db, organization_id)
         teacher_blank = await blank_slots_by_resource(
