@@ -581,3 +581,25 @@ export async function firstPublishedFutureSlot(page, classId) {
   }
   throw new Error('No published future slot was found.')
 }
+
+export async function triggerScheduleGeneration(page) {
+  const generateButton = page.getByRole('button', { name: /(?:Gerar|Atualizar) Hor.rio/i })
+  await waitForEnabledOrFail(page, generateButton, 'generate schedule button should become enabled')
+
+  const generateResponsePromise = page.waitForResponse((response) => (
+    response.url().includes('/api/v1/scheduler/generate')
+    && response.request().method() === 'POST'
+  ), { timeout: REQUEST_TIMEOUT_MS })
+  await generateButton.click()
+  await page.getByRole('button', { name: /Iniciar gera/i }).click()
+
+  const generateResponse = await generateResponsePromise
+  const responseText = await generateResponse.text()
+  expect(
+    generateResponse.ok(),
+    `scheduler generate failed: ${generateResponse.status()} ${responseText}`,
+  ).toBeTruthy()
+  const { job: { id: jobId } } = JSON.parse(responseText)
+  const job = await waitForJobToSucceed(page, jobId)
+  return job
+}
