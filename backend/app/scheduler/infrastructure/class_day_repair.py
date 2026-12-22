@@ -15,14 +15,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-from datetime import date, timedelta
+from datetime import date
 from math import inf
 from time import monotonic
 
 from app.scheduler.domain.availability_priority import is_avoided
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot, PriorityWeights
-from app.scheduler.domain.candidate_validation import _day_can_comply, accepted_short_days
+from app.scheduler.domain.candidate_validation import accepted_short_days, last_compliant_day
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.class_day_shape import DayReason, Interval, day_reasons
 from app.scheduler.domain.priority_value import _local_interval
@@ -102,13 +102,7 @@ class _Shapes:
 
     def _last_possible_day(self, class_id: int) -> date:
         if class_id not in self._last_possible:
-            units = [row for row in self.snapshot.assignments if class_id in row.class_ids]
-            current = max(self.snapshot.assignment_end_date(unit) for unit in units)
-            while current >= self.snapshot.origin and not _day_can_comply(
-                self.snapshot, class_id, units, current
-            ):
-                current -= timedelta(days=1)
-            self._last_possible[class_id] = current
+            self._last_possible[class_id] = last_compliant_day(self.snapshot, class_id)
         return self._last_possible[class_id]
 
 
@@ -147,6 +141,10 @@ def _has_broken_day(
 
 def _minutes_from(minutes: Mapping[date, int], day: date) -> int:
     return sum(value for other, value in minutes.items() if other >= day)
+
+
+def _unplaced_minutes(candidate: CandidateSchedule) -> int:
+    return sum(row.minutes for row in candidate.unplaced)
 
 
 class _Repair:
@@ -203,6 +201,7 @@ class _Repair:
             if lesson.lesson_id not in self.plan.protected_ids:
                 assignment = self.plan.assignments[lesson.assignment_id]
                 self.add(assignment, lesson.period, lesson.room_id)
+        self.unplaced_before = dict(self.plan.remaining)
 
     # Bookings
 
@@ -528,8 +527,44 @@ class _Repair:
                 ):
                     self.borrow(class_id, day)
 
+    def absorb(self) -> bool:
+        """Put the hours the repair released on days that other lessons can complete."""
+        placed = False
+        for assignment in self.snapshot.assignments:
+            before = self.unplaced_before[assignment.assignment_id]
+            while self.plan.remaining[assignment.assignment_id] > before and self.absorb_one(
+                assignment
+            ):
+                placed = True
+        return placed
+
+    def absorb_one(self, assignment) -> bool:
+        for day, periods in self.plan.periods_by_date.items():
+            if self.out_of_time():
+                return False
+            for period in periods:
+                new = self.place(assignment, period)
+                if new is None:
+                    continue
+                if all(
+                    self.ok(class_id, day) or self.borrow(class_id, day)
+                    for class_id in assignment.class_ids
+                ):
+                    return True
+                self.remove(new)
+        return False
+
     def run(self) -> CandidateSchedule:
         self.fix()
+        result = self.settle()
+        if self.absorb():
+            retried = self.settle()
+            if _unplaced_minutes(retried) < _unplaced_minutes(result):
+                return retried
+        return result
+
+    def settle(self) -> CandidateSchedule:
+        """Release what still breaks a day, until the validator accepts every day."""
         while True:
             # Every trim releases or moves a lesson of a broken day, so this ends.
             while broken := self.broken():

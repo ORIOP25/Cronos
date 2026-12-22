@@ -516,7 +516,8 @@ def _joint_search(
     exhausted = False
     interrupted = False
     # A placement that left hours unplaced proves nothing about the other distributions.
-    left_unplaced = False
+    # Valid placements with unplaced hours, kept in case nothing better is built.
+    partials: list[CandidateSchedule] = []
     controller_reason: str | None = None
     trajectory: list[TrajectoryPoint] = []
     room_cost = _room_cost_for_profile(snapshot, profile)
@@ -693,7 +694,8 @@ def _joint_search(
             excluded.append(plan.distribution)
             continue
         if placement.status == STATUS_PARTIAL or feedback_cut(placement.status):
-            left_unplaced = left_unplaced or placement.status == STATUS_PARTIAL
+            if placement.status == STATUS_PARTIAL and placement.candidate is not None:
+                partials.append(placement.candidate)
             excluded.append(plan.distribution)
             continue
         if placement.status == STATUS_FAILED:
@@ -736,13 +738,14 @@ def _joint_search(
             phase_totals=phase_totals,
             excluded=excluded,
             rounds=rounds,
+            partials=partials,
             stop_at_first_complete=stop_at_first_complete,
         )
         if fallback is not None:
             return fallback
     if incumbent is None:
-        if allow_partial and (exhausted or left_unplaced or needs_partial):
-            return _run_partial_construction(
+        if allow_partial and (exhausted or partials or needs_partial):
+            outcome = _run_partial_construction(
                 snapshot,
                 periods,
                 profile,
@@ -753,7 +756,19 @@ def _joint_search(
                 rounds=rounds,
                 excluded=excluded,
             )
-        if exhausted and not left_unplaced:
+            kept = min(partials, key=_unplaced_minutes, default=None)
+            if (
+                kept is None
+                or outcome.status == OUTCOME_CANCELLED
+                or (
+                    outcome.candidate is not None
+                    and _unplaced_minutes(outcome.candidate) <= _unplaced_minutes(kept)
+                )
+            ):
+                return outcome
+            constructed = _room_pass(snapshot, profile, kept, guarded=False)
+            return constructive_outcome()
+        if exhausted and not partials:
             # A single joint unit left without any eligible period is a proven
             # isolation, not a generic relaxation failure (WBS 3.9).
             isolation = diagnose_joint_isolation(snapshot, periods)
@@ -844,6 +859,10 @@ _CONSTRUCTIVE_SCOPES = {
     (True, False): "CONSTRUCTIVE_RECOVERY",
     (False, False): "CONSTRUCTIVE_INITIAL",
 }
+
+
+def _unplaced_minutes(candidate: CandidateSchedule) -> int:
+    return sum(row.minutes for row in candidate.unplaced)
 
 
 def _constructive_outcome(
@@ -1124,13 +1143,15 @@ def _unrestricted_fallback(
     phase_totals: dict[str, int],
     excluded: list[QuotaDistribution],
     rounds: int,
+    partials: list[CandidateSchedule],
     stop_at_first_complete: bool = False,
 ) -> tuple[SearchOutcome | None, bool]:
     """Place the residual demand without an annual quota distribution.
 
     Returns ``(outcome, needs_partial)``. A proven ``STATUS_INFEASIBLE`` or a
     ``STATUS_PARTIAL`` on the full horizon sets the second flag; timeouts,
-    inconclusive results and failures leave it ``False``.
+    inconclusive results and failures leave it ``False``. Placements with unplaced
+    hours are added to ``partials``.
     """
     weeks = sorted({week_index(snapshot.origin, period) for period in periods})
     if not weeks:
@@ -1218,6 +1239,8 @@ def _unrestricted_fallback(
                 False,
             )
         if placement.status in (STATUS_INFEASIBLE, STATUS_PARTIAL):
+            if placement.status == STATUS_PARTIAL and placement.candidate is not None:
+                partials.append(placement.candidate)
             if index == len(horizons) - 1:
                 needs_partial = True
             continue

@@ -478,3 +478,31 @@ def test_construction_fills_the_morning_before_a_locked_lesson(monkeypatch) -> N
     candidate = _generate(locked, periods)
 
     assert any(row.period == monday[540] and row.assignment_id == 110 for row in candidate.lessons)
+
+
+def test_annual_day_cap_counts_the_lessons_that_are_already_fixed() -> None:
+    """Two fixed hours on the only open day leave five of the seven hours, not six."""
+    snapshot, periods = _school(
+        {1: [(SHARED, 2), (OWN, 6)]}, ClassHourRules(max_day_minutes=420), weeks=1
+    )
+    monday = [row for row in periods if row.school_date == MONDAY and row.building_id == 1]
+    assignment_id = 100 + SHARED
+    snapshot = replace(
+        snapshot,
+        blocked_dates=frozenset(MONDAY + timedelta(days=offset) for offset in range(1, 5)),
+        protected_lessons=tuple(
+            ScheduledLesson(
+                index + 1,
+                assignment_id,
+                monday[index],
+                301,
+                60,
+                (ModuleSlice(index + 1, assignment_id, index * 60, 60),),
+            )
+            for index in (0, 1)
+        ),
+    )
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=20.0)
+
+    assert plan.distribution is None, plan.distribution

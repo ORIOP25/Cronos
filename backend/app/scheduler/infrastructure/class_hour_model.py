@@ -27,14 +27,21 @@ def max_week_minutes(snapshot: PlanningSnapshot) -> int | None:
     return rules.class_hours.max_week_minutes if rules and rules.class_hours else None
 
 
-def protected_class_weeks(snapshot: PlanningSnapshot) -> dict[tuple[int, tuple[int, int]], int]:
-    """Protected minutes of each class and ISO week."""
+def protected_class_days(snapshot: PlanningSnapshot) -> dict[tuple[int, date], int]:
+    """Protected minutes of each class and date."""
     classes = {row.assignment_id: row.class_ids for row in snapshot.assignments}
-    minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    minutes: dict[tuple[int, date], int] = defaultdict(int)
     for lesson in snapshot.protected_lessons:
         for class_id in classes.get(lesson.assignment_id, ()):
-            week = iso_week_of(lesson.period.school_date)
-            minutes[(class_id, week)] += lesson.period.duration_minutes
+            minutes[(class_id, lesson.period.school_date)] += lesson.period.duration_minutes
+    return minutes
+
+
+def protected_class_weeks(snapshot: PlanningSnapshot) -> dict[tuple[int, tuple[int, int]], int]:
+    """Protected minutes of each class and ISO week."""
+    minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    for (class_id, day), total in protected_class_days(snapshot).items():
+        minutes[(class_id, iso_week_of(day))] += total
     return minutes
 
 
@@ -64,8 +71,12 @@ def add_window_day_caps(
     gate = ClassHourGate.of(snapshot)
     if gate is None:
         return
+    protected = protected_class_days(snapshot)
     for (class_id, window), dates in sorted(dates_by_class_window.items()):
-        caps = [_day_capacity(*gate.shape(class_id, day)) for day in dates]
+        caps = [
+            _day_capacity(*gate.shape(class_id, day), protected.get((class_id, day), 0))
+            for day in dates
+        ]
         if None not in caps:
             model.Add(sum(load_terms[("class", class_id, window)]) <= sum(caps))
 
@@ -84,6 +95,7 @@ def add_week_part_caps(
     gate = ClassHourGate.of(snapshot)
     if gate is None:
         return
+    protected = protected_class_days(snapshot)
     for key, rows in sorted(terms.items()):
         class_id = key[0]
         minutes: dict[date, int] = defaultdict(int)
@@ -91,21 +103,26 @@ def add_week_part_caps(
             minutes[period.school_date] += period.duration_minutes
         bound = 0
         for day, total in minutes.items():
-            capacity = _day_capacity(*gate.shape(class_id, day))
+            fixed = protected.get((class_id, day), 0)
+            capacity = _day_capacity(*gate.shape(class_id, day), fixed)
             bound += total if capacity is None else min(total, capacity)
         model.Add(sum(duration * variable for duration, variable in rows) <= bound)
 
 
-def _day_capacity(shape: DayShape, slots: Sequence[Interval]) -> int | None:
-    """The daily cap, or less: a day with turns loses the hours of its cheapest turn."""
+def _day_capacity(shape: DayShape, slots: Sequence[Interval], protected: int) -> int | None:
+    """The minutes new lessons can use: the daily cap without the protected lessons.
+
+    A day with turns also loses the hours of its cheapest turn.
+    """
+    max_day = None if shape.max_day is None else max(0, shape.max_day - protected)
     if not shape.turns:
-        return shape.max_day
+        return max_day
     lunch = min(
         sum(end - start for start, end in slots if start < turn_end and turn_start < end)
         for turn_start, turn_end in shape.turns
     )
     capacity = sum(end - start for start, end in slots) - lunch
-    return capacity if shape.max_day is None else min(shape.max_day, capacity)
+    return capacity if max_day is None else min(max_day, capacity)
 
 
 def add_day_rules(

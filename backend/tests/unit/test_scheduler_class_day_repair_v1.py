@@ -22,6 +22,7 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import accepted_short_days, validate_candidate
 from app.scheduler.domain.results import OUTCOME_PARTIAL
 from app.scheduler.domain.rule_primitives import ClassHourRules
+from app.scheduler.infrastructure import search as search_module
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
@@ -118,6 +119,21 @@ def test_generation_returns_the_valid_partial_schedule() -> None:
     assert result.outcome == OUTCOME_PARTIAL, result.message
     _assert_valid(snapshot, result.candidate)
     assert _minutes(result.candidate) == 120
+
+
+def test_a_partial_placement_is_kept_when_the_partial_construction_builds_nothing(
+    monkeypatch,
+) -> None:
+    snapshot, periods = _only_two_mornings()
+    monkeypatch.setattr(search_module, "construct_schedule", lambda *args, **kwargs: None)
+
+    outcome = search_complete_schedule(
+        snapshot, periods, time_limit_seconds=30.0, allow_partial=True
+    )
+
+    assert outcome.status == OUTCOME_PARTIAL, outcome.message
+    _assert_valid(snapshot, outcome.candidate)
+    assert _minutes(outcome.candidate) == 120
 
 
 def test_release_keeps_the_teacher_presence_minimum() -> None:
