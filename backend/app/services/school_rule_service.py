@@ -34,7 +34,6 @@ from app.scheduler.domain.school_rules import (
     SchoolRuleError,
     TargetKind,
     TeachingDay,
-    applies_from,
     effective_status,
     rule_conflicts,
     rule_sentence,
@@ -319,8 +318,7 @@ async def _record(
     after: SchoolRule | None,
     changed_by_membership_id: int | None,
 ) -> None:
-    """The engine sees a change only when the rule applied, or will, from today on."""
-    today = await school_today(db, organization_id)
+    """The engine sees a change only when the rule was or becomes effectively active."""
     await record_scheduler_change(
         db,
         organization_id,
@@ -330,7 +328,9 @@ async def _record(
         before=None if before is None else asdict(before),
         after=None if after is None else asdict(after),
         changed_by_membership_id=changed_by_membership_id,
-        active_resource=any(applies_from(rule, today) for rule in (before, after) if rule),
+        active_resource=any(
+            effective_status(rule) is RuleStatus.ACTIVE for rule in (before, after) if rule
+        ),
     )
 
 
@@ -482,13 +482,15 @@ async def _teaching_days(
     for day, periods in calendar.periods_by_date.items():
         if day < monday:
             continue
-        intervals: dict[int | None, list] = defaultdict(list)
+        intervals: dict[int | None, set] = defaultdict(set)
         for period in periods:
             # A school with one building crosses each date with every weekday's slots.
             slot = (period.building_id, day.weekday(), period.start_local, period.end_local)
             if slot in calendar.timeslots_by_signature:
-                intervals[period.building_id].append((period.start_local, period.end_local))
-        days.append(TeachingDay(day, {key: tuple(value) for key, value in intervals.items()}))
+                intervals[period.building_id].add((period.start_local, period.end_local))
+        days.append(
+            TeachingDay(day, {key: tuple(sorted(value)) for key, value in intervals.items()})
+        )
     return tuple(days)
 
 

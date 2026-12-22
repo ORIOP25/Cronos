@@ -16,9 +16,9 @@ from app.config import settings
 from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonV1
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
+from app.services import school_rule_service
 from app.services.preflight_service import PreflightService
 from app.services.progression_service import _rule_dated_slots, get_progression
-from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_org_and_user, test_engine
 from tests._support.scheduler_v1 import (
     MOMENT,
@@ -716,7 +716,7 @@ async def test_editing_a_rule_replaces_its_old_version_in_the_conflicts(async_cl
     assert await conflicts({**moved, "rule_id": rule["id"]}) == 0
 
 
-@pytest.mark.parametrize("case", ["teacher", "no_lessons", "one_class"])
+@pytest.mark.parametrize("case", ["teacher", "no_lessons", "one_class", "swapped_marks"])
 async def test_a_joint_lesson_counts_once(async_client, db_session, case):
     seed, headers = await _school(db_session, f"joint_{case}")
     class_b = models.Class(
@@ -758,53 +758,80 @@ async def test_a_joint_lesson_counts_once(async_client, db_session, case):
         "teacher": ([teacher], "UNAVAILABLE"),
         "no_lessons": ([("subject", seed.subject.id)], "NO_LESSONS"),
         "one_class": ([teacher, ("class", class_b.id)], "UNAVAILABLE"),
+        "swapped_marks": ([teacher], "SWAP_DAY"),
     }[case]
+    params = {}
+    if case == "swapped_marks":
+        # No mark on Tuesday 09:00, so the marks taken to Monday refuse the lesson.
+        row = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+        row.availability_submitted = True
+        await db_session.commit()
+        params = {"from_date": TUESDAY.isoformat(), "to_date": MONDAY.isoformat()}
 
     preview = await async_client.post(
-        f"{API}/preview", headers=headers, json=_payload(*targets, kind=kind)
+        f"{API}/preview", headers=headers, json=_payload(*targets, kind=kind, params=params)
     )
 
     assert preview.json()["affected_lessons"] == 1
 
 
-async def test_changing_a_rule_that_already_ended_changes_nothing_for_the_engine(
-    async_client, db_session
+async def test_a_rule_for_dates_already_past_makes_the_pending_proposal_stale(
+    async_client, db_session, monkeypatch
 ):
-    seed, headers = await _school(db_session, "ended")
-    teacher = ("teacher", seed.assignment.teacher_id)
-    ended = {"starts_on": "2020-09-07", "ends_on": "2020-09-11"}
-    fingerprints = SchedulerFingerprintService(db_session)
+    # A first generation builds periods from the start of the year, past days included.
+    seed = await seed_generatable_school(
+        db_session, clerk_user_id="p4s3_ended", clerk_org_id="p4s3_org_ended"
+    )
+    await db_session.commit()
+    await run_job(db_session, monkeypatch, seed, key="ended")
+    proposal = await current_proposal(db_session, seed.organization.id)
+    revision = seed.state.input_revision
 
-    async def state() -> tuple[int, str]:
-        await db_session.refresh(seed.state)
-        fingerprint = await fingerprints.generation_input_fingerprint(
-            seed.organization.id,
-            seed.year.id,
-            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+    await _create(
+        async_client,
+        {"Authorization": "Bearer test_p4s3_ended"},
+        ("teacher", seed.assignment.teacher_id),
+        starts_on="2020-09-07",
+        ends_on="2020-09-11",
+    )
+
+    await db_session.refresh(seed.state)
+    assert seed.state.input_revision != revision
+    with pytest.raises(Exception, match="alterações mais recentes"):
+        await approve_proposal(
+            db_session,
+            organization_id=seed.organization.id,
+            proposal_id=proposal["proposal_id"],
+            decided_by_membership_id=seed.membership.id,
+            now_utc=MOMENT,
         )
-        return seed.state.input_revision, fingerprint.value
 
-    before = await state()
-    rule = await _create(async_client, headers, teacher, **ended)
-    edited = await async_client.put(
-        f"{API}/{rule['id']}",
-        headers=headers,
-        json=_payload(teacher, **ended, weekdays=[0]),
-    )
-    assert edited.status_code == 200, edited.text
-    assert (await async_client.delete(f"{API}/{rule['id']}", headers=headers)).status_code == 200
-    assert await state() == before
 
-    # Extending an ended rule into the future is a change.
-    rule = await _create(async_client, headers, teacher, **ended)
-    await async_client.put(
-        f"{API}/{rule['id']}",
-        headers=headers,
-        json=_payload(teacher, starts_on="2020-09-07", ends_on="2030-09-09"),
-    )
-    revision, fingerprint = await state()
-    assert revision == before[0] + 1
-    assert fingerprint != before[1]
+async def test_blocked_days_already_past_are_no_conflict_in_preview_or_preflight(
+    async_client, db_session, monkeypatch
+):
+    seed, headers = await _school(db_session, "since")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    await _insert_teacher_hours(db_session, seed, 100)
+
+    async def friday(*_args):
+        return date(2030, 9, 13)
+
+    monkeypatch.setattr(school_rule_service, "school_today", friday)
+
+    async def conflicts(body) -> tuple[int, int]:
+        preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+        _report, issues = await _rule_issues(db_session, seed)
+        return len(preview.json()["conflicts"]), len(issues)
+
+    past = _payload(teacher, dates=[MONDAY.isoformat()])
+    rule = (await async_client.post(API, headers=headers, json=past)).json()
+    assert await conflicts({**past, "rule_id": rule["id"]}) == (0, 0)
+
+    ahead = _payload(teacher, dates=[MONDAY.isoformat(), "2030-09-16"])
+    replaced = await async_client.put(f"{API}/{rule['id']}", headers=headers, json=ahead)
+    assert replaced.status_code == 200, replaced.text
+    assert await conflicts({**ahead, "rule_id": rule["id"]}) == (1, 1)
 
 
 async def test_a_swap_in_another_building_keeps_the_marks_of_the_grid_in_use(db_session):

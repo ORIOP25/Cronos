@@ -154,13 +154,6 @@ def state_on(rule: SchoolRule, today: date) -> RuleState:
     return RuleState.IN_FORCE
 
 
-def applies_from(rule: SchoolRule, today: date) -> bool:
-    """The engine can still see the rule: it is in effect and has not ended."""
-    return (
-        effective_status(rule) is RuleStatus.ACTIVE and state_on(rule, today) is not RuleState.ENDED
-    )
-
-
 # ------------------------------------------------------------------ validation
 
 RULE_ERROR_MESSAGES = {
