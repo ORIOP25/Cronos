@@ -209,6 +209,14 @@ The class update takes `building_id` and `director_teacher_id`; the course updat
 Creating or changing a meeting that withdraws published lessons needs the `confirmation_fingerprint` of the preview, otherwise it returns `409`; a changed set of lessons also returns `409`.
 The week of roles is calculated on reading: protected blocks, meetings, then the hours of the other roles in free blocks.
 
+### Class hours
+
+| Method | Route | Access |
+| :--- | :--- | :--- |
+| `GET` / `PUT` | `/api/v1/school/settings/class-hours` | Admin; `PUT` replaces the limits, the short day and the lunch turns |
+
+A building takes at most two lunch turns that do not overlap; turns that touch are valid. Invalid values return `422`, and a building of another school returns `404`.
+
 ### School rules
 
 | Method | Route | Access |

@@ -143,6 +143,34 @@ async def update_schedule_priorities(
     return priorities
 
 
+@router.get(
+    "/settings/class-hours",
+    summary="Obter limites de horas das turmas e turnos de almoço",
+)
+async def get_class_hour_settings(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.ClassHourSettings:
+    return await settings_service.get_class_hour_settings(db, current_user.organization_id)
+
+
+@router.put(
+    "/settings/class-hours",
+    summary="Guardar limites de horas das turmas e turnos de almoço",
+)
+async def replace_class_hour_settings(
+    payload: schemas.ClassHourSettings,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.ClassHourSettings:
+    return await settings_service.replace_class_hour_settings(
+        db,
+        current_user.organization_id,
+        payload,
+        changed_by_membership_id=current_user.membership_id,
+    )
+
+
 def _require_public_timetable(
     public_timetable: schemas.PublicTimetableSettingsRead | None,
 ) -> schemas.PublicTimetableSettingsRead:

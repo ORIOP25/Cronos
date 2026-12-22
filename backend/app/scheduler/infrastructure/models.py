@@ -827,6 +827,8 @@ class SchedulerVersionUnplacedV1(Base):
     module_id: Mapped[int] = mapped_column(Integer, nullable=False)
     unplaced_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     cause_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    # A rule sentence or a room name.
+    cause_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

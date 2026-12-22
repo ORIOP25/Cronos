@@ -57,6 +57,7 @@ def _administrative_sessions():
 PRIVACY_TABLES = {
     "course": "delete",
     "school_building": "delete",
+    "building_lunch_turn": "delete",
     "class_building_day": "delete",
     "school_role_type": "delete",
     "teacher_role": "delete",

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from datetime import date as date_type
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AliasChoices,
@@ -808,6 +808,55 @@ class TeacherRoleWeekRead(BaseModel):
     week_start: date
     week: int
     entries: list[TeacherRoleWeekEntry] = Field(default_factory=list)
+
+
+class LunchTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_time: time
+    end_time: time
+
+    @model_validator(mode="after")
+    def _ends_after_start(self) -> Self:
+        if self.start_time >= self.end_time:
+            raise ValueError("O turno de almoço tem de acabar depois de começar.")
+        return self
+
+
+class BuildingLunchTurns(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    building_id: int
+    turns: list[LunchTurn] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def _turns_do_not_overlap(self) -> Self:
+        self.turns.sort(key=lambda turn: turn.start_time)
+        # Turns that only touch are valid.
+        if len(self.turns) == 2 and self.turns[1].start_time < self.turns[0].end_time:
+            raise ValueError("Os turnos de almoço não se podem sobrepor.")
+        return self
+
+
+class ClassHourSettings(BaseModel):
+    """The whole class hour configuration of a school; PUT replaces all of it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    class_max_day_minutes: int | None = Field(default=None, gt=0)
+    class_max_week_minutes: int | None = Field(default=None, gt=0)
+    short_day_enabled: bool = False
+    short_day_single_minutes: int = Field(default=180, gt=0)
+    short_day_each_minutes: int = Field(default=120, gt=0)
+    short_day_with_group_minutes: int = Field(default=180, gt=0)
+    lunch_turns: list[BuildingLunchTurns] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_entry_per_building(self) -> Self:
+        if len({row.building_id for row in self.lunch_turns}) != len(self.lunch_turns):
+            raise ValueError("Cada edifício só pode aparecer uma vez.")
+        self.lunch_turns.sort(key=lambda row: row.building_id)
+        return self
 
 
 class RoleSettingsRead(BaseModel):
@@ -3077,6 +3126,20 @@ class SchedulerV1UnplacedItemRead(BaseModel):
     module_name: str | None = None
     unplaced_minutes: int
     cause_code: str
+    cause_detail: str | None = None
+
+
+class SchedulerV1RuleShortfallRead(BaseModel):
+    rule_id: int | None = None
+    sentence: str
+    missing_minutes: int
+
+
+class SchedulerV1ScheduleExceptionRead(BaseModel):
+    kind: str
+    class_id: int
+    day: date
+    minutes: int
 
 
 class SchedulerV1ProposalRead(BaseModel):
@@ -3099,6 +3162,8 @@ class SchedulerV1ProposalRead(BaseModel):
     unplaced_modules: list[SchedulerV1UnplacedItemRead] = Field(default_factory=list)
     incomplete_class_ids: list[int] = Field(default_factory=list)
     extra_school_days_by_class: dict[int, int] = Field(default_factory=dict)
+    rule_shortfalls: list[SchedulerV1RuleShortfallRead] = Field(default_factory=list)
+    exceptions: list[SchedulerV1ScheduleExceptionRead] = Field(default_factory=list)
 
 
 class SchedulerDeadlineAuthorizationRead(BaseModel):

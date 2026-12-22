@@ -66,6 +66,7 @@ class UnplacedModule:
     assignment_id: int
     module_id: int
     minutes: int
+    cause_detail: str | None = None
 
     def __post_init__(self) -> None:
         _integer(self.assignment_id, "assignment_id", minimum=1)

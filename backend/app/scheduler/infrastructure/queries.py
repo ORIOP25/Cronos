@@ -177,6 +177,7 @@ async def _proposal_unplaced_modules(
                         "module_id": row.module_id,
                         "unplaced_minutes": row.unplaced_minutes,
                         "cause_code": row.cause_code,
+                        "cause_detail": row.cause_detail,
                     }
                 )
     if not raw_items:
@@ -206,6 +207,7 @@ async def _proposal_unplaced_modules(
                         "module_id": module_id,
                         "unplaced_minutes": minutes,
                         "cause_code": cause_code,
+                        "cause_detail": row.get("cause_detail"),
                     }
                 )
     if not raw_items:
@@ -288,6 +290,7 @@ async def _proposal_unplaced_modules(
                 "module_name": module_names.get(item["module_id"]),
                 "unplaced_minutes": item["unplaced_minutes"],
                 "cause_code": item["cause_code"],
+                "cause_detail": item["cause_detail"],
             }
         )
     return enriched
@@ -362,6 +365,8 @@ async def _proposal_summary(
         "unplaced_modules": unplaced_modules,
         "incomplete_class_ids": incomplete_class_ids,
         "extra_school_days_by_class": extra_school_days_by_class,
+        "rule_shortfalls": list(metrics.get("rule_shortfalls") or ()),
+        "exceptions": list(metrics.get("exceptions") or ()),
     }
 
 
