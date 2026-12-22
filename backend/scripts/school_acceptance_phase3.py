@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import re
 import sys
-from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from itertools import pairwise
 from pathlib import Path
 from time import perf_counter
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(_BACKEND_ROOT) not in sys.path:
@@ -339,22 +340,20 @@ def check_room_buildings(lessons: Sequence[Mapping[str, Any]]) -> dict[str, int]
 
 
 def _dedupe_teacher_lessons(lessons: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    by_identity: dict[tuple[int, Any], dict[str, Any]] = {}
+    """One row per physical lesson of a teacher; the sisters of a joint lesson collapse."""
+    by_identity: dict[tuple, dict[str, Any]] = {}
     for lesson in lessons:
         teacher_id = int(lesson["teacher_id"])
-        identity = lesson.get("stable_key") or ("L", lesson.get("lesson_id"))
-        key = (teacher_id, identity)
+        key = (
+            teacher_id,
+            lesson.get("stable_key") or ("L", lesson.get("lesson_id")),
+            lesson["school_date"],
+            lesson.get("start_minute", lesson.get("start")),
+            lesson.get("end_minute", lesson.get("end")),
+        )
         current = by_identity.get(key)
-        if current is not None and int(current.get("lesson_id", 0)) <= int(
-            lesson.get("lesson_id", 0)
-        ):
-            continue
-        by_identity[key] = {
-            **lesson,
-            "teacher_id": teacher_id,
-            "start_minute": int(lesson["start_minute"]),
-            "end_minute": int(lesson["end_minute"]),
-        }
+        if current is None or int(lesson.get("lesson_id", 0)) < int(current.get("lesson_id", 0)):
+            by_identity[key] = {**lesson, "teacher_id": teacher_id}
     return list(by_identity.values())
 
 
@@ -564,9 +563,16 @@ def check_protected_overlaps(
     protected_slots: Sequence[Mapping[str, Any]],
     meetings: Sequence[Mapping[str, Any]],
 ) -> dict[str, int]:
-    """F3-I06: no lesson overlaps a protected role slot or a meeting of its teacher."""
+    """F3-I06: no lesson overlaps a protected role slot or a meeting of its teacher.
+
+    Only the lessons of teachers with a protected slot or a meeting can break the
+    rule, so only those count as checked.
+    """
+    teachers = {int(row["teacher_id"]) for row in (*protected_slots, *meetings)}
+    exposed = [lesson for lesson in lessons if int(lesson["teacher_id"]) in teachers]
+    meeting_days = {(int(row["teacher_id"]), row["school_date"]) for row in meetings}
     violations = 0
-    for lesson in lessons:
+    for lesson in exposed:
         teacher_id = int(lesson["teacher_id"])
         school_date = lesson["school_date"]
         start = int(lesson["start_minute"])
@@ -596,7 +602,16 @@ def check_protected_overlaps(
                     break
         if overlaps:
             violations += 1
-    return {"checked": len(lessons), "violations": violations}
+    return {
+        "checked": len(exposed),
+        "violations": violations,
+        "protected_slots": len(protected_slots),
+        "meetings": len({row["meeting_id"] for row in meetings}),
+        "meeting_date_lessons": sum(
+            (row["teacher_id"], row["school_date"]) in meeting_days
+            for row in _dedupe_teacher_lessons(exposed)
+        ),
+    }
 
 
 # --- Pure rules: role teacher, meeting date and trip sample ---
@@ -605,13 +620,11 @@ def check_protected_overlaps(
 def choose_protected_role_teacher(
     candidates: Sequence[Mapping[str, Any]],
 ) -> Mapping[str, Any] | None:
-    """Lowest remaining load among active teachers with modules and enough Aulas marks."""
+    """Lowest remaining load among the candidates with enough Aulas marks."""
     eligible = [
         candidate
         for candidate in candidates
-        if candidate.get("active")
-        and candidate.get("has_modules")
-        and candidate.get("marked_slots")
+        if candidate.get("marked_slots")
         and float(candidate.get("marked_weekly_minutes", 0))
         > float(candidate.get("needed_weekly_minutes", 0))
     ]
@@ -632,10 +645,17 @@ def ordered_marked_slots(slots: Sequence[Mapping[str, Any]]) -> list[Mapping[str
     )
 
 
-def first_date_with_weekday_after(start: date, weekday: int) -> date:
-    """First date strictly after ``start`` that falls on ``weekday``."""
+def first_date_with_weekday_after(
+    start: date, weekday: int, blocked: Collection[date] = frozenset()
+) -> date:
+    """First school date strictly after ``start`` that falls on ``weekday``."""
     delta = (weekday - start.weekday()) % 7
-    return start + timedelta(days=delta or 7)
+    first = start + timedelta(days=delta or 7)
+    for week in range(53):
+        day = first + timedelta(weeks=week)
+        if day not in blocked:
+            return day
+    raise AssertionError("No school day for the meeting in the year after generation starts.")
 
 
 def sample_building_trips(
@@ -645,22 +665,10 @@ def sample_building_trips(
     max_days: int = 5,
 ) -> list[dict[str, Any]]:
     """Human-check sample: up to two travelling teachers, five days each, ids only."""
-    by_identity: dict[tuple[int, Any], dict[str, Any]] = {}
-    for lesson in lessons:
-        teacher_id = int(lesson["teacher_id"])
-        identity = lesson.get("stable_key") or ("L", lesson.get("lesson_id"))
-        key = (teacher_id, identity)
-        current = by_identity.get(key)
-        if current is not None and int(current.get("lesson_id", 0)) <= int(
-            lesson.get("lesson_id", 0)
-        ):
-            continue
-        by_identity[key] = {**lesson, "teacher_id": teacher_id}
-    unique = list(by_identity.values())
     by_teacher_day: dict[int, dict[date, list[dict[str, Any]]]] = defaultdict(
         lambda: defaultdict(list)
     )
-    for lesson in unique:
+    for lesson in _dedupe_teacher_lessons(lessons):
         by_teacher_day[lesson["teacher_id"]][lesson["school_date"]].append(lesson)
     samples: list[dict[str, Any]] = []
     for teacher_id in sorted(by_teacher_day):
@@ -698,25 +706,119 @@ def sample_building_trips(
     return samples
 
 
+# --- Pure rules: independent proof of the imported marks ---
+
+
+def parse_workbook_proposals(rows: Sequence[Sequence[Any]]) -> dict[str, Mapping[str, Any]]:
+    """Latest submitted payload per teacher, read apart from the import code."""
+    latest: dict[str, tuple[datetime, Mapping[str, Any]]] = {}
+    for row in rows[1:]:
+        if len(row) < 2 or not row[1]:
+            continue
+        data = json.loads(row[1])
+        if data.get("status") != "submitted" or not data["counts"]["met"]:
+            continue
+        process = str(data["teacherId"]).strip()
+        at = datetime.fromisoformat(data["at"])
+        if process not in latest or at > latest[process][0]:
+            latest[process] = (at, data["payload"])
+    return {process: payload for process, (_at, payload) in latest.items()}
+
+
+def _expected_marks(
+    payload: Mapping[str, Any],
+    blocks: Mapping[tuple[str, int], int],
+    grid_codes: Mapping[str, str],
+) -> tuple[Counter, set[tuple[int, str]]]:
+    """Marks per (weekday, building, kind) and the (weekday, building) of full days."""
+    if payload["mode"] == "total":
+        return Counter({(day, code, "main"): n for (code, day), n in blocks.items()}), set()
+    cells: dict[tuple[int, str, str], str] = {}
+    for cell in payload["cells"]:
+        code, _, position = cell["slot"].rpartition("-")
+        cells[(cell["day"], grid_codes[fold_text(code)], position)] = cell["kind"]
+    cell_codes = {code for _day, code, _position in cells}
+    full: set[tuple[int, str]] = set()
+    for item in payload["fullDays"]:
+        if item.get("site"):
+            targets = {grid_codes[fold_text(item["site"])]}
+        else:
+            targets = cell_codes or {code for code, _day in blocks}
+        full.update((item["day"], code) for code in targets)
+    marks = Counter((day, code, kind) for (day, code, _position), kind in cells.items())
+    for day, code in full:
+        explicit = sum(
+            1 for cell_day, cell_code, _ in cells if (cell_day, cell_code) == (day, code)
+        )
+        marks[(day, code, "main")] += max(blocks.get((code, day), 0) - explicit, 0)
+    return marks, full
+
+
+def compare_imported_marks(
+    proposals: Mapping[str, Mapping[str, Any]],
+    stored: Mapping[str, Counter],
+    *,
+    blocks: Mapping[tuple[str, int], int],
+    grid_codes: Mapping[str, str],
+) -> dict[str, Any]:
+    """Compare stored marks with the workbook, teacher by teacher.
+
+    ``blocks`` counts the grid blocks per (building, weekday). Explicit cells, full
+    days and total mode are totalled apart so none of them hides another.
+    """
+    totals = {
+        group: {"workbook": 0, "stored": 0} for group in ("explicit", "full_days", "total_mode")
+    }
+    mismatches: dict[str, dict[str, int]] = {}
+    differences = 0
+    for process, payload in proposals.items():
+        expected, full = _expected_marks(payload, blocks, grid_codes)
+        found = stored.get(process, Counter())
+        for key in {*expected, *found}:
+            day, code, kind = key
+            if payload["mode"] == "total":
+                group = "total_mode"
+            else:
+                group = "full_days" if (day, code) in full else "explicit"
+            totals[group]["workbook"] += expected[key]
+            totals[group]["stored"] += found[key]
+            if expected[key] != found[key]:
+                differences += abs(expected[key] - found[key])
+                entry = mismatches.setdefault(f"{day}/{code}/{kind}", {"workbook": 0, "stored": 0})
+                entry["workbook"] += expected[key]
+                entry["stored"] += found[key]
+    return {
+        "teachers": len(proposals),
+        **totals,
+        "differences": differences,
+        "mismatches": dict(sorted(mismatches.items())),
+    }
+
+
 # --- Database steps ---
 
 
-def _require_zero_violations(round_label: str, violations: Mapping[str, Mapping[str, Any]]) -> None:
+def _require_proof(round_label: str, checks: Mapping[str, Mapping[str, Any]]) -> None:
+    """Every check finds no violation and proves it over something (F3-I05 may not apply)."""
     bad = {
-        code: {"checked": item.get("checked"), "violations": item.get("violations")}
-        for code, item in sorted(violations.items())
-        if item.get("violations")
+        code: dict(item)
+        for code, item in sorted(checks.items())
+        if item["violations"]
+        or (not item["checked"] and code != "F3-I05")
+        or (code == "F3-I06" and not (item["protected_slots"] and item["meetings"]))
     }
     if bad:
-        raise AssertionError(f"{round_label} invariant violations: {bad}")
+        raise AssertionError(f"{round_label} invariants violated or checked over nothing: {bad}")
+
+
+def _school_zone(name: str | None) -> ZoneInfo:
+    if not name:
+        raise AssertionError("The school has no timezone.")
+    return ZoneInfo(name)
 
 
 def _encode_b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
-
-
-def _minutes_time(value: time) -> int:
-    return value.hour * 60 + value.minute
 
 
 async def _replace_building_grid(
@@ -1048,14 +1150,91 @@ async def _import_proposals(loaded: Any) -> dict[str, Any]:
     }
 
 
+async def _prove_imported_marks(loaded: Any) -> dict[str, Any]:
+    """Compare the stored marks with the workbook, without the import rules."""
+    from sqlalchemy import select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.domain.availability_marks import (
+        ADDITIONAL_SCORE,
+        LESSONS_SCORE,
+        ROLES_SCORE,
+    )
+    from app.services import grid_version_service
+    from app.services.workbook_reader import read_workbook
+
+    kinds = {LESSONS_SCORE: "main", ADDITIONAL_SCORE: "extra", ROLES_SCORE: "roles"}
+    sheets = read_workbook(
+        (loaded.sources_dir / _PROPOSALS_FILENAME).read_bytes(), only={"PROPOSTAS"}
+    )
+    proposals = parse_workbook_proposals(next(iter(sheets.values())))
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        buildings = (
+            await db.scalars(
+                select(models.SchoolBuilding)
+                .where(models.SchoolBuilding.organization_id == loaded.org_id)
+                .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            )
+        ).all()
+        today = await grid_version_service.school_today(db, loaded.org_id)
+        slots: dict[int, tuple[int, str]] = {}
+        for building in buildings:
+            if not building.has_own_grid:
+                continue
+            resolved = await grid_version_service.resolve_grid(
+                db, loaded.org_id, today, building_id=building.id
+            )
+            for block in resolved.blocks:
+                slots[block.id] = (block.day_of_week, building.code)
+        processes = dict(
+            (
+                await db.execute(
+                    select(models.Teacher.id, models.Teacher.process_number).where(
+                        models.Teacher.organization_id == loaded.org_id,
+                        models.Teacher.process_number.in_(proposals),
+                    )
+                )
+            ).all()
+        )
+        stored: dict[str, Counter] = defaultdict(Counter)
+        for teacher_id, timeslot_id, score in (
+            await db.execute(
+                select(
+                    models.Availability.teacher_id,
+                    models.Availability.timeslot_id,
+                    models.Availability.score,
+                ).where(
+                    models.Availability.organization_id == loaded.org_id,
+                    models.Availability.teacher_id.in_(processes),
+                )
+            )
+        ).all():
+            if timeslot_id in slots:
+                day, code = slots[timeslot_id]
+                stored[processes[teacher_id]][(day, code, kinds.get(score, str(score)))] += 1
+    first_own = next(building.code for building in buildings if building.has_own_grid)
+    return compare_imported_marks(
+        proposals,
+        stored,
+        blocks=Counter((code, day) for day, code in slots.values()),
+        grid_codes={
+            fold_text(building.code): building.code if building.has_own_grid else first_own
+            for building in buildings
+        },
+    )
+
+
 async def _create_protected_role_and_meeting(
     loaded: Any, *, generation_start: date
 ) -> dict[str, Any]:
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     from app import models, schemas
     from app.db.tenant import set_async_tenant_context
     from app.scheduler.domain.availability_marks import LESSONS_SCORE
+    from app.scheduler.infrastructure.snapshot import _load_blocked_dates
     from app.services import (
         foundation_service,
         meeting_service,
@@ -1115,7 +1294,7 @@ async def _create_protected_role_and_meeting(
                 "day_of_week": slot.day_of_week,
                 "start_time": slot.start_time,
                 "end_time": slot.end_time,
-                "minutes": _minutes_time(slot.end_time) - _minutes_time(slot.start_time),
+                "minutes": _minutes_of_day(slot.end_time) - _minutes_of_day(slot.start_time),
             }
 
         candidates = []
@@ -1135,8 +1314,6 @@ async def _create_protected_role_and_meeting(
             candidates.append(
                 {
                     "teacher_id": teacher_id,
-                    "active": True,
-                    "has_modules": True,
                     "remaining_minutes": int(row.remaining_minutes),
                     "needed_weekly_minutes": float(needed) * 60.0,
                     "marked_weekly_minutes": float(sum(slot["minutes"] for slot in marked_slots)),
@@ -1194,8 +1371,34 @@ async def _create_protected_role_and_meeting(
             ),
             protected_slot,
         )
+        year = await db.scalar(
+            select(models.SchedulerSchoolYear).where(
+                models.SchedulerSchoolYear.organization_id == loaded.org_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+        )
+        school_blocked, class_blocked = await _load_blocked_dates(
+            db, loaded.org_id, year.start_date.year
+        )
+        teacher_class_ids = await db.scalars(
+            select(models.ClassSubjectLink.class_id)
+            .join(
+                models.class_subject_module,
+                models.class_subject_module.c.class_subject_link_id == models.ClassSubjectLink.id,
+            )
+            .where(
+                models.ClassSubjectLink.organization_id == loaded.org_id,
+                func.coalesce(
+                    models.class_subject_module.c.teacher_id, models.ClassSubjectLink.teacher_id
+                )
+                == teacher_id,
+            )
+        )
+        blocked = set(school_blocked)
+        for class_id in set(teacher_class_ids.all()):
+            blocked |= class_blocked.get(class_id, frozenset())
         meeting_date = first_date_with_weekday_after(
-            generation_start, int(meeting_slot["day_of_week"])
+            generation_start, int(meeting_slot["day_of_week"]), blocked
         )
         meeting = await meeting_service.create_meeting(
             db,
@@ -1422,16 +1625,6 @@ async def _generate_via_api(loaded: Any, *, idempotency_key: str) -> dict[str, A
     return await core._run_worker_job(loaded, job_id)
 
 
-def _meeting_participants(mode: str, listed: set[int], all_teacher_ids: Sequence[int]) -> list[int]:
-    if mode == "ALL":
-        return sorted(set(all_teacher_ids))
-    if mode == "LISTED":
-        return sorted(listed)
-    if mode == "ALL_EXCEPT":
-        return sorted(set(all_teacher_ids) - listed)
-    raise ValueError(f"Unknown meeting participant mode: {mode!r}.")
-
-
 async def _check_version(
     loaded: Any, *, version_id: int
 ) -> tuple[dict[str, dict[str, int]], list[dict[str, Any]]]:
@@ -1441,7 +1634,7 @@ async def _check_version(
     from app import models
     from app.db.tenant import set_async_tenant_context
     from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonV1
-    from app.services import building_service, grid_version_service
+    from app.services import building_service, grid_version_service, meeting_service
 
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, loaded.org_id)
@@ -1453,10 +1646,7 @@ async def _check_version(
             )
             .limit(1)
         )
-        try:
-            zone = ZoneInfo(zone_name) if zone_name else ZoneInfo("UTC")
-        except ZoneInfoNotFoundError:
-            zone = ZoneInfo("UTC")
+        zone = _school_zone(zone_name)
         lesson_rows = (
             await db.execute(
                 select(
@@ -1567,7 +1757,7 @@ async def _check_version(
                 int(row.teacher_id),
                 int(row.weekday),
                 int(row.week),
-                _minutes_time(row.start_time),
+                _minutes_of_day(row.start_time),
             )
             for row in (
                 await db.scalars(
@@ -1590,8 +1780,8 @@ async def _check_version(
             and settings_row.lunch_min_duration_minutes is not None
         ):
             lunch_rule = {
-                "window_start": _minutes_time(settings_row.lunch_window_start),
-                "window_end": _minutes_time(settings_row.lunch_window_end),
+                "window_start": _minutes_of_day(settings_row.lunch_window_start),
+                "window_end": _minutes_of_day(settings_row.lunch_window_end),
                 "minimum_minutes": int(settings_row.lunch_min_duration_minutes),
             }
         travel_minutes = int(settings_row.travel_minutes) if settings_row is not None else 30
@@ -1599,8 +1789,8 @@ async def _check_version(
             {
                 "teacher_id": int(teacher_id),
                 "weekday": int(weekday),
-                "start_minute": _minutes_time(start_time),
-                "end_minute": _minutes_time(end_time),
+                "start_minute": _minutes_of_day(start_time),
+                "end_minute": _minutes_of_day(end_time),
                 "week": int(week),
                 "alternation_start": alternation.get(int(teacher_id)),
             }
@@ -1653,17 +1843,18 @@ async def _check_version(
             listed_by_meeting[int(meeting_id)].add(int(teacher_id))
         meetings: list[dict[str, Any]] = []
         for meeting in meeting_rows:
-            for teacher_id in _meeting_participants(
+            for teacher_id in meeting_service.resolve_participant_teacher_ids(
                 meeting.participant_mode,
-                listed_by_meeting.get(meeting.id, set()),
+                list(listed_by_meeting.get(meeting.id, ())),
                 all_teacher_ids,
             ):
                 meetings.append(
                     {
+                        "meeting_id": meeting.id,
                         "teacher_id": teacher_id,
                         "school_date": meeting.date,
-                        "start_minute": _minutes_time(meeting.start_time),
-                        "end_minute": _minutes_time(meeting.end_time),
+                        "start_minute": _minutes_of_day(meeting.start_time),
+                        "end_minute": _minutes_of_day(meeting.end_time),
                     }
                 )
 
@@ -1810,8 +2001,14 @@ async def _run_phase_3_checks(
     progress["step"] = "import_availability_proposals"
     proposal_metrics = await _import_proposals(loaded)
     metrics["proposal_import"] = proposal_metrics
-    for key in ("proposals", "teachers", "lessons", "extras", "roles", "full_days", "total_mode"):
-        metrics[key] = proposal_metrics[key]
+
+    progress["step"] = "prove_imported_marks"
+    marks_proof = await _prove_imported_marks(loaded)
+    metrics["imported_marks"] = marks_proof
+    core._require(
+        marks_proof["differences"] == 0 and marks_proof["explicit"]["workbook"] > 0,
+        f"Stored marks differ from the workbook: {marks_proof}",
+    )
 
     progress["step"] = "create_protected_role_and_meeting"
     role_metrics = await _create_protected_role_and_meeting(
@@ -1821,10 +2018,7 @@ async def _run_phase_3_checks(
     metrics["meeting"] = role_metrics["meeting"]
 
     progress["step"] = "w01_metrics"
-    w01 = await _w01_metrics(loaded)
-    metrics["w01"] = w01
-    metrics["w01_modules_inactive_or_missing_teacher"] = w01["modules_inactive_or_missing_teacher"]
-    metrics["w01_hours_inactive_or_missing_teacher"] = w01["hours_inactive_or_missing_teacher"]
+    metrics["w01"] = await _w01_metrics(loaded)
 
     progress["step"] = "preflight_report"
     preflight = await _preflight_metrics(loaded)
@@ -1849,10 +2043,6 @@ async def _run_phase_3_checks(
         }
     )
     metrics["round_1"] = round_1_metrics
-    metrics["round_1_result_code"] = round_1_job["result_code"]
-    metrics["round_1_classes_with_lessons"] = round_1_metrics["classes_with_lessons"]
-    metrics["round_1_unplaced_minutes"] = round_1_metrics["unplaced"]["total_minutes"]
-    metrics["round_1_classes_with_unplaced"] = round_1_metrics["unplaced"]["classes_with_unplaced"]
 
     progress["step"] = "round_1_approval"
     approval_1 = await core._approve_proposal(loaded, round_1_job["proposal_id"])
@@ -1864,13 +2054,11 @@ async def _run_phase_3_checks(
         loaded, version_id=active_version_id
     )
     round_1_metrics["violations"] = round_1_violations
-    metrics["round_1_violations"] = round_1_violations
-    _require_zero_violations("Round 1", round_1_violations)
+    _require_proof("Round 1", round_1_violations)
 
     progress["step"] = "round_2_eligibility"
     unplaced_class_ids = await core._unplaced_class_ids(loaded, version_id=active_version_id)
     metrics["round_2_authorized_classes"] = len(unplaced_class_ids)
-    final_violations = round_1_violations
     if unplaced_class_ids:
         progress["step"] = "round_2_authorization"
         await core._authorize_classes(loaded, unplaced_class_ids)
@@ -1901,23 +2089,15 @@ async def _run_phase_3_checks(
         timings["approval_round_2_s"] = approval_2["seconds"]
         active_version_id = approval_2["active_version_id"]
         metrics["round_2"] = round_2_metrics
-        metrics["round_2_result_code"] = round_2_job["result_code"]
-        metrics["round_2_classes_with_lessons"] = round_2_metrics["classes_with_lessons"]
-        metrics["round_2_unplaced_minutes"] = round_2_metrics["unplaced"]["total_minutes"]
-        metrics["round_2_classes_with_unplaced"] = round_2_metrics["unplaced"][
-            "classes_with_unplaced"
-        ]
         progress["step"] = "round_2_violations"
-        final_violations, final_trip_samples = await _check_version(
+        round_2_violations, final_trip_samples = await _check_version(
             loaded, version_id=active_version_id
         )
-        round_2_metrics["violations"] = final_violations
-        metrics["round_2_violations"] = final_violations
-        _require_zero_violations("Round 2", final_violations)
+        round_2_metrics["violations"] = round_2_violations
+        _require_proof("Round 2", round_2_violations)
     else:
         metrics["round_2"] = {"skipped": "no_unplaced_classes"}
     metrics["final_version_id"] = active_version_id
-    metrics["final_violations"] = final_violations
 
     progress["step"] = "scheduled_lesson_teacher_check"
     teacher_check = await core._lesson_teacher_check(loaded, version_id=active_version_id)

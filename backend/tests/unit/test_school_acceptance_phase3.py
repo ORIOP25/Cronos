@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from collections import Counter
 from datetime import date, time
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +11,8 @@ import pytest
 import scripts.school_acceptance as school_acceptance
 from scripts.school_acceptance import PHASE_RUNNERS, parse_args, run_phase_3
 from scripts.school_acceptance_phase3 import (
+    _require_proof,
+    _school_zone,
     alternation_week_for,
     check_alternation_weeks,
     check_blank_marks,
@@ -17,11 +21,13 @@ from scripts.school_acceptance_phase3 import (
     check_room_buildings,
     check_teacher_overlaps,
     choose_protected_role_teacher,
+    compare_imported_marks,
     first_date_with_weekday_after,
     grid_signatures,
     ordered_marked_slots,
     parse_grid_sheet,
     parse_transport_settings,
+    parse_workbook_proposals,
     plan_buildings,
     plan_class_building_days,
     sample_building_trips,
@@ -377,6 +383,7 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
         "alternation_start": None,
     }
     meeting = {
+        "meeting_id": 7,
         "teacher_id": 1,
         "school_date": date(2030, 9, 3),
         "start_minute": 10 * 60,
@@ -391,13 +398,24 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
 
     assert check_protected_overlaps(
         [adjacent, other_teacher], protected_slots=[role_slot], meetings=[meeting]
-    ) == {"checked": 2, "violations": 0}
-    assert check_protected_overlaps(
-        [inside_role], protected_slots=[role_slot], meetings=[meeting]
-    ) == {"checked": 1, "violations": 1}
-    assert check_protected_overlaps(
+    ) == {
+        # Only the lessons of the teacher with a protected slot or meeting count.
+        "checked": 1,
+        "violations": 0,
+        "protected_slots": 1,
+        "meetings": 1,
+        "meeting_date_lessons": 0,
+    }
+    assert (
+        check_protected_overlaps([inside_role], protected_slots=[role_slot], meetings=[meeting])[
+            "violations"
+        ]
+        == 1
+    )
+    on_meeting_day = check_protected_overlaps(
         [inside_meeting], protected_slots=[role_slot], meetings=[meeting]
-    ) == {"checked": 1, "violations": 1}
+    )
+    assert (on_meeting_day["violations"], on_meeting_day["meeting_date_lessons"]) == (1, 1)
 
     week_two_slot = {**role_slot, "week": 2, "alternation_start": date(2030, 9, 2)}
     week_one_day = _lesson(1, day=date(2030, 9, 2), start=9 * 60, end=9 * 60 + 50)
@@ -424,8 +442,6 @@ def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks(
     candidates = [
         {
             "teacher_id": 1,
-            "active": True,
-            "has_modules": True,
             "remaining_minutes": 500,
             "needed_weekly_minutes": 50,
             "marked_weekly_minutes": 100,
@@ -433,8 +449,6 @@ def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks(
         },
         {
             "teacher_id": 2,
-            "active": True,
-            "has_modules": True,
             "remaining_minutes": 200,
             "needed_weekly_minutes": 50,
             "marked_weekly_minutes": 40,
@@ -442,27 +456,7 @@ def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks(
         },
         {
             "teacher_id": 3,
-            "active": True,
-            "has_modules": True,
             "remaining_minutes": 300,
-            "needed_weekly_minutes": 60,
-            "marked_weekly_minutes": 80,
-            "marked_slots": [slot],
-        },
-        {
-            "teacher_id": 4,
-            "active": False,
-            "has_modules": True,
-            "remaining_minutes": 300,
-            "needed_weekly_minutes": 60,
-            "marked_weekly_minutes": 90,
-            "marked_slots": [slot],
-        },
-        {
-            "teacher_id": 5,
-            "active": True,
-            "has_modules": False,
-            "remaining_minutes": 100,
             "needed_weekly_minutes": 60,
             "marked_weekly_minutes": 80,
             "marked_slots": [slot],
@@ -474,7 +468,7 @@ def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks(
 
     tie = [dict(candidates[0]), {**candidates[2], "teacher_id": 9, "remaining_minutes": 500}]
     assert choose_protected_role_teacher(tie)["teacher_id"] == 1
-    assert choose_protected_role_teacher([candidates[1], candidates[3]]) is None
+    assert choose_protected_role_teacher([candidates[1]]) is None
 
 
 def test_ordered_marked_slots_is_deterministic():
@@ -491,6 +485,9 @@ def test_first_date_with_weekday_after_is_strictly_after_the_start():
     start = date(2030, 9, 2)  # Monday
     assert first_date_with_weekday_after(start, 0) == date(2030, 9, 9)
     assert first_date_with_weekday_after(start, 2) == date(2030, 9, 4)
+    # Holidays, breaks and internships move the date to the next school week.
+    blocked = {date(2030, 9, 4), date(2030, 9, 11)}
+    assert first_date_with_weekday_after(start, 2, blocked) == date(2030, 9, 18)
 
 
 def test_sample_building_trips_lists_up_to_two_teachers_and_five_ordered_days():
@@ -601,6 +598,93 @@ def test_sample_building_trips_lists_up_to_two_teachers_and_five_ordered_days():
     assert "teacher_name" not in str(sample)
 
 
+# --- Proof of the checks and of the imported marks (pure) ---
+
+
+def test_deduplication_keeps_the_same_key_on_other_dates_and_hours():
+    monday = _lesson(1, stable_key="A:1")
+    sister = _lesson(2, stable_key="A:1")
+    next_week = _lesson(3, stable_key="A:1", day=date(2030, 9, 9))
+    later = _lesson(4, stable_key="A:1", start=14 * 60, end=15 * 60)
+
+    assert check_teacher_overlaps([monday, sister, next_week, later])["checked"] == 3
+
+
+@pytest.mark.parametrize("name", [None, "", "Nowhere/Nothing"])
+def test_school_zone_has_no_fallback(name):
+    with pytest.raises((AssertionError, KeyError)):
+        _school_zone(name)
+
+
+def test_a_check_over_nothing_fails_except_alternation():
+    proven = {"checked": 1, "violations": 0}
+    protected = {**proven, "protected_slots": 1, "meetings": 1}
+    _require_proof(
+        "R",
+        {"F3-I01": proven, "F3-I05": {"checked": 0, "violations": 0}, "F3-I06": protected},
+    )
+    for code, result in (
+        ("F3-I01", {"checked": 0, "violations": 0}),
+        ("F3-I05", {"checked": 1, "violations": 1}),
+        ("F3-I06", {**protected, "protected_slots": 0}),
+        ("F3-I06", {**protected, "meetings": 0}),
+    ):
+        with pytest.raises(AssertionError, match=code):
+            _require_proof("R", {code: result})
+
+
+def _proposal_row(process: str, *, at: str, mode: str = "weekly", cells=(), full_days=()):
+    return (
+        process,
+        json.dumps(
+            {
+                "teacherId": process,
+                "at": at,
+                "status": "submitted",
+                "counts": {"met": True},
+                "payload": {"mode": mode, "cells": list(cells), "fullDays": list(full_days)},
+            }
+        ),
+    )
+
+
+def test_compare_imported_marks_sees_marks_stored_on_another_weekday():
+    cells = [
+        {"day": 0, "slot": "A-0", "kind": "main", "week": 0},
+        {"day": 2, "slot": "A-1", "kind": "extra", "week": 0},
+    ]
+    rows = [
+        ("key", "json"),
+        _proposal_row("1", at="2030-01-01T10:00:00+00:00", cells=cells[:1]),
+        _proposal_row("1", at="2030-01-02T10:00:00+00:00", cells=cells),
+        _proposal_row(
+            "2", at="2030-01-01T10:00:00+00:00", full_days=[{"day": 1, "site": "A", "week": 0}]
+        ),
+        _proposal_row("3", at="2030-01-01T10:00:00+00:00", mode="total"),
+    ]
+    proposals = parse_workbook_proposals(rows)
+    blocks = {("A", 0): 2, ("A", 1): 2}
+    codes = {"a": "A"}
+    good = {
+        "1": Counter({(0, "A", "main"): 1, (2, "A", "extra"): 1}),
+        "2": Counter({(1, "A", "main"): 2}),
+        "3": Counter({(0, "A", "main"): 2, (1, "A", "main"): 2}),
+    }
+
+    result = compare_imported_marks(proposals, good, blocks=blocks, grid_codes=codes)
+
+    assert result["differences"] == 0
+    assert result["explicit"] == {"workbook": 2, "stored": 2}
+    assert result["full_days"] == {"workbook": 2, "stored": 2}
+    assert result["total_mode"] == {"workbook": 4, "stored": 4}
+
+    # Same totals, but the Wednesday mark landed on Monday.
+    wrong = {**good, "1": Counter({(0, "A", "main"): 1, (0, "A", "extra"): 1})}
+    broken = compare_imported_marks(proposals, wrong, blocks=blocks, grid_codes=codes)
+    assert broken["explicit"] == {"workbook": 2, "stored": 2}
+    assert broken["differences"] == 2
+
+
 # --- CLI and report shell ---
 
 
@@ -639,9 +723,7 @@ async def test_run_phase_3_failed_step_still_writes_report_with_failed_at(
     with pytest.raises(AssertionError, match="folhas_operacionais"):
         await run_phase_3(config)
 
-    report = __import__("json").loads(
-        (tmp_path / "acceptance-phase-3.json").read_text(encoding="utf-8")
-    )
+    report = json.loads((tmp_path / "acceptance-phase-3.json").read_text(encoding="utf-8"))
     assert report["phase"] == 3
     assert report["failed_at"] == "parse_phase_3_config"
     assert report["metrics"] == {}
