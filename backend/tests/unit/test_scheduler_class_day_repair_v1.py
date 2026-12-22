@@ -262,3 +262,56 @@ def test_a_day_with_both_lunch_turns_taken_is_repaired() -> None:
 
     _assert_valid(snapshot, result)
     assert not result.unplaced
+
+
+def test_a_joint_hour_that_only_one_class_can_complete_stays_unplaced() -> None:
+    """Class 1 can complete the joint Monday, class 3 cannot: the hour is left out."""
+    joint, partner = 5, 6
+    snapshot, periods = _school(
+        {1: [(OWN, 5), (joint, 1)], 3: [(partner, 3)]}, SHORT_RULES, weeks=1
+    )
+    third_and_fourth = {_clock(STARTS[1][2]), _clock(STARTS[1][3])}
+
+    def closed(teacher: int, period) -> bool:
+        monday = period.school_date == MONDAY
+        if teacher == joint:
+            return not monday
+        return monday and (teacher == partner or period.start_local not in third_and_fourth)
+
+    snapshot = replace(
+        snapshot,
+        assignments=tuple(
+            replace(row, class_ids=(1, 3)) if row.teacher_id == joint else row
+            for row in snapshot.assignments
+        ),
+        unavailable=tuple(
+            Unavailability(UnavailableResource.TEACHER, teacher, period)
+            for teacher in (OWN, joint, partner)
+            for period in periods
+            if period.building_id == 1 and closed(teacher, period)
+        ),
+    )
+    broken = CandidateSchedule(
+        tuple(
+            ScheduledLesson(
+                lesson_id=number,
+                assignment_id=assignment_id,
+                period=period,
+                room_id=301 if assignment_id != 306 else 303,
+                credit_minutes=60,
+                slices=(),
+            )
+            for number, (assignment_id, period) in enumerate(
+                [(105, _day_hours(periods, 0, 1)[0])]
+                + [(100 + OWN, period) for period in _day_hours(periods, 1, 5)]
+                + [(306, period) for period in _day_hours(periods, 1, 3)],
+                start=1,
+            )
+        )
+    )
+
+    repaired = repair_class_days(snapshot, periods, broken)
+
+    _assert_valid(snapshot, repaired)
+    assert [(row.assignment_id, row.minutes) for row in repaired.unplaced] == [(105, 60)]
+    assert _minutes(repaired) == 8 * 60

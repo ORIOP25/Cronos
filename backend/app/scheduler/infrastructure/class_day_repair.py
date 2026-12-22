@@ -194,6 +194,8 @@ class _Repair:
         self.shaped: dict[tuple[int, date], tuple[DayReason, ...]] = {}
         self.dirty: set[tuple[int, date]] = set()
         self.moved: set[tuple[int, object]] = set()
+        #: The lesson that ``absorb`` is placing: no day may borrow it.
+        self.pinned = None
         for row in snapshot.protected_lessons:
             for class_id in self.plan.assignments[row.assignment_id].class_ids:
                 self.class_days[class_id].add(row.period.school_date)
@@ -441,7 +443,12 @@ class _Repair:
         earlier = sorted((other for other in others if other < day), reverse=True)
         # The day's own lessons last, to reshape a day that is full on one side of the lunch.
         sources = (*(later + earlier)[:_DONOR_DAYS], day)
-        donors = [row for source in sources for row in self.latest_first(class_id, source)]
+        donors = [
+            row
+            for source in sources
+            for row in self.latest_first(class_id, source)
+            if row is not self.pinned
+        ]
         # Unpublished lessons first: an update changes as few published ones as it can.
         donors.sort(
             key=lambda row: (row.assignment.assignment_id, row.period.start_utc) in self.published
@@ -546,12 +553,16 @@ class _Repair:
                 new = self.place(assignment, period)
                 if new is None:
                     continue
-                if all(
+                self.pinned = new
+                complete = all(
                     self.ok(class_id, day) or self.borrow(class_id, day)
                     for class_id in assignment.class_ids
-                ):
+                )
+                self.pinned = None
+                if complete:
                     return True
-                self.remove(new)
+                # One class of a joint lesson may have borrowed lessons that need this one.
+                self.release(new)
         return False
 
     def run(self) -> CandidateSchedule:
