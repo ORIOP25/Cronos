@@ -3,6 +3,7 @@
 import base64
 from datetime import date
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,6 +114,7 @@ async def test_csv_with_the_new_columns_stores_exact_values(
         subjects=(
             f"{SUBJECT_HEADER}{SUBJECT_BLOCK_HEADER}\r\n"
             "Torno;Normal;Peças;M1;30;1;Sim;;;;;;Não\r\n"
+            "Solda;Normal;Arco;S1;30;1;Sim;;;;Não;;\r\n"
             "Redes;Normal;Cabos;R1;30;1;Sim;1;3;5;Não;Sim;Sim\r\n"
             "Redes;Normal;Encaminhamento;R2;30;2;;;;;;;\r\n"
             "Inglês;Normal;Verbos;I1;30;1;;;2;;;;\r\n"
@@ -132,6 +134,7 @@ async def test_csv_with_the_new_columns_stores_exact_values(
     assert response.status_code == 201, response.text
     subjects = await _subjects_by_name(async_client, clerk_admin_headers)
     assert _blocks(subjects["Torno"]) == (True, 2, 4, 4, True, False, False)
+    assert _blocks(subjects["Solda"]) == (True, 2, 4, 4, False, False, False)
     assert _blocks(subjects["Redes"]) == (True, 1, 3, 5, False, True, True)
     assert _blocks(subjects["Inglês"]) == (False, None, 2, None, False, False, False)
     courses = (await async_client.get(f"{API}/courses/", headers=clerk_admin_headers)).json()
@@ -311,6 +314,27 @@ async def test_room_keeps_computers_and_courses_and_course_deletion_removes_the_
         room_url, json={"course_ids": [], "computers": 0}, headers=clerk_admin_headers
     )
     assert (emptied.json()["computers"], emptied.json()["course_ids"]) == (0, [])
+
+
+@pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
+async def test_deleting_a_room_with_courses_removes_its_links(
+    async_client: AsyncClient, clerk_admin_headers: dict, db_session: AsyncSession
+):
+    course = await _create_course(async_client, clerk_admin_headers, "INF")
+    types = await room_type_ids(async_client, clerk_admin_headers)
+    created = await async_client.post(
+        f"{API}/rooms/",
+        json={"name": "Sala Azul", "room_type_id": types["normal"], "course_ids": [course]},
+        headers=clerk_admin_headers,
+    )
+    assert created.status_code == 200, created.text
+
+    deletion = await async_client.delete(
+        f"{API}/rooms/{created.json()['id']}", headers=clerk_admin_headers
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert (await db_session.scalars(select(models.RoomCourse.id))).all() == []
 
 
 async def test_block_and_equipment_changes_are_recorded_for_the_scheduler(
