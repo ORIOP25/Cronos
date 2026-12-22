@@ -12,7 +12,7 @@ O orquestrador da fase 4. É a fase com mais regras e a que o professor da escol
 ## Prerequisites
 
 - Fase 3 fechada. Confirmar C05, C06 e C07.
-- Perguntas A02 e A03 do [programa](README.md#perguntas-em-aberto). Sem resposta, usar os valores propostos.
+- Perguntas A02 e A03 do [programa](README.md#perguntas-em-aberto): decididas pelo responsável a 22 de dezembro de 2026 (F4-D38 e F4-D44).
 - Ler antes: [tech spec do motor](../03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md), [Schedule Priorities](../03_scheduler_engine/SCHEDULE_PRIORITIES_TECH_SPEC.md), [Class Home Room](../02_domain_model/CLASS_HOME_ROOM_TECH_SPEC.md).
 - Skills: `cronos-scheduler`, `cronos-backend`, `cronos-domain`, `cronos-frontend`, `cronos-frontend-designer`.
 
@@ -55,7 +55,7 @@ Origem: **(G)** responsável, **(H)** handover, **(D)** dados, **(T)** proposta 
 | F4-D13 | (T) O mínimo do bloco cede quando já só falta uma hora do módulo ou quando não há outra forma de a dar. O máximo nunca cede. |
 | F4-D14 | (H) Uma disciplina pode ser **concentrada**: acaba-se numa turma antes de começar na seguinte, com o mesmo professor. |
 | F4-D15 | (H) Nas outras disciplinas, as aulas do mesmo dia ficam seguidas e no mesmo turno. É uma preferência, com o seu nível em "Prioridades do horário". |
-| F4-D16 | (D) "Uma disciplina por dia" lê-se assim: cada disciplina num só bloco por dia. Já acontece em 95% das aulas dadas. Está em aberto (A03) e cabe em F4-D15. |
+| F4-D16 | (D) "Uma disciplina por dia" lê-se assim: cada disciplina num só bloco por dia. Já acontece em 95% das aulas dadas. É uma hipótese: ver F4-D44. |
 
 ### Regras com datas (M19, M20)
 
@@ -92,11 +92,18 @@ Origem: **(G)** responsável, **(H)** handover, **(D)** dados, **(T)** proposta 
 | F4-D35 | (G) Um **grupo** junta alguns alunos de várias turmas, com um professor, uma sala e horas por semana. Só se escreve o número de alunos, nunca nomes (G03). |
 | F4-D36 | (G) Um grupo pode estar **ligado a uma disciplina**: as turmas do grupo têm essa disciplina à mesma hora, e os alunos do grupo saem para a sua aula. |
 | F4-D37 | (H) Uma turma do grupo pode ficar fora da ligação. Então a aula do grupo é numa hora em que a turma não tem aulas, ou bloqueia a turma inteira. |
-| F4-D38 | (T) O Cronos recusa um grupo impossível e diz porquê. Exemplo real: duas turmas ligadas têm o mesmo professor na disciplina e não têm aula juntas. |
+| F4-D38 | (G) O Cronos recusa um grupo impossível, diz porquê e mostra as saídas: tirar uma turma da ligação ou criar outro grupo. A direção escolhe. Exemplo real: duas turmas ligadas têm o mesmo professor na disciplina e não têm aula juntas. |
 | F4-D39 | (H) Uma **atividade fora da escola** tem turma, local, dia da semana, horas, professores e disciplina. Ocupa essas horas e liberta a sala. |
 | F4-D40 | (H) Os módulos dados na atividade seguem o plano da turma. |
 | F4-D41 | (H) Pode limitar-se o número de professores da mesma disciplina a dar aulas ao mesmo tempo. A escola piloto usa 2 em Educação Física. |
 | F4-D42 | (H) Uma disciplina pode só poder acontecer em certas horas de um edifício. |
+
+### Decisões de 22 de dezembro de 2026
+
+| ID | Decisão |
+| :--- | :--- |
+| F4-D43 | (G) Uma regra com datas pode mudar a margem dos cargos de um professor, por exemplo 100% em vez de 50%. Os cargos protegidos nunca cedem. |
+| F4-D44 | (G) A regra "uma disciplina por dia" (F4-D16) espera pela resposta do professor da escola. Fica fora da fase. F4-D15 mantém-se. |
 
 ### Fora do âmbito
 
@@ -122,12 +129,14 @@ A escola piloto usa 77 regras. Só 22 são permanentes; 49 valem apenas duas sem
 | `janela` | 5 | Regra "Aula em hora marcada" |
 | `concentracao`, `continuidade` | 4 | F4-D14, por disciplina |
 | `tecnologia`, `turno` (tecnológica) | 3 | F4-D10 e F4-D11, com exceções por data |
-| `turno` (todas), `turma_seguida`, `uma_disciplina_dia` | 3 | F4-D15, prioridade |
+| `turno` (todas), `turma_seguida` | 2 | F4-D15, prioridade |
+| `uma_disciplina_dia` | 1 | Fora da fase (F4-D44) |
 | `flexibilidade` | 8 | Exceção com datas: aceitar blocos de 2 ou outra sala, para um professor |
 | `desporto` | 2 | F4-D42 e F4-D39 |
 | `simultaneidade` | 1 | F4-D41 |
 | `sala_obrigatoria` e `02_REGRAS_SALAS` | 2 + 37 | F4-D29 |
-| `cargo`, `reuniao` | 11 | Fase 3 |
+| `cargo` com datas | 7 | F4-D43: regra "Margem dos cargos de um professor" |
+| `cargo` geral, `reuniao` | 4 | Fase 3 |
 
 Se uma regra real não couber em nenhum tipo, parar e mostrar ao responsável. Não criar um tipo só para ela.
 
@@ -272,3 +281,4 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 - [Fase 3 — Edifícios, disponibilidade e cargos](PHASE_3_BUILDINGS_AVAILABILITY_ROLES.md)
 - [Fase 5 — Dia a dia da direção](PHASE_5_DAILY_OPERATIONS.md)
+- [WBS da fase 4](PHASE_4_SCHEDULE_RULES_WBS.md)

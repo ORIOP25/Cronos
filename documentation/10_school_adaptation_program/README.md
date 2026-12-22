@@ -342,8 +342,8 @@ Enviadas ao professor. Nenhuma bloqueia as fases 1, 2 e 3.
 | ID | Pergunta | Fase | Se não houver resposta |
 | :--- | :--- | :--- | :--- |
 | A01 | Modelo oficial do ficheiro de importação de aulas do eSchooling | 6 | M31 não começa. M30 e M32 avançam. |
-| A02 | Como se dividem as turmas do grupo com Português à mesma hora, quando um professor tem duas delas | 4 | Cada escola cria os grupos que quiser. O Cronos avisa dos impossíveis. |
-| A03 | Significado da regra "uma disciplina por dia" | 4 | Cada disciplina num só bloco por dia. É o que acontece em 95% das aulas dadas. |
+| A02 | Como se dividem as turmas do grupo com Português à mesma hora, quando um professor tem duas delas | 4 | Decidido a 22 de dezembro de 2026: o Cronos recusa o grupo impossível e mostra as saídas (F4-D38). |
+| A03 | Significado da regra "uma disciplina por dia" | 4 | Decidido a 22 de dezembro de 2026: fica fora da fase 4 até haver resposta (F4-D44). |
 | A04 | Outras regras que só existem de cabeça | todas | — |
 
 ## Verification Procedure
