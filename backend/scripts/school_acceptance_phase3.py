@@ -8,7 +8,6 @@ product services and endpoints, never raw inserts, and reuse the phase 1 load.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import re
 import sys
@@ -451,6 +450,7 @@ def check_building_travel(
         preferences[int(teacher_id)].append((int(weekday), int(week), int(start)))
     violations = 0
     two_building_days = 0
+    lunch_checked = 0
     for (teacher_id, school_date), rows in by_day.items():
         rows.sort(
             key=lambda row: (row["start_minute"], row["end_minute"], str(row.get("lesson_id")))
@@ -473,6 +473,7 @@ def check_building_travel(
                 day_ok = False
         options = _travel_options(switches, travel_minutes)
         if lunch_rule is not None and teacher_id not in dispensed:
+            lunch_checked += 1
             minimum = int(lunch_rule["minimum_minutes"])
             window_start = int(lunch_rule["window_start"])
             window_end = int(lunch_rule["window_end"])
@@ -506,6 +507,7 @@ def check_building_travel(
         "checked": len(by_day),
         "violations": violations,
         "two_building_days": two_building_days,
+        "lunch_checked": lunch_checked,
     }
 
 
@@ -607,7 +609,7 @@ def check_protected_overlaps(
         "violations": violations,
         "protected_slots": len(protected_slots),
         "meetings": len({row["meeting_id"] for row in meetings}),
-        "meeting_date_lessons": sum(
+        "meeting_date_lessons_informative": sum(
             (row["teacher_id"], row["school_date"]) in meeting_days
             for row in _dedupe_teacher_lessons(exposed)
         ),
@@ -620,11 +622,14 @@ def check_protected_overlaps(
 def choose_protected_role_teacher(
     candidates: Sequence[Mapping[str, Any]],
 ) -> Mapping[str, Any] | None:
-    """Lowest remaining load among the candidates with enough Aulas marks."""
+    """Lowest remaining load among the candidates with enough Aulas marks.
+
+    The marks hold two different intervals: one for the role, one for the meeting.
+    """
     eligible = [
         candidate
         for candidate in candidates
-        if candidate.get("marked_slots")
+        if len({_interval(slot) for slot in candidate.get("marked_slots", ())}) > 1
         and float(candidate.get("marked_weekly_minutes", 0))
         > float(candidate.get("needed_weekly_minutes", 0))
     ]
@@ -643,6 +648,33 @@ def ordered_marked_slots(slots: Sequence[Mapping[str, Any]]) -> list[Mapping[str
             int(item["timeslot_id"]),
         ),
     )
+
+
+def _interval(slot: Mapping[str, Any]) -> tuple[int, int, int]:
+    return (
+        int(slot["day_of_week"]),
+        _minutes_of_day(slot["start_time"]),
+        _minutes_of_day(slot["end_time"]),
+    )
+
+
+def weekly_marked_minutes(slots: Sequence[Mapping[str, Any]]) -> int:
+    """Union of the marked intervals per weekday over the buildings (W22)."""
+    total = 0
+    covered: dict[int, int] = defaultdict(int)
+    for day, start, end in sorted(map(_interval, slots)):
+        total += max(end - max(start, covered[day]), 0)
+        covered[day] = max(covered[day], end)
+    return total
+
+
+def choose_meeting_slot(
+    slots: Sequence[Mapping[str, Any]], protected: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """A marked slot on the weekday with most other marks, so lessons can share the date."""
+    free = [slot for slot in slots if _interval(slot) != _interval(protected)]
+    per_day = Counter(day for day, _start, _end in set(map(_interval, free)))
+    return max(free, key=lambda slot: per_day[int(slot["day_of_week"])])
 
 
 def first_date_with_weekday_after(
@@ -798,7 +830,13 @@ def compare_imported_marks(
 # --- Database steps ---
 
 
-def _require_proof(round_label: str, checks: Mapping[str, Mapping[str, Any]]) -> None:
+def _require_proof(
+    round_label: str,
+    checks: Mapping[str, Mapping[str, Any]],
+    *,
+    two_buildings: bool = False,
+    lunch: bool = False,
+) -> None:
     """Every check finds no violation and proves it over something (F3-I05 may not apply)."""
     bad = {
         code: dict(item)
@@ -806,6 +844,8 @@ def _require_proof(round_label: str, checks: Mapping[str, Mapping[str, Any]]) ->
         if item["violations"]
         or (not item["checked"] and code != "F3-I05")
         or (code == "F3-I06" and not (item["protected_slots"] and item["meetings"]))
+        or (code == "F3-I03" and two_buildings and not item["two_building_days"])
+        or (code == "F3-I03" and lunch and not item["lunch_checked"])
     }
     if bad:
         raise AssertionError(f"{round_label} invariants violated or checked over nothing: {bad}")
@@ -815,10 +855,6 @@ def _school_zone(name: str | None) -> ZoneInfo:
     if not name:
         raise AssertionError("The school has no timezone.")
     return ZoneInfo(name)
-
-
-def _encode_b64(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
 
 
 async def _replace_building_grid(
@@ -1106,6 +1142,7 @@ async def _give_normal_rooms_to_buildings(loaded: Any, building_ids: Mapping[str
 
 
 async def _import_proposals(loaded: Any) -> dict[str, Any]:
+    import scripts.school_acceptance as core
     from app import schemas
     from app.db.tenant import set_async_tenant_context
     from app.services import availability_proposal_import
@@ -1115,7 +1152,7 @@ async def _import_proposals(loaded: Any) -> dict[str, Any]:
         raise FileNotFoundError(f"Availability proposals workbook not found: {path}")
     request = schemas.AvailabilityProposalRequest(
         file=schemas.BulkImportFilePayload(
-            filename=path.name, content_base64=_encode_b64(path.read_bytes())
+            filename=path.name, content_base64=core._encode_b64(path.read_bytes())
         ),
         answers=[],
     )
@@ -1294,7 +1331,6 @@ async def _create_protected_role_and_meeting(
                 "day_of_week": slot.day_of_week,
                 "start_time": slot.start_time,
                 "end_time": slot.end_time,
-                "minutes": _minutes_of_day(slot.end_time) - _minutes_of_day(slot.start_time),
             }
 
         candidates = []
@@ -1316,7 +1352,7 @@ async def _create_protected_role_and_meeting(
                     "teacher_id": teacher_id,
                     "remaining_minutes": int(row.remaining_minutes),
                     "needed_weekly_minutes": float(needed) * 60.0,
-                    "marked_weekly_minutes": float(sum(slot["minutes"] for slot in marked_slots)),
+                    "marked_weekly_minutes": float(weekly_marked_minutes(marked_slots)),
                     "marked_slots": marked_slots,
                 }
             )
@@ -1363,14 +1399,7 @@ async def _create_protected_role_and_meeting(
             ),
             changed_by_membership_id=loaded.membership_id,
         )
-        meeting_slot = next(
-            (
-                slot
-                for slot in ordered_slots
-                if int(slot["timeslot_id"]) != int(protected_slot["timeslot_id"])
-            ),
-            protected_slot,
-        )
+        meeting_slot = choose_meeting_slot(ordered_slots, protected_slot)
         year = await db.scalar(
             select(models.SchedulerSchoolYear).where(
                 models.SchedulerSchoolYear.organization_id == loaded.org_id,
@@ -1974,6 +2003,8 @@ async def _run_phase_3_checks(
     }
     metrics["class_building_days_planned"] = len(day_plans)
 
+    lunch_expected = transport.lunch_min_duration_minutes is not None
+
     progress["step"] = "set_generation_dates"
     metrics["generation_dates"] = await core._set_generation_dates(loaded, config)
     generation_start = date.fromisoformat(metrics["generation_dates"]["generation_start"])
@@ -2054,7 +2085,8 @@ async def _run_phase_3_checks(
         loaded, version_id=active_version_id
     )
     round_1_metrics["violations"] = round_1_violations
-    _require_proof("Round 1", round_1_violations)
+    final_violations = round_1_violations
+    _require_proof("Round 1", round_1_violations, lunch=lunch_expected)
 
     progress["step"] = "round_2_eligibility"
     unplaced_class_ids = await core._unplaced_class_ids(loaded, version_id=active_version_id)
@@ -2094,10 +2126,18 @@ async def _run_phase_3_checks(
             loaded, version_id=active_version_id
         )
         round_2_metrics["violations"] = round_2_violations
-        _require_proof("Round 2", round_2_violations)
+        final_violations = round_2_violations
+        _require_proof("Round 2", round_2_violations, lunch=lunch_expected)
     else:
         metrics["round_2"] = {"skipped": "no_unplaced_classes"}
     metrics["final_version_id"] = active_version_id
+    progress["step"] = "final_version_proof"
+    _require_proof(
+        "Final version",
+        final_violations,
+        two_buildings=len(building_plan.codes) > 1,
+        lunch=lunch_expected,
+    )
 
     progress["step"] = "scheduled_lesson_teacher_check"
     teacher_check = await core._lesson_teacher_check(loaded, version_id=active_version_id)

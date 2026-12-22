@@ -260,7 +260,7 @@ A school always has at least one building. Each building has its rooms and, unle
 The administrator creates buildings in the **Grelha horária** tab of `/config` and sets one travel time between buildings for the school.
 Each class and room belongs to a building. On the class page, a class can spend some weekdays in another building, between two dates.
 With one building, the screens do not show the word, except **Criar edifício**.
-A building with classes, rooms or future lessons cannot be removed.
+A building with classes, rooms, class building days, a grid version or future lessons cannot be removed, and neither can the only building.
 
 **Tipos de sala** also offers **Mover salas e disciplinas para…**, which moves a non-Normal type into another type and removes it.
 

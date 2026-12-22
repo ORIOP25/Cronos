@@ -20,6 +20,7 @@ from scripts.school_acceptance_phase3 import (
     check_protected_overlaps,
     check_room_buildings,
     check_teacher_overlaps,
+    choose_meeting_slot,
     choose_protected_role_teacher,
     compare_imported_marks,
     first_date_with_weekday_after,
@@ -31,6 +32,7 @@ from scripts.school_acceptance_phase3 import (
     plan_buildings,
     plan_class_building_days,
     sample_building_trips,
+    weekly_marked_minutes,
 )
 
 
@@ -227,10 +229,10 @@ def test_check_building_travel_accepts_exact_gap_and_rejects_one_minute_short():
     short = _lesson(2, building_id=2, start=9 * 60 + 49, end=10 * 60 + 39)
 
     valid = check_building_travel([morning, exact], travel_minutes=travel, lunch_rule=None)
-    assert valid == {"checked": 1, "violations": 0, "two_building_days": 1}
+    assert valid == {"checked": 1, "violations": 0, "two_building_days": 1, "lunch_checked": 0}
 
     invalid = check_building_travel([morning, short], travel_minutes=travel, lunch_rule=None)
-    assert invalid == {"checked": 1, "violations": 1, "two_building_days": 1}
+    assert invalid == {"checked": 1, "violations": 1, "two_building_days": 1, "lunch_checked": 0}
 
 
 def test_check_building_travel_rejects_two_changes_in_a_day():
@@ -246,7 +248,7 @@ def test_check_building_travel_rejects_two_changes_in_a_day():
 
     result = check_building_travel([first, second, third], travel_minutes=travel, lunch_rule=None)
 
-    assert result == {"checked": 1, "violations": 1, "two_building_days": 1}
+    assert result == {"checked": 1, "violations": 1, "two_building_days": 1, "lunch_checked": 0}
 
     joint_sisters = [
         first,
@@ -258,6 +260,7 @@ def test_check_building_travel_rejects_two_changes_in_a_day():
         "checked": 1,
         "violations": 0,
         "two_building_days": 1,
+        "lunch_checked": 0,
     }
 
 
@@ -271,16 +274,16 @@ def test_check_building_travel_requires_the_whole_lunch_alongside_travel():
 
     assert check_building_travel(
         [morning, valid_next], travel_minutes=travel, lunch_rule=lunch_rule
-    ) == {"checked": 1, "violations": 0, "two_building_days": 1}
+    ) == {"checked": 1, "violations": 0, "two_building_days": 1, "lunch_checked": 1}
     assert check_building_travel(
         [morning, short_next], travel_minutes=travel, lunch_rule=lunch_rule
-    ) == {"checked": 1, "violations": 1, "two_building_days": 1}
+    ) == {"checked": 1, "violations": 1, "two_building_days": 1, "lunch_checked": 1}
     assert check_building_travel(
         [morning, short_next],
         travel_minutes=travel,
         lunch_rule=lunch_rule,
         dispensed_teacher_ids={1},
-    ) == {"checked": 1, "violations": 0, "two_building_days": 1}
+    ) == {"checked": 1, "violations": 0, "two_building_days": 1, "lunch_checked": 0}
 
 
 def test_check_building_travel_honours_teacher_own_lunch_interval():
@@ -404,7 +407,7 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
         "violations": 0,
         "protected_slots": 1,
         "meetings": 1,
-        "meeting_date_lessons": 0,
+        "meeting_date_lessons_informative": 0,
     }
     assert (
         check_protected_overlaps([inside_role], protected_slots=[role_slot], meetings=[meeting])[
@@ -415,7 +418,10 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
     on_meeting_day = check_protected_overlaps(
         [inside_meeting], protected_slots=[role_slot], meetings=[meeting]
     )
-    assert (on_meeting_day["violations"], on_meeting_day["meeting_date_lessons"]) == (1, 1)
+    assert (on_meeting_day["violations"], on_meeting_day["meeting_date_lessons_informative"]) == (
+        1,
+        1,
+    )
 
     week_two_slot = {**role_slot, "week": 2, "alternation_start": date(2030, 9, 2)}
     week_one_day = _lesson(1, day=date(2030, 9, 2), start=9 * 60, end=9 * 60 + 50)
@@ -439,27 +445,28 @@ def test_check_protected_overlaps_flags_role_slots_and_meetings_of_the_teacher()
 
 def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks():
     slot = {"timeslot_id": 5, "day_of_week": 0, "start_time": time(8, 30), "end_time": time(9, 20)}
+    other = {**slot, "timeslot_id": 6, "start_time": time(10, 0), "end_time": time(10, 50)}
     candidates = [
         {
             "teacher_id": 1,
             "remaining_minutes": 500,
             "needed_weekly_minutes": 50,
             "marked_weekly_minutes": 100,
-            "marked_slots": [slot],
+            "marked_slots": [slot, other],
         },
         {
             "teacher_id": 2,
             "remaining_minutes": 200,
             "needed_weekly_minutes": 50,
             "marked_weekly_minutes": 40,
-            "marked_slots": [slot],
+            "marked_slots": [slot, other],
         },
         {
             "teacher_id": 3,
             "remaining_minutes": 300,
             "needed_weekly_minutes": 60,
             "marked_weekly_minutes": 80,
-            "marked_slots": [slot],
+            "marked_slots": [slot, other],
         },
     ]
 
@@ -469,6 +476,38 @@ def test_choose_protected_role_teacher_picks_lowest_remaining_with_enough_marks(
     tie = [dict(candidates[0]), {**candidates[2], "teacher_id": 9, "remaining_minutes": 500}]
     assert choose_protected_role_teacher(tie)["teacher_id"] == 1
     assert choose_protected_role_teacher([candidates[1]]) is None
+    # The same interval in two buildings leaves no other time for the meeting.
+    twin = {**slot, "timeslot_id": 7}
+    assert choose_protected_role_teacher([{**candidates[0], "marked_slots": [slot, twin]}]) is None
+
+
+def test_weekly_marked_minutes_counts_each_hour_once_across_buildings():
+    def slot(day, start, end):
+        return {"day_of_week": day, "start_time": start, "end_time": end}
+
+    slots = [
+        slot(0, time(8, 30), time(9, 20)),
+        slot(0, time(9, 0), time(9, 50)),  # other building, overlapping
+        slot(0, time(10, 0), time(10, 50)),
+        slot(1, time(8, 30), time(9, 20)),
+    ]
+
+    assert weekly_marked_minutes(slots) == 80 + 50 + 50
+
+
+def test_choose_meeting_slot_prefers_a_weekday_with_more_teaching_marks():
+    def slot(identity, day, start):
+        return {
+            "timeslot_id": identity,
+            "day_of_week": day,
+            "start_time": time(start, 0),
+            "end_time": time(start, 50),
+        }
+
+    protected = slot(1, 0, 8)
+    slots = [protected, slot(2, 0, 9), slot(3, 1, 8), slot(4, 1, 9), slot(5, 1, 10)]
+
+    assert choose_meeting_slot(slots, protected)["timeslot_id"] == 3
 
 
 def test_ordered_marked_slots_is_deterministic():
@@ -619,6 +658,7 @@ def test_school_zone_has_no_fallback(name):
 def test_a_check_over_nothing_fails_except_alternation():
     proven = {"checked": 1, "violations": 0}
     protected = {**proven, "protected_slots": 1, "meetings": 1}
+    travel = {**proven, "two_building_days": 0, "lunch_checked": 0}
     _require_proof(
         "R",
         {"F3-I01": proven, "F3-I05": {"checked": 0, "violations": 0}, "F3-I06": protected},
@@ -631,6 +671,19 @@ def test_a_check_over_nothing_fails_except_alternation():
     ):
         with pytest.raises(AssertionError, match=code):
             _require_proof("R", {code: result})
+
+    # Round 1 only reports the two-building days; the final version must have some.
+    _require_proof("R", {"F3-I03": travel})
+    _require_proof(
+        "R",
+        {"F3-I03": {**travel, "two_building_days": 1, "lunch_checked": 1}},
+        two_buildings=True,
+        lunch=True,
+    )
+    with pytest.raises(AssertionError, match="F3-I03"):
+        _require_proof("R", {"F3-I03": travel}, two_buildings=True)
+    with pytest.raises(AssertionError, match="F3-I03"):
+        _require_proof("R", {"F3-I03": travel}, lunch=True)
 
 
 def _proposal_row(process: str, *, at: str, mode: str = "weekly", cells=(), full_days=()):
