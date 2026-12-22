@@ -14,9 +14,11 @@ from app.scheduler.domain.calendar import Period, grid_dates
 from app.scheduler.domain.candidate import (
     Assignment,
     GridSlot,
+    LessonInterval,
     LunchRule,
     PlanningSnapshot,
     UnavailableResource,
+    day_timeline,
 )
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.quality import lunch_minutes_in
@@ -106,11 +108,8 @@ class WeeklyHistory:
         return self._teaching_days[key]
 
 
-def _local_interval(period: Period) -> tuple[int, int]:
-    return (
-        period.start_local.hour * 60 + period.start_local.minute,
-        period.end_local.hour * 60 + period.end_local.minute,
-    )
+def _local_interval(period: Period) -> LessonInterval:
+    return LessonInterval.of(period)
 
 
 def _grid_interval(slot: GridSlot) -> tuple[int, int]:
@@ -127,7 +126,8 @@ def _gap_minutes(
     own_lunch: Sequence[tuple[int, int]] = (),
 ) -> int:
     """Free minutes between the first and last lesson: empty grid slots minus lunch."""
-    grid = [_grid_interval(slot) for slot in slots]
+    intervals = tuple(intervals)
+    grid = [_grid_interval(slot) for slot in day_timeline(slots, intervals)]
     positions = {interval: index for index, interval in enumerate(grid)}
     occupied = {positions[interval] for interval in intervals if interval in positions}
     if len(occupied) < 2:
@@ -158,7 +158,7 @@ def _gap_option_measure(
     removed = _gap_minutes(intervals, slots, lunch_rule, own_lunch) - _gap_minutes(
         (*intervals, interval), slots, lunch_rule, own_lunch
     )
-    grid = [_grid_interval(slot) for slot in slots]
+    grid = [_grid_interval(slot) for slot in day_timeline(slots, (*intervals, interval))]
     position = grid.index(interval) if interval in grid else None
     continues = position is not None and any(
         neighbour in intervals

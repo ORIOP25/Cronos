@@ -384,6 +384,33 @@ def _span_reaches_minimum(
     return False
 
 
+def _one_timeline(slots: Sequence[PresenceSlot]) -> list[PresenceSlot]:
+    """The day without the other buildings' hours, optimistically (never a false refusal).
+
+    A blank hour overlapping a possible one is no hole, overlapping blank hours are
+    one hole, and an hour that two grids share counts once. Without overlaps the
+    slots are returned unchanged.
+    """
+    ordered = sorted(slots, key=lambda slot: (slot.start_minute, slot.end_minute))
+    if all(
+        left.end_minute <= right.start_minute
+        for left, right in zip(ordered, ordered[1:], strict=False)
+    ):
+        return ordered
+    possible = sorted({(slot.start_minute, slot.end_minute) for slot in slots if slot.possible})
+    holes = _merged_intervals(
+        (slot.start_minute, slot.end_minute)
+        for slot in slots
+        if not slot.possible
+        and not any(start < slot.end_minute and slot.start_minute < end for start, end in possible)
+    )
+    return sorted(
+        [PresenceSlot(start, end, True) for start, end in possible]
+        + [PresenceSlot(start, end, False) for start, end in holes],
+        key=lambda slot: (slot.start_minute, slot.end_minute),
+    )
+
+
 def teacher_can_have_presence(
     rule: TeacherPresenceRule,
     slots_by_weekday: Mapping[int, Sequence[PresenceSlot]],
@@ -403,7 +430,8 @@ def teacher_can_have_presence(
         return True
     minimum = rule.minimum_minutes
     max_gap = rule.max_gap_minutes or 0
-    for slots in slots_by_weekday.values():
+    for day_slots in slots_by_weekday.values():
+        slots = _one_timeline(day_slots)
         if not slots:
             continue
         if not rule.lunch_required:

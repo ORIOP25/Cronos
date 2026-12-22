@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, time, timedelta
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
+import pytest
+
+from app.scheduler.application.generation import recovery_assessment
+from app.scheduler.domain.availability_priority import TEACHER, AvailabilityLedger
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -24,6 +30,8 @@ from app.scheduler.domain.candidate_validation import (
 )
 from app.scheduler.domain.capacity import canonical_periods, eligible_periods, rooms_for
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.results import OUTCOME_INFEASIBLE
+from app.scheduler.domain.role_capacity import TeacherRole
 from app.scheduler.domain.serialization import (
     payload_digest,
     period_from_dict,
@@ -32,6 +40,11 @@ from app.scheduler.domain.serialization import (
     snapshot_to_dict,
 )
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
+from app.scheduler.infrastructure.occurrences import (
+    _role_meeting_exclusions,
+    _SubstituteWeekContext,
+    _WeekGridBlock,
+)
 
 TZ = "Europe/Lisbon"
 ORIGIN = date(2026, 9, 21)  # Monday
@@ -787,3 +800,132 @@ def test_canonical_periods_orders_same_instant_buildings_deterministically() -> 
 
     assert forward == backward == (untagged, first, second)
     assert [period.building_id for period in backward] == [None, 1, 2]
+
+
+def _blank(period, *, teacher_id: int = 201) -> Unavailability:
+    return Unavailability(UnavailableResource.TEACHER, teacher_id, period)
+
+
+@pytest.mark.parametrize(
+    ("row_building", "period_building", "expected"),
+    [(1, 1, True), (1, 2, False), (None, 2, True), (1, None, True)],
+)
+def test_unavailability_of_one_building_never_reaches_another(
+    row_building, period_building, expected
+) -> None:
+    row = _blank(_period(MONDAY, time(9), time(10), building_id=row_building))
+    other = _period(MONDAY, time(8, 30), time(9, 30), building_id=period_building)
+
+    assert row.overlaps(other) is expected
+
+
+@pytest.mark.parametrize(("blank_building", "valid"), [(2, True), (1, False)])
+def test_a_blank_mark_forbids_only_lessons_of_its_own_building(blank_building, valid) -> None:
+    lesson_a = _period(MONDAY, time(9), time(10), building_id=1)
+    hours_b = _period(MONDAY, time(8, 30), time(9, 30), building_id=2)
+    blank = lesson_a if blank_building == 1 else hours_b
+    snapshot = _snapshot(
+        (_assignment(1, class_ids=(10,), room_ids=frozenset({301})),),
+        slots=_grid_slots(lesson_a, hours_b),
+        class_building_ids={10: 1},
+        room_building={301: 1},
+        building_grid={1: 1, 2: 2},
+        unavailable=(_blank(blank),),
+    )
+
+    report = validate_candidate(snapshot, CandidateSchedule((_lesson(1, 1, lesson_a),)))
+
+    assert (ValidationViolationCode.RESOURCE_UNAVAILABLE not in _codes(report)) is valid
+
+
+def test_the_recovery_scenario_cancellation_is_busy_in_every_building() -> None:
+    lesson_b = _period(MONDAY, time(8, 30), time(9, 30), building_id=2)
+    hours_a = _period(MONDAY, time(9), time(10), building_id=1)
+    snapshot = _snapshot(
+        (_assignment(1, class_ids=(10,), room_ids=frozenset({302})),),
+        slots=_grid_slots(hours_a, lesson_b),
+        class_building_ids={10: 2},
+        room_building={302: 2},
+        building_grid={1: 1, 2: 2},
+    )
+    seen = []
+
+    def search(perturbed, periods, **_):
+        seen.append(perturbed)
+        return SimpleNamespace(status=OUTCOME_INFEASIBLE)
+
+    recovery_assessment(
+        snapshot,
+        (hours_a, lesson_b),
+        CandidateSchedule((_lesson(1, 1, lesson_b, room_id=302),)),
+        search=search,
+    )
+
+    assert {(row.resource_type, row.resource_id) for row in seen[0].unavailable} == {
+        (UnavailableResource.TEACHER, 201),
+        (UnavailableResource.CLASS, 10),
+    }
+    assert all(row.overlaps(hours_a) for row in seen[0].unavailable)
+
+
+def test_availability_capacity_keeps_the_neutral_building_at_a_shared_hour() -> None:
+    polo = _period(MONDAY, time(9), time(10), building_id=1)
+    sede = _period(MONDAY, time(9), time(10), building_id=2)
+    assignments = (
+        _assignment(1, class_ids=(10,)),
+        _assignment(2, class_ids=(11,), subject_id=102, module_id=2),
+    )
+    snapshot = _snapshot(
+        assignments,
+        slots=_grid_slots(polo, sede),
+        class_building_ids={10: 1, 11: 2},
+        building_grid={1: 1, 2: 2},
+        soft_unavailable=(_blank(polo),),
+    )
+
+    ledger = AvailabilityLedger.build(snapshot, {1: (polo,), 2: (sede,)}, {1: 60, 2: 60})
+
+    assert ledger.neutral_capacity((TEACHER, 201), polo) == 60
+
+
+def test_substitute_capacity_counts_a_teacher_constraint_in_every_building() -> None:
+    """The constraint names a building 1 timeslot; building 2 overlaps it with other hours."""
+    tuesday = MONDAY + timedelta(days=1)
+    week = _SubstituteWeekContext(
+        monday=MONDAY,
+        sunday=MONDAY + timedelta(days=6),
+        iso_year=MONDAY.isocalendar().year,
+        iso_week=MONDAY.isocalendar().week,
+        timezone_name=TZ,
+        week_start=ORIGIN,
+        week_end=HARD,
+        weeks_per_year=1,
+        margin_percent=0,
+        lunch_minimum=None,
+        grid_by_day={
+            MONDAY: (_WeekGridBlock(1, 1, 0, 540, 600), _WeekGridBlock(2, 2, 0, 510, 570)),
+            tuesday: (_WeekGridBlock(3, 2, 1, 510, 570),),
+        },
+        blocked_dates=frozenset(),
+        meetings=(),
+        role_rows_by_teacher={201: (TeacherRole(201, 1, 30, False),)},
+        slot_templates_by_teacher={},
+        availability_by_teacher={},
+        lunch_preferences_by_teacher={},
+        constraint_days={},
+        constraint_dates={},
+        constraint_timeslots={201: frozenset({1})},
+        constraint_date_timeslots={},
+        published_intervals_by_teacher={},
+        block_intervals_by_teacher={},
+    )
+    hour = _period(tuesday, time(8, 30), time(9, 30))
+
+    exclusions = _role_meeting_exclusions(
+        week,
+        SimpleNamespace(id=201, availability_alternation_start=None, availability_submitted=False),
+        SimpleNamespace(school_date=tuesday, starts_at=hour.start_utc, ends_at=hour.end_utc),
+        ZoneInfo(TZ),
+    )
+
+    assert [row["code"] for row in exclusions] == ["role"]

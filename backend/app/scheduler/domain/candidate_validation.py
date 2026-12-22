@@ -17,11 +17,13 @@ from enum import StrEnum
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
+    LessonInterval,
     PlanningSnapshot,
     ScheduledLesson,
     UnavailableResource,
     UnplacedModule,
     continuous_break_minutes,
+    day_timeline,
     incomplete_class_ids,
 )
 from app.scheduler.domain.capacity import period_in_building, rooms_for
@@ -33,7 +35,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v13"
+VALIDATOR_VERSION = "v14"
 
 
 class ValidationViolationCode(StrEnum):
@@ -431,11 +433,6 @@ def _check_teacher_presence(
         if teacher_id not in rules:
             continue
         scheduled_by_teacher_day[(teacher_id, lesson.period.school_date)].append(lesson)
-    slots_by_weekday: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    for slot in snapshot.grid_slots:
-        slots_by_weekday[slot.day_of_week].append(
-            (_local_minutes(slot.start_local), _local_minutes(slot.end_local))
-        )
     for (teacher_id, school_date), scheduled in sorted(
         scheduled_by_teacher_day.items(), key=lambda item: (item[0][0], item[0][1])
     ):
@@ -452,7 +449,13 @@ def _check_teacher_presence(
             lessons,
             rule,
             lunch_rule=snapshot.lunch_rule,
-            grid_slots=slots_by_weekday.get(school_date.weekday(), ()),
+            grid_slots=[
+                slot.local_minutes
+                for slot in day_timeline(
+                    snapshot.day_grid(school_date.weekday()),
+                    (LessonInterval.of(lesson.period) for lesson in scheduled),
+                )
+            ],
             own_lunch=snapshot.teacher_lunch_intervals(teacher_id, school_date),
             extra_occupied_options=travel_occupied_options(snapshot, scheduled),
         ):

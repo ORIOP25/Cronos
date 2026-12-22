@@ -11,6 +11,7 @@ from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
     GridSlot,
+    LessonInterval,
     PlanningSnapshot,
     ScheduledLesson,
     Unavailability,
@@ -33,33 +34,23 @@ LESSON_COUNT_KEYS = frozenset(
 )
 
 
-def _slot_positions(snapshot: PlanningSnapshot, candidate: CandidateSchedule):
-    teachers: dict[tuple[int, date], set[int]] = defaultdict(set)
-    classes: dict[tuple[int, date], set[int]] = defaultdict(set)
+def _occupied_intervals(snapshot: PlanningSnapshot, candidate: CandidateSchedule):
+    """The lesson intervals each teacher and class holds on each date, on the grid only."""
+    teachers: dict[tuple[int, date], set[LessonInterval]] = defaultdict(set)
+    classes: dict[tuple[int, date], set[LessonInterval]] = defaultdict(set)
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    slots_by_day = {
-        weekday: tuple(
-            sorted(
-                (slot for slot in snapshot.grid_slots if slot.day_of_week == weekday),
-                key=lambda row: (row.start_local, row.end_local),
-            )
-        )
-        for weekday in range(7)
-    }
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             raise ValueError("The candidate references an assignment outside the snapshot.")
-        slots = slots_by_day[lesson.period.school_date.weekday()]
-        position = next(
-            (index for index, slot in enumerate(slots) if slot.matches(lesson.period)), None
-        )
-        if position is None:
+        slots = snapshot.day_grid(lesson.period.school_date.weekday())
+        if not any(slot.matches(lesson.period) for slot in slots):
             continue
+        interval = LessonInterval.of(lesson.period)
         teacher_id = lesson.teacher_id or assignment.teacher_id
-        teachers[(teacher_id, lesson.period.school_date)].add(position)
+        teachers[(teacher_id, lesson.period.school_date)].add(interval)
         for class_id in assignment.class_ids:
-            classes[(class_id, lesson.period.school_date)].add(position)
+            classes[(class_id, lesson.period.school_date)].add(interval)
     return teachers, classes
 
 
@@ -210,7 +201,7 @@ def measure_priority_metrics(
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     incomplete = set(incomplete_class_ids(snapshot, candidate))
     unplaced_assignments = {entry.assignment_id for entry in candidate.unplaced}
-    teacher_occupied, class_occupied = _slot_positions(snapshot, candidate)
+    teacher_occupied, class_occupied = _occupied_intervals(snapshot, candidate)
     teacher_preferences = class_preferences = 0
     for lesson in candidate.lessons:
         assignment = assignments[lesson.assignment_id]

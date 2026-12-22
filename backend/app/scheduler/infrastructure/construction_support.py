@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
@@ -16,14 +15,17 @@ from app.scheduler.domain.availability_priority import (
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
+    DayGrid,
     GridSlot,
     LunchRule,
     PlanningSnapshot,
     TeacherPresenceRule,
+    day_timeline,
 )
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
+from app.scheduler.domain.role_capacity import union_minutes
 from app.scheduler.domain.teacher_presence import (
     PresenceLesson,
     longest_presence_minutes,
@@ -83,26 +85,33 @@ def _longest_presences(
     result: dict[int, int] = {}
     for teacher_id, rule in rules.items():
         durations = [
-            longest_presence_minutes(
-                rule, [_grid_interval(slot) for slot in slots], lunch_rule=snapshot.lunch_rule
-            )
-            for slots in slots_by_day.values()
+            _longest_on(rule, slots, snapshot.lunch_rule) for slots in slots_by_day.values()
         ]
         for lunch_teacher, day in snapshot.teacher_lunch_days:
             if lunch_teacher != teacher_id:
                 continue
             slots = slots_by_day.get(day.weekday(), ())
             if slots:
-                durations.append(
-                    longest_presence_minutes(
-                        rule,
-                        [_grid_interval(slot) for slot in slots],
-                        lunch_rule=snapshot.lunch_rule,
-                        own_lunch=snapshot.teacher_lunch_intervals(teacher_id, day),
-                    )
-                )
+                own_lunch = snapshot.teacher_lunch_intervals(teacher_id, day)
+                durations.append(_longest_on(rule, slots, snapshot.lunch_rule, own_lunch))
         result[teacher_id] = max(durations, default=0)
     return result
+
+
+def _longest_on(
+    rule: TeacherPresenceRule,
+    slots: Sequence[GridSlot],
+    lunch_rule: LunchRule | None,
+    own_lunch: Sequence[tuple[int, int]] = (),
+) -> int:
+    """An upper bound of one presence on these weekday slots.
+
+    Two buildings may add up to one presence, so their shared time counts once.
+    """
+    hours = [_grid_interval(slot) for slot in slots]
+    if len({slot.building_id for slot in slots}) > 1:
+        return union_minutes(hours)
+    return longest_presence_minutes(rule, hours, lunch_rule=lunch_rule, own_lunch=own_lunch)
 
 
 def _presence_left_fits(left: int, rule: TeacherPresenceRule, longest: int) -> bool:
@@ -110,32 +119,25 @@ def _presence_left_fits(left: int, rule: TeacherPresenceRule, longest: int) -> b
     return presence_minutes_fit(left, minimum=rule.minimum_minutes, longest=longest)
 
 
-def _grid_intervals_by_day(
-    slots_by_day: Mapping[int, Sequence[GridSlot]],
-) -> dict[int, tuple[tuple[int, int], ...]]:
-    return {
-        day: tuple(_grid_interval(slot) for slot in day_slots)
-        for day, day_slots in slots_by_day.items()
-    }
-
-
 def _presence_day_complies(
     intervals: Iterable[tuple[int, int]],
     protected: AbstractSet[tuple[int, int]],
     rule: TeacherPresenceRule,
     lunch_rule: LunchRule | None,
-    grid_slots: Sequence[tuple[int, int]],
+    day_slots: Sequence[GridSlot],
     own_lunch: Sequence[tuple[int, int]] = (),
     extra_occupied: Sequence[tuple[int, int]] = (),
     extra_occupied_options: Sequence[Sequence[tuple[int, int]]] | None = None,
 ) -> bool:
     """True when a teacher's booked intervals on one day meet the presence rule."""
+    intervals = tuple(intervals)
     lessons = [PresenceLesson(start, end, (start, end) in protected) for start, end in intervals]
+    timeline = day_timeline(day_slots, intervals)
     return teacher_day_complies(
         lessons,
         rule,
         lunch_rule=lunch_rule,
-        grid_slots=grid_slots,
+        grid_slots=[slot.local_minutes for slot in timeline],
         own_lunch=own_lunch,
         extra_occupied=extra_occupied,
         extra_occupied_options=extra_occupied_options,
@@ -177,14 +179,8 @@ def class_day_gap_refused(
     )
 
 
-def _slots_by_day(snapshot: PlanningSnapshot) -> dict[int, tuple[GridSlot, ...]]:
-    by_day: dict[int, list[GridSlot]] = defaultdict(list)
-    for slot in snapshot.grid_slots:
-        by_day[slot.day_of_week].append(slot)
-    return {
-        day: tuple(sorted(rows, key=lambda slot: (slot.start_local, slot.end_local)))
-        for day, rows in by_day.items()
-    }
+def _slots_by_day(snapshot: PlanningSnapshot) -> dict[int, DayGrid]:
+    return {day: snapshot.day_grid(day) for day in snapshot.grid_weekdays}
 
 
 def _slot_position_for_interval(slots: Sequence[GridSlot], interval: tuple[int, int]) -> int | None:
@@ -215,14 +211,16 @@ def _continues_open_presence(
     """
     if teacher_id not in presence_rules:
         return False
-    slots = slots_by_day.get(period.school_date.weekday(), ())
-    position = _slot_position_for_interval(slots, _local_interval(period))
+    interval = _local_interval(period)
+    booked = occupancy[("teacher", teacher_id, period.school_date)]
+    slots = day_timeline(slots_by_day.get(period.school_date.weekday(), ()), (*booked, interval))
+    position = _slot_position_for_interval(slots, interval)
     if position is None:
         return False
     return any(
         (other := _slot_position_for_interval(slots, row)) is not None
         and abs(other - position) == 1
-        for row in occupancy[("teacher", teacher_id, period.school_date)]
+        for row in booked
     )
 
 

@@ -11,11 +11,14 @@ from typing import Any
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
+    DayGrid,
     GridSlot,
+    LessonInterval,
     LunchRule,
     PlanningSnapshot,
     ScheduledLesson,
     UnavailableResource,
+    day_timeline,
     incomplete_class_ids,
 )
 from app.scheduler.domain.teacher_presence import break_minutes_in
@@ -220,19 +223,23 @@ def lunch_minutes_in(
 
 def _gap_minutes(
     grid_slots: Sequence[GridSlot],
-    occupied: Mapping[tuple[int, date], set[int]],
+    occupied: Mapping[tuple[int, date], set[LessonInterval]],
     lunch_rule: LunchRule | None = None,
     lunch_dispensed_resource_ids: frozenset[int] = frozenset(),
     own_lunch_by_day: Mapping[tuple[int, date], Sequence[tuple[int, int]]] | None = None,
 ) -> int:
     total = 0
-    for (resource_id, school_date), positions in occupied.items():
+    grids: dict[int, DayGrid] = {}
+    for (resource_id, school_date), booked in occupied.items():
+        if len(booked) < 2:
+            continue
+        weekday = school_date.weekday()
+        if weekday not in grids:
+            grids[weekday] = DayGrid(slot for slot in grid_slots if slot.day_of_week == weekday)
+        slots = day_timeline(grids[weekday], booked)
+        positions = {index for index, slot in enumerate(slots) if slot.local_minutes in booked}
         if len(positions) < 2:
             continue
-        slots = sorted(
-            (slot for slot in grid_slots if slot.day_of_week == school_date.weekday()),
-            key=lambda slot: (slot.start_local, slot.end_local),
-        )
         first, last = min(positions), max(positions)
         empty = [
             (
@@ -297,25 +304,27 @@ def measure_initial_quality(
         for class_id in row.class_ids
         if class_id not in incomplete
     }
-    teacher_days: dict[tuple[int, date], set[int]] = defaultdict(set)
-    class_days: dict[tuple[int, date], set[int]] = defaultdict(set)
+    teacher_days: dict[tuple[int, date], set[LessonInterval]] = defaultdict(set)
+    class_days: dict[tuple[int, date], set[LessonInterval]] = defaultdict(set)
     rooms: dict[tuple[int, int], set[int]] = defaultdict(set)
     preference_cost = 0
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             raise ValueError("The candidate references an assignment outside the snapshot.")
-        position = _slot_position(snapshot.grid_slots, lesson.period)
+        on_grid = _slot_position(snapshot.grid_slots, lesson.period) is not None
         for class_id in assignment.class_ids:
             if class_id not in incomplete:
                 previous = completion_dates.get(class_id, lesson.period.school_date)
                 completion_dates[class_id] = max(previous, lesson.period.school_date)
-            if position is not None:
-                class_days[(class_id, lesson.period.school_date)].add(position)
+            if on_grid:
+                class_days[(class_id, lesson.period.school_date)].add(
+                    LessonInterval.of(lesson.period)
+                )
             rooms[(class_id, assignment.subject_id)].add(lesson.room_id)
-        if position is not None:
+        if on_grid:
             teacher_days[(_teacher_for(lesson, assignment), lesson.period.school_date)].add(
-                position
+                LessonInterval.of(lesson.period)
             )
         if _is_dispreferred(snapshot, assignment, lesson):
             preference_cost += lesson.period.duration_minutes

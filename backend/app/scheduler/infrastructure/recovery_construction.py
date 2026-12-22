@@ -56,7 +56,6 @@ from app.scheduler.infrastructure.construction_support import (
     _continues_open_presence,
     _evitar_kinds,
     _gives_up,
-    _grid_intervals_by_day,
     _longest_presences,
     _minimum_presence_teachers,
     _predecessors_ready,
@@ -328,7 +327,6 @@ class _RecoveryPass:
         self.longest_presence = _longest_presences(
             self.snapshot, self.minimum_teachers, self.slots_by_day
         )
-        self.grid_intervals = _grid_intervals_by_day(self.slots_by_day)
         self.assignments_by_teacher: dict[int, list[Assignment]] = defaultdict(list)
         for row in self.snapshot.assignments:
             self.assignments_by_teacher[row.teacher_id].append(row)
@@ -588,7 +586,7 @@ class _RecoveryPass:
             self.protected_intervals[key],
             self.minimum_teachers[teacher_id],
             self.snapshot.lunch_rule,
-            self.grid_intervals.get(school_date.weekday(), ()),
+            self.slots_by_day.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
             extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )

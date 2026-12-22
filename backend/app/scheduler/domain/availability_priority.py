@@ -129,13 +129,17 @@ def _track(
     snapshot: PlanningSnapshot, key: ResourceKey, demand: int, periods: Iterable[Period]
 ) -> _Track:
     # W06: capacity counts Aulas and Adicionais; Cargos hours are not available to teach.
-    ordered = sorted(
-        (period for period in periods if not _role_overlaps(snapshot, key, period)),
-        key=_period_key,
-    )
+    # A time shared by two building grids counts once, and is neutral if either is.
+    usable: dict[PeriodKey, list[Period]] = defaultdict(list)
+    for period in periods:
+        if not _role_overlaps(snapshot, key, period):
+            usable[_period_key(period)].append(period)
+    ordered = [usable[time_key][0] for time_key in sorted(usable)]
     minutes = [period.duration_minutes for period in ordered]
     neutral = [
-        0 if _soft_overlaps(snapshot, key, period) else period.duration_minutes
+        0
+        if all(_soft_overlaps(snapshot, key, row) for row in usable[_period_key(period)])
+        else period.duration_minutes
         for period in ordered
     ]
     return _Track(
@@ -172,7 +176,7 @@ class AvailabilityLedger:
             for key in resource_keys(assignment):
                 occupied_keys[key].add(_period_key(period))
         demand: defaultdict[ResourceKey, int] = defaultdict(int)
-        periods: defaultdict[ResourceKey, dict[PeriodKey, Period]] = defaultdict(dict)
+        periods: defaultdict[ResourceKey, dict[Period, None]] = defaultdict(dict)
         for row in snapshot.assignments:
             minutes = remaining.get(row.assignment_id, 0)
             if minutes <= 0:
@@ -181,10 +185,9 @@ class AvailabilityLedger:
                 demand[key] += minutes
                 for period in eligible.get(row.assignment_id, ()):
                     if _period_key(period) not in occupied_keys[key]:
-                        periods[key].setdefault(_period_key(period), period)
+                        periods[key][period] = None
         tracks = {
-            key: _track(snapshot, key, minutes, periods[key].values())
-            for key, minutes in demand.items()
+            key: _track(snapshot, key, minutes, periods[key]) for key, minutes in demand.items()
         }
         return cls(snapshot, tracks)
 

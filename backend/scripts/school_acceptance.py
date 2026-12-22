@@ -509,12 +509,13 @@ def clamp_preferred_end(existing_preferred: date, start: date, hard_end: date) -
 
 
 def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Summarize unplaced demand rows with joint teaching units counted once in the total."""
+    """Summarize unplaced demand rows; a module of a joint unit counts once in the totals."""
     total_minutes = 0
     classes_with_unplaced: set[str] = set()
     minutes_by_class: dict[str, int] = defaultdict(int)
     cause_counts: dict[str, int] = defaultdict(int)
-    seen_units: set[str] = set()
+    cause_minutes: dict[str, int] = defaultdict(int)
+    seen_units: set[tuple[str, Any]] = set()
     for row in rows:
         minutes = int(row["unplaced_minutes"])
         if minutes <= 0:
@@ -524,15 +525,17 @@ def summarize_unplaced(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         classes_with_unplaced.add(class_key)
         cause_counts[str(row["cause_code"])] += 1
         unit = row.get("teaching_unit_key")
-        if unit is None or unit not in seen_units:
+        key = (unit, row.get("module_id"))
+        if unit is None or key not in seen_units:
             total_minutes += minutes
-            if unit is not None:
-                seen_units.add(unit)
+            cause_minutes[str(row["cause_code"])] += minutes
+            seen_units.add(key)
     return {
         "total_minutes": total_minutes,
         "classes_with_unplaced": len(classes_with_unplaced),
         "minutes_by_class": dict(sorted(minutes_by_class.items())),
         "cause_counts": dict(sorted(cause_counts.items())),
+        "cause_minutes": dict(sorted(cause_minutes.items())),
     }
 
 
@@ -2135,14 +2138,10 @@ async def _set_generation_dates(
     }
 
 
-async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dict[str, Any]:
-    """Enqueue and run one generation through the worker entry point, in-process."""
-    from sqlalchemy import select
-
-    from app import scheduler_v1_worker as worker
+async def _enqueue_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> int:
+    """Queue one generation job and return its id."""
     from app.db.tenant import set_async_tenant_context
     from app.scheduler.infrastructure.jobs import enqueue_generation
-    from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
     from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 
     async with loaded.session_factory() as db:
@@ -2158,7 +2157,16 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
         except SnapshotConfigurationError as exc:
             raise RuntimeError(summarize_snapshot_error(exc.code, exc.public_context)) from exc
         await db.commit()
-        job_id = int(queued.job.id)
+        return int(queued.job.id)
+
+
+async def _run_worker_job(loaded: _LoadedSchool, job_id: int) -> dict[str, Any]:
+    """Run the queued job in-process through the worker entry point and report its result."""
+    from sqlalchemy import select
+
+    from app import scheduler_v1_worker as worker
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
 
     previous_session_local = worker.SessionLocal
     previous_engine_async = worker.engine_async
@@ -2204,6 +2212,12 @@ async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dic
         "peak_before_mib": peak_before_mib,
         "peak_after_mib": peak_after_mib,
     }
+
+
+async def _run_generation(loaded: _LoadedSchool, *, idempotency_key: str) -> dict[str, Any]:
+    """Enqueue and run one generation through the worker entry point, in-process."""
+    job_id = await _enqueue_generation(loaded, idempotency_key=idempotency_key)
+    return await _run_worker_job(loaded, job_id)
 
 
 async def _proposal_metrics(loaded: _LoadedSchool, *, version_id: int) -> dict[str, Any]:
@@ -2261,6 +2275,7 @@ async def _proposal_metrics(loaded: _LoadedSchool, *, version_id: int) -> dict[s
                 "unplaced_minutes": row.unplaced_minutes,
                 "cause_code": row.cause_code,
                 "teaching_unit_key": row.teaching_unit_key,
+                "module_id": row.module_id,
             }
             for row in unplaced_rows
         ]
@@ -2799,8 +2814,28 @@ async def _run_phase_2_checks(
     }
 
 
-async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
-    """Run Phase 2 generation acceptance checks against a real PostgreSQL instance."""
+_PhaseChecks = Callable[
+    [
+        _LoadedSchool,
+        argparse.Namespace,
+        dict[str, Any],
+        dict[str, float],
+        dict[str, float],
+        dict[str, str],
+    ],
+    Awaitable[dict[str, Any]],
+]
+
+
+async def _run_acceptance_phase(
+    config: argparse.Namespace,
+    *,
+    label: str,
+    prefix: str,
+    checks_step: str,
+    checks: _PhaseChecks,
+) -> dict[str, Any]:
+    """Load the school, run one phase's checks and always persist its report."""
     metrics: dict[str, Any] = {}
     timings: dict[str, float] = {}
     memory: dict[str, float] = {}
@@ -2809,16 +2844,9 @@ async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
     failure: BaseException | None = None
     report: dict[str, Any] = {}
     try:
-        loaded = await _load_school(config, label="P2", prefix="p2")
-        progress["step"] = "phase_2_checks"
-        report = await _run_phase_2_checks(
-            loaded,
-            config,
-            metrics,
-            timings,
-            memory,
-            progress,
-        )
+        loaded = await _load_school(config, label=label, prefix=prefix)
+        progress["step"] = checks_step
+        report = await checks(loaded, config, metrics, timings, memory, progress)
     except BaseException as exc:
         failure = exc
         raise
@@ -2848,7 +2876,7 @@ async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
                 if failure is None:
                     raise
                 print(
-                    f"Failed to write phase 2 acceptance report {report_path}: {exc}",
+                    f"Failed to write phase {config.phase} acceptance report {report_path}: {exc}",
                     file=sys.stderr,
                 )
 
@@ -2861,9 +2889,28 @@ async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
     return report
 
 
+async def run_phase_2(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 2 generation acceptance checks against a real PostgreSQL instance."""
+    return await _run_acceptance_phase(
+        config,
+        label="P2",
+        prefix="p2",
+        checks_step="phase_2_checks",
+        checks=_run_phase_2_checks,
+    )
+
+
+async def run_phase_3(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 3 buildings, availability and roles acceptance checks."""
+    from scripts.school_acceptance_phase3 import run_phase_3 as _run_phase_3
+
+    return await _run_phase_3(config)
+
+
 PHASE_RUNNERS: dict[int, Callable[[argparse.Namespace], Awaitable[dict[str, Any]]]] = {
     1: run_phase_1,
     2: run_phase_2,
+    3: run_phase_3,
 }
 
 

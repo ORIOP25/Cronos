@@ -39,9 +39,20 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Horário** | Schedule / Timetable | The weekly distribution of schedule blocks across classes and teachers. |
 | **Fundação (Foundation)** | Foundation | Required ten-step organization setup that validates the calendar and generates the initial timeslot grid. |
 | **Professor competente** | Competent teacher | Active teacher assigned to a subject with the required competency. |
-| **Disponibilidade** | Availability | Teacher availability score used to determine whether a generated assignment is possible. The teacher page is "Minha Disponibilidade". |
-| **Disponibilidade da turma** | Class availability | Weekly level per class block (Preferencial, Neutro, Evitar, Impossível) that excludes or penalizes periods in generation; a missing row means Neutro. |
-| **Nível de disponibilidade** | Availability level | One of the four levels per weekly block: Preferencial, Neutro, Evitar, Impossível. A missing row means Neutro. |
+| **Disponibilidade** | Availability | The school marks of a teacher per weekly block: Aulas, Adicionais, Cargos or empty. A teacher who never saved a grid is available at every hour. The teacher page is "Minha Disponibilidade". |
+| **Disponibilidade da turma** | Class availability | The same marks per class block, without Cargos. Optional. |
+| **Aulas** | Lesson mark | Availability mark for the preferred lesson hours. |
+| **Adicionais** | Additional mark | Availability mark used when the lessons do not fit otherwise. |
+| **Cargos** | Role hours | As a mark, hours a teacher keeps for roles. As a record, a teacher's annual hours of a role type. |
+| **Dia completo** | Full day | Button, or proposal field, that marks every block of a day as Aulas. |
+| **Semana 1 e 2** | Alternation weeks | The two availability grids of a teacher who alternates every two weeks, counted from a start date. |
+| **Edifício** | Building | A school site with its rooms and, usually, its own timetable grid. A venue without a grid uses the grid of the class's building. |
+| **Cargo protegido** | Protected role | Role with fixed weekly blocks where the teacher never teaches. |
+| **Margem** | Role margin | School percentage of a non-protected role that can yield to lessons. |
+| **Reunião** | Meeting | Dated block that occupies its participants and counts toward a role. |
+| **Diretor de turma** | Class director | Teacher the school names on the class page. |
+| **Diretor de curso** | Course director | Teacher the school names on the course page. |
+| **Proposta de disponibilidade** | Availability proposal | A teacher's submitted availability in the school's `PROPOSTAS` workbook. |
 | **Sala da turma** | Class home room | The room a class keeps whenever a lesson does not need its own room. An unset home room is "Automática". Set on the class page by administrators. |
 | **Mudança de sala evitável** | Avoidable room change | A class changes room between two consecutive lessons of the same day, and neither lesson needs its own room. The proposal shows the count. |
 | **Tipo de sala** | Room type | A room type owned by one school, managed by administrators in `/room-types`. Foundation creates the initial types, including a fixed Normal type. No two types of a school share a name, compared with case and accents folded, and archived types count: creating a type with the name of an archived one restores it instead of adding a duplicate. |

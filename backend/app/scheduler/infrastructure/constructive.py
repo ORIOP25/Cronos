@@ -95,9 +95,6 @@ from app.scheduler.infrastructure.construction_support import (
     _gives_up as _gives_up,
 )
 from app.scheduler.infrastructure.construction_support import (
-    _grid_intervals_by_day as _grid_intervals_by_day,
-)
-from app.scheduler.infrastructure.construction_support import (
     _longest_presences as _longest_presences,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -634,12 +631,29 @@ class _ConstructionPass:
             self.snapshot.grid_slots,
             key=lambda slot: (slot.day_of_week, slot.start_local, slot.end_local),
         )
+        by_building: dict[int | None, list] = {}
+        for slot in slots:
+            by_building.setdefault(slot.building_id, []).append(slot)
+        # The neighbour of a slot is the previous one of its own building.
+        self.several_buildings = len(by_building) > 1
         self.preceding_ends = {
-            (right.day_of_week, right.start_local, right.end_local): left.end_local.hour * 60
-            + left.end_local.minute
-            for left, right in zip(slots, slots[1:], strict=False)
+            (
+                right.building_id if self.several_buildings else None,
+                right.day_of_week,
+                right.start_local,
+                right.end_local,
+            ): left.end_local.hour * 60 + left.end_local.minute
+            for rows in by_building.values()
+            for left, right in zip(rows, rows[1:], strict=False)
             if left.day_of_week == right.day_of_week and left.end_local <= right.start_local
         }
+
+    def preceding_end(self, period: Period) -> int | None:
+        # Periods of a one-building school carry no building.
+        building_id = period.building_id if self.several_buildings else None
+        return self.preceding_ends.get(
+            (building_id, period.school_date.weekday(), period.start_local, period.end_local)
+        )
 
     def initialize_progress(self):
         self.assignments = {row.assignment_id: row for row in self.snapshot.assignments}
@@ -797,7 +811,6 @@ class _ConstructionPass:
             if self.allow_partial and self.presence_rules
             else frozenset()
         )
-        self.grid_intervals = _grid_intervals_by_day(self.slots_by_day)
         self.periods_by_date: dict[date, list[Period]] = defaultdict(list)
         for day_period in self.canonical:
             self.periods_by_date[day_period.school_date].append(day_period)
@@ -895,7 +908,7 @@ class _ConstructionPass:
             self.protected_intervals[key],
             self.presence_rules[teacher_id],
             self.snapshot.lunch_rule,
-            self.grid_intervals.get(school_date.weekday(), ()),
+            self.slots_by_day.get(school_date.weekday(), ()),
             self.snapshot.teacher_lunch_intervals(teacher_id, school_date),
             extra_occupied_options=travel_options_for_placements(self.snapshot, placements),
         )
@@ -1177,9 +1190,7 @@ class _ConstructionPass:
         ]
         if not active:
             return None
-        preceding_end = self.preceding_ends.get(
-            (period.school_date.weekday(), period.start_local, period.end_local)
-        )
+        preceding_end = self.preceding_end(period)
         signature = (period.school_date.weekday(), period.start_local, period.end_local)
         options = []
         scores = {} if self.weights is not None else None

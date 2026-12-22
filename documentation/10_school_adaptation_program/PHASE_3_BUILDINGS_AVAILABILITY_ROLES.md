@@ -231,6 +231,44 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 5. Abrir o horário de dois professores que trabalham nos dois edifícios e conferir as viagens à mão.
 6. Registar horas por colocar, tempo e memória, e comparar com a fase 2.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (caminhos em `backend/app/`; PR #317, #319–#330, #333, #334 e o do `S19`):
+
+- Marcas: `availability.score` e `availability.week`, `teacher.availability_submitted`, `teacher.availability_alternation_start`, `teacher_lunch_preference` (migração `0017_availability_marks`); regras `mark_at` e `alternation_week` em `scheduler/domain/availability_marks.py`.
+- Edifícios: `school_building`, `class_building_day`, `building_id` em `grid_version`, `room` e `class`, `organization_grid_settings.travel_minutes` (`0018_school_buildings`); `/api/v1/buildings` e `/api/v1/classes/{class_id}/building-days/`.
+- Motor: `PlanningSnapshot.class_building_on` e `weekly_teaching_cap`, `capacity.rooms_for`, `scheduler/domain/travel.py` e `role_capacity.py`.
+- Regra dos edifícios: uma marca só conta no seu edifício; um facto físico (aula, reunião, almoço, regra) nasce com `Unavailability.physical` e conta em todos. Os furos de um dia medem-se com `day_timeline`, no edifício das aulas.
+- Cargos: `school_role_type`, `teacher_role`, `teacher_role_slot`, `school_meeting`, `school_meeting_teacher`, `director_teacher_id` em `class` e `course` (`0019_roles_meetings_directors`); `services/role_service.py` e `meeting_service.py`; `/api/v1/role-types`, `/role-settings`, `/teachers/{teacher_id}/roles` (e `/roles/week`), `/meetings` (e `/preview`).
+- Tipos de sala: `POST /api/v1/room-types/{room_type_id}/merge`.
+- Propostas: `services/availability_proposal_import.py`, `/api/v1/imports/availability-proposals/validate` e `/commit`.
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 3` (`school_acceptance_phase3.py`).
+
+**Desvios:**
+
+- Um dia completo sem edifício no ficheiro usa os edifícios onde o professor marcou células, ou todos.
+- Uma proposta com alternância de duas semanas é recusada, porque o ficheiro não traz a data de início.
+- A aceitação dá o tipo Normal às salas de um edifício onde ficam turmas e que não tem nenhuma sala Normal.
+- Os cargos não protegidos calculam-se na leitura do horário, sem tabela de reservas.
+- A aceitação com dados reais encontrou quatro defeitos do motor em escolas com dois edifícios com horas diferentes (`S19`). Os testes tinham horas iguais nos dois, ou nenhuma marca. Um cenário novo com edifícios usa horas diferentes e marcas num só edifício.
+
+**Riscos abertos:**
+
+- Uma semana letiva partida entre duas janelas da pesquisa pode gastar o limite de cargos na primeira (`placement_model.py`).
+- No horário, um cargo não protegido só ocupa blocos inteiros: o resto das horas da semana, menor do que um bloco, não aparece.
+- Remover uma reunião não repõe as aulas que ela retirou.
+- O almoço não tem edifício: fica para a fase 4 (`W08`).
+- No dia em que um professor muda de edifício, uma hora do outro edifício sem aula conta como furo, mesmo que seja a viagem.
+- A nota da fase 2 diz 470 h por colocar na ronda 1. A soma contava um só módulo por unidade de ensino: o número real era maior. O resultado final (0 h) não muda.
+
+**Medições** (aceitação local, dados reais, base descartável, início 4 jan., data preferencial 2 jul., limite 30 jul.):
+
+- Ronda 1: `PARTIAL` em 586 s. 21 059 de 24 266 horas de turma colocadas (87%). Aprovar: 6 s.
+- Ronda 2, com as 36 turmas autorizadas: `PARTIAL` em 267 s. 21 678 horas (89%). Aprovar: 35 s. Total da fase 3: 15 min.
+- Por colocar: 2 588 h. 1 905 h são de módulos com professor inativo (`W01`); 683 h são falta de tempo do professor ou de horas em comum. Na fase 2 não havia marcas e ficavam 0 h.
+- `F3-I01` a `F3-I06`: zero violações em 21 678 aulas, com 40 dias de professor em dois edifícios. `F3-I05` não tem dados: nenhum professor alterna.
+- Memória máxima do processo: 523 MiB (516 MiB na fase 2).
+
 ## Source Map
 
 - `backend/app/scheduler/infrastructure/snapshot.py`, `backend/app/scheduler/domain/capacity.py`

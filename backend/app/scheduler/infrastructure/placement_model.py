@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
+from itertools import pairwise
 from time import monotonic
 from typing import Any
 
@@ -28,6 +29,7 @@ from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
+    DayGrid,
     GridSlot,
     PlanningSnapshot,
     ScheduledLesson,
@@ -493,14 +495,8 @@ def _or_expressions(model: cp_model.CpModel, name: str, values: list[Any]) -> An
     return result
 
 
-def _sorted_slots(snapshot: PlanningSnapshot) -> dict[int, tuple[GridSlot, ...]]:
-    by_day: dict[int, list[GridSlot]] = defaultdict(list)
-    for slot in snapshot.grid_slots:
-        by_day[slot.day_of_week].append(slot)
-    return {
-        day: tuple(sorted(rows, key=lambda slot: (slot.start_local, slot.end_local)))
-        for day, rows in by_day.items()
-    }
+def _sorted_slots(snapshot: PlanningSnapshot) -> dict[int, DayGrid]:
+    return {day: snapshot.day_grid(day) for day in snapshot.grid_weekdays}
 
 
 def _assignment_scopes(
@@ -1279,6 +1275,100 @@ def _teacher_presence_occupancy(state: _ScopeState):
     return editable, protected
 
 
+@dataclass(frozen=True)
+class _GapSegment:
+    """A stretch of a weekday that one or more hours teach, as slot positions."""
+
+    minutes: tuple[int, int]
+    before: tuple[int, ...]
+    filling: tuple[int, ...]
+    after: tuple[int, ...]
+
+
+def _overlapping(hours: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, ...]:
+    return tuple(p for p, row in enumerate(hours) if row[0] < end and start < row[1])
+
+
+def _gap_segments(hours: Sequence[tuple[int, int]]) -> list[_GapSegment]:
+    """The stretches that can be a gap: taught, with slots before and after.
+
+    Inside one building they are its slots.
+    """
+    segments = []
+    for start, end in pairwise(sorted({minute for row in hours for minute in row})):
+        filling = _overlapping(hours, start, end)
+        before = tuple(p for p, row in enumerate(hours) if row[1] <= start)
+        after = tuple(p for p, row in enumerate(hours) if row[0] >= end)
+        if filling and before and after:
+            segments.append(_GapSegment((start, end), before, filling, after))
+    return segments
+
+
+def _free_hour(
+    model: Any,
+    name: str,
+    slots: DayGrid,
+    position: int,
+    day: Mapping[int, Any],
+) -> Any:
+    """One when the hour at ``position`` is a hole of the day, as ``day_timeline`` rules.
+
+    No lesson overlaps it and, on a ``day`` of several buildings, one is in its building.
+    """
+    start, end = slots[position].local_minutes
+    hours = [slot.local_minutes for slot in slots]
+    clash = _or_expressions(
+        model, f"{name}_fill", [day[p] for p in _overlapping(hours, start, end) if p in day]
+    )
+    if slots.hours is None:
+        return 1 - clash
+    building = slots[position].building_id
+    uses = _or_expressions(
+        model, f"{name}_uses", [v for p, v in day.items() if slots[p].building_id == building]
+    )
+    free = model.NewBoolVar(f"{name}_free")
+    model.Add(free <= uses)
+    model.Add(free + clash <= 1)
+    model.Add(free >= uses - clash)
+    return free
+
+
+def _add_gap_terms(
+    model: Any,
+    slots: DayGrid,
+    occupied: Mapping[int, Any],
+    day: Mapping[int, Any],
+    lunch: Sequence[tuple[int, int]],
+    *,
+    prefix: str,
+) -> list[Any]:
+    """The gap minutes of the ``occupied`` positions, one presence of the whole ``day``."""
+    terms: list[Any] = []
+    for segment in _gap_segments([slot.local_minutes for slot in slots]):
+        label = f"{prefix}_{segment.filling[0]}"
+        earlier = [occupied[p] for p in segment.before if p in occupied]
+        later = [occupied[p] for p in segment.after if p in occupied]
+        if not earlier or not later:
+            continue
+        before = _or_expressions(model, f"{label}_before", earlier)
+        after = _or_expressions(model, f"{label}_after", later)
+        if (type(before) is int and before == 0) or (type(after) is int and after == 0):
+            continue
+        start, end = segment.minutes
+        gap_minutes = end - start - break_minutes_in((segment.minutes,), lunch)
+        if gap_minutes <= 0:
+            continue
+        free = [_free_hour(model, f"{label}_{p}", slots, p, day) for p in segment.filling]
+        gap = model.NewBoolVar(f"{label}_gap")
+        model.Add(gap <= before)
+        model.Add(gap <= after)
+        model.Add(gap <= sum(free))
+        for hour in free:
+            model.Add(gap >= before + after + hour - 2)
+        terms.append(gap_minutes * gap)
+    return terms
+
+
 def _add_presence_segment(
     state: _ScopeState,
     rule: Any,
@@ -1301,14 +1391,12 @@ def _add_presence_segment(
     protected_minutes = 0
     editable_minutes: list[Any] = []
     editable_literals: list[Any] = []
-    occupied: list[Any] = []
+    occupied: dict[int, Any] = {}
     for position in positions:
         variables = editable.get(position, ())
         is_protected = position in protected
-        occupied.append(
-            _or_expressions(
-                model, f"occ_{tag}_{position}", [*variables, *([1] if is_protected else [])]
-            )
+        occupied[position] = _or_expressions(
+            model, f"occ_{tag}_{position}", [*variables, *([1] if is_protected else [])]
         )
         if variables:
             editable_literals.extend(variables)
@@ -1329,25 +1417,18 @@ def _add_presence_segment(
     model.Add(protected_minutes + sum(editable_minutes) >= rule.minimum_minutes).OnlyEnforceIf(
         active
     )
-    gap_terms: list[Any] = []
-    for index in range(1, len(positions) - 1):
-        before = _or_expressions(model, f"before_{tag}_{positions[index]}", occupied[:index])
-        after = _or_expressions(model, f"after_{tag}_{positions[index]}", occupied[index + 1 :])
-        if (type(before) is int and before == 0) or (type(after) is int and after == 0):
-            continue
-        slot = slots[positions[index]]
-        gap_minutes = _slot_duration_minutes(slot) - break_minutes_in(
-            ((_slot_start_minutes(slot), _slot_end_minutes(slot)),), lunch
-        )
-        if gap_minutes <= 0:
-            continue
-        current = occupied[index]
-        gap = model.NewBoolVar(f"gap_{tag}_{positions[index]}")
-        model.Add(gap <= before)
-        model.Add(gap <= after)
-        model.Add(gap + current <= 1)
-        model.Add(gap >= before + after - 1 - current)
-        gap_terms.append(gap_minutes * gap)
+    day = occupied
+    if slots.hours is not None:
+        # The other presence of the day also decides which hours are holes.
+        day = {
+            position: _or_expressions(
+                model,
+                f"day_{tag}_{position}",
+                [*editable.get(position, ()), *([1] if position in protected else [])],
+            )
+            for position in sorted({*editable, *protected})
+        }
+    gap_terms = _add_gap_terms(model, slots, occupied, day, lunch, prefix=f"gap_{tag}")
     if gap_terms:
         model.Add(sum(gap_terms) <= rule.max_gap_minutes).OnlyEnforceIf(active)
 
@@ -1593,43 +1674,30 @@ def _gap_resource_rows(state, kind):
 
 def _resource_gap_terms(state, kind, resource_id, school_date, by_position):
     model = state.model
-    terms = []
     slots = state.slots_by_day.get(school_date.weekday(), ())
     if len(slots) < 3:
-        return terms
-    occupancies: list[Any] = [
-        _or_expressions(
+        return []
+    occupancies = {
+        position: _or_expressions(
             model,
             f"{kind}_occ_{resource_id}_{school_date.isoformat()}_{position}",
             by_position.get(position, []),
         )
         for position in range(len(slots))
-    ]
+    }
     own_lunch = (
         state.snapshot.teacher_lunch_intervals(resource_id, school_date)
         if kind == "teacher"
         else ()
     )
-    for position in range(1, len(slots) - 1):
-        prefix = f"{kind}_{resource_id}_{school_date.isoformat()}_{position}"
-        before = _or_expressions(model, f"{prefix}_before", occupancies[:position])
-        after = _or_expressions(model, f"{prefix}_after", occupancies[position + 1 :])
-        if (type(before) is int and before == 0) or (type(after) is int and after == 0):
-            continue
-        slot = slots[position]
-        gap_minutes = _slot_duration_minutes(slot) - break_minutes_in(
-            ((_slot_start_minutes(slot), _slot_end_minutes(slot)),), own_lunch
-        )
-        if gap_minutes <= 0:
-            continue
-        occupied = occupancies[position]
-        gap = model.NewBoolVar(f"{prefix}_gap")
-        model.Add(gap <= before)
-        model.Add(gap <= after)
-        model.Add(gap + occupied <= 1)
-        model.Add(gap >= before + after - 1 - occupied)
-        terms.append(gap_minutes * gap)
-    return terms
+    return _add_gap_terms(
+        model,
+        slots,
+        occupancies,
+        occupancies,
+        own_lunch,
+        prefix=f"{kind}_{resource_id}_{school_date.isoformat()}",
+    )
 
 
 def _gap_expression(state: _ScopeState, kind: str) -> Any | None:

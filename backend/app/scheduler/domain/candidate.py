@@ -8,10 +8,11 @@ philosophy-free data only; no clock, database, solver or environment access.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from types import MappingProxyType
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -526,6 +527,10 @@ class GridSlot:
     def duration_minutes(self) -> int:
         return _minute_of_day(self.end_local) - _minute_of_day(self.start_local)
 
+    @property
+    def local_minutes(self) -> tuple[int, int]:
+        return _minute_of_day(self.start_local), _minute_of_day(self.end_local)
+
     def matches(self, period: Period) -> bool:
         return (
             self.day_of_week == period.school_date.weekday()
@@ -539,6 +544,132 @@ class GridSlot:
         )
 
 
+class LessonInterval(tuple):
+    """(start, end) local minutes of a booked lesson that remembers its building.
+
+    It equals and hashes as the plain pair, so slot matching ignores the building.
+    Rebuilding it as ``(start, end)`` loses the building.
+    """
+
+    building_id: int | None
+
+    def __new__(cls, start: int, end: int, building_id: int | None = None) -> LessonInterval:
+        interval = super().__new__(cls, (start, end))
+        interval.building_id = building_id
+        return interval
+
+    def __getnewargs__(self) -> tuple[int, int, int | None]:
+        return (*self, self.building_id)
+
+    @classmethod
+    def of(cls, period: Period) -> LessonInterval:
+        return cls(
+            _minute_of_day(period.start_local),
+            _minute_of_day(period.end_local),
+            period.building_id,
+        )
+
+
+def _building_order(building_id: int | None) -> int:
+    return building_id or 0
+
+
+class DayGrid(tuple):
+    """The slots of one weekday in time order.
+
+    ``hours`` holds each building's local-minute intervals, and is ``None`` when
+    there is only one building, the case that needs no work.
+    """
+
+    hours: Mapping[int | None, set[tuple[int, int]]] | None
+
+    def __new__(cls, slots: Iterable[GridSlot] = ()) -> DayGrid:
+        grid = super().__new__(
+            cls,
+            sorted(
+                slots,
+                key=lambda slot: (
+                    slot.start_local,
+                    slot.end_local,
+                    _building_order(slot.building_id),
+                ),
+            ),
+        )
+        hours: dict[int | None, set[tuple[int, int]]] = {}
+        for slot in grid:
+            hours.setdefault(slot.building_id, set()).add(slot.local_minutes)
+        grid.hours = hours if len(hours) > 1 else None
+        return grid
+
+    def __getnewargs__(self) -> tuple[tuple[GridSlot, ...]]:
+        return (tuple(self),)
+
+
+def _day_buildings(
+    hours: Mapping[int | None, set[tuple[int, int]]], lessons: Sequence[tuple[int, int]]
+) -> set[int | None]:
+    """The buildings of the lessons; minutes decide only for a lesson without one."""
+    order = sorted(hours, key=_building_order)
+    used = {
+        row.building_id
+        for row in lessons
+        if isinstance(row, LessonInterval) and row.building_id in hours
+    }
+    loose = {
+        tuple(row)
+        for row in lessons
+        if getattr(row, "building_id", None) not in hours
+        and not any(tuple(row) in hours[building] for building in used)
+    }
+    if loose:
+        whole = [building for building in order if loose <= hours[building]][:1]
+        used.update(
+            whole
+            or [
+                building
+                for interval in loose
+                for building in [row for row in order if interval in hours[row]][:1]
+            ]
+        )
+    return used or {order[0]}
+
+
+def day_timeline(
+    slots: Sequence[GridSlot], occupied: Iterable[tuple[int, int]]
+) -> Sequence[GridSlot]:
+    """The hours one resource day follows, out of the weekday slots of every building.
+
+    A day in one building follows that building's slots. A travel day, with
+    lessons in two buildings, follows its lessons plus every hour of either
+    building that no lesson overlaps, shared time counted once. So a break that
+    only the other building teaches through is no gap.
+    """
+    grid = slots if type(slots) is DayGrid else DayGrid(slots)
+    if grid.hours is None:
+        return grid
+    lessons = tuple(occupied)
+    used = _day_buildings(grid.hours, lessons)
+    taught = [slot for slot in grid if slot.building_id in used]
+    if len(used) == 1:
+        return taught
+    busy = {tuple(row) for row in lessons}
+    holes = [
+        (start, end)
+        for start, end in (slot.local_minutes for slot in taught)
+        if not any(left < end and start < right for left, right in busy)
+    ]
+    marks = sorted({minute for interval in holes for minute in interval})
+    free = {
+        (start, end)
+        for start, end in pairwise(marks)
+        if any(left <= start and end <= right for left, right in holes)
+    }
+    return [
+        GridSlot(grid[0].day_of_week, time(*divmod(start, 60)), time(*divmod(end, 60)))
+        for start, end in sorted(busy | free)
+    ]
+
+
 class UnavailableResource(StrEnum):
     CLASS = "class"
     TEACHER = "teacher"
@@ -547,7 +678,12 @@ class UnavailableResource(StrEnum):
 
 @dataclass(frozen=True)
 class Unavailability:
-    """One physical interval where a resource cannot be used."""
+    """One interval where a resource cannot be used.
+
+    A period with a building is a mark of that building's timeslot and counts only
+    there. A physical fact (lesson, reservation, constraint, lunch, role, meeting)
+    carries no building and counts everywhere, whatever the hour grid.
+    """
 
     resource_type: UnavailableResource
     resource_id: int
@@ -561,7 +697,17 @@ class Unavailability:
         if type(self.period) is not Period:
             raise ValueError("Unavailability needs a normalized Period.")
 
+    @classmethod
+    def physical(
+        cls, resource_type: UnavailableResource, resource_id: int, period: Period
+    ) -> Unavailability:
+        """A physical fact: the resource is busy in every building at this time."""
+        return cls(resource_type, resource_id, replace(period, building_id=None))
+
     def overlaps(self, other: Period) -> bool:
+        buildings = (self.period.building_id, other.building_id)
+        if None not in buildings and buildings[0] != buildings[1]:
+            return False
         return self.period.start_utc < other.end_utc and other.start_utc < self.period.end_utc
 
 
@@ -967,6 +1113,19 @@ class PlanningSnapshot:
             "_grid_intervals_by_weekday",
             MappingProxyType({key: tuple(rows) for key, rows in slots_by_weekday.items()}),
         )
+        object.__setattr__(
+            self,
+            "_day_grids",
+            MappingProxyType(
+                {
+                    day: DayGrid(slot for slot in self.grid_slots if slot.day_of_week == day)
+                    for day in slots_by_weekday
+                }
+            ),
+        )
+
+    def day_grid(self, weekday: int) -> DayGrid:
+        return self._day_grids.get(weekday) or DayGrid()
 
     @property
     def grid_weekdays(self) -> frozenset[int]:

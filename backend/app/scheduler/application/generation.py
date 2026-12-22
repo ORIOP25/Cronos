@@ -145,10 +145,12 @@ def recovery_assessment(
         unavailable=(
             *snapshot.unavailable,
             *(
-                Unavailability(UnavailableResource.CLASS, class_id, target.period)
+                Unavailability.physical(UnavailableResource.CLASS, class_id, target.period)
                 for class_id in assignment.class_ids
             ),
-            Unavailability(UnavailableResource.TEACHER, assignment.teacher_id, target.period),
+            Unavailability.physical(
+                UnavailableResource.TEACHER, assignment.teacher_id, target.period
+            ),
         ),
     )
     outcome = search(

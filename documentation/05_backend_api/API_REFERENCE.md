@@ -188,6 +188,27 @@ Each `affected_availabilities` entry of `POST /school/grid-changes/preview` incl
 The public timetable settings return `{enabled, token}`. Turning the link on the first time creates a 22-character token; turning it off keeps it, and `regenerate` replaces it. These writes are not scheduler state.
 The public routes resolve the token with `app_security.resolve_public_timetable_organization`, then read under that school's tenant context. An unknown, disabled or replaced token, or a deactivated school, returns `404 public_timetable_unavailable`; a class of another school or an archived class returns `404 public_class_not_found`. The week lists only the approved version, and each item carries only the date, the times, the subject, the room and `status` (`SCHEDULED` or `CANCELLED`). See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
 
+### Buildings, room types and roles
+
+| Method | Route | Access |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/buildings/` | Active |
+| `POST` / `PATCH` / `PUT` / `DELETE` | `/api/v1/buildings/`, `/api/v1/buildings/{building_id}` | Admin; `409` for a building in use or the only one |
+| `GET` | `/api/v1/classes/{class_id}/building-days/` | Active |
+| `POST` / `PATCH` / `PUT` / `DELETE` | `/api/v1/classes/{class_id}/building-days/`, `…/{day_id}` | Admin |
+| `POST` | `/api/v1/room-types/{room_type_id}/merge` | Admin; `target_id` receives the rooms and subjects |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/role-types`, `/api/v1/role-types/{role_type_id}` | Admin |
+| `GET` / `PUT` | `/api/v1/role-settings` | Admin |
+| `GET` | `/api/v1/teachers/{teacher_id}/roles` and `…/roles/week?week_start=` | Active; self or admin |
+| `POST` / `PATCH` / `DELETE` | `/api/v1/teachers/{teacher_id}/roles`, `…/roles/{role_id}` | Admin |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/meetings`, `/api/v1/meetings/{meeting_id}` | Admin |
+| `POST` | `/api/v1/meetings/preview` | Admin; lists the affected lessons and returns `confirmation_fingerprint` |
+
+The grid settings, grid change, timeslot and availability routes take an optional `building_id`; without it they use the first building.
+The class update takes `building_id` and `director_teacher_id`; the course update takes `director_teacher_id`.
+Creating or changing a meeting that withdraws published lessons needs the `confirmation_fingerprint` of the preview, otherwise it returns `409`; a changed set of lessons also returns `409`.
+The week of roles is calculated on reading: protected blocks, meetings, then the hours of the other roles in free blocks.
+
 ### Scheduler and schedule operations
 
 | Method | Route | Access |
@@ -279,7 +300,7 @@ prevalidation continues to report `MISSING_TIMESLOTS` when it is absent.
 Prevalidation reports `CLASS_SUBJECT_WITHOUT_MODULES` when an active class subject has no selected module.
 
 `GET /readiness/prevalidation` adds the `CLASS_WITHOUT_AVAILABILITY` blocker
-when every visible block of an eligible class is marked Impossível.
+when an eligible class saved an availability grid with no marked block.
 
 For `NO_ELIGIBLE_ROOM` blockers, the issue context exposes
   `required_room_type_name` as the school’s room-type label. Compatibility is

@@ -1889,7 +1889,8 @@ def _role_meeting_exclusions(
                 )
                 in blocked_date_timeslots
             ):
-                intervals.append((block.start_minute, block.end_minute, block.building_id))
+                # A constraint is a physical fact: it counts in every building.
+                intervals.append((block.start_minute, block.end_minute, None))
         forbidden_by_day[day] = tuple(intervals)
     available = role_available_minutes(
         week_context.iso_year,

@@ -14,6 +14,7 @@ derived from indexes, so no real data lives here and the school is the same on e
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, time
 from math import ceil
@@ -24,6 +25,7 @@ from app.scheduler.domain.candidate import (
     GridSlot,
     PlanningSnapshot,
     SchedulingStrategy,
+    Unavailability,
     UnavailableResource,
 )
 from app.scheduler.domain.projection import ModuleRequirement
@@ -274,6 +276,25 @@ def _two_building_grid(
     )
 
 
+def _own_building_marks(
+    assignments: tuple[Assignment, ...],
+    class_building_ids: Mapping[int, int],
+    periods: tuple[Period, ...],
+) -> tuple[Unavailability, ...]:
+    """Each teacher marked only the buildings where they teach; other cells are blank."""
+    taught: dict[int, set[int]] = defaultdict(set)
+    for assignment in assignments:
+        taught[assignment.teacher_id].update(
+            class_building_ids[class_id] for class_id in assignment.class_ids
+        )
+    return tuple(
+        Unavailability(UnavailableResource.TEACHER, teacher_id, period)
+        for teacher_id, buildings in sorted(taught.items())
+        for period in periods
+        if period.building_id not in buildings
+    )
+
+
 def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
     """Deterministic two-building pilot fixture with ~1 050 h per class (F3-R34)."""
     if class_count < 4:
@@ -359,7 +380,7 @@ def build_buildings_pilot_shape(class_count: int = 36) -> BuildingsPilotShape:
         blocked_dates=frozenset(
             day for day in _school_days(YEAR_START, HARD_END) if day.weekday() < 5 and _blocked(day)
         ),
-        unavailable=(),
+        unavailable=_own_building_marks(assignments, class_building_ids, periods),
         class_building_ids=class_building_ids,
         room_building=room_building,
         building_grid={BUILDING_ONE: BUILDING_ONE, BUILDING_TWO: BUILDING_TWO},
