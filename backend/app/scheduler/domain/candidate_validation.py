@@ -15,7 +15,6 @@ from datetime import date, time, timedelta
 from enum import StrEnum
 
 from app.scheduler.domain.calendar import normalize_period
-
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -30,12 +29,10 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.capacity import period_in_building, rooms_for
 from app.scheduler.domain.class_day_shape import (
-    DayReason,
     DayShape,
     Interval,
     compliant_day_possible,
     day_reasons,
-    within_minutes,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
@@ -934,7 +931,6 @@ def day_violations(
             )
         )
     for reason in day_reasons(intervals, slots, shape):
-        # Without turns the school lunch rule already covers the lunch (_check_lunch).
         found.append(
             _class_violation(
                 ValidationViolationCode(reason.value),
@@ -1021,17 +1017,21 @@ def _short_day_exceptions(
     """The short days that the candidate itself proves unavoidable (W10)."""
     accepted = set()
     last_possible: dict[int, date] = {}
+    minutes_by_class: dict[int, list[tuple[date, int]]] = {}
     single = _class_hours(snapshot).short_day.single
     for class_id, day in short:
         lessons = days[(class_id, day)]
         if any(not _any_editable(snapshot, (lesson,)) for lesson in lessons):
             accepted.add((class_id, day))
             continue
+        if class_id not in minutes_by_class:
+            minutes_by_class[class_id] = [
+                (other_day, sum(lesson.period.duration_minutes for lesson in rows))
+                for (other_class, other_day), rows in days.items()
+                if other_class == class_id
+            ]
         remaining = sum(
-            lesson.period.duration_minutes
-            for (other_class, other_day), rows in days.items()
-            if other_class == class_id and other_day >= day
-            for lesson in rows
+            minutes for other_day, minutes in minutes_by_class[class_id] if other_day >= day
         )
         if remaining < single:
             accepted.add((class_id, day))

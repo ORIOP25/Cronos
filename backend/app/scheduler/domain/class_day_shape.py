@@ -171,9 +171,7 @@ def compliant_day_possible(
         window_start, window_end, minimum = shape.lunch
         edges = {window_start, *(end for _, end in slots), *(start - minimum for start, _ in slots)}
         breaks = [
-            (edge, edge + minimum)
-            for edge in edges
-            if window_start <= edge <= window_end - minimum
+            (edge, edge + minimum) for edge in edges if window_start <= edge <= window_end - minimum
         ]
     else:
         breaks = [(24 * 60, 24 * 60)]

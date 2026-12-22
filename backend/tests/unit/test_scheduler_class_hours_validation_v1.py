@@ -42,6 +42,7 @@ from app.scheduler.domain.class_day_shape import (
 from app.scheduler.domain.diagnostics import DiagnosisCode, diagnose_partial, unplaced_cause_map
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.rule_primitives import AssignmentBlock, ClassHourRules, SchoolRuleSet
+from app.scheduler.domain.rule_shortfalls import ScheduleException, schedule_exceptions
 
 SHORT = ShortDay(single=180, each=120, with_group=180)
 TURNS = ((750, 810), (810, 870))  # 12:30-13:30 and 13:30-14:30
@@ -104,9 +105,7 @@ def _building_on(class_id: int, day: date) -> int:
     return 2 if class_id == 12 and day.weekday() == 2 else BUILDING_OF[class_id]
 
 
-def _lesson(
-    number: int, class_id: int, day: date, index: int, offset: int
-) -> ScheduledLesson:
+def _lesson(number: int, class_id: int, day: date, index: int, offset: int) -> ScheduledLesson:
     building = _building_on(class_id, day)
     return ScheduledLesson(
         lesson_id=number,
@@ -163,9 +162,7 @@ def _snapshot(lessons, rules: ClassHourRules, *, extra=(), **changes) -> Plannin
         "blocked_dates": frozenset(),
         # The shared teacher has marks in building 1 only.
         "unavailable": (
-            Unavailability(
-                UnavailableResource.TEACHER, SHARED_TEACHER, _period(FRIDAY, 1, 1010)
-            ),
+            Unavailability(UnavailableResource.TEACHER, SHARED_TEACHER, _period(FRIDAY, 1, 1010)),
         ),
         "class_building_ids": BUILDING_OF,
         "class_building_days": (ClassBuildingDayRule(12, 2, 2, None, None),),
@@ -189,9 +186,7 @@ def _codes(lessons, rules, **changes) -> list[str]:
 
 
 def _exceptions(lessons, rules, **changes) -> list[tuple[int, date, int]]:
-    return accepted_short_days(
-        _snapshot(lessons, rules, **changes), CandidateSchedule(lessons)
-    )
+    return accepted_short_days(_snapshot(lessons, rules, **changes), CandidateSchedule(lessons))
 
 
 ALL_DAY = tuple(range(8))
@@ -222,7 +217,9 @@ def test_r04_two_last_hours_stay_on_one_day_as_an_exception() -> None:
     lessons = _lessons((10, MONDAY, (0, 1)))
 
     assert _codes(lessons, SHORT_RULES) == []
-    assert _exceptions(lessons, SHORT_RULES) == [(10, MONDAY, 120)]
+    assert schedule_exceptions(_snapshot(lessons, SHORT_RULES), CandidateSchedule(lessons)) == (
+        ScheduleException("SHORT_DAY", 10, MONDAY, 120),
+    )
 
 
 @pytest.mark.parametrize(
@@ -283,9 +280,7 @@ def test_r31_turns_replace_the_school_window_only_in_their_building() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("hours", "expected"), [(2, (DayReason.SHORT_DAY,)), (3, ())]
-)
+@pytest.mark.parametrize(("hours", "expected"), [(2, (DayReason.SHORT_DAY,)), (3, ())])
 def test_r43_a_group_day_needs_three_other_hours(hours: int, expected) -> None:
     shape = DayShape(short_day=SHORT)
 
@@ -376,11 +371,7 @@ def _unplaced(lessons, rules, **changes):
     entry = UnplacedModule(10, 10, 60)
     snapshot = _snapshot(lessons, rules, extra=(entry,), **changes)
     candidate = CandidateSchedule(lessons, unplaced=(entry,))
-    periods = tuple(
-        _period(day, 1, start)
-        for day in (MONDAY,)
-        for start, _ in FIRST_GRID
-    )
+    periods = tuple(_period(day, 1, start) for day in (MONDAY,) for start, _ in FIRST_GRID)
     return snapshot, candidate, periods
 
 

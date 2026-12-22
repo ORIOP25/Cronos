@@ -8,7 +8,7 @@ off or to be confirmed never gets here.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import NamedTuple, Protocol
 from zoneinfo import ZoneInfo
@@ -20,8 +20,9 @@ from sqlalchemy.orm import selectinload
 from app import models
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import Unavailability, UnavailableResource
+from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.day_swap import DaySwap
-from app.scheduler.domain.rule_primitives import AssignmentBlock, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import AssignmentBlock, ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.school_rules import (
     RuleKind,
     RuleStatus,
@@ -63,6 +64,7 @@ class RuleScope:
     building_on: Callable[[int, date], int | None]
     # With one building, a building limit has nothing to tell apart.
     has_buildings: bool
+    class_hours: ClassHourRules | None = None
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]
@@ -131,6 +133,48 @@ async def load_school_rules(db: AsyncSession, organization_id: int) -> tuple[Sch
         for rule in map(school_rule_from_row, rows.all())
         if effective_status(rule) is RuleStatus.ACTIVE
     )
+
+
+async def load_class_hour_rules(
+    db: AsyncSession, organization_id: int, *, has_buildings: bool
+) -> ClassHourRules | None:
+    """The class limits, short day and lunch turns of one school; ``None`` when all are off."""
+    settings = await db.scalar(
+        select(models.OrganizationGridSettings).where(
+            models.OrganizationGridSettings.organization_id == organization_id
+        )
+    )
+    rows = await db.scalars(
+        select(models.BuildingLunchTurn)
+        .where(models.BuildingLunchTurn.organization_id == organization_id)
+        .order_by(models.BuildingLunchTurn.building_id, models.BuildingLunchTurn.start_time)
+    )
+    turns: dict[int | None, list[tuple[int, int]]] = {}
+    for row in rows.all():
+        # A single building has nothing to tell apart: its classes carry no building.
+        turns.setdefault(row.building_id if has_buildings else None, []).append(
+            (
+                row.start_time.hour * 60 + row.start_time.minute,
+                row.end_time.hour * 60 + row.end_time.minute,
+            )
+        )
+    hours = ClassHourRules(
+        lunch_turns=tuple((building_id, tuple(value)) for building_id, value in turns.items())
+    )
+    if settings is not None:
+        hours = replace(
+            hours,
+            max_day_minutes=settings.class_max_day_minutes,
+            max_week_minutes=settings.class_max_week_minutes,
+            short_day=ShortDay(
+                settings.short_day_single_minutes,
+                settings.short_day_each_minutes,
+                settings.short_day_with_group_minutes,
+            )
+            if settings.short_day_enabled
+            else None,
+        )
+    return hours or None
 
 
 # ------------------------------------------------------------------ periods
@@ -295,7 +339,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
     )
     return RuleEffects(
         tuple(unavailable),
-        SchoolRuleSet.of(sink.blocks),
+        SchoolRuleSet.of(sink.blocks, scope.class_hours),
         sink.swapped_days,
         tuple(sink.swaps),
     )

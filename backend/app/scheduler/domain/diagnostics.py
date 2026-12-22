@@ -558,9 +558,7 @@ def _refusing_class_rule(
             for class_id in assignment.class_ids
             for row in (
                 *day_violations(snapshot, class_id, day, [*days[(class_id, day)], trial]),
-                *week_violations(
-                    snapshot, class_id, [*weeks[(class_id, iso_week_of(day))], trial]
-                ),
+                *week_violations(snapshot, class_id, [*weeks[(class_id, iso_week_of(day))], trial]),
             )
         ]
         if not codes:
