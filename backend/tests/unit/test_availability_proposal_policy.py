@@ -186,7 +186,7 @@ def test_full_day_without_cells_marks_every_grid_building_and_a_site_narrows_it(
 
 def test_full_day_with_cells_in_one_building_targets_only_that_building():
     proposal = _proposal(
-        cells=(_cell(1, "P-2-1", "main"),),
+        cells=(_cell(1, "P-2-0", "main"),),
         full_days=(_full(0),),
     )
 
@@ -225,7 +225,7 @@ def test_cells_in_two_buildings_land_in_each_building_grid():
     proposal = _proposal(
         cells=(
             _cell(0, "E1-0", "main"),
-            _cell(1, "P-2-1", "roles"),
+            _cell(1, "P-2-0", "roles"),
         )
     )
 
@@ -452,7 +452,7 @@ def test_json_missing_fields_wrong_types_and_naive_at_are_errors():
 def test_unknown_teacher_building_and_position_are_errors():
     unknown_teacher = _proposal("P9", "A")
     unknown_building = _proposal("P2", "B", cells=(_cell(0, "NOWHERE-0", "main"),))
-    outside = _proposal("P3", "C", cells=(_cell(0, "E1-3", "main"),))
+    outside = _proposal("P3", "C", cells=(_cell(0, "E1-2", "main"),))
 
     _, analysis = _analyse([unknown_teacher, unknown_building, outside])
 
@@ -626,3 +626,95 @@ def test_selection_changes_compares_visible_rows_week_two_lunch_flags_and_altern
         )
         is True
     )
+
+
+# Block count per weekday (0 = Monday) of two grids; Thursday has no block in "A".
+_WEEK_BLOCKS = {"A": {0: 2, 1: 3, 2: 1, 4: 2}, "B": {0: 1, 2: 3}}
+
+
+def _week_school() -> tuple[SchoolContext, dict[int, tuple[str, int, int]]]:
+    buildings = []
+    places: dict[int, tuple[str, int, int]] = {}
+    timeslot_id = 0
+    for building_id, (code, days) in enumerate(_WEEK_BLOCKS.items(), start=1):
+        blocks = []
+        for day, count in days.items():
+            for position in range(count):
+                timeslot_id += 1
+                blocks.append(GridBlock(timeslot_id, day))
+                places[timeslot_id] = (code, day, position)
+        buildings.append(GridBuilding(building_id, code, True, tuple(blocks)))
+    teachers = {"P1": TeacherInfo(11, "Ana Exemplo")}
+    return SchoolContext(teachers, tuple(buildings)), places
+
+
+def _placed(selection: TeacherSelection, places: dict) -> set[tuple[str, int, int, int]]:
+    return {(*places[timeslot_id], score) for timeslot_id, score in selection.marks}
+
+
+def test_a_position_counts_only_the_blocks_of_the_cell_weekday():
+    school, places = _week_school()
+    proposal = _proposal(
+        cells=(
+            _cell(0, "A-0", "main"),
+            _cell(0, "B-0", "roles"),
+            _cell(1, "A-0", "extra"),
+            _cell(1, "A-2", "main"),
+            _cell(2, "A-0", "roles"),
+            _cell(2, "B-2", "extra"),
+            _cell(4, "A-1", "main"),
+        ),
+        lunches=(_lunch(2, "A", 12 * 60), _lunch(4, "B", 13 * 60)),
+    )
+
+    _, analysis = _analyse([proposal], school=school)
+
+    assert analysis.issues == ()
+    [selection] = analysis.selected
+    assert _placed(selection, places) == {
+        ("A", 0, 0, LESSONS_SCORE),
+        ("B", 0, 0, ROLES_SCORE),
+        ("A", 1, 0, ADDITIONAL_SCORE),
+        ("A", 1, 2, LESSONS_SCORE),
+        ("A", 2, 0, ROLES_SCORE),
+        ("B", 2, 2, ADDITIONAL_SCORE),
+        ("A", 4, 1, LESSONS_SCORE),
+    }
+    assert selection.lunches == ((2, time(12, 0)), (4, time(13, 0)))
+
+
+def test_a_full_day_after_monday_marks_that_day_and_its_explicit_cell_wins():
+    school, places = _week_school()
+    proposal = _proposal(cells=(_cell(1, "A-1", "extra"),), full_days=(_full(1),))
+
+    _, analysis = _analyse([proposal], school=school)
+
+    [selection] = analysis.selected
+    assert _placed(selection, places) == {
+        ("A", 1, 0, LESSONS_SCORE),
+        ("A", 1, 1, ADDITIONAL_SCORE),
+        ("A", 1, 2, LESSONS_SCORE),
+    }
+
+
+@pytest.mark.parametrize(
+    ("day", "slot"),
+    [(2, "A-1"), (0, "A-2"), (3, "A-0"), (1, "B-0")],
+    ids=["shorter-day", "past-monday", "day-without-blocks", "building-without-that-day"],
+)
+def test_a_position_outside_the_weekday_of_the_cell_is_out_of_range(day, slot):
+    school, _ = _week_school()
+
+    _, analysis = _analyse([_proposal(cells=(_cell(day, slot, "main"),))], school=school)
+
+    assert [issue.code for issue in analysis.issues] == ["slot_position_out_of_range"]
+    assert analysis.selected == ()
+
+
+def test_the_same_block_with_two_kinds_conflicts_on_any_weekday():
+    school, _ = _week_school()
+    proposal = _proposal(cells=(_cell(4, "A-1", "main"), _cell(4, "A-1", "extra")))
+
+    _, analysis = _analyse([proposal], school=school)
+
+    assert [issue.code for issue in analysis.issues] == ["cell_conflict"]

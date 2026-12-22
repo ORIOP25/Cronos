@@ -563,7 +563,7 @@ async def test_full_day_targets_site_cell_building_or_every_grid_building(
             "P002",
             "B",
             full_days=(_full(0),),
-            cells=(_cell(1, "E1-2", "roles"),),
+            cells=(_cell(1, "E1-0", "roles"),),
         ),
         _proposal("P003", "C", full_days=(_full(0),)),
         _proposal(
@@ -946,3 +946,59 @@ async def test_another_organization_with_the_same_process_number_and_building_co
     assert await _availability(db_session, org_b.id) == []
     assert await _teacher_flags(db_session, [teacher_b.id]) == [(False, None)]
     assert await _imports(db_session, org_b.id) == 0
+
+
+async def _stored_places(db_session: AsyncSession, organization_id: int) -> set[tuple]:
+    """Stored marks as (building code, day_of_week, start_time, week, score)."""
+    rows = await db_session.execute(
+        select(
+            models.SchoolBuilding.code,
+            models.Timeslot.day_of_week,
+            models.Timeslot.start_time,
+            models.Availability.week,
+            models.Availability.score,
+        )
+        .select_from(models.Availability)
+        .join(models.Timeslot, models.Timeslot.id == models.Availability.timeslot_id)
+        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
+        .join(models.SchoolBuilding, models.SchoolBuilding.id == models.GridVersion.building_id)
+        .where(models.Availability.organization_id == organization_id)
+    )
+    return {tuple(row) for row in rows.all()}
+
+
+async def test_each_mark_is_stored_on_its_own_weekday(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    clerk_admin_headers: dict,
+):
+    org_id = await _org_id(db_session)
+    await _setup_school(db_session, org_id)
+    teacher = await _teacher(db_session, org_id, "P001", "Ana Exemplo")
+    proposal = _proposal(
+        "P001",
+        "A",
+        cells=(
+            _cell(0, "E1-1", "main"),
+            _cell(0, "P-2-0", "roles"),
+            _cell(2, "E1-1", "extra"),
+            _cell(2, "P-2-0", "main"),
+            _cell(4, "P-2-0", "extra"),
+        ),
+        full_days=(_full(3, site="E1"),),
+        lunches=(_lunch(2, "E1", 12 * 60 + 30),),
+    )
+
+    committed = await async_client.post(COMMIT, json=_body([proposal]), headers=clerk_admin_headers)
+
+    assert committed.status_code == 201, committed.text
+    assert await _stored_places(db_session, org_id) == {
+        ("E1", 0, time(9, 0), 1, LESSONS_SCORE),
+        ("P-2", 0, time(14, 0), 1, ROLES_SCORE),
+        ("E1", 2, time(9, 0), 1, ADDITIONAL_SCORE),
+        ("P-2", 2, time(14, 0), 1, LESSONS_SCORE),
+        ("E1", 3, time(8, 0), 1, LESSONS_SCORE),
+        ("E1", 3, time(9, 0), 1, LESSONS_SCORE),
+        ("P-2", 4, time(14, 0), 1, ADDITIONAL_SCORE),
+    }
+    assert await _lunches(db_session, org_id) == [(teacher.id, 2, 1, time(12, 30))]

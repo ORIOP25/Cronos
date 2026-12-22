@@ -366,7 +366,7 @@ O administrador carrega um livro `.xlsx` com a folha `PROPOSTAS`. A primeira lin
 A proposta tem `key`, `id`, `teacherId` (o `process_number` do professor), `at` (ISO 8601 com fuso), `status`, `counts.met` e `payload`.
 O `payload` tem `mode` (`weekly` ou `total`), `cells`, `fullDays`, `lunches` e `notes` opcional. As notas nunca são guardadas, registadas nem devolvidas.
 - Uma proposta válida tem `status` `submitted` e `counts.met` verdadeiro. As outras são ignoradas e cada professor sem proposta válida recebe um aviso.
-- `cells`: `day` (0 = segunda a 6), `slot` (`<código do edifício>-<posição na grelha>`), `kind` (`main` = Aulas, `extra` = Adicionais, `roles` = Cargos) e `week` 0.
+- `cells`: `day` (0 = segunda a 6), `slot` (`<código do edifício>-<posição>`; a posição começa em 0 e conta, por hora de início, só os blocos do próprio `day` na grelha do edifício), `kind` (`main` = Aulas, `extra` = Adicionais, `roles` = Cargos) e `week` 0.
 - Um dia completo (`fullDays`) marca Aulas em todos os blocos desse dia no edifício de `site`; sem `site`, nos edifícios das células da proposta; sem células, em todos os edifícios com grelha. Uma célula explícita do mesmo bloco prevalece.
 - `mode: total` marca Aulas em todos os blocos de todos os edifícios com grelha; um edifício sem grelha própria usa a grelha do primeiro edifício e cada bloco é escrito uma só vez.
 - `lunches`: `day`, `site`, `start` (minutos após a meia-noite) e `week` 0; fica a preferência de almoço desse dia.

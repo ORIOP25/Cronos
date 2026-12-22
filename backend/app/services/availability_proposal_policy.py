@@ -48,8 +48,8 @@ class GridBuilding:
     id: int
     code: str
     has_own_grid: bool
-    # Blocks of the building's effective grid in grid order; a building without its
-    # own grid resolves the first building's grid.
+    # Blocks of the building's effective grid ordered by weekday and start time; a
+    # building without its own grid resolves the first building's grid.
     blocks: tuple[GridBlock, ...]
 
 
@@ -68,6 +68,7 @@ class SchoolContext:
 @dataclass(frozen=True)
 class _Cell:
     index: int
+    day: int
     building_code: str
     position: int
     mark: str
@@ -375,6 +376,7 @@ def _parse_cells(payload: Mapping, line: int, issues: list[BulkImportIssue]) -> 
             cells.append(
                 _Cell(
                     index=index,
+                    day=day,  # type: ignore[arg-type]
                     building_code=building_code,  # type: ignore[arg-type]
                     position=position,  # type: ignore[arg-type]
                     mark=kind,  # type: ignore[arg-type]
@@ -627,7 +629,9 @@ def _resolve_proposal(
                 f"{path}.slot",
             )
             continue
-        if cell.position >= len(building.blocks):
+        # A position counts only the blocks of the cell's own weekday.
+        day_blocks = [block for block in building.blocks if block.day_of_week == cell.day]
+        if cell.position >= len(day_blocks):
             _issue(
                 issues,
                 "slot_position_out_of_range",
@@ -636,7 +640,7 @@ def _resolve_proposal(
                 f"{path}.slot",
             )
             continue
-        block = building.blocks[cell.position]
+        block = day_blocks[cell.position]
         previous = cell_by_timeslot.get(block.timeslot_id)
         if previous is not None:
             if previous.score != cell.score:
