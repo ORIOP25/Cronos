@@ -24,6 +24,8 @@ describe('bulk import file utilities', () => {
     ['class_availability', '\ufeffSigla do curso;Nome da turma;Dia;08:30;09:20\r\nTGEI;TGEI 25/28;Segunda;;\r\n'],
     ['teacher_availability', 'Nome do professor;Email do professor;Dia;08:30\r\n'],
     ['teacher_presence', 'Nome do professor;Email do professor;Hora de almoço;Mínimo de horas por presença;Furo máximo (horas)\r\n'],
+    ['rooms', 'Nome da sala;Tipo de sala;Capacidade;Computadores;Cursos\r\n'],
+    ['subjects', 'Nome da disciplina;Tipo de sala;Nome do módulo;Código do módulo;Horas do módulo;Ordem do módulo;Tecnológica;Um só turno\r\n'],
   ])('recognises the %s model by its column titles', async (resource, content) => {
     await expect(detectImportResource(csvFile(content, 'qualquer.csv'))).resolves.toBe(resource)
   })
@@ -31,6 +33,7 @@ describe('bulk import file utilities', () => {
   it.each([
     ['unknown titles', 'Nome;Idade\r\n'],
     ['a missing column', 'Nome da sala;Tipo de sala\r\n'],
+    ['an unknown extra column', 'Nome da sala;Tipo de sala;Capacidade;Piso\r\n'],
     ['an empty file', ''],
   ])('does not recognise a file with %s', async (_case, content) => {
     await expect(detectImportResource(csvFile(content))).resolves.toBeNull()
