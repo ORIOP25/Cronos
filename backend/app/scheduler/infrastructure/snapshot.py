@@ -634,6 +634,50 @@ def _grid_building_for(
     return building_grid.get(home_building_id, home_building_id)
 
 
+async def _stored_grid_buildings(
+    db: AsyncSession, organization_id: int, rows: Sequence
+) -> dict[int, int]:
+    """Grid building of each stored lesson row, as the planner tagged its period.
+
+    The room is the stored fact: a class or room that moved afterwards makes a
+    future lesson invalid. A venue without its own grid follows the building of
+    the class. Empty with one building, so its periods stay untagged (F3-I08).
+    """
+    buildings = await _load_buildings(db, organization_id)
+    if len(buildings) <= 1:
+        return {}
+    building_grid = {building.id: building.id for building in buildings if building.has_own_grid}
+    room_rows = await db.execute(
+        select(models.Room.id, models.Room.building_id).where(
+            models.Room.organization_id == organization_id
+        )
+    )
+    room_buildings = dict(room_rows.all())
+    class_rows = await db.execute(
+        select(CurricularAssignment.id, models.Class.id, models.Class.building_id)
+        .join(models.Class, models.Class.id == CurricularAssignment.class_id)
+        .where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.id.in_({row.assignment_id for row in rows}),
+        )
+    )
+    classes = {
+        assignment_id: (class_id, building_id)
+        for assignment_id, class_id, building_id in class_rows.all()
+    }
+    # A joint lesson follows its first class, like ``period_in_building``.
+    first_classes: dict[str, tuple[int, int]] = {}
+    for row in rows:
+        entry = classes[row.assignment_id]
+        first_classes[row.stable_key] = min(first_classes.get(row.stable_key, entry), entry)
+    return {
+        row.id: _grid_building_for(
+            room_buildings[row.room_id], first_classes[row.stable_key][1], building_grid
+        )
+        for row in rows
+    }
+
+
 def _reservation_period(
     block: models.OperationalScheduleBlock,
     slot_weekday: int,
@@ -2665,6 +2709,7 @@ async def load_version_lessons(
     if not rows:
         empty: Mapping = MappingProxyType({})
         return VersionLessons((), empty, empty, empty, frozenset())
+    grid_buildings = await _stored_grid_buildings(db, organization_id, rows)
     row_identity = {row.id: _identity(row.stable_key) for row in rows}
     slice_rows = (
         await db.execute(
@@ -2756,6 +2801,7 @@ async def load_version_lessons(
                     time(local_start.hour, local_start.minute),
                     time(local_end.hour, local_end.minute),
                     zone.key,
+                    building_id=grid_buildings.get(first.id),
                 ),
                 room_id=first.room_id,
                 credit_minutes=first.credit_minutes,
