@@ -915,3 +915,39 @@ async def test_lunch_turns_of_a_single_building_apply_to_classes_without_a_build
 
     class_building = snapshot.class_building_on(seed.class_.id, snapshot.origin)
     assert snapshot.school_rules.class_hours.turns_for(class_building) == ((750, 810),)
+
+
+async def test_lessons_already_given_this_week_count_for_the_teacher_maxima(db_session):
+    seed = await _published_school(db_session, "given_week")
+    teacher = {"teacher_id": seed.assignment.teacher_id}
+    for kind, params in (
+        ("TEACHER_HOURS", {"max_minutes": 100}),
+        ("TEACHER_DAYS", {"max_days": 2}),
+    ):
+        await _add_rule(db_session, seed.organization.id, [teacher], kind=kind, params=params)
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == seed.organization.id,
+            SchedulerLessonV1.stable_key == "101",
+        )
+    )
+    seed.state.active_schedule_version_id = str(lesson.version_id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Aula dada.",
+        notes=None,
+        now_utc=NOW,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    rules = (await _load(db_session, seed)).snapshot.school_rules
+
+    week = [limit for limit in rules.teacher_limits if PAST + timedelta(days=1) in limit.days]
+    assert {(limit.max_minutes, limit.max_days) for limit in week} == {(50, None), (None, 1)}
+    assert all(PAST not in limit.days for limit in week if limit.max_days is not None)

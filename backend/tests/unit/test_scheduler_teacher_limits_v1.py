@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 
 import pytest
@@ -36,6 +36,7 @@ from app.scheduler.domain.school_rules import (
     proportional_minutes,
     rule_sentence,
 )
+from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
@@ -412,3 +413,31 @@ def test_limit_refuses_only_the_lessons_it_counts() -> None:
 
     assert limit.counts((1, 3))
     assert not limit.counts((2,))
+
+
+def test_lessons_already_given_leave_only_what_is_left_of_the_week() -> None:
+    week = tuple(MONDAY + timedelta(days=offset) for offset in range(5))
+    hours = TeacherWeekLimit(SHARED, week, min_minutes=120, max_minutes=600)
+    days = TeacherWeekLimit(SHARED, week, max_days=2)
+    classes = TeacherWeekLimit(SHARED, week, class_ids=(9,), max_minutes=600)
+    given = [(SHARED, (1, 2), MONDAY, 60), (SHARED, (1,), MONDAY, 120), (OWN, (1,), MONDAY, 60)]
+
+    left = remaining_limits((hours, days, classes), given)
+
+    assert left == (
+        TeacherWeekLimit(SHARED, week, max_minutes=420),
+        TeacherWeekLimit(SHARED, week[1:], max_days=1),
+        classes,
+    )
+    assert remaining_limits((hours, days), []) == (hours, days)
+
+
+def test_an_update_reports_no_week_that_is_already_over() -> None:
+    snapshot, periods = _school({1: [(SHARED, 10)]}, None, weeks=3)
+    rule = _rule(RuleKind.TEACHER_HOURS, {"min_minutes": 720, "max_minutes": 720})
+    third_week = datetime.combine(MONDAY + timedelta(weeks=2), time(0), tzinfo=UTC)
+    snapshot = replace(_with(snapshot, periods, rule), now_utc=third_week)
+
+    candidate = _recover(snapshot, periods)
+
+    assert [row.missing_minutes for row in rule_shortfalls(snapshot, candidate)] == [120]
