@@ -24,13 +24,15 @@ from .class_day_shape import Interval, ShortDay
 class AssignmentBlock:
     """One assignment cannot have a lesson during ``period``, in any building.
 
-    ``rule_id`` names the rule for diagnostics only. It is neither compared nor
-    serialized, so equal rules have the effect, and the digest, of one (F4-R12).
+    ``rule_id`` and ``sentence`` name the rule for diagnostics only. They are
+    neither compared nor serialized, so equal rules have the effect, and the
+    digest, of one (F4-R12).
     """
 
     assignment_id: int
     period: Period
     rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
 
 
 def _key(block: AssignmentBlock) -> tuple:
@@ -337,6 +339,15 @@ class SchoolRuleSet:
             row.period.overlaps(period)
             for row in self._days.get((assignment_id, period.school_date), ())
         )
+
+    def block_on(self, assignment_id: int, period: Period) -> AssignmentBlock | None:
+        """The block that refuses ``period``, choosing the lowest rule id."""
+        rows = [
+            row
+            for row in self._days.get((assignment_id, period.school_date), ())
+            if row.period.overlaps(period)
+        ]
+        return min(rows, key=lambda row: row.rule_id or 0, default=None)
 
     def module_holds_on(self, assignment_id: int, day: date) -> tuple[ModuleHold, ...]:
         return tuple(self._module_holds.get((assignment_id, day), ()))

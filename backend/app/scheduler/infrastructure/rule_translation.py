@@ -326,12 +326,13 @@ def _block_assignments(
     buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
     # One period per day, shared by every assignment: building them is what costs.
     periods = [(day, _rule_period(rule, day, scope.timezone_name)) for day in days]
+    sentence = _sentence_of(rule, scope)
     for assignment in assignments:
         class_ids = _reached_classes(rule, assignment.class_ids)
         if not class_ids:
             continue
         sink.blocks.extend(
-            AssignmentBlock(assignment.assignment_id, period, rule.id)
+            AssignmentBlock(assignment.assignment_id, period, rule.id, sentence)
             for day, period in periods
             if not buildings
             or any(scope.building_on(class_id, day) in buildings for class_id in class_ids)
@@ -514,14 +515,16 @@ def _resolve_subject_windows(scope: RuleScope, sink: _Sink) -> None:
                     if in_force_on(rule, day) and rule.start_time and rule.end_time
                 ]
             )
-            ids = [rule.id for rule in reaching if rule.id is not None]
-            rule_id = min(ids) if ids else None
+            cause = min(reaching, key=lambda row: (row.id is None, row.id or 0))
+            rule_id = cause.id
+            sentence = _sentence_of(cause, scope)
             for start, end in _day_gaps(allowed):
                 sink.blocks.append(
                     AssignmentBlock(
                         assignment.assignment_id,
                         _clock_period(day, start, end, scope.timezone_name),
                         rule_id,
+                        sentence,
                     )
                 )
 

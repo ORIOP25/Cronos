@@ -35,6 +35,7 @@ from app.scheduler.domain.diagnostics import (
     DiagnosisCode,
     diagnose_partial,
     unplaced_cause_map,
+    unplaced_rule_sentences,
 )
 from app.scheduler.domain.home_rooms import RoomHabits, room_choice_costs
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
@@ -1032,4 +1033,197 @@ def test_a_protected_lesson_keeps_a_room_forbidden_by_a_new_rule_and_stays_valid
     assert validate_candidate(protected, passed).valid
     assert ValidationViolationCode.INELIGIBLE_ROOM not in {
         row.code for row in validate_candidate(protected, candidate).violations
+    }
+
+
+# ------------------------------------------------------------------ rule blocks (S13/S14)
+
+
+def _sentence_names(**extra):
+    return {
+        **{(TargetKind.ROOM, key): name for key, name in ROOM_NAMES.items()},
+        (TargetKind.SUBJECT, 10): "Matemática",
+        (TargetKind.SUBJECT, 11): "Física",
+        (TargetKind.CLASS, 10): "Turma A",
+        (TargetKind.CLASS, 11): "Turma B",
+        (TargetKind.TEACHER, 1): "Professor A",
+        **extra,
+    }
+
+
+def test_an_assignment_block_sentence_does_not_change_equality_or_the_digest():
+    periods = (_slot(0, time(9)),)
+    snapshot = _snapshot((_assignment(1),), periods)
+    plain = SchoolRuleSet(assignment_blocks=(AssignmentBlock(7, periods[0]),))
+    spoken = SchoolRuleSet(
+        assignment_blocks=(AssignmentBlock(7, periods[0], sentence="Sem aulas."),)
+    )
+
+    assert plain == spoken
+    assert plain.cache_text() == spoken.cache_text()
+    assert "sentence" not in str(spoken.to_dict())
+
+    rule = _rule(RuleKind.NO_LESSONS, subjects=(10,))
+    with_names, _ = _with_rules(snapshot, periods, rule, names=_sentence_names())
+    without_names, _ = _with_rules(snapshot, periods, rule)
+    assert with_names.school_rules.assignment_blocks[0].sentence
+    assert without_names.school_rules.assignment_blocks[0].sentence == ""
+    assert with_names.school_rules == without_names.school_rules
+    assert with_names.school_rules.cache_text() == without_names.school_rules.cache_text()
+
+
+def test_a_window_that_leaves_too_few_hours_names_its_rule_everywhere():
+    periods = (_slot(0, time(9)), _slot(0, time(10)))
+    assignment = _assignment(1, classes=(10,), teacher=1, subject=10, minutes=120)
+    window = _rule(
+        RuleKind.SUBJECT_WINDOW,
+        subjects=(10,),
+        identity=1,
+        start_time=time(9),
+        end_time=time(10),
+        dates=(day(0),),
+    )
+    names = _sentence_names()
+    target, _ = _with_rules(_snapshot((assignment,), periods), periods, window, names=names)
+    candidate = construct_schedule(target, periods, allow_partial=True)
+
+    assert candidate is not None
+    assert candidate.unplaced == (UnplacedModule(1, 1, 60),)
+    sentence = rule_sentence(window, names)
+    assert unplaced_rule_sentences(target, candidate, periods) == {(1, 1): sentence}
+    assert unplaced_cause_map(target, candidate, periods) == {(1, 1): DiagnosisCode.SCHOOL_RULE}
+    row = _partial_metrics(target, candidate, periods)["unplaced"][0]
+    assert row["cause_code"] == "SCHOOL_RULE"
+    assert row["cause_detail"] == sentence
+    assert [(item.code, item.message) for item in diagnose_partial(target, candidate, periods)] == [
+        (DiagnosisCode.SCHOOL_RULE, sentence)
+    ]
+
+
+def test_no_lessons_without_a_module_names_the_rule():
+    periods = (_slot(0, time(9)), _slot(0, time(10)))
+    assignment = _assignment(1, classes=(10,), teacher=1, subject=10, minutes=120)
+    rule = _rule(RuleKind.NO_LESSONS, subjects=(10,), dates=(day(0),), identity=1)
+    names = _sentence_names()
+    target, _ = _with_rules(_snapshot((assignment,), periods), periods, rule, names=names)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 120),))
+
+    sentence = rule_sentence(rule, names)
+    assert unplaced_rule_sentences(target, candidate, periods) == {(1, 1): sentence}
+    assert unplaced_cause_map(target, candidate, periods) == {(1, 1): DiagnosisCode.SCHOOL_RULE}
+    assert [(item.code, item.message) for item in diagnose_partial(target, candidate, periods)] == [
+        (DiagnosisCode.SCHOOL_RULE, sentence)
+    ]
+
+
+def test_a_real_teacher_shortage_keeps_its_cause_over_a_block_rule():
+    periods = (_slot(0, time(9)), _slot(0, time(10)), _slot(0, time(11)))
+    first = _assignment(1, classes=(10,), teacher=1, subject=10, minutes=120)
+    second = _assignment(2, classes=(11,), teacher=1, subject=11, minutes=120)
+    rule = _rule(RuleKind.NO_LESSONS, subjects=(10,), dates=(day(0),), identity=1)
+    names = _sentence_names()
+    target, _ = _with_rules(_snapshot((first, second), periods), periods, rule, names=names)
+    candidate = construct_schedule(target, periods, allow_partial=True)
+
+    assert candidate is not None
+    assert [(row.assignment_id, row.minutes) for row in candidate.unplaced] == [(1, 120)]
+    assert unplaced_rule_sentences(target, candidate, periods) == {
+        (1, 1): rule_sentence(rule, names)
+    }
+    assert (
+        unplaced_cause_map(target, candidate, periods)[(1, 1)]
+        is DiagnosisCode.INSUFFICIENT_TEACHER_TIME
+    )
+
+
+def test_a_joint_lesson_blocked_for_one_class_names_the_rule_not_joint_isolation():
+    first, second = _slot(0, time(9)), _slot(0, time(10))
+    periods = (first, second)
+    joint = _assignment(
+        1, classes=(10, 11), teacher=1, subject=10, rooms=frozenset({100}), minutes=60
+    )
+    rule = _rule(
+        RuleKind.UNAVAILABLE,
+        classes=(11,),
+        teachers=(1,),
+        identity=1,
+        dates=(day(0),),
+        start_time=time(10),
+        end_time=time(11),
+    )
+    names = _sentence_names()
+    snapshot = _snapshot(
+        (joint,),
+        periods,
+        unavailable=(Unavailability(UnavailableResource.CLASS, 10, first),),
+    )
+    target, _ = _with_rules(snapshot, periods, rule, names=names)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 60),))
+
+    sentence = rule_sentence(rule, names)
+    assert unplaced_rule_sentences(target, candidate, periods) == {(1, 1): sentence}
+    assert unplaced_cause_map(target, candidate, periods) == {(1, 1): DiagnosisCode.SCHOOL_RULE}
+    assert [(item.code, item.message) for item in diagnose_partial(target, candidate, periods)] == [
+        (DiagnosisCode.SCHOOL_RULE, sentence)
+    ]
+
+
+def test_a_class_unavailable_rule_in_two_buildings_names_its_rule():
+    periods = tuple(
+        _slot(offset, start, building=building)
+        for offset in range(2)
+        for building, starts in ((B1, B1_STARTS), (B2, B2_STARTS))
+        for start in starts
+    )
+    first = _assignment(
+        1, classes=(10,), teacher=1, subject=10, rooms=frozenset({100}), minutes=120
+    )
+    second = _assignment(
+        2, classes=(11,), teacher=1, subject=11, rooms=frozenset({101}), minutes=60
+    )
+    rule = _rule(
+        RuleKind.UNAVAILABLE,
+        classes=(10,),
+        teachers=(1,),
+        identity=1,
+        dates=(day(0),),
+        start_time=time(8),
+        end_time=time(11, 30),
+    )
+    names = _sentence_names()
+    marks = tuple(
+        Unavailability(UnavailableResource.TEACHER, 1, period)
+        for period in periods
+        if period.school_date == day(1) and period.building_id == B1
+    )
+    snapshot = _snapshot(
+        (first, second),
+        periods,
+        unavailable=marks,
+        class_building_ids={10: B1, 11: B2},
+        room_building={100: B1, 101: B2},
+        building_grid={B1: B1, B2: B2},
+    )
+    target, _ = _with_rules(snapshot, periods, rule, names=names)
+    candidate = construct_schedule(target, periods, allow_partial=True)
+
+    assert candidate is not None
+    assert [(row.assignment_id, row.module_id, row.minutes) for row in candidate.unplaced] == [
+        (1, 1, 120)
+    ]
+    sentence = rule_sentence(rule, names)
+    assert unplaced_rule_sentences(target, candidate, periods) == {(1, 1): sentence}
+    assert unplaced_cause_map(target, candidate, periods) == {(1, 1): DiagnosisCode.SCHOOL_RULE}
+
+
+def test_a_block_that_leaves_a_free_hour_keeps_the_existing_cause():
+    periods = (_slot(0, time(9)), _slot(0, time(10)))
+    assignment = _assignment(1, classes=(10,), teacher=1, subject=10, minutes=120)
+    rules = SchoolRuleSet(assignment_blocks=(AssignmentBlock(1, periods[1]),))
+    snapshot = _snapshot((assignment,), periods, rules=rules)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 120),))
+
+    assert unplaced_rule_sentences(snapshot, candidate, periods) == {}
+    assert unplaced_cause_map(snapshot, candidate, periods) == {
+        (1, 1): DiagnosisCode.INSUFFICIENT_CLASS_TIME
     }
