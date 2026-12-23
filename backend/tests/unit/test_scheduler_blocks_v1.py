@@ -1099,6 +1099,42 @@ def test_every_class_of_a_chain_places_its_odd_hour(build, hours) -> None:
     assert not build(_ruled(snapshot, shapes, (), periods), periods).unplaced
 
 
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+def test_a_minimum_never_keeps_the_next_class_of_a_chain_from_its_hours(build) -> None:
+    """Waiting for two free hours in a row until Friday would leave no day for the next class."""
+    snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 3)]}, None, weeks=1)
+    friday = (540, 610)
+    snapshot = _teacher_only(
+        snapshot,
+        periods,
+        SHARED,
+        lambda row: (
+            _starts_at(row) == 540 or (row.school_date.weekday() == 4 and _starts_at(row) in friday)
+        ),
+    )
+    shapes = _shapes(snapshot, block_min=2, block_max=2, concentrated=True)
+
+    assert not build(_ruled(snapshot, shapes, (), periods), periods).unplaced
+
+
+def test_an_update_moves_a_late_lesson_of_the_first_class_of_a_chain() -> None:
+    """Published before the subject was concentrated: the first class ends on Friday."""
+    snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 3)]}, None, weeks=1)
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: _starts_at(row) == 540)
+    first, second = 100 + SHARED, 300 + SHARED
+    owners = (first, second, second, second, first)
+    snapshot = replace(
+        snapshot,
+        baseline_lessons=tuple(
+            _lesson(owner, _at(periods, day, 540), number=200 + day)
+            for day, owner in enumerate(owners)
+        ),
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, concentrated=True), (), periods)
+
+    assert not _recovery(snapshot, periods).unplaced
+
+
 def test_an_update_moves_the_next_class_when_the_earlier_one_would_lose_an_hour() -> None:
     snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 2)]}, None, weeks=1)
     first, second = 100 + SHARED, 300 + SHARED

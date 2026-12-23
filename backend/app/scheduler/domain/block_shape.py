@@ -7,7 +7,8 @@ break does not cut a block, a skipped period does.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import lru_cache
 
@@ -122,6 +123,17 @@ class BlockRules:
 
     def concentrated(self) -> frozenset[int]:
         return frozenset(row.assignment_id for row in self.shapes if row.concentrated)
+
+    def without_minimum(self, identities: AbstractSet[int]) -> BlockRules:
+        """The same limits, but these assignments no longer ask for whole blocks."""
+
+        def drop(rows):
+            return tuple(
+                replace(row, block_min=None) if row.assignment_id in identities else row
+                for row in rows
+            )
+
+        return replace(self, shapes=drop(self.shapes), exceptions=drop(self.exceptions))
 
     def to_dict(self) -> dict:
         data: dict = {

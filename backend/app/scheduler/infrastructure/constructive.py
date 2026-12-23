@@ -115,6 +115,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    complete_chains,
     walk_again,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -554,7 +555,35 @@ def construct_schedule(
     failed, one relaxed pass repeats the construction without it (T09).
     With ``allow_partial=True``, a pass that cannot complete still returns a
     valid partial plan with ``unplaced`` modules unless interrupted or empty.
+    A chain of concentrated assignments that lacks hours gets a second attempt without
+    whole blocks (``complete_chains``).
     """
+    return complete_chains(
+        snapshot,
+        lambda target, _released: _construct_passes(
+            target,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            weekly_reference=weekly_reference,
+            weights=weights,
+            allow_partial=allow_partial,
+        ),
+        lambda: _interrupted(deadline, should_cancel),
+    )
+
+
+def _construct_passes(
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    *,
+    deadline: float | None,
+    should_cancel: Callable[[], bool] | None,
+    weekly_reference: CandidateSchedule | None,
+    weights: PriorityWeights | None,
+    allow_partial: bool,
+) -> CandidateSchedule | None:
+    """The strict, relaxed, fill and partial passes, in turn, until one gives a plan."""
     strict_periods = strict_window_periods(snapshot, periods, weights)
     candidate, refused, paced_out = _construct_pass(
         snapshot,
