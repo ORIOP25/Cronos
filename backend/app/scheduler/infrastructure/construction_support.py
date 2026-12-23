@@ -26,10 +26,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import concentration_chains
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
-from app.scheduler.domain.priorities import (
-    SCARCITY_UNIT_COST,
-    PriorityWeights,
-)
+from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
 from app.scheduler.domain.teacher_presence import (

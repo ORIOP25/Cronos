@@ -92,6 +92,7 @@ class _Compaction:
     ) -> None:
         self._snapshot = snapshot
         self._weights = weights
+        self._moves_are_changes = moves_are_changes
         self._move_price = _penalty(weights, "update_stability", 1) if moves_are_changes else 0
         self._source = candidate
         self._assignments = {row.assignment_id: row for row in snapshot.assignments}
@@ -123,7 +124,9 @@ class _Compaction:
                 while (move := self._best_move(key)) is not None:
                     self._apply(*move)
                     improved = True
-        self._balance_lunch_turns()
+        # A tie-break never moves a published lesson.
+        if not self._moves_are_changes:
+            self._balance_lunch_turns()
         if not self._moved:
             return self._source
         return CandidateSchedule(

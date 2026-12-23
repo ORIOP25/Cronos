@@ -562,7 +562,7 @@ def construct_schedule(
     A chain of concentrated assignments that lacks hours gets a second attempt without
     whole blocks (``complete_chains``).
     """
-    candidate = complete_chains(
+    return complete_chains(
         snapshot,
         lambda target, _released: _construct_passes(
             target,
@@ -575,7 +575,6 @@ def construct_schedule(
         ),
         lambda: _interrupted(deadline, should_cancel),
     )
-    return candidate
 
 
 def _construct_passes(

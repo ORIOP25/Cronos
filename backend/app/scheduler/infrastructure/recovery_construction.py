@@ -195,7 +195,7 @@ def construct_recovery(
     A chain of concentrated assignments that lacks hours gets a second attempt, in which
     its published lessons may move (``complete_chains``).
     """
-    candidate = complete_chains(
+    return complete_chains(
         snapshot,
         lambda target, released: _construct_passes(
             target,
@@ -209,7 +209,6 @@ def construct_recovery(
         lambda: _interrupted(deadline, should_cancel),
         keeps_published=True,
     )
-    return candidate
 
 
 def _construct_passes(
