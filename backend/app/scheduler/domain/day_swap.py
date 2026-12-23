@@ -331,7 +331,7 @@ def _options(
         if period.duration_minutes != lesson.period.duration_minutes:
             continue
         for room_id in _rooms(snapshot, lesson, assignment, period):
-            moved = replace(lesson, period=period, room_id=room_id)
+            moved: ScheduledLesson = replace(lesson, period=period, room_id=room_id)
             if not _clashes(moved, current, assignments) and all(
                 violation.code in _IGNORED
                 for violation in lesson_violations(snapshot, moved, assignments=assignments)

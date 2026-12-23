@@ -40,9 +40,8 @@ class AssignmentShape:
 
     @property
     def limits(self) -> BlockLimits | None:
-        values = BlockLimits(self.block_min, self.block_max, self.day_max, self.single_shift)
-        empty = values == BlockLimits()  # NOSONAR - a dataclass compares by value
-        return None if empty else values
+        values = (self.block_min, self.block_max, self.day_max, self.single_shift)
+        return BlockLimits(*values) if any(values) else None
 
 
 @dataclass(frozen=True)
