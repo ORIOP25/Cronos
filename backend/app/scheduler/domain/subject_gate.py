@@ -8,13 +8,19 @@ facts make is not refused.
 
 from __future__ import annotations
 
+from bisect import insort
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
+from heapq import merge
 
 from .calendar import Period
 from .candidate import Assignment, PlanningSnapshot
 from .rule_primitives import ModuleHold, SimultaneousLimit
+
+
+def _period_key(period: Period) -> tuple:
+    return (period.school_date, period.start_utc, period.end_utc)
 
 
 class SubjectGate:
@@ -33,8 +39,10 @@ class SubjectGate:
         for limit in rules.simultaneous_limits:
             for identity in limit.assignment_ids:
                 self._limits_by_assignment[identity].append(limit)
+        self._limit_days = {id(limit): frozenset(limit.days) for limit in rules.simultaneous_limits}
         self._placed: dict[int, list[Period]] = defaultdict(list)
         self._facts: dict[int, list[Period]] = defaultdict(list)
+        self._by_day: dict[tuple[int, date], list[Period]] = defaultdict(list)
         self._ranges: dict[int, dict[int, tuple[int, int]]] = {}
         self._base: dict[int, int] = {}
 
@@ -48,29 +56,33 @@ class SubjectGate:
     def add(self, assignment_id: int, period: Period, sign: int = 1, *, fact: bool = False) -> None:
         rows = self._facts if fact else self._placed
         if sign > 0:
-            rows[assignment_id].append(period)
+            bucket = rows[assignment_id]
+            if assignment_id in self._holds:
+                insort(bucket, period, key=_period_key)
+            else:
+                bucket.append(period)
+            self._by_day[(assignment_id, period.school_date)].append(period)
             return
-        if period in rows[assignment_id]:
-            rows[assignment_id].remove(period)
-        else:
-            other = self._placed if fact else self._facts
-            if period in other[assignment_id]:
-                other[assignment_id].remove(period)
+        bucket = rows.get(assignment_id, [])
+        if period not in bucket:
+            raise ValueError("SubjectGate cannot release a period it did not book.")
+        bucket.remove(period)
+        self._by_day[(assignment_id, period.school_date)].remove(period)
 
     def refuses(
         self, assignment: Assignment, period: Period, pending: Sequence[Period] = ()
     ) -> bool:
-        return (
-            self._hold_breach(
-                assignment, [*self._placed[assignment.assignment_id], period, *pending]
-            )
-            is not None
-            or self._limit_breach(assignment, [period, *pending]) is not None
-        )
+        identity = assignment.assignment_id
+        if identity in self._holds:
+            extra = sorted((period, *pending), key=_period_key)
+            editable = merge(self._placed.get(identity, ()), extra, key=_period_key)
+            if self._hold_breach(assignment, editable) is not None:
+                return True
+        return self._limit_breach(assignment, [period, *pending]) is not None
 
     def refuses_removal(self, assignment: Assignment, period: Period) -> bool:
         identity = assignment.assignment_id
-        if not self._holds.get(identity) or period not in self._placed[identity]:
+        if not self._holds.get(identity) or period not in self._placed.get(identity, ()):
             return False
         remaining = list(self._placed[identity])
         remaining.remove(period)
@@ -79,11 +91,13 @@ class SubjectGate:
     def refusal_sentence(
         self, assignment: Assignment, period: Period, pending: Sequence[Period] = ()
     ) -> str | None:
-        hold = self._hold_breach(
-            assignment, [*self._placed[assignment.assignment_id], period, *pending]
-        )
-        if hold is not None:
-            return hold.sentence
+        identity = assignment.assignment_id
+        if identity in self._holds:
+            extra = sorted((period, *pending), key=_period_key)
+            editable = merge(self._placed.get(identity, ()), extra, key=_period_key)
+            hold = self._hold_breach(assignment, editable)
+            if hold is not None:
+                return hold.sentence
         limit = self._limit_breach(assignment, [period, *pending])
         return None if limit is None else limit.sentence
 
@@ -118,12 +132,13 @@ class SubjectGate:
             return None
         ranges = self._module_ranges(assignment)
         cursor = self._base_credit(identity)
-        for period in sorted(
-            editable, key=lambda row: (row.school_date, row.start_utc, row.end_utc)
-        ):
+        for period in editable:
             high = cursor + period.duration_minutes
             for hold in self.rules.module_holds_on(identity, period.school_date):
-                start, end = ranges[hold.module_id]
+                module_range = ranges.get(hold.module_id)
+                if module_range is None:
+                    continue
+                start, end = module_range
                 if cursor < end and start < high:
                     return hold
             cursor = high
@@ -136,7 +151,8 @@ class SubjectGate:
     ) -> SimultaneousLimit | None:
         identity = assignment.assignment_id
         for limit in self._limits_by_assignment.get(identity, ()):
-            new = [row for row in added if row.school_date in limit.days]
+            allowed = self._limit_days[id(limit)]
+            new = [row for row in added if row.school_date in allowed]
             if not new:
                 continue
             if self._exceeds(limit, new):
@@ -145,9 +161,10 @@ class SubjectGate:
 
     def _exceeds(self, limit: SimultaneousLimit, new: Sequence[Period]) -> bool:
         events: dict[datetime, list[int]] = defaultdict(lambda: [0, 0])
+        days = {row.school_date for row in new}
         for other_id in limit.assignment_ids:
-            for row in (*self._placed.get(other_id, ()), *self._facts.get(other_id, ())):
-                if row.school_date in limit.days:
+            for day in days:
+                for row in self._by_day.get((other_id, day), ()):
                     events[row.start_utc][0] += 1
                     events[row.end_utc][0] -= 1
         for row in new:

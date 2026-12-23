@@ -47,6 +47,7 @@ from app.scheduler.domain.projection import (
     project_module_slices,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
     option_building,
@@ -311,6 +312,7 @@ class _RecoveryPass:
         self.initialize_presence()
         self.initialize_precedence()
         self.class_gate = ClassHourGate.of(snapshot)
+        self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
@@ -525,6 +527,8 @@ class _RecoveryPass:
     ) -> None:
         if self.block_gate is not None:
             self.block_gate.add(assignment.assignment_id, period, fact=fact)
+        if self.subject_gate is not None:
+            self.subject_gate.add(assignment.assignment_id, period, fact=fact)
         for key in _resource_keys(assignment, room, teacher, period.school_date):
             self.busy[key].append(period)
             if key[0] != "room":
@@ -553,6 +557,8 @@ class _RecoveryPass:
     def release(self, assignment: Assignment, period: Period, room: int, teacher: int) -> None:
         if self.block_gate is not None:
             self.block_gate.add(assignment.assignment_id, period, -1)
+        if self.subject_gate is not None:
+            self.subject_gate.add(assignment.assignment_id, period, -1)
         for key in _resource_keys(assignment, room, teacher, period.school_date):
             self.busy[key].remove(period)
             if key[0] != "room":
@@ -592,6 +598,9 @@ class _RecoveryPass:
             )
             or gate.refuses(assignment, period)
         ):
+            self.held_back.add(assignment.assignment_id)
+            return ()
+        if self.subject_gate is not None and self.subject_gate.refuses(assignment, period):
             self.held_back.add(assignment.assignment_id)
             return ()
         for class_id in assignment.class_ids:
@@ -854,6 +863,9 @@ class _RecoveryPass:
 
         Returns the lessons to commit, or an empty list when the lesson must wait.
         """
+        if self.subject_gate is not None and self.subject_gate.refuses(assignment, period):
+            self.held_back.add(assignment.assignment_id)
+            return []
         teacher_id = assignment.teacher_id
         if self.block_gate and self.block_gate.asks_whole_blocks(assignment.assignment_id):
             length = self.block_gate.length(

@@ -1408,6 +1408,10 @@ class _SubstituteWeekContext:
     teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int, time], ...]] = field(
         default_factory=dict
     )
+    # (subject, date) -> (local start minute, local end minute) of its lessons in the week.
+    subject_intervals_by_day: Mapping[tuple[int, date], tuple[tuple[int, int], ...]] = field(
+        default_factory=dict
+    )
 
     def rule_effects(
         self, rules: Iterable[SchoolRule], lesson: LessonScope, dates: tuple[date, ...]
@@ -1736,6 +1740,7 @@ async def _substitute_week_context(
                 SchedulerLessonV1.school_date,
                 SchedulerLessonV1.starts_at,
                 SchedulerLessonV1.ends_at,
+                CurricularAssignment.subject_id,
                 CurricularAssignment.class_id,
             )
             .join(
@@ -1763,7 +1768,16 @@ async def _substitute_week_context(
     for stable_key, *_, class_id in lesson_rows:
         classes_by_key[stable_key].add(class_id)
     teaching_by_teacher: dict[int, list[tuple[tuple[int, ...], date, int]]] = defaultdict(list)
-    for stable_key, teacher_id, school_date, starts_at, ends_at, _class_id in lesson_rows:
+    subject_intervals_by_day: dict[tuple[int, date], list[tuple[int, int]]] = defaultdict(list)
+    for (
+        stable_key,
+        teacher_id,
+        school_date,
+        starts_at,
+        ends_at,
+        subject_id,
+        _class_id,
+    ) in lesson_rows:
         if stable_key in seen_stable_keys:
             continue
         seen_stable_keys.add(stable_key)
@@ -1784,10 +1798,17 @@ async def _substitute_week_context(
                 end_local.hour * 60 + end_local.minute,
             )
         )
+        subject_intervals_by_day[(subject_id, school_date)].append(
+            (
+                start_local.hour * 60 + start_local.minute,
+                end_local.hour * 60 + end_local.minute,
+            )
+        )
     block_rows = (
         await db.execute(
             select(
                 models.OperationalScheduleBlock.teacher_id,
+                models.OperationalScheduleBlock.subject_id,
                 models.OperationalScheduleBlock.date,
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
@@ -1810,10 +1831,16 @@ async def _substitute_week_context(
     ).all()
     block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
     # A joint substitution has one block per class and counts once.
-    block_classes: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
-    for teacher_id, block_date, start_time, end_time, class_id in block_rows:
-        block_classes[(teacher_id, block_date, start_time, end_time)].add(class_id)
-    for (teacher_id, block_date, start_time, end_time), classes in block_classes.items():
+    block_classes: dict[tuple[int, int, date, time, time], set[int]] = defaultdict(set)
+    for teacher_id, subject_id, block_date, start_time, end_time, class_id in block_rows:
+        block_classes[(teacher_id, subject_id, block_date, start_time, end_time)].add(class_id)
+    for (
+        teacher_id,
+        subject_id,
+        block_date,
+        start_time,
+        end_time,
+    ), classes in block_classes.items():
         teaching_by_teacher[teacher_id].append(
             (
                 tuple(sorted(classes)),
@@ -1822,15 +1849,17 @@ async def _substitute_week_context(
                 start_time,
             )
         )
-        block_intervals_by_teacher[teacher_id].append(
-            (
-                block_date,
-                start_time.hour * 60 + start_time.minute,
-                end_time.hour * 60 + end_time.minute,
-            )
+        interval = (
+            start_time.hour * 60 + start_time.minute,
+            end_time.hour * 60 + end_time.minute,
         )
+        block_intervals_by_teacher[teacher_id].append((block_date, *interval))
+        subject_intervals_by_day[(subject_id, block_date)].append(interval)
     return _SubstituteWeekContext(
         teaching_by_teacher={key: tuple(rows) for key, rows in teaching_by_teacher.items()},
+        subject_intervals_by_day={
+            key: tuple(rows) for key, rows in subject_intervals_by_day.items()
+        },
         monday=monday,
         sunday=sunday,
         iso_year=iso_year,
@@ -2016,6 +2045,93 @@ def _teacher_limit_exclusions(
             "availability",
         )
     ]
+
+
+async def _subject_rule_exclusions(
+    db: AsyncSession,
+    organization_id: int,
+    week_context: _SubstituteWeekContext,
+    teacher: models.Teacher,
+    lesson: SchedulerLessonV1,
+    subject_id: int,
+    assignments: Sequence[CurricularAssignment],
+) -> list[dict]:
+    """A substitute neither teaches a held module nor breaks a simultaneous limit."""
+    rules = [
+        rule
+        for rule in week_context.school_rules
+        if (rule.kind is RuleKind.NO_LESSONS and rule.ids(TargetKind.MODULE))
+        or rule.kind is RuleKind.MAX_SIMULTANEOUS
+    ]
+    if not rules or not assignments:
+        return []
+    effects = translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=week_context.timezone_name,
+            dates=(lesson.school_date,),
+            assignments=tuple(
+                LessonScope(row.id, teacher.id, subject_id, (row.class_id,)) for row in assignments
+            ),
+            building_on=partial(
+                building_of_class_on,
+                week_context.class_building_days,
+                week_context.class_building_ids,
+            ),
+            has_buildings=week_context.has_buildings,
+        ),
+    )
+    translated = effects.school_rules
+    if translated is None:
+        return []
+    if translated.module_holds:
+        required, _executed = await load_planning_requirements(
+            db, organization_id, [row.id for row in assignments]
+        )
+        for row in assignments:
+            modules = required.get(row.id, ())
+            if not modules:
+                continue
+            module_id = modules[0].module_id
+            if any(
+                hold.assignment_id == row.id
+                and hold.module_id == module_id
+                and lesson.school_date in hold.days
+                for hold in translated.module_holds
+            ):
+                return [
+                    _substitution_exclusion(
+                        "school_rule",
+                        "Uma regra da escola não permite dar este módulo neste dia.",
+                        "availability",
+                    )
+                ]
+    local_start, local_end = local_times(lesson, ZoneInfo(week_context.timezone_name))
+    start_minute = local_start.hour * 60 + local_start.minute
+    end_minute = local_end.hour * 60 + local_end.minute
+    for limit in translated.simultaneous_limits:
+        if not limit.assignment_ids:
+            continue
+        intervals = week_context.subject_intervals_by_day.get((subject_id, lesson.school_date), ())
+        overlapping = [
+            (start, end) for start, end in intervals if start < end_minute and start_minute < end
+        ]
+        points = {
+            start_minute,
+            *(start for start, _end in overlapping if start > start_minute),
+        }
+        for point in sorted(points):
+            count = 1 + sum(1 for start, end in overlapping if start <= point < end)
+            if count > limit.maximum:
+                return [
+                    _substitution_exclusion(
+                        "school_rule",
+                        "Uma regra da escola limita o número de professores desta "
+                        "disciplina em simultâneo.",
+                        "availability",
+                    )
+                ]
+    return []
 
 
 def _role_margin(week_context: _SubstituteWeekContext, teacher_id: int) -> int | Fraction:
@@ -2500,6 +2616,7 @@ async def _substitute_exclusions(
                     "assignment",
                 )
             ]
+        candidate_assignments = [assignment]
     else:
         member_assignments = (
             await db.scalars(
@@ -2521,7 +2638,7 @@ async def _substitute_exclusions(
                     "assignment",
                 )
             ]
-        assignment = by_class[class_ids[0]]
+        candidate_assignments = [by_class[class_id] for class_id in class_ids]
     member_log_ids = [
         member["log"].id
         for member in (
@@ -2543,6 +2660,17 @@ async def _substitute_exclusions(
         _school_rule_exclusions(week_context, teacher, lesson, subject_id, class_ids, zone)
     )
     exclusions.extend(_teacher_limit_exclusions(week_context, teacher, lesson, class_ids))
+    exclusions.extend(
+        await _subject_rule_exclusions(
+            db,
+            organization_id,
+            week_context,
+            teacher,
+            lesson,
+            subject_id,
+            candidate_assignments,
+        )
+    )
     exclusions.extend(_role_meeting_exclusions(week_context, teacher, lesson, zone))
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,

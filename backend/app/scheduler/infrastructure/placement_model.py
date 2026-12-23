@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 from itertools import pairwise
 from time import monotonic
 from typing import Any
@@ -152,6 +152,7 @@ class _AssignmentScope:
     waste_target: int | None
     final_periods: tuple[Period, ...]
     last_window: bool
+    prior_credit: int = 0
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,7 @@ def _scope_cache_key(scope: _WindowScope, salt: str = "") -> tuple:
             row.waste_target,
             tuple((period.start_utc, period.end_utc) for period in row.final_periods),
             row.last_window,
+            row.prior_credit,
         )
         for assignment_id, row in sorted(scope.assignments.items())
     )
@@ -576,6 +578,7 @@ def _assignment_scopes(
                 final_group[0],
                 protected_days.get(class_id, 0) // 7,
             )
+        prior_credit = 0
         for week, durations in sorted(grouped.items()):
             week_periods = tuple(
                 period
@@ -605,7 +608,9 @@ def _assignment_scopes(
                     else ()
                 ),
                 last_window=last_window,
+                prior_credit=prior_credit,
             )
+            prior_credit += credit
     return weeks, completion_week, protected_days
 
 
@@ -780,6 +785,8 @@ def _build_scope_state(
     _add_completion_measure(state)
     _add_precedence_constraints(state)
     _add_blocks(state)
+    _add_module_holds(state)
+    _add_simultaneous_limits(state)
     return state
 
 
@@ -963,6 +970,140 @@ def _add_block_sizes(state: _ScopeState, items, limits, slots, fact_count) -> No
                 model.Add(short >= variable - before)
                 break
             model.Add(short >= variable - before - items[after][1])
+
+
+def _base_credit_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> int:
+    return sum(snapshot.executed_for(assignment_id).values()) + sum(
+        lesson.credit_minutes
+        for lesson in snapshot.protected_lessons
+        if lesson.assignment_id == assignment_id
+    )
+
+
+def _add_module_holds(state: _ScopeState) -> None:
+    """A held module never takes a lesson on a held day of its assignment."""
+    snapshot = state.snapshot
+    rules = snapshot.school_rules
+    if rules is None or not rules.module_holds:
+        return
+    model = state.model
+    holds_by_assignment: dict[int, list] = defaultdict(list)
+    for hold in rules.module_holds:
+        holds_by_assignment[hold.assignment_id].append((hold, frozenset(hold.days)))
+    for assignment_id, scope_row in state.scope.assignments.items():
+        holds = holds_by_assignment.get(assignment_id)
+        if not holds:
+            continue
+        assignment = state.assignment_by_id[assignment_id]
+        ranges: dict[int, tuple[int, int]] = {}
+        cursor = 0
+        for module in sorted(assignment.modules, key=lambda row: row.sequence):
+            ranges[module.module_id] = (cursor, cursor + module.required_minutes)
+            cursor += module.required_minutes
+        hold_ranges = [
+            (hold, days, ranges[hold.module_id]) for hold, days in holds if hold.module_id in ranges
+        ]
+        if not hold_ranges:
+            continue
+        periods = sorted(
+            scope_row.periods, key=lambda row: (row.school_date, row.start_utc, row.end_utc)
+        )
+        if not any(
+            period.school_date in days for period in periods for _hold, days, _range in hold_ranges
+        ):
+            continue
+        base = _base_credit_minutes(snapshot, assignment_id)
+        before_period: dict[Period, Any] = {}
+        acc: Any = scope_row.prior_credit
+        for period in periods:
+            before_period[period] = acc
+            key = (assignment_id, period)
+            term = period.duration_minutes * state.x[key]
+            if key in state.waste:
+                term = term - state.waste[key]
+            acc = acc + term
+        for period in periods:
+            applicable = [
+                (hold, module_range)
+                for hold, days, module_range in hold_ranges
+                if period.school_date in days
+            ]
+            if not applicable:
+                continue
+            key = (assignment_id, period)
+            variable = state.x[key]
+            before = base + before_period[period]
+            credit = period.duration_minutes * variable
+            if key in state.waste:
+                credit = credit - state.waste[key]
+            for index, (hold, (start, end)) in enumerate(applicable):
+                flag = model.NewBoolVar(
+                    f"hold_before_{assignment_id}_{hold.module_id}_{index}_"
+                    f"{period.start_utc.isoformat()}"
+                )
+                model.Add(before + credit <= start).OnlyEnforceIf([variable, flag])
+                if type(before) is int:
+                    if before < end:
+                        model.AddImplication(variable, flag)
+                else:
+                    model.Add(before >= end).OnlyEnforceIf([variable, flag.Not()])
+
+
+def _add_simultaneous_limits(state: _ScopeState) -> None:
+    """At each start instant of a limit day, at most N lessons cover it."""
+    snapshot = state.snapshot
+    rules = snapshot.school_rules
+    if rules is None or not rules.simultaneous_limits:
+        return
+    model = state.model
+    by_assignment: dict[int, list[tuple[Period, Any]]] = defaultdict(list)
+    for (assignment_id, period), variable in state.x.items():
+        by_assignment[assignment_id].append((period, variable))
+    protected_by_assignment: dict[int, list[Period]] = defaultdict(list)
+    for lesson in snapshot.protected_lessons:
+        protected_by_assignment[lesson.assignment_id].append(lesson.period)
+    for limit in rules.simultaneous_limits:
+        members = set(limit.assignment_ids)
+        days = frozenset(limit.days)
+        variables = [
+            (period, variable)
+            for assignment_id in members
+            for period, variable in by_assignment.get(assignment_id, ())
+            if period.school_date in days
+        ]
+        if not variables:
+            continue
+        facts = [
+            period
+            for assignment_id in members
+            for period in protected_by_assignment.get(assignment_id, ())
+            if period.school_date in days
+        ]
+        starts: dict[date, set[datetime]] = defaultdict(set)
+        for period in [*(period for period, _variable in variables), *facts]:
+            starts[period.school_date].add(period.start_utc)
+        for day, instants in sorted(starts.items()):
+            day_variables = [row for row in variables if row[0].school_date == day]
+            day_facts = [period for period in facts if period.school_date == day]
+            for instant in sorted(instants):
+                covering = [
+                    variable
+                    for period, variable in day_variables
+                    if period.start_utc <= instant < period.end_utc
+                ]
+                if not covering:
+                    continue
+                fact_count = sum(
+                    1 for period in day_facts if period.start_utc <= instant < period.end_utc
+                )
+                bound = limit.maximum - fact_count
+                if bound >= len(covering):
+                    continue
+                if bound <= 0:
+                    for variable in covering:
+                        model.Add(variable == 0)
+                else:
+                    model.Add(sum(covering) <= bound)
 
 
 def _add_precedence_constraints(state: _ScopeState) -> None:

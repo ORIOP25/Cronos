@@ -501,14 +501,43 @@ class _Repair:
             self.restore(donor)
         return None, None
 
+    def _held_successors(self, booking, breaks_hold: bool) -> list:
+        if not breaks_hold:
+            return []
+        assignment_id = booking.assignment.assignment_id
+        return sorted(
+            (
+                row
+                for row in self.by_assignment[assignment_id]
+                if row is not booking
+                and row.period.start_utc > booking.period.start_utc
+                and self._held_day(assignment_id, row.period.school_date)
+            ),
+            key=lambda row: row.period.start_utc,
+            reverse=True,
+        )
+
+    def _release_held_successors(self, assignment_id: int, successors: list) -> None:
+        for other in successors:
+            if any(row is other for row in self.by_assignment[assignment_id]):
+                self.release(other)
+
     def release(self, booking) -> None:
         """Leave the lesson unplaced, with everything that only held because of it."""
         assignment, day = booking.assignment, booking.period.school_date
+        gate = self.plan.subject_gate
+        breaks_hold = gate is not None and gate.refuses_removal(assignment, booking.period)
         held = self.presence_kept(assignment.teacher_id, day)
+        later_held = self._held_successors(booking, breaks_hold)
         self.remove(booking)
         self.release_successors(assignment.assignment_id)
+        self._release_held_successors(assignment.assignment_id, later_held)
         if held:
             self.restore_presence(assignment.teacher_id, day)
+
+    def _held_day(self, assignment_id: int, day: date) -> bool:
+        rules = self.snapshot.school_rules
+        return rules is not None and bool(rules.module_holds_on(assignment_id, day))
 
     def release_successors(self, assignment_id: int) -> None:
         for target in self.successors[assignment_id]:
@@ -535,10 +564,14 @@ class _Repair:
                 self.release(booking)
                 continue
             held = self.presence_kept(assignment.teacher_id, day)
+            gate = self.plan.subject_gate
+            breaks_hold = gate is not None and gate.refuses_removal(assignment, booking.period)
+            later_held = self._held_successors(booking, breaks_hold)
             self.remove(booking)
             new = self.place_on(assignment, others)
             if new is None:
                 self.release_successors(assignment.assignment_id)
+                self._release_held_successors(assignment.assignment_id, later_held)
             else:
                 self.moved.add((assignment.assignment_id, new.period.start_utc))
             if held:

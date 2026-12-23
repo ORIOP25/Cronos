@@ -1036,6 +1036,89 @@ async def test_substitution_blocks_and_the_teacher_week(db_session, case):
     assert refused is (case == "max_days")
 
 
+async def test_substitution_respects_a_module_hold_and_a_simultaneous_limit(db_session):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_subject_rules"
+    )
+    organization_id = seed.organization.id
+    module = await db_session.scalar(
+        select(models.Module)
+        .where(
+            models.Module.organization_id == organization_id,
+            models.Module.subject_id == assignment.subject_id,
+        )
+        .order_by(models.Module.order)
+        .limit(1)
+    )
+
+    async def candidate_after_change() -> dict:
+        diagnostics, _first = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+        return next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
+
+    assert (await candidate_after_change())["eligible"] is True
+
+    hold = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}, {"module_id": module.id}],
+        kind="NO_LESSONS",
+        dates=[lesson.school_date],
+    )
+    held = await candidate_after_change()
+    assert held["eligible"] is False
+    assert {row["code"] for row in held["exclusions"]} == {"school_rule"}
+    hold.status = "OFF"
+    await db_session.commit()
+
+    other_teacher = await create_teacher_profile(
+        db_session, organization_id=organization_id, name="Outro professor"
+    )
+    other = CurricularAssignment(
+        organization_id=organization_id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=assignment.subject_id,
+        teacher_id=other_teacher.id,
+    )
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=organization_id,
+            assignment_id=other.id,
+            module_id=module.id,
+            sequence=1,
+            required_minutes=module.required_minutes,
+        )
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="limit-other",
+        school_date=lesson.school_date,
+        start=lesson.starts_at,
+        end=lesson.ends_at,
+        room_id=seed.room.id,
+        assignment_id=other.id,
+    )
+    await db_session.commit()
+    limit = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}],
+        kind="MAX_SIMULTANEOUS",
+        params={"max_teachers": 1},
+        dates=[lesson.school_date],
+    )
+    limited = await candidate_after_change()
+    assert limited["eligible"] is False
+    assert {row["code"] for row in limited["exclusions"]} == {"school_rule"}
+    limit.status = "OFF"
+    await db_session.commit()
+    assert (await candidate_after_change())["eligible"] is True
+
+
 async def test_a_lesson_given_this_morning_counts_for_the_blocks_of_today(db_session):
     """Phase 4 S11: an update at midday must not give a whole day maximum again."""
     seed = await _published_school(db_session, "given_block")

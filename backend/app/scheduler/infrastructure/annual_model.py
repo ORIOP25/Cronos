@@ -480,6 +480,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             key = (assignment.assignment_id, week, duration)
             model.Add(q[key] + capacity * after <= capacity)
 
+    _add_module_holds(model, snapshot, demands, q, waste)
+    _add_simultaneous_limits(model, snapshot, demands, q)
     _add_teacher_minimum_load(model, snapshot, load_terms)
     _add_role_capacity(model, snapshot, role_load_terms)
     if teacher_weeks is not None:
@@ -501,6 +503,130 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         max_week,
         class_window_terms if class_week_cap else {},
     )
+
+
+def _base_credit_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> int:
+    return sum(snapshot.executed_for(assignment_id).values()) + sum(
+        lesson.credit_minutes
+        for lesson in snapshot.protected_lessons
+        if lesson.assignment_id == assignment_id
+    )
+
+
+def _add_module_holds(model, snapshot, demands, q, waste) -> None:
+    """Whole held weeks keep the hold's two branches on the weekly quotas."""
+    if snapshot is None:
+        return
+    rules = snapshot.school_rules
+    if rules is None or not rules.module_holds:
+        return
+    holds_by_assignment: dict[int, list] = defaultdict(list)
+    for hold in rules.module_holds:
+        holds_by_assignment[hold.assignment_id].append((hold, frozenset(hold.days)))
+    for assignment, _remaining, groups in demands:
+        holds = holds_by_assignment.get(assignment.assignment_id)
+        if not holds:
+            continue
+        keys = sorted(key for key in q if key[0] == assignment.assignment_id)
+        if not keys:
+            continue
+        ranges: dict[int, tuple[int, int]] = {}
+        cursor = 0
+        for module in sorted(assignment.modules, key=lambda row: row.sequence):
+            ranges[module.module_id] = (cursor, cursor + module.required_minutes)
+            cursor += module.required_minutes
+        dates_by_week: dict[int, set[date]] = defaultdict(set)
+        for (week, _duration), rows in groups.items():
+            for period in rows:
+                dates_by_week[week].add(period.school_date)
+        base = _base_credit_minutes(snapshot, assignment.assignment_id)
+        for hold, held_days in holds:
+            module_range = ranges.get(hold.module_id)
+            if module_range is None:
+                continue
+            low = module_range[0] - base
+            high = module_range[1] - base
+            for week, dates in sorted(dates_by_week.items()):
+                if not dates or not dates <= held_days:
+                    continue
+                week_keys = [key for key in keys if key[1] == week]
+                if not week_keys:
+                    continue
+                before_terms = []
+                through_terms = []
+                for key in keys:
+                    if key[1] > week:
+                        break
+                    term = key[2] * q[key]
+                    if key in waste:
+                        term = term - waste[key]
+                    if key[1] < week:
+                        before_terms.append(term)
+                    through_terms.append(term)
+                before = sum(before_terms) if before_terms else 0
+                through = sum(through_terms)
+                finished = model.NewBoolVar(
+                    f"hold_done_{assignment.assignment_id}_{hold.module_id}_{week}"
+                )
+                if before_terms:
+                    model.Add(before >= high).OnlyEnforceIf(finished)
+                elif 0 < high:
+                    model.Add(finished == 0)
+                clear = model.NewBoolVar(
+                    f"hold_clear_{assignment.assignment_id}_{hold.module_id}_{week}"
+                )
+                model.Add(through <= low).OnlyEnforceIf(clear)
+                empty = model.NewBoolVar(
+                    f"hold_empty_{assignment.assignment_id}_{hold.module_id}_{week}"
+                )
+                week_load = sum(q[key] for key in week_keys)
+                model.Add(week_load == 0).OnlyEnforceIf(empty)
+                model.Add(week_load >= 1).OnlyEnforceIf(empty.Not())
+                model.AddBoolOr([finished, clear, empty])
+
+
+def _add_simultaneous_limits(model, snapshot, demands, q) -> None:
+    """A whole limit week holds at most N times the union of its eligible minutes."""
+    if snapshot is None:
+        return
+    rules = snapshot.school_rules
+    if rules is None or not rules.simultaneous_limits:
+        return
+    groups_by_assignment = {assignment.assignment_id: groups for assignment, _r, groups in demands}
+    for limit in rules.simultaneous_limits:
+        members = sorted(set(limit.assignment_ids))
+        days = frozenset(limit.days)
+        weeks = sorted(
+            {week for member in members for week, _duration in groups_by_assignment.get(member, {})}
+        )
+        for week in weeks:
+            rows = [
+                period
+                for member in members
+                for (group_week, _duration), periods in groups_by_assignment.get(member, {}).items()
+                if group_week == week
+                for period in periods
+            ]
+            if not rows or any(period.school_date not in days for period in rows):
+                continue
+            terms = [
+                duration * q[(member, week, duration)]
+                for member in members
+                for (group_week, duration) in groups_by_assignment.get(member, {})
+                if group_week == week and (member, week, duration) in q
+            ]
+            if not terms:
+                continue
+            minutes = union_minutes(
+                [
+                    (
+                        int(period.start_utc.timestamp()) // 60,
+                        int(period.end_utc.timestamp()) // 60,
+                    )
+                    for period in rows
+                ]
+            )
+            model.Add(sum(terms) <= limit.maximum * minutes)
 
 
 def _add_teacher_minimum_load(model, snapshot, load_terms) -> None:
