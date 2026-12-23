@@ -767,6 +767,8 @@ class _RecoveryPass:
         for row in candidates:
             if not self.ready(row.assignment_id, later):
                 continue
+            if not self.admits_class_days(row, later):
+                continue
             rooms = self.free_rooms(row, later)
             if rooms and (
                 not self.strict
@@ -951,19 +953,30 @@ class _RecoveryPass:
             weights=self.weights,
             strict=self.strict,
             fill=self.fill,
+            may_leave_unplaced=self.may_leave_unplaced,
         )
         if candidate.unplaced and not self.allow_partial:
             return None, self._ledger.refused
         valid = validate_candidate(self.snapshot, candidate).valid
         return (candidate if valid else None), self._ledger.refused
 
+    @property
+    def may_leave_unplaced(self) -> bool:
+        return self.allow_partial or self.keep_partial
+
+    @property
+    def enforces_class_days(self) -> bool:
+        """Whether the pass refuses a lesson that gives a class a second gap hour."""
+        return self.weights is not None and (self.may_leave_unplaced or not self.fill)
+
     def admits_class_days(self, assignment, period) -> bool:
         """Owner rule: no weighted lesson adds a second gap hour to a class day.
 
         A necessary lesson is admitted regardless of value, so the rule must hold before
-        that check. The final fill pass and the unweighted route keep their existing rules.
+        that check. The fill pass keeps its exception only when the pass may not leave
+        hours unplaced, and the unweighted route keeps its rules.
         """
-        if self.weights is None or self.fill:
+        if not self.enforces_class_days:
             return True
         return not class_day_gap_refused(
             self.occupancy,
