@@ -33,6 +33,7 @@ from app.scheduler.domain.candidate_validation import (
     local_interval,
 )
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
+from app.scheduler.domain.projection import residual_module_ranges
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.infrastructure import diagnostics
@@ -505,14 +506,6 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     )
 
 
-def _base_credit_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> int:
-    return sum(snapshot.executed_for(assignment_id).values()) + sum(
-        lesson.credit_minutes
-        for lesson in snapshot.protected_lessons
-        if lesson.assignment_id == assignment_id
-    )
-
-
 def _add_module_holds(model, snapshot, demands, q, waste) -> None:
     """Whole held weeks keep the hold's two branches on the weekly quotas."""
     if snapshot is None:
@@ -530,22 +523,29 @@ def _add_module_holds(model, snapshot, demands, q, waste) -> None:
         keys = sorted(key for key in q if key[0] == assignment.assignment_id)
         if not keys:
             continue
-        ranges: dict[int, tuple[int, int]] = {}
-        cursor = 0
-        for module in sorted(assignment.modules, key=lambda row: row.sequence):
-            ranges[module.module_id] = (cursor, cursor + module.required_minutes)
-            cursor += module.required_minutes
+        ranges = {
+            module_id: (start, end)
+            for module_id, start, end in residual_module_ranges(
+                assignment.modules, snapshot.executed_for(assignment.assignment_id)
+            )
+        }
+        if not ranges:
+            continue
         dates_by_week: dict[int, set[date]] = defaultdict(set)
         for (week, _duration), rows in groups.items():
             for period in rows:
                 dates_by_week[week].add(period.school_date)
-        base = _base_credit_minutes(snapshot, assignment.assignment_id)
+        protected_by_week: dict[int, int] = defaultdict(int)
+        for lesson in snapshot.protected_lessons:
+            if lesson.assignment_id == assignment.assignment_id:
+                protected_by_week[week_index(snapshot.origin, lesson.period)] += (
+                    lesson.credit_minutes
+                )
         for hold, held_days in holds:
             module_range = ranges.get(hold.module_id)
             if module_range is None:
                 continue
-            low = module_range[0] - base
-            high = module_range[1] - base
+            low, high = module_range
             for week, dates in sorted(dates_by_week.items()):
                 if not dates or not dates <= held_days:
                     continue
@@ -563,19 +563,30 @@ def _add_module_holds(model, snapshot, demands, q, waste) -> None:
                     if key[1] < week:
                         before_terms.append(term)
                     through_terms.append(term)
-                before = sum(before_terms) if before_terms else 0
-                through = sum(through_terms)
+                before_protected = sum(
+                    minutes for at, minutes in protected_by_week.items() if at < week
+                )
+                through_protected = sum(
+                    minutes for at, minutes in protected_by_week.items() if at <= week
+                )
                 finished = model.NewBoolVar(
                     f"hold_done_{assignment.assignment_id}_{hold.module_id}_{week}"
                 )
                 if before_terms:
-                    model.Add(before >= high).OnlyEnforceIf(finished)
-                elif 0 < high:
+                    model.Add(sum(before_terms) + through_protected >= high).OnlyEnforceIf(finished)
+                elif through_protected >= high:
+                    model.Add(finished == 1)
+                else:
                     model.Add(finished == 0)
                 clear = model.NewBoolVar(
                     f"hold_clear_{assignment.assignment_id}_{hold.module_id}_{week}"
                 )
-                model.Add(through <= low).OnlyEnforceIf(clear)
+                if through_terms:
+                    model.Add(sum(through_terms) + before_protected <= low).OnlyEnforceIf(clear)
+                elif before_protected <= low:
+                    model.Add(clear == 1)
+                else:
+                    model.Add(clear == 0)
                 empty = model.NewBoolVar(
                     f"hold_empty_{assignment.assignment_id}_{hold.module_id}_{week}"
                 )

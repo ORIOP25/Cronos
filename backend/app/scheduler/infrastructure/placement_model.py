@@ -49,7 +49,11 @@ from app.scheduler.domain.capacity import (
     eligible_periods,
     residual_minutes,
 )
-from app.scheduler.domain.projection import FutureLesson, project_module_slices
+from app.scheduler.domain.projection import (
+    FutureLesson,
+    project_module_slices,
+    residual_module_ranges,
+)
 from app.scheduler.domain.quality import (
     SearchEvidence,
     StageEvidence,
@@ -747,17 +751,89 @@ def _add_assignment_credit(state, assignment_id, row):
         model.Add(sum(key[1].duration_minutes * state.x[key] for key in keys) == row.credit_target)
 
 
-def _estimated_variables(scope: _WindowScope) -> int:
+def _period_order(period: Period) -> tuple:
+    return (
+        period.school_date,
+        period.start_local.hour * 60 + period.start_local.minute,
+        -1,
+        period.start_utc,
+        period.end_utc,
+    )
+
+
+def _protected_order(lesson) -> tuple:
+    return (
+        lesson.period.school_date,
+        lesson.period.start_local.hour * 60 + lesson.period.start_local.minute,
+        lesson.lesson_id,
+    )
+
+
+def _hold_window_periods(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    scope_row: _AssignmentScope,
+) -> tuple[tuple[Period, ...], tuple[tuple[int, tuple[int, int]], ...]] | None:
+    rules = snapshot.school_rules
+    if rules is None or not rules.module_holds:
+        return None
+    holds = [
+        (hold, frozenset(hold.days))
+        for hold in rules.module_holds
+        if hold.assignment_id == assignment.assignment_id
+    ]
+    if not holds:
+        return None
+    residual = residual_module_ranges(
+        assignment.modules, snapshot.executed_for(assignment.assignment_id)
+    )
+    if not residual:
+        return None
+    ranges = {module_id: (start, end) for module_id, start, end in residual}
+    hold_ranges = tuple(
+        (hold, days, ranges[hold.module_id]) for hold, days in holds if hold.module_id in ranges
+    )
+    if not hold_ranges:
+        return None
+    periods = tuple(sorted(scope_row.periods, key=_period_order))
+    if not any(
+        period.school_date in days for period in periods for _hold, days, _range in hold_ranges
+    ):
+        return None
+    return periods, hold_ranges
+
+
+def _estimated_variables(scope: _WindowScope, snapshot: PlanningSnapshot | None = None) -> int:
     """Upper bound on the option variables, computed from the scope without a build.
 
     Mirrors _add_assignment_options: one assignment bit per period, one room bit
     per eligible room, and the last and waste variables in the last window.
     """
-    return sum(
+    estimate = sum(
         len(row.periods)
         * (1 + len(row.assignment.eligible_room_ids) + (2 if row.last_window else 0))
         for row in scope.assignments.values()
     )
+    if snapshot is None:
+        return estimate
+    for assignment_id, row in scope.assignments.items():
+        assignment = next(
+            (item for item in snapshot.assignments if item.assignment_id == assignment_id), None
+        )
+        if assignment is None:
+            continue
+        window = _hold_window_periods(snapshot, assignment, row)
+        if window is None:
+            continue
+        periods, hold_ranges = window
+        estimate += len(periods)
+        estimate += sum(
+            1
+            for period in periods
+            for _hold, days, _range in hold_ranges
+            if period.school_date in days
+        )
+    return estimate
 
 
 def _build_scope_state(
@@ -972,14 +1048,6 @@ def _add_block_sizes(state: _ScopeState, items, limits, slots, fact_count) -> No
             model.Add(short >= variable - before - items[after][1])
 
 
-def _base_credit_minutes(snapshot: PlanningSnapshot, assignment_id: int) -> int:
-    return sum(snapshot.executed_for(assignment_id).values()) + sum(
-        lesson.credit_minutes
-        for lesson in snapshot.protected_lessons
-        if lesson.assignment_id == assignment_id
-    )
-
-
 def _add_module_holds(state: _ScopeState) -> None:
     """A held module never takes a lesson on a held day of its assignment."""
     snapshot = state.snapshot
@@ -987,58 +1055,49 @@ def _add_module_holds(state: _ScopeState) -> None:
     if rules is None or not rules.module_holds:
         return
     model = state.model
-    holds_by_assignment: dict[int, list] = defaultdict(list)
-    for hold in rules.module_holds:
-        holds_by_assignment[hold.assignment_id].append((hold, frozenset(hold.days)))
     for assignment_id, scope_row in state.scope.assignments.items():
-        holds = holds_by_assignment.get(assignment_id)
-        if not holds:
-            continue
         assignment = state.assignment_by_id[assignment_id]
-        ranges: dict[int, tuple[int, int]] = {}
-        cursor = 0
-        for module in sorted(assignment.modules, key=lambda row: row.sequence):
-            ranges[module.module_id] = (cursor, cursor + module.required_minutes)
-            cursor += module.required_minutes
-        hold_ranges = [
-            (hold, days, ranges[hold.module_id]) for hold, days in holds if hold.module_id in ranges
-        ]
-        if not hold_ranges:
+        window = _hold_window_periods(snapshot, assignment, scope_row)
+        if window is None:
             continue
-        periods = sorted(
-            scope_row.periods, key=lambda row: (row.school_date, row.start_utc, row.end_utc)
+        periods, hold_ranges = window
+        residual = residual_module_ranges(assignment.modules, snapshot.executed_for(assignment_id))
+        total_capacity = residual[-1][2]
+        protected = sorted(
+            (
+                lesson
+                for lesson in snapshot.protected_lessons
+                if lesson.assignment_id == assignment_id
+            ),
+            key=_protected_order,
         )
-        if not any(
-            period.school_date in days for period in periods for _hold, days, _range in hold_ranges
-        ):
-            continue
-        base = _base_credit_minutes(snapshot, assignment_id)
-        before_period: dict[Period, Any] = {}
-        acc: Any = scope_row.prior_credit
-        for period in periods:
-            before_period[period] = acc
+        protected_index = 0
+        protected_before = 0
+        cumulative_before: Any = 0
+        for index, period in enumerate(periods):
+            order = _period_order(period)
+            while (
+                protected_index < len(protected)
+                and _protected_order(protected[protected_index]) < order
+            ):
+                protected_before += protected[protected_index].credit_minutes
+                protected_index += 1
             key = (assignment_id, period)
-            term = period.duration_minutes * state.x[key]
+            variable = state.x[key]
+            credit = period.duration_minutes * variable
             if key in state.waste:
-                term = term - state.waste[key]
-            acc = acc + term
-        for period in periods:
+                credit = credit - state.waste[key]
+            cumulative = model.NewIntVar(0, total_capacity, f"credit_{assignment_id}_{index}")
+            model.Add(cumulative == cumulative_before + credit)
+            before = scope_row.prior_credit + protected_before + cumulative_before
             applicable = [
                 (hold, module_range)
                 for hold, days, module_range in hold_ranges
                 if period.school_date in days
             ]
-            if not applicable:
-                continue
-            key = (assignment_id, period)
-            variable = state.x[key]
-            before = base + before_period[period]
-            credit = period.duration_minutes * variable
-            if key in state.waste:
-                credit = credit - state.waste[key]
-            for index, (hold, (start, end)) in enumerate(applicable):
+            for hold_index, (hold, (start, end)) in enumerate(applicable):
                 flag = model.NewBoolVar(
-                    f"hold_before_{assignment_id}_{hold.module_id}_{index}_"
+                    f"hold_before_{assignment_id}_{hold.module_id}_{hold_index}_"
                     f"{period.start_utc.isoformat()}"
                 )
                 model.Add(before + credit <= start).OnlyEnforceIf([variable, flag])
@@ -1047,6 +1106,7 @@ def _add_module_holds(state: _ScopeState) -> None:
                         model.AddImplication(variable, flag)
                 else:
                     model.Add(before >= end).OnlyEnforceIf([variable, flag.Not()])
+            cumulative_before = cumulative
 
 
 def _add_simultaneous_limits(state: _ScopeState) -> None:
@@ -2766,7 +2826,7 @@ def solve_placement(
                 for assignment_id, rows in cached.selections.items():
                     combined[assignment_id].extend(rows)
                 continue
-            estimated = _estimated_variables(scope)
+            estimated = _estimated_variables(scope, snapshot)
             if estimated > MAX_PLACEMENT_VARIABLES:
                 diagnostics.model_too_large(
                     "PLACEMENT", estimated, MAX_PLACEMENT_VARIABLES, window=scope.week

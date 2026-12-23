@@ -1386,6 +1386,7 @@ def day_rule_breaches(
     _check_lunch(snapshot, on_day, violations)
     _check_teacher_presence(snapshot, on_day, frozenset(), violations)
     _check_travel(snapshot, on_day, violations)
+    violations.extend(simultaneous_limit_violations(snapshot, on_day.lessons))
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     _check_role_capacity(snapshot, in_week, assignments, violations)
     breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)

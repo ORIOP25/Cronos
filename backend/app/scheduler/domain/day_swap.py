@@ -206,12 +206,22 @@ class _Timetable:
         }
         week = target - timedelta(days=target.weekday())
         mover_ids = {row.lesson_id for row in movers}
+        rules = self.snapshot.school_rules
+        limits = rules.simultaneous_limits if rules is not None else ()
+        mover_assignments = {row.assignment_id for row in movers}
+        limit_members = {
+            assignment_id
+            for limit in limits
+            if mover_assignments.intersection(limit.assignment_ids)
+            for assignment_id in limit.assignment_ids
+        }
         current = [
             row
             for offset in range(7)
             for row in self.staying_on.get(week + timedelta(days=offset), {}).values()
             if _teacher(row, self.assignments[row.assignment_id]) in teachers
             or classes.intersection(self.assignments[row.assignment_id].class_ids)
+            or (row.period.school_date == target and row.assignment_id in limit_members)
         ]
         published = current + [
             row for row in movers if iso_week_of(row.period.school_date) == iso_week_of(target)

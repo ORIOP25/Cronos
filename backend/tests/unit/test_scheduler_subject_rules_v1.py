@@ -39,7 +39,13 @@ from app.scheduler.domain.diagnostics import (
     unplaced_rule_sentences,
 )
 from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
-from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
+from app.scheduler.domain.projection import (
+    FutureLesson,
+    ModuleRequirement,
+    ModuleSlice,
+    UnplacedModule,
+    project_module_slices,
+)
 from app.scheduler.domain.rule_primitives import (
     AssignmentBlock,
     ClassHourRules,
@@ -58,6 +64,7 @@ from app.scheduler.domain.school_rules import (
 )
 from app.scheduler.domain.serialization import candidate_digest
 from app.scheduler.domain.subject_gate import SubjectGate
+from app.scheduler.infrastructure import class_day_repair as repair_module
 from app.scheduler.infrastructure.annual_model import QuotaDistribution, plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
@@ -65,7 +72,10 @@ from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.occurrences import _subject_rule_exclusions
 from app.scheduler.infrastructure.placement_model import (
     _AssignmentScope,
+    _build_scope_state,
+    _estimated_variables,
     _scope_cache_key,
+    _unrestricted_scope,
     _WindowScope,
     solve_placement,
 )
@@ -463,6 +473,212 @@ def _exact_with_rules(snapshot, periods):
     return outcome.candidate
 
 
+def _two_module_assignment() -> Assignment:
+    return _assignment(1, subject=10, modules=((101, 60), (102, 60)))
+
+
+def test_executed_credit_in_a_later_module_leaves_the_first_module_held():
+    assignment = _two_module_assignment()
+    periods = (_slot(0, time(9)), _slot(1, time(9)), _slot(2, time(9)))
+    executed = {1: {102: 60}}
+    held_first = replace(
+        _snapshot((assignment,), periods, executed=executed),
+        school_rules=_mod_hold_rules((day(0), day(1)), 101),
+    )
+    held_second = replace(
+        _snapshot((assignment,), periods, executed=executed),
+        school_rules=_mod_hold_rules((day(0), day(1)), 102),
+    )
+
+    for build in (_construct_with_rules, _recover_with_rules):
+        first = build(held_first, periods)
+        assert _placed_minutes(held_first, first) == 60
+        assert validate_candidate(held_first, first).valid
+        assert all(lesson.period.school_date == day(2) for lesson in first.lessons)
+        second = build(held_second, periods)
+        assert _placed_minutes(held_second, second) == 60
+        assert validate_candidate(held_second, second).valid
+        assert any(lesson.period.school_date == day(0) for lesson in second.lessons)
+
+    gate_first = SubjectGate.of(held_first)
+    gate_second = SubjectGate.of(held_second)
+    assert gate_first is not None and gate_second is not None
+    assert gate_first.refuses(assignment, periods[0]) is True
+    assert gate_second.refuses(assignment, periods[0]) is False
+
+    feasible = replace(held_second, school_rules=_mod_hold_rules((day(0),), 102))
+    outcome = solve_placement(
+        feasible, periods[:1], time_limit_seconds=10, num_workers=1, stop_at_first_complete=True
+    )
+    assert outcome.candidate is not None
+    assert validate_candidate(feasible, outcome.candidate).valid
+    blocked = replace(held_first, school_rules=_mod_hold_rules((day(0),), 101))
+    refused = solve_placement(
+        blocked, periods[:1], time_limit_seconds=10, num_workers=1, stop_at_first_complete=True
+    )
+    assert refused.candidate is None
+
+
+def test_annual_model_uses_the_residual_module_sequence_after_per_module_executed():
+    assignment = _two_module_assignment()
+    periods = tuple(_slot(offset, time(9)) for offset in (*range(5), *range(7, 12)))
+    snapshot = _snapshot((assignment,), periods, executed={1: {102: 60}})
+    held_first = replace(
+        snapshot,
+        school_rules=_mod_hold_rules(tuple(day(offset) for offset in range(5)), 101),
+    )
+    held_second = replace(
+        snapshot,
+        school_rules=_mod_hold_rules(tuple(day(offset) for offset in range(5)), 102),
+    )
+
+    first_plan = plan_annual_quotas(held_first, periods, time_limit_seconds=10)
+    second_plan = plan_annual_quotas(held_second, periods, time_limit_seconds=10)
+
+    assert first_plan.distribution is not None
+    assert second_plan.distribution is not None
+    assert (
+        sum(
+            count
+            for (owner, week, _), count in first_plan.distribution.counts.items()
+            if owner == 1 and week == 0
+        )
+        == 0
+    )
+    assert (
+        sum(
+            count
+            for (owner, week, _), count in second_plan.distribution.counts.items()
+            if owner == 1 and week == 0
+        )
+        == 1
+    )
+
+
+def test_protected_lessons_keep_their_calendar_position_in_the_residual_sequence():
+    assignment = _two_module_assignment()
+    periods = (_slot(0, time(9)), _slot(1, time(9)))
+    protected = ScheduledLesson(
+        90,
+        1,
+        periods[1],
+        100,
+        30,
+        (ModuleSlice(90, 101, 0, 30),),
+    )
+    snapshot = _snapshot(
+        (assignment,),
+        periods,
+        protected=(protected,),
+        rules=SchoolRuleSet(module_holds=(ModuleHold(1, 102, (day(0),)),)),
+    )
+    gate = SubjectGate.of(snapshot)
+    assert gate is not None
+    assert gate.refuses(assignment, periods[0]) is False
+
+
+@pytest.mark.parametrize("seed", range(1, 9))
+def test_residual_sequence_gate_matches_project_module_slices_per_module(seed):
+    draw = random.Random(seed)
+    assignment = _assignment(
+        1,
+        subject=10,
+        modules=tuple((100 + index, draw.choice((60, 120))) for index in (1, 2, 3)),
+    )
+    executed = {
+        module.module_id: draw.choice((0, module.required_minutes // 2, module.required_minutes))
+        for module in assignment.modules
+    }
+    holds = tuple(
+        ModuleHold(
+            1,
+            module.module_id,
+            tuple(sorted({day(draw.randrange(3)) for _ in range(draw.randint(0, 2))})),
+        )
+        for module in assignment.modules
+        if draw.random() < 0.7
+    )
+    periods = tuple(
+        _slot(offset, start) for offset in range(4) for start in (time(9), time(10, 10))
+    )
+    snapshot = _snapshot(
+        (assignment,),
+        periods,
+        executed={1: executed},
+        rules=SchoolRuleSet(module_holds=holds),
+    )
+    gate = SubjectGate.of(snapshot)
+    assert gate is not None
+    residual = sum(
+        module.required_minutes - executed[module.module_id] for module in assignment.modules
+    )
+    placed: list = []
+    used_credit = 0
+    for period in periods:
+        if used_credit + period.duration_minutes > residual:
+            continue
+        trial = sorted((*placed, period), key=lambda row: (row.school_date, row.start_local))
+        futures = tuple(
+            FutureLesson(
+                number,
+                row.school_date,
+                row.start_local.hour * 60 + row.start_local.minute,
+                row.duration_minutes,
+                row.duration_minutes,
+            )
+            for number, row in enumerate(trial, start=1)
+        )
+        slices = project_module_slices(
+            assignment.modules,
+            completed_minutes=executed,
+            lessons=futures,
+            require_complete=False,
+        )
+        target = len(trial)
+        modules = {row.module_id for row in slices if row.lesson_id == target}
+        expected = any(
+            hold.module_id in modules and period.school_date in hold.days for hold in holds
+        )
+        target_lesson = ScheduledLesson(
+            target,
+            1,
+            period,
+            min(assignment.eligible_room_ids),
+            period.duration_minutes,
+            tuple(row for row in slices if row.lesson_id == target),
+        )
+        codes = {
+            row.code
+            for row in lesson_violations(snapshot, target_lesson, assignments={1: assignment})
+        }
+        assert (ValidationViolationCode.MODULE_HOLD in codes) is expected
+        assert gate.refuses(assignment, period) is expected
+        if not expected:
+            gate.add(1, period)
+            placed.append(period)
+            used_credit += period.duration_minutes
+
+
+def test_hold_model_uses_cumulative_variables_and_counts_them():
+    assignment = _two_module_assignment()
+    periods = tuple(_slot(offset, time(9)) for offset in range(5))
+    plain = _snapshot((assignment,), periods)
+    held = replace(plain, school_rules=_mod_hold_rules((day(0),), 101))
+    plain_scope = _unrestricted_scope(plain, periods)
+    held_scope = _unrestricted_scope(held, periods)
+
+    plain_state = _build_scope_state(plain, plain_scope)
+    held_state = _build_scope_state(held, held_scope)
+
+    assert len(held_state.model.Proto().variables) > len(plain_state.model.Proto().variables)
+    plain_estimate = _estimated_variables(plain_scope)
+    assert _estimated_variables(plain_scope, plain) == plain_estimate
+    assert _estimated_variables(held_scope, held) >= plain_estimate + len(periods)
+    assert _estimated_variables(plain_scope, replace(plain, school_rules=SchoolRuleSet())) == (
+        plain_estimate
+    )
+
+
 def test_f4_r14_constructors_and_exact_model_keep_the_module_hold():
     assignment = _three_module_assignment()
     periods = (
@@ -728,6 +944,71 @@ def _slice_lesson(lesson_id, assignment, when, module_id, offset=0):
         60,
         (ModuleSlice(lesson_id, module_id, offset, 60),),
     )
+
+
+def test_repair_releases_only_the_lesson_the_hold_refuses_after_a_release(monkeypatch):
+    monkeypatch.setattr(repair_module._Repair, "absorb", lambda self: False)
+    assignment = _assignment(
+        1,
+        classes=(10,),
+        teacher=1,
+        subject=10,
+        modules=((101, 60), (102, 60), (103, 600)),
+        rooms=frozenset({100}),
+    )
+    offsets = (1, 2, 4, 5, 7, 8, 9, 11, 12, 14)
+    samplings = ((0, time(9)), (0, time(13))) + tuple((offset, time(9)) for offset in offsets)
+    lesson_periods = tuple(_slot(offset, start) for offset, start in samplings)
+    assert len(lesson_periods) == 12
+    periods = tuple(
+        _slot(offset, time(hour)) for offset in (0, *offsets) for hour in (9, 10, 11, 12, 13)
+    )
+    futures = tuple(
+        FutureLesson(
+            number,
+            period.school_date,
+            period.start_local.hour * 60 + period.start_local.minute,
+            period.duration_minutes,
+            60,
+        )
+        for number, period in enumerate(lesson_periods, start=1)
+    )
+    slices = project_module_slices(assignment.modules, completed_minutes={}, lessons=futures)
+    by_lesson: dict[int, list] = defaultdict(list)
+    for row in slices:
+        by_lesson[row.lesson_id].append(row)
+    candidate = CandidateSchedule(
+        tuple(
+            ScheduledLesson(number, 1, period, 100, 60, tuple(by_lesson[number]))
+            for number, period in enumerate(lesson_periods, start=1)
+        )
+    )
+    unavailable = tuple(
+        Unavailability(UnavailableResource.TEACHER, 1, row)
+        for row in periods
+        if row not in lesson_periods
+    )
+    snapshot = _snapshot(
+        (assignment,),
+        periods,
+        unavailable=unavailable,
+        rules=SchoolRuleSet(
+            class_hours=ClassHourRules(lunch_turns=((None, ((600, 780),)),)),
+            module_holds=(ModuleHold(1, 102, (day(1), day(4))),),
+        ),
+    )
+
+    result = repair_class_days(
+        snapshot, periods, candidate, weights=PriorityWeights(dict(DEFAULT_LEVELS))
+    )
+
+    kept = {row.period for row in result.lessons}
+    assert validate_candidate(snapshot, result).valid
+    assert lesson_periods[1] not in kept
+    assert lesson_periods[2] not in kept
+    assert lesson_periods[4] in kept
+    assert _held_slice_minutes(result, 102, (day(1), day(4))) == 0
+    assert kept == {lesson_periods[0], *lesson_periods[3:]}
 
 
 def test_class_day_compaction_keeps_the_simultaneous_limit():
