@@ -235,6 +235,24 @@ def _check_unavailable(rule: SchoolRule) -> None:
     _require(teachers or not rule.ids(TargetKind.CLASS, TargetRole.EXCEPT), "TARGET_NOT_ALLOWED")
 
 
+def _check_no_lessons(rule: SchoolRule) -> None:
+    if not rule.ids(TargetKind.MODULE):
+        return
+    _require(len(rule.ids(TargetKind.SUBJECT)) == 1, "TARGET_TOO_MANY")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
+def _check_subject_window(rule: SchoolRule) -> None:
+    _require(rule.start_time is not None and rule.end_time is not None, "TIME_RANGE_INVALID")
+    _require(not rule.dates and rule.repeat_weeks == 1, "WHEN_NOT_ALLOWED")
+
+
+def _check_max_simultaneous(rule: SchoolRule) -> None:
+    maximum = rule.params.get("max_teachers")
+    _require(type(maximum) is int and 1 <= maximum <= 50, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
 def _iso_date(value: object) -> date | None:
     """The canonical YYYY-MM-DD text only, read by the same parser vigency uses."""
     try:
@@ -349,11 +367,27 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
     RuleKind.NO_LESSONS: _KindSpec(
         targets={
             (TargetKind.SUBJECT, _INCLUDE): _AT_LEAST_ONE,
+            (TargetKind.MODULE, _INCLUDE): _ANY,
             (TargetKind.CLASS, _INCLUDE): _ANY,
             (TargetKind.CLASS, _EXCEPT): _ANY,
             (TargetKind.TEACHER, _INCLUDE): _ANY,
             (TargetKind.BUILDING, _INCLUDE): _ANY,
         },
+        check=_check_no_lessons,
+    ),
+    RuleKind.SUBJECT_WINDOW: _KindSpec(
+        targets={
+            (TargetKind.SUBJECT, _INCLUDE): _AT_LEAST_ONE,
+            (TargetKind.CLASS, _INCLUDE): _ANY,
+            (TargetKind.CLASS, _EXCEPT): _ANY,
+            (TargetKind.BUILDING, _INCLUDE): _ANY,
+        },
+        check=_check_subject_window,
+    ),
+    RuleKind.MAX_SIMULTANEOUS: _KindSpec(
+        targets={(TargetKind.SUBJECT, _INCLUDE): _AT_LEAST_ONE},
+        check=_check_max_simultaneous,
+        params=frozenset({"max_teachers"}),
     ),
     RuleKind.BLOCK_EXCEPTION: _KindSpec(
         targets={
@@ -693,10 +727,31 @@ def _unavailable_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int
 
 def _no_lessons_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
     subjects = _join(_names(rule, names, TargetKind.SUBJECT))
+    modules = _names(rule, names, TargetKind.MODULE)
+    module = f", módulo {_join(modules)}" if modules else ""
     teachers = _names(rule, names, TargetKind.TEACHER)
     teacher = f" com {_join(teachers)}" if teachers else ""
     scope = _class_scope(rule, names)
-    return f"Não há aulas de {subjects}{teacher}{scope} {_when_text(rule, names)}"
+    return f"Não há aulas de {subjects}{module}{teacher}{scope} {_when_text(rule, names)}"
+
+
+def _subject_window_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    subjects = _join(_names(rule, names, TargetKind.SUBJECT))
+    when = ", ".join([*_time_part(rule), *_when_parts(rule), *_building_part(rule, names)])
+    return f"Só há aulas de {subjects}{_class_scope(rule, names)} {when}"
+
+
+def _max_simultaneous_sentence(
+    rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]
+) -> str:
+    subjects = _join(_names(rule, names, TargetKind.SUBJECT))
+    maximum = rule.params["max_teachers"]
+    noun = "professor" if maximum == 1 else "professores"
+    verb = "dá" if maximum == 1 else "dão"
+    return (
+        f"No máximo {maximum} {noun} de {subjects} {verb} aulas ao mesmo tempo "
+        f"{_when_text(rule, names)}"
+    )
 
 
 def _swap_day_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
@@ -765,6 +820,8 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
     RuleKind.UNAVAILABLE: _unavailable_sentence,
     RuleKind.SWAP_DAY: _swap_day_sentence,
     RuleKind.NO_LESSONS: _no_lessons_sentence,
+    RuleKind.SUBJECT_WINDOW: _subject_window_sentence,
+    RuleKind.MAX_SIMULTANEOUS: _max_simultaneous_sentence,
     RuleKind.TEACHER_HOURS: _teacher_hours_sentence,
     RuleKind.TEACHER_DAYS: _teacher_days_sentence,
     RuleKind.ROLE_MARGIN: _role_margin_sentence,
@@ -776,6 +833,8 @@ _KIND_LABELS = {
     RuleKind.UNAVAILABLE: "não disponível",
     RuleKind.SWAP_DAY: "troca de dia",
     RuleKind.NO_LESSONS: "sem aulas",
+    RuleKind.SUBJECT_WINDOW: "horas da disciplina",
+    RuleKind.MAX_SIMULTANEOUS: "máximo em simultâneo",
     RuleKind.TEACHER_HOURS: "horas por semana",
     RuleKind.TEACHER_DAYS: "dias por semana",
     RuleKind.ROLE_MARGIN: "margem dos cargos",
@@ -785,6 +844,7 @@ _TARGET_NOUNS = {
     TargetKind.TEACHER: ("o professor", "os professores"),
     TargetKind.CLASS: ("a turma", "as turmas"),
     TargetKind.SUBJECT: ("a disciplina", "as disciplinas"),
+    TargetKind.MODULE: ("o módulo", "os módulos"),
 }
 
 

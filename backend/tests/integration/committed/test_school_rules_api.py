@@ -14,7 +14,11 @@ from sqlalchemy import delete, event, func, select
 from app import models
 from app.config import settings
 from app.scheduler.domain.candidate import SchedulingStrategy
-from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonV1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    SchedulerLessonSliceV1,
+    SchedulerLessonV1,
+)
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from app.scheduler.infrastructure.snapshot import load_snapshot
@@ -248,6 +252,131 @@ async def test_teacher_limit_rules_created_through_the_api_reach_the_snapshot(
     assert {(row.teacher_id, row.percent) for row in rules.role_margins} == {(teacher_id, 100)}
 
 
+async def test_subject_window_module_hold_and_simultaneous_rules_reach_the_snapshot(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "subject_rules")
+    subject = ("subject", seed.subject.id)
+    window = await _create(
+        async_client,
+        headers,
+        subject,
+        kind="SUBJECT_WINDOW",
+        start_time="14:00:00",
+        end_time="18:00:00",
+        weekdays=[1],
+        starts_on="2030-09-09",
+        ends_on="2030-09-10",
+    )
+    hold = await _create(
+        async_client,
+        headers,
+        subject,
+        ("module", seed.module.id),
+        kind="NO_LESSONS",
+        dates=["2030-09-09"],
+    )
+    limit = await _create(
+        async_client,
+        headers,
+        subject,
+        kind="MAX_SIMULTANEOUS",
+        params={"max_teachers": 2},
+        dates=["2030-09-09"],
+    )
+
+    assert (window["kind"], hold["kind"], limit["kind"]) == (
+        "SUBJECT_WINDOW",
+        "NO_LESSONS",
+        "MAX_SIMULTANEOUS",
+    )
+    assert hold["sentence"] == ("Não há aulas de Subject, módulo Module no dia 09/09/2030")
+    assert limit["sentence"] == (
+        "No máximo 2 professores de Subject dão aulas ao mesmo tempo no dia 09/09/2030"
+    )
+    rules = (
+        await load_snapshot(
+            db_session,
+            seed.organization.id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2030, 9, 1, tzinfo=UTC),
+            school_year_id=seed.year.id,
+        )
+    ).snapshot.school_rules
+
+    assert rules is not None
+    assignment_id = seed.assignment.id
+    assert {(row.assignment_id, row.module_id, row.days) for row in rules.module_holds} == {
+        (assignment_id, seed.module.id, (date(2030, 9, 9),))
+    }
+    assert {(row.assignment_ids, row.days, row.maximum) for row in rules.simultaneous_limits} == {
+        ((assignment_id,), (date(2030, 9, 9),), 2)
+    }
+    assert any(
+        row.assignment_id == assignment_id and row.period.school_date == date(2030, 9, 10)
+        for row in rules.assignment_blocks
+    )
+
+    other_subject = models.Subject(
+        name="Outra",
+        organization_id=seed.organization.id,
+        room_type_id=seed.subject.room_type_id,
+    )
+    db_session.add(other_subject)
+    await db_session.flush()
+    other_module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=other_subject.id,
+        name="Outro módulo",
+        required_minutes=100,
+        order=0,
+    )
+    db_session.add(other_module)
+    await db_session.commit()
+    wrong = await async_client.post(
+        API,
+        headers=headers,
+        json=_payload(
+            subject,
+            ("module", other_module.id),
+            kind="NO_LESSONS",
+            dates=["2030-09-09"],
+        ),
+    )
+    assert wrong.status_code == 422
+    assert wrong.json()["detail"]["code"] == "SCHOOL_RULE_PARAM_INVALID"
+
+
+async def test_the_preview_of_a_module_hold_releases_future_lessons_of_that_module(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "module_hold_preview")
+    version = await add_version(db_session, seed)
+    lesson = await _lesson(db_session, seed, version, MONDAY, time(9, 0))
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            module_id=seed.module.id,
+            offset_minutes=0,
+            minutes=50,
+        )
+    )
+    await db_session.commit()
+    body = _payload(
+        ("subject", seed.subject.id),
+        ("module", seed.module.id),
+        kind="NO_LESSONS",
+        dates=[MONDAY.isoformat()],
+    )
+
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["affected_lessons"] == 1
+
+
 async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_client, db_session):
     seed, headers = await _school(db_session, "codes")
     teacher = ("teacher", seed.assignment.teacher_id)
@@ -256,7 +385,7 @@ async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_clien
         response = await async_client.post(API, headers=headers, json=payload)
         return response.status_code, response.json()["detail"]["code"]
 
-    limit = _payload(teacher, kind="MAX_SIMULTANEOUS", params={"max_lessons": 1})
+    limit = _payload(teacher, kind="BALANCE_CLASSES", params={"max_lessons": 1})
     assert await code(limit) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
     assert await code(_payload(teacher, start_time="10:00:00", end_time="09:00:00")) == (
         422,

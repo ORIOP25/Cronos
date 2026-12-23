@@ -20,6 +20,7 @@ from app.scheduler.domain.school_rules import (
     effective_status,
     in_force_on,
     rule_conflicts,
+    rule_sentence,
     state_on,
     validate_rule,
 )
@@ -32,6 +33,8 @@ CLASS_B = RuleTarget(TargetKind.CLASS, 2)
 BUILDING_1 = RuleTarget(TargetKind.BUILDING, 1)
 BUILDING_2 = RuleTarget(TargetKind.BUILDING, 2)
 SUBJECT = RuleTarget(TargetKind.SUBJECT, 3)
+SUBJECT_9 = RuleTarget(TargetKind.SUBJECT, 9)
+MODULE = RuleTarget(TargetKind.MODULE, 5)
 
 
 def _hour(start: str, end: str) -> tuple[time, time]:
@@ -169,7 +172,23 @@ VALID_SWAP = {"from_date": "2027-01-04", "to_date": "2027-01-05"}
         _rule(targets=(TEACHER_A, RuleTarget(TargetKind.CLASS, 2, TargetRole.EXCEPT), BUILDING_1)),
         _rule(RuleKind.SWAP_DAY, (TEACHER_A, BUILDING_1), params=VALID_SWAP),
         _rule(RuleKind.NO_LESSONS, (SUBJECT, CLASS_B, TEACHER_A, BUILDING_1)),
+        _rule(RuleKind.NO_LESSONS, (SUBJECT, MODULE), dates=(MONDAY,)),
         _rule(RuleKind.TEACHER_HOURS, (TEACHER_A, CLASS_B), params=VALID_HOURS),
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            (SUBJECT, CLASS_B, BUILDING_1),
+            start_time=time(14),
+            end_time=time(18),
+            weekdays=(1, 4),
+            starts_on=MONDAY,
+            ends_on=_day(4),
+        ),
+        _rule(
+            RuleKind.MAX_SIMULTANEOUS,
+            (SUBJECT, SUBJECT_9),
+            params={"max_teachers": 2},
+            dates=(MONDAY,),
+        ),
     ],
 )
 def test_supported_rules_are_accepted(rule):
@@ -219,7 +238,98 @@ def test_supported_rules_are_accepted(rule):
         ),
         (_rule(RuleKind.NO_LESSONS, (TEACHER_A,)), "TARGET_REQUIRED"),
         (
-            _rule(RuleKind.NO_LESSONS, (SUBJECT, RuleTarget(TargetKind.MODULE, 5))),
+            _rule(RuleKind.NO_LESSONS, (SUBJECT, SUBJECT_9, MODULE)),
+            "TARGET_TOO_MANY",
+        ),
+        (
+            _rule(
+                RuleKind.NO_LESSONS,
+                (SUBJECT, MODULE),
+                start_time=time(9),
+                end_time=time(10),
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.SUBJECT_WINDOW, (SUBJECT,)),
+            "TIME_RANGE_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.SUBJECT_WINDOW,
+                (SUBJECT,),
+                start_time=time(14),
+                end_time=time(18),
+                dates=(MONDAY,),
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.SUBJECT_WINDOW,
+                (SUBJECT,),
+                start_time=time(14),
+                end_time=time(18),
+                repeat_weeks=2,
+                repeat_anchor=MONDAY,
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.SUBJECT_WINDOW,
+                (SUBJECT, TEACHER_A),
+                start_time=time(14),
+                end_time=time(18),
+            ),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.SUBJECT_WINDOW,
+                (SUBJECT,),
+                start_time=time(14),
+                end_time=time(18),
+                params={"x": 1},
+            ),
+            "PARAM_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.SUBJECT_WINDOW, (CLASS_B,), start_time=time(14), end_time=time(18)),
+            "TARGET_REQUIRED",
+        ),
+        (
+            _rule(RuleKind.MAX_SIMULTANEOUS, (SUBJECT,)),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.MAX_SIMULTANEOUS, (SUBJECT,), params={"max_teachers": 0}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.MAX_SIMULTANEOUS, (SUBJECT,), params={"max_teachers": 51}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.MAX_SIMULTANEOUS, (SUBJECT,), params={"max_teachers": True}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.MAX_SIMULTANEOUS,
+                (SUBJECT,),
+                params={"max_teachers": 2},
+                start_time=time(9),
+                end_time=time(10),
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.MAX_SIMULTANEOUS,
+                (SUBJECT, TEACHER_A),
+                params={"max_teachers": 2},
+            ),
             "TARGET_NOT_ALLOWED",
         ),
         (_rule(RuleKind.TEACHER_HOURS, params={}), "PARAM_INVALID"),
@@ -265,6 +375,42 @@ def test_schema_delegates_validation_to_the_domain():
     with pytest.raises(ValueError) as error:
         schemas.SchoolRuleUpdate(kind="UNAVAILABLE", targets=[{"kind": "building", "id": 1}])
     assert error.value.errors()[0]["ctx"]["error"].code == "TARGET_REQUIRED"
+
+
+def test_new_rule_kinds_have_portuguese_sentences():
+    names = {
+        (TargetKind.SUBJECT, 3): "Matemática",
+        (TargetKind.CLASS, 2): "B",
+        (TargetKind.BUILDING, 1): "Central",
+        (TargetKind.MODULE, 5): "Módulo B",
+    }
+    window = _rule(
+        RuleKind.SUBJECT_WINDOW,
+        (SUBJECT, CLASS_B, BUILDING_1),
+        start_time=time(14),
+        end_time=time(18),
+        weekdays=(1,),
+        starts_on=MONDAY,
+        ends_on=_day(4),
+    )
+    module = _rule(RuleKind.NO_LESSONS, (SUBJECT, MODULE), dates=(MONDAY,))
+    simultaneous = _rule(
+        RuleKind.MAX_SIMULTANEOUS,
+        (SUBJECT,),
+        params={"max_teachers": 2},
+        dates=(MONDAY,),
+    )
+
+    assert rule_sentence(window, names) == (
+        "Só há aulas de Matemática na turma B das 14:00 às 18:00, "
+        "de 04/01/2027 a 08/01/2027, às terças-feiras, no edifício Central"
+    )
+    assert rule_sentence(module, names) == (
+        "Não há aulas de Matemática, módulo Módulo B no dia 04/01/2027"
+    )
+    assert rule_sentence(simultaneous, names) == (
+        "No máximo 2 professores de Matemática dão aulas ao mesmo tempo no dia 04/01/2027"
+    )
 
 
 def test_read_schema_carries_effective_status_and_state():

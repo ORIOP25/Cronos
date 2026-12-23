@@ -28,8 +28,10 @@ from app.scheduler.domain.day_swap import DaySwap
 from app.scheduler.domain.rule_primitives import (
     AssignmentBlock,
     ClassHourRules,
+    ModuleHold,
     RoleMarginDay,
     SchoolRuleSet,
+    SimultaneousLimit,
     TeacherWeekLimit,
 )
 from app.scheduler.domain.school_rules import (
@@ -103,6 +105,9 @@ class _Sink:
     limits: list[TeacherWeekLimit] = field(default_factory=list)
     margins: list[RoleMarginDay] = field(default_factory=list)
     exceptions: list[BlockException] = field(default_factory=list)
+    windows: list[SchoolRule] = field(default_factory=list)
+    module_holds: list[ModuleHold] = field(default_factory=list)
+    simultaneous_limits: list[SimultaneousLimit] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
@@ -377,6 +382,31 @@ def _translate_no_lessons(
 ) -> None:
     subjects = rule.ids(TargetKind.SUBJECT)
     teachers = rule.ids(TargetKind.TEACHER)
+    modules = rule.ids(TargetKind.MODULE)
+    if modules:
+        sentence = _sentence_of(rule, scope)
+        buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
+        for assignment in scope.assignments:
+            if assignment.subject_id not in subjects:
+                continue
+            if teachers and assignment.teacher_id not in teachers:
+                continue
+            class_ids = _reached_classes(rule, assignment.class_ids)
+            if not class_ids:
+                continue
+            hold_days = tuple(
+                day
+                for day in days
+                if not buildings
+                or any(scope.building_on(class_id, day) in buildings for class_id in class_ids)
+            )
+            if not hold_days:
+                continue
+            for module_id in sorted(modules):
+                sink.module_holds.append(
+                    ModuleHold(assignment.assignment_id, module_id, hold_days, rule.id, sentence)
+                )
+        return
     _block_assignments(
         rule,
         scope,
@@ -387,6 +417,113 @@ def _translate_no_lessons(
             if row.subject_id in subjects and (not teachers or row.teacher_id in teachers)
         ),
         sink,
+    )
+
+
+def _window_covers(rule: SchoolRule, day: date) -> bool:
+    if effective_status(rule) is not RuleStatus.ACTIVE:
+        return False
+    if rule.starts_on and day < rule.starts_on:
+        return False
+    return not (rule.ends_on and day > rule.ends_on)
+
+
+def _clock_period(day: date, start: time, end: time, timezone_name: str) -> Period:
+    zone = ZoneInfo(timezone_name)
+    return normalize_period(
+        day,
+        _existing_time(day, start, zone, -1),
+        _existing_time(day, end, zone, 1),
+        timezone_name,
+    )
+
+
+def _merged_hours(rules: Sequence[SchoolRule]) -> list[tuple[time, time]]:
+    merged: list[tuple[time, time]] = []
+    for start, end in sorted((rule.start_time, rule.end_time) for rule in rules):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _day_gaps(hours: Sequence[tuple[time, time]]) -> list[tuple[time, time]]:
+    first, last = time(0, 0), time(23, 59)
+    if not hours:
+        return [(first, last)]
+    gaps = []
+    if first < hours[0][0]:
+        gaps.append((first, hours[0][0]))
+    for (_start, previous_end), (next_start, _end) in zip(hours, hours[1:], strict=False):
+        if previous_end < next_start:
+            gaps.append((previous_end, next_start))
+    if hours[-1][1] < last:
+        gaps.append((hours[-1][1], last))
+    return gaps
+
+
+def _translate_subject_window(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    sink.windows.append(rule)
+
+
+def _resolve_subject_windows(scope: RuleScope, sink: _Sink) -> None:
+    if not sink.windows:
+        return
+    window_rules = sorted(sink.windows, key=lambda row: row.id or 0)
+    for assignment in scope.assignments:
+        for day in scope.dates:
+            reaching = []
+            for rule in window_rules:
+                if assignment.subject_id not in rule.ids(TargetKind.SUBJECT):
+                    continue
+                class_ids = _reached_classes(rule, assignment.class_ids)
+                if not class_ids:
+                    continue
+                buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
+                if buildings and not any(
+                    scope.building_on(class_id, day) in buildings for class_id in class_ids
+                ):
+                    continue
+                if _window_covers(rule, day):
+                    reaching.append(rule)
+            if not reaching:
+                continue
+            allowed = _merged_hours(
+                [
+                    rule
+                    for rule in reaching
+                    if in_force_on(rule, day) and rule.start_time and rule.end_time
+                ]
+            )
+            ids = [rule.id for rule in reaching if rule.id is not None]
+            rule_id = min(ids) if ids else None
+            for start, end in _day_gaps(allowed):
+                sink.blocks.append(
+                    AssignmentBlock(
+                        assignment.assignment_id,
+                        _clock_period(day, start, end, scope.timezone_name),
+                        rule_id,
+                    )
+                )
+
+
+def _translate_max_simultaneous(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    subjects = rule.ids(TargetKind.SUBJECT)
+    sink.simultaneous_limits.append(
+        SimultaneousLimit(
+            tuple(
+                sorted(row.assignment_id for row in scope.assignments if row.subject_id in subjects)
+            ),
+            tuple(days),
+            rule.params["max_teachers"],
+            rule.id,
+            _sentence_of(rule, scope),
+        )
     )
 
 
@@ -494,6 +631,8 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.UNAVAILABLE: _translate_unavailable,
     RuleKind.SWAP_DAY: _translate_swap_day,
     RuleKind.NO_LESSONS: _translate_no_lessons,
+    RuleKind.SUBJECT_WINDOW: _translate_subject_window,
+    RuleKind.MAX_SIMULTANEOUS: _translate_max_simultaneous,
     RuleKind.BLOCK_EXCEPTION: _translate_block_exception,
     RuleKind.TEACHER_HOURS: _translate_teacher_hours,
     RuleKind.TEACHER_DAYS: _translate_teacher_days,
@@ -506,9 +645,10 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
     sink = _Sink()
     for rule in rules:
         days = [day for day in scope.dates if in_force_on(rule, day)]
-        # A margin averages the whole week, so it also reads days outside the scope.
-        if days or rule.kind is RuleKind.ROLE_MARGIN:
+        # A margin averages the whole week; a window restricts even days off its weekdays.
+        if days or rule.kind in (RuleKind.ROLE_MARGIN, RuleKind.SUBJECT_WINDOW):
             TRANSLATORS[rule.kind](rule, scope, days, sink)
+    _resolve_subject_windows(scope, sink)
     unavailable = sorted(
         set(sink.unavailable),
         key=lambda row: (
@@ -526,6 +666,8 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
             sink.limits,
             sink.margins,
             BlockRules(scope.block_shapes, tuple(sink.exceptions)) if scope.block_shapes else None,
+            sink.module_holds,
+            sink.simultaneous_limits,
         ),
         sink.swapped_days,
         tuple(sink.swaps),

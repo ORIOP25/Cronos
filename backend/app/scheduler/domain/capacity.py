@@ -192,13 +192,14 @@ def is_released_from_window(
     class_blocked_dates: Mapping[int, frozenset[date]],
     unavailable: Iterable[Unavailability],
     school_rules: SchoolRuleSet | None = None,
+    module_ids: Iterable[int] | None = None,
 ) -> bool:
     """A future published lesson inside the window that the configuration rules out.
 
     The window keeps a published lesson in place, but it only forbids new lessons.
     A lesson on a school or class closure, overlapping a hard unavailability of its
-    teacher, one of its classes or its room, or blocked by a school rule, cannot
-    stay, so it is released.
+    teacher, one of its classes or its room, blocked by a school rule or carrying
+    credit of a held module, cannot stay, so it is released.
     """
     school_date = lesson.period.school_date
     if lesson.period.start_utc <= now_utc or school_date not in protected_dates:
@@ -209,6 +210,13 @@ def is_released_from_window(
     ):
         return True
     if school_rules and school_rules.blocks(assignment.assignment_id, lesson.period):
+        return True
+    if module_ids is None:
+        module_ids = tuple(slice_.module_id for slice_ in lesson.slices)
+    if school_rules and any(
+        school_rules.module_held(assignment.assignment_id, module_id, school_date)
+        for module_id in module_ids
+    ):
         return True
     resources = {
         (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),

@@ -338,11 +338,18 @@ async def load_snapshot(
         role_margin_percent,
     ) = await _load_grid_settings(db, organization_id)
     school_rules = await load_school_rules(db, organization_id)
-    # Only the teacher week limits are named back to the school by the engine.
+    # Only the rules the engine reports back to the school need their names.
     named = [
         rule
         for rule in school_rules
-        if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
+        if rule.kind
+        in (
+            RuleKind.TEACHER_HOURS,
+            RuleKind.TEACHER_DAYS,
+            RuleKind.NO_LESSONS,
+            RuleKind.SUBJECT_WINDOW,
+            RuleKind.MAX_SIMULTANEOUS,
+        )
     ]
     lengths = Counter(
         period.duration_minutes for rows in calendar.periods_by_date.values() for period in rows

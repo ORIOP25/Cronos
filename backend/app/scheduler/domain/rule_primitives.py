@@ -38,6 +38,46 @@ def _key(block: AssignmentBlock) -> tuple:
 
 
 @dataclass(frozen=True)
+class ModuleHold:
+    """One assignment cannot earn credit of ``module_id`` on ``days``.
+
+    ``rule_id`` and ``sentence`` name the rule for diagnostics only.
+    """
+
+    assignment_id: int
+    module_id: int
+    days: tuple[date, ...]
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+
+
+def _hold_key(hold: ModuleHold) -> tuple:
+    return (hold.assignment_id, hold.module_id, hold.days)
+
+
+@dataclass(frozen=True)
+class SimultaneousLimit:
+    """At most ``maximum`` lessons of ``assignment_ids`` share an instant on ``days``."""
+
+    assignment_ids: tuple[int, ...]
+    days: tuple[date, ...]
+    maximum: int
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "assignment_ids", tuple(sorted(set(self.assignment_ids))))
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+
+
+def _simultaneous_key(limit: SimultaneousLimit) -> tuple:
+    return (limit.assignment_ids, limit.days, limit.maximum)
+
+
+@dataclass(frozen=True)
 class ClassHourRules:
     """The school's class hours (W07, W09). ``None`` means the rule is off.
 
@@ -152,6 +192,8 @@ class SchoolRuleSet:
     teacher_limits: tuple[TeacherWeekLimit, ...] = ()
     role_margins: tuple[RoleMarginDay, ...] = ()
     block_rules: BlockRules | None = None
+    module_holds: tuple[ModuleHold, ...] = ()
+    simultaneous_limits: tuple[SimultaneousLimit, ...] = ()
 
     def __post_init__(self) -> None:
         limits: dict[str, TeacherWeekLimit] = {}
@@ -179,6 +221,22 @@ class SchoolRuleSet:
             days.setdefault((block.assignment_id, block.period.school_date), []).append(block)
         object.__setattr__(self, "assignment_blocks", tuple(unique.values()))
         object.__setattr__(self, "_days", days)
+        holds: dict[tuple, ModuleHold] = {}
+        for hold in sorted(self.module_holds, key=lambda row: (_hold_key(row), row.rule_id or 0)):
+            holds.setdefault(_hold_key(hold), hold)
+        held: dict[tuple[int, date], list[ModuleHold]] = {}
+        for hold in holds.values():
+            for held_day in hold.days:
+                held.setdefault((hold.assignment_id, held_day), []).append(hold)
+        object.__setattr__(self, "module_holds", tuple(holds.values()))
+        object.__setattr__(self, "_module_holds", held)
+        simultaneous: dict[tuple, SimultaneousLimit] = {}
+        for limit in sorted(
+            self.simultaneous_limits,
+            key=lambda row: (_simultaneous_key(row), row.rule_id or 0),
+        ):
+            simultaneous.setdefault(_simultaneous_key(limit), limit)
+        object.__setattr__(self, "simultaneous_limits", tuple(simultaneous.values()))
 
     @classmethod
     def of(
@@ -188,19 +246,30 @@ class SchoolRuleSet:
         teacher_limits: Iterable[TeacherWeekLimit] = (),
         role_margins: Iterable[RoleMarginDay] = (),
         block_rules: BlockRules | None = None,
+        module_holds: Iterable[ModuleHold] = (),
+        simultaneous_limits: Iterable[SimultaneousLimit] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
         limits, margins = tuple(teacher_limits), tuple(role_margins)
-        if not (blocks or hours or limits or margins or block_rules):
+        holds, simultaneous = tuple(module_holds), tuple(simultaneous_limits)
+        if not (blocks or hours or limits or margins or block_rules or holds or simultaneous):
             return None
-        return cls(blocks, hours, limits, margins, block_rules)
+        return cls(blocks, hours, limits, margins, block_rules, holds, simultaneous)
 
     def blocks(self, assignment_id: int, period: Period) -> bool:
         return any(
             row.period.overlaps(period)
             for row in self._days.get((assignment_id, period.school_date), ())
+        )
+
+    def module_holds_on(self, assignment_id: int, day: date) -> tuple[ModuleHold, ...]:
+        return tuple(self._module_holds.get((assignment_id, day), ()))
+
+    def module_held(self, assignment_id: int, module_id: int, day: date) -> bool:
+        return any(
+            hold.module_id == module_id for hold in self._module_holds.get((assignment_id, day), ())
         )
 
     def margin_percent(
@@ -236,6 +305,16 @@ class SchoolRuleSet:
             ]
         if self.block_rules:
             data["block_rules"] = self.block_rules.to_dict()
+        if self.module_holds:
+            data["module_holds"] = [
+                [row.assignment_id, row.module_id, [day.isoformat() for day in row.days]]
+                for row in self.module_holds
+            ]
+        if self.simultaneous_limits:
+            data["simultaneous_limits"] = [
+                [list(row.assignment_ids), [day.isoformat() for day in row.days], row.maximum]
+                for row in self.simultaneous_limits
+            ]
         return data
 
     @classmethod
@@ -273,12 +352,30 @@ class SchoolRuleSet:
             for teacher_id, day, percent in data.get("role_margins", ())
         )
         shapes = data.get("block_rules")
+        holds = (
+            ModuleHold(
+                assignment_id,
+                module_id,
+                tuple(date.fromisoformat(day) for day in days),
+            )
+            for assignment_id, module_id, days in data.get("module_holds", ())
+        )
+        simultaneous = (
+            SimultaneousLimit(
+                tuple(assignment_ids),
+                tuple(date.fromisoformat(day) for day in days),
+                maximum,
+            )
+            for assignment_ids, days, maximum in data.get("simultaneous_limits", ())
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
             limits,
             margins,
             BlockRules.from_dict(shapes) if shapes else None,
+            holds,
+            simultaneous,
         )
 
     def cache_text(self) -> str:
@@ -298,4 +395,8 @@ class SchoolRuleSet:
             text += f"|{data.get('teacher_limits')}|{data.get('role_margins')}"
         if self.block_rules:
             text += f"|{self.block_rules.to_dict()}"
+        if self.module_holds:
+            text += f"|{self.to_dict().get('module_holds')}"
+        if self.simultaneous_limits:
+            text += f"|{self.to_dict().get('simultaneous_limits')}"
         return hashlib.sha256(text.encode()).hexdigest()

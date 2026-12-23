@@ -1,0 +1,943 @@
+"""Phase 4 S13a: subject windows, module holds and simultaneous limits.
+
+Risk scenarios F4-R14, R23, R33, R42 and R44, plus a seeded brute force
+comparison of the hold and concurrency gates against recomputation from scratch.
+"""
+
+from __future__ import annotations
+
+import random
+from collections import defaultdict
+from dataclasses import replace
+from datetime import date, time, timedelta
+
+import pytest
+
+from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import (
+    Assignment,
+    CandidateSchedule,
+    GridSlot,
+    PlanningSnapshot,
+    ScheduledLesson,
+    SchedulingStrategy,
+    Unavailability,
+    UnavailableResource,
+)
+from app.scheduler.domain.candidate_validation import (
+    ValidationViolationCode,
+    lesson_violations,
+    simultaneous_limit_violations,
+    validate_candidate,
+)
+from app.scheduler.domain.capacity import is_released_from_window
+from app.scheduler.domain.diagnostics import (
+    DiagnosisCode,
+    unplaced_cause_map,
+    unplaced_rule_sentences,
+)
+from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
+from app.scheduler.domain.rule_primitives import (
+    AssignmentBlock,
+    ModuleHold,
+    RoleMarginDay,
+    SchoolRuleSet,
+    SimultaneousLimit,
+    TeacherWeekLimit,
+)
+from app.scheduler.domain.school_rules import (
+    RuleKind,
+    RuleTarget,
+    SchoolRule,
+    TargetKind,
+    rule_sentence,
+)
+from app.scheduler.domain.subject_gate import SubjectGate
+from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
+
+TZ = "Europe/Lisbon"
+ORIGIN = date(2026, 9, 21)  # Monday
+B1, B2 = 1, 2
+B1_STARTS = (time(9, 0), time(10, 10), time(14, 0))
+B2_STARTS = (time(8, 30), time(9, 40), time(14, 30))
+
+
+def day(offset: int) -> date:
+    return ORIGIN + timedelta(days=offset)
+
+
+def _slot(offset: int, start: time, building: int | None = None):
+    return normalize_period(
+        day(offset), start, time(start.hour + 1, start.minute), TZ, building_id=building
+    )
+
+
+def _assignment(
+    identity: int,
+    *,
+    classes: tuple[int, ...] = (10,),
+    teacher: int = 1,
+    subject: int = 10,
+    modules: tuple[tuple[int, int], ...] = ((1, 60),),
+    rooms: frozenset[int] = frozenset({100}),
+) -> Assignment:
+    return Assignment(
+        identity,
+        classes,
+        subject,
+        teacher,
+        rooms,
+        tuple(
+            ModuleRequirement(module_id, sequence, minutes)
+            for sequence, (module_id, minutes) in enumerate(modules, start=1)
+        ),
+    )
+
+
+def _snapshot(
+    assignments,
+    periods,
+    *,
+    slots=None,
+    executed=None,
+    protected=(),
+    rules=None,
+    **changes,
+) -> PlanningSnapshot:
+    values = {
+        "strategy": SchedulingStrategy.COMPLETE_GENERATION,
+        "origin": ORIGIN,
+        "preferred_end_date": ORIGIN + timedelta(days=120),
+        "hard_end_date": ORIGIN + timedelta(days=150),
+        "timezone_name": TZ,
+        "grid_slots": tuple(
+            dict.fromkeys(
+                GridSlot(row.school_date.weekday(), row.start_local, row.end_local, row.building_id)
+                for row in periods
+            )
+        )
+        if slots is None
+        else tuple(slots),
+        "assignments": tuple(assignments),
+        "executed_minutes": executed or {},
+        "blocked_dates": frozenset(),
+        "unavailable": (),
+        "protected_lessons": tuple(protected),
+        "school_rules": rules,
+    }
+    values.update(changes)
+    return PlanningSnapshot(**values)
+
+
+def _rule(
+    kind: RuleKind,
+    *,
+    subjects=(),
+    modules=(),
+    teachers=(),
+    classes=(),
+    buildings=(),
+    identity=1,
+    **fields,
+) -> SchoolRule:
+    targets = (
+        *(RuleTarget(TargetKind.SUBJECT, row) for row in subjects),
+        *(RuleTarget(TargetKind.MODULE, row) for row in modules),
+        *(RuleTarget(TargetKind.TEACHER, row) for row in teachers),
+        *(RuleTarget(TargetKind.CLASS, row) for row in classes),
+        *(RuleTarget(TargetKind.BUILDING, row) for row in buildings),
+    )
+    return SchoolRule(kind, targets, len(targets), id=identity, **fields)
+
+
+def _scope(snapshot, periods, *, dates=None, names=None) -> RuleScope:
+    return RuleScope(
+        timezone_name=snapshot.timezone_name,
+        dates=tuple(sorted(set(dates or [row.school_date for row in periods]))),
+        assignments=snapshot.assignments,
+        building_on=snapshot.class_building_on,
+        has_buildings=bool(snapshot.class_building_ids),
+        names=names or {},
+    )
+
+
+def _with_rules(snapshot, periods, *rules, dates=None, names=None):
+    effects = translate_rules(rules, _scope(snapshot, periods, dates=dates, names=names))
+    target = replace(
+        snapshot,
+        unavailable=(*snapshot.unavailable, *effects.unavailable),
+        school_rules=effects.school_rules,
+    )
+    return target, effects
+
+
+def _lesson(assignment: Assignment, when, lesson_id: int, *, module_id: int | None = None):
+    credit = min(when.duration_minutes, 60)
+    module = assignment.modules[0].module_id if module_id is None else module_id
+    return ScheduledLesson(
+        lesson_id,
+        assignment.assignment_id,
+        when,
+        min(assignment.eligible_room_ids),
+        credit,
+        (ModuleSlice(lesson_id, module, 0, credit),),
+    )
+
+
+def _building_school(assignments, *, days=(0,)):
+    """Two buildings with different hours and one shared teacher marked only in B1."""
+    starts = {B1: B1_STARTS, B2: B2_STARTS}
+    periods = tuple(
+        _slot(offset, start, building)
+        for offset in days
+        for building, rows in starts.items()
+        for start in rows
+    )
+    slots = tuple(
+        dict.fromkeys(
+            GridSlot(row.school_date.weekday(), row.start_local, row.end_local, row.building_id)
+            for row in periods
+        )
+    )
+    buildings = defaultdict(list)
+    for row in periods:
+        buildings[row.building_id].append(row)
+    # Teacher 3 teaches in both buildings and has marks (availability) only in B1.
+    shared = tuple(Unavailability(UnavailableResource.TEACHER, 3, row) for row in buildings[B2])
+    snapshot = _snapshot(
+        assignments,
+        periods,
+        slots=slots,
+        unavailable=shared,
+        class_building_ids={
+            10: B1,
+            11: B2,
+            12: B1,
+            13: B2,
+            14: B1,
+            15: B2,
+            16: B1,
+        },
+        room_building={100: B1, 102: B1, 103: B1, 101: B2, 104: B2},
+        building_grid={B1: B1, B2: B2},
+    )
+    return snapshot, periods
+
+
+# ------------------------------------------------------------------ window
+
+
+def test_subject_window_union_blocks_the_complement_of_allowed_hours():
+    assignments = (_assignment(1),)
+    periods = tuple(_slot(offset, start) for offset in range(5) for start in B1_STARTS)
+    snapshot = _snapshot(assignments, periods)
+    rules = (
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            weekdays=(1, 4),
+            start_time=time(14),
+            end_time=time(18),
+            starts_on=day(0),
+            ends_on=day(4),
+            identity=1,
+        ),
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            weekdays=(2,),
+            start_time=time(15),
+            end_time=time(18),
+            starts_on=day(0),
+            ends_on=day(4),
+            identity=2,
+        ),
+    )
+    target, _effects = _with_rules(
+        snapshot,
+        periods,
+        *rules,
+        dates=[day(offset) for offset in range(7)],
+    )
+    translated = target.school_rules
+
+    def blocked(offset: int, start: time, end: time) -> bool:
+        when = normalize_period(day(offset), start, end, TZ)
+        return translated.blocks(1, when)
+
+    # Monday and Thursday have no window in force: the whole day is blocked.
+    assert blocked(0, time(9), time(10)) is True
+    assert blocked(0, time(14), time(15)) is True
+    assert blocked(3, time(9), time(10)) is True
+    # Tuesday 09:00-10:00 is outside its 14:00-18:00 window; 14:00-15:00 fits.
+    assert blocked(1, time(9), time(10)) is True
+    assert blocked(1, time(13), time(15)) is True
+    assert blocked(1, time(14), time(15)) is False
+    assert blocked(1, time(14), time(18)) is False
+    assert blocked(1, time(17), time(19)) is True
+    # Wednesday only allows 15:00-18:00.
+    assert blocked(2, time(14), time(15)) is True
+    assert blocked(2, time(15), time(16)) is False
+    # Friday follows the first window; Saturday/Sunday are outside its range.
+    assert blocked(4, time(14), time(15)) is False
+    assert blocked(5, time(9), time(10)) is False
+    assert blocked(6, time(9), time(10)) is False
+
+
+def test_subject_window_merges_touching_ranges_before_checking_a_lesson():
+    periods = (_slot(0, time(14)),)
+    snapshot = _snapshot((_assignment(1),), periods)
+    rules = (
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            weekdays=(0,),
+            start_time=time(14),
+            end_time=time(15),
+            identity=1,
+        ),
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            weekdays=(0,),
+            start_time=time(15),
+            end_time=time(16),
+            identity=2,
+        ),
+    )
+    target, _effects = _with_rules(
+        snapshot, periods, *rules, dates=[day(0)], names={(TargetKind.SUBJECT, 10): "Matemática"}
+    )
+    translated = target.school_rules
+
+    assert translated.blocks(1, normalize_period(day(0), time(14), time(16), TZ)) is False
+    assert translated.blocks(1, normalize_period(day(0), time(15), time(16), TZ)) is False
+    assert translated.blocks(1, normalize_period(day(0), time(13), time(15), TZ)) is True
+
+
+def test_subject_window_with_buildings_blocks_only_the_targeted_building():
+    assignments = (
+        _assignment(1, classes=(10,), teacher=3, subject=10, rooms=frozenset({100})),
+        _assignment(2, classes=(11,), teacher=3, subject=10, rooms=frozenset({101})),
+    )
+    snapshot, periods = _building_school(assignments)
+    rules = (
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            buildings=(B1,),
+            weekdays=(1, 4),
+            start_time=time(14),
+            end_time=time(18),
+            starts_on=day(0),
+            ends_on=day(4),
+            identity=1,
+        ),
+        _rule(
+            RuleKind.SUBJECT_WINDOW,
+            subjects=(10,),
+            buildings=(B1,),
+            weekdays=(2,),
+            start_time=time(15),
+            end_time=time(18),
+            starts_on=day(0),
+            ends_on=day(4),
+            identity=2,
+        ),
+    )
+    target, _effects = _with_rules(
+        snapshot, periods, *rules, dates=[day(offset) for offset in range(7)]
+    )
+    translated = target.school_rules
+
+    def blocked(identity: int, offset: int, start: time, building: int) -> bool:
+        when = normalize_period(
+            day(offset), start, time(start.hour + 1, start.minute), TZ, building_id=building
+        )
+        return translated.blocks(identity, when)
+
+    # Building 1's own class follows the union window.
+    assert blocked(1, 0, time(14), B1) is True  # Monday has no window
+    assert blocked(1, 1, time(9), B1) is True  # Tuesday before 14:00
+    assert blocked(1, 1, time(14), B1) is False  # Tuesday 14:00-15:00
+    assert blocked(1, 2, time(14), B1) is True  # Wednesday before 15:00
+    assert blocked(1, 3, time(9), B1) is True  # Thursday whole day
+    assert blocked(1, 4, time(14), B1) is False  # Friday 14:00-15:00
+    # The class in building 2 is not reached by a building-1 window.
+    assert blocked(2, 0, time(14), B2) is False
+    assert blocked(2, 1, time(8), B2) is False
+    assert blocked(2, 1, time(14), B2) is False
+
+
+# ------------------------------------------------------------------ module hold (R14)
+
+
+def _three_module_assignment() -> Assignment:
+    return _assignment(1, subject=10, modules=((101, 60), (102, 60), (103, 60)))
+
+
+def _hold_rule(**fields) -> SchoolRule:
+    return _rule(
+        RuleKind.NO_LESSONS,
+        subjects=(10,),
+        modules=(102,),
+        ends_on=day(1),
+        identity=7,
+        **fields,
+    )
+
+
+def test_f4_r14_module_hold_translates_to_the_second_module_and_validator_rejects_it():
+    assignment = _three_module_assignment()
+    periods = (_slot(0, time(9)), _slot(1, time(9)), _slot(2, time(9)))
+    snapshot = _snapshot((assignment,), periods)
+    names = {
+        (TargetKind.SUBJECT, 10): "Matemática",
+        (TargetKind.MODULE, 102): "Módulo B",
+    }
+    target, effects = _with_rules(snapshot, periods, _hold_rule(), names=names)
+    translated = target.school_rules
+
+    assert translated.module_holds == (ModuleHold(1, 102, (day(0), day(1))),)
+    (hold,) = translated.module_holds
+    assert (hold.assignment_id, hold.module_id, hold.days) == (
+        1,
+        102,
+        (day(0), day(1)),
+    )
+    assert hold.sentence == rule_sentence(_hold_rule(), names)
+    assert effects.school_rules is translated
+
+    monday = _lesson(assignment, periods[0], 1, module_id=101)
+    tuesday = _lesson(assignment, periods[1], 2, module_id=102)
+    wednesday = _lesson(assignment, periods[2], 3, module_id=103)
+    candidate = CandidateSchedule(lessons=(monday, tuesday, wednesday))
+
+    codes = {row.code for row in validate_candidate(target, candidate).violations}
+    assert ValidationViolationCode.MODULE_HOLD in codes
+    assert ValidationViolationCode.MODULE_HOLD not in {
+        row.code for row in validate_candidate(target, CandidateSchedule((monday,))).violations
+    }
+
+    gate = SubjectGate.of(target)
+    assert gate is not None
+    assert gate.refuses(assignment, periods[0]) is False  # first lesson carries module 101
+    gate.add(assignment.assignment_id, periods[0])
+    assert gate.refuses(assignment, periods[1]) is True  # second lesson carries held module
+    # After the hold the same second lesson position is allowed.
+    assert gate.refuses(assignment, periods[2]) is False
+
+
+def test_f4_r33_a_started_module_refuses_every_held_day_and_continues_after():
+    assignment = _three_module_assignment()
+    periods = (
+        _slot(0, time(9)),
+        _slot(0, time(10, 10)),
+        _slot(1, time(9)),
+        _slot(2, time(9)),
+    )
+    snapshot = _snapshot((assignment,), periods, executed={1: {101: 60, 102: 10}})
+    target, _effects = _with_rules(snapshot, periods, _hold_rule())
+    gate = SubjectGate.of(target)
+    assert gate is not None
+
+    assert [gate.refuses(assignment, row) for row in periods[:3]] == [True, True, True]
+    assert gate.refuses(assignment, periods[3]) is False
+
+
+def test_a_protected_lesson_credit_starts_a_module_and_facts_never_break_a_hold():
+    assignment = _three_module_assignment()
+    periods = (_slot(0, time(9)), _slot(1, time(9)), _slot(2, time(9)))
+    protected = ScheduledLesson(
+        90,
+        1,
+        periods[1],  # Tuesday, a held day
+        100,
+        10,
+        (ModuleSlice(90, 102, 0, 10),),
+    )
+    snapshot = _snapshot((assignment,), periods, executed={1: {101: 60}}, protected=(protected,))
+    target, _effects = _with_rules(snapshot, periods, _hold_rule())
+
+    assert ValidationViolationCode.MODULE_HOLD not in {
+        row.code for row in lesson_violations(target, protected, protected_ids=frozenset({90}))
+    }
+
+    gate = SubjectGate.of(target)
+    assert gate is not None
+    # Executed 60 + protected credit 10 puts the next lesson inside module 102.
+    assert gate.refuses(assignment, periods[0]) is True
+    assert gate.refuses(assignment, periods[2]) is False
+
+
+def test_module_hold_releases_a_future_published_lesson_inside_the_stability_window():
+    assignment = _three_module_assignment()
+    periods = (_slot(0, time(9)),)
+    rules = SchoolRuleSet(module_holds=(ModuleHold(1, 102, (day(0),)),))
+    when = periods[0]
+    now_utc = when.start_utc - timedelta(days=1)
+
+    def released(module_id: int, day_offset: int = 0) -> bool:
+        when_at = _slot(day_offset, time(9))
+        lesson = _lesson(assignment, when_at, 1, module_id=module_id)
+        return is_released_from_window(
+            lesson,
+            assignment,
+            now_utc=now_utc,
+            protected_dates=frozenset({day(day_offset)}),
+            blocked_dates=frozenset(),
+            class_blocked_dates={},
+            unavailable=(),
+            school_rules=rules,
+        )
+
+    assert released(102) is True
+    assert released(101) is False
+    assert released(102, 1) is False  # outside the held day
+
+
+# ------------------------------------------------------------------ simultaneous limits (R23, R44)
+
+
+def _three_teacher_building_school():
+    assignments = (
+        _assignment(
+            1, classes=(10,), teacher=1, subject=10, modules=((1, 60),), rooms=frozenset({100})
+        ),
+        _assignment(
+            2, classes=(11,), teacher=2, subject=10, modules=((2, 60),), rooms=frozenset({101})
+        ),
+        _assignment(
+            3,
+            classes=(12,),
+            teacher=3,
+            subject=10,
+            modules=((3, 60),),
+            rooms=frozenset({102}),
+        ),
+        # Teacher 3 also teaches in building 2; marks exist only in building 1.
+        _assignment(
+            4,
+            classes=(13,),
+            teacher=3,
+            subject=10,
+            modules=((4, 60),),
+            rooms=frozenset({101}),
+        ),
+    )
+    snapshot, periods = _building_school(assignments)
+    return snapshot, periods, assignments
+
+
+def _limit_rule(maximum: int = 2) -> SchoolRule:
+    return _rule(
+        RuleKind.MAX_SIMULTANEOUS,
+        subjects=(10,),
+        params={"max_teachers": maximum},
+        dates=(day(0),),
+        identity=11,
+    )
+
+
+def test_f4_r23_simultaneous_limit_refuses_three_teachers_across_buildings():
+    snapshot, periods, assignments = _three_teacher_building_school()
+    names = {(TargetKind.SUBJECT, 10): "Matemática"}
+    target, _effects = _with_rules(snapshot, periods, _limit_rule(2), names=names)
+    translated = target.school_rules
+
+    (limit,) = translated.simultaneous_limits
+    assert (limit.assignment_ids, limit.days, limit.maximum) == (
+        (1, 2, 3, 4),
+        (day(0),),
+        2,
+    )
+    assert limit.sentence == rule_sentence(_limit_rule(2), names)
+
+    first = normalize_period(day(0), time(9), time(10), TZ, building_id=B1)
+    second = normalize_period(day(0), time(8, 30), time(9, 30), TZ, building_id=B2)
+    third = normalize_period(day(0), time(9), time(10), TZ, building_id=B1)
+    later = normalize_period(day(0), time(10, 10), time(11, 10), TZ, building_id=B1)
+
+    gate = SubjectGate.of(target)
+    assert gate is not None
+    assert gate.refuses(assignments[0], first) is False
+    gate.add(1, first)
+    assert gate.refuses(assignments[1], second) is False
+    gate.add(2, second)
+    assert gate.refuses(assignments[2], third) is True
+    assert gate.refuses(assignments[2], later) is False
+
+    extra = UnplacedModule(4, 4, 60)
+    candidate = CandidateSchedule(
+        lessons=(
+            _lesson(assignments[0], first, 1, module_id=1),
+            _lesson(assignments[1], second, 2, module_id=2),
+            _lesson(assignments[2], third, 3, module_id=3),
+        ),
+        unplaced=(extra,),
+    )
+    codes = {row.code for row in validate_candidate(target, candidate).violations}
+    assert ValidationViolationCode.SIMULTANEOUS_LIMIT in codes
+    assert len(simultaneous_limit_violations(target, candidate.lessons)) == 1
+
+
+def test_f4_r44_peak_concurrency_accepts_staggered_lessons_and_refuses_a_fourth():
+    assignments = (
+        _assignment(
+            1, classes=(10,), teacher=1, subject=10, modules=((1, 60),), rooms=frozenset({100})
+        ),
+        _assignment(
+            2, classes=(11,), teacher=2, subject=10, modules=((2, 60),), rooms=frozenset({101})
+        ),
+        _assignment(
+            3, classes=(15,), teacher=4, subject=10, modules=((3, 60),), rooms=frozenset({104})
+        ),
+        _assignment(
+            4, classes=(14,), teacher=5, subject=10, modules=((4, 60),), rooms=frozenset({103})
+        ),
+        _assignment(
+            5, classes=(12,), teacher=3, subject=10, modules=((5, 60),), rooms=frozenset({102})
+        ),
+        _assignment(
+            6, classes=(13,), teacher=3, subject=10, modules=((6, 60),), rooms=frozenset({101})
+        ),
+    )
+    snapshot, periods = _building_school(assignments)
+    target, _effects = _with_rules(snapshot, periods, _limit_rule(2))
+    gate = SubjectGate.of(target)
+    assert gate is not None
+
+    p1 = normalize_period(day(0), time(9), time(10), TZ, building_id=B1)
+    p2 = normalize_period(day(0), time(8, 30), time(9, 30), TZ, building_id=B2)
+    p3 = normalize_period(day(0), time(9, 40), time(10, 40), TZ, building_id=B2)
+    p4 = normalize_period(day(0), time(9), time(10), TZ, building_id=B1)
+
+    for index, when in ((0, p1), (1, p2), (2, p3)):
+        assert gate.refuses(assignments[index], when) is False
+        gate.add(assignments[index].assignment_id, when)
+    assert gate.refuses(assignments[3], p4) is True
+
+    def candidate_for(rows) -> CandidateSchedule:
+        used = {row.assignment_id for row in rows}
+        return CandidateSchedule(
+            lessons=tuple(rows),
+            unplaced=tuple(
+                UnplacedModule(
+                    assignment.assignment_id,
+                    assignment.modules[0].module_id,
+                    60,
+                )
+                for assignment in assignments
+                if assignment.assignment_id not in used
+            ),
+        )
+
+    first_three = (
+        _lesson(assignments[0], p1, 1, module_id=1),
+        _lesson(assignments[1], p2, 2, module_id=2),
+        _lesson(assignments[2], p3, 3, module_id=3),
+    )
+    assert ValidationViolationCode.SIMULTANEOUS_LIMIT not in {
+        row.code for row in validate_candidate(target, candidate_for(first_three)).violations
+    }
+    four = (*first_three, _lesson(assignments[3], p4, 4, module_id=4))
+    assert ValidationViolationCode.SIMULTANEOUS_LIMIT in {
+        row.code for row in validate_candidate(target, candidate_for(four)).violations
+    }
+
+
+def test_facts_count_for_a_limit_but_a_fact_only_excess_is_not_revalidated():
+    snapshot, periods, assignments = _three_teacher_building_school()
+    target, _effects = _with_rules(snapshot, periods, _limit_rule(1))
+    p1 = normalize_period(day(0), time(9), time(10), TZ, building_id=B1)
+    p2 = normalize_period(day(0), time(8, 30), time(9, 30), TZ, building_id=B2)
+    p3 = normalize_period(day(0), time(10, 10), time(11, 10), TZ, building_id=B1)
+
+    gate = SubjectGate.of(target)
+    assert gate is not None
+    gate.add(1, p1, fact=True)
+    assert gate.refuses(assignments[1], p2) is True  # fact counts against the editable one
+    assert gate.refuses(assignments[1], p3) is False
+    gate.add(2, p2, fact=True)  # two facts overlap above maximum 1
+    assert gate.refuses(assignments[2], p3) is False  # the excess is only facts elsewhere
+
+    facts = (
+        _lesson(assignments[0], p1, 1, module_id=1),
+        _lesson(assignments[1], p2, 2, module_id=2),
+    )
+    protected = replace(target, protected_lessons=facts)
+    assert simultaneous_limit_violations(protected, facts) == []
+    editable = (*facts, _lesson(assignments[2], p1, 3, module_id=3))
+    assert len(simultaneous_limit_violations(protected, editable)) == 1
+
+
+# ------------------------------------------------------------------ diagnostics
+
+
+def test_a_refused_hour_names_the_rule_sentence_in_the_unplaced_cause():
+    assignment = _three_module_assignment()
+    periods = tuple(_slot(offset, time(9)) for offset in range(4))
+    held_days = tuple(day(offset) for offset in range(4))
+    rules = SchoolRuleSet(
+        module_holds=(ModuleHold(1, 102, held_days, sentence="Zero horas do módulo B"),)
+    )
+    snapshot = _snapshot((assignment,), periods, rules=rules)
+    lesson = ScheduledLesson(
+        1,
+        1,
+        periods[0],
+        100,
+        60,
+        (ModuleSlice(1, 101, 0, 60),),
+    )
+    candidate = CandidateSchedule(lessons=(lesson,), unplaced=(UnplacedModule(1, 102, 120),))
+
+    causes = unplaced_cause_map(snapshot, candidate, periods)
+    assert causes[(1, 102)] is DiagnosisCode.SCHOOL_RULE
+    assert unplaced_rule_sentences(snapshot, candidate, periods) == {
+        (1, 102): "Zero horas do módulo B"
+    }
+
+
+# ------------------------------------------------------------------ serialization and R42
+
+
+def test_f4_r42_no_new_rules_and_the_legacy_digest_does_not_move():
+    assert SchoolRuleSet.of((), None, (), (), None) is None
+    assert SchoolRuleSet.of((), None, (), (), None, (), ()) is None
+
+    period = normalize_period(date(2026, 9, 21), time(9), time(10), "UTC")
+    rules = SchoolRuleSet(
+        assignment_blocks=(AssignmentBlock(7, period),),
+        teacher_limits=(
+            TeacherWeekLimit(
+                4,
+                (date(2026, 9, 21),),
+                (10, 11),
+                60,
+                120,
+                3,
+                rule_id=5,
+                sentence="ignored by the digest",
+            ),
+        ),
+        role_margins=(RoleMarginDay(4, date(2026, 9, 21), 75),),
+    )
+    # Literal digest computed on the parent commit for the same value.
+    assert rules.cache_text() == (
+        "68975a6ebc38a8f06e0694874d6429c82e2bd399cf1ccc7e241f0e4dcd61dd53"
+    )
+    assert "module_holds" not in rules.to_dict()
+    assert "simultaneous_limits" not in rules.to_dict()
+
+
+def test_new_primitives_survive_serialization_are_sorted_and_collapse_duplicates():
+    first = ModuleHold(1, 102, (day(1), day(0)), rule_id=2, sentence="b")
+    duplicate = ModuleHold(1, 102, (day(0), day(1)), rule_id=9, sentence="other")
+    second = ModuleHold(1, 101, (day(0),), rule_id=1, sentence="a")
+    limit = SimultaneousLimit((3, 1), (day(1), day(0)), 2, rule_id=4, sentence="limit")
+    duplicate_limit = SimultaneousLimit((1, 3), (day(0), day(1)), 2, rule_id=8)
+    rules = SchoolRuleSet(
+        module_holds=(first, duplicate, second),
+        simultaneous_limits=(limit, duplicate_limit),
+    )
+
+    assert rules.module_holds == (
+        second,
+        ModuleHold(1, 102, (day(0), day(1)), rule_id=2, sentence="b"),
+    )
+    assert rules.simultaneous_limits == (
+        SimultaneousLimit((1, 3), (day(0), day(1)), 2, rule_id=4, sentence="limit"),
+    )
+    data = rules.to_dict()
+    restored = SchoolRuleSet.from_dict(data)
+    # Sentences and rule ids are diagnostic only; the compared value survives.
+    assert restored == rules
+    assert len(data["module_holds"]) == 2
+    assert len(data["simultaneous_limits"]) == 1
+    assert rules.cache_text() != SchoolRuleSet().cache_text()
+
+
+# ------------------------------------------------------------------ seeded brute force
+
+
+def _module_ranges(assignment: Assignment) -> dict[int, tuple[int, int]]:
+    ranges = {}
+    cursor = 0
+    for module in sorted(assignment.modules, key=lambda row: row.sequence):
+        ranges[module.module_id] = (cursor, cursor + module.required_minutes)
+        cursor += module.required_minutes
+    return ranges
+
+
+def _naive_hold(snapshot, assignment, editable, holds) -> bool:
+    ranges = _module_ranges(assignment)
+    base = sum(snapshot.executed_for(assignment.assignment_id).values()) + sum(
+        row.credit_minutes
+        for row in snapshot.protected_lessons
+        if row.assignment_id == assignment.assignment_id
+    )
+    cursor = base
+    for period in sorted(editable, key=lambda row: (row.school_date, row.start_utc)):
+        low, high = cursor, cursor + period.duration_minutes
+        for hold in holds:
+            if hold.assignment_id != assignment.assignment_id:
+                continue
+            if period.school_date not in hold.days:
+                continue
+            start, end = ranges[hold.module_id]
+            if low < end and start < high:
+                return True
+        cursor = high
+    return False
+
+
+def _naive_limit(snapshot, assignment, limit, existing, added) -> bool:
+    if assignment.assignment_id not in limit.assignment_ids:
+        return False
+    existing_intervals = [
+        (row.start_utc, row.end_utc)
+        for identity, rows in existing.items()
+        if identity in limit.assignment_ids
+        for row in rows
+        if row.school_date in limit.days
+    ]
+    added = [row for row in added if row.school_date in limit.days]
+    if not added:
+        return False
+    instants = {row.start_utc for row in added} | {
+        start
+        for start, _end in existing_intervals
+        if any(row.start_utc <= start < row.end_utc for row in added)
+    }
+    for instant in instants:
+        if not any(row.start_utc <= instant < row.end_utc for row in added):
+            continue
+        count = sum(1 for start, end in existing_intervals if start <= instant < end)
+        count += sum(1 for row in added if row.start_utc <= instant < row.end_utc)
+        if count > limit.maximum:
+            return True
+    return False
+
+
+def _naive_refuses(snapshot, assignment, rules, model, period, pending, pending_facts=False):
+    hold = _naive_hold(
+        snapshot,
+        assignment,
+        [*model["editable"][assignment.assignment_id], period, *pending],
+        rules.module_holds,
+    )
+    if hold:
+        return True
+    added = [period, *pending]
+    for limit in rules.simultaneous_limits:
+        existing = {
+            identity: [*model["editable"][identity], *model["facts"][identity]]
+            for identity in limit.assignment_ids
+        }
+        if _naive_limit(snapshot, assignment, limit, existing, added):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
+def test_seeded_brute_force_matches_the_gate_for_holds_limits_and_removals(seed):
+    draw = random.Random(seed)
+    periods = tuple(
+        _slot(offset, start)
+        for offset in range(2)
+        for start in (time(9), time(10, 10), time(11, 20))
+    )
+    assignments = tuple(
+        _assignment(
+            identity,
+            classes=(10 + identity,),
+            teacher=identity,
+            subject=10,
+            modules=tuple(
+                (identity * 10 + index, draw.choice((30, 60, 90)))
+                for index in range(1, draw.randint(2, 3) + 1)
+            ),
+        )
+        for identity in (1, 2)
+    )
+    executed = {}
+    for assignment in assignments:
+        done = {}
+        remaining = draw.choice((0, 30, 60))
+        for module in assignment.modules:
+            take = min(remaining, module.required_minutes)
+            if take:
+                done[module.module_id] = take
+                remaining -= take
+        executed[assignment.assignment_id] = done
+    holds = tuple(
+        ModuleHold(
+            assignment.assignment_id,
+            module.module_id,
+            tuple(sorted({day(draw.randrange(2)) for _ in range(draw.randint(0, 2))})),
+            sentence=f"hold-{assignment.assignment_id}-{module.module_id}",
+        )
+        for assignment in assignments
+        for module in assignment.modules
+        if draw.random() < 0.7
+    )
+    limit = SimultaneousLimit(
+        tuple(assignment.assignment_id for assignment in assignments),
+        tuple(day(offset) for offset in range(2)),
+        draw.randint(1, 3),
+        sentence="limit",
+    )
+    rules = SchoolRuleSet(module_holds=holds, simultaneous_limits=(limit,))
+    snapshot = _snapshot(assignments, periods, executed=executed, rules=rules)
+    gate = SubjectGate.of(snapshot)
+    assert gate is not None
+    model = {"editable": defaultdict(list), "facts": defaultdict(list)}
+
+    for _ in range(30):
+        assignment = draw.choice(assignments)
+        identity = assignment.assignment_id
+        action = draw.random()
+        if action < 0.5:
+            available = [
+                row
+                for row in periods
+                if row not in model["editable"][identity] and row not in model["facts"][identity]
+            ]
+            if not available:
+                continue
+            period = draw.choice(available)
+            others = [
+                row
+                for row in periods
+                if row is not period
+                and row not in model["editable"][identity]
+                and row not in model["facts"][identity]
+            ]
+            pending = (draw.choice(others),) if others and draw.random() < 0.25 else ()
+            expected = _naive_refuses(snapshot, assignment, rules, model, period, pending)
+            assert gate.refuses(assignment, period, pending) is expected
+            if not expected:
+                gate.add(identity, period)
+                model["editable"][identity].append(period)
+        elif action < 0.75:
+            if not model["editable"][identity]:
+                continue
+            period = draw.choice(model["editable"][identity])
+            remaining = [row for row in model["editable"][identity] if row is not period]
+            expected = _naive_hold(snapshot, assignment, remaining, rules.module_holds)
+            assert gate.refuses_removal(assignment, period) is expected
+            if not expected:
+                gate.add(identity, period, -1)
+                model["editable"][identity] = remaining
+        else:
+            available = [
+                row
+                for row in periods
+                if row not in model["editable"][identity] and row not in model["facts"][identity]
+            ]
+            if not available:
+                continue
+            period = draw.choice(available)
+            gate.add(identity, period, fact=True)
+            model["facts"][identity].append(period)

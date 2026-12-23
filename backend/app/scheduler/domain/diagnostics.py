@@ -39,6 +39,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
 from app.scheduler.domain.travel import (
@@ -570,13 +571,16 @@ def unplaced_rule_sentences(
     periods: tuple[Period, ...],
     eligible_cache: dict[int, tuple[Period, ...]] | None = None,
 ) -> dict[tuple[int, int], str]:
-    """The teacher rule behind each unplaced unit whose every free hour it refuses."""
+    """The rule behind each unplaced unit whose every free hour it refuses."""
     weeks = TeacherWeeks.of(snapshot.school_rules)
-    if weeks is None or not candidate.unplaced:
+    gate = SubjectGate.of(snapshot)
+    if (weeks is None and gate is None) or not candidate.unplaced:
         return {}
     eligible_cache = {} if eligible_cache is None else eligible_cache
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    weeks.add_lessons(candidate.lessons, assignments)
+    if weeks is not None:
+        weeks.add_lessons(candidate.lessons, assignments)
+    protected_ids = frozenset(row.lesson_id for row in snapshot.protected_lessons)
     teacher_busy: dict[int, list[Period]] = defaultdict(list)
     class_busy: dict[int, list[Period]] = defaultdict(list)
     for lesson in candidate.lessons:
@@ -586,6 +590,11 @@ def unplaced_rule_sentences(
         teacher_busy[lesson.teacher_id or other.teacher_id].append(lesson.period)
         for class_id in other.class_ids:
             class_busy[class_id].append(lesson.period)
+        if gate is not None:
+            fact = lesson.lesson_id in protected_ids or (
+                snapshot.now_utc is not None and lesson.period.start_utc <= snapshot.now_utc
+            )
+            gate.add(lesson.assignment_id, lesson.period, fact=fact)
     found: dict[tuple[int, int], str] = {}
     refused: dict[int, str | None] = {}
     for entry in candidate.unplaced:
@@ -600,19 +609,29 @@ def unplaced_rule_sentences(
                 *teacher_busy[assignment.teacher_id],
                 *(row for class_id in assignment.class_ids for row in class_busy[class_id]),
             ]
-            refusing = None
+            sentence = None
             for period in eligible_cache[identity]:
                 if any(period.overlaps(other) for other in busy):
                     continue
-                refusing = weeks.refusing(
-                    assignment.teacher_id,
-                    assignment.class_ids,
-                    period.school_date,
-                    period.duration_minutes,
+                limit = (
+                    None
+                    if weeks is None
+                    else weeks.refusing(
+                        assignment.teacher_id,
+                        assignment.class_ids,
+                        period.school_date,
+                        period.duration_minutes,
+                    )
                 )
-                if refusing is None:
+                subject = None if gate is None else gate.refusal_sentence(assignment, period)
+                if limit is not None:
+                    sentence = limit.sentence
+                elif subject is not None:
+                    sentence = subject
+                else:
+                    sentence = None
                     break
-            refused[identity] = None if refusing is None else refusing.sentence
+            refused[identity] = sentence
         if (sentence := refused[identity]) is not None:
             found[(entry.assignment_id, entry.module_id)] = sentence
     return found
