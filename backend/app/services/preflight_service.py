@@ -1,6 +1,8 @@
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
+from functools import partial
+from typing import NamedTuple
 
 import structlog
 from sqlalchemy import and_, func, or_
@@ -9,7 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE
-from app.scheduler.domain.candidate import LunchRule, SchedulingStrategy, TeacherPresenceRule
+from app.scheduler.domain.calendar import grid_dates
+from app.scheduler.domain.candidate import (
+    LunchRule,
+    SchedulingStrategy,
+    TeacherPresenceRule,
+    building_of_class_on,
+)
 from app.scheduler.domain.constraint_policy import (
     RoomEligibilityReason,
     SchoolConstraintPolicy,
@@ -17,12 +25,19 @@ from app.scheduler.domain.constraint_policy import (
 )
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.role_capacity import union_minutes
+from app.scheduler.domain.school_rules import RuleKind
 from app.scheduler.domain.teacher_presence import (
     PresenceSlot,
     impossible_presence_teacher_ids,
     teacher_can_have_presence,
 )
 from app.scheduler.infrastructure.models import SchedulerProposalV1
+from app.scheduler.infrastructure.rule_translation import (
+    RuleScope,
+    load_school_rules,
+    load_target_directory,
+    translate_rules,
+)
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
 from app.services import grid_version_service
 from app.services.availability_matrix_service import blank_slots_by_resource
@@ -816,6 +831,210 @@ def _building_room_issue_message(
     )
 
 
+ROOM_RULE_KINDS = frozenset(
+    {
+        RuleKind.ROOM_REQUIRED,
+        RuleKind.ROOM_PREFERRED,
+        RuleKind.ROOM_RESERVED,
+        RuleKind.ROOM_FORBIDDEN,
+        RuleKind.ROOM_EXCEPTION,
+    }
+)
+
+
+class _RoomWarningAssignment(NamedTuple):
+    assignment_id: int
+    teacher_id: int
+    subject_id: int
+    class_ids: tuple[int, ...]
+    eligible_room_ids: frozenset[int] | None
+
+
+async def _room_warning_issues(
+    db: AsyncSession,
+    organization_id: int,
+    rows,
+    room_rows: Sequence[models.Room],
+    buildings: tuple[models.SchoolBuilding, ...],
+    building_days: tuple[models.ClassBuildingDay, ...],
+    specific_rooms: Mapping[tuple[int, int], frozenset[int]],
+    *,
+    today: date | None,
+    school_hard_end_date: date | None,
+    school_year_id: int | None,
+) -> list[schemas.PreflightIssue]:
+    """Warnings for computers and room rules; they never create a blocker."""
+    room_rules = [
+        rule
+        for rule in await load_school_rules(db, organization_id)
+        if rule.kind in ROOM_RULE_KINDS
+    ]
+    computer_subjects = {row.subject_id for row in rows if row.requires_computers}
+    if not room_rules and not computer_subjects:
+        return []
+    rooms = [(room.id, room.room_type_id, room.capacity) for room in room_rows]
+    room_by_id = {room.id: room for room in room_rows}
+    prepared = []
+    for row in rows:
+        eligibility = assess_room_eligibility(
+            rooms,
+            required_room_type=row.required_room_type_id,
+            required_capacity=row.class_size,
+            allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
+            home_room_ids=_home_room_ids([row]),
+            subject_is_normal=row.required_room_type_is_normal,
+        )
+        if eligibility.reason is None:
+            prepared.append((row, eligibility.eligible_room_ids))
+    multi_building = len(buildings) > 1
+    reference_day = date.today() if today is None else today
+    building_names = {building.id: building.name for building in buildings}
+    issues: list[schemas.PreflightIssue] = []
+    for row, eligible in prepared:
+        if not row.requires_computers:
+            continue
+        targets = [row.class_building_id] if row.class_building_id is not None else []
+        if multi_building:
+            targets.extend(
+                rule.building_id
+                for rule in building_days
+                if rule.class_id == row.class_id
+                and _building_day_applies(rule, reference_day, school_hard_end_date)
+            )
+        targets = list(dict.fromkeys(targets)) or [None]
+        missing = []
+        for building_id in targets:
+            if not any(
+                room_by_id[room_id].computers >= 1
+                and (
+                    not multi_building
+                    or building_id is None
+                    or room_by_id[room_id].building_id == building_id
+                )
+                for room_id in eligible
+                if room_id in room_by_id
+            ):
+                missing.append(building_id)
+        if not missing:
+            continue
+        building = building_names.get(missing[0], "")
+        where = f" no edifício {building}" if building else ""
+        issues.append(
+            schemas.PreflightIssue(
+                code="SUBJECT_WITHOUT_COMPUTERS",
+                severity="WARNING",
+                message=(
+                    f"A turma {row.class_name} / {row.subject_name} precisa de computadores, "
+                    f"mas nenhuma sala adequada tem computadores{where}. "
+                    "Marque os computadores nas salas."
+                ),
+                route=ROOMS_ROUTE,
+                context={
+                    "class_id": row.class_id,
+                    "subject_id": row.subject_id,
+                    "building_id": missing[0],
+                },
+            )
+        )
+    if not room_rules or not prepared:
+        return issues
+    if school_year_id is not None:
+        year = await db.scalar(
+            sa_select(models.SchedulerSchoolYear).where(
+                models.SchedulerSchoolYear.organization_id == organization_id,
+                models.SchedulerSchoolYear.id == school_year_id,
+            )
+        )
+    else:
+        year = await db.scalar(
+            sa_select(models.SchedulerSchoolYear).where(
+                models.SchedulerSchoolYear.organization_id == organization_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            )
+        )
+    weekdays = set(
+        (
+            await db.scalars(
+                sa_select(models.Timeslot.day_of_week)
+                .where(models.Timeslot.organization_id == organization_id)
+                .distinct()
+            )
+        ).all()
+    )
+    if year is None or not weekdays or year.start_date > year.hard_end_date:
+        return issues
+    dates = grid_dates(year.start_date, year.hard_end_date, weekdays)
+    if not dates:
+        return issues
+    directory = await load_target_directory(db, organization_id, room_rules)
+    names = {key: info.name for key, info in directory.items()}
+    class_buildings = {
+        row.class_id: row.class_building_id for row in rows if row.class_building_id is not None
+    }
+    assignments = tuple(
+        _RoomWarningAssignment(
+            row.link_id,
+            row.teacher_id if row.teacher_id is not None else 0,
+            row.subject_id,
+            (row.class_id,),
+            eligible,
+        )
+        for row, eligible in prepared
+    )
+    scope = RuleScope(
+        timezone_name=year.timezone,
+        dates=dates,
+        assignments=assignments,
+        building_on=partial(building_of_class_on, building_days, class_buildings),
+        has_buildings=multi_building,
+        names=names,
+        class_sizes={row.class_id: row.class_size for row in rows},
+        class_courses={row.class_id: row.course_id for row in rows if row.course_id is not None},
+        technological_subjects=frozenset(row.subject_id for row in rows if row.is_technological),
+        computer_subjects=frozenset(computer_subjects),
+        room_capacities={room.id: room.capacity for room in room_rows},
+        room_computers={room.id: room.computers for room in room_rows},
+    )
+    translated = translate_rules(room_rules, scope).school_rules
+    if translated is None:
+        return issues
+    for row, eligible in prepared:
+        sentence = ""
+        for day in dates:
+            choice = translated.rooms_on(row.link_id, day)
+            if choice is None or choice.allowed is None:
+                continue
+            building_id = (
+                building_of_class_on(building_days, class_buildings, row.class_id, day)
+                if multi_building
+                else None
+            )
+            allowed = choice.allowed & eligible
+            if building_id is not None:
+                allowed = {
+                    room_id
+                    for room_id in allowed
+                    if room_id in room_by_id and room_by_id[room_id].building_id == building_id
+                }
+            if not allowed:
+                sentence = choice.sentence
+                break
+        if sentence:
+            issues.append(
+                schemas.PreflightIssue(
+                    code="ROOM_RULE",
+                    severity="WARNING",
+                    message=sentence,
+                    route=ROOMS_ROUTE,
+                    context={
+                        "class_id": row.class_id,
+                        "subject_id": row.subject_id,
+                    },
+                )
+            )
+    return issues
+
+
 async def _validate_room_requirements(
     db: AsyncSession,
     organization_id: int,
@@ -824,6 +1043,7 @@ async def _validate_room_requirements(
     building_days: tuple[models.ClassBuildingDay, ...] | None = None,
     today: date | None = None,
     school_hard_end_date: date | None = None,
+    school_year_id: int | None = None,
 ) -> list[schemas.PreflightIssue]:
     """One structured NO_ELIGIBLE_ROOM diagnosis per active class/subject pair.
 
@@ -862,6 +1082,8 @@ async def _validate_room_requirements(
     rows = (
         await db.execute(
             sa_select(
+                models.ClassSubjectLink.id.label("link_id"),
+                models.ClassSubjectLink.teacher_id.label("teacher_id"),
                 models.Class.id.label("class_id"),
                 models.Class.name.label("class_name"),
                 models.Class.size.label("class_size"),
@@ -871,6 +1093,8 @@ async def _validate_room_requirements(
                 models.Subject.id.label("subject_id"),
                 models.Subject.name.label("subject_name"),
                 models.Subject.room_type_id.label("required_room_type_id"),
+                models.Subject.requires_computers.label("requires_computers"),
+                models.Subject.is_technological.label("is_technological"),
                 models.SchoolRoomType.name.label("required_room_type_name"),
                 models.SchoolRoomType.is_normal.label("required_room_type_is_normal"),
                 models.Class.home_room_id.label("class_home_room_id"),
@@ -938,6 +1162,20 @@ async def _validate_room_requirements(
                 )
             )
         issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
+        issues.extend(
+            await _room_warning_issues(
+                db,
+                organization_id,
+                rows,
+                room_rows,
+                buildings,
+                days,
+                specific_rooms,
+                today=today,
+                school_hard_end_date=school_hard_end_date,
+                school_year_id=school_year_id,
+            )
+        )
         return issues
 
     building_names = {building.id: building.name for building in buildings}
@@ -1004,6 +1242,20 @@ async def _validate_room_requirements(
                 )
             )
     issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
+    issues.extend(
+        await _room_warning_issues(
+            db,
+            organization_id,
+            rows,
+            room_rows,
+            buildings,
+            days,
+            specific_rooms,
+            today=today,
+            school_hard_end_date=school_hard_end_date,
+            school_year_id=school_year_id,
+        )
+    )
     return issues
 
 
@@ -1286,6 +1538,7 @@ class PreflightService:
                     school_hard_end_date=(
                         None if org_settings is None else org_settings.school_hard_end_date
                     ),
+                    school_year_id=school_year_id,
                 )
             )
 

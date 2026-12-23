@@ -193,7 +193,7 @@ class RoomChoice:
     ``preferred`` ranks the rooms one by one in order, ``relaxed`` marks the
     dropped required rooms that rank before the class home room, and
     ``course_rooms`` are the rooms of the class course, which share one rank.
-    ``rule_id``, ``sentence`` and ``too_small`` only inform diagnostics.
+    ``rule_id``, ``sentence``, ``too_small`` and ``too_small_detail`` only inform diagnostics.
     """
 
     assignment_id: int
@@ -205,6 +205,7 @@ class RoomChoice:
     rule_id: int | None = field(default=None, compare=False)
     sentence: str = field(default="", compare=False)
     too_small: tuple[str, ...] = field(default=(), compare=False)
+    too_small_detail: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "days", tuple(sorted(set(self.days))))
@@ -214,6 +215,7 @@ class RoomChoice:
         object.__setattr__(self, "relaxed", tuple(self.relaxed))
         object.__setattr__(self, "course_rooms", tuple(self.course_rooms))
         object.__setattr__(self, "too_small", tuple(self.too_small))
+        object.__setattr__(self, "too_small_detail", tuple(self.too_small_detail))
 
 
 def _room_choice_key(choice: RoomChoice) -> tuple:
@@ -461,10 +463,9 @@ class SchoolRuleSet:
                 tuple(relaxed),
                 tuple(course),
             )
-            for assignment_id, days, allowed, preferred, relaxed, *rest in data.get(
+            for assignment_id, days, allowed, preferred, relaxed, course in data.get(
                 "room_choices", ()
             )
-            for course in (rest[0] if rest else (),)
         )
         return cls.of(
             blocks,

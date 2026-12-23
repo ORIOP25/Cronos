@@ -39,6 +39,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.rule_primitives import RoomChoice
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
@@ -449,6 +450,102 @@ def _travel_blocked_unplaced(
     return opportunities > 0
 
 
+def unplaced_room_causes(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+) -> dict[tuple[int, int], tuple[DiagnosisCode, str]]:
+    """Room rule behind each unplaced unit whose every otherwise free hour lost its room."""
+    rules = snapshot.school_rules
+    if not candidate.unplaced or rules is None or not rules.room_choices:
+        return {}
+    baseline = replace(snapshot, school_rules=replace(rules, room_choices=()))
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    occupied: dict[date, list[ScheduledLesson]] = defaultdict(list)
+    teacher_busy: dict[int, list[Period]] = defaultdict(list)
+    class_busy: dict[int, list[Period]] = defaultdict(list)
+    for lesson in candidate.lessons:
+        owner = assignments.get(lesson.assignment_id)
+        if owner is None:
+            continue
+        occupied[lesson.period.school_date].append(lesson)
+        teacher_busy[lesson.teacher_id or owner.teacher_id].append(lesson.period)
+        for class_id in owner.class_ids:
+            class_busy[class_id].append(lesson.period)
+
+    def free_rooms(
+        source: PlanningSnapshot,
+        assignment: Assignment,
+        period: Period,
+        day_lessons: Sequence[ScheduledLesson],
+    ) -> list[int]:
+        return [
+            room_id
+            for room_id in available_rooms(source, assignment, period)
+            if not any(
+                lesson.room_id == room_id and period.overlaps(lesson.period)
+                for lesson in day_lessons
+            )
+        ]
+
+    resolved: dict[int, tuple[DiagnosisCode, str] | None] = {}
+
+    def cause_for(assignment: Assignment) -> tuple[DiagnosisCode, str] | None:
+        identity = assignment.assignment_id
+        if identity in resolved:
+            return resolved[identity]
+        eligible = eligible_periods(baseline, assignment, periods)
+        busy = [
+            *teacher_busy[assignment.teacher_id],
+            *(row for class_id in assignment.class_ids for row in class_busy[class_id]),
+        ]
+        blocked: list[RoomChoice | None] = []
+        result: tuple[DiagnosisCode, str] | None = None
+        for period in eligible:
+            if any(period.overlaps(other) for other in busy):
+                continue
+            day_lessons = occupied.get(period.school_date, ())
+            if free_rooms(snapshot, assignment, period, day_lessons):
+                break
+            if free_rooms(baseline, assignment, period, day_lessons):
+                blocked.append(rules.rooms_on(identity, period.school_date))
+        else:
+            if blocked:
+                if all(choice is not None and choice.too_small for choice in blocked):
+                    detail = next(
+                        (
+                            row
+                            for choice in blocked
+                            if choice is not None
+                            for row in choice.too_small_detail
+                        ),
+                        "",
+                    )
+                    result = (DiagnosisCode.ROOM_TOO_SMALL, detail)
+                else:
+                    sentence = next(
+                        (
+                            choice.sentence
+                            for choice in blocked
+                            if choice is not None and choice.sentence
+                        ),
+                        "",
+                    )
+                    result = (DiagnosisCode.ROOM_RULE, sentence)
+        resolved[identity] = result
+        return result
+
+    found: dict[tuple[int, int], tuple[DiagnosisCode, str]] = {}
+    for entry in candidate.unplaced:
+        assignment = assignments.get(entry.assignment_id)
+        if assignment is None:
+            continue
+        cause = cause_for(assignment)
+        if cause is not None:
+            found[(entry.assignment_id, entry.module_id)] = cause
+    return found
+
+
 def unplaced_cause_map(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
@@ -456,6 +553,7 @@ def unplaced_cause_map(
     *,
     capacity: CapacityCheck | None = None,
     teacher_rules: Mapping[tuple[int, int], str] | None = None,
+    room_causes: Mapping[tuple[int, int], tuple[DiagnosisCode, str]] | None = None,
 ) -> dict[tuple[int, int], DiagnosisCode]:
     """Classify each unplaced (assignment_id, module_id) with the most specific cause."""
     if not candidate.unplaced:
@@ -471,6 +569,8 @@ def unplaced_cause_map(
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     if teacher_rules is None:
         teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
+    if room_causes is None:
+        room_causes = unplaced_room_causes(snapshot, candidate, periods)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         key = (entry.assignment_id, entry.module_id)
@@ -479,6 +579,9 @@ def unplaced_cause_map(
             continue
         if snapshot.teacher_is_inactive(assignment.teacher_id):
             causes[key] = DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER
+            continue
+        if key in room_causes:
+            causes[key] = room_causes[key][0]
             continue
         if len(assignment.class_ids) > 1:
             if assignment.assignment_id not in eligible_cache:
@@ -771,7 +874,56 @@ def diagnose_partial(
     if not candidate.unplaced:
         return ()
     cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
-    diagnoses: list[Diagnosis] = list(diagnose_capacity(snapshot, cap, periods))
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    room_causes = unplaced_room_causes(snapshot, candidate, periods)
+    room_assignments = {assignment_id for assignment_id, _module in room_causes}
+    room_classes = {
+        class_id
+        for assignment_id in room_assignments
+        for class_id in assignments[assignment_id].class_ids
+    }
+    room_subjects = {assignments[assignment_id].subject_id for assignment_id in room_assignments}
+    unplaced_by_class: dict[int, set[int]] = defaultdict(set)
+    unplaced_by_teacher: dict[int, set[int]] = defaultdict(set)
+    for entry in candidate.unplaced:
+        owner = assignments.get(entry.assignment_id)
+        if owner is None:
+            continue
+        for class_id in owner.class_ids:
+            unplaced_by_class[class_id].add(entry.assignment_id)
+        unplaced_by_teacher[owner.teacher_id].add(entry.assignment_id)
+    diagnoses: list[Diagnosis] = [
+        diagnosis
+        for diagnosis in diagnose_capacity(snapshot, cap, periods)
+        if not (
+            (
+                diagnosis.code is DiagnosisCode.JOINT_NO_COMMON_TIME
+                and diagnosis.affected_subject_id in room_subjects
+                and set(diagnosis.affected_class_ids) <= room_classes
+            )
+            or (
+                diagnosis.code is DiagnosisCode.INSUFFICIENT_INTERSECTION
+                and diagnosis.scope.startswith("ASSIGNMENT:")
+                and int(diagnosis.scope.split(":", 1)[1]) in room_assignments
+            )
+            or (
+                diagnosis.code is DiagnosisCode.INSUFFICIENT_CLASS_TIME
+                and diagnosis.affected_class_ids
+                and all(
+                    unplaced_by_class.get(class_id, set()) <= room_assignments
+                    for class_id in diagnosis.affected_class_ids
+                )
+            )
+            or (
+                diagnosis.code is DiagnosisCode.INSUFFICIENT_TEACHER_TIME
+                and diagnosis.affected_teacher_ids
+                and all(
+                    unplaced_by_teacher.get(teacher_id, set()) <= room_assignments
+                    for teacher_id in diagnosis.affected_teacher_ids
+                )
+            )
+        )
+    ]
     covered_joint_subjects = {
         d.affected_subject_id for d in diagnoses if d.code is DiagnosisCode.JOINT_NO_COMMON_TIME
     }
@@ -792,12 +944,19 @@ def diagnose_partial(
     }
     covered_travel_teachers: set[int] = set()
     covered_rule_classes: set[int] = set()
-    causes = unplaced_cause_map(snapshot, candidate, periods, capacity=cap)
+    causes = unplaced_cause_map(
+        snapshot,
+        candidate,
+        periods,
+        capacity=cap,
+        room_causes=room_causes,
+    )
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         if assignment is None:
             continue
-        cause = causes[(entry.assignment_id, entry.module_id)]
+        key = (entry.assignment_id, entry.module_id)
+        cause = causes[key]
         if cause is DiagnosisCode.MODULE_WITHOUT_ACTIVE_TEACHER:
             scope = f"ASSIGNMENT:{assignment.assignment_id}"
             if scope not in covered_scopes:
@@ -848,6 +1007,28 @@ def diagnose_partial(
                         )
                     )
                     covered_rule_classes.add(cid)
+        elif cause in (DiagnosisCode.ROOM_RULE, DiagnosisCode.ROOM_TOO_SMALL):
+            scope = f"ASSIGNMENT:{assignment.assignment_id}"
+            if scope not in covered_scopes:
+                detail = room_causes.get(key, (None, ""))[1]
+                message = detail or (
+                    "Uma regra de sala impediu colocar as horas restantes."
+                    if cause is DiagnosisCode.ROOM_RULE
+                    else "As salas permitidas pelas regras não têm lugares suficientes."
+                )
+                diagnoses.append(
+                    Diagnosis(
+                        code=cause,
+                        evidence_kind=EvidenceKind.PROVEN_SCOPE,
+                        message=message,
+                        scope=scope,
+                        affected_class_ids=assignment.class_ids,
+                        affected_subject_id=assignment.subject_id,
+                        affected_teacher_ids=(assignment.teacher_id,),
+                        suggestions=(REVIEW_ROOMS,),
+                    )
+                )
+                covered_scopes.add(scope)
         elif cause is DiagnosisCode.TEACHER_PRESENCE_RULES:
             if assignment.teacher_id not in covered_teachers:
                 diagnoses.append(

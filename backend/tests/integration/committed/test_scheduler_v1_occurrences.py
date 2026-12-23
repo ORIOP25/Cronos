@@ -1445,3 +1445,177 @@ async def test_a_normal_substitute_is_accepted_in_the_class_laboratory_home_room
     )
     candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
     assert "room_mismatch" in {exclusion["code"] for exclusion in candidate["exclusions"]}
+
+
+async def _add_room_rule(
+    db_session, organization_id, kind, *, rooms=(), subjects=(), classes=(), **fields
+):
+    targets = [
+        *(
+            models.SchoolRuleTarget(organization_id=organization_id, room_id=room_id)
+            for room_id in rooms
+        ),
+        *(
+            models.SchoolRuleTarget(organization_id=organization_id, subject_id=subject_id)
+            for subject_id in subjects
+        ),
+        *(
+            models.SchoolRuleTarget(organization_id=organization_id, class_id=class_id)
+            for class_id in classes
+        ),
+    ]
+    rule = models.SchoolRule(
+        organization_id=organization_id,
+        kind=kind,
+        strength="HARD",
+        target_count=len(targets),
+        targets=targets,
+        **fields,
+    )
+    db_session.add(rule)
+    await db_session.commit()
+    return rule
+
+
+async def _substitute_room_candidate(db_session, seed, teacher_id):
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+    candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher_id)
+    return item, candidate
+
+
+async def test_a_substitute_uses_another_room_when_a_rule_forbids_the_published_room(db_session):
+    seed = await _school(db_session, suffix="_sub_room_alt")
+    second = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Alternativa",
+        capacity=30,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    db_session.add(second)
+    await db_session.flush()
+    await seed_published_baseline(db_session, seed)
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_REQUIRED",
+        rooms=(second.id,),
+        subjects=(subject.id,),
+        dates=[lesson.school_date],
+    )
+    await _occurrence(db_session, seed, lesson)
+
+    item, candidate = await _substitute_room_candidate(db_session, seed, teacher.id)
+
+    assert candidate["eligible"] is True, candidate["exclusions"]
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block is not None
+    assert block.room_id == second.id
+    assert decided["status"] == "SUBSTITUTED"
+
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_FORBIDDEN",
+        rooms=(second.id,),
+        subjects=(subject.id,),
+        dates=[lesson.school_date],
+    )
+    cancelled = await occurrences_v1.cancel_occurrence(
+        db_session,
+        seed.organization.id,
+        item["id"],
+        version=decided["version"],
+        reason="Teste",
+    )
+    assert cancelled["cancelled"] is True
+    await db_session.commit()
+    _item, blocked = await _substitute_room_candidate(db_session, seed, teacher.id)
+    assert blocked["eligible"] is False
+    assert "room_mismatch" in {row["code"] for row in blocked["exclusions"]}
+    recommendations = await occurrences_v1.get_substitute_recommendations(
+        db_session, seed.organization.id, _item["id"]
+    )
+    assert teacher.id not in {row["teacher_id"] for row in recommendations}
+
+
+async def test_a_substitute_follows_the_class_rule_and_its_exception(db_session):
+    seed = await _school(db_session, suffix="_sub_class_exc")
+    second = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Alternativa",
+        capacity=30,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    db_session.add(second)
+    await db_session.flush()
+    await seed_published_baseline(db_session, seed)
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_REQUIRED",
+        rooms=(second.id,),
+        classes=(seed.class_.id,),
+        dates=[lesson.school_date],
+    )
+    await _occurrence(db_session, seed, lesson)
+
+    _item, blocked = await _substitute_room_candidate(db_session, seed, teacher.id)
+    assert blocked["eligible"] is True
+    item = _item
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block is not None and block.room_id == second.id
+    await occurrences_v1.cancel_occurrence(
+        db_session,
+        seed.organization.id,
+        item["id"],
+        version=decided["version"],
+        reason="Teste",
+    )
+    await db_session.commit()
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_EXCEPTION",
+        classes=(seed.class_.id,),
+        dates=[lesson.school_date],
+        params={"other_rooms": True},
+    )
+    _item, excepted = await _substitute_room_candidate(db_session, seed, teacher.id)
+    assert excepted["eligible"] is True

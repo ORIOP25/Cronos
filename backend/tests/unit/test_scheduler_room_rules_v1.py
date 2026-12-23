@@ -11,11 +11,13 @@ from datetime import date, time, timedelta
 
 import pytest
 
+from app.scheduler.application import publishing
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
     GridSlot,
+    HomeRoom,
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
@@ -28,8 +30,13 @@ from app.scheduler.domain.candidate_validation import (
     validate_candidate,
 )
 from app.scheduler.domain.capacity import eligible_periods, rooms_for
+from app.scheduler.domain.diagnostics import (
+    DiagnosisCode,
+    diagnose_partial,
+    unplaced_cause_map,
+)
 from app.scheduler.domain.home_rooms import RoomHabits, room_choice_costs
-from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
 from app.scheduler.domain.rule_primitives import (
     AssignmentBlock,
     RoleMarginDay,
@@ -826,3 +833,159 @@ def test_full_small_school_through_construction_honours_room_rules():
     assert rooms.get(2) == {101}
     assert 3 not in rooms
     assert {row.assignment_id for row in candidate.unplaced} == {3}
+
+
+# ------------------------------------------------------------------ causes (S14b)
+
+
+def _partial_metrics(target, candidate, periods):
+    return publishing._partial_metrics(target, candidate, periods, None)
+
+
+def test_f4_r18_joint_required_room_too_small_end_to_end_gives_room_too_small_with_detail():
+    periods = tuple(_slot(offset, start) for offset in range(2) for start in B1_STARTS)
+    joint = _assignment(1, classes=(10, 11), teacher=1, rooms=frozenset({100, 101}))
+    other = _assignment(2, classes=(12,), teacher=2, subject=11)
+    required = _rule(RuleKind.ROOM_REQUIRED, rooms=(102,), teachers=(1,))
+    names = {(TargetKind.ROOM, 102): "Sala Pequena", (TargetKind.TEACHER, 1): "Professor A"}
+    snapshot = _snapshot((joint, other), periods)
+    target, _ = _with_rules(
+        snapshot,
+        periods,
+        required,
+        names=names,
+        room_capacities={100: 50, 101: 50, 102: 20},
+        class_sizes={10: 25, 11: 25, 12: 20},
+    )
+
+    candidate = construct_schedule(target, periods, allow_partial=True)
+
+    assert candidate is not None
+    assert {row.assignment_id for row in candidate.unplaced} == {joint.assignment_id}
+    assert unplaced_cause_map(target, candidate, periods)[(1, 1)] is DiagnosisCode.ROOM_TOO_SMALL
+    rows = _partial_metrics(target, candidate, periods)["unplaced"]
+    row = next(item for item in rows if item["assignment_id"] == joint.assignment_id)
+    assert row["cause_code"] == "ROOM_TOO_SMALL"
+    assert row["cause_detail"] == "Sala Pequena: 20 lugares para 50 alunos"
+    assert [item.code for item in diagnose_partial(target, candidate, periods)] == [
+        DiagnosisCode.ROOM_TOO_SMALL
+    ]
+
+
+def test_a_reserved_room_as_the_only_suitable_room_for_another_teacher_is_room_rule():
+    periods = (_slot(0, time(9)), _slot(1, time(9)))
+    other = _assignment(2, classes=(11,), teacher=2, subject=11, rooms=frozenset({100}))
+    reserved = _rule(RuleKind.ROOM_RESERVED, rooms=(100,), teachers=(1,))
+    names = {(TargetKind.ROOM, 100): "Sala A", (TargetKind.TEACHER, 1): "Professor A"}
+    snapshot = _snapshot((other,), periods)
+    target, _ = _with_rules(snapshot, periods, reserved, names=names)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(2, 1, 60),))
+
+    assert unplaced_cause_map(target, candidate, periods)[(2, 1)] is DiagnosisCode.ROOM_RULE
+    row = _partial_metrics(target, candidate, periods)["unplaced"][0]
+    assert row["cause_code"] == "ROOM_RULE"
+    assert row["cause_detail"] == rule_sentence(reserved, names)
+    assert [item.code for item in diagnose_partial(target, candidate, periods)] == [
+        DiagnosisCode.ROOM_RULE
+    ]
+
+
+def test_busy_rooms_without_rules_keep_the_generic_cause():
+    periods = (_slot(0, time(9)), _slot(1, time(9)))
+    assignment = _assignment(1, rooms=frozenset({100}))
+    unavailable = tuple(
+        Unavailability.physical(UnavailableResource.ROOM, 100, period) for period in periods
+    )
+    snapshot = _snapshot((assignment,), periods, unavailable=unavailable)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 60),))
+
+    causes = unplaced_cause_map(snapshot, candidate, periods)
+
+    assert causes[(1, 1)] is DiagnosisCode.INSUFFICIENT_CLASS_TIME
+
+
+def test_a_room_merely_occupied_by_a_protected_lesson_is_not_a_room_rule():
+    periods = (_slot(0, time(9)), _slot(1, time(9)))
+    first = _assignment(1, classes=(10,), teacher=1, rooms=frozenset({100}))
+    second = _assignment(2, classes=(11,), teacher=2, rooms=frozenset({100}), minutes=120)
+    forbidden = _rule(RuleKind.ROOM_FORBIDDEN, rooms=(100,), teachers=(1,))
+    snapshot = _snapshot((first, second), periods)
+    target, _ = _with_rules(snapshot, periods, forbidden)
+    fixed = tuple(
+        ScheduledLesson(
+            index,
+            second.assignment_id,
+            period,
+            100,
+            60,
+            (ModuleSlice(index, 1, (index - 9) * 60, 60),),
+        )
+        for index, period in enumerate(periods, start=9)
+    )
+    occupied = replace(target, protected_lessons=fixed)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 60),))
+
+    causes = unplaced_cause_map(occupied, candidate, periods)
+
+    assert causes[(1, 1)] not in (DiagnosisCode.ROOM_RULE, DiagnosisCode.ROOM_TOO_SMALL)
+
+
+def test_computers_missing_leaves_the_hours_with_room_rule():
+    periods = (_slot(0, time(9)), _slot(1, time(9)))
+    assignment = _assignment(1, rooms=frozenset({100, 101}))
+    snapshot = _snapshot((assignment,), periods)
+    target, _ = _with_rules(
+        snapshot,
+        periods,
+        computer_subjects=frozenset({10}),
+        room_computers={100: 0, 101: 0},
+    )
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 60),))
+
+    assert unplaced_cause_map(target, candidate, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
+
+
+def test_a_published_editable_lesson_with_no_allowed_room_leaves_the_hour_and_others_keep_rooms():
+    periods = (_slot(0, time(9)),)
+    gone = _assignment(1, classes=(10,), teacher=1, rooms=frozenset({100}))
+    kept = _assignment(2, classes=(11,), teacher=2, subject=11, rooms=frozenset({100, 101}))
+    forbidden = _rule(RuleKind.ROOM_FORBIDDEN, rooms=(100,), teachers=(1,))
+    names = {(TargetKind.ROOM, 100): "Sala A", (TargetKind.TEACHER, 1): "Professor A"}
+    snapshot = _snapshot((gone, kept), periods, home_rooms=(HomeRoom(11, 101),))
+    target, _ = _with_rules(snapshot, periods, forbidden, names=names)
+    candidate = CandidateSchedule(
+        (
+            ScheduledLesson(1, 1, periods[0], 100, 60, (ModuleSlice(1, 1, 0, 60),)),
+            ScheduledLesson(2, 2, periods[0], 100, 60, (ModuleSlice(2, 1, 0, 60),)),
+        )
+    )
+
+    passed = assign_rooms_by_period(target, candidate)
+
+    assert [(row.assignment_id, row.room_id) for row in passed.lessons] == [
+        (kept.assignment_id, 101)
+    ]
+    assert passed.unplaced == (UnplacedModule(1, 1, 60),)
+    assert unplaced_cause_map(target, passed, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
+    row = _partial_metrics(target, passed, periods)["unplaced"][0]
+    assert row["cause_code"] == "ROOM_RULE"
+    assert row["cause_detail"] == rule_sentence(forbidden, names)
+
+
+def test_a_protected_lesson_keeps_a_room_forbidden_by_a_new_rule_and_stays_valid():
+    periods = (_slot(0, time(9)),)
+    assignment = _assignment(1, rooms=frozenset({100, 101}))
+    forbidden = _rule(RuleKind.ROOM_FORBIDDEN, rooms=(100,), teachers=(1,))
+    snapshot = _snapshot((assignment,), periods)
+    target, _ = _with_rules(snapshot, periods, forbidden)
+    lesson = ScheduledLesson(1, 1, periods[0], 100, 60, (ModuleSlice(1, 1, 0, 60),))
+    protected = replace(target, protected_lessons=(lesson,))
+    candidate = CandidateSchedule((lesson,))
+
+    passed = assign_rooms_by_period(protected, candidate)
+
+    assert passed.lessons == (lesson,)
+    assert validate_candidate(protected, passed).valid
+    assert ValidationViolationCode.INELIGIBLE_ROOM not in {
+        row.code for row in validate_candidate(protected, candidate).violations
+    }

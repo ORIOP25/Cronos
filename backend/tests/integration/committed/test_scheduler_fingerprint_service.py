@@ -1027,3 +1027,83 @@ async def test_class_home_room_enters_the_fingerprint_only_when_set(db_session):
     await db_session.flush()
     back_to_automatic = await fingerprint()
     assert back_to_automatic.value == automatic.value
+
+
+async def test_room_equipment_courses_and_rules_change_the_fingerprint_only_when_present(
+    db_session,
+):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="room_equipment_fp",
+        clerk_org_id="room_equipment_fp_org",
+    )
+    await db_session.commit()
+    service = SchedulerFingerprintService(db_session)
+
+    async def fingerprint():
+        return await service.generation_input_fingerprint(
+            seed.organization.id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+
+    base = await fingerprint()
+    assert base.value == "35bf94464d6b4f89b1bce6498181de6d0bde3a5c0af83fa6db19bfffde1b08d7"
+    assert "computers" not in base.snapshot["rooms"][0]
+    assert "requires_computers" not in base.snapshot["subjects"][0]
+    assert "room_courses" not in base.snapshot
+
+    seed.room.computers = 1
+    await db_session.flush()
+    with_computers = await fingerprint()
+    assert with_computers.value != base.value
+    assert with_computers.snapshot["rooms"][0]["computers"] == 1
+    seed.room.computers = 0
+    await db_session.flush()
+    assert (await fingerprint()).value == base.value
+
+    seed.subject.requires_computers = True
+    await db_session.flush()
+    with_computers_required = await fingerprint()
+    assert with_computers_required.value != base.value
+    assert with_computers_required.snapshot["subjects"][0]["requires_computers"] is True
+    seed.subject.requires_computers = False
+    await db_session.flush()
+    assert (await fingerprint()).value == base.value
+
+    link = models.RoomCourse(
+        organization_id=seed.organization.id,
+        room_id=seed.room.id,
+        course_id=seed.course.id,
+    )
+    db_session.add(link)
+    await db_session.flush()
+    with_course = await fingerprint()
+    assert with_course.value != base.value
+    assert with_course.snapshot["room_courses"] == [
+        {"room_id": seed.room.id, "course_id": seed.course.id}
+    ]
+    await db_session.delete(link)
+    await db_session.flush()
+    assert (await fingerprint()).value == base.value
+
+    rule = models.SchoolRule(
+        organization_id=seed.organization.id,
+        kind="ROOM_REQUIRED",
+        strength="HARD",
+        target_count=1,
+        targets=[
+            models.SchoolRuleTarget(
+                organization_id=seed.organization.id,
+                room_id=seed.room.id,
+            )
+        ],
+    )
+    db_session.add(rule)
+    await db_session.flush()
+    with_rule = await fingerprint()
+    assert with_rule.value != base.value
+    assert "school_rules" in with_rule.snapshot
+    rule.status = "OFF"
+    await db_session.flush()
+    assert (await fingerprint()).value == base.value

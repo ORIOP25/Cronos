@@ -593,16 +593,20 @@ def _too_small_rooms(
     required_union: frozenset[int],
     assignment: RuleAssignment,
     scope: RuleScope,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if not scope.room_capacities or not scope.class_sizes:
-        return ()
+        return (), ()
     if any(class_id not in scope.class_sizes for class_id in assignment.class_ids):
-        return ()
+        return (), ()
     needed = sum(scope.class_sizes[class_id] for class_id in assignment.class_ids)
-    return tuple(
-        scope.names.get((TargetKind.ROOM, room_id), str(room_id))
+    small = [
+        (scope.names.get((TargetKind.ROOM, room_id), str(room_id)), scope.room_capacities[room_id])
         for room_id in sorted(required_union)
         if room_id in scope.room_capacities and scope.room_capacities[room_id] < needed
+    ]
+    return (
+        tuple(name for name, _seats in small),
+        tuple(f"{name}: {seats} lugares para {needed} alunos" for name, seats in small),
     )
 
 
@@ -614,6 +618,7 @@ class _RoomResolution(NamedTuple):
     sentence: str = ""
     rule_id: int | None = None
     too_small: tuple[str, ...] = ()
+    too_small_detail: tuple[str, ...] = ()
 
     @property
     def effect(self) -> tuple:
@@ -678,6 +683,7 @@ def _resolve_room(
     chosen_required: list[SchoolRule] = []
     relaxed_rooms: tuple[int, ...] = ()
     too_small: tuple[str, ...] = ()
+    too_small_detail: tuple[str, ...] = ()
     if required:
         best_level = max(_room_level(rule) for rule in required)
         chosen_required = [rule for rule in required if _room_level(rule) == best_level]
@@ -688,7 +694,9 @@ def _resolve_room(
         else:
             allowed &= required_union
             restricted = True
-        too_small = _too_small_rooms(chosen_required, required_union, assignment, scope)
+        too_small, too_small_detail = _too_small_rooms(
+            chosen_required, required_union, assignment, scope
+        )
 
     ordered_preferred: list[int] = []
     seen_preferred: set[int] = set()
@@ -727,6 +735,7 @@ def _resolve_room(
         _sentence_of(cause, scope) if cause is not None else "",
         cause.id if cause is not None else None,
         too_small,
+        too_small_detail,
     )
 
 
@@ -852,6 +861,7 @@ def _room_choice(
         rule_id=resolution.rule_id,
         sentence=resolution.sentence,
         too_small=resolution.too_small,
+        too_small_detail=resolution.too_small_detail,
     )
 
 

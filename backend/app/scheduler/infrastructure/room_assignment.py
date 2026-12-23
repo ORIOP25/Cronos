@@ -33,6 +33,7 @@ from app.scheduler.domain.home_rooms import (
     lexicographic_weights,
     room_choice_costs,
 )
+from app.scheduler.domain.projection import UnplacedModule
 from app.scheduler.domain.recovery import RecoveryPolicy
 from app.scheduler.domain.travel import rooms_in_current_building
 
@@ -97,9 +98,21 @@ def assign_rooms_by_period(
     protected_ids = {row.lesson_id for row in snapshot.protected_lessons}
     partly_overlapping = _partly_overlapping_dates(candidate.lessons, protected_ids)
     rooms = {row.lesson_id: row.room_id for row in candidate.lessons}
+    unplaced = list(candidate.unplaced)
+    unplaced_by_key = {(row.assignment_id, row.module_id): row for row in unplaced}
+    released: set[int] = set()
     habits = RoomHabits()
     for (school_date, _start, _end), lessons in _periods(candidate.lessons):
-        editable = [row for row in lessons if row.lesson_id not in protected_ids]
+        editable = []
+        for row in lessons:
+            if row.lesson_id in protected_ids:
+                continue
+            assignment = context.assignments[row.assignment_id]
+            if not rooms_for(snapshot, assignment, row.period):
+                _release_lesson(row, assignment, unplaced, unplaced_by_key)
+                released.add(row.lesson_id)
+                continue
+            editable.append(row)
         if editable and school_date not in partly_overlapping:
             chosen = _choose_rooms(context, habits, editable)
             if chosen is None:
@@ -108,10 +121,16 @@ def assign_rooms_by_period(
                 return candidate
             rooms.update(chosen)
         for row in lessons:
+            if row.lesson_id in released:
+                continue
             habits.record(context.assignments[row.assignment_id], school_date, rooms[row.lesson_id])
     result = CandidateSchedule(
-        tuple(replace(row, room_id=rooms[row.lesson_id]) for row in candidate.lessons),
-        unplaced=candidate.unplaced,
+        tuple(
+            replace(row, room_id=rooms[row.lesson_id])
+            for row in candidate.lessons
+            if row.lesson_id not in released
+        ),
+        unplaced=tuple(unplaced),
     )
     guarded = (
         baseline is None
@@ -123,6 +142,33 @@ def assign_rooms_by_period(
     if guarded and _worse_room_plan(snapshot, result, candidate):
         return candidate
     return result
+
+
+def _release_lesson(
+    lesson: ScheduledLesson,
+    assignment: Assignment,
+    unplaced: list[UnplacedModule],
+    unplaced_by_key: dict[tuple[int, int], UnplacedModule],
+) -> None:
+    """Move the credit of a lesson no room allows to the unplaced demand."""
+    credits: dict[int, int] = defaultdict(int)
+    for slice_ in lesson.slices:
+        credits[slice_.module_id] += slice_.credit_minutes
+    remaining = lesson.credit_minutes - sum(credits.values())
+    if remaining > 0:
+        first = min(assignment.modules, key=lambda row: (row.sequence, row.module_id))
+        credits[first.module_id] += remaining
+    for module_id, minutes in sorted(credits.items()):
+        key = (lesson.assignment_id, module_id)
+        current = unplaced_by_key.get(key)
+        if current is None:
+            added = UnplacedModule(lesson.assignment_id, module_id, minutes)
+            unplaced.append(added)
+            unplaced_by_key[key] = added
+        else:
+            updated = replace(current, minutes=current.minutes + minutes)
+            unplaced[unplaced.index(current)] = updated
+            unplaced_by_key[key] = updated
 
 
 def _editable_rooms_allowed(
