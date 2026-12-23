@@ -21,7 +21,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.capacity import residual_minutes
-from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
+from app.scheduler.domain.priorities import DEFAULT_LEVELS, SCHOOL_CRITERION_KEYS, PriorityWeights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.serialization import candidate_digest, candidate_to_dict, payload_digest
 from app.scheduler.infrastructure.constructive import construct_schedule
@@ -206,15 +206,28 @@ def test_construction_campaign_profiles_cover_c01_to_c23():
     from tests._support.construction_snapshot import campaign_profiles
 
     profiles = campaign_profiles()
+    base = {**DEFAULT_LEVELS, "subject_together": 0}
+    looped = SCHOOL_CRITERION_KEYS[:-2]
+    loop_profiles = {
+        f"C{number:02d}": PriorityWeights({**base, key: level})
+        for number, (key, level) in enumerate(
+            ((key, level) for key in looped for level in (0, 4)), start=2
+        )
+    }
+    fixed = {
+        "C20": PriorityWeights({**base, **dict.fromkeys(SCHOOL_CRITERION_KEYS[:-1], 2)}),
+        "C21": PriorityWeights({**base, "class_gaps": 0, "class_same_room": 4}),
+        "C22": PriorityWeights({**base, "teacher_gaps": 0, "class_gaps": 4}),
+        "C23": PriorityWeights(base),
+    }
+
     assert tuple(profiles) == tuple(f"C{index:02d}" for index in range(1, 24))
-    assert profiles["C01"] == PriorityWeights(DEFAULT_LEVELS)
-    assert profiles["C03"].teacher_gaps == 4
-    assert profiles["C17"].weekly_stability == 4
-    assert profiles["C18"].subject_pace == 0
-    assert profiles["C21"].class_gaps == 0
-    assert profiles["C21"].class_same_room == 4
+    assert set(loop_profiles).isdisjoint(fixed)
+    assert profiles["C01"] == PriorityWeights(base)
+    assert all(profiles[name] == levels for name, levels in loop_profiles.items())
+    assert all(profiles[name] == levels for name, levels in fixed.items())
+    assert all(weights.subject_together == 0 for weights in profiles.values())
     assert all(weights.finish_early == 4 for weights in profiles.values())
-    assert profiles["C20"].update_stability == 2
 
 
 def test_construction_campaign_records_immutable_quality(monkeypatch):

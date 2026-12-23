@@ -381,6 +381,9 @@ function formatPriorityMeasure(key, value) {
     const days = preferenceHoursFormatter.format(value)
     return `${days} ${value === 1 ? 'dia' : 'dias'}`
   }
+  if (key === 'subject_together') {
+    return `${value} ${value === 1 ? 'separação' : 'separações'}`
+  }
   return value
 }
 

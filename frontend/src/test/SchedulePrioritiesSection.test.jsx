@@ -28,6 +28,7 @@ const DEFAULTS = {
   weekly_stability: 2,
   subject_pace: 3,
   update_stability: 3,
+  subject_together: 2,
 }
 
 const WARNINGS = {
@@ -51,6 +52,7 @@ const CRITERIA = [
   'Manter o horário igual de semana para semana.',
   'Avançar as disciplinas ao mesmo ritmo.',
   'Reduzir alterações ao horário publicado.',
+  'Juntar as aulas da mesma disciplina.',
 ]
 
 const PRIORITIES_RESPONSE = { levels: DEFAULTS, defaults: DEFAULTS }
@@ -84,16 +86,17 @@ describe('Schedule priorities configuration', () => {
     expect(await screen.findByText(INTRO)).toBeInTheDocument()
 
     expect(screen.queryByText('Acabar os módulos o mais cedo possível.')).not.toBeInTheDocument()
-    expect(screen.getAllByRole('radiogroup')).toHaveLength(10)
+    expect(screen.getAllByRole('radiogroup')).toHaveLength(11)
     for (const criterion of CRITERIA) {
       const fieldset = screen.getByText(criterion).closest('fieldset')
       expect(fieldset).not.toBeNull()
       expect(within(fieldset).getAllByRole('radio')).toHaveLength(5)
     }
-    expect(screen.getAllByRole('radio')).toHaveLength(50)
+    expect(screen.getAllByRole('radio')).toHaveLength(55)
+    expect(screen.getByText('No mesmo dia, as aulas de uma disciplina ficam seguidas e no mesmo turno (manhã ou tarde).')).toBeInTheDocument()
     expect(screen.getByText(/O professor pode ficar com muitas horas vazias entre aulas/)).toBeInTheDocument()
     expect(screen.getByText(/O Cronos só usa um bloco Adicionais quando o horário não caberia de outra forma/)).toBeInTheDocument()
-    expect(screen.getAllByText(/^Nível recomendado: /)).toHaveLength(10)
+    expect(screen.getAllByText(/^Nível recomendado: /)).toHaveLength(11)
     expect(within(screen.getByText(CRITERIA[0]).closest('fieldset')).getByText('Nível recomendado: Importante'))
       .toBeInTheDocument()
     // Criteria 4 and 5 count whole days with a single lesson (owner, 21 Oct 2026).

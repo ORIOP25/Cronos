@@ -614,6 +614,27 @@ O último caso era um defeito real: a dívida só podia ser reservada dentro da 
 
 Resolução (29 de outubro de 2026): retirar um módulo passa a anular a dívida aberta dele (D13 em [Class Module Selection](../02_domain_model/CLASS_MODULE_SELECTION_TECH_SPEC.md)). A atualização seguinte deixa de recusar esse caso com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. O guarda continua para outra dívida que não cabe na janela.
 
+### Aulas da mesma disciplina juntas e turnos de almoço (23 de dezembro de 2026)
+
+Primeira geração de uma escola com 36 turmas, à carga anual completa e com falta de capacidade. As duas colunas usam o mesmo problema guardado.
+
+| Medida | Ignorar | Importante |
+| :--- | ---: | ---: |
+| Separações da mesma disciplina no dia | 2 016 | 1 325 |
+| Horas colocadas | 18 796 | 18 840 |
+| Horas de furo das turmas | 506 | 471 |
+| Dias de turma com 2 ou mais furos | 1 | 0 |
+| Horas de furo dos professores | 1 099 | 1 032 |
+| Dias de turma com uma só aula | 2 | 5 |
+| Horas em Evitar | 1 310 | 1 291 |
+| Tempo da construção | 460 s | 470 s |
+
+- O critério fica no motor. Em Ignorar o horário construído é igual ao de antes.
+- Peso: uma separação custa 240, ou seja, duas separações valem uma hora de furo de turma ao mesmo nível.
+- Equilíbrio dos turnos: sem ele, 289 dias de turma almoçam no primeiro turno e 2 401 no segundo. Com a passagem no fim da compactação ficam 764 e 1 926, em cerca de 2 segundos, sem mais furos e sem mudar salas.
+- Rejeitado: um custo por opção na construção. Não mudou os turnos (270 e 2 388) e somou cerca de 5 minutos.
+- Rejeitado: uma passagem que validava o ano inteiro em cada tentativa. Demorou 2 minutos e não mudou nenhuma aula.
+
 ## Failure Modes
 
 ### Boas decisões

@@ -750,6 +750,7 @@ class _ConstructionPass:
     def initialize_weekly_reference(self):
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+        self.assignment_occupancy: dict[tuple[int, date], list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
@@ -912,6 +913,9 @@ class _ConstructionPass:
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
+        self.assignment_occupancy[(assignment.assignment_id, period.school_date)].append(
+            _local_interval(period)
+        )
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
@@ -1614,6 +1618,8 @@ class _ConstructionPass:
                 for class_id in assignment.class_ids
             ),
             pace_lag=_pace_lag(identity, self.pace_peers[identity], self.required, self.remaining),
+            assignment_intervals=self.assignment_occupancy.get((identity, period.school_date), ()),
+            measures_subject_together=self.weights.subject_together > 0,
         )
         scarcity = _scarcity(self._ledger, assignment, period, credit)
         base_value = option_value(self.weights, measures) + class_day_excess_option_value(

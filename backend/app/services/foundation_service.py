@@ -428,6 +428,9 @@ class FoundationService:
             ),
             changed_by_membership_id=membership_id,
         )
+        await settings_service.write_recommended_schedule_priorities(
+            self.db, organization_id, changed_by_membership_id=membership_id
+        )
 
         # 3. Create the optional internship flows without classes
         await self._create_internship_flows(

@@ -79,7 +79,7 @@ def test_the_typology_construction_output_is_unchanged_without_availability_rule
     assert hashlib.sha256(repr(lessons).encode()).hexdigest() == TWELVE_CLASS_CONSTRUCTION_DIGEST
 
 
-@pytest.mark.parametrize("criterion", CRITERION_KEYS[:10])
+@pytest.mark.parametrize("criterion", (*CRITERION_KEYS[:10], "subject_together"))
 def test_priority_level_four_strictly_improves_its_twelve_class_metric(criterion):
     fixture = build_typology_fixture(12, build_witness=False)
     snapshot = fixture.snapshot
@@ -149,10 +149,14 @@ def test_priority_level_four_strictly_improves_its_twelve_class_metric(criterion
                 HomeRoom(class_id, class_id) for class_id in range(1, fixture.class_count + 1)
             ),
         )
+    others = dict(DEFAULT_LEVELS)
+    if criterion == "class_gaps":
+        # Subjects kept together already remove the class gaps of this fixture (24 660 to
+        # 60 minutes at level 0), so only a school that ignores that criterion has gaps to cut.
+        others["subject_together"] = 0
     metrics = []
     for level in (0, 4):
-        levels = dict(DEFAULT_LEVELS)
-        levels[criterion] = level
+        levels = {**others, criterion: level}
         candidate = construct_schedule(
             snapshot,
             fixture.periods,

@@ -18,9 +18,10 @@ CRITERION_KEYS = (
     "weekly_stability",
     "subject_pace",
     "update_stability",
+    "subject_together",
 )
 DEFAULT_LEVELS = MappingProxyType(
-    dict(zip(CRITERION_KEYS, (4, 2, 2, 2, 2, 3, 2, 2, 2, 3, 3), strict=True))
+    dict(zip(CRITERION_KEYS, (4, 2, 2, 2, 2, 3, 2, 2, 2, 3, 3, 2), strict=True))
 )
 # The school does not choose these. Finishing as early as possible leaves room to recover absences.
 FIXED_LEVELS = MappingProxyType({"finish_early": 4})
@@ -42,6 +43,8 @@ UNIT_COSTS = MappingProxyType(
         "subject_pace": 80,
         # One moved lesson at "Muito importante" (4 x 4800) equals one hour of Evitar (4 x 80 x 60).
         "update_stability": 4800,
+        # At level 2 one split (2 x 240) costs one class gap hour (2 x 4 x 60).
+        "subject_together": 240,
     }
 )
 # One day past the preferred end: 600 moved lessons at equal levels (4 x 2 880 000 against 4 x 4 800).
@@ -65,23 +68,32 @@ class PriorityWeights:
     weekly_stability: int
     subject_pace: int
     update_stability: int
+    subject_together: int
 
     def __init__(self, levels: Mapping[str, int]):
         if not isinstance(levels, Mapping) or set(levels) != set(CRITERION_KEYS):
-            raise ValueError("Priority levels must contain exactly the 11 known criteria.")
+            raise ValueError("Priority levels must contain exactly the 12 known criteria.")
         if any(type(levels[key]) is not int or not 0 <= levels[key] <= 4 for key in CRITERION_KEYS):
             raise ValueError("Priority levels must be integers from 0 to 4.")
         for key in CRITERION_KEYS:
             object.__setattr__(self, key, levels[key])
 
     def to_dict(self) -> dict[str, int]:
-        return {key: getattr(self, key) for key in CRITERION_KEYS}
+        """The engine levels in criterion order; Ignorar stays out of the digest."""
+        levels = {key: getattr(self, key) for key in CRITERION_KEYS}
+        if levels["subject_together"] == 0:
+            levels.pop("subject_together")
+        return levels
+
+
+# A school that never saved, or saved before the key existed, stays at Ignorar (I02).
+LEGACY_SCHOOL_LEVELS = MappingProxyType({**SCHOOL_DEFAULT_LEVELS, "subject_together": 0})
 
 
 def school_levels(levels: Mapping[str, int] | None = None) -> dict[str, int]:
-    """The school's ten levels in criterion order. None means the recommended levels."""
-    chosen = SCHOOL_DEFAULT_LEVELS if levels is None else levels
-    return {key: chosen[key] for key in SCHOOL_CRITERION_KEYS}
+    """The school's eleven levels in criterion order; a missing key reads Ignorar."""
+    chosen = LEGACY_SCHOOL_LEVELS if levels is None else levels
+    return {key: chosen.get(key, 0) for key in SCHOOL_CRITERION_KEYS}
 
 
 def school_priority_weights(levels: Mapping[str, int] | None = None) -> PriorityWeights:
@@ -90,8 +102,8 @@ def school_priority_weights(levels: Mapping[str, int] | None = None) -> Priority
 
 
 def validate_school_levels(levels: Mapping[str, int]) -> dict[str, int]:
-    """Accept exactly the ten school levels, each an integer from 0 to 4."""
+    """Accept exactly the eleven school levels, each an integer from 0 to 4."""
     if not isinstance(levels, Mapping) or set(levels) != set(SCHOOL_CRITERION_KEYS):
-        raise ValueError("School priority levels must contain exactly the 10 school criteria.")
+        raise ValueError("School priority levels must contain exactly the 11 school criteria.")
     school_priority_weights(levels)  # Rejects values outside 0 to 4 and non-integers.
     return school_levels(levels)

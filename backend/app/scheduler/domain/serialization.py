@@ -484,7 +484,7 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         priority_weights=(
             None
             if data.get("priority_weights") is None
-            else PriorityWeights(data["priority_weights"])
+            else PriorityWeights({"subject_together": 0, **data["priority_weights"]})
         ),
         class_blocked_dates={
             int(class_id): frozenset(date.fromisoformat(day) for day in days)

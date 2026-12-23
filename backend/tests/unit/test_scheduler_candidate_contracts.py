@@ -296,6 +296,28 @@ def test_priority_weights_are_optional_and_round_trip_in_typology_snapshot():
     assert snapshot_from_dict(weighted_payload) == weighted_snapshot
 
 
+def test_priority_weights_round_trip_omits_subject_together_only_at_ignorar():
+    from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
+    from app.scheduler.domain.serialization import snapshot_from_dict, snapshot_to_dict
+
+    ignored = replace(
+        _snapshot(),
+        priority_weights=PriorityWeights({**DEFAULT_LEVELS, "subject_together": 0}),
+    )
+    ignored_payload = snapshot_to_dict(ignored)
+
+    assert "subject_together" not in ignored_payload["priority_weights"]
+    restored_ignored = snapshot_from_dict(ignored_payload)
+    assert restored_ignored == ignored
+    assert restored_ignored.priority_weights.subject_together == 0
+
+    weighted = replace(_snapshot(), priority_weights=PriorityWeights(DEFAULT_LEVELS))
+    weighted_payload = snapshot_to_dict(weighted)
+
+    assert weighted_payload["priority_weights"]["subject_together"] == 2
+    assert snapshot_from_dict(weighted_payload) == weighted
+
+
 def _taught(lesson_id: int, assignment_id: int, day: date, teacher_id=None) -> ScheduledLesson:
     return ScheduledLesson(
         lesson_id=lesson_id,

@@ -335,10 +335,11 @@ def test_priority_cost_is_integer_and_weights_only_the_selected_criterion():
     candidate = CandidateSchedule((lesson(1, 1, monday, 9),))
     school = snapshot((assignment(1),), end=monday)
     metrics = measure_priority_metrics(school, candidate)
-    ignored = PriorityWeights({key: 0 for key in CRITERION_KEYS})
+    zero = {key: 0 for key in CRITERION_KEYS}
+    ignored = PriorityWeights(zero)
     metrics["class_gaps"] = 60
-    class_gaps = dict(ignored.to_dict(), class_gaps=2)
-    stronger_class_gaps = dict(class_gaps, class_gaps=3)
+    class_gaps = {**zero, "class_gaps": 2}
+    stronger_class_gaps = {**class_gaps, "class_gaps": 3}
 
     assert priority_cost(metrics, ignored, origin=school.origin, lesson_minutes=60) == 0
     class_gaps_cost = priority_cost(
