@@ -206,7 +206,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
               <CFormFeedback id={SUBJECT_FEEDBACK_ID} invalid className="d-block" role="alert">{validation.message}</CFormFeedback>
             )}
           </CCol>
-          <CCol md={4}>
+          <CCol md={6}>
             <CFormInput
               id="subject-external-code"
               label={EXTERNAL_CODE_LABEL}

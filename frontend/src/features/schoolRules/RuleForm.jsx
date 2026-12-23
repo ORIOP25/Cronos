@@ -249,8 +249,7 @@ export default function RuleForm({
     ? subjects.data?.find((subject) => subject.id === form.subjectIds[0])
     : null
   const storedModule = rule?.targets?.find((target) => target.kind === 'module' && String(target.id) === String(form.moduleId))
-  const subjectModules = (selectedSubject?.modules ?? [])
-    .filter((module) => !module.is_archived && !module.archived)
+  const subjectModules = selectedSubject?.modules ?? []
   const moduleChoices = storedModule && !subjectModules.some((module) => module.id === storedModule.id)
     ? [storedModule, ...subjectModules]
     : subjectModules

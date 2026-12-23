@@ -15,10 +15,7 @@ const LISTS = {
   teachers: { data: TEACHERS },
   classes: { data: [{ id: 10, name: '10.º A' }, { id: 11, name: '10.º B' }] },
   subjects: { data: [
-    { id: 20, name: 'Matemática', modules: [
-      { id: 200, name: 'Módulo de Matemática' },
-      { id: 202, name: 'Módulo Arquivado', is_archived: true },
-    ] },
+    { id: 20, name: 'Matemática', modules: [{ id: 200, name: 'Módulo de Matemática' }] },
     { id: 21, name: 'Programação', modules: [{ id: 210, name: 'Módulo de Programação' }] },
   ] },
   buildings: { data: [
@@ -790,28 +787,22 @@ describe('RuleForm subject rules (Phase 4 S15)', () => {
     ])
   })
 
-  it('hides archived modules in the new rule but keeps the one in the edited rule', async () => {
+  it('keeps the module of the edited rule when the subject no longer lists it', async () => {
     const api = setupApi()
     const rule = stored({
       kind: 'NO_LESSONS',
       targets: [
         target('subject', 20),
-        target('module', 202, { name: 'Módulo Arquivado' }),
+        target('module', 202, { name: 'Módulo Retirado' }),
         target('class', 11),
       ],
       target_count: 3,
       sentence: 'Frase',
       state: 'IN_FORCE',
     })
-    const view = renderForm()
-    choose('Tipo de regra', 'NO_LESSONS')
-    check('Matemática')
-    expect(screen.queryByRole('option', { name: 'Módulo Arquivado' })).not.toBeInTheDocument()
-    view.unmount()
-
     renderForm({ rule })
     expect(screen.getByLabelText('Módulo')).toHaveValue('202')
-    expect(screen.getByRole('option', { name: 'Módulo Arquivado' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Módulo Retirado' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
     await waitFor(() => expect(api.writes).toHaveLength(1))
     expect(api.writes[0].targets).toContainEqual({ kind: 'module', id: 202, role: 'INCLUDE' })
