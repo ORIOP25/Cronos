@@ -9,28 +9,39 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import time, timedelta
+from itertools import combinations, pairwise
 from time import monotonic
 
 import pytest
 
 from app.scheduler.application.publishing import _rule_outcomes
-from app.scheduler.domain.block_shape import AssignmentShape
+from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
+    GridSlot,
+    LunchRule,
     PlanningSnapshot,
+    ScheduledLesson,
     SchedulingStrategy,
     Unavailability,
     UnavailableResource,
+    continuous_break_minutes,
 )
 from app.scheduler.domain.candidate_validation import (
     ValidationViolationCode,
+    concentration_chains,
     validate_candidate,
 )
+from app.scheduler.domain.class_day_gaps import class_day_gap_worsened
 from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
 from app.scheduler.domain.priorities import school_priority_weights
-from app.scheduler.domain.projection import ModuleRequirement
+from app.scheduler.domain.projection import (
+    ModuleRequirement,
+    ModuleSlice,
+    UnplacedModule,
+)
 from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.rule_shortfalls import schedule_exceptions
 from app.scheduler.domain.school_rules import (
@@ -44,7 +55,9 @@ from app.scheduler.domain.school_rules import (
     TargetRole,
     validate_rule,
 )
+from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
+from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
@@ -234,6 +247,7 @@ def test_single_shift_keeps_one_side_of_lunch(build) -> None:
 
     candidate = build(snapshot, periods)
 
+    assert not candidate.unplaced
     for lesson_day in _runs(candidate):
         starts = [
             row.period.start_local.hour * 60 + row.period.start_local.minute
@@ -569,3 +583,403 @@ def test_lessons_given_today_count_for_the_day_maximum(build) -> None:
     assert not candidate.unplaced
     assert today not in {lesson.period.school_date for lesson in candidate.lessons}
     assert type(blocks).from_dict(blocks.to_dict()) == blocks
+
+
+# Review of S11: each test below failed before its fix.
+
+
+def _clock(minutes: int) -> time:
+    return time(minutes // 60, minutes % 60)
+
+
+def _starts(lesson) -> int:
+    return lesson.period.start_local.hour * 60 + lesson.period.start_local.minute
+
+
+def _lesson(identity, period, *, number, position=0, room=None) -> ScheduledLesson:
+    """A one-hour lesson; ``position`` is its place among the module's hours."""
+    class_id = identity // 100
+    return ScheduledLesson(
+        lesson_id=number,
+        assignment_id=identity,
+        period=period,
+        room_id=room or 300 + class_id,
+        credit_minutes=60,
+        slices=(ModuleSlice(number, identity, position * 60, 60),),
+    )
+
+
+def _at(periods, offset: int, start: int, building: int = 1):
+    day = MONDAY + timedelta(days=offset)
+    return next(
+        row
+        for row in periods
+        if row.school_date == day
+        and row.building_id == building
+        and row.start_local.hour * 60 + row.start_local.minute == start
+    )
+
+
+def _teacher_only(snapshot, periods, teacher, keep) -> PlanningSnapshot:
+    """The teacher may only teach the periods ``keep`` accepts."""
+    closed = tuple(
+        Unavailability(UnavailableResource.TEACHER, teacher, period)
+        for period in periods
+        if not keep(period)
+    )
+    return replace(snapshot, unavailable=(*snapshot.unavailable, *closed))
+
+
+def _short_minutes(snapshot, candidate, class_id) -> int:
+    return sum(
+        row.minutes
+        for row in schedule_exceptions(snapshot, candidate)
+        if (row.kind, row.class_id) == ("SHORT_BLOCK", class_id)
+    )
+
+
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+def test_a_module_with_given_minutes_keeps_its_module_order_with_blocks(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 6)]}, None, weeks=1)
+    identity = snapshot.assignments[0].assignment_id
+    modules = (ModuleRequirement(1, 1, 180), ModuleRequirement(2, 2, 180))
+    snapshot = replace(
+        snapshot,
+        assignments=(replace(snapshot.assignments[0], modules=modules),),
+        executed_minutes={identity: {1: 180}},
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+    updated = snapshot
+    if build is _recovery:
+        updated = replace(snapshot, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+        candidate = construct_recovery(
+            updated, periods, allow_partial=True, deadline=monotonic() + 120
+        )
+    else:
+        candidate = construct_schedule(
+            snapshot, periods, allow_partial=True, deadline=monotonic() + 120
+        )
+
+    assert candidate is not None
+    assert validate_candidate(updated, candidate).violations == ()
+    assert {row.module_id for lesson in candidate.lessons for row in lesson.slices} == {2}
+
+
+@ROUTES
+def test_a_block_preference_never_costs_hours(build) -> None:
+    """One free hour a day, six hours and a minimum of two: all six are given."""
+    snapshot, periods = _school({1: [(SHARED, 6)]}, None, weeks=2)
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: _starts_at(row) == 540)
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+
+    candidate = build(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert _short_minutes(snapshot, candidate, 1) == 360
+
+
+def _starts_at(period) -> int:
+    return period.start_local.hour * 60 + period.start_local.minute
+
+
+@pytest.mark.parametrize(
+    ("indexes", "maximum", "hours"),
+    [((0, 1, 4, 5), 2, 20), ((0, 2), 1, 10)],
+    ids=["two-runs", "split-by-a-free-hour"],
+)
+def test_the_weekly_cap_reads_each_run_of_the_day(indexes, maximum, hours) -> None:
+    snapshot, periods = _school({1: [(SHARED, hours)]}, None, weeks=1)
+    open_starts = {STARTS[1][index] for index in indexes}
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: _starts_at(row) in open_starts)
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_max=maximum), (), periods)
+
+    candidate = _solve(snapshot, periods)
+
+    assert not candidate.unplaced
+
+
+@pytest.mark.parametrize(("hours", "distributed"), [(24, True), (25, False)])
+def test_the_weekly_cap_knows_the_single_shift(hours, distributed) -> None:
+    """The larger side of the 12:30 turn holds five hours a day, four on the short one."""
+    lunch = ClassHourRules(lunch_turns=((1, ((750, 810),)),))
+    snapshot, periods = _school({1: [(SHARED, hours)]}, None, weeks=1)
+    snapshot = _ruled(snapshot, _shapes(snapshot, single_shift=True), (), periods, hours=lunch)
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=30.0)
+
+    assert (plan.distribution is not None) is distributed
+
+
+@ROUTES
+def test_a_residue_of_a_concentrated_class_does_not_break_up_the_next(build) -> None:
+    """The first class ends on a single hour; the second still gets whole blocks."""
+    snapshot, periods = _school({1: [(SHARED, 5)], 3: [(SHARED, 6)]}, None, weeks=3)
+    snapshot = _teacher_only(
+        snapshot,
+        periods,
+        SHARED,
+        lambda row: (
+            _starts_at(row) == 540 or (_starts_at(row) == 610 and row.school_date.weekday() != 0)
+        ),
+    )
+    shapes = _shapes(snapshot, block_min=2, block_max=2, day_max=2, concentrated=True)
+    snapshot = _ruled(snapshot, shapes, (), periods)
+
+    candidate = build(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert _short_minutes(snapshot, candidate, 3) == 0
+
+
+def test_an_update_keeps_the_published_lessons_of_the_next_concentrated_class() -> None:
+    """One lost lesson of the first class does not send the second class elsewhere."""
+    snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 3)]}, None, weeks=1)
+    first, second = 100 + SHARED, 300 + SHARED
+    published = (
+        _lesson(first, _at(periods, 0, 540), number=101, position=0),
+        _lesson(first, _at(periods, 0, 610), number=102, position=1),
+        _lesson(second, _at(periods, 1, 540), number=201, position=0),
+        _lesson(second, _at(periods, 1, 610), number=202, position=1),
+        _lesson(second, _at(periods, 2, 540), number=203, position=2),
+    )
+    lost = Unavailability(UnavailableResource.CLASS, 1, _at(periods, 0, 610))
+    snapshot = replace(
+        snapshot, baseline_lessons=published, unavailable=(*snapshot.unavailable, lost)
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, concentrated=True), (), periods)
+
+    candidate = _recovery(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert {row.period for row in candidate.lessons if row.assignment_id == second} == {
+        row.period for row in published if row.assignment_id == second
+    }
+
+
+def test_a_block_does_not_take_an_evitar_hour() -> None:
+    snapshot, periods = _school({1: [(SHARED, 2)]}, None, weeks=1)
+    avoided = _at(periods, 0, 610)
+    snapshot = replace(
+        snapshot,
+        soft_unavailable=(Unavailability(UnavailableResource.TEACHER, SHARED, avoided),),
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2, block_max=2), (), periods)
+
+    candidate = _recovery(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert avoided not in {row.period for row in candidate.lessons}
+
+
+@pytest.mark.parametrize("minimum", [30, 60, 120])
+def test_a_block_continuation_cannot_add_a_class_gap_the_lunch_check_admits(minimum) -> None:
+    """Every class day: the lesson after an admitted one is admitted or takes the lunch."""
+    slots = tuple(GridSlot(0, _clock(start), _clock(start + 60)) for start in STARTS[1])
+    hours = [(start, start + 60) for start in STARTS[1]]
+    lunch = LunchRule(_clock(690), _clock(900), minimum)
+
+    def worsens(booked, hour) -> bool:
+        return class_day_gap_worsened((booked,), hour, slots, lunch)
+
+    for size in range(6):
+        for booked in combinations(hours, size):
+            for first, second in pairwise(hours):
+                day = (*booked, first)
+                if first in booked or second in booked or worsens(booked, first):
+                    continue
+                if continuous_break_minutes((*day, second), lunch) >= minimum:
+                    assert not worsens(day, second), (booked, first)
+
+
+@pytest.mark.parametrize(
+    ("values", "minimum"),
+    [({"block_min": 6}, 4), ({"day_max": 1}, 1)],
+    ids=["only-a-minimum", "only-a-day-maximum"],
+)
+def test_an_exception_never_leaves_the_minimum_above_a_maximum(values, minimum) -> None:
+    rules = BlockRules(
+        (AssignmentShape(1, **TECHNOLOGICAL),), (BlockException(1, (MONDAY,), **values),)
+    )
+
+    assert rules.limits_on(1, MONDAY).block_min == minimum
+
+
+def _joint_turns_school():
+    """A joint lesson whose classes resolve to different lunch turns."""
+    snapshot, periods = _school({1: [(OWN, 3)]}, None, weeks=1)
+    joint = Assignment(
+        assignment_id=190,
+        class_ids=(1, 3),
+        subject_id=50,
+        teacher_id=SHARED,
+        eligible_room_ids=frozenset({301}),
+        modules=(ModuleRequirement(190, 1, 120),),
+    )
+    snapshot = replace(
+        snapshot, assignments=(*snapshot.assignments, joint), class_building_ids={1: 1}
+    )
+    turns = ClassHourRules(lunch_turns=((1, ((750, 810),)), (None, ((610, 680),))))
+    shapes = (AssignmentShape(190, single_shift=True),)
+    return _ruled(snapshot, shapes, (), periods, hours=turns), periods
+
+
+def _joint(periods, offset, start, *, number, position=0) -> ScheduledLesson:
+    return _lesson(190, _at(periods, offset, start), number=number, position=position, room=301)
+
+
+def test_single_shift_of_a_joint_lesson_follows_every_class() -> None:
+    snapshot, periods = _joint_turns_school()
+    lessons = (_joint(periods, 0, 540, number=1), _joint(periods, 0, 680, number=2, position=1))
+
+    report = validate_candidate(snapshot, CandidateSchedule(lessons=lessons))
+
+    assert ValidationViolationCode.BLOCK_SHAPE in {row.code for row in report.violations}
+
+
+def test_the_day_repair_moves_a_joint_lesson_within_every_turn() -> None:
+    snapshot, periods = _joint_turns_school()
+    own = 100 + OWN
+    lessons = (
+        _joint(periods, 0, 540, number=1),
+        _lesson(own, _at(periods, 1, 540), number=3),
+        _lesson(own, _at(periods, 2, 960), number=4, position=1),
+        _lesson(own, _at(periods, 2, 1030), number=5, position=2),
+        _joint(periods, 0, 750, number=2, position=1),
+    )
+
+    candidate = repair_class_days(snapshot, periods, CandidateSchedule(lessons=lessons))
+
+    assert _at(periods, 0, 750) not in {row.period for row in candidate.lessons}
+    assert len(candidate.lessons) == len(lessons)
+    assert validate_candidate(snapshot, candidate).violations == ()
+
+
+def test_the_day_repair_borrows_the_lesson_that_leaves_no_short_block() -> None:
+    hours = ClassHourRules(short_day=SHORT)
+    snapshot, periods = _school({1: [(SHARED, 4), (OWN, 4), (11, 2)]}, hours, weeks=1)
+    snapshot = _teacher_only(snapshot, periods, 11, lambda row: row.school_date == MONDAY)
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods, hours=hours)
+    four, pairs, monday = 100 + SHARED, 100 + OWN, 111
+    lessons = (
+        _lesson(monday, _at(periods, 0, 540), number=1),
+        _lesson(monday, _at(periods, 0, 610), number=2, position=1),
+        *(
+            _lesson(four, _at(periods, 1, start), number=10 + index, position=index)
+            for index, start in enumerate(STARTS[1][:4])
+        ),
+        *(
+            _lesson(pairs, _at(periods, 2, start), number=20 + index, position=index)
+            for index, start in enumerate((540, 610, 750, 820))
+        ),
+    )
+
+    candidate = repair_class_days(snapshot, periods, CandidateSchedule(lessons=lessons))
+
+    wednesday = WEDNESDAY
+    assert sorted(
+        _starts(row) for row in candidate.lessons if row.period.school_date == wednesday
+    ) == [540, 610, 750, 820]
+
+
+def test_a_future_protected_lesson_does_not_start_a_concentrated_class() -> None:
+    """A lesson the stability window holds is not taught yet: the order cannot move with time."""
+    snapshot, periods = _school({1: [(SHARED, 9)], 3: [(SHARED, 6)]}, None, weeks=2)
+    first, second = 300 + SHARED, 100 + SHARED
+    protected = _lesson(second, _at(periods, 1, 540), number=1)
+    before = protected.period.start_utc - timedelta(hours=1)
+    snapshot = _ruled(
+        replace(snapshot, protected_lessons=(protected,), now_utc=before),
+        _shapes(snapshot, concentrated=True),
+        (),
+        periods,
+    )
+
+    assert concentration_chains(snapshot) == ((first, second),)
+    started = replace(snapshot, now_utc=protected.period.start_utc)
+    assert concentration_chains(started) == ((second, first),)
+
+
+def test_the_block_cause_needs_every_free_hour_to_be_refused() -> None:
+    snapshot, periods = _school({1: [(SHARED, 2)]}, None, weeks=1)
+    snapshot = _ruled(snapshot, _shapes(snapshot, day_max=1), (), periods)
+    identity = 100 + SHARED
+    one = CandidateSchedule(
+        lessons=(_lesson(identity, _at(periods, 0, 540), number=1),),
+        unplaced=(UnplacedModule(identity, identity, 60),),
+    )
+
+    causes = unplaced_cause_map(snapshot, one, periods)
+
+    assert set(causes.values()) == {DiagnosisCode.INSUFFICIENT_INTERSECTION}
+
+
+def test_an_update_in_the_middle_of_the_year_turns_concentration_on() -> None:
+    """Published hours that break blocks and order stay where they are facts."""
+    snapshot, periods = _school({1: [(SHARED, 9)], 3: [(SHARED, 9)]}, None, weeks=3)
+    first, second = 100 + SHARED, 300 + SHARED
+    published = tuple(
+        _lesson(
+            identity,
+            _at(periods, day, start),
+            number=identity * 10 + day * 2 + index,
+            position=day * 2 + index,
+        )
+        for identity, starts in ((first, (540, 610)), (second, (680, 750)))
+        for day in (0, 1, 2, 3, 4)
+        for index, start in enumerate(starts)
+        if (day, index) != (4, 1)
+    )
+    started = tuple(row for row in published if row.period.school_date == MONDAY)
+    window = tuple(row for row in published if row.period.school_date == MONDAY + timedelta(days=1))
+    snapshot = replace(
+        snapshot,
+        baseline_lessons=published,
+        protected_lessons=(*started, *window),
+        now_utc=_at(periods, 0, 1030).start_utc,
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_max=1, concentrated=True), (), periods)
+
+    candidate = _recovery(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert {(row.lesson_id, row.period) for row in (*started, *window)} <= {
+        (row.lesson_id, row.period) for row in candidate.lessons
+    }
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+def test_seeded_hours_left_unplaced_match_the_best_possible(build, seed) -> None:
+    """One class and teacher: each run of free hours holds ``n - n // (max + 1)`` lessons."""
+    random_ = random.Random(seed)
+    maximum = random_.randrange(1, 5)
+    day_max = random_.randrange(maximum, maximum + 3)
+    open_hours = {(day, start) for day in range(5) for start in STARTS[1] if random_.random() < 0.6}
+    hours = random_.randrange(5, 30)
+    best = 0
+    for day in range(5):
+        run, held = 0, 0
+        for start in (*STARTS[1], None):
+            if start is not None and (day, start) in open_hours:
+                run += 1
+                continue
+            held, run = held + run - run // (maximum + 1), 0
+        best += min(held, day_max)
+    snapshot, periods = _school({1: [(OWN, hours)]}, None, weeks=1)
+    snapshot = _teacher_only(
+        snapshot,
+        periods,
+        OWN,
+        lambda row: (row.school_date.weekday(), _starts_at(row)) in open_hours,
+    )
+    shapes = _shapes(
+        snapshot,
+        block_min=random_.randrange(1, maximum + 1),
+        block_max=maximum,
+        day_max=day_max,
+    )
+    snapshot = _ruled(snapshot, shapes, (), periods)
+
+    candidate = build(snapshot, periods)
+
+    assert sum(row.minutes for row in candidate.unplaced) == max(0, hours - best) * 60
