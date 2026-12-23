@@ -1319,10 +1319,12 @@ async def test_computers_room_courses_and_their_exception_reach_the_snapshot(db_
     assignment_id = seed.assignment.id
     normal = rules.rooms_on(assignment_id, normal_day)
     assert normal.allowed == frozenset({computer_room.id})
-    assert normal.preferred == (computer_room.id,)
+    assert normal.preferred == ()
+    assert normal.course_rooms == (computer_room.id,)
     waived = rules.rooms_on(assignment_id, waived_day)
     assert waived.allowed is None
-    assert waived.preferred == (computer_room.id,)
+    assert waived.preferred == ()
+    assert waived.course_rooms == (computer_room.id,)
 
 
 @pytest.mark.parametrize("where", ["own", "source"])

@@ -190,9 +190,10 @@ class RoomChoice:
     """Rooms one assignment may use on ``days``; empty days means every day.
 
     ``allowed`` is ``None`` when the rules do not restrict the eligible rooms.
-    ``preferred`` ranks the rooms in order, and ``relaxed`` marks the dropped
-    required rooms that rank before the class home room. ``rule_id``, ``sentence``
-    and ``too_small`` only inform diagnostics.
+    ``preferred`` ranks the rooms one by one in order, ``relaxed`` marks the
+    dropped required rooms that rank before the class home room, and
+    ``course_rooms`` are the rooms of the class course, which share one rank.
+    ``rule_id``, ``sentence`` and ``too_small`` only inform diagnostics.
     """
 
     assignment_id: int
@@ -200,6 +201,7 @@ class RoomChoice:
     allowed: frozenset[int] | None = None
     preferred: tuple[int, ...] = ()
     relaxed: tuple[int, ...] = ()
+    course_rooms: tuple[int, ...] = ()
     rule_id: int | None = field(default=None, compare=False)
     sentence: str = field(default="", compare=False)
     too_small: tuple[str, ...] = field(default=(), compare=False)
@@ -210,6 +212,7 @@ class RoomChoice:
             object.__setattr__(self, "allowed", frozenset(self.allowed))
         object.__setattr__(self, "preferred", tuple(dict.fromkeys(self.preferred)))
         object.__setattr__(self, "relaxed", tuple(self.relaxed))
+        object.__setattr__(self, "course_rooms", tuple(self.course_rooms))
         object.__setattr__(self, "too_small", tuple(self.too_small))
 
 
@@ -222,6 +225,7 @@ def _room_choice_key(choice: RoomChoice) -> tuple:
         allowed or (),
         choice.preferred,
         choice.relaxed,
+        choice.course_rooms,
     )
 
 
@@ -391,6 +395,7 @@ class SchoolRuleSet:
                     None if row.allowed is None else sorted(row.allowed),
                     list(row.preferred),
                     list(row.relaxed),
+                    list(row.course_rooms),
                 ]
                 for row in self.room_choices
             ]
@@ -454,8 +459,12 @@ class SchoolRuleSet:
                 None if allowed is None else frozenset(allowed),
                 tuple(preferred),
                 tuple(relaxed),
+                tuple(course),
             )
-            for assignment_id, days, allowed, preferred, relaxed in data.get("room_choices", ())
+            for assignment_id, days, allowed, preferred, relaxed, *rest in data.get(
+                "room_choices", ()
+            )
+            for course in (rest[0] if rest else (),)
         )
         return cls.of(
             blocks,

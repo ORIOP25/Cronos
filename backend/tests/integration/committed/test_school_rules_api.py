@@ -453,10 +453,12 @@ async def test_room_rules_created_through_the_api_reach_the_snapshot(async_clien
     normal = rules.rooms_on(assignment_id, date(2030, 9, 10))
     assert normal.allowed == frozenset({seed.room.id})
     assert normal.preferred == (extra.id, seed.room.id)
+    assert normal.course_rooms == (extra.id,)
     excepted = rules.rooms_on(assignment_id, date(2030, 9, 9))
     assert excepted.allowed is None
     assert excepted.relaxed == (seed.room.id,)
     assert excepted.preferred == (seed.room.id, extra.id)
+    assert excepted.course_rooms == (extra.id,)
 
     invalid_preferred = await async_client.post(
         API,

@@ -57,6 +57,8 @@ class RuleAssignment(Protocol):
     teacher_id: int
     subject_id: int | None
     class_ids: tuple[int, ...]
+    # ``None`` marks a hypothetical lesson that has no planning assignment rooms.
+    eligible_room_ids: frozenset[int] | None
 
 
 class LessonScope(NamedTuple):
@@ -66,6 +68,7 @@ class LessonScope(NamedTuple):
     teacher_id: int
     subject_id: int | None
     class_ids: tuple[int, ...]
+    eligible_room_ids: frozenset[int] | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,8 @@ class RuleScope:
 
     timezone_name: str
     dates: tuple[date, ...]
+    # Room choices resolve only for assignments that declare ``eligible_room_ids``;
+    # a hypothetical lesson scope declares ``None``.
     assignments: Sequence[RuleAssignment]
     building_on: Callable[[int, date], int | None]
     # With one building, a building limit has nothing to tell apart.
@@ -546,7 +551,7 @@ def _translate_room_rule(
 
 
 def _room_level(rule: SchoolRule) -> int:
-    if rule.ids(TargetKind.CLASS) or rule.ids(TargetKind.CLASS, TargetRole.EXCEPT):
+    if rule.ids(TargetKind.CLASS):
         return 4
     if rule.ids(TargetKind.TEACHER):
         return 3
@@ -605,38 +610,47 @@ class _RoomResolution(NamedTuple):
     allowed: frozenset[int] | None
     preferred: tuple[int, ...]
     relaxed: tuple[int, ...]
+    course_rooms: tuple[int, ...]
     sentence: str = ""
     rule_id: int | None = None
     too_small: tuple[str, ...] = ()
 
     @property
     def effect(self) -> tuple:
-        return (self.allowed, self.preferred, self.relaxed)
+        return (self.allowed, self.preferred, self.relaxed, self.course_rooms)
 
     @property
     def identity(self) -> bool:
-        return self.allowed is None and not self.preferred and not self.relaxed
+        return (
+            self.allowed is None
+            and not self.preferred
+            and not self.relaxed
+            and not self.course_rooms
+        )
 
 
 def _resolve_room(
-    assignment: RuleAssignment, rules: Sequence[SchoolRule], scope: RuleScope
+    assignment: RuleAssignment,
+    rules: Sequence[tuple[SchoolRule, bool]],
+    scope: RuleScope,
 ) -> _RoomResolution:
-    eligible = frozenset(assignment.eligible_room_ids)
+    eligible = frozenset(assignment.eligible_room_ids or ())
     forbidden: set[int] = set()
-    reserved: set[int] = set()
+    reserved_reach: dict[int, bool] = {}
     required: list[SchoolRule] = []
     preferred_rules: list[SchoolRule] = []
     exceptions: list[SchoolRule] = []
     forbidden_rules: list[SchoolRule] = []
     reserved_rules: list[SchoolRule] = []
-    for rule in rules:
+    for rule, reaching in rules:
         rooms = rule.ids(TargetKind.ROOM)
         if rule.kind is RuleKind.ROOM_RESERVED:
-            if not _reaches_room_rule(rule, assignment, scope):
-                reserved.update(rooms)
+            for room_id in rooms:
+                reserved_reach[room_id] = reserved_reach.get(room_id, False) or reaching
+            if not reaching:
                 reserved_rules.append(rule)
             continue
-        if not _reaches_room_rule(rule, assignment, scope):
+        if not reaching:
             continue
         if rule.kind is RuleKind.ROOM_FORBIDDEN:
             forbidden.update(rooms)
@@ -647,6 +661,7 @@ def _resolve_room(
             preferred_rules.append(rule)
         elif rule.kind is RuleKind.ROOM_EXCEPTION:
             exceptions.append(rule)
+    reserved = {room_id for room_id, reached in reserved_reach.items() if not reached}
     allowed = set(eligible)
     removed = forbidden | reserved
     restricted = bool(removed & allowed)
@@ -687,12 +702,12 @@ def _resolve_room(
         for class_id in assignment.class_ids
         if class_id in scope.class_courses
     }
-    course_rooms = [
+    course_rooms = tuple(
         room_id
         for room_id in sorted(scope.room_courses)
         if scope.room_courses[room_id] & class_courses
-    ]
-    preferred = tuple(dict.fromkeys((*relaxed_rooms, *ordered_preferred, *course_rooms)))
+    )
+    preferred = tuple(dict.fromkeys((*relaxed_rooms, *ordered_preferred)))
     if chosen_required:
         causes: Sequence[SchoolRule] = chosen_required
     elif forbidden_rules:
@@ -708,6 +723,7 @@ def _resolve_room(
         frozenset(allowed) if restricted else None,
         preferred,
         relaxed_rooms,
+        course_rooms,
         _sentence_of(cause, scope) if cause is not None else "",
         cause.id if cause is not None else None,
         too_small,
@@ -715,54 +731,79 @@ def _resolve_room(
 
 
 def _effect_sort_key(effect: tuple) -> tuple:
-    allowed, preferred, relaxed = effect
+    allowed, preferred, relaxed, course_rooms = effect
     return (
         allowed is None,
         () if allowed is None else tuple(sorted(allowed)),
         preferred,
         relaxed,
+        course_rooms,
     )
+
+
+def _resolve_room_mask(
+    mask: int,
+    cache: dict[int, _RoomResolution],
+    rules: Sequence[SchoolRule],
+    reaches: Sequence[bool],
+    assignment: RuleAssignment,
+    scope: RuleScope,
+) -> _RoomResolution:
+    found = cache.get(mask)
+    if found is not None:
+        return found
+    selected: list[tuple[SchoolRule, bool]] = []
+    bits = mask
+    while bits:
+        bit = (bits & -bits).bit_length() - 1
+        bits &= bits - 1
+        selected.append((rules[bit], reaches[bit]))
+    resolved = _resolve_room(assignment, selected, scope)
+    cache[mask] = resolved
+    return resolved
 
 
 def _resolve_room_choices(scope: RuleScope, sink: _Sink) -> None:
     if not (sink.room_rules or scope.computer_subjects or scope.room_courses):
         return
-    indexed = [
-        (index, rule, frozenset(days))
-        for index, (rule, days) in enumerate(
-            sorted(
-                sink.room_rules,
-                key=lambda item: (item[0].id is None, item[0].id or 0, item[0].kind.value),
-            )
-        )
-    ]
+    ordered = sorted(
+        sink.room_rules,
+        key=lambda item: (item[0].id is None, item[0].id or 0, item[0].kind.value),
+    )
+    rules = [rule for rule, _days in ordered]
+    day_masks: dict[date, int] = {}
+    for bit, (_rule, days) in enumerate(ordered):
+        flag = 1 << bit
+        for day in days:
+            day_masks[day] = day_masks.get(day, 0) | flag
     all_days = tuple(scope.dates)
     for assignment in scope.assignments:
-        if not hasattr(assignment, "eligible_room_ids"):
+        if assignment.eligible_room_ids is None:
             continue
-        day_rules: dict[date, list[int]] = {}
-        rule_by_index: dict[int, SchoolRule] = {}
-        for index, rule, active_days in indexed:
-            if rule.kind is not RuleKind.ROOM_RESERVED and not _reaches_room_rule(
-                rule, assignment, scope
-            ):
-                continue
-            rule_by_index[index] = rule
-            for day in active_days:
-                day_rules.setdefault(day, []).append(index)
-        cache: dict[tuple[int, ...], _RoomResolution] = {}
-        if not day_rules:
-            empty = _resolve_room(assignment, (), scope)
+        reaches = [_reaches_room_rule(rule, assignment, scope) for rule in rules]
+        relevant_mask = 0
+        for bit, rule in enumerate(rules):
+            if rule.kind is RuleKind.ROOM_RESERVED or reaches[bit]:
+                relevant_mask |= 1 << bit
+        cache: dict[int, _RoomResolution] = {}
+
+        if relevant_mask == 0:
+            empty = _resolve_room_mask(0, cache, rules, reaches, assignment, scope)
             if empty.identity:
                 continue
+            if all_days:
+                sink.room_choices.append(_room_choice(assignment.assignment_id, empty, ()))
+            continue
         groups: dict[tuple, tuple[_RoomResolution, list[date]]] = {}
         for day in all_days:
-            key = tuple(day_rules.get(day, ()))
-            if key not in cache:
-                cache[key] = _resolve_room(
-                    assignment, [rule_by_index[index] for index in key], scope
-                )
-            resolution = cache[key]
+            resolution = _resolve_room_mask(
+                day_masks.get(day, 0) & relevant_mask,
+                cache,
+                rules,
+                reaches,
+                assignment,
+                scope,
+            )
             effect = resolution.effect
             entry = groups.get(effect)
             if entry is None:
@@ -807,6 +848,7 @@ def _room_choice(
         resolution.allowed,
         resolution.preferred,
         resolution.relaxed,
+        resolution.course_rooms,
         rule_id=resolution.rule_id,
         sentence=resolution.sentence,
         too_small=resolution.too_small,

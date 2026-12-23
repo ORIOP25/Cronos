@@ -49,7 +49,7 @@ from app.scheduler.domain.school_rules import (
 )
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
-from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
+from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
 
 TZ = "Europe/Lisbon"
 ORIGIN = date(2026, 9, 21)  # Monday
@@ -193,6 +193,21 @@ def test_f4_r15_a_reserved_room_is_never_used_by_teachers_outside_the_audience()
     assert rooms_for(target, b, monday) == frozenset({101})
 
 
+def test_two_reserved_rules_for_one_room_unite_their_audiences():
+    periods = (_slot(0, time(9)),)
+    a = _assignment(1, classes=(10,), teacher=1)
+    b = _assignment(2, classes=(11,), teacher=2)
+    c = _assignment(3, classes=(12,), teacher=3)
+    first = _rule(RuleKind.ROOM_RESERVED, rooms=(100,), teachers=(1,), identity=1)
+    second = _rule(RuleKind.ROOM_RESERVED, rooms=(100,), teachers=(2,), identity=2)
+    snapshot = _snapshot((a, b, c), periods)
+    target, _ = _with_rules(snapshot, periods, first, second)
+
+    assert rooms_for(target, a, periods[0]) == frozenset({100, 101})
+    assert rooms_for(target, b, periods[0]) == frozenset({100, 101})
+    assert rooms_for(target, c, periods[0]) == frozenset({101})
+
+
 def test_f4_r15_room_assignment_and_validation_respect_the_reservation():
     periods = (_slot(0, time(9)), _slot(0, time(10)))
     b = _assignment(2, classes=(11,), teacher=2)
@@ -334,6 +349,26 @@ def test_required_room_precedence_is_class_then_teacher_then_subject_then_course
     assert rooms_for(target, assignment, periods[0]) == frozenset({104})
 
 
+def test_a_rule_that_only_excepts_a_class_stays_at_its_teacher_level():
+    periods = (_slot(0, time(9)),)
+    assignment = _assignment(1, classes=(10,), teacher=1, rooms=frozenset({100, 101, 102}))
+    class_rule = _rule(RuleKind.ROOM_REQUIRED, rooms=(100,), classes=(10,), identity=1)
+    teacher_rule = _rule(
+        RuleKind.ROOM_REQUIRED,
+        rooms=(101,),
+        teachers=(1,),
+        except_classes=(11,),
+        identity=2,
+    )
+    subject_rule = _rule(RuleKind.ROOM_REQUIRED, rooms=(102,), subjects=(10,), identity=3)
+    snapshot = _snapshot((assignment,), periods)
+    target, _ = _with_rules(snapshot, periods, class_rule, teacher_rule, subject_rule)
+
+    assert rooms_for(target, assignment, periods[0]) == frozenset({100})
+    target, _ = _with_rules(snapshot, periods, teacher_rule, subject_rule)
+    assert rooms_for(target, assignment, periods[0]) == frozenset({101})
+
+
 def test_two_required_rules_of_the_winning_level_union_their_rooms():
     periods = (_slot(0, time(9)),)
     assignment = _assignment(1, rooms=frozenset({100, 101, 102, 103}))
@@ -421,8 +456,9 @@ def test_room_choice_order_has_the_five_ranks():
         assignment.assignment_id,
         (),
         None,
-        (100, 102, 103),
+        (100, 102),
         relaxed=(100,),
+        course_rooms=(103,),
     )
     habits = RoomHabits()
     costs = {
@@ -470,6 +506,22 @@ def test_without_room_information_the_costs_are_exactly_todays():
     ) == (1, 0, 2, 0, 1)
 
 
+def test_a_hypothetical_lesson_scope_declares_no_room_eligibility_explicitly():
+    assert LessonScope(1, 1, 10, (10,)).eligible_room_ids is None
+    required = _rule(RuleKind.ROOM_REQUIRED, rooms=(100,), teachers=(1,))
+    scope = RuleScope(
+        timezone_name=TZ,
+        dates=(ORIGIN,),
+        assignments=(LessonScope(1, 1, 10, (10,)),),
+        building_on=lambda class_id, day: None,
+        has_buildings=False,
+    )
+
+    effects = translate_rules((required,), scope)
+
+    assert effects.school_rules is None
+
+
 def test_room_courses_rank_after_preferred_and_before_any_other():
     periods = (_slot(0, time(9)),)
     assignment = _assignment(1, rooms=frozenset({100, 101, 102, 103}))
@@ -491,8 +543,89 @@ def test_room_courses_rank_after_preferred_and_before_any_other():
 
     choice = _choice(target.school_rules, 1, day(0))
     assert choice.allowed is None
-    assert choice.preferred == (102, 100, 101)
+    assert choice.preferred == (102, 100)
+    assert choice.course_rooms == (101,)
     assert rooms_for(target, assignment, periods[0]) == frozenset({100, 101, 102, 103})
+
+
+def test_course_rooms_share_one_rank_and_keep_the_room_through_the_day():
+    periods = tuple(_slot(0, start) for start in (time(9), time(10), time(11)))
+    assignment = _assignment(1, rooms=frozenset({100, 101, 102}))
+    snapshot = _snapshot((assignment,), periods)
+    target, _ = _with_rules(
+        snapshot,
+        periods,
+        class_courses={10: 1},
+        room_courses={
+            100: frozenset({1}),
+            101: frozenset({1}),
+            102: frozenset({1}),
+        },
+    )
+    choice = _choice(target.school_rules, 1, day(0))
+    assert choice.preferred == ()
+    assert choice.course_rooms == (100, 101, 102)
+    candidate = CandidateSchedule(
+        tuple(
+            ScheduledLesson(
+                index,
+                assignment.assignment_id,
+                period,
+                102,
+                60,
+                (ModuleSlice(index, 1, 0, 60),),
+            )
+            for index, period in enumerate(periods, start=1)
+        )
+    )
+
+    result = assign_rooms_by_period(target, candidate)
+
+    assert [row.room_id for row in result.lessons] == [102, 102, 102]
+
+
+def test_room_choice_ranks_keep_courses_together_and_preferred_wins():
+    periods = (_slot(0, time(9)),)
+    joint = _assignment(1, classes=(10, 11), rooms=frozenset({100, 101, 102, 103, 104}))
+    preferred = _rule(
+        RuleKind.ROOM_PREFERRED,
+        rooms=(102, 103),
+        teachers=(1,),
+        strength=RuleStrength.PREFERENCE,
+        params={"room_order": [102, 103]},
+    )
+    snapshot = _snapshot((joint,), periods)
+    target, _ = _with_rules(
+        snapshot,
+        periods,
+        preferred,
+        class_courses={10: 1, 11: 2},
+        room_courses={
+            100: frozenset({1}),
+            101: frozenset({2}),
+            102: frozenset({1, 2}),
+            104: frozenset({3}),
+        },
+    )
+    choice = _choice(target.school_rules, 1, day(0))
+    assert choice.preferred == (102, 103)
+    assert {100, 101} <= set(choice.course_rooms)
+    costs = {
+        room: room_choice_costs(
+            {},
+            RoomHabits(),
+            joint,
+            ORIGIN,
+            room,
+            foreign_claims=0,
+            published_change=0,
+            eligible_room_ids=joint.eligible_room_ids,
+            room_choice=choice,
+        )[0]
+        for room in (100, 101, 102, 103, 104)
+    }
+
+    assert costs[102] < costs[103] < costs[100] == costs[101] < costs[104]
 
 
 # ------------------------------------------------------------------ buildings
@@ -636,7 +769,15 @@ def test_room_choices_survive_serialization_are_sorted_and_collapse_duplicates()
         rule_id=9,
         sentence="other",
     )
-    second = RoomChoice(2, (), None, (100,), rule_id=1, sentence="a")
+    second = RoomChoice(
+        2,
+        (),
+        None,
+        (100,),
+        course_rooms=(101, 102),
+        rule_id=1,
+        sentence="a",
+    )
     rules = SchoolRuleSet(room_choices=(first, duplicate, second))
 
     assert rules.room_choices == (
@@ -647,7 +788,7 @@ def test_room_choices_survive_serialization_are_sorted_and_collapse_duplicates()
             (101, 100),
             relaxed=(101,),
         ),
-        RoomChoice(2, (), None, (100,)),
+        RoomChoice(2, (), None, (100,), course_rooms=(101, 102)),
     )
     data = rules.to_dict()
     restored = SchoolRuleSet.from_dict(data)
