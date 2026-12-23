@@ -11,6 +11,7 @@ import pytest
 
 from app.scheduler.application.publishing import build_diff
 from app.scheduler.composition import repair_published_schedule
+from app.scheduler.domain.block_shape import AssignmentShape, BlockRules
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     HomeRoom,
@@ -23,6 +24,7 @@ from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.role_capacity import TeacherRole
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
 from app.scheduler.infrastructure.rule_translation import translate_rules
 from app.scheduler.infrastructure.snapshot import _reproject_baseline, recovery_policy
 from tests.unit.test_scheduler_school_rules_v1 import (
@@ -612,3 +614,20 @@ def test_an_update_adds_only_the_swapped_lessons_to_the_window(source, required_
         for row in result.candidate.lessons
         if row.period.school_date == day(source) and row.assignment_id == 1
     ]
+
+
+def test_an_unfinished_concentrated_class_does_not_hold_the_next_one() -> None:
+    """S11: concentration orders lessons; it does not ask the earlier class to be complete."""
+    rules = BlockRules(
+        (AssignmentShape(1, concentrated=True), AssignmentShape(3, concentrated=True))
+    )
+    built = school(
+        [assignment(1, minutes=4 * 60), assignment(3, classes=(3,), minutes=40 * 60)],
+        marked=(MONDAY, THURSDAY),
+        school_rules=SchoolRuleSet.of((), block_rules=rules),
+    )
+    published = [lesson(1, 1, MONDAY), lesson(2, 3, THURSDAY)]
+
+    _, moves = relocate(built, published, sources=(THURSDAY,))
+
+    assert places(moves) == {2: on(WEDNESDAY, NINE, 3)}

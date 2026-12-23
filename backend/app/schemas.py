@@ -3193,6 +3193,7 @@ class SchedulerV1ScheduleExceptionRead(BaseModel):
     class_id: int
     day: date
     minutes: int
+    subject_name: str | None = None
 
 
 class SchedulerV1ProposalRead(BaseModel):

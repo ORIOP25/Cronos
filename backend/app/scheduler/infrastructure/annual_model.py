@@ -24,8 +24,14 @@ from typing import Any
 
 from ortools.sat.python import cp_model
 
+from app.scheduler.domain.block_shape import most_lessons
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
+from app.scheduler.domain.candidate_validation import (
+    block_day,
+    concentration_pairs,
+    local_interval,
+)
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -355,6 +361,33 @@ def _quota_demands(snapshot, periods, deadline, start):
     return demands
 
 
+def _add_block_week_caps(model, snapshot, assignment, groups, q) -> None:
+    """The lessons a week can hold under the hard block limits."""
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    if rules is None:
+        return
+    weeks: dict[int, dict[date, list[Period]]] = defaultdict(lambda: defaultdict(list))
+    for (week, _duration), rows in groups.items():
+        for period in rows:
+            weeks[week][period.school_date].append(period)
+    for week, days in weeks.items():
+        cap, lessons = 0, 0
+        for day, rows in days.items():
+            most = len(rows)
+            context = block_day(snapshot, assignment, day)
+            if context is not None:
+                limits, slots, shapes = context
+                intervals = tuple(sorted({local_interval(row) for row in rows}))
+                most = min(most, most_lessons(intervals, limits, slots, shapes))
+            cap += most
+            lessons += len(rows)
+        if cap < lessons:
+            model.Add(
+                sum(q[(assignment.assignment_id, at, size)] for at, size in groups if at == week)
+                <= cap
+            )
+
+
 def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnapshot | None = None):
     q: dict[QuotaKey, Any] = {}
     final: dict[QuotaKey, Any] = {}
@@ -430,6 +463,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
                 duration * q[key]
             )
+        if snapshot is not None:
+            _add_block_week_caps(model, snapshot, assignment, groups, q)
         keys = sorted((assignment.assignment_id, week, duration) for week, duration in groups)
         model.Add(sum(final[key] for key in keys) == 1)
         model.Add(sum(key[2] * q[key] - waste[key] for key in keys) == remaining)
@@ -640,7 +675,7 @@ def _add_precedence_quota_constraints(model, snapshot, q, last_week_by_assignmen
     The same week stays allowed: strict precedence already orders the lessons
     inside a week through the linear placement constraint.
     """
-    for source, target in snapshot.precedences:
+    for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
         source_last = last_week_by_assignment.get(source)
         if source_last is None:
             continue

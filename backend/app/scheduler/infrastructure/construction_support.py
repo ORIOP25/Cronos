@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import replace
 from datetime import date, datetime
 
 from app.scheduler.domain.availability_priority import (
@@ -15,6 +16,7 @@ from app.scheduler.domain.availability_priority import (
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
+    CandidateSchedule,
     DayGrid,
     GridSlot,
     LunchRule,
@@ -22,6 +24,7 @@ from app.scheduler.domain.candidate import (
     TeacherPresenceRule,
     day_timeline,
 )
+from app.scheduler.domain.candidate_validation import concentration_chains
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
@@ -50,6 +53,57 @@ def _gives_up(ledger: AvailabilityLedger, period: Period, *, strict: bool) -> bo
     construction on to the relaxed pass, and a later one could still come.
     """
     return (ledger.refused > 0 or not strict) and ledger.cannot_finish(period)
+
+
+def walk_again(
+    held_back: AbstractSet[int],
+    remaining: Mapping[int, int],
+    precedences: Sequence[tuple[int, int]],
+) -> set[int]:
+    """The assignments a later walk can still serve: those a block held back, and
+    those that waited for one of them to finish."""
+    pending = {identity for identity in held_back if remaining[identity] > 0}
+    while waiting := {
+        target
+        for source, target in precedences
+        if source in pending and target not in pending and remaining[target] > 0
+    }:
+        pending |= waiting
+    return pending
+
+
+def complete_chains(
+    snapshot: PlanningSnapshot,
+    build: Callable[[PlanningSnapshot, frozenset[int]], CandidateSchedule | None],
+    interrupted: Callable[[], bool],
+    *,
+    keeps_published: bool = False,
+) -> CandidateSchedule | None:
+    """Build a plan, and once more when a chain of concentrated assignments lacks hours.
+
+    Whole blocks and published positions are requests, and both can delay the next class
+    of a chain. The second plan gives them up for those chains, and is kept only when it
+    leaves fewer minutes unplaced.
+    """
+    plan = build(snapshot, frozenset())
+    chains = concentration_chains(snapshot)
+    if plan is not None and chains:
+        missing = {row.assignment_id for row in plan.unplaced}
+        chains = tuple(chain for chain in chains if missing.intersection(chain))
+    if not chains or interrupted():
+        return plan
+    chained = frozenset(identity for chain in chains for identity in chain)
+    rules = snapshot.school_rules
+    blocks = rules.block_rules.without_minimum(chained)
+    published = keeps_published and any(
+        row.assignment_id in chained for row in snapshot.baseline_lessons
+    )
+    if blocks == rules.block_rules and not published:
+        return plan
+    freed = replace(snapshot, school_rules=replace(rules, block_rules=blocks))
+    other = build(freed, chained)
+    plans = [row for row in (plan, other) if row is not None]
+    return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
 
 
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:

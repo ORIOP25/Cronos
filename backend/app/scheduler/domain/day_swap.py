@@ -14,7 +14,12 @@ from datetime import date, timedelta
 
 from .calendar import Period
 from .candidate import Assignment, PlanningSnapshot, ScheduledLesson
-from .candidate_validation import ValidationViolationCode, day_rule_breaches, lesson_violations
+from .candidate_validation import (
+    ValidationViolationCode,
+    concentration_pairs,
+    day_rule_breaches,
+    lesson_violations,
+)
 from .capacity import rooms_for
 from .role_capacity import iso_week_of
 
@@ -105,8 +110,12 @@ class _Timetable:
             if lesson.lesson_id not in self.pending:
                 self.staying_on[lesson.period.school_date][lesson.lesson_id] = lesson
         self.predecessors: dict[int, set[int]] = defaultdict(set)
-        for source, target in snapshot.precedences:
+        for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
             self.predecessors[target].add(source)
+        # Concentration only orders lessons: it never asks the earlier class to be complete.
+        self.completed_first: dict[int, set[int]] = defaultdict(set)
+        for source, target in snapshot.precedences:
+            self.completed_first[target].add(source)
         self.missing: dict[int, int] = {}
 
     def apply(self, swap: DaySwap) -> bool:
@@ -172,7 +181,9 @@ class _Timetable:
 
     def _blocked(self, lesson: ScheduledLesson, mover_ids: set[int], target: date) -> bool:
         before = self.predecessors.get(lesson.assignment_id, set())
-        if target < lesson.period.school_date and any(self._missing(row) > 0 for row in before):
+        if target < lesson.period.school_date and any(
+            self._missing(row) > 0 for row in self.completed_first.get(lesson.assignment_id, ())
+        ):
             return True
         tied = {lesson.assignment_id, *before}
         return any(
@@ -208,7 +219,10 @@ class _Timetable:
         accepted = day_rule_breaches(self.snapshot, published, target)
         tied = {row.assignment_id for row in movers}
         tied.update(
-            other for pair in self.snapshot.precedences if tied.intersection(pair) for other in pair
+            other
+            for pair in (*self.snapshot.precedences, *concentration_pairs(self.snapshot))
+            if tied.intersection(pair)
+            for other in pair
         )
         # A lesson without a place goes wherever the search finds: no order to keep here.
         before = [
@@ -317,7 +331,7 @@ def _options(
         if period.duration_minutes != lesson.period.duration_minutes:
             continue
         for room_id in _rooms(snapshot, lesson, assignment, period):
-            moved = replace(lesson, period=period, room_id=room_id)
+            moved: ScheduledLesson = replace(lesson, period=period, room_id=room_id)
             if not _clashes(moved, current, assignments) and all(
                 violation.code in _IGNORED
                 for violation in lesson_violations(snapshot, moved, assignments=assignments)
@@ -374,7 +388,7 @@ def _out_of_order(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
     by_assignment: dict[int, list[ScheduledLesson]] = {}
     for lesson in lessons:
         by_assignment.setdefault(lesson.assignment_id, []).append(lesson)
-    for source, target in snapshot.precedences:
+    for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
         last = max((row.period.end_utc for row in by_assignment.get(source, ())), default=None)
         if last is not None:
             found.update(

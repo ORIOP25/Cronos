@@ -1036,6 +1036,97 @@ async def test_substitution_blocks_and_the_teacher_week(db_session, case):
     assert refused is (case == "max_days")
 
 
+async def test_a_lesson_given_this_morning_counts_for_the_blocks_of_today(db_session):
+    """Phase 4 S11: an update at midday must not give a whole day maximum again."""
+    seed = await _published_school(db_session, "given_block")
+    midday = datetime.combine(PAST, time(12), tzinfo=UTC)
+    subject = await db_session.get(models.Subject, seed.assignment.subject_id)
+    subject.block_day_max = 2
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == seed.organization.id,
+            SchedulerLessonV1.stable_key == "101",
+        )
+    )
+    seed.state.active_schedule_version_id = str(lesson.version_id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Aula dada.",
+        notes=None,
+        now_utc=midday,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, now=midday)).snapshot
+
+    ((assignment_id, day, start, end),) = snapshot.school_rules.block_rules.given
+    assert (assignment_id, day, end - start) == (
+        snapshot.assignments[0].assignment_id,
+        PAST,
+        50,
+    )
+
+
+async def test_a_substitution_to_be_given_counts_for_the_blocks_of_its_day(db_session):
+    """Phase 4 S11: the substitute's own subject is already taught that day."""
+    seed, _version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_given_substitution"
+    )
+    organization_id = seed.organization.id
+    subject = await db_session.get(models.Subject, assignment.subject_id)
+    subject.block_day_max = 2
+    local = lesson.starts_at.astimezone(ZoneInfo(seed.year.timezone))
+    day = lesson.school_date + timedelta(days=1)
+    slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == day.weekday(),
+            models.Timeslot.start_time == local.time(),
+        )
+        .limit(1)
+    )
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=await db_session.scalar(
+                select(SchedulerLessonLogV1.id).where(SchedulerLessonLogV1.lesson_id == lesson.id)
+            ),
+            substitute_curricular_assignment_id=assignment.id,
+            date=day,
+            timeslot_id=slot.id,
+            room_id=None,
+            class_id=seed.class_.id,
+            teacher_id=teacher.id,
+            subject_id=assignment.subject_id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, now=lesson.starts_at)).snapshot
+
+    (unit,) = [
+        row.assignment_id
+        for row in snapshot.assignments
+        if row.subject_id == assignment.subject_id and row.teacher_id == teacher.id
+    ]
+    start = slot.start_time.hour * 60 + slot.start_time.minute
+    end = slot.end_time.hour * 60 + slot.end_time.minute
+    assert [row for row in snapshot.school_rules.block_rules.given if row[1] == day] == [
+        (unit, day, start, end)
+    ]
+
+
 async def _log(db_session, seed, lesson, status: str, *, now_utc: datetime, **options):
     await record_lesson_log(
         db_session,

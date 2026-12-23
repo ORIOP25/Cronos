@@ -38,6 +38,21 @@ def _own_module_values(row) -> dict[str, int]:
     return {name: value for name, value in own.items() if value is not None}
 
 
+def _own_block_values(row) -> dict[str, int | bool]:
+    """The block rules of a subject; unset ones stay out of the digest (F4-I06)."""
+    own = {
+        name: getattr(row, name)
+        for name in (
+            "block_min",
+            "block_max",
+            "block_day_max",
+            "block_single_shift",
+            "is_concentrated",
+        )
+    }
+    return {name: value for name, value in own.items() if value not in (None, False)}
+
+
 class SchedulerFingerprintError(RuntimeError):
     pass
 
@@ -406,7 +421,15 @@ class SchedulerFingerprintService:
         subject_rows = (
             (
                 await self._db.execute(
-                    select(models.Subject.id, models.Subject.room_type_id).where(
+                    select(
+                        models.Subject.id,
+                        models.Subject.room_type_id,
+                        models.Subject.block_min,
+                        models.Subject.block_max,
+                        models.Subject.block_day_max,
+                        models.Subject.block_single_shift,
+                        models.Subject.is_concentrated,
+                    ).where(
                         models.Subject.organization_id == organization_id,
                         models.Subject.is_archived.is_(False),
                         models.Subject.id.in_(subject_ids),
@@ -1000,7 +1023,7 @@ class SchedulerFingerprintService:
                 for row in sorted(class_rows, key=lambda row: row.id)
             ],
             "subjects": [
-                {"id": row.id, "room_type_id": row.room_type_id}
+                {"id": row.id, "room_type_id": row.room_type_id, **_own_block_values(row)}
                 for row in sorted(subject_rows, key=lambda row: row.id)
             ],
             "teachers": [

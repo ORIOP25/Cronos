@@ -9,12 +9,13 @@ interruption never becomes an impossibility claim.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
 from functools import cache
 
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -465,6 +466,7 @@ def unplaced_cause_map(
     eligible_cache: dict[int, tuple[Period, ...]] = {}
     travel_cache: dict[int, bool] = {}
     class_cache: dict[int, DiagnosisCode | None] = {}
+    block_refused = _block_refusals(snapshot, candidate, periods, eligible_cache)
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     if teacher_rules is None:
         teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
@@ -497,6 +499,8 @@ def unplaced_cause_map(
             snapshot, candidate, periods, assignment, eligible_cache, class_cache
         ):
             causes[key] = rule
+        elif block_refused(assignment):
+            causes[key] = DiagnosisCode.BLOCK_SHAPE
         elif _travel_cause(snapshot, candidate, periods, assignment, travel_cache):
             causes[key] = DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
         elif assignment.teacher_id in presence_teacher_ids:
@@ -504,6 +508,60 @@ def unplaced_cause_map(
         else:
             causes[key] = DiagnosisCode.INSUFFICIENT_INTERSECTION
     return causes
+
+
+BLOCK_CAUSE_DETAIL = (
+    "As horas que faltam não cabem nas regras de blocos ou de concentração desta disciplina."
+)
+
+
+def _block_refusals(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    eligible_cache: dict[int, tuple[Period, ...]],
+) -> Callable[[Assignment], bool]:
+    """Tell, once per assignment, whether block rules refuse every otherwise free hour."""
+    gate = BlockGate.of(snapshot)
+    if gate is None:
+        return lambda assignment: False
+    teacher_busy: dict = defaultdict(list)
+    class_busy: dict = defaultdict(list)
+    for lesson in candidate.lessons:
+        gate.add(lesson.assignment_id, lesson.period)
+        other = snapshot.assignment_for(lesson.assignment_id)
+        teacher_busy[(other.teacher_id, lesson.period.school_date)].append(lesson.period)
+        for class_id in other.class_ids:
+            class_busy[(class_id, lesson.period.school_date)].append(lesson.period)
+
+    @cache
+    def refused(assignment: Assignment) -> bool:
+        identity = assignment.assignment_id
+        if identity not in eligible_cache:
+            eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+        free = (
+            period
+            for period in eligible_cache[identity]
+            if not any(
+                period.overlaps(row)
+                for rows in (
+                    teacher_busy.get((assignment.teacher_id, period.school_date), ()),
+                    *(
+                        class_busy.get((class_id, period.school_date), ())
+                        for class_id in assignment.class_ids
+                    ),
+                )
+                for row in rows
+            )
+        )
+        found = False
+        for period in free:
+            if not gate.refuses(assignment, period):
+                return False
+            found = True
+        return found
+
+    return refused
 
 
 def unplaced_rule_sentences(

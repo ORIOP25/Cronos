@@ -15,6 +15,7 @@ from datetime import date, time, timedelta
 from enum import StrEnum
 from itertools import combinations
 
+from app.scheduler.domain.block_shape import BlockLimits, block_breaches
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -28,7 +29,12 @@ from app.scheduler.domain.candidate import (
     day_timeline,
     incomplete_class_ids,
 )
-from app.scheduler.domain.capacity import period_in_building, rooms_for
+from app.scheduler.domain.capacity import (
+    period_in_building,
+    protected_credit_minutes,
+    residual_minutes,
+    rooms_for,
+)
 from app.scheduler.domain.class_day_shape import (
     DayShape,
     Interval,
@@ -46,11 +52,13 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v17"
+VALIDATOR_VERSION = "v18"
 
 
 class ValidationViolationCode(StrEnum):
     DUPLICATE_IDENTITY = "DUPLICATE_IDENTITY"
+    BLOCK_SHAPE = "BLOCK_SHAPE"
+    CONCENTRATION_ORDER = "CONCENTRATION_ORDER"
     UNKNOWN_ASSIGNMENT = "UNKNOWN_ASSIGNMENT"
     ASSIGNMENT_RESOURCE_MISMATCH = "ASSIGNMENT_RESOURCE_MISMATCH"
     INACTIVE_TEACHER = "INACTIVE_TEACHER"
@@ -972,6 +980,120 @@ def _class_violation(
     return ValidationViolation(code, message, resource_type="class", resource_id=class_id)
 
 
+def local_interval(period) -> Interval:
+    return (_local_minutes(period.start_local), _local_minutes(period.end_local))
+
+
+def block_day(
+    snapshot: PlanningSnapshot, assignment, day: date
+) -> tuple[BlockLimits, tuple[Interval, ...], tuple[DayShape, ...]] | None:
+    """The block limits of an assignment day, with its grid hours and class lunches."""
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    limits = rules.limits_on(assignment.assignment_id, day) if rules else None
+    if limits is None:
+        return None
+    days = [class_day_shape(snapshot, class_id, day) for class_id in assignment.class_ids]
+    slots = tuple(sorted({slot for _shape, rows in days for slot in rows}))
+    return limits, slots, tuple(dict.fromkeys(shape for shape, _rows in days))
+
+
+def concentration_chains(snapshot: PlanningSnapshot) -> tuple[tuple[int, ...], ...]:
+    """Concentrated assignments of one teacher and subject, in the order they are taught.
+
+    Started means taught: a protected lesson still ahead does not count, so the order
+    does not move with the clock. Already started first, then the fewest remaining minutes, then the id (F4-R25).
+    """
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    concentrated = rules.concentrated() if rules else frozenset()
+    if not concentrated:
+        return ()
+    begun = {row.assignment_id for row in snapshot.protected_lessons if _has_started(snapshot, row)}
+    groups: dict[tuple[int, int], list] = defaultdict(list)
+    for assignment in snapshot.assignments:
+        identity = assignment.assignment_id
+        if identity not in concentrated:
+            continue
+        started = identity in begun or sum(snapshot.executed_for(identity).values()) > 0
+        remaining = residual_minutes(snapshot, identity) + protected_credit_minutes(
+            snapshot, identity
+        )
+        groups[(assignment.teacher_id, assignment.subject_id)].append(
+            (not started, remaining, identity)
+        )
+    return tuple(
+        tuple(row[2] for row in sorted(rows))
+        for _key, rows in sorted(groups.items())
+        if len(rows) > 1
+    )
+
+
+def concentration_pairs(snapshot: PlanningSnapshot) -> tuple[tuple[int, int], ...]:
+    """Every (earlier, later) pair, for the models that order like a precedence."""
+    return tuple(
+        pair for chain in concentration_chains(snapshot) for pair in combinations(chain, 2)
+    )
+
+
+def _is_fact(snapshot: PlanningSnapshot, lesson: ScheduledLesson) -> bool:
+    return not _any_editable(snapshot, (lesson,))
+
+
+def block_violations(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
+) -> list[ValidationViolation]:
+    """Block limits by assignment day, and the concentration order (F4-I03)."""
+    if not snapshot.school_rules or snapshot.school_rules.block_rules is None:
+        return []
+    by_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
+    by_assignment: dict[int, list[ScheduledLesson]] = defaultdict(list)
+    for lesson in lessons:
+        by_day[(lesson.assignment_id, lesson.period.school_date)].append(lesson)
+        by_assignment[lesson.assignment_id].append(lesson)
+    found = []
+    for (identity, day), rows in sorted(by_day.items()):
+        assignment = snapshot.assignment_for(identity)
+        context = block_day(snapshot, assignment, day) if assignment else None
+        if context is None:
+            continue
+        limits, slots, shapes = context
+        editable = frozenset(_interval(row) for row in rows if not _is_fact(snapshot, row))
+        for name in block_breaches(
+            [
+                *snapshot.school_rules.block_rules.given_on(identity, day),
+                *(_interval(row) for row in rows),
+            ],
+            limits,
+            slots,
+            shapes,
+            editable,
+        ):
+            found.append(
+                ValidationViolation(
+                    ValidationViolationCode.BLOCK_SHAPE,
+                    f"Assignment {identity} breaks {name} on {day.isoformat()}.",
+                    assignment_id=identity,
+                )
+            )
+    for chain in concentration_chains(snapshot):
+        end = None
+        for identity in chain:
+            rows = by_assignment.get(identity, ())
+            if end is not None and any(
+                row.period.start_utc < end and not _is_fact(snapshot, row) for row in rows
+            ):
+                found.append(
+                    ValidationViolation(
+                        ValidationViolationCode.CONCENTRATION_ORDER,
+                        f"Assignment {identity} starts before the previous concentrated one ends.",
+                        assignment_id=identity,
+                    )
+                )
+            for row in rows:
+                if end is None or row.period.end_utc > end:
+                    end = row.period.end_utc
+    return found
+
+
 def day_violations(
     snapshot: PlanningSnapshot, class_id: int, day: date, lessons: Sequence[ScheduledLesson]
 ) -> list[ValidationViolation]:
@@ -1207,6 +1329,8 @@ def day_rule_breaches(
     breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)
     for code, limit, amount in _broken_teacher_limits(snapshot, in_week.lessons, assignments):
         breaches[(code, "teacher", limit.teacher_id)] += amount
+    for row in block_violations(snapshot, in_week.lessons):
+        breaches[(row.code, "assignment", row.assignment_id)] += 1
     for (class_id, lesson_day), rows in _class_days(on_day, assignments).items():
         for row in day_violations(snapshot, class_id, lesson_day, rows):
             minutes = sum(lesson.period.duration_minutes for lesson in rows)
@@ -1367,6 +1491,7 @@ def validate_candidate(
     _check_travel(snapshot, candidate, violations)
     _check_role_capacity(snapshot, candidate, assignments, violations)
     violations.extend(teacher_week_violations(snapshot, candidate.lessons))
+    violations.extend(block_violations(snapshot, candidate.lessons))
     violations.extend(_class_hour_report(snapshot, candidate, assignments)[0])
 
     credited_minutes = {
