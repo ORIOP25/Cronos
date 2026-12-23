@@ -26,11 +26,7 @@ from app.scheduler.domain.candidate import (
     continuous_break_minutes,
     day_timeline,
 )
-from app.scheduler.domain.candidate_validation import (
-    lesson_violations,
-    local_interval,
-    validate_candidate,
-)
+from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
 from app.scheduler.domain.capacity import available_rooms
 from app.scheduler.domain.class_day_gaps import class_day_excess_cost
 from app.scheduler.domain.class_day_shape import day_reasons
@@ -264,15 +260,11 @@ class _Compaction:
         gate = self._blocks
         if gate is None:
             return True
-        identity, day = assignment.assignment_id, period.school_date
+        identity = assignment.assignment_id
         gate.add(identity, lesson.period, -1)
         refused = gate.refuses(assignment, period)
-        before = [*gate.days.get((identity, day), ()), local_interval(lesson.period)]
-        after = [*gate.days.get((identity, day), ()), local_interval(period)]
         gate.add(identity, lesson.period)
-        return not refused and gate.short_lessons(assignment, day, after) <= gate.short_lessons(
-            assignment, day, before
-        )
+        return not refused and gate.added_short_lessons(assignment, lesson.period, period) <= 0
 
     def _resources(self, lesson: ScheduledLesson, assignment: Assignment):
         yield TEACHER, _teacher_for(lesson, assignment)

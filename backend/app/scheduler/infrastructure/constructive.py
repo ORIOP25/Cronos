@@ -134,6 +134,7 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value as class_day_excess_option_value,
 )
+from app.scheduler.infrastructure.placement_model import _module_completed
 
 
 def _flow_selection(
@@ -635,7 +636,7 @@ class _ConstructionPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
-        self.strict_blocks = self.hold_order = False
+        self.hold_order = False
         # Only these can gain from a later walk, which saves walking for everyone again.
         self.held_back: set[int] = set()
         self.walk = 0
@@ -1192,7 +1193,7 @@ class _ConstructionPass:
         minutes that no split into valid presences could ever teach.
         """
         teacher_id = assignment.teacher_id
-        if self.strict_blocks:
+        if self.block_gate and self.block_gate.asks_whole_blocks(assignment.assignment_id):
             length = self.block_gate.length(
                 assignment, period, self.remaining[assignment.assignment_id]
             )
@@ -1200,7 +1201,10 @@ class _ConstructionPass:
                 self.held_back.add(assignment.assignment_id)
                 return None
             if length > 1:
-                return self.plan_presence_run(assignment, period, room, length)
+                run = self.plan_presence_run(assignment, period, room, length)
+                if run is None:
+                    self.held_back.add(assignment.assignment_id)
+                return run
         if teacher_id not in self.presence_rules:
             return [(assignment, period, room)]
         building = option_building(self.snapshot, assignment, room, period)
@@ -1218,10 +1222,12 @@ class _ConstructionPass:
         self.initialize_presence()
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
-        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
+        for stage, (strict_blocks, self.hold_order) in enumerate(stages):
             self.walk = stage
             if stage and not any(self.remaining[identity] for identity in self.held_back):
                 break
+            if self.block_gate:
+                self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
             for period in self.canonical:
                 # An earlier walk leaves hours for the next one, so only the last gives up.
                 stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
@@ -1236,6 +1242,7 @@ class _ConstructionPass:
                     break
             if not any(self.remaining.values()):
                 break
+        self.hold_order = False
         return self.build_candidate()
 
     def stop_before_period(self, period, may_give_up: bool = True):
@@ -1287,10 +1294,6 @@ class _ConstructionPass:
 
     def restore_module_order(self) -> None:
         """A later block walk books earlier times, so the modules follow the dates again."""
-        completed: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-        for lesson in self.snapshot.protected_lessons:
-            for row in lesson.slices:
-                completed[lesson.assignment_id][row.module_id] += row.credit_minutes
         booked: dict[int, list[ScheduledLesson]] = defaultdict(list)
         for lesson in self.lessons:
             booked[lesson.assignment_id].append(lesson)
@@ -1298,7 +1301,7 @@ class _ConstructionPass:
         for identity, lessons in booked.items():
             for row in project_module_slices(
                 self.assignments[identity].modules,
-                completed_minutes=completed[identity],
+                completed_minutes=_module_completed(self.snapshot, identity),
                 lessons=tuple(
                     FutureLesson(
                         lesson.lesson_id,

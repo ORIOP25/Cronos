@@ -269,7 +269,7 @@ class _RecoveryPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
-        self.strict_blocks = self.hold_order = False
+        self.hold_order = False
         self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
 
@@ -384,6 +384,13 @@ class _RecoveryPass:
 
     def retain_baseline(self):
         retained: list[_Booking] = []
+        last_end = {}
+        for row in sorted(
+            (*self.snapshot.baseline_lessons, *self.snapshot.protected_lessons),
+            key=lambda row: row.period.end_utc,
+        ):
+            last_end[row.assignment_id] = row.period.end_utc
+        earlier = self.block_gate.earlier if self.block_gate else {}
         for row in sorted(
             self.snapshot.baseline_lessons, key=lambda row: (row.period.start_utc, row.lesson_id)
         ):
@@ -402,6 +409,12 @@ class _RecoveryPass:
                 row.room_id,
             )
             if row.period not in self.eligible[row.assignment_id]:
+                continue
+            if any(
+                other in last_end and last_end[other] > row.period.start_utc
+                for other in earlier.get(row.assignment_id, ())
+            ):
+                # Published out of the concentration order: only what respects it stays.
                 continue
             if self.strict and is_avoided(
                 self.snapshot, assignment, row.period, evitar_kinds=self.evitar_kinds
@@ -745,7 +758,7 @@ class _RecoveryPass:
                 if not self.block_gate.follows(assignment, booked[-1].period, later):
                     break
                 rooms = self.free_rooms(assignment, later)
-                if not rooms:
+                if not rooms or not self.continues_block(assignment, later, booked):
                     break
                 booked.append(self.retain(assignment, later, rooms[0]))
             else:
@@ -765,13 +778,26 @@ class _RecoveryPass:
             self.undo(booking)
         return []
 
+    def continues_block(
+        self, assignment: Assignment, later: Period, booked: Sequence[_Booking]
+    ) -> bool:
+        """The Evitar rules a single lesson passes apply to each one of a block.
+
+        The class gap rule needs no second look: a lesson that touches an admitted one
+        adds a class gap only by taking the class lunch, which ``free_rooms`` refuses.
+        """
+        planned = [(booking.assignment, booking.credit) for booking in booked]
+        return not self.strict or self._ledger.allows(
+            assignment, later, planned, evitar_kinds=self.evitar_kinds
+        )
+
     def book(self, assignment: Assignment, period: Period, room: int) -> list[_Booking]:
         """Retain a selected lesson, or the presence run that completes its teacher's day.
 
         Returns the lessons to commit, or an empty list when the lesson must wait.
         """
         teacher_id = assignment.teacher_id
-        if self.strict_blocks:
+        if self.block_gate and self.block_gate.asks_whole_blocks(assignment.assignment_id):
             length = self.block_gate.length(
                 assignment, period, self.remaining[assignment.assignment_id]
             )
@@ -796,7 +822,6 @@ class _RecoveryPass:
         if not self.prepare_eligible():
             return None, 0
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
-        self.hold_order = stages[0][1]
         self.last_eligible = {
             identity: max(row.start_utc for row in rows)
             for identity, rows in self.eligible.items()
@@ -805,7 +830,9 @@ class _RecoveryPass:
         if not self.retain_baseline():
             return None, 0
         self.initialize_options()
-        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
+        for stage, (strict_blocks, self.hold_order) in enumerate(stages):
+            if self.block_gate:
+                self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
             for period in self.canonical:
                 may_give_up = not self.allow_partial and stage == len(stages) - 1
                 if self.interrupted() or (
@@ -818,6 +845,7 @@ class _RecoveryPass:
                     break
             if not any(self.remaining.values()):
                 break
+        self.hold_order = False
         return self.finish()
 
     def finish(self):

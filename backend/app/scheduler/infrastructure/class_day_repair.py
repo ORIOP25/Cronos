@@ -450,8 +450,13 @@ class _Repair:
             if row is not self.pinned
         ]
         # Unpublished lessons first: an update changes as few published ones as it can.
+        # Among equals, one whose move leaves no more short blocks.
+        gate = self.plan.block_gate
         donors.sort(
-            key=lambda row: (row.assignment.assignment_id, row.period.start_utc) in self.published
+            key=lambda row: (
+                (row.assignment.assignment_id, row.period.start_utc) in self.published,
+                0 if gate is None else gate.added_short_lessons(row.assignment, row.period, period),
+            )
         )
         for donor in donors:
             new = self.move(donor, period)
