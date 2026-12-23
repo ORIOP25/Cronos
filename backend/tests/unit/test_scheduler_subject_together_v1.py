@@ -1157,6 +1157,9 @@ def _assert_parity(snapshot, assignment, periods, protected=()):
     for mask in range(1 << len(periods)):
         chosen = tuple(periods[index] for index in range(len(periods)) if mask >> index & 1)
         intervals = (*(local_interval(period) for period in chosen), *facts)
+        ordered = sorted(intervals)
+        if any(left[1] > right[0] for left, right in zip(ordered, ordered[1:], strict=False)):
+            continue  # A teacher never gives two lessons at once.
         expected = sum(
             subject_together_day_measure(
                 snapshot, assignment.assignment_id, class_id, MONDAY, intervals
@@ -1217,8 +1220,12 @@ def test_exact_subject_together_counts_a_protected_lesson_outside_the_grid():
     _assert_parity(snapshot, assignment, periods, protected)
 
 
-def test_exact_subject_together_prices_editable_hours_outside_the_class_grid():
+@pytest.mark.parametrize(("start", "minutes"), ((740, 10), (570, 60), (640, 60)))
+@pytest.mark.parametrize("lunch_rule", (None, PARITY_LUNCH))
+def test_exact_subject_together_prices_editable_hours_outside_the_class_grid(
+    start, minutes, lunch_rule
+):
     assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
-    snapshot, periods, _grid = _parity_school(assignment)
-    outside = _period(MONDAY, 740, 10, building_id=1)
+    snapshot, periods, _grid = _parity_school(assignment, lunch_rule=lunch_rule)
+    outside = _period(MONDAY, start, minutes, building_id=1)
     _assert_parity(snapshot, assignment, (*periods, outside))

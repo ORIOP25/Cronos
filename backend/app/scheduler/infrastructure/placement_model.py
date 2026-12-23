@@ -2039,7 +2039,7 @@ def _run_start(model: cp_model.CpModel, name: str, current: Any, previous: Any) 
 def _subject_together_occupancy(
     model: cp_model.CpModel,
     tag: str,
-    timeline: Sequence[tuple[int, int]],
+    hours: Sequence[tuple[int, int]],
     variables: Mapping[tuple[int, int], list[Any]],
     facts: frozenset[tuple[int, int]],
 ) -> list[Any]:
@@ -2047,7 +2047,7 @@ def _subject_together_occupancy(
         1
         if interval in facts
         else _or_expressions(model, f"st_occ_{tag}_{position}", variables.get(interval, []))
-        for position, interval in enumerate(timeline)
+        for position, interval in enumerate(hours)
     ]
 
 
@@ -2055,7 +2055,7 @@ def _subject_together_both_shifts(
     model: cp_model.CpModel,
     tag: str,
     shape: Any,
-    slots: Sequence[tuple[int, int]],
+    hours: Sequence[tuple[int, int]],
     occupancy: Sequence[Any],
 ) -> Any:
     if shape.turns:
@@ -2064,12 +2064,12 @@ def _subject_together_both_shifts(
             before = _or_expressions(
                 model,
                 f"st_before_{tag}_{index}",
-                [occ for slot, occ in zip(slots, occupancy, strict=True) if slot[1] <= turn_start],
+                [occ for slot, occ in zip(hours, occupancy, strict=True) if slot[1] <= turn_start],
             )
             after = _or_expressions(
                 model,
                 f"st_after_{tag}_{index}",
-                [occ for slot, occ in zip(slots, occupancy, strict=True) if slot[0] >= turn_end],
+                [occ for slot, occ in zip(hours, occupancy, strict=True) if slot[0] >= turn_end],
             )
             turn_flags.append(_and_expressions(model, f"st_both_{tag}_{index}", before, after))
         return _or_expressions(model, f"st_any_{tag}", turn_flags)
@@ -2081,9 +2081,9 @@ def _subject_together_both_shifts(
                 occupancy[left],
                 occupancy[right],
             )
-            for left in range(len(slots))
-            for right in range(left + 1, len(slots))
-            if shifts_apart(slots[left], slots[right], (shape,))
+            for left in range(len(hours))
+            for right in range(left + 1, len(hours))
+            if shifts_apart(hours[left], hours[right], (shape,))
         ]
         return _or_expressions(model, f"st_both_{tag}", pairs)
     return 0
@@ -2097,30 +2097,34 @@ def _subject_together_day_expression(
     periods: Sequence[Period],
     facts: Sequence[tuple[int, int]],
 ) -> Any:
-    shape, slots = class_day_shape(state.snapshot, class_id, day)
-    breakers = set(_run_slots(shape, slots))
     fact_set = frozenset(facts)
     variables: dict[tuple[int, int], list[Any]] = defaultdict(list)
     for period in periods:
         variables[local_interval(period)].append(state.x[(assignment.assignment_id, period)])
-    possible = fact_set | variables.keys()
-    timeline = sorted(set(slots) | possible)
-    if len(possible) <= 1:
+    hours = sorted(fact_set | variables.keys())
+    if len(hours) <= 1:
         return 0
+    shape, slots = class_day_shape(state.snapshot, class_id, day)
+    breakers = _run_slots(shape, slots)
     model = state.model
     tag = f"{assignment.assignment_id}_{class_id}_{day.isoformat()}"
-    occupancy = _subject_together_occupancy(model, tag, timeline, variables, fact_set)
+    occupancy = _subject_together_occupancy(model, tag, hours, variables, fact_set)
     runs_expression: Any = 0
-    run_open: Any = 0
     for position, current in enumerate(occupancy):
-        runs_expression += _run_start(model, f"st_start_{tag}_{position}", current, run_open)
-        if timeline[position] in breakers:
-            run_open = current
-        else:
-            run_open = _or_expressions(model, f"st_open_{tag}_{position}", [run_open, current])
+        # Lessons never overlap, so a run starts exactly where no earlier lesson is adjacent.
+        continued = _or_expressions(
+            model,
+            f"st_open_{tag}_{position}",
+            [
+                occupancy[earlier]
+                for earlier in range(position)
+                if adjacent(hours[earlier], hours[position], breakers)
+            ],
+        )
+        runs_expression += _run_start(model, f"st_start_{tag}_{position}", current, continued)
     day_has_lesson = _or_expressions(model, f"st_day_{tag}", occupancy)
     extra_runs = runs_expression - day_has_lesson
-    both_shifts = _subject_together_both_shifts(model, tag, shape, timeline, occupancy)
+    both_shifts = _subject_together_both_shifts(model, tag, shape, hours, occupancy)
     return extra_runs + both_shifts
 
 
