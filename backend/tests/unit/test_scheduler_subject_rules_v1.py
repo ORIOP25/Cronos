@@ -11,6 +11,7 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import date, time, timedelta
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +62,7 @@ from app.scheduler.infrastructure.annual_model import QuotaDistribution, plan_an
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.occurrences import _subject_rule_exclusions
 from app.scheduler.infrastructure.placement_model import (
     _AssignmentScope,
     _scope_cache_key,
@@ -913,6 +915,56 @@ def test_an_update_moves_a_published_lesson_out_of_a_new_simultaneous_limit():
     assert sum(row.period.duration_minutes for row in candidate.lessons) == 120
     assert _limit_peak(candidate, limited, 10, (day(0), day(1))) <= 1
     assert any(row.period != monday_nine for row in candidate.lessons)
+
+
+async def test_a_limit_leaves_the_replaced_lesson_out_but_counts_another_lesson():
+    when = normalize_period(day(0), time(9), time(10), TZ)
+    rule = SchoolRule(
+        RuleKind.MAX_SIMULTANEOUS,
+        (RuleTarget(TargetKind.SUBJECT, 10),),
+        1,
+        params={"max_teachers": 1},
+        dates=(day(0),),
+        id=1,
+    )
+
+    def week(intervals):
+        return SimpleNamespace(
+            timezone_name=TZ,
+            school_rules=(rule,),
+            class_building_days=(),
+            class_building_ids={},
+            has_buildings=False,
+            subject_intervals_by_day={(10, day(0)): tuple(intervals)},
+            version_id=0,
+        )
+
+    lesson = SimpleNamespace(
+        id=99,
+        stable_key="replaced",
+        school_date=day(0),
+        starts_at=when.start_utc,
+        ends_at=when.end_utc,
+        credit_minutes=60,
+    )
+    assignment = SimpleNamespace(id=1, class_id=10)
+    teacher = SimpleNamespace(id=5)
+
+    async def excluded(intervals):
+        return await _subject_rule_exclusions(
+            None,
+            1,
+            week(intervals),
+            teacher,
+            lesson,
+            10,
+            (assignment,),
+        )
+
+    assert await excluded([("replaced", 540, 600)]) == []
+    assert await excluded([("replaced", 540, 600), ("replaced", 540, 600)]) == []
+    conflict = await excluded([("replaced", 540, 600), ("other", 540, 600)])
+    assert [row["code"] for row in conflict] == ["school_rule"]
 
 
 def _three_teacher_building_school():
