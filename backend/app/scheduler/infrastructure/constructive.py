@@ -44,7 +44,8 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
     rooms_for,
 )
-from app.scheduler.domain.priorities import PriorityWeights
+from app.scheduler.domain.priorities import LUNCH_TURN_BALANCE_COST, PriorityWeights
+from app.scheduler.domain.priority_metrics import lunch_turn_balance_gain
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
     option_value,
@@ -116,6 +117,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    balance_lunch_turns,
     complete_chains,
     walk_again,
 )
@@ -562,7 +564,7 @@ def construct_schedule(
     A chain of concentrated assignments that lacks hours gets a second attempt without
     whole blocks (``complete_chains``).
     """
-    return complete_chains(
+    candidate = complete_chains(
         snapshot,
         lambda target, _released: _construct_passes(
             target,
@@ -575,6 +577,9 @@ def construct_schedule(
         ),
         lambda: _interrupted(deadline, should_cancel),
     )
+    if candidate is not None and weights is not None:
+        candidate = balance_lunch_turns(snapshot, periods, candidate, weights)
+    return candidate
 
 
 def _construct_passes(
@@ -715,6 +720,9 @@ class _ConstructionPass:
     def initialize_progress(self):
         self.assignments = {row.assignment_id: row for row in self.snapshot.assignments}
         self.home_rooms = {row.class_id: row.room_id for row in self.snapshot.home_rooms}
+        self.class_ids = tuple(
+            sorted({class_id for row in self.assignments.values() for class_id in row.class_ids})
+        )
         schedulable = {
             identity: row
             for identity, row in self.assignments.items()
@@ -750,6 +758,7 @@ class _ConstructionPass:
     def initialize_weekly_reference(self):
         self.busy: dict[tuple, list[Period]] = defaultdict(list)
         self.occupancy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+        self.assignment_occupancy: dict[tuple[int, date], list[tuple[int, int]]] = defaultdict(list)
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
@@ -912,6 +921,9 @@ class _ConstructionPass:
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
+        self.assignment_occupancy[(assignment.assignment_id, period.school_date)].append(
+            _local_interval(period)
+        )
         self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
@@ -1614,14 +1626,23 @@ class _ConstructionPass:
                 for class_id in assignment.class_ids
             ),
             pace_lag=_pace_lag(identity, self.pace_peers[identity], self.required, self.remaining),
+            assignment_intervals=self.assignment_occupancy.get((identity, period.school_date), ()),
+            measures_subject_together=self.weights.subject_together > 0,
         )
         scarcity = _scarcity(self._ledger, assignment, period, credit)
-        base_value = option_value(self.weights, measures) + class_day_excess_option_value(
-            self.occupancy,
-            assignment,
-            period,
-            self.slots_by_day.get(period.school_date.weekday(), ()),
-            self.snapshot.lunch_rule,
+        base_value = (
+            option_value(self.weights, measures)
+            + class_day_excess_option_value(
+                self.occupancy,
+                assignment,
+                period,
+                self.slots_by_day.get(period.school_date.weekday(), ()),
+                self.snapshot.lunch_rule,
+            )
+            + LUNCH_TURN_BALANCE_COST
+            * lunch_turn_balance_gain(
+                self.snapshot, assignment, period, self.occupancy, self.class_ids
+            )
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)

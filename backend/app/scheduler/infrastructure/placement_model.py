@@ -39,6 +39,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import (
     block_day,
+    class_day_shape,
     concentration_pairs,
     local_interval,
     validate_candidate,
@@ -49,6 +50,8 @@ from app.scheduler.domain.capacity import (
     eligible_periods,
     residual_minutes,
 )
+from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS
+from app.scheduler.domain.priority_metrics import _run_slots
 from app.scheduler.domain.projection import (
     FutureLesson,
     project_module_slices,
@@ -101,6 +104,7 @@ STAGE_TEACHER_MINIMUM = "TEACHER_MINIMUM"
 STAGE_TEACHER_GAPS = "TEACHER_GAP_MINUTES"
 STAGE_CLASS_GAPS = "CLASS_GAP_MINUTES"
 STAGE_PREFERENCES = "PREFERENCE_COST_MINUTES"
+STAGE_SUBJECT_TOGETHER = "SUBJECT_TOGETHER_PENALTY"
 STAGE_ROOM_CHANGES = "ROOM_CHANGE_COST"
 
 OBJECTIVE_SCOPE_CONDITIONAL = "CONDITIONAL_ON_QUOTA_DISTRIBUTION"
@@ -128,7 +132,8 @@ _COMPONENT_ORDER = {
     STAGE_TEACHER_GAPS: 4,
     STAGE_CLASS_GAPS: 5,
     STAGE_PREFERENCES: 6,
-    STAGE_ROOM_CHANGES: 7,
+    STAGE_SUBJECT_TOGETHER: 7,
+    STAGE_ROOM_CHANGES: 8,
 }
 
 
@@ -339,6 +344,8 @@ def _lunch_cache_salt(snapshot: PlanningSnapshot, salt: str) -> str:
             f"{result}|roles:{snapshot.role_weeks_per_year}:{snapshot.role_margin_percent}"
             f":{roles}:{slots}:{meetings}"
         )
+    if snapshot.priority_weights is not None and snapshot.priority_weights.subject_together > 0:
+        result = f"{result}|subject_together:{snapshot.priority_weights.subject_together}"
     return result
 
 
@@ -2001,6 +2008,160 @@ def _preference_terms(state: _ScopeState) -> list[Any]:
     return terms
 
 
+def _and_expressions(model: cp_model.CpModel, name: str, left: Any, right: Any) -> Any:
+    if type(left) is int:
+        return 0 if left == 0 else right
+    if type(right) is int:
+        return 0 if right == 0 else left
+    result = model.NewBoolVar(name)
+    model.Add(result <= left)
+    model.Add(result <= right)
+    model.Add(result >= left + right - 1)
+    return result
+
+
+def _run_start(model: cp_model.CpModel, name: str, current: Any, previous: Any) -> Any:
+    if type(current) is int:
+        return 0
+    if type(previous) is int:
+        return current if previous == 0 else 0
+    result = model.NewBoolVar(name)
+    model.Add(result <= current)
+    model.Add(result <= 1 - previous)
+    model.Add(result >= current - previous)
+    return result
+
+
+def _subject_together_day_expression(
+    state: _ScopeState,
+    assignment: Assignment,
+    class_id: int,
+    day: date,
+    periods: Sequence[Period],
+    facts: Sequence[tuple[int, int]],
+) -> Any:
+    shape, slots = class_day_shape(state.snapshot, class_id, day)
+    usable = _run_slots(shape, slots)
+    positions = {interval: index for index, interval in enumerate(usable)}
+    by_position: dict[int, list[Any]] = defaultdict(list)
+    for period in periods:
+        position = positions.get(local_interval(period))
+        if position is not None:
+            by_position[position].append(state.x[(assignment.assignment_id, period)])
+    facts_by_position: set[int] = set()
+    for interval in facts:
+        position = positions.get(interval)
+        if position is not None:
+            facts_by_position.add(position)
+    if not by_position and not facts_by_position:
+        return 0
+    occupancy: list[Any] = []
+    for position in range(len(usable)):
+        if position in facts_by_position:
+            occupancy.append(1)
+        else:
+            occupancy.append(
+                _or_expressions(
+                    state.model,
+                    f"st_occ_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{position}",
+                    by_position.get(position, []),
+                )
+            )
+    runs_expression = occupancy[0] if occupancy else 0
+    for position in range(1, len(occupancy)):
+        runs_expression += _run_start(
+            state.model,
+            f"st_start_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{position}",
+            occupancy[position],
+            occupancy[position - 1],
+        )
+    day_has_lesson = _or_expressions(
+        state.model,
+        f"st_day_{assignment.assignment_id}_{class_id}_{day.isoformat()}",
+        occupancy,
+    )
+    extra_runs = runs_expression - day_has_lesson
+    both_shifts: Any = 0
+    if shape.turns:
+        for index, (turn_start, turn_end) in enumerate(shape.turns):
+            before = _or_expressions(
+                state.model,
+                f"st_before_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
+                [occ for slot, occ in zip(usable, occupancy, strict=True) if slot[1] <= turn_start],
+            )
+            after = _or_expressions(
+                state.model,
+                f"st_after_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
+                [occ for slot, occ in zip(usable, occupancy, strict=True) if slot[0] >= turn_end],
+            )
+            both_shifts += _and_expressions(
+                state.model,
+                f"st_both_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
+                before,
+                after,
+            )
+    elif shape.lunch is not None:
+        pairs = [
+            _and_expressions(
+                state.model,
+                f"st_pair_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{left}_{right}",
+                occupancy[left],
+                occupancy[right],
+            )
+            for left in range(len(usable))
+            for right in range(left + 1, len(usable))
+            if shifts_apart(usable[left], usable[right], (shape,))
+        ]
+        both_shifts = _or_expressions(
+            state.model,
+            f"st_both_{assignment.assignment_id}_{class_id}_{day.isoformat()}",
+            pairs,
+        )
+    return extra_runs + both_shifts
+
+
+def _subject_together_expression(state: _ScopeState) -> Any | None:
+    """Priced split-subject measure for the exact model, in its configured level."""
+    weights = state.snapshot.priority_weights
+    if weights is None or weights.subject_together == 0:
+        return None
+    rules = state.snapshot.school_rules.block_rules if state.snapshot.school_rules else None
+    fixed: dict[tuple[int, date], list[tuple[int, int]]] = defaultdict(list)
+    for lesson in state.snapshot.protected_lessons:
+        fixed[(lesson.assignment_id, lesson.period.school_date)].append(
+            local_interval(lesson.period)
+        )
+    if rules is not None:
+        for identity, day, start, end in rules.given:
+            fixed[(identity, day)].append((start, end))
+    terms: list[Any] = []
+    for assignment_id, row in sorted(state.scope.assignments.items()):
+        assignment = state.assignment_by_id[assignment_id]
+        by_day: dict[date, list[Period]] = defaultdict(list)
+        for period in row.periods:
+            by_day[period.school_date].append(period)
+        for day, periods in sorted(by_day.items()):
+            if rules is not None:
+                limits = rules.limits_on(assignment_id, day)
+                if limits is not None and limits.single_shift:
+                    continue
+            facts = (
+                *fixed.get((assignment_id, day), ()),
+                *(rules.given_on(assignment_id, day) if rules is not None else ()),
+            )
+            for class_id in assignment.class_ids:
+                measure = _subject_together_day_expression(
+                    state, assignment, class_id, day, periods, facts
+                )
+                if type(measure) is int and measure == 0:
+                    continue
+                terms.append(measure)
+    if not terms:
+        return None
+    price = PRIORITY_MULTIPLIERS[weights.subject_together] * UNIT_COSTS["subject_together"]
+    return price * sum(terms)
+
+
 def _room_disruption_expression(
     state: _ScopeState, room_cost: Callable[[Assignment, Period, int], int]
 ) -> Any | None:
@@ -2305,6 +2466,9 @@ def _solve_scope(
         terms = _preference_terms(state)
         if terms:
             subordinate.append((STAGE_PREFERENCES, sum(terms), None))
+    subject_together = _subject_together_expression(state)
+    if subject_together is not None:
+        subordinate.append((STAGE_SUBJECT_TOGETHER, subject_together, None))
     if optimize_room_continuity:
         subordinate.append((STAGE_ROOM_CHANGES, _room_continuity_expression(state), None))
     if not subordinate and selections is None:

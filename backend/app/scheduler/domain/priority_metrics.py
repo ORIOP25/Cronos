@@ -6,7 +6,8 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import date, time
 
-from app.scheduler.domain.calendar import grid_dates
+from app.scheduler.domain.block_shape import adjacent, runs, shifts_apart
+from app.scheduler.domain.calendar import Period, grid_dates
 from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
@@ -18,6 +19,8 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     incomplete_class_ids,
 )
+from app.scheduler.domain.candidate_validation import class_day_shape
+from app.scheduler.domain.class_day_shape import DayShape, Interval
 from app.scheduler.domain.home_rooms import avoidable_room_changes
 from app.scheduler.domain.priorities import (
     CRITERION_KEYS,
@@ -32,6 +35,166 @@ from app.scheduler.domain.quality import _gap_minutes
 LESSON_COUNT_KEYS = frozenset(
     {"teacher_single_lessons", "class_single_lessons", "class_same_room", "weekly_stability"}
 )
+
+
+def _period_interval(period: Period) -> Interval:
+    return (
+        period.start_local.hour * 60 + period.start_local.minute,
+        period.end_local.hour * 60 + period.end_local.minute,
+    )
+
+
+def _run_slots(shape: DayShape, slots: Sequence[Interval]) -> tuple[Interval, ...]:
+    """The grid hours that break a run: a break or a lunch turn never does (F4-D15)."""
+    if shape.turns:
+        return tuple(
+            slot
+            for slot in slots
+            if not any(slot[0] < end and start < slot[1] for start, end in shape.turns)
+        )
+    if shape.lunch is not None:
+        start, end, _minimum = shape.lunch
+        return tuple(slot for slot in slots if not (start <= slot[0] and slot[1] <= end))
+    return tuple(slots)
+
+
+def subject_together_day_measure(
+    snapshot: PlanningSnapshot,
+    assignment_id: int,
+    class_id: int,
+    day: date,
+    intervals: Sequence[Interval],
+) -> int:
+    """One class, assignment and day: extra runs plus one when lessons span two shifts."""
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    if rules is not None:
+        limits = rules.limits_on(assignment_id, day)
+        if limits is not None and limits.single_shift:
+            return 0
+    ordered = tuple(sorted(intervals))
+    if len(ordered) < 2:
+        return 0
+    shape, slots = class_day_shape(snapshot, class_id, day)
+    extra = max(0, len(runs(ordered, _run_slots(shape, slots))) - 1)
+    both_shifts = any(
+        shifts_apart(first, second, (shape,))
+        for index, first in enumerate(ordered)
+        for second in ordered[index + 1 :]
+    )
+    return extra + int(both_shifts)
+
+
+def subject_together_gain(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    intervals: Sequence[Interval],
+) -> int:
+    """Option measure: splits removed, plus one for a run continued in the same shift."""
+    before = tuple(intervals)
+    interval = _period_interval(period)
+    after = (*before, interval)
+    day = period.school_date
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    limits = rules.limits_on(assignment.assignment_id, day) if rules is not None else None
+    if limits is not None and limits.single_shift:
+        return 0
+    gain = sum(
+        subject_together_day_measure(snapshot, assignment.assignment_id, class_id, day, before)
+        - subject_together_day_measure(snapshot, assignment.assignment_id, class_id, day, after)
+        for class_id in assignment.class_ids
+    )
+    for class_id in assignment.class_ids:
+        shape, slots = class_day_shape(snapshot, class_id, day)
+        usable = _run_slots(shape, slots)
+        gain += sum(
+            1
+            for row in before
+            if adjacent(row, interval, usable) and not shifts_apart(row, interval, (shape,))
+        )
+    return gain
+
+
+def _valid_lunch_turns(turns: Sequence[Interval], intervals: Sequence[Interval]) -> tuple[int, ...]:
+    """Free turns with a lesson before and after: the class can take lunch there."""
+    ordered = tuple(sorted(intervals))
+    if len(turns) < 2 or not ordered:
+        return ()
+    return tuple(
+        index
+        for index, (start, end) in enumerate(turns)
+        if not any(left < end and start < right for left, right in ordered)
+        and any(right <= start for _left, right in ordered)
+        and any(left >= end for left, _right in ordered)
+    )
+
+
+def lunch_turn_allocation(
+    snapshot: PlanningSnapshot,
+    building_id: int | None,
+    intervals_by_class: Mapping[int, Sequence[Interval]],
+) -> tuple[tuple[int, ...], dict[int, int]]:
+    """Counts and greedy choices of the lunch turns used in one building and date."""
+    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
+    turns = rules.turns_for(building_id) if rules is not None else ()
+    if len(turns) < 2:
+        return (), {}
+    counts = [0] * len(turns)
+    choices: dict[int, int] = {}
+    for other_id in sorted(intervals_by_class):
+        valid = _valid_lunch_turns(turns, intervals_by_class[other_id])
+        if not valid:
+            continue
+        choice = min(valid, key=lambda index: (counts[index], index))
+        counts[choice] += 1
+        choices[other_id] = choice
+    return tuple(counts), choices
+
+
+def _lunch_turn_score(counts: Sequence[int]) -> int:
+    return sum(count * count for count in counts)
+
+
+def lunch_turn_balance_gain(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    occupancy: Mapping[tuple, Sequence[Interval]],
+    class_ids: Sequence[int],
+) -> int:
+    """How much one option improves the lunch-turn balance of its building and date."""
+    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
+    if rules is None or not any(len(turns) >= 2 for _key, turns in rules.lunch_turns):
+        return 0
+    day = period.school_date
+    interval = _period_interval(period)
+    gain = 0
+    for building in sorted(
+        {snapshot.class_building_on(class_id, day) for class_id in assignment.class_ids},
+        key=lambda value: value or 0,
+    ):
+        peers = [
+            class_id
+            for class_id in class_ids
+            if snapshot.class_building_on(class_id, day) == building
+        ]
+        if not peers or len(rules.turns_for(building)) < 2:
+            continue
+        before = {
+            class_id: tuple(occupancy.get(("class", class_id, day), ())) for class_id in peers
+        }
+        after = {
+            class_id: (
+                (*before[class_id], interval)
+                if class_id in assignment.class_ids
+                else before[class_id]
+            )
+            for class_id in peers
+        }
+        before_counts, _choices = lunch_turn_allocation(snapshot, building, before)
+        after_counts, _choices = lunch_turn_allocation(snapshot, building, after)
+        gain += _lunch_turn_score(before_counts) - _lunch_turn_score(after_counts)
+    return gain
 
 
 def _occupied_intervals(snapshot: PlanningSnapshot, candidate: CandidateSchedule):
@@ -193,7 +356,7 @@ def measure_priority_metrics(
     *,
     changed_lessons: int = 0,
 ) -> dict[str, int | date | None]:
-    """Measure all eleven priorities in integer domain units and a completion date."""
+    """Measure all twelve priorities in integer domain units and a completion date."""
     if type(snapshot) is not PlanningSnapshot or type(candidate) is not CandidateSchedule:
         raise ValueError("Priority measurements need a snapshot and candidate schedule.")
     if type(changed_lessons) is not int or changed_lessons < 0:
@@ -203,11 +366,17 @@ def measure_priority_metrics(
     unplaced_assignments = {entry.assignment_id for entry in candidate.unplaced}
     teacher_occupied, class_occupied = _occupied_intervals(snapshot, candidate)
     teacher_preferences = class_preferences = 0
+    subject_days: defaultdict[tuple[int, int, date], list[Interval]] = defaultdict(list)
     for lesson in candidate.lessons:
         assignment = assignments[lesson.assignment_id]
         teacher_minutes, class_minutes = _preference_minutes(snapshot, assignment, lesson)
         teacher_preferences += teacher_minutes
         class_preferences += class_minutes
+        interval = _period_interval(lesson.period)
+        for class_id in assignment.class_ids:
+            subject_days[(class_id, lesson.assignment_id, lesson.period.school_date)].append(
+                interval
+            )
     teacher_single, class_single = _single_lesson_days(snapshot, candidate, assignments)
     all_incomplete = bool(incomplete) and all(
         class_id in incomplete for row in snapshot.assignments for class_id in row.class_ids
@@ -250,6 +419,10 @@ def measure_priority_metrics(
         "weekly_stability": _weekly_stability(snapshot, candidate, assignments),
         "subject_pace": _subject_pace(candidate, assignments, incomplete=incomplete),
         "update_stability": changed_lessons,
+        "subject_together": sum(
+            subject_together_day_measure(snapshot, assignment_id, class_id, day, intervals)
+            for (class_id, assignment_id, day), intervals in subject_days.items()
+        ),
     }
 
 
@@ -277,10 +450,10 @@ def priority_cost(
     moved lessons. With ``preferred_end_date``, each day the last lesson falls
     after it adds the finish_early multiplier times ``LATE_DAY_COST`` (T12, T15).
     When ``finish_early`` is ``None`` (all classes incomplete), completion days
-    are zero and lateness is skipped while pricing the other ten criteria.
+    are zero and lateness is skipped while pricing the other eleven criteria.
     """
     if set(metrics) != set(CRITERION_KEYS) or type(weights) is not PriorityWeights:
-        raise ValueError("Priority cost needs exactly eleven metrics and validated weights.")
+        raise ValueError("Priority cost needs exactly twelve metrics and validated weights.")
     finish_early = metrics["finish_early"]
     if type(origin) is not date or (finish_early is not None and type(finish_early) is not date):
         raise ValueError("Priority cost needs valid origin and completion dates.")

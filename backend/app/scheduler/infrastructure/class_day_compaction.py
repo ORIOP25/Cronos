@@ -31,7 +31,10 @@ from app.scheduler.domain.capacity import available_rooms
 from app.scheduler.domain.class_day_gaps import class_day_excess_cost
 from app.scheduler.domain.class_day_shape import day_reasons
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
-from app.scheduler.domain.priority_metrics import _preference_minutes
+from app.scheduler.domain.priority_metrics import (
+    _preference_minutes,
+    subject_together_day_measure,
+)
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
@@ -394,7 +397,37 @@ class _Compaction:
         evitar_after = _preference_minutes(self._snapshot, assignment, moved)
         change += _penalty(self._weights, "teacher_preferences", evitar_after[0] - evitar_before[0])
         change += _penalty(self._weights, "class_preferences", evitar_after[1] - evitar_before[1])
+        if self._weights.subject_together > 0:
+            change += _penalty(
+                self._weights,
+                "subject_together",
+                self._subject_together_change(lesson, assignment, new_interval),
+            )
         return change
+
+    def _subject_together_change(
+        self, lesson: ScheduledLesson, assignment: Assignment, new_interval: tuple[int, int]
+    ) -> int:
+        """A move that splits a subject pays its preference price."""
+        school_date = lesson.period.school_date
+        others = [
+            _local_interval(row.period)
+            for row in self._lessons.values()
+            if row.lesson_id != lesson.lesson_id
+            and row.assignment_id == assignment.assignment_id
+            and row.period.school_date == school_date
+        ]
+        before = (*others, _local_interval(lesson.period))
+        after = (*others, new_interval)
+        return sum(
+            subject_together_day_measure(
+                self._snapshot, assignment.assignment_id, class_id, school_date, after
+            )
+            - subject_together_day_measure(
+                self._snapshot, assignment.assignment_id, class_id, school_date, before
+            )
+            for class_id in assignment.class_ids
+        )
 
     def _day_cost_change(
         self, kind: str, identity: int, lesson: ScheduledLesson, new_interval: tuple[int, int]

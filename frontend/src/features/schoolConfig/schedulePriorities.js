@@ -81,4 +81,11 @@ export const SCHEDULE_PRIORITY_CRITERIA = [
     lowest: 'O Cronos refaz o futuro livremente para melhorar os outros critérios. O horário publicado pode mudar muito, e professores e alunos têm de o rever.',
     highest: 'O Cronos muda só o necessário. Os outros critérios melhoram menos, e as horas perdidas podem demorar mais a recuperar.',
   },
+  {
+    key: 'subject_together',
+    title: 'Juntar as aulas da mesma disciplina.',
+    description: 'No mesmo dia, as aulas de uma disciplina ficam seguidas e no mesmo turno (manhã ou tarde).',
+    lowest: 'As aulas da mesma disciplina podem ficar em horas separadas e em turnos diferentes no mesmo dia.',
+    highest: 'As aulas da mesma disciplina ficam seguidas e no mesmo turno sempre que o horário o permite.',
+  },
 ]

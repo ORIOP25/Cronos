@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
@@ -21,12 +22,26 @@ from app.scheduler.domain.candidate import (
     GridSlot,
     LunchRule,
     PlanningSnapshot,
+    ScheduledLesson,
+    SchedulingStrategy,
     TeacherPresenceRule,
     day_timeline,
 )
-from app.scheduler.domain.candidate_validation import concentration_chains
+from app.scheduler.domain.candidate_validation import concentration_chains, validate_candidate
+from app.scheduler.domain.capacity import available_rooms, eligible_periods
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
-from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
+from app.scheduler.domain.priorities import (
+    PRIORITY_MULTIPLIERS,
+    SCARCITY_UNIT_COST,
+    UNIT_COSTS,
+    PriorityWeights,
+)
+from app.scheduler.domain.priority_metrics import (
+    lunch_turn_allocation,
+    measure_priority_metrics,
+    priority_cost,
+    typical_lesson_minutes,
+)
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
 from app.scheduler.domain.teacher_presence import (
@@ -297,3 +312,190 @@ def _predecessors_ready(
         remaining[source] <= 0 and last_end.get(source, period.start_utc) <= period.start_utc
         for source in predecessors.get(identity, ())
     )
+
+
+def _turn_score(counts: Sequence[int]) -> int:
+    return sum(count * count for count in counts)
+
+
+def _minute_interval(period: Period) -> tuple[int, int]:
+    return (
+        period.start_local.hour * 60 + period.start_local.minute,
+        period.end_local.hour * 60 + period.end_local.minute,
+    )
+
+
+def _free_room_for_move(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    assignment: Assignment,
+    lesson: ScheduledLesson,
+    period: Period,
+) -> int | None:
+    for room_id in sorted(
+        available_rooms(snapshot, assignment, period),
+        key=lambda room: room != lesson.room_id,
+    ):
+        if not any(
+            other.lesson_id != lesson.lesson_id
+            and other.room_id == room_id
+            and other.period.start_utc < period.end_utc
+            and period.start_utc < other.period.end_utc
+            for other in candidate.lessons
+        ):
+            return room_id
+    return None
+
+
+def balance_lunch_turns(
+    snapshot: PlanningSnapshot,
+    periods: Sequence[Period],
+    candidate: CandidateSchedule,
+    weights: PriorityWeights,
+) -> CandidateSchedule:
+    """Move lessons to the least-used lunch turn of their building and date.
+
+    It only accepts a move the validator allows and the weighted priority cost
+    does not worsen, so the small balancing cost never overrides a priority.
+    """
+    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
+    if rules is None or not any(len(turns) >= 2 for _key, turns in rules.lunch_turns):
+        return candidate
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    class_ids = sorted({cid for row in assignments.values() for cid in row.class_ids})
+    protected_ids = {row.lesson_id for row in snapshot.protected_lessons}
+    eligible: dict[int, tuple[Period, ...]] = {}
+    lesson_minutes = typical_lesson_minutes(snapshot.grid_slots)
+    max_moves = max(1, len(class_ids) // 2)
+    attempts = 0
+    max_attempts = max(20, len(class_ids) * 6)
+    moves = 0
+
+    def cost_of(plan: CandidateSchedule) -> int:
+        return priority_cost(
+            measure_priority_metrics(snapshot, plan),
+            weights,
+            origin=snapshot.origin,
+            lesson_minutes=lesson_minutes,
+            preferred_end_date=snapshot.preferred_end_date,
+        )
+
+    while moves < max_moves and attempts < max_attempts:
+        by_class_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
+        for lesson in candidate.lessons:
+            assignment = assignments.get(lesson.assignment_id)
+            if assignment is None:
+                continue
+            for class_id in assignment.class_ids:
+                by_class_day[(class_id, lesson.period.school_date)].append(lesson)
+        before_cost = cost_of(candidate)
+        accepted = None
+        for day in sorted({lesson.period.school_date for lesson in candidate.lessons}):
+            buildings = sorted(
+                {
+                    snapshot.class_building_on(class_id, day)
+                    for class_id in class_ids
+                    if by_class_day.get((class_id, day))
+                },
+                key=lambda value: value or 0,
+            )
+            for building in buildings:
+                turns = rules.turns_for(building)
+                if len(turns) < 2:
+                    continue
+                peers = [
+                    class_id
+                    for class_id in class_ids
+                    if snapshot.class_building_on(class_id, day) == building
+                    and by_class_day.get((class_id, day))
+                ]
+                if not peers:
+                    continue
+                intervals = {
+                    class_id: [
+                        _minute_interval(row.period) for row in by_class_day[(class_id, day)]
+                    ]
+                    for class_id in peers
+                }
+                counts, choices = lunch_turn_allocation(snapshot, building, intervals)
+                if not counts or max(counts) - min(counts) <= 1:
+                    continue
+                low = min(counts)
+                over = sorted(
+                    (class_id for class_id, choice in choices.items() if counts[choice] > low),
+                    key=lambda class_id: (-counts[choices[class_id]], class_id),
+                )
+                for class_id in over:
+                    for lesson in sorted(
+                        by_class_day[(class_id, day)], key=lambda row: row.lesson_id
+                    ):
+                        if lesson.lesson_id in protected_ids:
+                            continue
+                        assignment = assignments[lesson.assignment_id]
+                        if snapshot.teacher_is_inactive(assignment.teacher_id):
+                            continue
+                        if assignment.assignment_id not in eligible:
+                            eligible[assignment.assignment_id] = eligible_periods(
+                                snapshot, assignment, tuple(periods)
+                            )
+                        for target in eligible[assignment.assignment_id]:
+                            if (
+                                target.school_date != day
+                                or target.duration_minutes != lesson.period.duration_minutes
+                                or (
+                                    target.start_utc == lesson.period.start_utc
+                                    and target.end_utc == lesson.period.end_utc
+                                )
+                            ):
+                                continue
+                            attempts += 1
+                            if attempts > max_attempts:
+                                break
+                            changed = {peer: list(rows) for peer, rows in intervals.items()}
+                            old = _minute_interval(lesson.period)
+                            if old in changed[class_id]:
+                                changed[class_id].remove(old)
+                            changed[class_id].append(_minute_interval(target))
+                            after_counts, _choices = lunch_turn_allocation(
+                                snapshot, building, changed
+                            )
+                            if _turn_score(after_counts) >= _turn_score(counts):
+                                continue
+                            room_id = _free_room_for_move(
+                                snapshot, candidate, assignment, lesson, target
+                            )
+                            if room_id is None:
+                                continue
+                            moved = replace(lesson, period=target, room_id=room_id)
+                            trial = CandidateSchedule(
+                                tuple(
+                                    moved if row.lesson_id == lesson.lesson_id else row
+                                    for row in candidate.lessons
+                                ),
+                                unplaced=candidate.unplaced,
+                            )
+                            if not validate_candidate(snapshot, trial).valid:
+                                continue
+                            after_cost = cost_of(trial)
+                            if snapshot.strategy == SchedulingStrategy.ADAPTIVE_RECOVERY:
+                                after_cost += (
+                                    PRIORITY_MULTIPLIERS[weights.update_stability]
+                                    * UNIT_COSTS["update_stability"]
+                                )
+                            if after_cost > before_cost:
+                                continue
+                            accepted = trial
+                            break
+                        if accepted is not None:
+                            break
+                    if accepted is not None:
+                        break
+                if accepted is not None:
+                    break
+            if accepted is not None:
+                break
+        if accepted is None:
+            break
+        candidate = accepted
+        moves += 1
+    return candidate

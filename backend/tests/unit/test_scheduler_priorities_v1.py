@@ -19,11 +19,11 @@ from app.scheduler.domain.priorities import (
 from app.schemas import SchedulePrioritiesUpdate
 
 
-def test_school_criteria_are_the_eleven_criteria_without_finish_early():
+def test_school_criteria_are_the_twelve_criteria_without_finish_early():
     assert SCHOOL_CRITERION_KEYS == tuple(key for key in CRITERION_KEYS if key != "finish_early")
-    assert len(SCHOOL_CRITERION_KEYS) == 10
+    assert len(SCHOOL_CRITERION_KEYS) == 11
     assert tuple(SCHOOL_DEFAULT_LEVELS) == SCHOOL_CRITERION_KEYS
-    assert tuple(SCHOOL_DEFAULT_LEVELS.values()) == (2, 2, 2, 2, 3, 2, 2, 2, 3, 3)
+    assert tuple(SCHOOL_DEFAULT_LEVELS.values()) == (2, 2, 2, 2, 3, 2, 2, 2, 3, 3, 2)
 
 
 def test_finish_early_is_fixed_at_maximum_whatever_the_school_stored():
@@ -46,8 +46,8 @@ def test_school_levels_pass_through_to_the_weights_the_engine_reads():
     assert weights.finish_early == 4
 
 
-def test_school_levels_view_has_ten_keys_and_ignores_a_stored_finish_early():
-    assert school_levels(None) == dict(SCHOOL_DEFAULT_LEVELS)
+def test_school_levels_view_has_eleven_keys_and_ignores_a_stored_finish_early():
+    assert school_levels(None) == {**SCHOOL_DEFAULT_LEVELS, "subject_together": 0}
     assert school_levels({**DEFAULT_LEVELS, "finish_early": 0}) == dict(SCHOOL_DEFAULT_LEVELS)
 
 
@@ -63,7 +63,7 @@ def test_school_levels_view_has_ten_keys_and_ignores_a_stored_finish_early():
     ],
     ids=("finish-early", "missing", "above-range", "below-range", "bool", "float"),
 )
-def test_validate_school_levels_rejects_anything_but_the_ten_school_levels(levels):
+def test_validate_school_levels_rejects_anything_but_the_eleven_school_levels(levels):
     with pytest.raises(ValueError):
         validate_school_levels(levels)
 
@@ -82,7 +82,7 @@ def test_priority_weights_accepts_exact_levels_and_exposes_named_values():
     assert weights.teacher_gaps == 2
     assert weights.class_gaps == 2
     assert weights.update_stability == 3
-    assert tuple(DEFAULT_LEVELS.values()) == (4, 2, 2, 2, 2, 3, 2, 2, 2, 3, 3)
+    assert tuple(DEFAULT_LEVELS.values()) == (4, 2, 2, 2, 2, 3, 2, 2, 2, 3, 3, 2)
 
 
 @pytest.mark.parametrize(
@@ -133,6 +133,7 @@ def test_priority_multipliers_and_unit_costs_are_complete():
         "weekly_stability": 8,
         "subject_pace": 80,
         "update_stability": 4800,
+        "subject_together": 240,
     }
     assert LATE_DAY_COST == 2_880_000
 

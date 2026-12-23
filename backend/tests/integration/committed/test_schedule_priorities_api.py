@@ -26,7 +26,10 @@ async def test_schedule_priorities_are_admin_only_tenant_scoped_and_strict(
     db_session.add(settings)
     await db_session.commit()
 
-    defaults = {"levels": dict(SCHOOL_DEFAULT_LEVELS), "defaults": dict(SCHOOL_DEFAULT_LEVELS)}
+    defaults = {
+        "levels": {**SCHOOL_DEFAULT_LEVELS, "subject_together": 0},
+        "defaults": dict(SCHOOL_DEFAULT_LEVELS),
+    }
     response = await async_client.get(ENDPOINT, headers=clerk_admin_headers)
     assert response.status_code == 200
     assert response.json() == defaults
@@ -164,7 +167,7 @@ async def test_schedule_priorities_change_stales_pending_proposal_and_identical_
         )
         .order_by(models.SchedulerStateVersionEvent.id.desc())
     )
-    assert audit.before_metadata_json == dict(SCHOOL_DEFAULT_LEVELS)
+    assert audit.before_metadata_json == {**SCHOOL_DEFAULT_LEVELS, "subject_together": 0}
     assert audit.after_metadata_json == levels
     status = await async_client.get("/api/v1/scheduler/status", headers=clerk_admin_headers)
     assert status.status_code == 200

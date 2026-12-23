@@ -377,7 +377,7 @@ function formatPriorityMeasure(key, value) {
     || key === 'teacher_preferences' || key === 'class_preferences') {
     return `${preferenceHoursFormatter.format(value / 60)} h`
   }
-  if (key === 'subject_pace') {
+  if (key === 'subject_pace' || key === 'subject_together') {
     const days = preferenceHoursFormatter.format(value)
     return `${days} ${value === 1 ? 'dia' : 'dias'}`
   }

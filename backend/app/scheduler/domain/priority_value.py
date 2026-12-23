@@ -21,6 +21,7 @@ from app.scheduler.domain.candidate import (
     day_timeline,
 )
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
+from app.scheduler.domain.priority_metrics import subject_together_gain
 from app.scheduler.domain.quality import lunch_minutes_in
 from app.scheduler.domain.teacher_presence import break_minutes_in
 
@@ -214,6 +215,8 @@ def _option_measures(
     counts_teacher_single_lessons: bool,
     weekly_references: Sequence[int | WeeklyReference],
     pace_lag: Fraction | None,
+    assignment_intervals: Sequence[tuple[int, int]] = (),
+    measures_subject_together: bool = True,
 ) -> dict[str, int]:
     """T06: the room-independent measures of one option, in lesson minutes.
 
@@ -260,6 +263,10 @@ def _option_measures(
         measures["weekly_stability"] = weekly_stability
     if pace_lag is not None:
         measures["subject_pace"] = round(pace_lag * credit)
+    if measures_subject_together:
+        measures["subject_together"] = subject_together_gain(
+            snapshot, assignment, period, tuple(assignment_intervals)
+        )
     return measures
 
 

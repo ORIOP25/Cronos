@@ -216,6 +216,34 @@ async def get_schedule_priorities(
     return schemas.SchedulePrioritiesRead(levels=levels, defaults=dict(SCHOOL_DEFAULT_LEVELS))
 
 
+async def write_recommended_schedule_priorities(
+    db: AsyncSession,
+    organization_id: int,
+    changed_by_membership_id: int | None = None,
+) -> dict[str, int] | None:
+    """New schools are born with the recommended levels written explicitly."""
+    settings = await get_settings(db, organization_id, for_update=True)
+    if settings is None:
+        return None
+    levels = dict(SCHOOL_DEFAULT_LEVELS)
+    before = school_levels(settings.schedule_priorities)
+    if before == levels:
+        return levels
+    settings.schedule_priorities = levels
+    await db.flush()
+    await record_scheduler_change(
+        db,
+        organization_id,
+        entity_type="SCHEDULE_PRIORITIES",
+        entity_id=settings.id,
+        operation=models.SchedulerStateChangeOperation.UPDATE,
+        before=before,
+        after=levels,
+        changed_by_membership_id=changed_by_membership_id,
+    )
+    return levels
+
+
 async def update_schedule_priorities(
     db: AsyncSession,
     organization_id: int,
