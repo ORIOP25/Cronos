@@ -12,7 +12,7 @@ from app.core.task_keys import resolve_repair_window_days
 from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.candidate import DEFAULT_TRAVEL_MINUTES
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
-from app.scheduler.domain.priorities import fingerprint_levels, school_priority_weights
+from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
@@ -943,7 +943,7 @@ class SchedulerFingerprintService:
             "organization_id": organization_id,
             "school_year_id": school_year_id,
             "strategy": strategy,
-            "schedule_priorities": fingerprint_levels(school_priority_weights(priority_levels)),
+            "schedule_priorities": school_priority_weights(priority_levels).to_dict(),
             "quality_policy_version": "baseline-v1",
             "timezone": school_year.timezone,
             "start_date": school_year.start_date,

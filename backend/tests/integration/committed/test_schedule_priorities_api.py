@@ -1,11 +1,18 @@
 from datetime import UTC, date, datetime
 
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app import models
+from app.api import deps
+from app.main import app
 from app.scheduler.domain.priorities import SCHOOL_DEFAULT_LEVELS
 from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
 from tests._support.db_fixtures import create_org_and_user
+from tests.contracts.test_foundation_endpoints import (
+    _create_org_and_admin,
+    override_auth_actor,  # noqa: F401 - pytest fixture
+)
 
 ENDPOINT = "/api/v1/school/settings/schedule-priorities"
 
@@ -211,3 +218,83 @@ async def test_schedule_priorities_survive_school_year_soft_reset(
     after_reset = await async_client.get(ENDPOINT, headers=clerk_admin_headers)
     assert after_reset.status_code == 200
     assert after_reset.json()["levels"] == levels
+
+
+async def test_new_school_starts_at_importante_and_an_old_school_at_ignorar(
+    db_session,
+    override_auth_actor,  # noqa: F811
+):
+    org, user, membership = await _create_org_and_admin(
+        db_session,
+        "New Priorities",
+        "p4s16_new_priorities",
+        models.OrganizationFoundationStatus.NOT_STARTED,
+    )
+    await db_session.commit()
+    override_auth_actor(
+        deps.Actor(
+            account_id=user.id,
+            clerk_user_id=user.clerk_user_id,
+            organization_id=org.id,
+            membership_id=membership.id,
+            can_admin=True,
+            can_teach=False,
+            teacher_id=None,
+        )
+    )
+    draft = {
+        "school_start_date": "2025-09-15",
+        "school_hard_end_date": "2026-07-31",
+        "repair_stability_window_days": 14,
+        "days_of_week": [0, 1, 2, 3, 4],
+        "opening_time": "08:30:00",
+        "closing_time": "17:30:00",
+        "slot_duration_minutes": 50,
+        "break_duration_minutes": 10,
+        "lunch_window_start": "12:30:00",
+        "lunch_window_end": "14:00:00",
+        "lunch_min_duration_minutes": 60,
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        saved = await client.put(
+            "/api/v1/foundation/draft",
+            json={"expected_version": 0, "current_step": 2, "data": draft},
+        )
+        completed = await client.post(
+            "/api/v1/foundation/complete", json={"expected_version": 1, "confirmed": True}
+        )
+        new_read = await client.get(ENDPOINT)
+
+    assert (saved.status_code, completed.status_code) == (200, 200), completed.text
+    assert new_read.status_code == 200, new_read.text
+    assert new_read.json()["levels"] == dict(SCHOOL_DEFAULT_LEVELS)
+    assert new_read.json()["levels"]["subject_together"] == 2
+
+    old_org, old_user, old_membership = await _create_org_and_admin(
+        db_session,
+        "Old Priorities",
+        "p4s16_old_priorities",
+        models.OrganizationFoundationStatus.NOT_STARTED,
+    )
+    old_org.foundation_status = models.OrganizationFoundationStatus.COMPLETED
+    old_org.foundation_completed_at = datetime.now(UTC)
+    db_session.add(models.OrganizationSettings(organization_id=old_org.id))
+    await db_session.commit()
+    override_auth_actor(
+        deps.Actor(
+            account_id=old_user.id,
+            clerk_user_id=old_user.clerk_user_id,
+            organization_id=old_org.id,
+            membership_id=old_membership.id,
+            can_admin=True,
+            can_teach=False,
+            teacher_id=None,
+        )
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        old_read = await client.get(ENDPOINT)
+
+    assert old_read.status_code == 200, old_read.text
+    assert old_read.json()["levels"] == {**SCHOOL_DEFAULT_LEVELS, "subject_together": 0}
+    assert old_read.json()["levels"]["subject_together"] == 0

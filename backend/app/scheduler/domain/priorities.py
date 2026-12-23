@@ -79,7 +79,11 @@ class PriorityWeights:
             object.__setattr__(self, key, levels[key])
 
     def to_dict(self) -> dict[str, int]:
-        return {key: getattr(self, key) for key in CRITERION_KEYS}
+        """The engine levels in criterion order; Ignorar stays out of the digest."""
+        levels = {key: getattr(self, key) for key in CRITERION_KEYS}
+        if levels["subject_together"] == 0:
+            levels.pop("subject_together")
+        return levels
 
 
 # A school that never saved, or saved before the key existed, stays at Ignorar (I02).
@@ -95,14 +99,6 @@ def school_levels(levels: Mapping[str, int] | None = None) -> dict[str, int]:
 def school_priority_weights(levels: Mapping[str, int] | None = None) -> PriorityWeights:
     """Engine weights from stored school levels. A stored finish_early is ignored."""
     return PriorityWeights({**DEFAULT_LEVELS, **school_levels(levels), **FIXED_LEVELS})
-
-
-def fingerprint_levels(weights: PriorityWeights) -> dict[str, int]:
-    """The engine levels in the readiness fingerprint; Ignorar stays out of the digest."""
-    levels = weights.to_dict()
-    if levels["subject_together"] == 0:
-        levels.pop("subject_together")
-    return levels
 
 
 def validate_school_levels(levels: Mapping[str, int]) -> dict[str, int]:

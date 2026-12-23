@@ -559,7 +559,12 @@ def _joint_search(
             snapshot, periods, deadline=hard_deadline, should_cancel=should_cancel
         )
     if constructed is not None and snapshot.priority_weights is not None:
-        constructed = compact_class_days(snapshot, constructed, snapshot.priority_weights)
+        constructed = compact_class_days(
+            snapshot,
+            constructed,
+            snapshot.priority_weights,
+            moves_are_changes=profile.adaptive,
+        )
     phase_finished(
         "CONSTRUCTIVE",
         started_at=constructive_start,

@@ -41,12 +41,15 @@ from app.scheduler.domain.priority_metrics import (
     measure_priority_metrics,
     priority_cost,
     subject_together_day_measure,
+    subject_together_gain,
     typical_lesson_minutes,
 )
 from app.scheduler.domain.priority_value import _gap_minutes
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.serialization import candidate_digest
+from app.scheduler.infrastructure import search as search_module
+from app.scheduler.infrastructure.annual_model import STATUS_INCONCLUSIVE, AnnualPlan
 from app.scheduler.infrastructure.class_day_compaction import _Compaction, compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.placement_model import (
@@ -56,6 +59,7 @@ from app.scheduler.infrastructure.placement_model import (
     _WindowScope,
     solve_placement,
 )
+from app.scheduler.lab.recovery import laboratory_policy
 from tests.unit.test_scheduler_buildings_construction_v1 import _marked_only_school
 
 TZ = "Europe/Lisbon"
@@ -235,6 +239,22 @@ def test_subject_together_metric_counts_a_joint_lesson_for_each_class():
     # Both classes share the shifted day, even though there is one lesson of each.
     metrics = measure_priority_metrics(snapshot, candidate)
     assert metrics["subject_together"] == 2
+
+
+def test_subject_together_gain_credits_a_lesson_before_an_existing_one():
+    periods = tuple(_period(MONDAY, start) for start in (540, 600))
+    assignment = _assignment(1, minutes=120)
+    snapshot = _snapshot((assignment,), periods)
+
+    assert subject_together_gain(snapshot, assignment, periods[0], ((600, 660),)) == 1
+
+
+def test_subject_together_gain_credits_joining_two_runs_once_per_class():
+    periods = tuple(_period(MONDAY, start) for start in (540, 600, 660))
+    joint = _assignment(1, (1, 2), minutes=180)
+    snapshot = _snapshot((joint,), periods)
+
+    assert subject_together_gain(snapshot, joint, periods[1], ((540, 600), (660, 720))) == 4
 
 
 def test_stored_levels_without_the_key_read_zero_and_saving_needs_all_keys():
@@ -486,6 +506,43 @@ def _turn_counts(snapshot, candidate, class_ids, building_id=1):
         choice = min(valid, key=lambda index: (counts[index], index))
         counts[choice] += 1
     return tuple(counts)
+
+
+SPLIT_STARTS = (610, 680, 750, 820, 890, 960, 1030)
+SPLIT_TURNS = ((750, 810), (820, 880))
+SPLIT_LUNCH = LunchRule(time(13, 40), time(16), 60)
+
+
+def _joint_split_school():
+    periods = {start: _period(MONDAY, start, building_id=1) for start in SPLIT_STARTS}
+    grid = tuple(periods[start] for start in SPLIT_STARTS)
+    joint = _assignment(10, (1, 2), teacher_id=10, subject_id=10, minutes=ONE_HOUR)
+    first = _assignment(11, (1,), teacher_id=11, subject_id=11, minutes=ONE_HOUR)
+    last = _assignment(12, (1,), teacher_id=12, subject_id=12, minutes=ONE_HOUR)
+    protected_assignment = _assignment(13, (2,), teacher_id=10, subject_id=13, minutes=ONE_HOUR)
+    protected = _lesson(4, protected_assignment.assignment_id, periods[1030], room_id=113)
+    snapshot = _snapshot(
+        (joint, first, last, protected_assignment),
+        grid,
+        rules=SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, SPLIT_TURNS),))),
+        lunch_rule=SPLIT_LUNCH,
+        building_ids={1: 1, 2: 1},
+        building_grid={1: 1},
+        grid_slots=tuple(
+            GridSlot(MONDAY.weekday(), _clock(start), _clock(start + ONE_HOUR), 1)
+            for start in SPLIT_STARTS
+        ),
+        protected_lessons=(protected,),
+    )
+    candidate = CandidateSchedule(
+        (
+            _lesson(1, first.assignment_id, periods[610], room_id=111),
+            _lesson(2, joint.assignment_id, periods[750], room_id=110),
+            _lesson(3, last.assignment_id, periods[890], room_id=112),
+            protected,
+        )
+    )
+    return snapshot, candidate
 
 
 def _lessons_per_class_day(snapshot, candidate):
@@ -954,6 +1011,53 @@ def test_compaction_does_not_balance_on_an_update_that_charges_changes():
     assert updated is candidate
 
 
+def test_compaction_refuses_a_joint_move_that_gives_one_class_a_second_gap_hour():
+    snapshot, candidate = _joint_split_school()
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
+
+
+def test_compaction_gap_loop_refuses_a_joint_move_paid_for_by_a_teacher_saving():
+    snapshot, candidate = _joint_split_school()
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0, teacher_gaps=1))
+
+    assert compacted is candidate
+
+
+def test_adaptive_joint_search_keeps_the_lunch_balance_out_of_an_update(monkeypatch):
+    snapshot, periods, class_ids, plain = _balance_school()
+    snapshot = replace(
+        snapshot,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        priority_weights=_levels(0),
+    )
+    broken = replace(plain.lessons[-1], room_id=999)
+    baseline = CandidateSchedule((*plain.lessons[:-1], broken))
+    assert not validate_candidate(snapshot, baseline).valid
+    monkeypatch.setattr(search_module, "construct_schedule", lambda *_a, **_k: plain)
+    monkeypatch.setattr(
+        search_module,
+        "plan_annual_quotas",
+        lambda *_a, **_k: AnnualPlan(STATUS_INCONCLUSIVE, None, None, None, 0, False, 0.0, {}),
+    )
+
+    outcome = search_module.search_adaptive_schedule(
+        snapshot,
+        periods,
+        baseline,
+        laboratory_policy(snapshot),
+        time_limit_seconds=10,
+    )
+
+    assert outcome.status == "COMPLETE"
+    assert outcome.candidate is not None
+    assert validate_candidate(snapshot, outcome.candidate).valid
+    assert _turn_counts(snapshot, outcome.candidate, class_ids) == (0, len(class_ids))
+
+
 @pytest.mark.parametrize(
     "rules",
     [
@@ -1090,3 +1194,24 @@ def test_exact_subject_together_matches_the_domain_for_a_joint_lesson():
     two_turns = SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, TURNS),)))
     snapshot, periods, _grid = _parity_school(joint, rules=two_turns)
     _assert_parity(snapshot, joint, periods)
+
+
+def test_exact_subject_together_ignores_given_block_hours():
+    assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
+    rules = SchoolRuleSet.of(
+        (),
+        block_rules=BlockRules(
+            (),
+            given=((1, MONDAY, PARITY_STARTS[3], PARITY_STARTS[3] + 60),),
+        ),
+    )
+    snapshot, periods, _grid = _parity_school(assignment, rules=rules)
+    _assert_parity(snapshot, assignment, periods)
+
+
+def test_exact_subject_together_counts_a_protected_lesson_outside_the_grid():
+    assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
+    outside = _period(MONDAY, 740, 10, building_id=1)
+    protected = (_lesson(1, 1, outside, room_id=101),)
+    snapshot, periods, _grid = _parity_school(assignment, protected=protected)
+    _assert_parity(snapshot, assignment, periods, protected)

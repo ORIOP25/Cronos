@@ -58,14 +58,20 @@ BASE_SOURCES = {
 
 
 def campaign_profiles():
-    profiles = {"C01": PriorityWeights(DEFAULT_LEVELS)}
-    for key in SCHOOL_CRITERION_KEYS[:-1]:
+    base = {**DEFAULT_LEVELS, "subject_together": 0}
+    fixed = {
+        "C20": PriorityWeights({**base, **dict.fromkeys(SCHOOL_CRITERION_KEYS[:-1], 2)}),
+        "C21": PriorityWeights({**base, "class_gaps": 0, "class_same_room": 4}),
+        "C22": PriorityWeights({**base, "teacher_gaps": 0, "class_gaps": 4}),
+        "C23": PriorityWeights(base),
+    }
+    profiles = {"C01": PriorityWeights(base)}
+    for key in SCHOOL_CRITERION_KEYS[:-2]:
         for level in (0, 4):
-            profiles[f"C{len(profiles) + 1:02d}"] = PriorityWeights({**DEFAULT_LEVELS, key: level})
-    profiles["C20"] = PriorityWeights({**DEFAULT_LEVELS, **dict.fromkeys(SCHOOL_CRITERION_KEYS, 2)})
-    profiles["C21"] = PriorityWeights({**DEFAULT_LEVELS, "class_gaps": 0, "class_same_room": 4})
-    profiles["C22"] = PriorityWeights({**DEFAULT_LEVELS, "teacher_gaps": 0, "class_gaps": 4})
-    profiles["C23"] = PriorityWeights(DEFAULT_LEVELS)
+            name = f"C{len(profiles) + 1:02d}"
+            assert name not in fixed, "The loop must stop before C20."
+            profiles[name] = PriorityWeights({**base, key: level})
+    profiles.update(fixed)
     return profiles
 
 

@@ -29,7 +29,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import lesson_violations, validate_candidate
 from app.scheduler.domain.capacity import available_rooms
-from app.scheduler.domain.class_day_gaps import class_day_excess_cost
+from app.scheduler.domain.class_day_gaps import class_day_excess_cost, class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import day_reasons
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import (
@@ -336,11 +336,35 @@ class _Compaction:
             self._snapshot, moved, assignments=self._assignments, protected_ids=self._protected
         ):
             return None
+        if self._class_excess_worsened(lesson, assignment, new_interval):
+            return None
         gap_change, evitar_change = self._teacher_change(lesson, moved, assignment)
         if gap_change > 0 or evitar_change > 0:
             return None
         cost = self._cost_change(lesson, moved, assignment) + self._move_price
         return (cost, lesson_id, moved)
+
+    def _class_excess_worsened(
+        self, lesson: ScheduledLesson, assignment: Assignment, new_interval: tuple[int, int]
+    ) -> bool:
+        """A joint move never gives any member class more excess gap minutes that day."""
+        school_date = lesson.period.school_date
+        return any(
+            class_day_excess_minutes(
+                self._gap(
+                    CLASS,
+                    class_id,
+                    school_date,
+                    self._intervals_after(CLASS, class_id, lesson, new_interval),
+                )
+            )
+            > class_day_excess_minutes(
+                self._gap(
+                    CLASS, class_id, school_date, self._intervals(CLASS, class_id, school_date)
+                )
+            )
+            for class_id in assignment.class_ids
+        )
 
     def _teacher_change(
         self, lesson: ScheduledLesson, moved: ScheduledLesson, assignment: Assignment

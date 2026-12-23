@@ -2039,23 +2039,16 @@ def _run_start(model: cp_model.CpModel, name: str, current: Any, previous: Any) 
 def _subject_together_occupancy(
     model: cp_model.CpModel,
     tag: str,
-    slots: Sequence[tuple[int, int]],
-    by_position: Mapping[int, list[Any]],
-    facts_by_position: set[int],
+    timeline: Sequence[tuple[int, int]],
+    variables: Mapping[tuple[int, int], list[Any]],
+    facts: frozenset[tuple[int, int]],
 ) -> list[Any]:
-    occupancy: list[Any] = []
-    for position in range(len(slots)):
-        if position in facts_by_position:
-            occupancy.append(1)
-        else:
-            occupancy.append(
-                _or_expressions(
-                    model,
-                    f"st_occ_{tag}_{position}",
-                    by_position.get(position, []),
-                )
-            )
-    return occupancy
+    return [
+        1
+        if interval in facts
+        else _or_expressions(model, f"st_occ_{tag}_{position}", variables.get(interval, []))
+        for position, interval in enumerate(timeline)
+    ]
 
 
 def _subject_together_both_shifts(
@@ -2106,33 +2099,28 @@ def _subject_together_day_expression(
 ) -> Any:
     shape, slots = class_day_shape(state.snapshot, class_id, day)
     breakers = set(_run_slots(shape, slots))
-    positions = {interval: index for index, interval in enumerate(slots)}
-    by_position: dict[int, list[Any]] = defaultdict(list)
+    fact_set = frozenset(facts)
+    variables: dict[tuple[int, int], list[Any]] = defaultdict(list)
     for period in periods:
-        position = positions.get(local_interval(period))
-        if position is not None:
-            by_position[position].append(state.x[(assignment.assignment_id, period)])
-    facts_by_position: set[int] = set()
-    for interval in facts:
-        position = positions.get(interval)
-        if position is not None:
-            facts_by_position.add(position)
-    if len(set(by_position) | facts_by_position) <= 1:
+        variables[local_interval(period)].append(state.x[(assignment.assignment_id, period)])
+    timeline = sorted(set(slots) | fact_set)
+    possible = {interval for interval in timeline if interval in fact_set or interval in variables}
+    if len(possible) <= 1:
         return 0
     model = state.model
     tag = f"{assignment.assignment_id}_{class_id}_{day.isoformat()}"
-    occupancy = _subject_together_occupancy(model, tag, slots, by_position, facts_by_position)
+    occupancy = _subject_together_occupancy(model, tag, timeline, variables, fact_set)
     runs_expression: Any = 0
     run_open: Any = 0
     for position, current in enumerate(occupancy):
         runs_expression += _run_start(model, f"st_start_{tag}_{position}", current, run_open)
-        if slots[position] in breakers:
+        if timeline[position] in breakers:
             run_open = current
         else:
             run_open = _or_expressions(model, f"st_open_{tag}_{position}", [run_open, current])
     day_has_lesson = _or_expressions(model, f"st_day_{tag}", occupancy)
     extra_runs = runs_expression - day_has_lesson
-    both_shifts = _subject_together_both_shifts(model, tag, shape, slots, occupancy)
+    both_shifts = _subject_together_both_shifts(model, tag, shape, timeline, occupancy)
     return extra_runs + both_shifts
 
 
@@ -2147,9 +2135,6 @@ def _subject_together_expression(state: _ScopeState) -> Any | None:
         fixed[(lesson.assignment_id, lesson.period.school_date)].append(
             local_interval(lesson.period)
         )
-    if rules is not None:
-        for identity, day, start, end in rules.given:
-            fixed[(identity, day)].append((start, end))
     terms: list[Any] = []
     for assignment_id, row in sorted(state.scope.assignments.items()):
         assignment = state.assignment_by_id[assignment_id]
@@ -2161,10 +2146,7 @@ def _subject_together_expression(state: _ScopeState) -> Any | None:
                 limits = rules.limits_on(assignment_id, day)
                 if limits is not None and limits.single_shift:
                     continue
-            facts = (
-                *fixed.get((assignment_id, day), ()),
-                *(rules.given_on(assignment_id, day) if rules is not None else ()),
-            )
+            facts = fixed.get((assignment_id, day), ())
             for class_id in assignment.class_ids:
                 measure = _subject_together_day_expression(
                     state, assignment, class_id, day, periods, facts

@@ -107,11 +107,12 @@ def subject_together_gain(
     for class_id in assignment.class_ids:
         shape, slots = class_day_shape(snapshot, class_id, day)
         usable = _run_slots(shape, slots)
-        gain += sum(
-            1
+        if any(
+            (adjacent(row, interval, usable) or adjacent(interval, row, usable))
+            and not shifts_apart(row, interval, (shape,))
             for row in before
-            if adjacent(row, interval, usable) and not shifts_apart(row, interval, (shape,))
-        )
+        ):
+            gain += 1
     return gain
 
 
