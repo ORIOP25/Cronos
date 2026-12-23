@@ -51,8 +51,6 @@ UNIT_COSTS = MappingProxyType(
 LATE_DAY_COST = 2_880_000
 # An empty hour in a fully booked calendar is not free, because the lesson must still be taught later.
 SCARCITY_UNIT_COST = 32
-# Fixed cost of one class and day on a shared lunch turn, below every priority at level 1.
-LUNCH_TURN_BALANCE_COST = 1
 
 
 @dataclass(frozen=True, init=False)

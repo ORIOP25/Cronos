@@ -317,7 +317,7 @@ describe('DraftPanel', () => {
             ...proposal.metrics,
             priorities_followed: false,
             priority_summary: {
-              published: { ...metrics, finish_early: '2027-03-10' },
+              published: { ...metrics, finish_early: '2027-03-10', subject_together: 1 },
               proposal: metrics,
             },
           },
@@ -340,7 +340,8 @@ describe('DraftPanel', () => {
     expect(within(table).getByText('2027-03-18')).toBeInTheDocument()
     expect(within(table).getAllByText('1,5 h')).toHaveLength(2)
     expect(within(table).getAllByText('2,5 dias')).toHaveLength(2)
-    expect(within(table).getAllByText('2 dias')).toHaveLength(2)
+    expect(within(table).getByText('1 separação')).toBeInTheDocument()
+    expect(within(table).getByText('2 separações')).toBeInTheDocument()
   })
 
   it('omits the published column for first generation and preserves legacy metric rendering', () => {

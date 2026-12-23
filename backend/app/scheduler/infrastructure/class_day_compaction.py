@@ -2,8 +2,9 @@
 
 An edge lesson (the first or the last of a class day with an internal gap) moves into an
 empty hour of the same classes on the same date when every hard rule still holds and the
-priced cost of the classes and the teacher falls. The date never changes, so day counts,
-finish dates and subject pace are unchanged by a move.
+priced cost of the classes and the teacher falls. A second pass balances the lunch turns of
+each building and date as a tie-break that never pays a price or changes a room. The date
+never changes, so day counts, finish dates and subject pace are unchanged by a move.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from app.scheduler.domain.class_day_shape import day_reasons
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import (
     _preference_minutes,
+    _valid_lunch_turns,
     subject_together_day_measure,
 )
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
@@ -121,12 +123,150 @@ class _Compaction:
                 while (move := self._best_move(key)) is not None:
                     self._apply(*move)
                     improved = True
+        self._balance_lunch_turns()
         if not self._moved:
             return self._source
         return CandidateSchedule(
             tuple(self._lessons[row.lesson_id] for row in self._source.lessons),
             unplaced=self._source.unplaced,
         )
+
+    def _balance_lunch_turns(self) -> None:
+        """Move lessons to the least used lunch turn of their building and date."""
+        rules = self._snapshot.school_rules
+        class_hours = rules.class_hours if rules is not None else None
+        if class_hours is None:
+            return
+        groups: defaultdict[tuple[int | None, date], list[int]] = defaultdict(list)
+        for kind, class_id, school_date in list(self._occupancy):
+            if kind != CLASS or not self._occupancy[(kind, class_id, school_date)]:
+                continue
+            building = self._snapshot.class_building_on(class_id, school_date)
+            if len(class_hours.turns_for(building)) >= 2:
+                groups[(building, school_date)].append(class_id)
+        for building, school_date in sorted(
+            groups, key=lambda key: (key[1], key[0] is not None, key[0] or 0)
+        ):
+            self._balance_building_day(
+                school_date,
+                sorted(groups[(building, school_date)]),
+                class_hours.turns_for(building),
+            )
+
+    def _balance_building_day(self, school_date: date, classes: list[int], turns) -> None:
+        intervals_by_class = {
+            class_id: tuple(self._occupancy[(CLASS, class_id, school_date)].values())
+            for class_id in classes
+        }
+        valid_turns = {
+            class_id: _valid_lunch_turns(turns, intervals_by_class[class_id])
+            for class_id in classes
+        }
+        counts = [0] * len(turns)
+        choices: dict[int, int] = {}
+        for class_id in classes:
+            valid = valid_turns[class_id]
+            if not valid:
+                continue
+            choice = min(valid, key=lambda index: (counts[index], index))
+            choices[class_id] = choice
+            counts[choice] += 1
+        for class_id in classes:
+            valid = valid_turns[class_id]
+            if len(valid) != 1:
+                continue
+            current_turn = valid[0]
+            low_turn = min(range(len(counts)), key=lambda index: (counts[index], index))
+            if counts[current_turn] - counts[low_turn] < 2:
+                continue
+            overlapping = [
+                lesson_id
+                for lesson_id, interval in self._occupancy[(CLASS, class_id, school_date)].items()
+                if _overlaps(interval, turns[low_turn])
+            ]
+            if len(overlapping) != 1:
+                continue
+            lesson_id = overlapping[0]
+            lesson = self._lessons[lesson_id]
+            assignment = self._assignments[lesson.assignment_id]
+            grid_building = self._snapshot.grid_building_for_class_on(class_id, school_date)
+            turn_start, turn_end = turns[current_turn]
+            targets = sorted(
+                (
+                    slot
+                    for slot in self._slots.get(school_date.weekday(), ())
+                    if slot.building_id in (None, grid_building)
+                    and turn_start <= _minutes(slot.start_local)
+                    and _minutes(slot.end_local) <= turn_end
+                ),
+                key=lambda slot: (
+                    _minutes(slot.start_local),
+                    _minutes(slot.end_local),
+                    slot.building_id or 0,
+                ),
+            )
+            for slot in targets:
+                move = self._evaluate(lesson_id, slot)
+                if move is None:
+                    continue
+                cost, _identity, moved = move
+                if cost > 0 or moved.room_id != lesson.room_id:
+                    continue
+                if self._apply_balance_move(
+                    lesson_id,
+                    moved,
+                    assignment,
+                    turns,
+                    counts,
+                    choices,
+                    valid_turns,
+                ):
+                    break
+
+    def _apply_balance_move(
+        self,
+        lesson_id: int,
+        moved: ScheduledLesson,
+        assignment: Assignment,
+        turns,
+        counts: list[int],
+        choices: dict[int, int],
+        valid_turns: dict[int, tuple[int, ...]],
+    ) -> bool:
+        school_date = moved.period.school_date
+        new_interval = _local_interval(moved.period)
+        affected = [class_id for class_id in assignment.class_ids if class_id in valid_turns]
+        tentative = list(counts)
+        for class_id in affected:
+            old_choice = choices.get(class_id)
+            if old_choice is not None:
+                tentative[old_choice] -= 1
+        candidate_valid: dict[int, tuple[int, ...]] = {}
+        for class_id in affected:
+            intervals = [
+                new_interval if other_id == lesson_id else interval
+                for other_id, interval in self._occupancy[(CLASS, class_id, school_date)].items()
+            ]
+            candidate_valid[class_id] = _valid_lunch_turns(turns, intervals)
+        candidate_choices: dict[int, int] = {}
+        for class_id in sorted(affected):
+            valid = candidate_valid[class_id]
+            if not valid:
+                continue
+            choice = min(valid, key=lambda index: (tentative[index], index))
+            tentative[choice] += 1
+            candidate_choices[class_id] = choice
+        if max(tentative) - min(tentative) >= max(counts) - min(counts):
+            return False
+        self._apply(lesson_id, moved)
+        counts[:] = tentative
+        for class_id in affected:
+            valid_turns[class_id] = candidate_valid[class_id]
+            if class_id in candidate_choices:
+                choices[class_id] = candidate_choices[class_id]
+            else:
+                choices.pop(class_id, None)
+        return True
 
     def _class_days_with_gaps(self) -> list[tuple[int, date]]:
         gaps = {}
@@ -410,24 +550,23 @@ class _Compaction:
     ) -> int:
         """A move that splits a subject pays its preference price."""
         school_date = lesson.period.school_date
-        others = [
-            _local_interval(row.period)
-            for row in self._lessons.values()
-            if row.lesson_id != lesson.lesson_id
-            and row.assignment_id == assignment.assignment_id
-            and row.period.school_date == school_date
-        ]
-        before = (*others, _local_interval(lesson.period))
-        after = (*others, new_interval)
-        return sum(
-            subject_together_day_measure(
+        old_interval = _local_interval(lesson.period)
+        change = 0
+        for class_id in assignment.class_ids:
+            others = [
+                interval
+                for other_id, interval in self._occupancy[(CLASS, class_id, school_date)].items()
+                if other_id != lesson.lesson_id
+                and self._lessons[other_id].assignment_id == assignment.assignment_id
+            ]
+            before = (*others, old_interval)
+            after = (*others, new_interval)
+            change += subject_together_day_measure(
                 self._snapshot, assignment.assignment_id, class_id, school_date, after
-            )
-            - subject_together_day_measure(
+            ) - subject_together_day_measure(
                 self._snapshot, assignment.assignment_id, class_id, school_date, before
             )
-            for class_id in assignment.class_ids
-        )
+        return change
 
     def _day_cost_change(
         self, kind: str, identity: int, lesson: ScheduledLesson, new_interval: tuple[int, int]

@@ -29,8 +29,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
     rooms_for,
 )
-from app.scheduler.domain.priorities import LUNCH_TURN_BALANCE_COST, PriorityWeights
-from app.scheduler.domain.priority_metrics import lunch_turn_balance_gain
+from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
     _fills_hour,
@@ -70,7 +69,6 @@ from app.scheduler.infrastructure.construction_support import (
     _resource_keys,
     _scarcity,
     _slots_by_day,
-    balance_lunch_turns,
     class_day_excess_option_value,
     class_day_gap_refused,
     complete_chains,
@@ -211,8 +209,6 @@ def construct_recovery(
         lambda: _interrupted(deadline, should_cancel),
         keeps_published=True,
     )
-    if candidate is not None and weights is not None:
-        candidate = balance_lunch_turns(snapshot, periods, candidate, weights)
     return candidate
 
 
@@ -355,9 +351,6 @@ class _RecoveryPass:
         self.patterns: dict[tuple, int] = {}
         self.evitar_kinds = _evitar_kinds(self.weights)
         self.home_rooms = {row.class_id: row.room_id for row in self.snapshot.home_rooms}
-        self.class_ids = tuple(
-            sorted({class_id for row in self.assignments.values() for class_id in row.class_ids})
-        )
         self.required = {
             identity: sum(module.required_minutes for module in row.modules)
             for identity, row in self.assignments.items()
@@ -1146,19 +1139,12 @@ class _RecoveryPass:
         )
         allowed_rooms = []
         scarcity = _scarcity(self._ledger, assignment, period, credit)
-        base_value = (
-            option_value(self.weights, measures)
-            + class_day_excess_option_value(
-                self.occupancy,
-                assignment,
-                period,
-                self.slots_by_day.get(period.school_date.weekday(), ()),
-                self.snapshot.lunch_rule,
-            )
-            + LUNCH_TURN_BALANCE_COST
-            * lunch_turn_balance_gain(
-                self.snapshot, assignment, period, self.occupancy, self.class_ids
-            )
+        base_value = option_value(self.weights, measures) + class_day_excess_option_value(
+            self.occupancy,
+            assignment,
+            period,
+            self.slots_by_day.get(period.school_date.weekday(), ()),
+            self.snapshot.lunch_rule,
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)

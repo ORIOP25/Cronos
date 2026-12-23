@@ -178,7 +178,7 @@ Os valores recomendados mantêm o comportamento que a escola piloto já validou.
 | `weekly_stability` | posições (turma, dia da semana, início) cuja disciplina difere da semana letiva anterior, quando os dois dias são letivos para a turma | aulas |
 | `subject_pace` | soma, por turma, dos dias entre a primeira e a última disciplina a acabar | dias (média por turma) |
 | `update_stability` | `changed_lessons` | aulas |
-| `subject_together` | `subject_together_day_measure` de `priority_metrics.py`: runs extra + 1 quando o dia tem aulas nos dois turnos, por turma, disciplina e dia | dias |
+| `subject_together` | `subject_together_day_measure` de `priority_metrics.py`: runs extra + 1 quando o dia tem aulas nos dois turnos, por turma, disciplina e dia | separações |
 
 `priority_summary` é `{"proposal": {chave: valor}, "published": {chave: valor} \| None}`. `published` só existe numa atualização.
 

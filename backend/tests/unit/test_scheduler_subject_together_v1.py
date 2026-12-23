@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 from dataclasses import replace
 from datetime import date, time, timedelta
 
@@ -18,6 +19,8 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
+    Unavailability,
+    UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
@@ -34,7 +37,6 @@ from app.scheduler.domain.priorities import (
     validate_school_levels,
 )
 from app.scheduler.domain.priority_metrics import (
-    lunch_turn_allocation,
     measure_priority_metrics,
     priority_cost,
     subject_together_day_measure,
@@ -44,8 +46,7 @@ from app.scheduler.domain.priority_value import _gap_minutes
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.serialization import candidate_digest
-from app.scheduler.infrastructure import constructive
-from app.scheduler.infrastructure.class_day_compaction import _Compaction
+from app.scheduler.infrastructure.class_day_compaction import _Compaction, compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.placement_model import solve_placement
 from tests.unit.test_scheduler_buildings_construction_v1 import _marked_only_school
@@ -53,6 +54,7 @@ from tests.unit.test_scheduler_buildings_construction_v1 import _marked_only_sch
 TZ = "Europe/Lisbon"
 MONDAY = date(2026, 9, 21)
 TURNS = ((750, 810), (810, 870))
+BALANCE_TURNS = ((750, 810), (820, 880))
 ONE_HOUR = 60
 BUILDING_ONE_FALLBACK = 1
 
@@ -107,9 +109,11 @@ def _snapshot(
     rules: SchoolRuleSet | None = None,
     lunch_rule: LunchRule | None = None,
     building_ids=None,
+    building_grid=None,
     class_building_days=(),
     grid_slots=None,
     protected_lessons=(),
+    unavailable=(),
 ) -> PlanningSnapshot:
     days = tuple(sorted({period.school_date for period in periods}))
     slots = (
@@ -141,11 +145,11 @@ def _snapshot(
         assignments=tuple(assignments),
         executed_minutes={},
         blocked_dates=frozenset(),
-        unavailable=(),
+        unavailable=tuple(unavailable),
         lunch_rule=lunch_rule,
         class_building_ids=building_ids or {},
         class_building_days=tuple(class_building_days),
-        building_grid=building_ids or {},
+        building_grid=building_grid if building_grid is not None else (building_ids or {}),
         protected_lessons=tuple(protected_lessons),
         room_building=(
             {
@@ -425,11 +429,65 @@ def _balance_school():
     snapshot = _snapshot(
         assignments,
         periods,
-        rules=SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, TURNS),))),
+        rules=SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, BALANCE_TURNS),))),
         building_ids={class_id: 1 for class_id in class_ids},
         protected_lessons=protected,
     )
-    return snapshot, periods, class_ids
+    lessons = list(protected)
+    for class_id in class_ids:
+        extra_id = class_id * 100 + 3
+        extra_lesson_id = 1000 + class_id
+        lessons.append(
+            ScheduledLesson(
+                extra_lesson_id,
+                extra_id,
+                by_start[750],
+                10000 + extra_id,
+                ONE_HOUR,
+                (ModuleSlice(extra_lesson_id, extra_id * 10, 0, ONE_HOUR),),
+            )
+        )
+    return snapshot, periods, class_ids, CandidateSchedule(tuple(lessons))
+
+
+def _turn_counts(snapshot, candidate, class_ids, building_id=1):
+    turns = snapshot.school_rules.class_hours.turns_for(building_id)
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    intervals = {class_id: [] for class_id in class_ids}
+    for lesson in candidate.lessons:
+        assignment = assignments[lesson.assignment_id]
+        for class_id in assignment.class_ids:
+            if class_id in intervals:
+                intervals[class_id].append(
+                    (
+                        lesson.period.start_local.hour * 60 + lesson.period.start_local.minute,
+                        lesson.period.end_local.hour * 60 + lesson.period.end_local.minute,
+                    )
+                )
+    counts = [0] * len(turns)
+    for class_id in sorted(class_ids):
+        rows = tuple(sorted(intervals[class_id]))
+        valid = tuple(
+            index
+            for index, (start, end) in enumerate(turns)
+            if not any(left < end and start < right for left, right in rows)
+            and any(right <= start for _left, right in rows)
+            and any(left >= end for left, _right in rows)
+        )
+        if not valid:
+            continue
+        choice = min(valid, key=lambda index: (counts[index], index))
+        counts[choice] += 1
+    return tuple(counts)
+
+
+def _lessons_per_class_day(snapshot, candidate):
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    counts = Counter()
+    for lesson in candidate.lessons:
+        for class_id in assignments[lesson.assignment_id].class_ids:
+            counts[(class_id, lesson.period.school_date)] += 1
+    return counts
 
 
 def test_priority_cost_prices_subject_together_at_its_level():
@@ -539,23 +597,6 @@ def test_buildings_with_different_hours_and_a_shared_teacher():
     assert minutes == {201: 360, 202: 360, 203: 240}
 
 
-def _turn_allocation(snapshot, candidate, class_ids):
-    assignments = {row.assignment_id: row for row in snapshot.assignments}
-    intervals = {class_id: [] for class_id in class_ids}
-    for lesson in candidate.lessons:
-        assignment = assignments[lesson.assignment_id]
-        for class_id in assignment.class_ids:
-            if class_id in intervals:
-                intervals[class_id].append(
-                    (
-                        lesson.period.start_local.hour * 60 + lesson.period.start_local.minute,
-                        lesson.period.end_local.hour * 60 + lesson.period.end_local.minute,
-                    )
-                )
-    counts, _choices = lunch_turn_allocation(snapshot, 1, intervals)
-    return counts
-
-
 def test_compaction_prices_a_move_that_splits_the_same_subject_day():
     day = MONDAY
     periods = tuple(_period(day, hour * 60) for hour in (9, 10, 11, 12, 14))
@@ -615,26 +656,322 @@ def test_cp_sat_placement_minimizes_split_subject_days():
     assert metrics["subject_together"] == 0
 
 
-def test_f4_r07_lunch_turn_balance_smaller_difference(monkeypatch, request):
-    snapshot, periods, class_ids = _balance_school()
+def _flat_lessons(
+    layouts, *, starts, teacher_for=None, room_for=None, eligible_for=None, lesson_offset=0
+):
+    by_start = {start: _period(MONDAY, start, building_id=1) for start in starts}
+    assignments = []
+    lessons = []
+    lesson_id = lesson_offset
+    for class_id in sorted(layouts):
+        for index, start in enumerate(layouts[class_id], 1):
+            assignment_id = class_id * 100 + index
+            teacher_id = teacher_for(class_id, start) if teacher_for else assignment_id
+            room_id = room_for(class_id, start) if room_for else 100 + assignment_id
+            assignment = _assignment(
+                assignment_id,
+                (class_id,),
+                teacher_id=teacher_id,
+                subject_id=assignment_id,
+                minutes=ONE_HOUR,
+            )
+            rooms = eligible_for(class_id, start) if eligible_for is not None else None
+            assignment = replace(
+                assignment,
+                eligible_room_ids=frozenset(rooms) if rooms is not None else frozenset({room_id}),
+            )
+            assignments.append(assignment)
+            lesson_id += 1
+            lessons.append(_lesson(lesson_id, assignment_id, by_start[start], room_id=room_id))
+    return tuple(assignments), tuple(lessons)
 
-    plain_balance = constructive.balance_lunch_turns
-    plain_cost = constructive.LUNCH_TURN_BALANCE_COST
-    monkeypatch.setattr(constructive, "balance_lunch_turns", lambda _s, _p, c, _w: c)
-    monkeypatch.setattr(constructive, "LUNCH_TURN_BALANCE_COST", 0)
-    plain = construct_schedule(snapshot, periods, weights=_levels(0))
-    assert plain is not None
-    plain_counts = _turn_allocation(snapshot, plain, class_ids)
 
-    monkeypatch.setattr(constructive, "balance_lunch_turns", plain_balance)
-    monkeypatch.setattr(constructive, "LUNCH_TURN_BALANCE_COST", plain_cost)
-    balanced = construct_schedule(snapshot, periods, weights=_levels(0))
-    assert balanced is not None
-    balanced_counts = _turn_allocation(snapshot, balanced, class_ids)
-    request.node.user_properties.append(("plain_counts", plain_counts))
-    request.node.user_properties.append(("balanced_counts", balanced_counts))
+def _day_school(assignments, lessons, *, starts, turns, lunch_rule=None):
+    class_ids = sorted({class_id for row in assignments for class_id in row.class_ids})
+    snapshot = _snapshot(
+        assignments,
+        tuple(lesson.period for lesson in lessons),
+        rules=SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, turns),))),
+        lunch_rule=lunch_rule,
+        building_ids={class_id: 1 for class_id in class_ids},
+        building_grid={1: 1},
+        grid_slots=tuple(
+            GridSlot(MONDAY.weekday(), _clock(start), _clock(start + ONE_HOUR), 1)
+            for start in starts
+        ),
+    )
+    return snapshot
 
-    assert validate_candidate(snapshot, balanced).valid
+
+def _joint_lessons(assignment_row, lesson_ids, room_id, periods, starts):
+    offsets = (0, ONE_HOUR, 2 * ONE_HOUR)
+    return tuple(
+        ScheduledLesson(
+            lesson_id,
+            assignment_row.assignment_id,
+            periods[start],
+            room_id,
+            ONE_HOUR,
+            (ModuleSlice(lesson_id, assignment_row.assignment_id * 10, offset, ONE_HOUR),),
+        )
+        for lesson_id, start, offset in zip(lesson_ids, starts, offsets, strict=True)
+    )
+
+
+def test_f4_r07_lunch_turn_balance_smaller_difference():
+    snapshot, _periods, class_ids, plain = _balance_school()
+    plain_counts = _turn_counts(snapshot, plain, class_ids)
+
+    balanced = compact_class_days(snapshot, plain, _levels(0))
+    balanced_counts = _turn_counts(snapshot, balanced, class_ids)
+
     assert validate_candidate(snapshot, plain).valid
+    assert validate_candidate(snapshot, balanced).valid
+    assert min(plain_counts) == 0
     assert max(plain_counts) - min(plain_counts) > max(balanced_counts) - min(balanced_counts)
     assert max(balanced_counts) - min(balanced_counts) <= 1
+    assert _lessons_per_class_day(snapshot, balanced) == _lessons_per_class_day(snapshot, plain)
+    before_gaps = _class_day_gap_minutes(snapshot, plain)
+    after_gaps = _class_day_gap_minutes(snapshot, balanced)
+    for key in set(before_gaps) | set(after_gaps):
+        assert after_gaps.get(key, 0) <= before_gaps.get(key, 0)
+
+
+def test_compaction_balances_each_building_on_its_own_clock():
+    monday = MONDAY
+    tuesday = MONDAY + timedelta(days=1)
+    b1_starts = (540, 610, 680, 750, 820, 890)
+    b2_starts = (510, 580, 650, 720, 790, 860)
+    layout_by_class = {
+        1: (monday, 1, (680, 750, 890)),
+        2: (monday, 1, (680, 750, 890)),
+        3: (tuesday, 2, (650, 720, 860)),
+        4: (tuesday, 2, (650, 720, 860)),
+    }
+    teacher_by_class = {1: 201, 2: 202, 3: 201, 4: 203}
+    slots = []
+    slot_periods = []
+    for day in (monday, tuesday):
+        for building, starts in ((1, b1_starts), (2, b2_starts)):
+            for start in starts:
+                slots.append(
+                    GridSlot(day.weekday(), _clock(start), _clock(start + ONE_HOUR), building)
+                )
+                slot_periods.append(_period(day, start, building_id=building))
+    assignments = []
+    lessons = []
+    lesson_id = 0
+    for class_id, (day, building, starts) in layout_by_class.items():
+        room_id = 300 + class_id
+        for index, start in enumerate(starts, 1):
+            assignment_id = class_id * 10 + index
+            assignment = _assignment(
+                assignment_id,
+                (class_id,),
+                teacher_id=teacher_by_class[class_id],
+                subject_id=assignment_id,
+                minutes=ONE_HOUR,
+            )
+            assignments.append(replace(assignment, eligible_room_ids=frozenset({room_id})))
+            lesson_id += 1
+            lessons.append(
+                _lesson(
+                    lesson_id,
+                    assignment_id,
+                    _period(day, start, building_id=building),
+                    room_id=room_id,
+                )
+            )
+    marked = {
+        201: {1: {monday.weekday()}, 2: {tuesday.weekday()}},
+        202: {1: {monday.weekday(), tuesday.weekday()}},
+        203: {2: {monday.weekday(), tuesday.weekday()}},
+    }
+    unavailable = tuple(
+        Unavailability(UnavailableResource.TEACHER, teacher, period)
+        for teacher, building_days in marked.items()
+        for period in slot_periods
+        if period.school_date.weekday() not in building_days.get(period.building_id, set())
+    )
+    rules = SchoolRuleSet.of(
+        (),
+        ClassHourRules(
+            lunch_turns=(
+                (1, ((750, 810), (820, 880))),
+                (2, ((720, 780), (790, 850))),
+            )
+        ),
+    )
+    snapshot = _snapshot(
+        assignments,
+        tuple(lesson.period for lesson in lessons),
+        rules=rules,
+        building_ids={1: 1, 2: 1, 3: 2, 4: 2},
+        building_grid={1: 1, 2: 2},
+        grid_slots=tuple(slots),
+        unavailable=unavailable,
+    )
+    candidate = CandidateSchedule(tuple(lessons))
+    assert validate_candidate(snapshot, candidate).valid
+    assert _turn_counts(snapshot, candidate, (1, 2), building_id=1) == (0, 2)
+    assert _turn_counts(snapshot, candidate, (3, 4), building_id=2) == (0, 2)
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert validate_candidate(snapshot, compacted).valid
+    one = _turn_counts(snapshot, compacted, (1, 2), building_id=1)
+    two = _turn_counts(snapshot, compacted, (3, 4), building_id=2)
+    assert one == (1, 1)
+    assert two == (1, 1)
+
+
+def test_compaction_balances_a_joint_lesson_for_every_member_class():
+    starts = (540, 610, 680, 750, 820, 890)
+    periods = {start: _period(MONDAY, start, building_id=1) for start in starts}
+    joint = _assignment(10, (1, 2), teacher_id=10, subject_id=10, minutes=3 * ONE_HOUR)
+    third = _assignment(11, (3,), teacher_id=11, subject_id=11, minutes=3 * ONE_HOUR)
+    fourth = _assignment(12, (4,), teacher_id=12, subject_id=12, minutes=3 * ONE_HOUR)
+    lessons = (
+        *_joint_lessons(joint, (1, 2, 3), 110, periods, (680, 750, 890)),
+        *_joint_lessons(third, (4, 5, 6), 111, periods, (680, 750, 890)),
+        *_joint_lessons(fourth, (7, 8, 9), 112, periods, (680, 750, 890)),
+    )
+    snapshot = _day_school((joint, third, fourth), lessons, starts=starts, turns=BALANCE_TURNS)
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+    assert _turn_counts(snapshot, candidate, (1, 2, 3, 4)) == (0, 4)
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert validate_candidate(snapshot, compacted).valid
+    assert _turn_counts(snapshot, compacted, (1, 2, 3, 4)) == (2, 2)
+    assert _turn_counts(snapshot, compacted, (1, 2)) == (2, 0)
+    assert _turn_counts(snapshot, compacted, (3, 4)) == (0, 2)
+    assert _lessons_per_class_day(snapshot, compacted) == _lessons_per_class_day(
+        snapshot, candidate
+    )
+    moved = next(row for row in compacted.lessons if row.lesson_id == 2)
+    assert moved.period.start_local == _clock(820)
+
+
+def test_compaction_rejects_a_joint_move_that_does_not_reduce_the_difference():
+    starts = (540, 610, 680, 750, 820, 890)
+    periods = {start: _period(MONDAY, start, building_id=1) for start in starts}
+    joint = _assignment(10, (1, 2), teacher_id=10, subject_id=10, minutes=3 * ONE_HOUR)
+    lessons = _joint_lessons(joint, (1, 2, 3), 110, periods, (680, 750, 890))
+    snapshot = _day_school((joint,), lessons, starts=starts, turns=BALANCE_TURNS)
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+    assert _turn_counts(snapshot, candidate, (1, 2)) == (0, 2)
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
+
+
+def test_compaction_refuses_a_balance_move_that_gives_a_class_a_second_gap():
+    starts = (540, 610, 680, 750, 820, 890)
+    assignments, lessons = _flat_lessons({1: (610, 750, 890), 2: (610, 750, 890)}, starts=starts)
+    snapshot = _day_school(
+        assignments,
+        lessons,
+        starts=starts,
+        turns=BALANCE_TURNS,
+        lunch_rule=LunchRule(time(13, 30), time(16), 60),
+    )
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
+
+
+def test_compaction_refuses_a_balance_move_that_gives_a_teacher_a_new_gap():
+    starts = (540, 610, 680, 750, 820, 890)
+    assignments, lessons = _flat_lessons(
+        {1: (680, 750, 890), 2: (680, 750, 890)},
+        starts=starts,
+        teacher_for=lambda class_id, start: class_id * 100 + (0 if start in (680, 750) else 1),
+    )
+    snapshot = _day_school(assignments, lessons, starts=starts, turns=BALANCE_TURNS)
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
+
+
+def test_compaction_refuses_a_balance_move_that_changes_the_room():
+    starts = (540, 610, 680, 750, 820, 890)
+    class_assignments, class_lessons = _flat_lessons(
+        {1: (680, 750, 890), 2: (680, 750, 890)},
+        starts=starts,
+        room_for=lambda class_id, start: (
+            (101 if class_id == 1 else 203) if start == 750 else (201 if class_id == 1 else 204)
+        ),
+        eligible_for=lambda class_id, start: (
+            ({101, 102} if class_id == 1 else {203, 205}) if start == 750 else None
+        ),
+    )
+    dummy_assignments, dummy_lessons = _flat_lessons(
+        {3: (820,), 4: (820,)},
+        starts=starts,
+        room_for=lambda class_id, _start: 101 if class_id == 3 else 203,
+        lesson_offset=len(class_lessons),
+    )
+    assignments = class_assignments + dummy_assignments
+    lessons = class_lessons + dummy_lessons
+    snapshot = _day_school(assignments, lessons, starts=starts, turns=BALANCE_TURNS)
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
+
+
+def test_compaction_does_not_balance_on_an_update_that_charges_changes():
+    starts = (540, 610, 680, 750, 820, 890)
+    assignments, lessons = _flat_lessons({1: (680, 750, 890), 2: (680, 750, 890)}, starts=starts)
+    snapshot = _day_school(assignments, lessons, starts=starts, turns=BALANCE_TURNS)
+    candidate = CandidateSchedule(lessons)
+    weights = _levels(0, update_stability=3)
+    assert validate_candidate(snapshot, candidate).valid
+
+    balanced = compact_class_days(snapshot, candidate, weights)
+    updated = compact_class_days(snapshot, candidate, weights, moves_are_changes=True)
+
+    assert _turn_counts(snapshot, balanced, (1, 2)) == (1, 1)
+    assert updated is candidate
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        None,
+        SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, ((750, 810),)),))),
+        SchoolRuleSet.of((), ClassHourRules(max_day_minutes=480)),
+    ],
+)
+def test_compaction_keeps_the_same_candidate_without_two_lunch_turns(rules):
+    starts = (540, 610, 680, 750, 820, 890)
+    assignments, lessons = _flat_lessons({1: (680,), 2: (680,)}, starts=starts)
+    snapshot = _snapshot(
+        assignments,
+        tuple(lesson.period for lesson in lessons),
+        rules=rules,
+        building_ids={1: 1, 2: 1},
+        building_grid={1: 1},
+        grid_slots=tuple(
+            GridSlot(MONDAY.weekday(), _clock(start), _clock(start + ONE_HOUR), 1)
+            for start in starts
+        ),
+    )
+    candidate = CandidateSchedule(lessons)
+    assert validate_candidate(snapshot, candidate).valid
+
+    compacted = compact_class_days(snapshot, candidate, _levels(0))
+
+    assert compacted is candidate
