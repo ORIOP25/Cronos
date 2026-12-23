@@ -1047,12 +1047,17 @@ def test_a_later_walk_visits_only_what_a_block_held_back(monkeypatch, module, na
     ],
     ids=["constructive", "recovery"],
 )
-def test_a_pass_that_can_never_finish_gives_up_at_once_with_blocks(
+def test_a_pass_that_can_never_finish_gives_up_early_with_blocks(
     monkeypatch, module, name, build
 ) -> None:
-    """More hours than the class has: only the partial pass walks the calendar."""
-    snapshot, periods = _school({1: [(SHARED, 60)]}, None, weeks=1)
-    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+    """More hours than the class has: after a refusal only the partial pass goes on."""
+    snapshot, periods = _school({1: [(SHARED, 60)], 2: [(OWN, 1)]}, None, weeks=1)
+    first = min(periods, key=lambda row: row.start_utc)
+    snapshot = replace(
+        snapshot,
+        soft_unavailable=(Unavailability(UnavailableResource.TEACHER, OWN, first),),
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, {SHARED}, block_min=2), (), periods)
     visited: list[bool] = []
     cls = getattr(module, name)
     real = cls.period_options
@@ -1066,7 +1071,85 @@ def test_a_pass_that_can_never_finish_gives_up_at_once_with_blocks(
     candidate = build(snapshot, periods)
 
     assert candidate.unplaced
-    assert visited and all(visited)
+    assert visited.count(False) == 1
+
+
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+def test_a_lesson_that_waits_for_a_held_back_one_keeps_its_hours(build) -> None:
+    """SHARED must end before OWN starts, and has one free hour a day, so it waits."""
+    snapshot, periods = _school({1: [(SHARED, 3), (OWN, 3)]}, None, weeks=4)
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: _starts_at(row) == 540)
+    ids = {row.teacher_id: row.assignment_id for row in snapshot.assignments}
+    snapshot = replace(snapshot, precedences=((ids[SHARED], ids[OWN]),))
+    snapshot = _ruled(snapshot, _shapes(snapshot, {SHARED}, block_min=2), (), periods)
+
+    assert not build(snapshot, periods).unplaced
+
+
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+@pytest.mark.parametrize("hours", [(3, 3, 7), (3, 3, 3, 3, 3)], ids=["three", "five"])
+def test_every_class_of_a_chain_places_its_odd_hour(build, hours) -> None:
+    """Blocks of exactly two leave one hour per class, before the next class starts."""
+    classes = dict(zip((1, 2, 3, 4, 5), hours, strict=False))
+    snapshot, periods = _school(
+        {row: [(SHARED, value)] for row, value in classes.items()}, None, weeks=1
+    )
+    shapes = _shapes(snapshot, block_min=2, block_max=2, day_max=4, concentrated=True)
+
+    assert not build(_ruled(snapshot, shapes, (), periods), periods).unplaced
+
+
+def test_an_update_moves_the_next_class_when_the_earlier_one_would_lose_an_hour() -> None:
+    snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 2)]}, None, weeks=1)
+    first, second = 100 + SHARED, 300 + SHARED
+    slots = [_at(periods, day, minute) for day in (0, 1) for minute in (540, 610)]
+    slots.append(_at(periods, 2, 540))
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: row in slots)
+    snapshot = replace(
+        snapshot,
+        baseline_lessons=(
+            _lesson(first, slots[0], number=101),
+            _lesson(first, slots[1], number=102, position=1),
+            _lesson(second, slots[2], number=201),
+            _lesson(second, slots[3], number=202, position=1),
+        ),
+        unavailable=(
+            *snapshot.unavailable,
+            Unavailability(UnavailableResource.CLASS, 1, slots[1]),
+        ),
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, concentrated=True), (), periods)
+
+    assert not _recovery(snapshot, periods).unplaced
+
+
+def test_hours_held_back_by_blocks_do_not_cost_the_evitar_hours() -> None:
+    """The first walk places little by design; that is not a pass that falls behind."""
+    classes = (1, 3, 4, 5, 6)
+    snapshot, periods = _school({row: [(10 + row, 30)] for row in classes}, None, weeks=10)
+    for row in classes:
+        snapshot = _teacher_only(snapshot, periods, 10 + row, lambda one: _starts_at(one) == 540)
+    mondays = [row for row in periods if row.school_date.weekday() == 0]
+    avoided = tuple(
+        Unavailability(UnavailableResource.TEACHER, 10 + row, period)
+        for row in classes
+        for period in mondays
+    )
+    snapshot = replace(snapshot, soft_unavailable=(*snapshot.soft_unavailable, *avoided))
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+
+    candidate = _valid(
+        snapshot,
+        construct_schedule(
+            snapshot,
+            periods,
+            deadline=monotonic() + 120,
+            weights=school_priority_weights(None),
+        ),
+    )
+
+    assert not candidate.unplaced
+    assert not [row for row in candidate.lessons if row.period.school_date.weekday() == 0]
 
 
 def test_a_complete_pass_stops_when_no_later_walk_can_help(monkeypatch) -> None:
@@ -1074,8 +1157,6 @@ def test_a_complete_pass_stops_when_no_later_walk_can_help(monkeypatch) -> None:
     snapshot, periods = _school({1: [(SHARED, 4)], 2: [(OWN, 9)]}, None, weeks=1)
     snapshot = _teacher_only(snapshot, periods, OWN, lambda row: _starts_at(row) == 540)
     snapshot = _ruled(snapshot, _shapes(snapshot, block_min=1), (), periods)
-    # The hour count alone would stop this pass before its first walk.
-    monkeypatch.setattr(constructive, "never_fits", lambda ledger, periods: False)
     walks = _spy_walks(monkeypatch)
 
     assert construct_schedule(snapshot, periods, deadline=monotonic() + 120) is None

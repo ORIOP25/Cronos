@@ -115,7 +115,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
-    never_fits,
+    walk_again,
 )
 from app.scheduler.infrastructure.construction_support import (
     _presence_day_complies as _presence_day_complies,
@@ -1224,32 +1224,35 @@ class _ConstructionPass:
         if not self.prepare_options():
             return None, 0, False
         self.initialize_presence()
-        if not self.allow_partial and never_fits(self._ledger, self.canonical):
-            return None, 0, False
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
         self.walk_options = self.options_by_period
+        # Hours that exceed the capacity of the whole calendar fit in no later walk.
+        hopeless = bool(self.canonical) and self._ledger.cannot_finish(self.canonical[0])
         for stage, (strict_blocks, self.hold_order) in enumerate(stages):
             periods = self.canonical
             if stage:
-                pending = {i for i in self.held_back if self.remaining[i] > 0}
+                pending = walk_again(self.held_back, self.remaining, self.snapshot.precedences)
                 if not pending:
                     break
-                if not self.allow_partial and any(
-                    left and i not in pending for i, left in self.remaining.items()
+                # Only a presence run books hours that no block held back in a later walk.
+                if (
+                    not self.allow_partial
+                    and not self.presence_rules
+                    and any(left and i not in pending for i, left in self.remaining.items())
                 ):
-                    break  # No later walk places hours that no block held back.
+                    break
                 self.walk_options = self.options_of(pending)
                 periods = [row for row in self.canonical if row in self.walk_options]
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
             for period in periods:
                 # An earlier walk leaves hours for the next one, which starts over.
-                stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
+                stop, paced_out = self.stop_before_period(
+                    period, hopeless or stage == len(stages) - 1
+                )
                 if stop and stage and self.keep_partial and self.out_of_time():
-                    # The walks so far are a plan: return it rather than nothing.
-                    self.allow_partial = True
-                    return self.build_candidate(late=True)
+                    break
                 if stop:
                     return None, self._ledger.refused, paced_out
                 options = self.period_options(period)
@@ -1262,7 +1265,10 @@ class _ConstructionPass:
             if not any(self.remaining.values()):
                 break
         self.hold_order = False
-        return self.build_candidate()
+        # The walks so far are a plan: a late deadline returns it rather than nothing.
+        late = stage > 0 and self.keep_partial and self.out_of_time()
+        self.allow_partial = self.allow_partial or late
+        return self.build_candidate(late=late)
 
     def options_of(self, pending: set[int]) -> dict[Period, list[Assignment]]:
         options: dict[Period, list[Assignment]] = defaultdict(list)
@@ -1280,9 +1286,9 @@ class _ConstructionPass:
     def stop_before_period(self, period, may_give_up: bool = True):
         if _interrupted(self.deadline, self.should_cancel):
             return True, False
-        if self.allow_partial:
+        if self.allow_partial or not may_give_up:
             return False, False
-        if may_give_up and _gives_up(self._ledger, period, strict=self.strict):
+        if _gives_up(self._ledger, period, strict=self.strict):
             return True, False
         if self.pace_watch is not None and self.pace_watch.gives_up(self._ledger, period):
             return True, True

@@ -31,7 +31,7 @@ class BlockGate:
         self.ends: dict[int, list] = {}
         self.starts: dict[int, list] = {}
         self.strict = False
-        # Held back by ``waits`` in the last walk and in this one.
+        # Held back by ``waits`` through all of the last walk, and so far in this one.
         self.owed: frozenset[int] = frozenset()
         self.waited: set[int] = set()
         self._day_cache: dict[tuple[int, date], tuple | None] = {}
@@ -99,6 +99,8 @@ class BlockGate:
         )
         if held:
             self.waited.add(identity)
+        else:
+            self.waited.discard(identity)  # It had its turn in this walk.
         return held
 
     def extends(self, assignment: Assignment, period: Period) -> bool:
@@ -116,12 +118,14 @@ class BlockGate:
         """(ask for whole blocks, hold the next concentrated assignment), in turn.
 
         Only what a walk leaves unplaced goes in shorter blocks. An assignment that was
-        held asks for whole blocks in the next walk; only what still waits after that
-        stops waiting for an earlier one that cannot grow.
+        held asks for whole blocks in the next walk, so each assignment of a chain may
+        need one more walk; only what still waits after that stops waiting for an
+        earlier one that cannot grow.
         """
-        if not any(self.earlier.values()):
+        held = max(map(len, self.earlier.values()), default=0)
+        if not held:
             return ((True, False), (False, False))
-        return ((True, True), (False, True), (False, True), (True, False), (False, False))
+        return ((True, True), *((False, True),) * (held + 1), (True, False), (False, False))
 
     def start_walk(self, strict: bool, *, last: bool) -> None:
         self.strict = strict
