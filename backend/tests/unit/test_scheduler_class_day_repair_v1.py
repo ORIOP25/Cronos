@@ -32,7 +32,7 @@ from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.results import OUTCOME_PARTIAL
-from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import ClassHourRules, ModuleHold, SchoolRuleSet
 from app.scheduler.infrastructure import search as search_module
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
@@ -340,14 +340,18 @@ def _repair_assignment(identity, class_id, teacher_id, room_id):
     )
 
 
-def _repair_lesson(lesson_id, assignment_id, day, hour, room_id):
+def _repair_lesson(lesson_id, assignment_id, day, hour, room_id, *, module_id=None, offset=0):
     return ScheduledLesson(
         lesson_id,
         assignment_id,
         normalize_period(day, time(hour), time(hour + 1), _TZ),
         room_id,
         60,
-        (ModuleSlice(lesson_id, assignment_id * 10, 0, 60),),
+        (
+            ModuleSlice(
+                lesson_id, assignment_id * 10 if module_id is None else module_id, offset, 60
+            ),
+        ),
     )
 
 
@@ -367,7 +371,7 @@ def _closed(teacher_id, periods, open_periods):
     )
 
 
-def _repair_snapshot(assignments, rules, unavailable, *, hours, paper=()):
+def _repair_snapshot(assignments, rules, unavailable, *, hours, paper=(), holds=()):
     return PlanningSnapshot(
         strategy=SchedulingStrategy.COMPLETE_GENERATION,
         origin=MONDAY,
@@ -382,7 +386,7 @@ def _repair_snapshot(assignments, rules, unavailable, *, hours, paper=()):
         blocked_dates=frozenset(),
         unavailable=tuple(unavailable),
         baseline_lessons=tuple(paper),
-        school_rules=SchoolRuleSet.of((), rules),
+        school_rules=SchoolRuleSet.of((), rules, (), (), None, holds),
     )
 
 
@@ -488,6 +492,68 @@ def _published_two_gap_school():
         paper=lessons[:3],
     )
     return snapshot, periods, CandidateSchedule(lessons)
+
+
+def _trim_school(holds):
+    hours = (9, 10, 11, 12)
+    periods = _repair_periods(hours)
+    assignments = (
+        _repair_assignment(1, 1, 1, 101),
+        _repair_assignment(2, 1, 2, 102),
+        Assignment(
+            3,
+            (1,),
+            3,
+            3,
+            frozenset({103}),
+            (ModuleRequirement(30, 1, 60), ModuleRequirement(31, 2, 60)),
+        ),
+    )
+    rules = ClassHourRules(lunch_turns=((None, ((540, 600), (660, 720))),))
+    snapshot = _repair_snapshot(assignments, rules, (), hours=hours, holds=holds)
+    candidate = CandidateSchedule(
+        (
+            _repair_lesson(1, 1, MONDAY, 9, 101),
+            _repair_lesson(2, 2, MONDAY, 10, 102),
+            _repair_lesson(3, 3, MONDAY, 11, 103, module_id=30),
+            _repair_lesson(4, 3, TUESDAY, 9, 103, module_id=31),
+        )
+    )
+    return snapshot, periods, candidate
+
+
+def test_trim_picks_the_first_lesson_when_the_last_carries_the_hold() -> None:
+    snapshot, periods, candidate = _trim_school((ModuleHold(3, 30, (TUESDAY,)),))
+
+    result = repair_class_days(snapshot, periods, candidate, deadline=monotonic() - 1)
+
+    _assert_valid(snapshot, result)
+    assert accepted_short_days(snapshot, result) == []
+    assert _positions(result) == {
+        (2, normalize_period(MONDAY, time(10), time(11), _TZ)),
+        (3, normalize_period(MONDAY, time(11), time(12), _TZ)),
+        (3, normalize_period(TUESDAY, time(9), time(10), _TZ)),
+    }
+    assert [(row.assignment_id, row.minutes) for row in result.unplaced] == [(1, 60)]
+    assert _minutes(result) == 180
+
+
+def test_trim_without_holds_keeps_the_last_lesson_choice() -> None:
+    snapshot, periods, candidate = _trim_school(())
+
+    result = repair_class_days(snapshot, periods, candidate, deadline=monotonic() - 1)
+
+    _assert_valid(snapshot, result)
+    assert accepted_short_days(snapshot, result) == []
+    assert _positions(result) == {
+        (1, normalize_period(MONDAY, time(9), time(10), _TZ)),
+        (2, normalize_period(MONDAY, time(10), time(11), _TZ)),
+        (3, normalize_period(TUESDAY, time(9), time(10), _TZ)),
+    }
+    assert [(row.assignment_id, row.module_id, row.minutes) for row in result.unplaced] == [
+        (3, 31, 60)
+    ]
+    assert _minutes(result) == 180
 
 
 def test_a_published_two_gap_day_keeps_its_lessons_in_an_update() -> None:

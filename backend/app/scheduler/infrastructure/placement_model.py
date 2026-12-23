@@ -64,6 +64,7 @@ from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_WEEKS_PER_YEAR,
     iso_week_of,
 )
+from app.scheduler.domain.rule_primitives import ModuleHold
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.domain.travel import (
@@ -769,19 +770,22 @@ def _protected_order(lesson) -> tuple:
     )
 
 
+def _holds_by_assignment(snapshot: PlanningSnapshot) -> dict[int, tuple[ModuleHold, ...]]:
+    rules = snapshot.school_rules
+    if rules is None or not rules.module_holds:
+        return {}
+    grouped: dict[int, list[ModuleHold]] = defaultdict(list)
+    for hold in rules.module_holds:
+        grouped[hold.assignment_id].append(hold)
+    return {key: tuple(rows) for key, rows in grouped.items()}
+
+
 def _hold_window_periods(
     snapshot: PlanningSnapshot,
     assignment: Assignment,
     scope_row: _AssignmentScope,
+    holds: Sequence[ModuleHold],
 ) -> tuple[tuple[Period, ...], tuple[tuple[int, tuple[int, int]], ...]] | None:
-    rules = snapshot.school_rules
-    if rules is None or not rules.module_holds:
-        return None
-    holds = [
-        (hold, frozenset(hold.days))
-        for hold in rules.module_holds
-        if hold.assignment_id == assignment.assignment_id
-    ]
     if not holds:
         return None
     residual = residual_module_ranges(
@@ -791,7 +795,9 @@ def _hold_window_periods(
         return None
     ranges = {module_id: (start, end) for module_id, start, end in residual}
     hold_ranges = tuple(
-        (hold, days, ranges[hold.module_id]) for hold, days in holds if hold.module_id in ranges
+        (hold, frozenset(hold.days), ranges[hold.module_id])
+        for hold in holds
+        if hold.module_id in ranges
     )
     if not hold_ranges:
         return None
@@ -816,13 +822,11 @@ def _estimated_variables(scope: _WindowScope, snapshot: PlanningSnapshot | None 
     )
     if snapshot is None:
         return estimate
+    holds = _holds_by_assignment(snapshot)
+    if not holds:
+        return estimate
     for assignment_id, row in scope.assignments.items():
-        assignment = next(
-            (item for item in snapshot.assignments if item.assignment_id == assignment_id), None
-        )
-        if assignment is None:
-            continue
-        window = _hold_window_periods(snapshot, assignment, row)
+        window = _hold_window_periods(snapshot, row.assignment, row, holds.get(assignment_id, ()))
         if window is None:
             continue
         periods, hold_ranges = window
@@ -1051,13 +1055,13 @@ def _add_block_sizes(state: _ScopeState, items, limits, slots, fact_count) -> No
 def _add_module_holds(state: _ScopeState) -> None:
     """A held module never takes a lesson on a held day of its assignment."""
     snapshot = state.snapshot
-    rules = snapshot.school_rules
-    if rules is None or not rules.module_holds:
+    holds = _holds_by_assignment(snapshot)
+    if not holds:
         return
     model = state.model
     for assignment_id, scope_row in state.scope.assignments.items():
         assignment = state.assignment_by_id[assignment_id]
-        window = _hold_window_periods(snapshot, assignment, scope_row)
+        window = _hold_window_periods(snapshot, assignment, scope_row, holds.get(assignment_id, ()))
         if window is None:
             continue
         periods, hold_ranges = window

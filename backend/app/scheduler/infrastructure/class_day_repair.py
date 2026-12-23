@@ -531,12 +531,15 @@ class _Repair:
 
     def _trim_booking(self, class_id: int, day: date):
         candidates = self.latest_first(class_id, day)
+        last, first = candidates[0], candidates[-1]
         gate = self.plan.subject_gate
-        if gate is not None:
-            for booking in candidates:
-                if not gate.refuses_removal(booking.assignment, booking.period):
-                    return booking
-        return candidates[0]
+        if (
+            gate is not None
+            and gate.refuses_removal(last.assignment, last.period)
+            and not gate.refuses_removal(first.assignment, first.period)
+        ):
+            return first
+        return last
 
     def release_successors(self, assignment_id: int) -> None:
         for target in self.successors[assignment_id]:
