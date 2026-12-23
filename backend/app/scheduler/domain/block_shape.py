@@ -41,7 +41,8 @@ class AssignmentShape:
     @property
     def limits(self) -> BlockLimits | None:
         values = BlockLimits(self.block_min, self.block_max, self.day_max, self.single_shift)
-        return None if values == BlockLimits() else values
+        empty = values == BlockLimits()  # NOSONAR - a dataclass compares by value
+        return None if empty else values
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,8 @@ class BlockRules:
                 for row in rows
             )
 
-        return replace(self, shapes=drop(self.shapes), exceptions=drop(self.exceptions))
+        shapes, exceptions = drop(self.shapes), drop(self.exceptions)
+        return replace(self, shapes=shapes, exceptions=exceptions)  # NOSONAR - returns BlockRules
 
     def to_dict(self) -> dict:
         data: dict = {
