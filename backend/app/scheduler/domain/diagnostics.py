@@ -585,97 +585,20 @@ def _capacity_cause(cap: CapacityCheck, assignment: Assignment) -> DiagnosisCode
     return None
 
 
-class _BaselineCapacity:
-    """Capacity causes proven on the snapshot without assignment blocks, on demand."""
-
-    def __init__(
-        self,
-        snapshot: PlanningSnapshot,
-        base: PlanningSnapshot,
-        periods: tuple[Period, ...],
-        eligible: dict[int, tuple[Period, ...]],
-    ) -> None:
-        self._snapshot = snapshot
-        self._base = base
-        self._periods = periods
-        self._eligible = eligible
-        self._teacher: dict[int, bool] = {}
-        self._class: dict[int, bool] = {}
-        self._rows = [
-            (row, residual_minutes(snapshot, row.assignment_id))
-            for row in snapshot.assignments
-            if not snapshot.teacher_is_inactive(row.teacher_id)
-        ]
-
-    def _free(self, assignment: Assignment) -> tuple[Period, ...]:
-        identity = assignment.assignment_id
-        if identity not in self._eligible:
-            self._eligible[identity] = eligible_periods(self._base, assignment, self._periods)
-        return self._eligible[identity]
-
-    def _union(self, rows: list[tuple[Assignment, int]]) -> int:
-        union: dict[tuple, int] = {}
-        for row, _remaining in rows:
-            for period in self._free(row):
-                union[(period.start_utc, period.end_utc)] = period.duration_minutes
-        return sum(union.values())
-
-    def _teacher_cause(self, teacher_id: int) -> bool:
-        found = self._teacher.get(teacher_id)
-        if found is None:
-            rows = [
-                (row, remaining)
-                for row, remaining in self._rows
-                if row.teacher_id == teacher_id and remaining > 0
-            ]
-            remaining = sum(value for _, value in rows)
-            deficits = sum(
-                max(0, value - sum(period.duration_minutes for period in self._free(row)))
-                for row, value in rows
-            )
-            found = remaining - self._union(rows) > deficits
-            self._teacher[teacher_id] = found
-        return found
-
-    def _class_cause(self, class_id: int) -> bool:
-        found = self._class.get(class_id)
-        if found is None:
-            rows = [
-                (row, remaining)
-                for row, remaining in self._rows
-                if class_id in row.class_ids and remaining > 0
-            ]
-            found = sum(value for _, value in rows) > self._union(rows)
-            self._class[class_id] = found
-        return found
-
-    def _assignment_cause(self, assignment: Assignment) -> bool:
-        remaining = residual_minutes(self._snapshot, assignment.assignment_id)
-        return (
-            remaining > 0
-            and sum(period.duration_minutes for period in self._free(assignment)) < remaining
-        )
-
-    def cause(self, assignment: Assignment) -> DiagnosisCode | None:
-        if self._teacher_cause(assignment.teacher_id):
-            return DiagnosisCode.INSUFFICIENT_TEACHER_TIME
-        if any(self._class_cause(class_id) for class_id in assignment.class_ids):
-            return DiagnosisCode.INSUFFICIENT_CLASS_TIME
-        if self._assignment_cause(assignment):
-            return DiagnosisCode.INSUFFICIENT_INTERSECTION
-        return None
-
-
 def unplaced_cause_map(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
     periods: tuple[Period, ...],
     *,
     capacity: CapacityCheck | None = None,
+    base_capacity: CapacityCheck | None = None,
     teacher_rules: Mapping[tuple[int, int], str] | None = None,
     room_causes: Mapping[tuple[int, int], tuple[DiagnosisCode, str]] | None = None,
 ) -> dict[tuple[int, int], DiagnosisCode]:
-    """Classify each unplaced (assignment_id, module_id) with the most specific cause."""
+    """Classify each unplaced (assignment_id, module_id) with the most specific cause.
+
+    ``base_capacity`` is the capacity of the snapshot without its assignment blocks.
+    """
     if not candidate.unplaced:
         return {}
     rules = snapshot.school_rules
@@ -686,9 +609,6 @@ def unplaced_cause_map(
     )
     cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
     baseline_eligible: dict[int, tuple[Period, ...]] = {}
-    baseline_capacity = (
-        _BaselineCapacity(snapshot, base, periods, baseline_eligible) if base is not None else None
-    )
     presence_teacher_ids = {
         rule.teacher_id for rule in snapshot.teacher_presence if rule.minimum_minutes is not None
     }
@@ -710,6 +630,8 @@ def unplaced_cause_map(
         )
     if room_causes is None:
         room_causes = unplaced_room_causes(snapshot, candidate, periods, index=index)
+    if base is not None and teacher_rules and base_capacity is None:
+        base_capacity = aggregate_capacity_check(base, periods)
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         key = (entry.assignment_id, entry.module_id)
@@ -739,10 +661,11 @@ def unplaced_cause_map(
                 else:
                     causes[key] = DiagnosisCode.JOINT_NO_COMMON_TIME
                     continue
-        if baseline_capacity is not None and key in teacher_rules:
-            proven = baseline_capacity.cause(assignment)
-        else:
-            proven = _capacity_cause(cap, assignment)
+        # A shortage that only the rule blocks create is explained by the rule itself.
+        proven = _capacity_cause(
+            base_capacity if base_capacity is not None and key in teacher_rules else cap,
+            assignment,
+        )
         if proven is not None:
             causes[key] = proven
         elif key in teacher_rules:
@@ -1076,7 +999,8 @@ def diagnose_partial(
         snapshot,
         candidate,
         periods,
-        capacity=capacity,
+        capacity=cap if base is snapshot else capacity,
+        base_capacity=None if base is snapshot else cap,
         teacher_rules=sentences,
         room_causes=room_causes,
     )
