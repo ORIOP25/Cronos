@@ -1,11 +1,12 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import RoomForm from '../components/Forms/RoomForm'
 
-const { useRoomTypesMock, createType } = vi.hoisted(() => ({ useRoomTypesMock: vi.fn(), createType: vi.fn() }))
+const { useRoomTypesMock, useCoursesMock, createType } = vi.hoisted(() => ({ useRoomTypesMock: vi.fn(), useCoursesMock: vi.fn(), createType: vi.fn() }))
 
 vi.mock('../features/catalog/data', () => ({
   useBuildings: () => ({ data: [] }),
+  useCourses: useCoursesMock,
   useRoomTypes: useRoomTypesMock,
   useCreateRoomType: () => ({ mutateAsync: createType, isPending: false }),
   useUpdateRoomType: () => ({ isPending: false }),
@@ -15,6 +16,10 @@ vi.mock('../features/catalog/data', () => ({
 const roomTypes = [
   { id: 11, name: 'Normal', is_normal: true },
   { id: 24, name: 'Oficina', is_normal: false },
+]
+const courses = [
+  { id: 41, name: 'Curso A' },
+  { id: 42, name: 'Curso B' },
 ]
 
 const defaultProps = {
@@ -28,6 +33,7 @@ describe('RoomForm', () => {
   beforeEach(() => {
     createType.mockReset().mockResolvedValue({ id: 37, name: 'Artes' })
     useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+    useCoursesMock.mockReturnValue({ data: courses, isLoading: false, isError: false })
   })
 
   it('creates and selects a type inside the room form without submitting the room', async () => {
@@ -65,7 +71,7 @@ describe('RoomForm', () => {
     view.rerender(<RoomForm {...defaultProps} initialData={{ name: 'Sala X', room_type: roomTypes[1], capacity: 25 }} onSubmit={onSubmit} />)
     expect(screen.getByLabelText(/tipo de sala/i)).toHaveValue('11')
     fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
-    expect(onSubmit).toHaveBeenCalledWith({ name: 'Sala X', room_type_id: 11, capacity: 25 })
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'Sala X', room_type_id: 11, capacity: 25, computers: 0, course_ids: [] })
   })
 
   it('renderiza campos principais com valores iniciais validos', () => {
@@ -98,6 +104,8 @@ describe('RoomForm', () => {
       name: 'Lab 3',
       capacity: 24,
       room_type_id: 24,
+      computers: 0,
+      course_ids: [],
     })
   })
 
@@ -152,6 +160,7 @@ describe('RoomForm', () => {
 describe('RoomForm external code', () => {
   beforeEach(() => {
     useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+    useCoursesMock.mockReturnValue({ data: courses, isLoading: false, isError: false })
   })
 
   it('sends the eSchooling code only when it is filled or changed', () => {
@@ -169,5 +178,75 @@ describe('RoomForm external code', () => {
     fireEvent.change(screen.getByLabelText('Código do eSchooling'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ external_code: null }))
+  })
+})
+
+describe('RoomForm computers and preferred courses', () => {
+  beforeEach(() => {
+    useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+    useCoursesMock.mockReturnValue({ data: courses, isLoading: false, isError: false, refetch: vi.fn() })
+  })
+
+  it('offers course checkboxes and sends no preferred courses by default', () => {
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} onSubmit={onSubmit} />)
+
+    expect(screen.getByLabelText('Computadores')).toHaveValue(0)
+    const group = screen.getByRole('group', { name: 'Cursos com preferência nesta sala' })
+    expect(within(group).getByRole('checkbox', { name: 'Curso A' })).not.toBeChecked()
+    expect(within(group).getByRole('checkbox', { name: 'Curso B' })).not.toBeChecked()
+    fireEvent.change(screen.getByLabelText(/nome da sala/i), { target: { value: 'Sala 1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Criar sala' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ computers: 0, course_ids: [] }))
+  })
+
+  it('populates and sends computers and the chosen courses', () => {
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} initialData={{
+      name: 'Sala X', room_type: roomTypes[0], capacity: 25, computers: 12, course_ids: [41, 42],
+    }} onSubmit={onSubmit} />)
+
+    expect(screen.getByLabelText('Computadores')).toHaveValue(12)
+    expect(screen.getByRole('checkbox', { name: 'Curso A' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Curso B' })).toBeChecked()
+    fireEvent.change(screen.getByLabelText('Computadores'), { target: { value: '8' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Curso B' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ computers: 8, course_ids: [41] }))
+  })
+
+  it('chooses several courses with checkboxes on a new room', () => {
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} onSubmit={onSubmit} />)
+
+    fireEvent.change(screen.getByLabelText(/nome da sala/i), { target: { value: 'Sala 1' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Curso A' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Curso B' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Criar sala' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ course_ids: [41, 42] }))
+  })
+
+  it('keeps archived courses already chosen for the room visible and checked', () => {
+    useCoursesMock.mockReturnValue({
+      data: [...courses, { id: 43, name: 'Curso Arquivado', is_archived: true }],
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    })
+    const onSubmit = vi.fn()
+    render(<RoomForm {...defaultProps} initialData={{
+      name: 'Sala X', room_type: roomTypes[0], capacity: 25, course_ids: [41, 43],
+    }} onSubmit={onSubmit} />)
+
+    expect(screen.getByRole('checkbox', { name: 'Curso Arquivado' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ course_ids: [41, 43] }))
+  })
+
+  it('does not show the course field when the school has no courses', () => {
+    useCoursesMock.mockReturnValue({ data: [], isLoading: false, isError: false, refetch: vi.fn() })
+    render(<RoomForm {...defaultProps} />)
+
+    expect(screen.queryByRole('group', { name: 'Cursos com preferência nesta sala' })).not.toBeInTheDocument()
   })
 })

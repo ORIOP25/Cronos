@@ -48,6 +48,8 @@ function setupApi({ rules = RULES, fail = false } = {}) {
     ] })),
     http.get('*/api/v1/classes/', () => HttpResponse.json([])),
     http.get('*/api/v1/subjects/', () => HttpResponse.json([])),
+    http.get('*/api/v1/courses/', () => HttpResponse.json([])),
+    http.get('*/api/v1/rooms/', () => HttpResponse.json([])),
     http.get('*/api/v1/buildings/', () => HttpResponse.json([])),
     http.post('*/api/v1/school-rules/preview', () => HttpResponse.json({ sentence: 'x', affected_lessons: 0, conflicts: [] })),
     http.patch('*/api/v1/school-rules/:id/status', async ({ request, params }) => {
@@ -102,6 +104,43 @@ describe('SchoolRules page', () => {
     fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'NO_LESSONS' } })
     expect(rows()).toHaveLength(1)
     expect(screen.getByText('Regra por confirmar')).toBeInTheDocument()
+  })
+
+  it('filters the new room kinds and finds them by room or subject name', async () => {
+    setupApi({ rules: [
+      rule({
+        id: 1,
+        kind: 'ROOM_REQUIRED',
+        sentence: 'As aulas de Matemática são só na sala Sala 1 em todos os dias',
+        target_count: 2,
+        targets: [
+          { kind: 'room', id: 40, role: 'INCLUDE', name: 'Sala 1', archived: false },
+          { kind: 'subject', id: 20, role: 'INCLUDE', name: 'Matemática', archived: false },
+        ],
+      }),
+      rule({
+        id: 2,
+        kind: 'ROOM_RESERVED',
+        sentence: 'A sala Sala 2 está reservada para as aulas na turma 10.º A em todos os dias',
+        target_count: 2,
+        targets: [
+          { kind: 'room', id: 41, role: 'INCLUDE', name: 'Sala 2', archived: false },
+          { kind: 'class', id: 10, role: 'INCLUDE', name: '10.º A', archived: false },
+        ],
+      }),
+    ] })
+    renderWithProviders(<SchoolRules />)
+    await screen.findByText(/As aulas de Matemática/)
+    fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'Sala 2' } })
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByText(/A sala Sala 2 está reservada/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'Matemática' } })
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByText(/As aulas de Matemática/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'ROOM_REQUIRED' } })
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByText(/As aulas de Matemática/)).toBeInTheDocument()
   })
 
   it('turns a rule off', async () => {

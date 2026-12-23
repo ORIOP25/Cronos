@@ -26,6 +26,7 @@ const createRoom = (overrides) => ({
   id: 1,
   name: 'Sala C4',
   capacity: 30,
+  computers: 0,
   is_archived: false,
   room_type: normalType,
   home_classes: [],
@@ -68,5 +69,33 @@ describe('Rooms removal', () => {
 
     expect(screen.getByText(/Remover esta sala\?/)).toBeInTheDocument()
     expect(screen.queryByText(/passam a Automática/)).toBeNull()
+  })
+})
+
+describe('Rooms computers', () => {
+  it('shows the computers column only when a room has computers', () => {
+    hooks.rooms.mockReturnValue({
+      data: [createRoom({ computers: 0 })],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+    const view = renderWithRouter(<Rooms />)
+
+    expect(screen.queryByRole('columnheader', { name: 'Computadores' })).not.toBeInTheDocument()
+    view.unmount()
+
+    hooks.rooms.mockReturnValue({
+      data: [createRoom({ computers: 12 })],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+    renderWithRouter(<Rooms />)
+
+    expect(screen.getByRole('columnheader', { name: 'Computadores' })).toBeInTheDocument()
+    expect(screen.getByText('12')).toBeInTheDocument()
   })
 })

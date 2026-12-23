@@ -279,6 +279,12 @@ The **Regras** page holds the dated rules of the school. Besides absences, day s
 - A maximum of hours or days is never exceeded. A minimum is a request: the proposal lists what is missing under **Regras não cumpridas**, and the timetable stays valid.
 - With proportional hours, a week with fewer school days asks only for its share. The preview lists those weeks with the values the server computes.
 - A block exception changes only subjects that already have block rules, on its dates. Shorter blocks appear under **Exceções** in the proposal.
+- **Sem aulas de uma disciplina** can name one module: only that module waits, and the modules after it wait too because the order never changes.
+- **Disciplina só em certas horas** keeps a subject inside some hours. A weekday that no such rule covers has no lessons of the subject. It accepts weekdays and a date range, not single dates.
+- **Aulas ao mesmo tempo** limits how many teachers give the chosen subjects at the same time.
+- **Sala obrigatória**, **Sala preferida**, **Sala reservada** and **Sala proibida** apply to teachers, subjects, classes or courses. Preferred rooms have an order. **Exceção de sala** allows other rooms, or a room without computers, on its dates.
+- A room has a number of computers and the courses that prefer it (**Salas**). A subject can require computers (**Disciplinas**).
+- Hours that no allowed room can take stay unplaced with their cause; the timetable stays valid.
 
 ## Cargos e reuniões
 

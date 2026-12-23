@@ -53,9 +53,13 @@ const Rooms = ({ readOnly = false, allowedActions }) => {
   const buildingName = (room) => room.building?.name
     ?? buildings.find((building) => building.id === room.building_id)?.name
     ?? '—'
+  const hasComputers = (rooms ?? []).some((room) => Number(room.computers) > 0)
   const columns = [
     { key: 'name', label: 'Sala' },
     { key: 'capacity', label: 'Lotação', render: (room) => <CBadge color="info">{room.capacity} alunos</CBadge> },
+    ...(hasComputers
+      ? [{ key: 'computers', label: 'Computadores', render: (room) => (Number(room.computers) > 0 ? room.computers : '—') }]
+      : []),
     { key: 'room_type', label: 'Tipo', render: (room) => <RoomTypeBadge roomType={room.room_type} /> },
     ...(multiBuilding ? [{ key: 'building', label: 'Edifício', render: buildingName }] : []),
   ]

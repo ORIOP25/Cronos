@@ -1635,25 +1635,34 @@ def test_facts_count_for_a_limit_but_a_fact_only_excess_is_not_revalidated():
 
 def test_no_lessons_with_two_held_modules_is_enforced_by_the_engine():
     assignment = _three_module_assignment()
-    rule = _rule(
-        RuleKind.NO_LESSONS,
-        subjects=(10,),
-        modules=(102, 103),
-        dates=(day(0),),
-        identity=8,
+    rules = (
+        _rule(
+            RuleKind.NO_LESSONS,
+            subjects=(10,),
+            modules=(102,),
+            dates=(day(0),),
+            identity=8,
+        ),
+        _rule(
+            RuleKind.NO_LESSONS,
+            subjects=(10,),
+            modules=(103,),
+            dates=(day(0),),
+            identity=9,
+        ),
     )
     names = {
         (TargetKind.SUBJECT, 10): "Matemática",
         (TargetKind.MODULE, 102): "Módulo B",
         (TargetKind.MODULE, 103): "Módulo C",
     }
-    sentence = rule_sentence(rule, names)
+    sentences = tuple(rule_sentence(rule, names) for rule in rules)
     periods = (_slot(0, time(9)), _slot(1, time(9)))
     snapshot = _snapshot((assignment,), periods, executed={1: {101: 60, 102: 60}})
-    target, _effects = _with_rules(snapshot, periods, rule, dates=[day(0), day(1)], names=names)
+    target, _effects = _with_rules(snapshot, periods, *rules, dates=[day(0), day(1)], names=names)
     assert [
         (hold.module_id, hold.days, hold.sentence) for hold in target.school_rules.module_holds
-    ] == [(102, (day(0),), sentence), (103, (day(0),), sentence)]
+    ] == [(102, (day(0),), sentences[0]), (103, (day(0),), sentences[1])]
     for build in (_construct_with_rules, _recover_with_rules, _optimal_with_rules):
         candidate = build(target, periods)
         assert not candidate.unplaced
@@ -1663,7 +1672,7 @@ def test_no_lessons_with_two_held_modules_is_enforced_by_the_engine():
 
     periods = (_slot(0, time(9)), _slot(0, time(10, 10)), _slot(1, time(9)))
     snapshot = _snapshot((assignment,), periods, executed={1: {101: 60}})
-    target, _effects = _with_rules(snapshot, periods, rule, dates=[day(0), day(1)], names=names)
+    target, _effects = _with_rules(snapshot, periods, *rules, dates=[day(0), day(1)], names=names)
     for build in (_construct_with_rules, _recover_with_rules):
         candidate = build(target, periods)
         assert _placed_minutes(target, candidate) == 60

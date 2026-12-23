@@ -5,15 +5,18 @@ import {
   CForm, CFormFeedback, CRow, CCol, CFormInput, CButton, CModalFooter, CFormSelect
 } from '@coreui/react'
 import { portugueseValidityProps } from '../../utils/formValidity'
-import { useBuildings, useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
+import { useBuildings, useCourses, useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
 import RoomTypesModal from '../RoomTypesModal'
 import { getRoomTypeErrorMessage, ROOM_TYPE_NAME_MESSAGE } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
 import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
+import CheckList from '../CheckList'
 
 const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
   const { data: roomTypes = [], isLoading: roomTypesLoading, isError: roomTypesError, refetch } = useRoomTypes()
   const { data: buildings = [] } = useBuildings()
+  const coursesQuery = useCourses()
+  const courses = coursesQuery.data ?? []
   const multiBuilding = buildings.length >= 2
   const createType = useCreateRoomType()
   const attemptScope = useAttemptScope()
@@ -57,6 +60,8 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     name: initialData?.name || '',
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     capacity: initialData?.capacity || 30,
+    computers: initialData?.computers ?? 0,
+    course_ids: initialData?.course_ids ?? [],
     external_code: initialData?.external_code ?? '',
     building_id: initialData?.building_id ?? '',
   }))
@@ -71,9 +76,19 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     setError('')
     setFormData(prev => ({
       ...prev,
-      [name]: name === 'capacity' && value !== '' ? Number(value) : value,
+      [name]: ['capacity', 'computers'].includes(name) && value !== '' ? Number(value) : value,
     }))
   }
+  const handleCoursesChange = (courseIds) => {
+    setError('')
+    setFormData((previous) => ({ ...previous, course_ids: courseIds }))
+  }
+  const courseItems = [
+    ...courses.map((course) => ({ id: course.id, name: course.name })),
+    ...formData.course_ids
+      .filter((courseId) => !courses.some((course) => course.id === courseId))
+      .map((courseId) => ({ id: courseId, name: `Curso ${courseId} (arquivado)` })),
+  ]
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -91,6 +106,8 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       name,
       room_type_id: Number(selectedRoomTypeId),
       capacity: Number(formData.capacity),
+      computers: Number(formData.computers) || 0,
+      course_ids: formData.course_ids.map(Number),
       ...(multiBuilding ? { building_id: Number(selectedBuildingId) } : {}),
     })
   }
@@ -134,6 +151,34 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
             {...portugueseValidityProps}
           />
         </CCol>
+
+        <CCol md={4}>
+          <CFormInput
+            id="room-computers"
+            type="number"
+            label="Computadores"
+            name="computers"
+            value={formData.computers}
+            onChange={handleChange}
+            min="0"
+            step="1"
+            required
+            {...portugueseValidityProps}
+          />
+        </CCol>
+
+        {courseItems.length > 0 && (
+          <CCol md={12}>
+            <CheckList
+              legend="Cursos com preferência nesta sala"
+              items={courseItems}
+              list={coursesQuery}
+              selected={formData.course_ids}
+              onChange={handleCoursesChange}
+              disabled={isLoading}
+            />
+          </CCol>
+        )}
 
         {multiBuilding && (
           <CCol md={12}>

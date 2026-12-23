@@ -329,4 +329,31 @@ describe('tutorial adapter subject blocks', () => {
       expect.objectContaining({ id: 2, is_concentrated: true }),
     ])
   })
+
+  it('answers requires_computers false by default and keeps the mark', async () => {
+    const runtime = makeRuntime('curriculum')
+    expect((await runtime.request('/subjects/')).data[0]).toMatchObject({ requires_computers: false })
+
+    const updated = await runtime.request('/subjects/1', {
+      method: 'patch',
+      data: JSON.stringify({ requires_computers: true }),
+    })
+    expect(updated.data).toMatchObject({ requires_computers: true })
+    expect((await runtime.request('/subjects/1')).data).toMatchObject({ requires_computers: true })
+  })
+})
+
+describe('tutorial adapter room fields', () => {
+  it('keeps the computers and preferred courses of a room', async () => {
+    const runtime = makeRuntime('rooms')
+    expect((await runtime.request('/rooms/')).data[0]).toMatchObject({ computers: 0, course_ids: [] })
+
+    const updated = await runtime.request('/rooms/1', {
+      method: 'patch',
+      data: JSON.stringify({ computers: 12, course_ids: [1] }),
+    })
+    expect(updated.data).toMatchObject({ computers: 12, course_ids: [1] })
+    expect((await runtime.request('/rooms/1')).data).toMatchObject({ computers: 12, course_ids: [1] })
+    expect((await runtime.request('/rooms/')).data[0]).toMatchObject({ computers: 12, course_ids: [1] })
+  })
 })

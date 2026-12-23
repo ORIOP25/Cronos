@@ -5,14 +5,23 @@ export const KIND_LABELS = Object.freeze({
   UNAVAILABLE: 'Não disponível',
   SWAP_DAY: 'Trocar um dia',
   NO_LESSONS: 'Sem aulas de uma disciplina',
+  SUBJECT_WINDOW: 'Disciplina só em certas horas',
+  MAX_SIMULTANEOUS: 'Aulas ao mesmo tempo',
   TEACHER_HOURS: 'Horas de um professor',
   TEACHER_DAYS: 'Dias de aulas de um professor',
   ROLE_MARGIN: 'Margem dos cargos',
   BLOCK_EXCEPTION: 'Exceção aos blocos',
+  ROOM_REQUIRED: 'Sala obrigatória',
+  ROOM_PREFERRED: 'Sala preferida',
+  ROOM_RESERVED: 'Sala reservada',
+  ROOM_FORBIDDEN: 'Sala proibida',
+  ROOM_EXCEPTION: 'Exceção de sala',
 })
 
-/** Only these rules can be limited to hours of the day. */
-export const KINDS_WITH_TIMES = new Set(['UNAVAILABLE', 'NO_LESSONS'])
+export const ROOM_KINDS = new Set(['ROOM_REQUIRED', 'ROOM_PREFERRED', 'ROOM_RESERVED', 'ROOM_FORBIDDEN'])
+
+/** Rules limited to hours of the day. Only a subject window requires them. */
+export const KINDS_WITH_TIMES = new Set(['UNAVAILABLE', 'NO_LESSONS', 'SUBJECT_WINDOW'])
 
 export const HOURS_MODES = [
   ['exactly', 'Exatamente'],
@@ -32,7 +41,10 @@ export const emptyForm = () => ({
   classIds: [],
   classScope: 'ALL',
   subjectIds: [],
+  courseIds: [],
+  roomIds: [],
   buildingIds: [],
+  moduleId: '',
   when: 'always',
   startsOn: '',
   endsOn: '',
@@ -49,11 +61,15 @@ export const emptyForm = () => ({
   hoursMax: '',
   proportional: false,
   maxDays: '',
+  maxTeachers: '',
   margin: '',
   blockMin: '',
   blockMax: '',
   blockDayMax: '',
   bothShifts: false,
+  technologicalOnly: false,
+  otherRooms: false,
+  withoutComputers: false,
 })
 
 const targetIds = (rule, kind, role = 'INCLUDE') => rule.targets
@@ -83,11 +99,15 @@ function limitsFromParams(params = {}) {
     hoursMax: hoursMode === 'between' ? hoursText(maximum) : '',
     proportional: Boolean(params.proportional),
     maxDays: text(params.max_days),
+    maxTeachers: text(params.max_teachers),
     margin: text(params.margin_percent),
     blockMin: text(params.block_min),
     blockMax: text(params.block_max),
     blockDayMax: text(params.block_day_max),
     bothShifts: params.block_single_shift === false,
+    technologicalOnly: Boolean(params.technological_only),
+    otherRooms: Boolean(params.other_rooms),
+    withoutComputers: Boolean(params.without_computers),
   }
 }
 
@@ -99,6 +119,8 @@ export function formFromRule(rule) {
   const classesAreWho = rule.kind === 'UNAVAILABLE' && !lostTarget(rule)
     && teacherIds.length === 0 && included.length > 0
   const scope = included.length ? 'ONLY' : excepted.length ? 'EXCEPT' : 'ALL'
+  const rooms = targetIds(rule, 'room')
+  const orderedRooms = (rule.params?.room_order ?? []).filter((id) => rooms.includes(id))
   return {
     ...emptyForm(),
     kind: rule.kind,
@@ -107,6 +129,9 @@ export function formFromRule(rule) {
     classScope: classesAreWho ? 'ALL' : scope,
     classIds: included.length ? included.filter((id) => !excepted.includes(id)) : excepted,
     subjectIds: targetIds(rule, 'subject'),
+    courseIds: targetIds(rule, 'course'),
+    roomIds: [...orderedRooms, ...rooms.filter((id) => !orderedRooms.includes(id))],
+    moduleId: targetIds(rule, 'module').slice(0, 1).map(String)[0] ?? '',
     buildingIds: targetIds(rule, 'building'),
     when: whenOf(rule),
     startsOn: rule.starts_on ?? '',
@@ -135,17 +160,32 @@ export function formForCopy(rule) {
     .map((target) => target.id))
   const kept = (ids, kind) => ids.filter((id) => !archived(kind).has(id))
   const ended = rule.state === 'ENDED'
+  const moduleId = form.moduleId
+    && !archived('module').has(Number(form.moduleId)) ? form.moduleId : ''
   return {
     ...form,
     teacherIds: kept(form.teacherIds, 'teacher'),
     classIds: kept(form.classIds, 'class'),
     subjectIds: kept(form.subjectIds, 'subject'),
+    courseIds: kept(form.courseIds, 'course'),
+    roomIds: kept(form.roomIds, 'room'),
+    moduleId,
     buildingIds: kept(form.buildingIds, 'building'),
     ...(ended && { startsOn: '', endsOn: '', dates: [''], anchor: '', fromDate: '', toDate: '' }),
   }
 }
 
 const targetsOf = (kind, ids, role = 'INCLUDE') => ids.map((id) => ({ kind, id, role }))
+
+function roomRuleTargets(form) {
+  return [
+    ...targetsOf('room', form.roomIds),
+    ...targetsOf('teacher', form.teacherIds),
+    ...targetsOf('subject', form.subjectIds),
+    ...targetsOf('course', form.courseIds),
+    ...classTargets(form),
+  ]
+}
 
 function classTargets(form) {
   if (form.classScope === 'ALL') return []
@@ -165,9 +205,25 @@ const KIND_TARGETS = {
   ],
   NO_LESSONS: (form) => [
     ...targetsOf('subject', form.subjectIds),
+    ...(form.moduleId ? targetsOf('module', [Number(form.moduleId)]) : []),
     ...targetsOf('teacher', form.teacherIds),
     ...classTargets(form),
     ...targetsOf('building', form.buildingIds),
+  ],
+  SUBJECT_WINDOW: (form) => [
+    ...targetsOf('subject', form.subjectIds),
+    ...classTargets(form),
+    ...targetsOf('building', form.buildingIds),
+  ],
+  MAX_SIMULTANEOUS: (form) => targetsOf('subject', form.subjectIds),
+  ROOM_REQUIRED: roomRuleTargets,
+  ROOM_PREFERRED: roomRuleTargets,
+  ROOM_RESERVED: roomRuleTargets,
+  ROOM_FORBIDDEN: roomRuleTargets,
+  ROOM_EXCEPTION: (form) => [
+    ...targetsOf('teacher', form.teacherIds),
+    ...targetsOf('subject', form.subjectIds),
+    ...classTargets(form),
   ],
   TEACHER_HOURS: (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)],
   TEACHER_DAYS: (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)],
@@ -192,6 +248,7 @@ function hourLimits(form) {
 
 const KIND_PARAMS = {
   SWAP_DAY: (form) => ({ from_date: form.fromDate, to_date: form.toDate }),
+  MAX_SIMULTANEOUS: (form) => ({ max_teachers: Number(form.maxTeachers) }),
   TEACHER_HOURS: (form) => ({ ...hourLimits(form), proportional: form.proportional }),
   TEACHER_DAYS: (form) => ({ max_days: Number(form.maxDays) }),
   ROLE_MARGIN: (form) => ({ margin_percent: Number(form.margin) }),
@@ -204,6 +261,18 @@ const KIND_PARAMS = {
       block_single_shift: form.bothShifts ? false : null,
     }).filter(([, value]) => value !== null))
   },
+  ROOM_REQUIRED: roomRuleParams,
+  ROOM_PREFERRED: (form) => ({ ...roomRuleParams(form), room_order: [...form.roomIds] }),
+  ROOM_RESERVED: roomRuleParams,
+  ROOM_FORBIDDEN: roomRuleParams,
+  ROOM_EXCEPTION: (form) => Object.fromEntries(Object.entries({
+    other_rooms: form.otherRooms,
+    without_computers: form.withoutComputers,
+  }).filter(([, value]) => value)),
+}
+
+function roomRuleParams(form) {
+  return form.technologicalOnly ? { technological_only: true } : {}
 }
 
 function whenBody(form) {
@@ -221,6 +290,15 @@ function whenBody(form) {
   const times = KINDS_WITH_TIMES.has(form.kind)
     ? { start_time: normalizeTimeOfDay(form.startTime) || null, end_time: normalizeTimeOfDay(form.endTime) || null }
     : {}
+  if (form.kind === 'SUBJECT_WINDOW') {
+    return {
+      ...empty,
+      ...times,
+      starts_on: form.startsOn || null,
+      ends_on: form.endsOn || null,
+      weekdays: [...form.weekdays].sort((left, right) => left - right),
+    }
+  }
   if (form.when === 'always') return { ...empty, ...times }
   if (form.when === 'dates') return { ...empty, ...times, dates: [...new Set(form.dates.filter(Boolean))].sort() }
   return {
@@ -239,6 +317,7 @@ export function ruleBody(form, currentStatus = 'ACTIVE') {
   const resting = currentStatus === 'OFF' ? 'OFF' : 'ACTIVE'
   return {
     kind: form.kind,
+    ...(form.kind === 'ROOM_PREFERRED' ? { strength: 'PREFERENCE' } : {}),
     status: form.toConfirm ? 'TO_CONFIRM' : resting,
     ...whenBody(form),
     params: KIND_PARAMS[form.kind]?.(form) ?? {},
@@ -246,17 +325,58 @@ export function ruleBody(form, currentStatus = 'ACTIVE') {
   }
 }
 
+const hasRoomAudience = (form) => form.teacherIds.length > 0
+  || form.subjectIds.length > 0
+  || form.courseIds.length > 0
+  || (form.classScope === 'ONLY' && form.classIds.length > 0)
+const hasExceptionAudience = (form) => form.teacherIds.length > 0
+  || form.subjectIds.length > 0
+  || (form.classScope === 'ONLY' && form.classIds.length > 0)
+const onlyExcludedClasses = (form) => form.classScope === 'EXCEPT' && form.classIds.length > 0
+const ROOM_AUDIENCE_ERROR = 'Escolha pelo menos um professor, disciplina, turma ou curso.'
+const EXCLUDED_CLASSES_ROOM_ERROR = 'As turmas excluídas não bastam. Escolha também um professor, uma disciplina ou um curso.'
+const EXCLUDED_CLASSES_EXCEPTION_ERROR = 'As turmas excluídas não bastam. Escolha também um professor ou uma disciplina.'
+
 function targetError(form, unknownWho) {
   if (form.kind === 'BLOCK_EXCEPTION') {
     return form.teacherIds.length || form.classIds.length ? '' : 'Escolha pelo menos um professor ou uma turma.'
   }
   if (form.kind === 'TEACHER_HOURS') return form.teacherIds.length === 1 ? '' : 'Escolha um professor.'
-  if (form.kind === 'NO_LESSONS') {
+  if (['NO_LESSONS', 'SUBJECT_WINDOW', 'MAX_SIMULTANEOUS'].includes(form.kind)) {
     if (!form.subjectIds.length) return 'Escolha pelo menos uma disciplina.'
-  } else if (form.kind === 'UNAVAILABLE' && form.who === 'class') {
+    if (form.kind === 'NO_LESSONS' && form.moduleId && form.subjectIds.length !== 1) {
+      return 'Escolha só uma disciplina para limitar a um módulo.'
+    }
+    if (form.kind === 'MAX_SIMULTANEOUS') return ''
+    if (form.classScope !== 'ALL' && !form.classIds.length) {
+      return 'Escolha as turmas ou selecione "Todas as turmas".'
+    }
+    return ''
+  }
+  if (ROOM_KINDS.has(form.kind)) {
+    if (!form.roomIds.length) return 'Escolha pelo menos uma sala.'
+    if (form.classScope !== 'ALL' && !form.classIds.length) {
+      return 'Escolha as turmas ou selecione "Todas as turmas".'
+    }
+    if (form.kind === 'ROOM_FORBIDDEN') {
+      if (form.classScope !== 'EXCEPT' || hasRoomAudience(form)) return ''
+      return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_ROOM_ERROR : ROOM_AUDIENCE_ERROR
+    }
+    if (hasRoomAudience(form)) return ''
+    return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_ROOM_ERROR : ROOM_AUDIENCE_ERROR
+  }
+  if (form.kind === 'ROOM_EXCEPTION') {
+    if (form.classScope !== 'ALL' && !form.classIds.length) {
+      return 'Escolha as turmas ou selecione "Todas as turmas".'
+    }
+    if (hasExceptionAudience(form)) return ''
+    return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_EXCEPTION_ERROR : 'Escolha pelo menos um professor, disciplina ou turma.'
+  }
+  if (form.kind === 'UNAVAILABLE' && form.who === 'class') {
     if (!form.classIds.length) return 'Escolha pelo menos uma turma.'
     return ''
-  } else if (!form.teacherIds.length) {
+  }
+  if (!form.teacherIds.length) {
     return unknownWho ? 'Escolha se a regra é de um professor ou de uma turma.' : 'Escolha pelo menos um professor.'
   }
   if (KINDS_WITH_TIMES.has(form.kind) && form.classScope !== 'ALL' && !form.classIds.length) {
@@ -270,6 +390,15 @@ function whenError(form, datesRequired) {
     if (!form.fromDate || !form.toDate) return 'Indique os dois dias.'
     return form.fromDate === form.toDate ? 'Os dois dias têm de ser diferentes.' : ''
   }
+  if (form.kind === 'SUBJECT_WINDOW') {
+    if (datesRequired && form.when !== 'always' && !form.startsOn && !form.endsOn) {
+      return 'Indique a data de início ou a data de fim.'
+    }
+    if (form.startsOn && form.endsOn && form.endsOn < form.startsOn) {
+      return 'A data de fim não pode ser anterior à data de início.'
+    }
+    return ''
+  }
   const needsPeriod = form.when === 'range' || (datesRequired && ['weekdays', 'fortnight'].includes(form.when))
   if (needsPeriod && !form.startsOn && !form.endsOn) return 'Indique a data de início ou a data de fim.'
   if (form.when === 'weekdays' && !form.weekdays.length) return 'Escolha pelo menos um dia da semana.'
@@ -282,7 +411,11 @@ function whenError(form, datesRequired) {
 }
 
 function timeError(form) {
-  if (!KINDS_WITH_TIMES.has(form.kind) || (!form.startTime && !form.endTime)) return ''
+  if (!KINDS_WITH_TIMES.has(form.kind)) return ''
+  if (form.kind === 'NO_LESSONS' && form.moduleId && (form.startTime || form.endTime)) {
+    return 'Com um módulo, a regra não pode ter horas.'
+  }
+  if (form.kind !== 'SUBJECT_WINDOW' && !form.startTime && !form.endTime) return ''
   const start = normalizeTimeOfDay(form.startTime)
   const end = normalizeTimeOfDay(form.endTime)
   return start && end && start < end ? '' : 'Indique a hora de início e de fim, por esta ordem.'
@@ -292,6 +425,9 @@ const isWholeNumber = (value, minimum, maximum = Infinity) => value !== ''
   && Number.isInteger(Number(value)) && Number(value) >= minimum && Number(value) <= maximum
 
 const PARAM_ERRORS = {
+  MAX_SIMULTANEOUS: (form) => (isWholeNumber(form.maxTeachers, 1, 50)
+    ? ''
+    : 'Indique um número inteiro de professores, entre 1 e 50.'),
   TEACHER_HOURS: (form) => {
     const between = form.hoursMode === 'between'
     if (!isWholeNumber(form.hours, 1) || (between && !isWholeNumber(form.hoursMax, 1))) {
@@ -308,6 +444,11 @@ const PARAM_ERRORS = {
     }
     return BLOCK_ERROR_MESSAGES[blockErrorCode(limits)] ?? ''
   },
+  ROOM_EXCEPTION: (form) => (
+    form.otherRooms || form.withoutComputers
+      ? ''
+      : 'Marque "Pode usar outras salas" ou "Não precisa de computadores".'
+  ),
 }
 
 /** Mirrors the server rules that need no school data; only the fields with a problem. */

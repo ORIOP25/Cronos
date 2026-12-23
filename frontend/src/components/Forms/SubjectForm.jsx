@@ -25,18 +25,18 @@ const BLOCK_LIMITS = [
   ['block_max', 'Máximo de horas seguidas'],
   ['block_day_max', 'Máximo de horas por dia'],
 ]
-const BLOCK_FLAGS = ['is_technological', 'block_single_shift', 'is_concentrated']
+const SETTING_FLAGS = ['is_technological', 'block_single_shift', 'is_concentrated', 'requires_computers']
 
 const limitValue = (value) => (value === '' || value == null ? null : Number(value))
 
-// Only what changed: a save never rewrites block rules the user did not touch.
-function blockChanges(subject, initialData) {
+// Only what changed: a save never rewrites settings the user did not touch.
+function settingChanges(subject, initialData) {
   const changes = {}
   BLOCK_LIMITS.forEach(([field]) => {
     const value = limitValue(subject[field])
     if (value !== (initialData?.[field] ?? null)) changes[field] = value
   })
-  BLOCK_FLAGS.forEach((field) => {
+  SETTING_FLAGS.forEach((field) => {
     if (subject[field] !== Boolean(initialData?.[field])) changes[field] = subject[field]
   })
   return changes
@@ -48,7 +48,7 @@ function createInitialSubject(initialData) {
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     external_code: initialData?.external_code ?? '',
     ...Object.fromEntries(BLOCK_LIMITS.map(([field]) => [field, initialData?.[field] ?? ''])),
-    ...Object.fromEntries(BLOCK_FLAGS.map((field) => [field, Boolean(initialData?.[field])])),
+    ...Object.fromEntries(SETTING_FLAGS.map((field) => [field, Boolean(initialData?.[field])])),
     modules: (initialData?.modules ?? []).map((module) => normalizeModule(module)).filter(Boolean),
   }
 }
@@ -156,7 +156,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
     setSaveError('')
     const failure = await onSubmit({
       name,
-      ...blockChanges(subject, initialData),
+      ...settingChanges(subject, initialData),
       ...externalCodeChange(subject.external_code, initialData?.external_code),
       room_type_id: Number(subject.room_type_id || normalRoomType.id),
       modules: subject.modules.map((module, order) => ({ ...module, order })),
@@ -237,6 +237,17 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
                 {roomTypesError && <CButton type="button" color="secondary" variant="outline" size="sm" onClick={() => refetch()}>Tentar novamente</CButton>}
               </div>
             )}
+          </CCol>
+          <CCol md={6}>
+            <CFormCheck
+              id="subject-requires-computers"
+              label="Precisa de computadores"
+              checked={subject.requires_computers}
+              onChange={(event) => updateSubject('requires_computers', event.target.checked)}
+              disabled={readOnly}
+              aria-describedby="subject-requires-computers-help"
+            />
+            <div id="subject-requires-computers-help" className="form-text">Só fica em salas com computadores.</div>
           </CCol>
         </CRow>
       </fieldset>

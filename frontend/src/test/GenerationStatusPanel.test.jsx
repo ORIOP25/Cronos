@@ -650,4 +650,25 @@ describe('GenerationStatusPanel class hour diagnoses (Phase 4 S8)', () => {
 
     expect(screen.getByText(label).parentElement).toHaveTextContent(`${label}: ${advice}`)
   })
+
+  it('explains room rule and small room causes on an infeasible result', () => {
+    useScheduleTaskStatus.mockReturnValue({
+      data: {
+        status: 'INFEASIBLE',
+        diagnostics: [{ code: 'ROOM_RULE' }, { code: 'ROOM_TOO_SMALL' }],
+      },
+      isLoading: false,
+    })
+
+    render(
+      <MemoryRouter>
+        <GenerationStatusPanel jobId={201} />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Regra de sala').parentElement)
+      .toHaveTextContent('Regra de sala: uma regra de sala impediu colocar algumas horas.')
+    expect(screen.getByText('Sala pequena').parentElement)
+      .toHaveTextContent('Sala pequena: não há sala com lugares suficientes para algumas aulas.')
+  })
 })

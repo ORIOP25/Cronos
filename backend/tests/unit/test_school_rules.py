@@ -246,6 +246,13 @@ def test_supported_rules_are_accepted(rule):
         (
             _rule(
                 RuleKind.NO_LESSONS,
+                (SUBJECT, MODULE, RuleTarget(TargetKind.MODULE, 6)),
+            ),
+            "TARGET_TOO_MANY",
+        ),
+        (
+            _rule(
+                RuleKind.NO_LESSONS,
                 (SUBJECT, MODULE),
                 start_time=time(9),
                 end_time=time(10),
