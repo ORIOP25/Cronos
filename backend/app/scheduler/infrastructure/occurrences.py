@@ -113,7 +113,7 @@ from app.scheduler.infrastructure.rule_translation import (
     load_school_rules,
     translate_rules,
 )
-from app.scheduler.infrastructure.snapshot import load_class_building_days
+from app.scheduler.infrastructure.snapshot import lesson_not_taught, load_class_building_days
 
 OCCURRENCE_NOT_FOUND = "Ocorrência não encontrada"
 OCCURRENCE_WITHOUT_LESSON = "Ocorrência sem aula publicada."
@@ -1708,7 +1708,10 @@ async def _substitute_week_context(
             SchedulerLessonLogV1,
             and_(
                 SchedulerLessonLogV1.organization_id == organization_id,
-                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                or_(
+                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
+                ),
             ),
         )
         .join(
@@ -1750,6 +1753,7 @@ async def _substitute_week_context(
                 SchedulerLessonV1.school_date <= sunday,
                 SchedulerLessonV1.id.not_in(withdrawn),
                 SchedulerLessonV1.stable_key.not_in(substituted_stable_keys),
+                ~lesson_not_taught(organization_id),
             )
         )
     ).all()

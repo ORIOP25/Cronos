@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 
 from .class_day_shape import DayShape, Interval
 
@@ -63,8 +64,12 @@ def _replaced(base: BlockLimits, rows: Sequence[BlockException]) -> BlockLimits:
     day_max = max(day_maximums) if day_maximums else base.day_max
     if maximums and day_max is not None:
         day_max = max(day_max, block_max)
+    block_min = min(minimums) if minimums else base.block_min
+    if block_min is not None:
+        # An exception that lowers a maximum lowers the request with it.
+        block_min = min(value for value in (block_min, block_max, day_max) if value)
     return BlockLimits(
-        min(minimums) if minimums else base.block_min,
+        block_min,
         block_max,
         day_max,
         base.single_shift and not any(row.both_shifts for row in rows),
@@ -175,9 +180,13 @@ def runs(intervals: Sequence[Interval], slots: Sequence[Interval]) -> list[list[
     return found
 
 
-def shifts_apart(first: Interval, second: Interval, shape: DayShape) -> bool:
-    """True when a class lunch (W08) can lie between the two lessons."""
+def shifts_apart(first: Interval, second: Interval, shapes: Sequence[DayShape]) -> bool:
+    """True when a lunch (W08) of one of the classes can lie between the two lessons."""
     early, late = sorted((first, second))
+    return any(_lunch_between(early, late, shape) for shape in shapes)
+
+
+def _lunch_between(early: Interval, late: Interval, shape: DayShape) -> bool:
     if shape.turns:
         return any(early[1] <= start and late[0] >= end for start, end in shape.turns)
     if shape.lunch is None:
@@ -186,11 +195,40 @@ def shifts_apart(first: Interval, second: Interval, shape: DayShape) -> bool:
     return min(late[0], end) - max(early[1], start) >= minimum
 
 
+@lru_cache(maxsize=4096)
+def most_lessons(
+    intervals: tuple[Interval, ...],
+    limits: BlockLimits,
+    slots: tuple[Interval, ...],
+    shapes: tuple[DayShape, ...],
+) -> int:
+    """The most lessons of one assignment the hard limits leave in the free hours of a day."""
+    sides = [intervals]
+    if limits.single_shift:
+        # Each side holds the hours that may share a day with its first lesson to end.
+        sides = [
+            tuple(
+                row
+                for row in intervals
+                if row[1] >= pivot[1] and not shifts_apart(pivot, row, shapes)
+            )
+            for pivot in intervals
+        ]
+    most = max(
+        sum(
+            len(run) - (len(run) // (limits.block_max + 1) if limits.block_max else 0)
+            for run in runs(side, slots)
+        )
+        for side in sides
+    )
+    return most if limits.day_max is None else min(most, limits.day_max)
+
+
 def block_breaches(
     intervals: Sequence[Interval],
     limits: BlockLimits,
     slots: Sequence[Interval],
-    shape: DayShape,
+    shapes: Sequence[DayShape],
     editable: frozenset[Interval] | None = None,
 ) -> list[str]:
     """The hard limits one assignment day breaks through an editable lesson.
@@ -209,7 +247,7 @@ def block_breaches(
     if limits.day_max is not None and len(intervals) > limits.day_max and touches(intervals):
         found.append("block_day_max")
     if limits.single_shift and any(
-        shifts_apart(first, second, shape) and touches((first, second))
+        shifts_apart(first, second, shapes) and touches((first, second))
         for index, first in enumerate(intervals)
         for second in intervals[index + 1 :]
     ):

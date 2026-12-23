@@ -20,7 +20,7 @@ from app.scheduler.domain.candidate import (
     allocate_lesson_identity,
     continuous_break_minutes,
 )
-from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.candidate_validation import concentration_chains, validate_candidate
 from app.scheduler.domain.capacity import (
     available_rooms,
     canonical_periods,
@@ -70,6 +70,7 @@ from app.scheduler.infrastructure.construction_support import (
     _slots_by_day,
     class_day_excess_option_value,
     class_day_gap_refused,
+    walk_again,
 )
 from app.scheduler.infrastructure.constructive import (
     _deficit_teachers,
@@ -188,7 +189,55 @@ def construct_recovery(
     leaves no schedule, one relaxed pass repeats the recovery without the refusal (T09).
     With ``allow_partial=True``, a pass that cannot complete returns a valid partial
     candidate with ``unplaced`` modules unless interrupted or empty.
+
+    A concentrated assignment keeps its published lessons after the earlier ones of its
+    chain. When that leaves hours unplaced, a second attempt lets those lessons move,
+    and the plan with fewer unplaced minutes wins.
     """
+    kept = _construct_passes(
+        snapshot,
+        periods,
+        deadline=deadline,
+        should_cancel=should_cancel,
+        weights=weights,
+        allow_partial=allow_partial,
+    )
+    if (
+        (kept is not None and not kept.unplaced)
+        or not _published_after_an_earlier_one(snapshot)
+        or _interrupted(deadline, should_cancel)
+    ):
+        return kept
+    moved = _construct_passes(
+        snapshot,
+        periods,
+        deadline=deadline,
+        should_cancel=should_cancel,
+        weights=weights,
+        allow_partial=allow_partial,
+        move_chained=True,
+    )
+    if kept is None or moved is None:
+        return kept or moved
+    return min((kept, moved), key=lambda plan: sum(row.minutes for row in plan.unplaced))
+
+
+def _published_after_an_earlier_one(snapshot: PlanningSnapshot) -> bool:
+    published = {row.assignment_id for row in snapshot.baseline_lessons}
+    return any(published & set(chain[1:]) for chain in concentration_chains(snapshot))
+
+
+def _construct_passes(
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    *,
+    deadline: float,
+    should_cancel: Callable[[], bool] | None,
+    weights: PriorityWeights | None,
+    allow_partial: bool,
+    move_chained: bool = False,
+) -> CandidateSchedule | None:
+    """The strict, relaxed, fill and partial passes, in turn, until one gives a plan."""
     strict_periods = strict_window_periods(snapshot, periods, weights)
     candidate, refused = _construct_recovery(
         snapshot,
@@ -196,7 +245,9 @@ def construct_recovery(
         deadline=deadline,
         should_cancel=should_cancel,
         weights=weights,
+        move_chained=move_chained,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
+        keep_partial=allow_partial,
     )
     if (
         candidate is None
@@ -209,7 +260,9 @@ def construct_recovery(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
+            move_chained=move_chained,
             strict=False,
+            keep_partial=allow_partial,
         )
     if candidate is None and weights is not None and not _interrupted(deadline, should_cancel):
         candidate, _ = _construct_recovery(
@@ -218,8 +271,10 @@ def construct_recovery(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
+            move_chained=move_chained,
             strict=False,
             fill=True,
+            keep_partial=allow_partial,
         )
     if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
         candidate, _ = _construct_recovery(
@@ -228,6 +283,7 @@ def construct_recovery(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
+            move_chained=move_chained,
             strict=False,
             fill=weights is not None,
             allow_partial=True,
@@ -262,6 +318,10 @@ class _RecoveryPass:
         self.strict = strict
         self.fill = fill
         self.allow_partial = allow_partial
+        self.keep_partial = False
+        self.move_chained = False
+        # Assignments a block rule refused or delayed: only they gain from a later walk.
+        self.held_back: set[int] = set()
         self.initialize_progress()
         self.initialize_reference()
         self.initialize_presence()
@@ -269,7 +329,7 @@ class _RecoveryPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
-        self.strict_blocks = self.hold_order = False
+        self.hold_order = False
         self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
 
@@ -384,6 +444,13 @@ class _RecoveryPass:
 
     def retain_baseline(self):
         retained: list[_Booking] = []
+        last_end = {}
+        for row in sorted(
+            (*self.snapshot.baseline_lessons, *self.snapshot.protected_lessons),
+            key=lambda row: row.period.end_utc,
+        ):
+            last_end[row.assignment_id] = row.period.end_utc
+        earlier = self.block_gate.earlier if self.block_gate else {}
         for row in sorted(
             self.snapshot.baseline_lessons, key=lambda row: (row.period.start_utc, row.lesson_id)
         ):
@@ -402,6 +469,16 @@ class _RecoveryPass:
                 row.room_id,
             )
             if row.period not in self.eligible[row.assignment_id]:
+                continue
+            if any(
+                other in last_end and last_end[other] > row.period.start_utc
+                for other in earlier.get(row.assignment_id, ())
+            ):
+                # Published out of the concentration order: only what respects it stays.
+                continue
+            if self.move_chained and self.block_gate.waits(
+                row.assignment_id, row.period, self.remaining, self.last_eligible
+            ):
                 continue
             if self.strict and is_avoided(
                 self.snapshot, assignment, row.period, evitar_kinds=self.evitar_kinds
@@ -431,11 +508,19 @@ class _RecoveryPass:
                 for period, _room, _credit in rows
             ),
         )
+        self.index_options(self.assignments)
+
+    def index_options(self, identities) -> None:
         self.options_by_period: dict[Period, list[Assignment]] = defaultdict(list)
         for identity, assignment in self.assignments.items():
-            if self.remaining[identity] > 0:
+            if identity in identities and self.remaining[identity] > 0:
                 for period in self.eligible[identity]:
                     self.options_by_period[period].append(assignment)
+
+    def out_of_time(self) -> bool:
+        """The deadline passed; a cancelled run keeps nothing."""
+        cancelled = self.should_cancel is not None and self.should_cancel()
+        return not cancelled and self.interrupted()
 
     def interrupted(self) -> bool:
         return _interrupted(self.deadline, self.should_cancel)
@@ -524,6 +609,7 @@ class _RecoveryPass:
             )
             or gate.refuses(assignment, period)
         ):
+            self.held_back.add(assignment.assignment_id)
             return ()
         for class_id in assignment.class_ids:
             key = ("class", class_id, school_date)
@@ -745,7 +831,7 @@ class _RecoveryPass:
                 if not self.block_gate.follows(assignment, booked[-1].period, later):
                     break
                 rooms = self.free_rooms(assignment, later)
-                if not rooms:
+                if not rooms or not self.continues_block(assignment, later, booked):
                     break
                 booked.append(self.retain(assignment, later, rooms[0]))
             else:
@@ -765,20 +851,37 @@ class _RecoveryPass:
             self.undo(booking)
         return []
 
+    def continues_block(
+        self, assignment: Assignment, later: Period, booked: Sequence[_Booking]
+    ) -> bool:
+        """The Evitar rules a single lesson passes apply to each one of a block.
+
+        The class gap rule needs no second look: a lesson that touches an admitted one
+        adds a class gap only by taking the class lunch, which ``free_rooms`` refuses.
+        """
+        planned = [(booking.assignment, booking.credit) for booking in booked]
+        return not self.strict or self._ledger.allows(
+            assignment, later, planned, evitar_kinds=self.evitar_kinds
+        )
+
     def book(self, assignment: Assignment, period: Period, room: int) -> list[_Booking]:
         """Retain a selected lesson, or the presence run that completes its teacher's day.
 
         Returns the lessons to commit, or an empty list when the lesson must wait.
         """
         teacher_id = assignment.teacher_id
-        if self.strict_blocks:
+        if self.block_gate and self.block_gate.asks_whole_blocks(assignment.assignment_id):
             length = self.block_gate.length(
                 assignment, period, self.remaining[assignment.assignment_id]
             )
             if length is None:
+                self.held_back.add(assignment.assignment_id)
                 return []
             if length > 1:
-                return self.book_block(assignment, period, room, length)
+                booked = self.book_block(assignment, period, room, length)
+                if not booked:
+                    self.held_back.add(assignment.assignment_id)
+                return booked
         if teacher_id not in self.minimum_teachers:
             return [self.retain(assignment, period, room)]
         placement = (period, option_building(self.snapshot, assignment, room, period))
@@ -796,7 +899,6 @@ class _RecoveryPass:
         if not self.prepare_eligible():
             return None, 0
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
-        self.hold_order = stages[0][1]
         self.last_eligible = {
             identity: max(row.start_utc for row in rows)
             for identity, rows in self.eligible.items()
@@ -805,12 +907,29 @@ class _RecoveryPass:
         if not self.retain_baseline():
             return None, 0
         self.initialize_options()
-        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
-            for period in self.canonical:
-                may_give_up = not self.allow_partial and stage == len(stages) - 1
+        # Hours that exceed the capacity of the whole calendar fit in no later walk.
+        hopeless = bool(self.canonical) and self._ledger.cannot_finish(self.canonical[0])
+        for stage, (strict_blocks, self.hold_order) in enumerate(stages):
+            periods = self.canonical
+            if stage:
+                pending = walk_again(self.held_back, self.remaining, self.snapshot.precedences)
+                if not pending:
+                    break
+                if not self.allow_partial and any(
+                    left and i not in pending for i, left in self.remaining.items()
+                ):
+                    break  # No later walk places hours that no block held back.
+                self.index_options(pending)
+                periods = [row for row in self.canonical if row in self.options_by_period]
+            if self.block_gate:
+                self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
+            for period in periods:
+                may_give_up = not self.allow_partial and (hopeless or stage == len(stages) - 1)
                 if self.interrupted() or (
                     may_give_up and _gives_up(self._ledger, period, strict=self.strict)
                 ):
+                    if stage and self.keep_partial and self.out_of_time():
+                        break
                     return None, self._ledger.refused
                 options, scores = self.period_options(period)
                 self.book_period(period, options, scores)
@@ -818,11 +937,15 @@ class _RecoveryPass:
                     break
             if not any(self.remaining.values()):
                 break
-        return self.finish()
+        self.hold_order = False
+        # The walks so far are a plan: a late deadline returns it rather than nothing.
+        late = stage > 0 and self.keep_partial and self.out_of_time()
+        self.allow_partial = self.allow_partial or late
+        return self.finish(late=late)
 
-    def finish(self):
+    def finish(self, *, late: bool = False):
         has_remaining = any(self.remaining.values())
-        if self.interrupted() or (not self.allow_partial and has_remaining):
+        if (not late and self.interrupted()) or (not self.allow_partial and has_remaining):
             return None, self._ledger.refused
         self.normalize_selections()
         if self.allow_partial:
@@ -1050,9 +1173,11 @@ def _construct_recovery(
     strict: bool,
     fill: bool = False,
     allow_partial: bool = False,
+    keep_partial: bool = False,
+    move_chained: bool = False,
 ) -> tuple[CandidateSchedule | None, int]:
     """One recovery pass. Strict refuses Evitar options (T08) and counts the refusals."""
-    return _RecoveryPass(
+    recovery = _RecoveryPass(
         snapshot,
         periods,
         deadline=deadline,
@@ -1061,4 +1186,7 @@ def _construct_recovery(
         strict=strict,
         fill=fill,
         allow_partial=allow_partial,
-    ).run()
+    )
+    recovery.keep_partial = keep_partial
+    recovery.move_chained = move_chained
+    return recovery.run()

@@ -30,6 +30,10 @@ class BlockGate:
         # Sorted bounds of every lesson (ends) and of the editable ones (starts).
         self.ends: dict[int, list] = {}
         self.starts: dict[int, list] = {}
+        self.strict = False
+        # Held back by ``waits`` through all of the last walk, and so far in this one.
+        self.owed: frozenset[int] = frozenset()
+        self.waited: set[int] = set()
         self._day_cache: dict[tuple[int, date], tuple | None] = {}
 
     @classmethod
@@ -75,7 +79,7 @@ class BlockGate:
         context = self.context(assignment, period.school_date)
         if context is None:
             return False
-        limits, slots, shape = context
+        limits, slots, shapes = context
         new = local_interval(period)
         booked = self.days.get((identity, period.school_date), [])
         rows = [
@@ -83,16 +87,21 @@ class BlockGate:
             *(local_interval(row) for row in pending if row.school_date == period.school_date),
             new,
         ]
-        return bool(block_breaches(rows, limits, slots, shape, frozenset((new,))))
+        return bool(block_breaches(rows, limits, slots, shapes, frozenset((new,))))
 
     def waits(self, identity: int, period: Period, remaining, last_eligible) -> bool:
         """A chronological pass holds the next assignment while an earlier one can grow."""
-        return any(
+        held = any(
             remaining[other] > 0
             and last_eligible.get(other) is not None
             and last_eligible[other] >= period.start_utc
             for other in self.earlier.get(identity, ())
         )
+        if held:
+            self.waited.add(identity)
+        else:
+            self.waited.discard(identity)  # It had its turn in this walk.
+        return held
 
     def extends(self, assignment: Assignment, period: Period) -> bool:
         """True when the lesson touches a block already booked that day."""
@@ -108,10 +117,39 @@ class BlockGate:
     def stages(self) -> tuple[tuple[bool, bool], ...]:
         """(ask for whole blocks, hold the next concentrated assignment), in turn.
 
-        Only what the first walk leaves unplaced goes in shorter blocks, and only
-        what still waits after that stops waiting for an assignment that cannot grow.
+        Only what a walk leaves unplaced goes in shorter blocks. An assignment that was
+        held asks for whole blocks in the next walk, so each assignment of a chain may
+        need one more walk; only what still waits after that stops waiting for an
+        earlier one that cannot grow.
         """
-        return ((True, True), (False, True), (False, False))
+        held = max(map(len, self.earlier.values()), default=0)
+        if not held:
+            return ((True, False), (False, False))
+        return ((True, True), *((False, True),) * (held + 1), (True, False), (False, False))
+
+    def start_walk(self, strict: bool, *, last: bool) -> None:
+        self.strict = strict
+        self.owed = frozenset() if last else frozenset(self.waited)
+        self.waited = set()
+
+    def asks_whole_blocks(self, identity: int) -> bool:
+        return self.strict or identity in self.owed
+
+    def added_short_lessons(self, assignment: Assignment, source: Period, target: Period) -> int:
+        """How many more lessons of short blocks a move from ``source`` to ``target`` leaves."""
+        identity = assignment.assignment_id
+        days = {
+            day: list(self.days.get((identity, day), ()))
+            for day in (source.school_date, target.school_date)
+        }
+
+        def short() -> int:
+            return sum(self.short_lessons(assignment, day, rows) for day, rows in days.items())
+
+        before = short()
+        days[source.school_date].remove(local_interval(source))
+        days[target.school_date].append(local_interval(target))
+        return short() - before
 
     def length(self, assignment: Assignment, period: Period, remaining: int) -> int | None:
         """Lessons to book at once for whole blocks; ``None`` leaves the hour for later."""

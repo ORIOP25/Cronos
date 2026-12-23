@@ -115,6 +115,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    walk_again,
 )
 from app.scheduler.infrastructure.construction_support import (
     _presence_day_complies as _presence_day_complies,
@@ -134,6 +135,7 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value as class_day_excess_option_value,
 )
+from app.scheduler.infrastructure.placement_model import _module_completed
 
 
 def _flow_selection(
@@ -562,6 +564,7 @@ def construct_schedule(
         weekly_reference=weekly_reference,
         weights=weights,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
+        keep_partial=allow_partial,
     )
     if (
         candidate is None
@@ -576,6 +579,7 @@ def construct_schedule(
             weekly_reference=weekly_reference,
             weights=weights,
             strict=False,
+            keep_partial=allow_partial,
         )
     if candidate is None and weights is not None and not _interrupted(deadline, should_cancel):
         candidate, _refused, _paced_out = _construct_pass(
@@ -587,6 +591,7 @@ def construct_schedule(
             weights=weights,
             strict=False,
             fill=True,
+            keep_partial=allow_partial,
         )
     if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
         candidate, _refused, _paced_out = _construct_pass(
@@ -635,10 +640,10 @@ class _ConstructionPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
-        self.strict_blocks = self.hold_order = False
+        self.hold_order = False
         # Only these can gain from a later walk, which saves walking for everyone again.
         self.held_back: set[int] = set()
-        self.walk = 0
+        self.keep_partial = False
         self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
         self.initialize_precedence()
@@ -1192,7 +1197,7 @@ class _ConstructionPass:
         minutes that no split into valid presences could ever teach.
         """
         teacher_id = assignment.teacher_id
-        if self.strict_blocks:
+        if self.block_gate and self.block_gate.asks_whole_blocks(assignment.assignment_id):
             length = self.block_gate.length(
                 assignment, period, self.remaining[assignment.assignment_id]
             )
@@ -1200,7 +1205,10 @@ class _ConstructionPass:
                 self.held_back.add(assignment.assignment_id)
                 return None
             if length > 1:
-                return self.plan_presence_run(assignment, period, room, length)
+                run = self.plan_presence_run(assignment, period, room, length)
+                if run is None:
+                    self.held_back.add(assignment.assignment_id)
+                return run
         if teacher_id not in self.presence_rules:
             return [(assignment, period, room)]
         building = option_building(self.snapshot, assignment, room, period)
@@ -1218,13 +1226,33 @@ class _ConstructionPass:
         self.initialize_presence()
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
-        for stage, (self.strict_blocks, self.hold_order) in enumerate(stages):
-            self.walk = stage
-            if stage and not any(self.remaining[identity] for identity in self.held_back):
-                break
-            for period in self.canonical:
-                # An earlier walk leaves hours for the next one, so only the last gives up.
-                stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
+        self.walk_options = self.options_by_period
+        # Hours that exceed the capacity of the whole calendar fit in no later walk.
+        hopeless = bool(self.canonical) and self._ledger.cannot_finish(self.canonical[0])
+        for stage, (strict_blocks, self.hold_order) in enumerate(stages):
+            periods = self.canonical
+            if stage:
+                pending = walk_again(self.held_back, self.remaining, self.snapshot.precedences)
+                if not pending:
+                    break
+                # Only a presence run books hours that no block held back in a later walk.
+                if (
+                    not self.allow_partial
+                    and not self.presence_rules
+                    and any(left and i not in pending for i, left in self.remaining.items())
+                ):
+                    break
+                self.walk_options = self.options_of(pending)
+                periods = [row for row in self.canonical if row in self.walk_options]
+            if self.block_gate:
+                self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
+            for period in periods:
+                # An earlier walk leaves hours for the next one, which starts over.
+                stop, paced_out = self.stop_before_period(
+                    period, hopeless or stage == len(stages) - 1
+                )
+                if stop and stage and self.keep_partial and self.out_of_time():
+                    break
                 if stop:
                     return None, self._ledger.refused, paced_out
                 options = self.period_options(period)
@@ -1236,7 +1264,24 @@ class _ConstructionPass:
                     break
             if not any(self.remaining.values()):
                 break
-        return self.build_candidate()
+        self.hold_order = False
+        # The walks so far are a plan: a late deadline returns it rather than nothing.
+        late = stage > 0 and self.keep_partial and self.out_of_time()
+        self.allow_partial = self.allow_partial or late
+        return self.build_candidate(late=late)
+
+    def options_of(self, pending: set[int]) -> dict[Period, list[Assignment]]:
+        options: dict[Period, list[Assignment]] = defaultdict(list)
+        for identity, assignment in self.assignments.items():
+            if identity in pending:
+                for period in self.eligible_by_assignment[identity]:
+                    options[period].append(assignment)
+        return options
+
+    def out_of_time(self) -> bool:
+        """The deadline passed; a cancelled run keeps nothing."""
+        cancelled = self.should_cancel is not None and self.should_cancel()
+        return not cancelled and _interrupted(self.deadline, self.should_cancel)
 
     def stop_before_period(self, period, may_give_up: bool = True):
         if _interrupted(self.deadline, self.should_cancel):
@@ -1259,9 +1304,9 @@ class _ConstructionPass:
                     entries.append(UnplacedModule(identity, module.module_id, left))
         return tuple(entries)
 
-    def build_candidate(self):
+    def build_candidate(self, *, late: bool = False):
         has_remaining = any(self.remaining.values())
-        if self.allow_partial and _interrupted(self.deadline, self.should_cancel):
+        if self.allow_partial and not late and _interrupted(self.deadline, self.should_cancel):
             return None, self._ledger.refused, False
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
@@ -1287,10 +1332,6 @@ class _ConstructionPass:
 
     def restore_module_order(self) -> None:
         """A later block walk books earlier times, so the modules follow the dates again."""
-        completed: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-        for lesson in self.snapshot.protected_lessons:
-            for row in lesson.slices:
-                completed[lesson.assignment_id][row.module_id] += row.credit_minutes
         booked: dict[int, list[ScheduledLesson]] = defaultdict(list)
         for lesson in self.lessons:
             booked[lesson.assignment_id].append(lesson)
@@ -1298,7 +1339,7 @@ class _ConstructionPass:
         for identity, lessons in booked.items():
             for row in project_module_slices(
                 self.assignments[identity].modules,
-                completed_minutes=completed[identity],
+                completed_minutes=_module_completed(self.snapshot, identity),
                 lessons=tuple(
                     FutureLesson(
                         lesson.lesson_id,
@@ -1339,10 +1380,8 @@ class _ConstructionPass:
     def period_options(self, period):
         active = [
             row
-            for row in self.options_by_period[period]
-            if self.remaining[row.assignment_id] > 0
-            and (self.walk == 0 or row.assignment_id in self.held_back)
-            and self.ready(row.assignment_id, period)
+            for row in self.walk_options[period]
+            if self.remaining[row.assignment_id] > 0 and self.ready(row.assignment_id, period)
         ]
         if not active:
             return None
@@ -1565,13 +1604,14 @@ def _construct_pass(
     strict: bool,
     fill: bool = False,
     allow_partial: bool = False,
+    keep_partial: bool = False,
 ) -> tuple[CandidateSchedule | None, int, bool]:
     """One construction pass.
 
     Returns the plan, the options the Evitar filter refused, and whether the weekly pace
     check stopped the pass (SCHEDULE_PRIORITIES T07).
     """
-    return _ConstructionPass(
+    construction = _ConstructionPass(
         snapshot,
         periods,
         deadline=deadline,
@@ -1581,4 +1621,6 @@ def _construct_pass(
         strict=strict,
         fill=fill,
         allow_partial=allow_partial,
-    ).run()
+    )
+    construction.keep_partial = keep_partial
+    return construction.run()

@@ -986,32 +986,34 @@ def local_interval(period) -> Interval:
 
 def block_day(
     snapshot: PlanningSnapshot, assignment, day: date
-) -> tuple[BlockLimits, tuple[Interval, ...], DayShape] | None:
-    """The block limits of an assignment day, with its grid hours and class lunch."""
+) -> tuple[BlockLimits, tuple[Interval, ...], tuple[DayShape, ...]] | None:
+    """The block limits of an assignment day, with its grid hours and class lunches."""
     rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
     limits = rules.limits_on(assignment.assignment_id, day) if rules else None
     if limits is None:
         return None
-    shape, slots = class_day_shape(snapshot, assignment.class_ids[0], day)
-    return limits, slots, shape
+    days = [class_day_shape(snapshot, class_id, day) for class_id in assignment.class_ids]
+    slots = tuple(sorted({slot for _shape, rows in days for slot in rows}))
+    return limits, slots, tuple(dict.fromkeys(shape for shape, _rows in days))
 
 
 def concentration_chains(snapshot: PlanningSnapshot) -> tuple[tuple[int, ...], ...]:
     """Concentrated assignments of one teacher and subject, in the order they are taught.
 
-    Already started first, then the fewest remaining minutes, then the id (F4-R25).
+    Started means taught: a protected lesson still ahead does not count, so the order
+    does not move with the clock. Already started first, then the fewest remaining minutes, then the id (F4-R25).
     """
     rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
     concentrated = rules.concentrated() if rules else frozenset()
     if not concentrated:
         return ()
-    protected = {row.assignment_id for row in snapshot.protected_lessons}
+    begun = {row.assignment_id for row in snapshot.protected_lessons if _has_started(snapshot, row)}
     groups: dict[tuple[int, int], list] = defaultdict(list)
     for assignment in snapshot.assignments:
         identity = assignment.assignment_id
         if identity not in concentrated:
             continue
-        started = identity in protected or sum(snapshot.executed_for(identity).values()) > 0
+        started = identity in begun or sum(snapshot.executed_for(identity).values()) > 0
         remaining = residual_minutes(snapshot, identity) + protected_credit_minutes(
             snapshot, identity
         )
@@ -1053,7 +1055,7 @@ def block_violations(
         context = block_day(snapshot, assignment, day) if assignment else None
         if context is None:
             continue
-        limits, slots, shape = context
+        limits, slots, shapes = context
         editable = frozenset(_interval(row) for row in rows if not _is_fact(snapshot, row))
         for name in block_breaches(
             [
@@ -1062,7 +1064,7 @@ def block_violations(
             ],
             limits,
             slots,
-            shape,
+            shapes,
             editable,
         ):
             found.append(

@@ -52,6 +52,23 @@ def _gives_up(ledger: AvailabilityLedger, period: Period, *, strict: bool) -> bo
     return (ledger.refused > 0 or not strict) and ledger.cannot_finish(period)
 
 
+def walk_again(
+    held_back: AbstractSet[int],
+    remaining: Mapping[int, int],
+    precedences: Sequence[tuple[int, int]],
+) -> set[int]:
+    """The assignments a later walk can still serve: those a block held back, and
+    those that waited for one of them to finish."""
+    pending = {identity for identity in held_back if remaining[identity] > 0}
+    while waiting := {
+        target
+        for source, target in precedences
+        if source in pending and target not in pending and remaining[target] > 0
+    }:
+        pending |= waiting
+    return pending
+
+
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:
     """The resource kinds whose Evitar blocks steer the construction (D01, I05).
 
