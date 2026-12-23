@@ -70,6 +70,7 @@ from app.scheduler.infrastructure.construction_support import (
     _slots_by_day,
     class_day_excess_option_value,
     class_day_gap_refused,
+    never_fits,
 )
 from app.scheduler.infrastructure.constructive import (
     _deficit_teachers,
@@ -849,6 +850,8 @@ class _RecoveryPass:
         if not self.retain_baseline():
             return None, 0
         self.initialize_options()
+        if not self.allow_partial and never_fits(self._ledger, self.canonical):
+            return None, 0
         for stage, (strict_blocks, self.hold_order) in enumerate(stages):
             periods = self.canonical
             if stage:

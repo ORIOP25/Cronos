@@ -1039,11 +1039,43 @@ def test_a_later_walk_visits_only_what_a_block_held_back(monkeypatch, module, na
     assert {_starts_at(period) for period in later} == {540}
 
 
+@pytest.mark.parametrize(
+    ("module", "name", "build"),
+    [
+        (constructive, "_ConstructionPass", _constructive),
+        (recovery_construction, "_RecoveryPass", _recovery),
+    ],
+    ids=["constructive", "recovery"],
+)
+def test_a_pass_that_can_never_finish_gives_up_at_once_with_blocks(
+    monkeypatch, module, name, build
+) -> None:
+    """More hours than the class has: only the partial pass walks the calendar."""
+    snapshot, periods = _school({1: [(SHARED, 60)]}, None, weeks=1)
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+    visited: list[bool] = []
+    cls = getattr(module, name)
+    real = cls.period_options
+
+    def period_options(self, period):
+        visited.append(self.allow_partial)
+        return real(self, period)
+
+    monkeypatch.setattr(cls, "period_options", period_options)
+
+    candidate = build(snapshot, periods)
+
+    assert candidate.unplaced
+    assert visited and all(visited)
+
+
 def test_a_complete_pass_stops_when_no_later_walk_can_help(monkeypatch) -> None:
     """Hours no block held back stay missing, so the pass does not walk again."""
     snapshot, periods = _school({1: [(SHARED, 4)], 2: [(OWN, 9)]}, None, weeks=1)
     snapshot = _teacher_only(snapshot, periods, OWN, lambda row: _starts_at(row) == 540)
     snapshot = _ruled(snapshot, _shapes(snapshot, block_min=1), (), periods)
+    # The hour count alone would stop this pass before its first walk.
+    monkeypatch.setattr(constructive, "never_fits", lambda ledger, periods: False)
     walks = _spy_walks(monkeypatch)
 
     assert construct_schedule(snapshot, periods, deadline=monotonic() + 120) is None

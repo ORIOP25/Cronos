@@ -52,6 +52,14 @@ def _gives_up(ledger: AvailabilityLedger, period: Period, *, strict: bool) -> bo
     return (ledger.refused > 0 or not strict) and ledger.cannot_finish(period)
 
 
+def never_fits(ledger: AvailabilityLedger, periods: Sequence[Period]) -> bool:
+    """Whether a teacher or a class has more hours than the whole calendar holds.
+
+    No pass places them all, so only a partial plan is worth building.
+    """
+    return bool(periods) and ledger.cannot_finish(periods[0])
+
+
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:
     """The resource kinds whose Evitar blocks steer the construction (D01, I05).
 

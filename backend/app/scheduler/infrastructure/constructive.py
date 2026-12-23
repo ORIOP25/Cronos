@@ -115,6 +115,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    never_fits,
 )
 from app.scheduler.infrastructure.construction_support import (
     _presence_day_complies as _presence_day_complies,
@@ -1223,6 +1224,8 @@ class _ConstructionPass:
         if not self.prepare_options():
             return None, 0, False
         self.initialize_presence()
+        if not self.allow_partial and never_fits(self._ledger, self.canonical):
+            return None, 0, False
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
         self.walk_options = self.options_by_period
@@ -1241,7 +1244,7 @@ class _ConstructionPass:
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
             for period in periods:
-                # An earlier walk leaves hours for the next one, so only the last gives up.
+                # An earlier walk leaves hours for the next one, which starts over.
                 stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
                 if stop and stage and self.keep_partial and self.out_of_time():
                     # The walks so far are a plan: return it rather than nothing.
@@ -1277,9 +1280,9 @@ class _ConstructionPass:
     def stop_before_period(self, period, may_give_up: bool = True):
         if _interrupted(self.deadline, self.should_cancel):
             return True, False
-        if self.allow_partial or not may_give_up:
+        if self.allow_partial:
             return False, False
-        if _gives_up(self._ledger, period, strict=self.strict):
+        if may_give_up and _gives_up(self._ledger, period, strict=self.strict):
             return True, False
         if self.pace_watch is not None and self.pace_watch.gives_up(self._ledger, period):
             return True, True
