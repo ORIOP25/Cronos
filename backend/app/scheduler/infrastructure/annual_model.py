@@ -24,9 +24,14 @@ from typing import Any
 
 from ortools.sat.python import cp_model
 
+from app.scheduler.domain.block_shape import most_lessons
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
-from app.scheduler.domain.candidate_validation import concentration_pairs
+from app.scheduler.domain.candidate_validation import (
+    block_day,
+    concentration_pairs,
+    local_interval,
+)
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -357,27 +362,26 @@ def _quota_demands(snapshot, periods, deadline, start):
 
 
 def _add_block_week_caps(model, snapshot, assignment, groups, q) -> None:
-    """The lessons a week can hold under the day maximum and the block maximum."""
+    """The lessons a week can hold under the hard block limits."""
+    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
+    if rules is None:
+        return
     weeks: dict[int, dict[date, list[Period]]] = defaultdict(lambda: defaultdict(list))
     for (week, _duration), rows in groups.items():
         for period in rows:
             weeks[week][period.school_date].append(period)
-    rules = snapshot.school_rules.block_rules if snapshot.school_rules else None
-    if rules is None:
-        return
     for week, days in weeks.items():
-        cap, bound = 0, False
+        cap, lessons = 0, 0
         for day, rows in days.items():
-            limits = rules.limits_on(assignment.assignment_id, day)
             most = len(rows)
-            if limits is not None:
-                if limits.block_max is not None:
-                    most -= len(rows) // (limits.block_max + 1)
-                if limits.day_max is not None:
-                    most = min(most, limits.day_max)
-            bound = bound or most < len(rows)
+            context = block_day(snapshot, assignment, day)
+            if context is not None:
+                limits, slots, shapes = context
+                intervals = tuple(sorted({local_interval(row) for row in rows}))
+                most = min(most, most_lessons(intervals, limits, slots, shapes))
             cap += most
-        if bound:
+            lessons += len(rows)
+        if cap < lessons:
             model.Add(
                 sum(q[(assignment.assignment_id, at, size)] for at, size in groups if at == week)
                 <= cap

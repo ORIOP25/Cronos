@@ -112,6 +112,10 @@ class _Timetable:
         self.predecessors: dict[int, set[int]] = defaultdict(set)
         for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
             self.predecessors[target].add(source)
+        # Concentration only orders lessons: it never asks the earlier class to be complete.
+        self.completed_first: dict[int, set[int]] = defaultdict(set)
+        for source, target in snapshot.precedences:
+            self.completed_first[target].add(source)
         self.missing: dict[int, int] = {}
 
     def apply(self, swap: DaySwap) -> bool:
@@ -177,7 +181,9 @@ class _Timetable:
 
     def _blocked(self, lesson: ScheduledLesson, mover_ids: set[int], target: date) -> bool:
         before = self.predecessors.get(lesson.assignment_id, set())
-        if target < lesson.period.school_date and any(self._missing(row) > 0 for row in before):
+        if target < lesson.period.school_date and any(
+            self._missing(row) > 0 for row in self.completed_first.get(lesson.assignment_id, ())
+        ):
             return True
         tied = {lesson.assignment_id, *before}
         return any(

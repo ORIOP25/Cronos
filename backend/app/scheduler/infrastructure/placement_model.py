@@ -913,7 +913,7 @@ def _add_blocks(state: _ScopeState) -> None:
             context = block_day(snapshot, state.assignment_by_id[identity], day)
             if context is None:
                 continue
-            limits, slots, shape = context
+            limits, slots, shapes = context
             facts = [
                 *fixed.get((identity, day), ()),
                 *snapshot.school_rules.block_rules.given_on(identity, day),
@@ -928,7 +928,7 @@ def _add_blocks(state: _ScopeState) -> None:
             if limits.single_shift:
                 for first, variable in chosen:
                     for second, other in items:
-                        if shifts_apart(first, second, shape):
+                        if shifts_apart(first, second, shapes):
                             model.Add(variable + other <= 1)
             _add_block_sizes(state, items, limits, slots, len(facts))
 

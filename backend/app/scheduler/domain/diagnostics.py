@@ -9,7 +9,7 @@ interruption never becomes an impossibility claim.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
@@ -466,6 +466,7 @@ def unplaced_cause_map(
     eligible_cache: dict[int, tuple[Period, ...]] = {}
     travel_cache: dict[int, bool] = {}
     class_cache: dict[int, DiagnosisCode | None] = {}
+    block_refused = _block_refusals(snapshot, candidate, periods, eligible_cache)
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     if teacher_rules is None:
         teacher_rules = unplaced_rule_sentences(snapshot, candidate, periods, eligible_cache)
@@ -498,7 +499,7 @@ def unplaced_cause_map(
             snapshot, candidate, periods, assignment, eligible_cache, class_cache
         ):
             causes[key] = rule
-        elif _block_cause(snapshot, candidate, periods, assignment, eligible_cache):
+        elif block_refused(assignment):
             causes[key] = DiagnosisCode.BLOCK_SHAPE
         elif _travel_cause(snapshot, candidate, periods, assignment, travel_cache):
             causes[key] = DiagnosisCode.TRAVEL_BETWEEN_BUILDINGS
@@ -514,27 +515,49 @@ BLOCK_CAUSE_DETAIL = (
 )
 
 
-def _block_cause(snapshot, candidate, periods, assignment, eligible_cache) -> bool:
-    """True when an hour with a free class and teacher is refused by a block rule."""
+def _block_refusals(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    eligible_cache: dict[int, tuple[Period, ...]],
+) -> Callable[[Assignment], bool]:
+    """Tell, once per assignment, whether block rules refuse every otherwise free hour."""
     gate = BlockGate.of(snapshot)
     if gate is None:
-        return False
-    identity = assignment.assignment_id
-    if identity not in eligible_cache:
-        eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
-    busy: dict = defaultdict(list)
+        return lambda assignment: False
+    teacher_busy: dict = defaultdict(list)
+    class_busy: dict = defaultdict(list)
     for lesson in candidate.lessons:
         gate.add(lesson.assignment_id, lesson.period)
         other = snapshot.assignment_for(lesson.assignment_id)
-        if other.teacher_id == assignment.teacher_id or set(other.class_ids) & set(
-            assignment.class_ids
-        ):
-            busy[lesson.period.school_date].append(lesson.period)
-    return any(
-        not any(period.overlaps(row) for row in busy[period.school_date])
-        and gate.refuses(assignment, period)
-        for period in eligible_cache[identity]
-    )
+        teacher_busy[(other.teacher_id, lesson.period.school_date)].append(lesson.period)
+        for class_id in other.class_ids:
+            class_busy[(class_id, lesson.period.school_date)].append(lesson.period)
+
+    @cache
+    def refused(assignment: Assignment) -> bool:
+        identity = assignment.assignment_id
+        if identity not in eligible_cache:
+            eligible_cache[identity] = eligible_periods(snapshot, assignment, periods)
+        free = (
+            period
+            for period in eligible_cache[identity]
+            if not any(
+                period.overlaps(row)
+                for rows in (
+                    teacher_busy.get((assignment.teacher_id, period.school_date), ()),
+                    *(
+                        class_busy.get((class_id, period.school_date), ())
+                        for class_id in assignment.class_ids
+                    ),
+                )
+                for row in rows
+            )
+        )
+        refusals = [gate.refuses(assignment, period) for period in free]
+        return bool(refusals) and all(refusals)
+
+    return refused
 
 
 def unplaced_rule_sentences(
