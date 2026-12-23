@@ -474,6 +474,7 @@ async def load_snapshot(
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
         units={row.assignment_id: row for row in domain_assignments},
+        unit_accounting=unit_accounting,
         calendar=calendar,
         unavailable=unavailable,
         school_rules=rule_effects.school_rules,
@@ -578,14 +579,19 @@ async def _untaught_stable_keys(
 
 async def _load_substitute_lessons(
     db: AsyncSession, organization_id: int, school_year_id: int
-) -> list[tuple[int, tuple[int, ...], date, int]]:
-    """``(teacher, classes, day, minutes)`` of each active substitution, joint ones once."""
+) -> list[tuple[int, tuple[int, ...], date, int, int, frozenset[int]]]:
+    """``(teacher, classes, day, minutes, start, assignments)`` of each active substitution.
+
+    Joint ones come once. ``start`` is the local minute of the day and ``assignments``
+    are the curricular assignments the substitute teaches them on.
+    """
     rows = (
         await db.execute(
             select(
                 models.OperationalScheduleBlock.teacher_id,
                 models.OperationalScheduleBlock.date,
                 models.OperationalScheduleBlock.class_id,
+                models.OperationalScheduleBlock.substitute_curricular_assignment_id,
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
             )
@@ -614,14 +620,19 @@ async def _load_substitute_lessons(
         )
     ).all()
     lessons: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
-    for teacher_id, day, class_id, start, end in rows:
+    taught: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
+    for teacher_id, day, class_id, assignment_id, start, end in rows:
         lessons[(teacher_id, day, start, end)].add(class_id)
+        if assignment_id is not None:
+            taught[(teacher_id, day, start, end)].add(assignment_id)
     return [
         (
             teacher_id,
             tuple(sorted(classes)),
             day,
             (end.hour - start.hour) * 60 + end.minute - start.minute,
+            start.hour * 60 + start.minute,
+            frozenset(taught.get((teacher_id, day, start, end), ())),
         )
         for (teacher_id, day, start, end), classes in lessons.items()
     ]
@@ -2325,6 +2336,7 @@ async def _load_baseline(
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
     units: Mapping[int, Assignment] | None = None,
+    unit_accounting: Mapping[int, tuple[int, ...]] = MappingProxyType({}),
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
     school_rules: SchoolRuleSet | None,
@@ -2431,8 +2443,18 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
-        if limits or capped:
-            given += await _load_substitute_lessons(db, organization_id, school_year_id)
+        substituted = []
+        if limits or capped or (school_rules and school_rules.block_rules):
+            substituted = await _load_substitute_lessons(db, organization_id, school_year_id)
+        for teacher_id, class_ids, day, minutes, start, taught_on in substituted:
+            given.append((teacher_id, class_ids, day, minutes))
+            if day >= today:
+                taught_today += [
+                    (unit_id, day, start, start + minutes)
+                    for unit_id, payers in unit_accounting.items()
+                    if taught_on.intersection(payers)
+                ]
+        if limits:
             school_rules = replace(school_rules, teacher_limits=remaining_limits(limits, given))
         if capped:
             this_week = iso_week_of(today)

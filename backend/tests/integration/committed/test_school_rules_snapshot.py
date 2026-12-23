@@ -1070,3 +1070,57 @@ async def test_a_lesson_given_this_morning_counts_for_the_blocks_of_today(db_ses
         PAST,
         50,
     )
+
+
+async def test_a_substitution_to_be_given_counts_for_the_blocks_of_its_day(db_session):
+    """Phase 4 S11: the substitute's own subject is already taught that day."""
+    seed, _version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_given_substitution"
+    )
+    organization_id = seed.organization.id
+    subject = await db_session.get(models.Subject, assignment.subject_id)
+    subject.block_day_max = 2
+    local = lesson.starts_at.astimezone(ZoneInfo(seed.year.timezone))
+    day = lesson.school_date + timedelta(days=1)
+    slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == organization_id,
+            models.Timeslot.day_of_week == day.weekday(),
+            models.Timeslot.start_time == local.time(),
+        )
+        .limit(1)
+    )
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_occurrence_revision=1,
+            source_v1_lesson_log_id=await db_session.scalar(
+                select(SchedulerLessonLogV1.id).where(SchedulerLessonLogV1.lesson_id == lesson.id)
+            ),
+            substitute_curricular_assignment_id=assignment.id,
+            date=day,
+            timeslot_id=slot.id,
+            room_id=None,
+            class_id=seed.class_.id,
+            teacher_id=teacher.id,
+            subject_id=assignment.subject_id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        )
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, now=lesson.starts_at)).snapshot
+
+    (unit,) = [
+        row.assignment_id
+        for row in snapshot.assignments
+        if row.subject_id == assignment.subject_id and row.teacher_id == teacher.id
+    ]
+    start = slot.start_time.hour * 60 + slot.start_time.minute
+    end = slot.end_time.hour * 60 + slot.end_time.minute
+    assert [row for row in snapshot.school_rules.block_rules.given if row[1] == day] == [
+        (unit, day, start, end)
+    ]
