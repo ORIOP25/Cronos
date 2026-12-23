@@ -542,35 +542,47 @@ async def load_snapshot(
     )
 
 
-async def _untaught_stable_keys(
+def lesson_not_taught(organization_id: int):
+    """SQL predicate: the only logs of the lesson row, or of its source, are absences."""
+    logs = select(SchedulerLessonLogV1.id).where(
+        SchedulerLessonLogV1.organization_id == organization_id,
+        or_(
+            SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+            SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
+        ),
+    )
+    return and_(
+        logs.where(SchedulerLessonLogV1.status == "OCCURRENCE").exists(),
+        ~logs.where(SchedulerLessonLogV1.status == "COMPLETED").exists(),
+    )
+
+
+async def _load_untaught_classes(
     db: AsyncSession,
     organization_id: int,
     school_year_id: int,
     version: SchedulerVersionV1,
-) -> set[str]:
-    """Stable keys nobody taught: every log of the lesson is an absence."""
+) -> set[tuple[str, int]]:
+    """``(stable key, class)`` of each lesson row that nobody taught to that class."""
     rows = (
         await db.execute(
-            select(SchedulerLessonV1.stable_key, SchedulerLessonLogV1.status)
+            select(SchedulerLessonV1.stable_key, CurricularAssignment.class_id)
             .join(
-                SchedulerLessonLogV1,
-                or_(
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
+                CurricularAssignment,
+                and_(
+                    CurricularAssignment.organization_id == organization_id,
+                    CurricularAssignment.id == SchedulerLessonV1.assignment_id,
                 ),
             )
             .where(
                 SchedulerLessonV1.organization_id == organization_id,
                 SchedulerLessonV1.school_year_id == school_year_id,
                 SchedulerLessonV1.version_id == version.id,
-                SchedulerLessonLogV1.organization_id == organization_id,
-                SchedulerLessonLogV1.school_year_id == school_year_id,
-                SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+                lesson_not_taught(organization_id),
             )
         )
     ).all()
-    taught = {key for key, status in rows if status == "COMPLETED"}
-    return {key for key, _ in rows} - taught
+    return {(key, class_id) for key, class_id in rows}
 
 
 async def _load_substitute_lessons(
@@ -2354,7 +2366,7 @@ async def _load_baseline(
         hours = school_rules.class_hours if school_rules else None
         capped = hours is not None and hours.max_week_minutes is not None
         untaught = (
-            await _untaught_stable_keys(db, organization_id, school_year_id, active_version)
+            await _load_untaught_classes(db, organization_id, school_year_id, active_version)
             if limits or capped
             else set()
         )
@@ -2369,9 +2381,11 @@ async def _load_baseline(
                 assignment = assignments[lesson.assignment_id]
                 class_ids = assignment.class_ids
                 teacher_id = lesson.teacher_id or assignment.teacher_id
-            if str(lesson.lesson_id) not in untaught:
+            key = str(lesson.lesson_id)
+            taught = tuple(row for row in class_ids if (key, row) not in untaught)
+            if taught:
                 day = lesson.period.school_date
-                given.append((teacher_id, class_ids, day, lesson.period.duration_minutes))
+                given.append((teacher_id, taught, day, lesson.period.duration_minutes))
             if lesson.period.end_utc <= now_utc:
                 continue
             for resource_type, resource_id in (

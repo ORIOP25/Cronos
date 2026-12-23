@@ -40,6 +40,7 @@ from tests._support.scheduler_v1 import (
     seed_generatable_school,
     set_stability_window,
 )
+from tests.integration.committed.joint_lesson_support import add_joint_lesson, seed_joint_pair
 from tests.integration.committed.test_partial_proposal_lifecycle import _enqueue, _run_worker
 from tests.integration.committed.test_scheduler_buildings_snapshot import (
     _active_grid,
@@ -1033,3 +1034,211 @@ async def test_substitution_blocks_and_the_teacher_week(db_session, case):
 
     refused = "school_rule" in {row["code"] for row in candidate["exclusions"]}
     assert refused is (case == "max_days")
+
+
+async def _log(db_session, seed, lesson, status: str, *, now_utc: datetime, **options):
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status=status,
+        summary="Registo.",
+        notes=None,
+        now_utc=now_utc,
+        planning_relevant=True,
+        **options,
+    )
+
+
+async def test_the_week_already_had_skips_absences_and_counts_a_joint_substitution_once(
+    db_session,
+):
+    seed, class_b, assignment_b, group = await seed_joint_pair(
+        db_session, clerk_user_id="p4s2_given", clerk_org_id="p4s2_org_given", module_minutes=300
+    )
+    organization_id = seed.organization.id
+    version = await add_version(db_session, seed, approved_at=MOMENT)
+    monday, tuesday, wednesday = FIRST, SECOND, FIRST + timedelta(days=2)
+    pairs = []
+    for key, day in (("201", monday), ("202", tuesday)):
+        pairs.append(
+            await add_joint_lesson(
+                db_session,
+                seed,
+                assignment_b,
+                version,
+                stable_key=key,
+                school_date=day,
+                start=datetime.combine(day, time(8), tzinfo=UTC),
+            )
+        )
+    (_present, absent_b), absent_both = pairs
+    for lesson in (*pairs[0], *pairs[1]):
+        lesson.teaching_unit_key = f"J:{group.id}"
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await db_session.commit()
+    now = datetime.combine(wednesday + timedelta(days=1), time(12), tzinfo=UTC)
+    # Class B misses the first lesson; the teacher misses the second one.
+    await _log(db_session, seed, absent_b, "OCCURRENCE", now_utc=now, absent_class_ids=[class_b.id])
+    await _log(db_session, seed, absent_both[0], "OCCURRENCE", now_utc=now)
+    seed.year.preferred_end_date = date(2027, 6, 30)
+    seed.room.capacity = 60
+    slots = [
+        models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=day.weekday(),
+            start_time=time(9),
+            end_time=time(9, 50),
+        )
+        for day in (monday, tuesday, wednesday)
+    ]
+    db_session.add_all(slots)
+    await db_session.flush()
+    slot = slots[-1]
+    log_id = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(SchedulerLessonLogV1.lesson_id == absent_both[0].id)
+    )
+    for revision, class_id in enumerate((seed.class_.id, class_b.id), start=1):
+        db_session.add(
+            models.OperationalScheduleBlock(
+                organization_id=organization_id,
+                origin_kind=models.OperationalBlockOrigin.V1,
+                source_occurrence_revision=revision,
+                source_v1_lesson_log_id=log_id,
+                substitute_curricular_assignment_id=seed.assignment.id,
+                date=wednesday,
+                timeslot_id=slot.id,
+                room_id=None,
+                class_id=class_id,
+                teacher_id=seed.assignment.teacher_id,
+                subject_id=seed.assignment.subject_id,
+                status=models.OperationalBlockStatus.ACTIVE,
+                execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+            )
+        )
+    await _add_rule(
+        db_session,
+        organization_id,
+        [{"teacher_id": seed.assignment.teacher_id}],
+        kind="TEACHER_HOURS",
+        params={"max_minutes": 600},
+    )
+    settings = await db_session.scalar(
+        select(models.OrganizationGridSettings).where(
+            models.OrganizationGridSettings.organization_id == organization_id
+        )
+    )
+    if settings is None:
+        settings = models.OrganizationGridSettings(organization_id=organization_id)
+        db_session.add(settings)
+    settings.class_max_week_minutes = 900
+    await db_session.commit()
+    block = 50
+
+    rules = (await _load(db_session, seed, now=now)).snapshot.school_rules
+
+    week = [limit for limit in rules.teacher_limits if wednesday in limit.days]
+    assert [limit.max_minutes for limit in week] == [600 - 50 - block]
+    assert rules.class_hours.given == (
+        (seed.class_.id, *iso_week_of(monday), 50 + block),
+        (class_b.id, *iso_week_of(monday), block),
+    )
+
+
+@pytest.mark.parametrize(("maximum", "moved"), [(100, 1), (50, 0)])
+async def test_a_day_swap_counts_the_lessons_already_given_in_the_target_week(
+    db_session, maximum, moved
+):
+    seed = await _school(db_session, f"swap_given_{maximum}", module_minutes=300)
+    version = await add_version(db_session, seed, approved_at=NOW)
+    given, later = FIRST, FIRST + timedelta(days=7)
+    await _publish(db_session, seed, version, {"101": (given, 0), "102": (later, 1)})
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await db_session.commit()
+    now = datetime.combine(given, time(12), tzinfo=UTC)
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == seed.organization.id,
+            SchedulerLessonV1.stable_key == "101",
+        )
+    )
+    await _log(db_session, seed, lesson, "COMPLETED", now_utc=now)
+    await db_session.commit()
+    teacher = [{"teacher_id": seed.assignment.teacher_id}]
+    await _add_rule(
+        db_session,
+        seed.organization.id,
+        teacher,
+        kind="TEACHER_HOURS",
+        params={"max_minutes": maximum},
+    )
+    await _add_rule(db_session, seed.organization.id, teacher, **_swap(later, SECOND))
+
+    snapshot = (await _load(db_session, seed, now=now)).snapshot
+
+    assert len(snapshot.relocated_from) == moved
+
+
+@pytest.mark.parametrize("where", ["own", "source"])
+async def test_an_absent_lesson_does_not_fill_the_substitute_week(db_session, where):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix=f"_absent_{where}"
+    )
+    organization_id = seed.organization.id
+    start = lesson.starts_at + timedelta(days=1)
+    minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
+
+    async def add(of_version):
+        added = await add_lesson(
+            db_session,
+            seed,
+            of_version,
+            stable_key="ill",
+            school_date=lesson.school_date + timedelta(days=1),
+            start=start,
+            end=start + timedelta(minutes=minutes),
+            assignment_id=assignment.id,
+        )
+        db_session.add(
+            SchedulerLessonSliceV1(
+                organization_id=organization_id,
+                school_year_id=seed.year.id,
+                lesson_id=added.id,
+                module_id=await db_session.scalar(
+                    select(CurricularRequirement.module_id).where(
+                        CurricularRequirement.assignment_id == assignment.id
+                    )
+                ),
+                offset_minutes=0,
+                minutes=minutes,
+            )
+        )
+        return added
+
+    ill = await add(version)
+    await db_session.flush()
+    await _log(db_session, seed, ill, "OCCURRENCE", now_utc=start + timedelta(days=1))
+    if where == "source":
+        # The absence stayed on the lesson of the version this one came from.
+        old = await add_version(db_session, seed, status="SUPERSEDED", digest="b" * 64)
+        source = await add(old)
+        await db_session.flush()
+        ill.source_lesson_id = source.id
+        log = await db_session.scalar(
+            select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == ill.id)
+        )
+        log.lesson_id = source.id
+    await _add_rule(
+        db_session,
+        organization_id,
+        [{"teacher_id": teacher.id}],
+        kind="TEACHER_HOURS",
+        params={"max_minutes": minutes},
+    )
+
+    _, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+
+    assert "school_rule" not in {row["code"] for row in candidate["exclusions"]}
