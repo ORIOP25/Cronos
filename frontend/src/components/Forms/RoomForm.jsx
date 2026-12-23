@@ -5,7 +5,7 @@ import {
   CForm, CFormFeedback, CRow, CCol, CFormInput, CButton, CModalFooter, CFormSelect
 } from '@coreui/react'
 import { portugueseValidityProps } from '../../utils/formValidity'
-import { useBuildings, useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
+import { useBuildings, useCourses, useCreateRoomType, useRoomTypes } from '../../features/catalog/data'
 import RoomTypesModal from '../RoomTypesModal'
 import { getRoomTypeErrorMessage, ROOM_TYPE_NAME_MESSAGE } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
@@ -14,6 +14,7 @@ import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } fro
 const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
   const { data: roomTypes = [], isLoading: roomTypesLoading, isError: roomTypesError, refetch } = useRoomTypes()
   const { data: buildings = [] } = useBuildings()
+  const { data: courses = [] } = useCourses()
   const multiBuilding = buildings.length >= 2
   const createType = useCreateRoomType()
   const attemptScope = useAttemptScope()
@@ -57,6 +58,8 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     name: initialData?.name || '',
     room_type_id: initialData?.room_type?.id ?? initialData?.room_type_id ?? '',
     capacity: initialData?.capacity || 30,
+    computers: initialData?.computers ?? 0,
+    course_ids: initialData?.course_ids ?? [],
     external_code: initialData?.external_code ?? '',
     building_id: initialData?.building_id ?? '',
   }))
@@ -71,7 +74,14 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
     setError('')
     setFormData(prev => ({
       ...prev,
-      [name]: name === 'capacity' && value !== '' ? Number(value) : value,
+      [name]: ['capacity', 'computers'].includes(name) && value !== '' ? Number(value) : value,
+    }))
+  }
+  const handleCoursesChange = (event) => {
+    setError('')
+    setFormData((previous) => ({
+      ...previous,
+      course_ids: Array.from(event.target.selectedOptions, (option) => Number(option.value)),
     }))
   }
 
@@ -91,6 +101,8 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       name,
       room_type_id: Number(selectedRoomTypeId),
       capacity: Number(formData.capacity),
+      computers: Number(formData.computers) || 0,
+      course_ids: formData.course_ids.map(Number),
       ...(multiBuilding ? { building_id: Number(selectedBuildingId) } : {}),
     })
   }
@@ -133,6 +145,36 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
             required
             {...portugueseValidityProps}
           />
+        </CCol>
+
+        <CCol md={4}>
+          <CFormInput
+            id="room-computers"
+            type="number"
+            label="Computadores"
+            name="computers"
+            value={formData.computers}
+            onChange={handleChange}
+            min="0"
+            step="1"
+            required
+            {...portugueseValidityProps}
+          />
+        </CCol>
+
+        <CCol md={12}>
+          <CFormSelect
+            id="room-courses"
+            label="Cursos com preferência nesta sala"
+            name="course_ids"
+            multiple
+            value={formData.course_ids.map(String)}
+            onChange={handleCoursesChange}
+          >
+            {courses.map((course) => (
+              <option key={course.id} value={course.id}>{course.name}</option>
+            ))}
+          </CFormSelect>
         </CCol>
 
         {multiBuilding && (

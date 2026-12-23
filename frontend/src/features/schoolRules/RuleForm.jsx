@@ -16,6 +16,7 @@ import {
   KINDS_WITH_TIMES,
   lostTarget,
   needsPeopleConfirmation,
+  ROOM_KINDS,
   ruleBody,
   validateForm,
   WEEKDAY_LABELS,
@@ -39,9 +40,11 @@ const WHEN_OPTIONS = [
 
 const FILTER_FROM = 9
 // A role margin or a block exception leaves no published lesson against it.
-const KINDS_WITH_AFFECTED_LESSONS = new Set(['UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'TEACHER_HOURS', 'TEACHER_DAYS'])
+const KINDS_WITH_AFFECTED_LESSONS = new Set(['UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'SUBJECT_WINDOW', 'TEACHER_HOURS', 'TEACHER_DAYS'])
 // Changing any of these changes who the rule reaches, so it has to be confirmed again.
-const PEOPLE_FIELDS = new Set(['teacherIds', 'classIds', 'classScope', 'subjectIds', 'buildingIds'])
+const PEOPLE_FIELDS = new Set([
+  'teacherIds', 'classIds', 'classScope', 'subjectIds', 'courseIds', 'roomIds', 'moduleId', 'buildingIds',
+])
 const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
 
 /** Active records by name, plus those the edited rule already has, so editing keeps them. */
@@ -217,6 +220,8 @@ export default function RuleForm({
   teachers = {},
   classes = {},
   subjects = {},
+  courses = {},
+  rooms = {},
   buildings = {},
   onSaved,
   onCancel,
@@ -247,7 +252,12 @@ export default function RuleForm({
   const set = (field) => (value) => {
     setSaveError('')
     if (PEOPLE_FIELDS.has(field)) setConfirmed(false)
-    setForm((current) => ({ ...current, [field]: value }))
+    setForm((current) => {
+      const next = { ...current, [field]: value }
+      if (field === 'subjectIds') next.moduleId = ''
+      if ((field === 'startTime' || field === 'endTime') && value) next.moduleId = ''
+      return next
+    })
   }
   const fromEvent = (field) => (event) => set(field)(event.target.value)
   // Switching type drops everything chosen for the other one.
@@ -287,6 +297,26 @@ export default function RuleForm({
   const list = (field, legend, records, kind) => (
     <CheckList legend={legend} list={records} items={options(records, editing, kind)} selected={form[field]} onChange={set(field)} disabled={busy} />
   )
+  const moveRoom = (roomId, direction) => {
+    const index = form.roomIds.indexOf(roomId)
+    const target = index + direction
+    if (index < 0 || target < 0 || target >= form.roomIds.length) return
+    const next = [...form.roomIds]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    set('roomIds')(next)
+  }
+  const roomName = (roomId) => options(rooms, editing, 'room').find((room) => room.id === roomId)?.name
+    ?? rule?.targets?.find((target) => target.kind === 'room' && target.id === roomId)?.name
+    ?? String(roomId)
+  const selectedSubject = form.subjectIds.length === 1
+    ? subjects.data?.find((subject) => subject.id === form.subjectIds[0])
+    : null
+  const storedModule = rule?.targets?.find((target) => target.kind === 'module' && String(target.id) === String(form.moduleId))
+  const subjectModules = selectedSubject?.modules ?? []
+  const moduleChoices = storedModule && !subjectModules.some((module) => module.id === storedModule.id)
+    ? [storedModule, ...subjectModules]
+    : subjectModules
+  const showModule = form.kind === 'NO_LESSONS' && form.subjectIds.length === 1 && !form.startTime && !form.endTime
   const classScope = (
     <>
       <CRow className="mt-3">
@@ -369,9 +399,89 @@ export default function RuleForm({
       {form.kind === 'NO_LESSONS' && (
         <>
           {list('subjectIds', 'Disciplinas', subjects, 'subject')}
+          {showModule && (
+            <CRow className="g-3 mt-0">
+              <CCol sm={6} md={4}>
+                <CFormSelect
+                  id={`${id}-module`}
+                  label="Módulo"
+                  value={form.moduleId}
+                  disabled={busy}
+                  onChange={fromEvent('moduleId')}
+                >
+                  <option value="">Todos os módulos</option>
+                  {moduleChoices.map((module) => <option key={module.id} value={module.id}>{module.name}</option>)}
+                </CFormSelect>
+              </CCol>
+            </CRow>
+          )}
           {classScope}
           {list('teacherIds', 'Professores (nenhum marcado: todos)', teachers, 'teacher')}
           {buildingList}
+        </>
+      )}
+
+      {form.kind === 'SUBJECT_WINDOW' && (
+        <>
+          {list('subjectIds', 'Disciplinas', subjects, 'subject')}
+          {classScope}
+          {buildingList}
+        </>
+      )}
+
+      {form.kind === 'MAX_SIMULTANEOUS' && list('subjectIds', 'Disciplinas', subjects, 'subject')}
+
+      {ROOM_KINDS.has(form.kind) && (
+        <>
+          {list('roomIds', 'Salas', rooms, 'room')}
+          {form.kind === 'ROOM_PREFERRED' && form.roomIds.length > 0 && (
+            <div className="mt-2">
+              <p className="small fw-semibold mb-1">Ordem de preferência</p>
+              <ol className="list-group mb-0">
+                {form.roomIds.map((roomId, index) => (
+                  <li key={roomId} className="list-group-item d-flex align-items-center justify-content-between gap-2 px-0">
+                    <span>{roomName(roomId)}</span>
+                    <span className="d-flex gap-1">
+                      <CButton
+                        type="button"
+                        color="secondary"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || index === 0}
+                        aria-label={`Subir ${roomName(roomId)}`}
+                        onClick={() => moveRoom(roomId, -1)}
+                      >
+                        Subir
+                      </CButton>
+                      <CButton
+                        type="button"
+                        color="secondary"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || index === form.roomIds.length - 1}
+                        aria-label={`Descer ${roomName(roomId)}`}
+                        onClick={() => moveRoom(roomId, 1)}
+                      >
+                        Descer
+                      </CButton>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+          {list('teacherIds', 'Professores', teachers, 'teacher')}
+          {list('subjectIds', 'Disciplinas', subjects, 'subject')}
+          {list('courseIds', 'Cursos', courses, 'course')}
+          {classScope}
+        </>
+      )}
+
+      {form.kind === 'ROOM_EXCEPTION' && (
+        <>
+          {list('teacherIds', 'Professores', teachers, 'teacher')}
+          {list('subjectIds', 'Disciplinas', subjects, 'subject')}
+          {classScope}
         </>
       )}
 
@@ -440,7 +550,33 @@ export default function RuleForm({
       <LimitFields form={form} set={set} disabled={busy} />
       <FieldError message={shown.params} />
 
-      {form.kind && form.kind !== 'SWAP_DAY' && (
+      {form.kind === 'SUBJECT_WINDOW' && (
+        <>
+          <CheckList
+            legend="Dias da semana"
+            items={WEEKDAY_LABELS.map((name, weekday) => ({ id: weekday, name }))}
+            selected={form.weekdays}
+            onChange={set('weekdays')}
+            disabled={busy}
+          />
+          <CRow className="g-3 mt-0">
+            <CCol sm={6} md={3}>
+              <TimeField id={`${id}-start`} label="Hora de início" value={form.startTime} disabled={busy} onChange={set('startTime')} />
+            </CCol>
+            <CCol sm={6} md={3}>
+              <TimeField id={`${id}-end`} label="Hora de fim" value={form.endTime} disabled={busy} onChange={set('endTime')} />
+            </CCol>
+          </CRow>
+          <FieldError message={shown.time} />
+          <CRow className="g-3 mt-0">
+            <DateField label="Desde" value={form.startsOn} disabled={busy} onChange={set('startsOn')} />
+            <DateField label="Até" value={form.endsOn} disabled={busy} onChange={set('endsOn')} />
+          </CRow>
+          <FieldError message={shown.when} />
+        </>
+      )}
+
+      {form.kind && form.kind !== 'SWAP_DAY' && form.kind !== 'SUBJECT_WINDOW' && (
         <>
           <CRow className="g-3 mt-0">
             <CCol md={4}>

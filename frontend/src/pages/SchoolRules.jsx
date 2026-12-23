@@ -7,7 +7,7 @@ import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
 import PageHeader from '../components/PageHeader'
 import StatePanel from '../components/StatePanel'
-import { useBuildings, useClasses, useSubjects } from '../features/catalog/data'
+import { useBuildings, useClasses, useCourses, useRooms, useSubjects } from '../features/catalog/data'
 import { useMembers, useTeachers } from '../features/members/data'
 import { useDeleteRule, useSchoolRules, useSetRuleStatus } from '../features/schoolRules/data'
 import { getRuleErrorMessage } from '../features/schoolRules/errors'
@@ -41,6 +41,8 @@ const SchoolRules = () => {
   const members = useMembers()
   const classes = useClasses()
   const subjects = useSubjects()
+  const courses = useCourses()
+  const rooms = useRooms()
   const buildings = useBuildings()
   const setStatus = useSetRuleStatus()
   const remove = useDeleteRule()
@@ -186,6 +188,8 @@ const SchoolRules = () => {
               teachers={teaching}
               classes={classes}
               subjects={subjects}
+              courses={courses}
+              rooms={rooms}
               buildings={buildings}
               onSaved={() => setEditor(null)}
               onCancel={() => setEditor(null)}

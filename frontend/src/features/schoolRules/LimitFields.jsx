@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { Link } from 'react-router-dom'
 import { CCol, CFormCheck, CFormInput, CFormSelect, CRow } from '@coreui/react'
-import { HOURS_MODES } from './ruleModel'
+import { HOURS_MODES, ROOM_KINDS } from './ruleModel'
 
 const DAY_OPTIONS = [1, 2, 3, 4, 5]
 const BLOCK_FIELDS = [
@@ -14,6 +14,13 @@ const BLOCK_FIELDS = [
 const HOURS_INPUT = { type: 'text', inputMode: 'numeric', step: undefined, min: undefined }
 
 const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
+
+const ROOM_NOTES = {
+  ROOM_REQUIRED: 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.',
+  ROOM_PREFERRED: 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.',
+  ROOM_RESERVED: 'Ninguém mais pode usar estas salas, mesmo quando estão livres.',
+  ROOM_FORBIDDEN: 'Estas salas não podem ser usadas por quem a regra indica.',
+}
 
 /** The values of the rules that set a limit or an exception; who they reach is asked in RuleForm. */
 export default function LimitFields({ form, set, disabled }) {
@@ -86,6 +93,30 @@ export default function LimitFields({ form, set, disabled }) {
             Ver a margem geral em Configuração, «Cargos e reuniões» (abre num novo separador)
           </Link>
         </Note>
+      </>
+    )
+  }
+  if (form.kind === 'MAX_SIMULTANEOUS') {
+    return (
+      <CRow className="g-3 mt-0">
+        {number('maxTeachers', 'Professores ao mesmo tempo, no máximo', { max: '50' })}
+      </CRow>
+    )
+  }
+  if (ROOM_KINDS.has(form.kind)) {
+    return (
+      <>
+        {check('technologicalOnly', 'Só disciplinas tecnológicas da turma')}
+        <Note>{ROOM_NOTES[form.kind]}</Note>
+      </>
+    )
+  }
+  if (form.kind === 'ROOM_EXCEPTION') {
+    return (
+      <>
+        {check('otherRooms', 'Pode usar outras salas')}
+        {check('withoutComputers', 'Não precisa de computadores')}
+        <Note>Esta exceção permite outras salas ou dispensa computadores nas datas da regra.</Note>
       </>
     )
   }

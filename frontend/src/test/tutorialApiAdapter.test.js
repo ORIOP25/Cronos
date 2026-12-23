@@ -330,3 +330,18 @@ describe('tutorial adapter subject blocks', () => {
     ])
   })
 })
+
+describe('tutorial adapter room fields', () => {
+  it('keeps the computers and preferred courses of a room', async () => {
+    const runtime = makeRuntime('rooms')
+    expect((await runtime.request('/rooms/')).data[0]).toMatchObject({ computers: 0, course_ids: [] })
+
+    const updated = await runtime.request('/rooms/1', {
+      method: 'patch',
+      data: JSON.stringify({ computers: 12, course_ids: [1] }),
+    })
+    expect(updated.data).toMatchObject({ computers: 12, course_ids: [1] })
+    expect((await runtime.request('/rooms/1')).data).toMatchObject({ computers: 12, course_ids: [1] })
+    expect((await runtime.request('/rooms/')).data[0]).toMatchObject({ computers: 12, course_ids: [1] })
+  })
+})

@@ -14,11 +14,16 @@ const TEACHERS = [
 const LISTS = {
   teachers: { data: TEACHERS },
   classes: { data: [{ id: 10, name: '10.º A' }, { id: 11, name: '10.º B' }] },
-  subjects: { data: [{ id: 20, name: 'Matemática' }] },
+  subjects: { data: [
+    { id: 20, name: 'Matemática', modules: [{ id: 200, name: 'Módulo de Matemática' }] },
+    { id: 21, name: 'Programação', modules: [{ id: 210, name: 'Módulo de Programação' }] },
+  ] },
   buildings: { data: [
     { id: 30, name: 'Sede', has_own_grid: true },
     { id: 31, name: 'Polo', has_own_grid: false },
   ] },
+  rooms: { data: [{ id: 40, name: 'Sala 1' }, { id: 41, name: 'Sala 2' }] },
+  courses: { data: [{ id: 50, name: 'Curso A' }, { id: 51, name: 'Curso B' }] },
 }
 const PREVIEW = { sentence: 'Ana Silva não está disponível em todos os dias', affected_lessons: 0, conflicts: [] }
 
@@ -422,7 +427,7 @@ describe('RuleForm never widens a rule in silence', () => {
 describe('RuleForm editing and copying', () => {
   it('previews with the rule id, keeps an off rule off and the hours as typed', async () => {
     const api = setupApi()
-    renderForm({ rule: stored({ status: 'OFF', effective_status: 'OFF', start_time: '09:00:00', end_time: '10:00:00' }) })
+    renderForm({ rule: stored({ status: 'OFF', effective_status: 'OFF', start_time: '09:00', end_time: '10:00' }) })
     // Earlier renders can still deliver their preview here: look for the one of this off rule.
     await waitFor(() => expect(api.previews).toContainEqual(expect.objectContaining({ rule_id: 7, status: 'OFF' })))
     submit()
@@ -691,5 +696,394 @@ describe('RuleForm limit and exception types', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
     expect(screen.getByText('Indique um número inteiro de horas, maior que 0.')).toBeInTheDocument()
     expect(api.writes).toHaveLength(0)
+  })
+})
+
+describe('RuleForm subject rules (Phase 4 S15)', () => {
+  it('asks a subject window for weekdays, required hours and optional dates with no "Quando"', () => {
+    setupApi()
+    renderForm()
+    choose('Tipo de regra', 'SUBJECT_WINDOW')
+
+    expect(screen.getByRole('group', { name: 'Disciplinas' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Em que turmas')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Edifícios (nenhum marcado: todos)' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Dias da semana' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Hora de início')).toBeInTheDocument()
+    expect(screen.getByLabelText('Hora de fim')).toBeInTheDocument()
+    expect(screen.getByLabelText('Desde')).toBeInTheDocument()
+    expect(screen.getByLabelText('Até')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Quando')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Módulo')).not.toBeInTheDocument()
+  })
+
+  it('sends a subject window with classes, building, weekdays, hours and a date range', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'SUBJECT_WINDOW')
+    check('Matemática')
+    choose('Em que turmas', 'ONLY')
+    check('10.º A')
+    check('Sede')
+    check('Segunda-feira')
+    check('Quarta-feira')
+    type('Hora de início', '09:00')
+    type('Hora de fim', '10:00')
+    type('Desde', '09/09/2030')
+    type('Até', '18/09/2030')
+    save()
+
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'SUBJECT_WINDOW',
+      starts_on: '2030-09-09',
+      ends_on: '2030-09-18',
+      weekdays: [0, 2],
+      start_time: '09:00',
+      end_time: '10:00',
+      targets: [
+        { kind: 'subject', id: 20, role: 'INCLUDE' },
+        { kind: 'class', id: 10, role: 'INCLUDE' },
+        { kind: 'building', id: 30, role: 'INCLUDE' },
+      ],
+    })
+  })
+
+  it('requires both hours in a subject window and counts the published lessons it affects', async () => {
+    const api = setupApi(() => HttpResponse.json({ ...PREVIEW, affected_lessons: 2 }))
+    renderForm()
+    choose('Tipo de regra', 'SUBJECT_WINDOW')
+    check('Matemática')
+    save()
+    expect(screen.getByText('Indique a hora de início e de fim, por esta ordem.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+
+    type('Hora de início', '09:00')
+    type('Hora de fim', '10:00')
+    expect(await screen.findByText('2 aulas publicadas ficam contra esta regra. Nada muda até atualizar o horário.')).toBeInTheDocument()
+    expect(api.previews.at(-1)).toMatchObject({ kind: 'SUBJECT_WINDOW', start_time: '09:00', end_time: '10:00' })
+  })
+
+  it('offers a module only with one subject and no hours, and clears it when the subject changes', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'NO_LESSONS')
+    check('Matemática')
+    expect(screen.getByLabelText('Módulo')).toHaveValue('')
+    choose('Módulo', '200')
+
+    check('Programação')
+    expect(screen.queryByLabelText('Módulo')).not.toBeInTheDocument()
+    check('Matemática')
+    expect(screen.getByLabelText('Módulo')).toHaveValue('')
+    choose('Módulo', '210')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0].targets).toEqual([
+      { kind: 'subject', id: 21, role: 'INCLUDE' },
+      { kind: 'module', id: 210, role: 'INCLUDE' },
+    ])
+  })
+
+  it('hides and clears the module when hours are filled and sends a chosen module otherwise', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'NO_LESSONS')
+    check('Matemática')
+    choose('Módulo', '200')
+    type('Hora de início', '09:00')
+    expect(screen.queryByLabelText('Módulo')).not.toBeInTheDocument()
+    type('Hora de início', '')
+    expect(screen.getByLabelText('Módulo')).toHaveValue('')
+    choose('Módulo', '200')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toMatchObject({
+      kind: 'NO_LESSONS',
+      targets: [
+        { kind: 'subject', id: 20, role: 'INCLUDE' },
+        { kind: 'module', id: 200, role: 'INCLUDE' },
+      ],
+    })
+  })
+
+  it('sends the maximum teachers at the same time and validates the range', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'MAX_SIMULTANEOUS')
+    expect(screen.getByLabelText('Professores ao mesmo tempo, no máximo')).toHaveAttribute('min', '1')
+    expect(screen.getByLabelText('Professores ao mesmo tempo, no máximo')).toHaveAttribute('max', '50')
+    check('Matemática')
+    check('Programação')
+    type('Professores ao mesmo tempo, no máximo', '51')
+    save()
+    expect(screen.getByText('Indique um número inteiro de professores, entre 1 e 50.')).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+
+    type('Professores ao mesmo tempo, no máximo', '2')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'MAX_SIMULTANEOUS',
+      params: { max_teachers: 2 },
+      targets: [
+        { kind: 'subject', id: 20, role: 'INCLUDE' },
+        { kind: 'subject', id: 21, role: 'INCLUDE' },
+      ],
+    })
+  })
+})
+
+describe('RuleForm room kinds (Phase 4 S15)', () => {
+  const ROOM_KINDS = [
+    ['ROOM_REQUIRED', 'Sala obrigatória', 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.'],
+    ['ROOM_PREFERRED', 'Sala preferida', 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.'],
+    ['ROOM_RESERVED', 'Sala reservada', 'Ninguém mais pode usar estas salas, mesmo quando estão livres.'],
+    ['ROOM_FORBIDDEN', 'Sala proibida', 'Estas salas não podem ser usadas por quem a regra indica.'],
+  ]
+
+  it.each(ROOM_KINDS)('%s asks rooms, who, technological subjects and dates', (kind, label, help) => {
+    setupApi()
+    renderForm()
+    expect(screen.getByRole('option', { name: label })).toBeInTheDocument()
+    choose('Tipo de regra', kind)
+
+    expect(screen.getByRole('group', { name: 'Salas' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Professores' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Disciplinas' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Cursos' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Em que turmas')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Só disciplinas tecnológicas da turma' })).toBeInTheDocument()
+    expect(screen.getByText(help)).toBeInTheDocument()
+    expect(screen.getByLabelText('Quando')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Hora de início')).not.toBeInTheDocument()
+  })
+
+  it('sends a required room with audience, excepted class, technological flag and dates', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_REQUIRED')
+    check('Sala 1')
+    check('Ana Silva')
+    check('Matemática')
+    check('Curso A')
+    choose('Em que turmas', 'EXCEPT')
+    check('10.º A')
+    check('Só disciplinas tecnológicas da turma')
+    choose('Quando', 'range')
+    type('Desde', '09/09/2030')
+    type('Até', '18/09/2030')
+    save()
+
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'ROOM_REQUIRED',
+      starts_on: '2030-09-09',
+      ends_on: '2030-09-18',
+      params: { technological_only: true },
+      targets: [
+        { kind: 'room', id: 40, role: 'INCLUDE' },
+        { kind: 'teacher', id: 1, role: 'INCLUDE' },
+        { kind: 'subject', id: 20, role: 'INCLUDE' },
+        { kind: 'course', id: 50, role: 'INCLUDE' },
+        { kind: 'class', id: 10, role: 'EXCEPT' },
+      ],
+    })
+  })
+
+  it('orders preferred rooms with named Subir and Descer buttons', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_PREFERRED')
+    check('Rui Costa')
+    check('Sala 2')
+    check('Sala 1')
+    expect(screen.getByRole('button', { name: 'Subir Sala 2' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Subir Sala 1' }))
+    expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Descer Sala 1' })).toBeEnabled()
+    save()
+
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'ROOM_PREFERRED',
+      strength: 'PREFERENCE',
+      params: { room_order: [40, 41] },
+      targets: [
+        { kind: 'room', id: 40, role: 'INCLUDE' },
+        { kind: 'room', id: 41, role: 'INCLUDE' },
+        { kind: 'teacher', id: 2, role: 'INCLUDE' },
+      ],
+    })
+  })
+
+  it('lets a forbidden room apply to nobody else with only the rooms', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_FORBIDDEN')
+    check('Sala 2')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'ROOM_FORBIDDEN',
+      targets: [{ kind: 'room', id: 41, role: 'INCLUDE' }],
+    })
+  })
+
+  it('explains missing rooms and missing audience for a required room', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_REQUIRED')
+    save()
+    expect(screen.getByText('Escolha pelo menos uma sala.')).toBeInTheDocument()
+    check('Sala 1')
+    save()
+    expect(screen.getByText('Escolha pelo menos um professor, disciplina, turma ou curso.')).toBeInTheDocument()
+    check('Ana Silva')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+  })
+
+  it('asks for who and at least one choice in a room exception, then sends dates and flags', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_EXCEPTION')
+    expect(screen.queryByRole('group', { name: 'Salas' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Cursos' })).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Professores' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Disciplinas' })).toBeInTheDocument()
+    expect(screen.getByText('Esta exceção permite outras salas ou dispensa computadores nas datas da regra.')).toBeInTheDocument()
+
+    save()
+    expect(screen.getByText('Escolha pelo menos um professor, disciplina ou turma.')).toBeInTheDocument()
+    check('Ana Silva')
+    save()
+    expect(screen.getByText('Marque "Pode usar outras salas" ou "Não precisa de computadores".')).toBeInTheDocument()
+    check('Pode usar outras salas')
+    choose('Quando', 'dates')
+    type('Data 1', '09/09/2030')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0].params).toEqual({ other_rooms: true })
+  })
+
+  it('sends a room exception with flags and dates', async () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_EXCEPTION')
+    check('Ana Silva')
+    choose('Em que turmas', 'EXCEPT')
+    check('10.º A')
+    check('Pode usar outras salas')
+    check('Não precisa de computadores')
+    choose('Quando', 'dates')
+    type('Data 1', '09/09/2030')
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual({
+      ...BASE,
+      kind: 'ROOM_EXCEPTION',
+      dates: ['2030-09-09'],
+      params: { other_rooms: true, without_computers: true },
+      targets: [
+        { kind: 'teacher', id: 1, role: 'INCLUDE' },
+        { kind: 'class', id: 10, role: 'EXCEPT' },
+      ],
+    })
+  })
+})
+
+describe('RuleForm stored new kinds round trip (Phase 4 S15)', () => {
+  const CASES = [
+    {
+      kind: 'SUBJECT_WINDOW',
+      fields: { starts_on: '2030-09-09', ends_on: '2030-09-18', weekdays: [0, 2], start_time: '09:00', end_time: '10:00' },
+      params: {},
+      targets: [target('subject', 20), target('class', 10), target('building', 30)],
+    },
+    {
+      kind: 'NO_LESSONS',
+      fields: {},
+      params: {},
+      targets: [target('subject', 20), target('module', 200), target('class', 11)],
+    },
+    {
+      kind: 'MAX_SIMULTANEOUS',
+      fields: { dates: ['2030-09-09'] },
+      params: { max_teachers: 3 },
+      targets: [target('subject', 20), target('subject', 21)],
+    },
+    {
+      kind: 'ROOM_REQUIRED',
+      fields: {},
+      params: { technological_only: true },
+      targets: [
+        target('room', 40), teacher(), target('subject', 20), target('course', 50), target('class', 10, { role: 'EXCEPT' }),
+      ],
+    },
+    {
+      kind: 'ROOM_PREFERRED',
+      fields: {},
+      params: { room_order: [41, 40] },
+      targets: [target('room', 41), target('room', 40), teacher()],
+    },
+    {
+      kind: 'ROOM_RESERVED',
+      fields: { dates: ['2030-09-09'] },
+      params: {},
+      targets: [target('room', 40), target('class', 10)],
+    },
+    {
+      kind: 'ROOM_FORBIDDEN',
+      fields: {},
+      params: {},
+      targets: [target('room', 41)],
+    },
+    {
+      kind: 'ROOM_EXCEPTION',
+      fields: {},
+      params: { other_rooms: true, without_computers: true },
+      targets: [teacher(), target('class', 10, { role: 'EXCEPT' })],
+    },
+  ]
+
+  const expected = ({ kind, fields, params, targets }) => ({
+    ...BASE,
+    kind,
+    ...fields,
+    params,
+    targets: targets.map(({ kind: targetKind, id, role }) => ({ kind: targetKind, id, role })),
+    ...(kind === 'ROOM_PREFERRED' ? { strength: 'PREFERENCE' } : {}),
+  })
+  const ruleFor = ({ kind, fields, params, targets }) => stored({
+    kind,
+    ...fields,
+    params,
+    targets,
+    target_count: targets.length,
+    sentence: 'Frase',
+    state: 'IN_FORCE',
+  })
+
+  it.each(CASES.map((item) => [item.kind, item]))('edits a stored %s without changing it', async (_, item) => {
+    const api = setupApi()
+    renderForm({ rule: ruleFor(item) })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(expected(item))
+  })
+
+  it.each(CASES.map((item) => [item.kind, item]))('copies a stored %s', async (_, item) => {
+    const api = setupApi()
+    renderForm({ rule: ruleFor(item), isCopy: true })
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(expected(item))
   })
 })

@@ -385,13 +385,20 @@ function applyRoomUpdate(next, action) {
   const data = action.data ?? action
   const name = String(data.name ?? room.name).trim()
   const capacity = Number(data.capacity ?? room.capacity)
+  const computers = data.computers == null ? room.computers ?? 0 : Number(data.computers)
   let type = room.type
   if (data.room_type_id != null) {
     const roomType = requireEntity(next.roomTypes, data.room_type_id, 'O tipo de sala')
     type = scenarioRoomTypeValue(roomType.name)
   }
   if (!name || !Number.isInteger(capacity) || capacity < 1) throw new TutorialScenarioError('Os dados da sala são inválidos.')
-  Object.assign(room, { name, capacity, type })
+  if (!Number.isInteger(computers) || computers < 0) throw new TutorialScenarioError('Os computadores da sala são inválidos.')
+  let courseIds = room.courseIds ?? []
+  if (data.course_ids != null) {
+    if (!Array.isArray(data.course_ids)) throw new TutorialScenarioError('Os cursos da sala devem ser um array.')
+    courseIds = [...new Set(data.course_ids.map((courseId) => requireEntity(next.courses, courseId, 'O curso').id))]
+  }
+  Object.assign(room, { name, capacity, type, computers, courseIds })
   applyExternalCode(room, data)
 }
 
@@ -556,7 +563,17 @@ export function createTutorialApiSnapshot(scenario) {
     lock_version: 1,
     actions: { can_edit: true, can_remove: false, can_resend_invite: false, can_retry_sync: false, can_restore: false },
   }))
-  const rooms = scenario.rooms.map((room) => ({ id: numericId(scenario.rooms, room.id), name: room.name, external_code: room.externalCode ?? null, room_type: roomTypeReference(scenario, room.type), capacity: room.capacity }))
+  const rooms = scenario.rooms.map((room) => ({
+    id: numericId(scenario.rooms, room.id),
+    name: room.name,
+    external_code: room.externalCode ?? null,
+    room_type: roomTypeReference(scenario, room.type),
+    capacity: room.capacity,
+    computers: room.computers ?? 0,
+    course_ids: (room.courseIds ?? [])
+      .map((courseId) => numericId(scenario.courses, courseId))
+      .filter(Number.isInteger),
+  }))
   const roomTypes = scenario.roomTypes.map((roomType) => ({
     ...roomTypeReference(scenario, roomType.name),
     room_count: scenario.rooms.filter((room) => roomTypeReference(scenario, room.type).id === numericId(scenario.roomTypes, roomType.id)).length,
