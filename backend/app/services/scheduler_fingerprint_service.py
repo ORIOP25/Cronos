@@ -430,6 +430,7 @@ class SchedulerFingerprintService:
                         models.Subject.block_single_shift,
                         models.Subject.is_concentrated,
                         models.Subject.requires_computers,
+                        models.Subject.is_technological,
                     ).where(
                         models.Subject.organization_id == organization_id,
                         models.Subject.is_archived.is_(False),
@@ -934,6 +935,10 @@ class SchedulerFingerprintService:
             else grid_settings.role_margin_percent
         )
 
+        school_rules = await load_school_rules(self._db, organization_id)
+        technological_room_rule = any(
+            rule.params.get("technological_only") for rule in school_rules
+        )
         snapshot = {
             "organization_id": organization_id,
             "school_year_id": school_year_id,
@@ -1037,6 +1042,11 @@ class SchedulerFingerprintService:
                     "room_type_id": row.room_type_id,
                     **_own_block_values(row),
                     **({"requires_computers": True} if row.requires_computers else {}),
+                    **(
+                        {"is_technological": True}
+                        if technological_room_rule and row.is_technological
+                        else {}
+                    ),
                 }
                 for row in sorted(subject_rows, key=lambda row: row.id)
             ],
@@ -1218,7 +1228,6 @@ class SchedulerFingerprintService:
                 ),
             )
 
-        school_rules = await load_school_rules(self._db, organization_id)
         if school_rules:
             snapshot["school_rules"] = sorted(
                 (_rule_input(rule) for rule in school_rules), key=repr

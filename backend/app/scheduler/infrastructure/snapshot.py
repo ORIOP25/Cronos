@@ -345,6 +345,7 @@ async def load_snapshot(
         for rule in school_rules
         if rule.kind
         in (
+            RuleKind.UNAVAILABLE,
             RuleKind.TEACHER_HOURS,
             RuleKind.TEACHER_DAYS,
             RuleKind.NO_LESSONS,

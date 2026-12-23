@@ -19,6 +19,7 @@ from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.diagnostics import diagnose_protected_availability
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules
+from app.scheduler.domain.school_rules import TargetKind, rule_sentence
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
@@ -338,6 +339,61 @@ async def test_a_rule_excludes_the_substitute(db_session, case):
 
     assert candidate["eligible"] is False
     assert {row["code"] for row in candidate["exclusions"]} == {"school_rule"}
+
+
+async def _teacher_display_name(db_session, teacher_id: int) -> str:
+    return await db_session.scalar(
+        select(models.OrganizationMembership.organization_display_name)
+        .join(
+            models.Teacher,
+            models.Teacher.organization_membership_id == models.OrganizationMembership.id,
+        )
+        .where(models.Teacher.id == teacher_id)
+    )
+
+
+@pytest.mark.parametrize("where", ["class", "building"])
+async def test_an_unavailability_limited_to_a_class_or_building_names_its_rule(db_session, where):
+    seed = await _school(db_session, f"unavailable_name_{where}")
+    organization_id = seed.organization.id
+    first = await _first_building(db_session, organization_id)
+    if where == "building":
+        second = await _add_building(db_session, organization_id, name="Sede", code="SD")
+        await _active_grid(db_session, organization_id, first.id, [(0, time(9), time(10))])
+        await _active_grid(db_session, organization_id, second.id, [(0, time(8, 30), time(9, 30))])
+        seed.class_.building_id = first.id
+    targets = [{"teacher_id": seed.assignment.teacher_id}]
+    if where == "class":
+        targets.append({"class_id": seed.class_.id})
+    else:
+        targets.append({"building_id": first.id})
+    rule = await _add_rule(db_session, organization_id, targets, dates=[FIRST])
+    await db_session.commit()
+
+    snapshot = (
+        await _load(
+            db_session,
+            seed,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now=datetime(2026, 9, 8, 12, tzinfo=UTC),
+        )
+    ).snapshot
+
+    loaded = next(
+        row for row in await load_school_rules(db_session, organization_id) if row.id == rule.id
+    )
+    names = {
+        (TargetKind.TEACHER, seed.assignment.teacher_id): await _teacher_display_name(
+            db_session, seed.assignment.teacher_id
+        ),
+        (TargetKind.CLASS, seed.class_.id): seed.class_.name,
+        (TargetKind.BUILDING, first.id): first.name,
+    }
+    expected = rule_sentence(loaded, names)
+    blocks = [row for row in snapshot.school_rules.assignment_blocks if row.rule_id == rule.id]
+    assert expected
+    assert blocks
+    assert {row.sentence for row in blocks} == {expected}
 
 
 async def test_a_teacher_who_swapped_into_the_day_is_offered_by_the_swapped_marks(db_session):

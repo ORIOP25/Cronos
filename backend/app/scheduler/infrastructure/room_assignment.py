@@ -32,6 +32,7 @@ from app.scheduler.domain.home_rooms import (
     is_justified_room_change,
     lexicographic_weights,
     room_choice_costs,
+    room_choice_rank,
 )
 from app.scheduler.domain.recovery import RecoveryPolicy
 from app.scheduler.domain.travel import rooms_in_current_building
@@ -78,11 +79,12 @@ def assign_rooms_by_period(
 
     ``baseline`` and ``policy`` are given only in recovery: they price leaving the
     published room, and a justified change costs nothing. Without a baseline the pass
-    returns the input when its result is lexicographically worse on (home-room misses,
-    avoidable changes), unless the input shares a room in one period: such an input is
-    repaired, not compared. With a baseline the guard does not apply: in recovery the
-    published room is the last cost, so it only breaks ties after avoidable changes (T09,
-    owner decision 2026-10-18).
+    returns the input when its result is lexicographically worse on (room-choice rank
+    when the snapshot has room choices, home-room misses, avoidable changes), unless
+    the input shares a room in one period: such an input is repaired, not compared.
+    With a baseline the guard does not apply: in recovery the published room is the
+    last cost, so it only breaks ties after avoidable changes (T09, owner decision
+    2026-10-18).
     """
     if (baseline is None) != (policy is None):
         raise ValueError("Published rooms need a baseline and a recovery policy together.")
@@ -155,13 +157,35 @@ def _shares_a_room(candidate: CandidateSchedule) -> bool:
 def _worse_room_plan(
     snapshot: PlanningSnapshot, result: CandidateSchedule, reference: CandidateSchedule
 ) -> bool:
-    """True when ``result`` has more home-room misses, or as many and more avoidable changes."""
-    result_key = (home_room_misses(snapshot, result), avoidable_room_changes(snapshot, result))
-    reference_key = (
-        home_room_misses(snapshot, reference),
-        avoidable_room_changes(snapshot, reference),
-    )
-    return result_key > reference_key
+    """True when ``result`` worsens the room-choice rank (with choices), misses or changes."""
+    rules = snapshot.school_rules
+    has_choices = rules is not None and bool(rules.room_choices)
+    homes = {row.class_id: row.room_id for row in snapshot.home_rooms}
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    protected_ids = {row.lesson_id for row in snapshot.protected_lessons}
+
+    def rank_total(candidate: CandidateSchedule) -> int:
+        if not has_choices or rules is None:
+            return 0
+        total = 0
+        for row in candidate.lessons:
+            if row.lesson_id in protected_ids:
+                continue
+            assignment = assignments.get(row.assignment_id)
+            if assignment is None:
+                continue
+            choice = rules.rooms_on(row.assignment_id, row.period.school_date)
+            total += room_choice_rank(homes, assignment.class_ids, row.room_id, choice)
+        return total
+
+    def key(candidate: CandidateSchedule) -> tuple[int, ...]:
+        tail = (
+            home_room_misses(snapshot, candidate),
+            avoidable_room_changes(snapshot, candidate),
+        )
+        return (rank_total(candidate), *tail) if has_choices else tail
+
+    return key(result) > key(reference)
 
 
 def _published_by_position(

@@ -1614,6 +1614,15 @@ def test_facts_count_for_a_limit_but_a_fact_only_excess_is_not_revalidated():
     gate.add(2, p2, fact=True)  # two facts overlap above maximum 1
     assert gate.refuses(assignments[2], p3) is False  # the excess is only facts elsewhere
 
+    wider, _ = _with_rules(snapshot, periods, _limit_rule(2))
+    wide_gate = SubjectGate.of(wider)
+    assert wide_gate is not None
+    wide_gate.add(1, p1, fact=True)
+    wide_gate.add(2, p2, fact=True)
+    wide_gate.add(3, p1, fact=True)  # three facts overlap above maximum 2
+    overlap = normalize_period(day(0), time(8, 30), time(9), TZ, building_id=B2)
+    assert wide_gate.refuses(assignments[3], overlap) is False
+
     facts = (
         _lesson(assignments[0], p1, 1, module_id=1),
         _lesson(assignments[1], p2, 2, module_id=2),

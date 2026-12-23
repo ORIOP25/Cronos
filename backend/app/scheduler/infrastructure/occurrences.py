@@ -1048,6 +1048,10 @@ def _substitute_room(
         if class_id in week_context.class_home_rooms
     }
     subject_is_normal = subject.room_type_id in week_context.normal_room_types
+    original_fits = original is not None and (
+        original.room_type_id == subject.room_type_id
+        or (subject_is_normal and original.id in home_ids)
+    )
     if not week_context.room_rules and not subject.requires_computers:
         # No room rule and no computers: keep the old room judgment unchanged (F4-R42).
         if original is None:
@@ -1082,6 +1086,7 @@ def _substitute_room(
         subject_is_normal=subject_is_normal,
     )
     eligible = eligibility.eligible_room_ids
+    ruled_rooms = frozenset(eligible | ({original.id} if original_fits else frozenset()))
     scope = RuleScope(
         timezone_name=week_context.timezone_name,
         dates=(lesson.school_date,),
@@ -1091,7 +1096,7 @@ def _substitute_room(
                 teacher_id,
                 subject.id,
                 tuple(class_ids),
-                frozenset(eligible),
+                ruled_rooms,
             ),
         ),
         building_on=partial(
@@ -1144,10 +1149,6 @@ def _substitute_room(
         for timeslot_id, room_id, source_log_id in week_context.lesson_blocks
         if timeslot_id == item["timeslot_id"]
         and (source_log_id is None or source_log_id not in excluded_logs)
-    )
-    original_fits = original is not None and (
-        original.room_type_id == subject.room_type_id
-        or (subject_is_normal and original.id in home_ids)
     )
     if (
         original_fits

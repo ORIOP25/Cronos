@@ -1982,3 +1982,156 @@ async def test_a_new_substitute_room_prefers_course_rooms_before_others(db_sessi
     assert block is not None
     assert block.room_id == course.id
     assert decided["status"] == "SUBSTITUTED"
+
+
+async def test_a_substitute_never_keeps_a_too_small_original_room_without_computers(db_session):
+    seed = await _school(db_session, suffix="_room_original_computers")
+    computer_room = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Computadores",
+        capacity=30,
+        computers=12,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    db_session.add(computer_room)
+    await db_session.flush()
+    await seed_published_baseline(db_session, seed)
+    seed.room.capacity = 10
+    seed.room.computers = 0
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    subject.requires_computers = True
+    await db_session.commit()
+    await _occurrence(db_session, seed, lesson)
+
+    item, candidate = await _substitute_room_candidate(db_session, seed, teacher.id)
+
+    assert candidate["eligible"] is True, candidate["exclusions"]
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block is not None
+    assert block.room_id == computer_room.id
+    assert block.room_id != lesson.room_id
+    assert decided["status"] == "SUBSTITUTED"
+
+
+async def test_a_substitute_never_keeps_a_too_small_original_room_reserved_for_another_class(
+    db_session,
+):
+    seed = await _school(db_session, suffix="_room_original_reserved")
+    other = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Alternativa",
+        capacity=30,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    other_class = models.Class(
+        organization_id=seed.organization.id,
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+    )
+    db_session.add_all((other, other_class))
+    await db_session.flush()
+    await seed_published_baseline(db_session, seed)
+    seed.room.capacity = 10
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_RESERVED",
+        rooms=(lesson.room_id,),
+        classes=(other_class.id,),
+        dates=[lesson.school_date],
+    )
+    await _occurrence(db_session, seed, lesson)
+
+    item, candidate = await _substitute_room_candidate(db_session, seed, teacher.id)
+
+    assert candidate["eligible"] is True, candidate["exclusions"]
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block is not None
+    assert block.room_id == other.id
+    assert block.room_id != lesson.room_id
+    assert decided["status"] == "SUBSTITUTED"
+
+
+async def test_a_substitute_keeps_a_too_small_original_room_the_rules_allow(db_session):
+    seed = await _school(db_session, suffix="_room_original_allowed")
+    other = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Alternativa",
+        capacity=30,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    db_session.add(other)
+    await db_session.flush()
+    await seed_published_baseline(db_session, seed)
+    seed.room.capacity = 10
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    await _add_room_rule(
+        db_session,
+        seed.organization.id,
+        "ROOM_REQUIRED",
+        rooms=(lesson.room_id,),
+        subjects=(subject.id,),
+        dates=[lesson.school_date],
+    )
+    await _occurrence(db_session, seed, lesson)
+
+    item, candidate = await _substitute_room_candidate(db_session, seed, teacher.id)
+
+    assert candidate["eligible"] is True, candidate["exclusions"]
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block is not None
+    assert block.room_id == lesson.room_id
+    assert decided["status"] == "SUBSTITUTED"

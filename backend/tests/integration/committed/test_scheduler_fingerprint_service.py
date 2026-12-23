@@ -1107,3 +1107,61 @@ async def test_room_equipment_courses_and_rules_change_the_fingerprint_only_when
     rule.status = "OFF"
     await db_session.flush()
     assert (await fingerprint()).value == base.value
+
+
+async def test_technological_mark_changes_the_fingerprint_only_with_a_technological_room_rule(
+    db_session,
+):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="technological_fp",
+        clerk_org_id="technological_fp_org",
+    )
+    await db_session.commit()
+    service = SchedulerFingerprintService(db_session)
+
+    async def fingerprint():
+        return await service.generation_input_fingerprint(
+            seed.organization.id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+
+    base = await fingerprint()
+    seed.subject.is_technological = True
+    await db_session.flush()
+
+    without_rule = await fingerprint()
+    assert without_rule.value == base.value
+    assert "is_technological" not in without_rule.snapshot["subjects"][0]
+
+    rule = models.SchoolRule(
+        organization_id=seed.organization.id,
+        kind="ROOM_REQUIRED",
+        strength="HARD",
+        target_count=1,
+        targets=[
+            models.SchoolRuleTarget(
+                organization_id=seed.organization.id,
+                room_id=seed.room.id,
+            )
+        ],
+        params={"technological_only": True},
+    )
+    db_session.add(rule)
+    await db_session.flush()
+
+    with_rule = await fingerprint()
+    assert with_rule.value != base.value
+    assert with_rule.snapshot["subjects"][0]["is_technological"] is True
+
+    seed.subject.is_technological = False
+    await db_session.flush()
+    changed_mark = await fingerprint()
+    assert changed_mark.value != with_rule.value
+    assert "is_technological" not in changed_mark.snapshot["subjects"][0]
+
+    rule.status = "OFF"
+    seed.subject.is_technological = True
+    await db_session.flush()
+    assert (await fingerprint()).value == base.value
