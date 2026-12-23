@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Cada escola escolhe, de 0 a 4, a importância de 10 critérios do horário. "Acabar os módulos o mais cedo possível" é fixo no máximo (D19). O gerador equilibra os critérios segundo esses pesos, e nenhum critério ganha sempre aos outros.
+Cada escola escolhe, de 0 a 4, a importância de 11 critérios do horário. "Acabar os módulos o mais cedo possível" é fixo no máximo (D19). O gerador equilibra os critérios segundo esses pesos, e nenhum critério ganha sempre aos outros.
 
 **Estado:** pronto para implementação. Textos do ecrã, valores recomendados e D15 confirmados pelo responsável de produto a 19 de outubro de 2026.
 **Base:** `main` em `3c312d17`, Alembic `0007_class_home_room`. Migração nova: `0008_schedule_priorities`.
@@ -98,7 +98,7 @@ Fora: o modelo exato (T16), critérios novos fora da D02, níveis por turma ou p
 Níveis: 0 Ignorar · 1 Pouco importante · 2 Importante · 3 Muito importante · 4 Prioridade máxima.
 O valor recomendado é o valor inicial e o do botão "Repor valores recomendados". Os valores vivem em [`priorities.py`](../../backend/app/scheduler/domain/priorities.py) (`SCHOOL_DEFAULT_LEVELS`).
 
-Desde a D19 o critério 1 não aparece no ecrã: fica fixo em Prioridade máxima. O ecrã mostra os outros 10 critérios.
+Desde a D19 o critério 1 não aparece no ecrã: fica fixo em Prioridade máxima. O ecrã mostra os outros critérios. Desde a fase 4 inclui "Juntar as aulas da mesma disciplina" (`subject_together`).
 
 Os textos de cada critério vivem em [`schedulePriorities.js`](../../frontend/src/features/schoolConfig/schedulePriorities.js):
 
