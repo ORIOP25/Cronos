@@ -2022,7 +2022,11 @@ def _and_expressions(model: cp_model.CpModel, name: str, left: Any, right: Any) 
 
 def _run_start(model: cp_model.CpModel, name: str, current: Any, previous: Any) -> Any:
     if type(current) is int:
-        return 0
+        if current == 0:
+            return 0
+        if type(previous) is int:
+            return 1 if previous == 0 else 0
+        return 1 - previous
     if type(previous) is int:
         return current if previous == 0 else 0
     result = model.NewBoolVar(name)
@@ -2030,6 +2034,66 @@ def _run_start(model: cp_model.CpModel, name: str, current: Any, previous: Any) 
     model.Add(result <= 1 - previous)
     model.Add(result >= current - previous)
     return result
+
+
+def _subject_together_occupancy(
+    model: cp_model.CpModel,
+    tag: str,
+    slots: Sequence[tuple[int, int]],
+    by_position: Mapping[int, list[Any]],
+    facts_by_position: set[int],
+) -> list[Any]:
+    occupancy: list[Any] = []
+    for position in range(len(slots)):
+        if position in facts_by_position:
+            occupancy.append(1)
+        else:
+            occupancy.append(
+                _or_expressions(
+                    model,
+                    f"st_occ_{tag}_{position}",
+                    by_position.get(position, []),
+                )
+            )
+    return occupancy
+
+
+def _subject_together_both_shifts(
+    model: cp_model.CpModel,
+    tag: str,
+    shape: Any,
+    slots: Sequence[tuple[int, int]],
+    occupancy: Sequence[Any],
+) -> Any:
+    if shape.turns:
+        turn_flags = []
+        for index, (turn_start, turn_end) in enumerate(shape.turns):
+            before = _or_expressions(
+                model,
+                f"st_before_{tag}_{index}",
+                [occ for slot, occ in zip(slots, occupancy, strict=True) if slot[1] <= turn_start],
+            )
+            after = _or_expressions(
+                model,
+                f"st_after_{tag}_{index}",
+                [occ for slot, occ in zip(slots, occupancy, strict=True) if slot[0] >= turn_end],
+            )
+            turn_flags.append(_and_expressions(model, f"st_both_{tag}_{index}", before, after))
+        return _or_expressions(model, f"st_any_{tag}", turn_flags)
+    if shape.lunch is not None:
+        pairs = [
+            _and_expressions(
+                model,
+                f"st_pair_{tag}_{left}_{right}",
+                occupancy[left],
+                occupancy[right],
+            )
+            for left in range(len(slots))
+            for right in range(left + 1, len(slots))
+            if shifts_apart(slots[left], slots[right], (shape,))
+        ]
+        return _or_expressions(model, f"st_both_{tag}", pairs)
+    return 0
 
 
 def _subject_together_day_expression(
@@ -2041,8 +2105,8 @@ def _subject_together_day_expression(
     facts: Sequence[tuple[int, int]],
 ) -> Any:
     shape, slots = class_day_shape(state.snapshot, class_id, day)
-    usable = _run_slots(shape, slots)
-    positions = {interval: index for index, interval in enumerate(usable)}
+    breakers = set(_run_slots(shape, slots))
+    positions = {interval: index for index, interval in enumerate(slots)}
     by_position: dict[int, list[Any]] = defaultdict(list)
     for period in periods:
         position = positions.get(local_interval(period))
@@ -2053,70 +2117,22 @@ def _subject_together_day_expression(
         position = positions.get(interval)
         if position is not None:
             facts_by_position.add(position)
-    if not by_position and not facts_by_position:
+    if len(set(by_position) | facts_by_position) <= 1:
         return 0
-    occupancy: list[Any] = []
-    for position in range(len(usable)):
-        if position in facts_by_position:
-            occupancy.append(1)
+    model = state.model
+    tag = f"{assignment.assignment_id}_{class_id}_{day.isoformat()}"
+    occupancy = _subject_together_occupancy(model, tag, slots, by_position, facts_by_position)
+    runs_expression: Any = 0
+    run_open: Any = 0
+    for position, current in enumerate(occupancy):
+        runs_expression += _run_start(model, f"st_start_{tag}_{position}", current, run_open)
+        if slots[position] in breakers:
+            run_open = current
         else:
-            occupancy.append(
-                _or_expressions(
-                    state.model,
-                    f"st_occ_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{position}",
-                    by_position.get(position, []),
-                )
-            )
-    runs_expression = occupancy[0] if occupancy else 0
-    for position in range(1, len(occupancy)):
-        runs_expression += _run_start(
-            state.model,
-            f"st_start_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{position}",
-            occupancy[position],
-            occupancy[position - 1],
-        )
-    day_has_lesson = _or_expressions(
-        state.model,
-        f"st_day_{assignment.assignment_id}_{class_id}_{day.isoformat()}",
-        occupancy,
-    )
+            run_open = _or_expressions(model, f"st_open_{tag}_{position}", [run_open, current])
+    day_has_lesson = _or_expressions(model, f"st_day_{tag}", occupancy)
     extra_runs = runs_expression - day_has_lesson
-    both_shifts: Any = 0
-    if shape.turns:
-        for index, (turn_start, turn_end) in enumerate(shape.turns):
-            before = _or_expressions(
-                state.model,
-                f"st_before_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
-                [occ for slot, occ in zip(usable, occupancy, strict=True) if slot[1] <= turn_start],
-            )
-            after = _or_expressions(
-                state.model,
-                f"st_after_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
-                [occ for slot, occ in zip(usable, occupancy, strict=True) if slot[0] >= turn_end],
-            )
-            both_shifts += _and_expressions(
-                state.model,
-                f"st_both_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{index}",
-                before,
-                after,
-            )
-    elif shape.lunch is not None:
-        pairs = [
-            _and_expressions(
-                state.model,
-                f"st_pair_{assignment.assignment_id}_{class_id}_{day.isoformat()}_{left}_{right}",
-                occupancy[left],
-                occupancy[right],
-            )
-            for left in range(len(usable))
-            for right in range(left + 1, len(usable))
-            if shifts_apart(usable[left], usable[right], (shape,))
-        ]
-        both_shifts = _or_expressions(
-            state.model,
-            f"st_both_{assignment.assignment_id}_{class_id}_{day.isoformat()}",
-            pairs,
-        )
+    both_shifts = _subject_together_both_shifts(model, tag, shape, slots, occupancy)
     return extra_runs + both_shifts
 
 

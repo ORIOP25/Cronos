@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import date, time, timedelta
 
 import pytest
+from ortools.sat.python import cp_model
 
 from app.scheduler.domain.block_shape import AssignmentShape, BlockRules
 from app.scheduler.domain.calendar import normalize_period
@@ -22,7 +23,7 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     UnavailableResource,
 )
-from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.candidate_validation import local_interval, validate_candidate
 from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
 from app.scheduler.domain.priorities import (
     CRITERION_KEYS,
@@ -48,7 +49,13 @@ from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.domain.serialization import candidate_digest
 from app.scheduler.infrastructure.class_day_compaction import _Compaction, compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
-from app.scheduler.infrastructure.placement_model import solve_placement
+from app.scheduler.infrastructure.placement_model import (
+    _AssignmentScope,
+    _ScopeState,
+    _subject_together_expression,
+    _WindowScope,
+    solve_placement,
+)
 from tests.unit.test_scheduler_buildings_construction_v1 import _marked_only_school
 
 TZ = "Europe/Lisbon"
@@ -975,3 +982,111 @@ def test_compaction_keeps_the_same_candidate_without_two_lunch_turns(rules):
     compacted = compact_class_days(snapshot, candidate, _levels(0))
 
     assert compacted is candidate
+
+
+PARITY_STARTS = (540, 610, 680, 750, 810, 870)
+PARITY_LUNCH = LunchRule(time(12), time(14), 60)
+PARITY_PRICE = PRIORITY_MULTIPLIERS[1] * UNIT_COSTS["subject_together"]
+
+
+def _parity_school(
+    assignment,
+    *,
+    rules=None,
+    lunch_rule=None,
+    protected=(),
+    variable_starts=PARITY_STARTS,
+):
+    grid = tuple(_period(MONDAY, start, building_id=1) for start in PARITY_STARTS)
+    periods = tuple(_period(MONDAY, start, building_id=1) for start in variable_starts)
+    snapshot = _snapshot(
+        (assignment,),
+        grid,
+        rules=rules,
+        lunch_rule=lunch_rule,
+        building_ids={class_id: 1 for class_id in assignment.class_ids},
+        building_grid={1: 1},
+        protected_lessons=protected,
+    )
+    return replace(snapshot, priority_weights=_levels(1)), periods, grid
+
+
+def _parity_value(snapshot, assignment, periods, chosen):
+    model = cp_model.CpModel()
+    scope = _WindowScope(
+        week=None,
+        periods=periods,
+        assignments={
+            assignment.assignment_id: _AssignmentScope(
+                assignment=assignment,
+                periods=periods,
+                groups=None,
+                credit_target=0,
+                waste_target=None,
+                final_periods=(),
+                last_window=False,
+            )
+        },
+        completing_classes=assignment.class_ids,
+        protected_days={},
+    )
+    state = _ScopeState(model=model, snapshot=snapshot, scope=scope)
+    state.assignment_by_id = {assignment.assignment_id: assignment}
+    for period in periods:
+        state.x[(assignment.assignment_id, period)] = model.NewBoolVar("x")
+    expression = _subject_together_expression(state)
+    for period in periods:
+        model.Add(state.x[(assignment.assignment_id, period)] == int(period in chosen))
+    if expression is None:
+        return 0
+    if type(expression) is int:
+        return expression
+    value = model.NewIntVar(0, 1_000_000, "measure")
+    model.Add(value == expression)
+    solver = cp_model.CpSolver()
+    assert solver.Solve(model) == cp_model.OPTIMAL
+    return solver.Value(value)
+
+
+def _assert_parity(snapshot, assignment, periods, protected=()):
+    facts = tuple(local_interval(lesson.period) for lesson in protected)
+    for mask in range(1 << len(periods)):
+        chosen = tuple(periods[index] for index in range(len(periods)) if mask >> index & 1)
+        intervals = (*(local_interval(period) for period in chosen), *facts)
+        expected = sum(
+            subject_together_day_measure(
+                snapshot, assignment.assignment_id, class_id, MONDAY, intervals
+            )
+            for class_id in assignment.class_ids
+        )
+        actual = _parity_value(snapshot, assignment, periods, set(chosen))
+        assert actual == PARITY_PRICE * expected, (mask, intervals, actual, expected)
+
+
+def test_exact_subject_together_matches_the_domain_for_every_subset():
+    assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
+    two_turns = SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, TURNS),)))
+    for rules, lunch_rule in ((None, None), (None, PARITY_LUNCH), (two_turns, None)):
+        snapshot, periods, _grid = _parity_school(assignment, rules=rules, lunch_rule=lunch_rule)
+        _assert_parity(snapshot, assignment, periods)
+
+
+def test_exact_subject_together_counts_a_protected_lesson_as_a_fact():
+    assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
+    two_turns = SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, TURNS),)))
+    grid = tuple(_period(MONDAY, start, building_id=1) for start in PARITY_STARTS)
+    protected = (_lesson(1, 1, grid[3]),)
+    snapshot, periods, _grid = _parity_school(
+        assignment,
+        rules=two_turns,
+        protected=protected,
+        variable_starts=tuple(start for index, start in enumerate(PARITY_STARTS) if index != 3),
+    )
+    _assert_parity(snapshot, assignment, periods, protected)
+
+
+def test_exact_subject_together_matches_the_domain_for_a_joint_lesson():
+    joint = _assignment(1, (1, 2), teacher_id=1, subject_id=1)
+    two_turns = SchoolRuleSet.of((), ClassHourRules(lunch_turns=((1, TURNS),)))
+    snapshot, periods, _grid = _parity_school(joint, rules=two_turns)
+    _assert_parity(snapshot, joint, periods)
