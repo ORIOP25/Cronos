@@ -136,6 +136,9 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value as class_day_excess_option_value,
 )
+from app.scheduler.infrastructure.construction_support import (
+    class_day_gap_refused as class_day_gap_refused,
+)
 from app.scheduler.infrastructure.placement_model import _module_completed
 
 
@@ -1211,10 +1214,42 @@ class _ConstructionPass:
         for row in candidates:
             if not self.ready(row.assignment_id, later):
                 continue
+            if not self.admits_class_days(row, later, self.preview_pending):
+                continue
             rooms = self.open_rooms(row, later, self.preview_pending, self.preview_planned)
             if rooms:
                 return row, min(rooms, key=lambda room: (self.room_pressure[room], room))
         return None
+
+    @property
+    def may_leave_unplaced(self) -> bool:
+        return self.allow_partial or self.keep_partial
+
+    def admits_class_days(
+        self,
+        assignment: Assignment,
+        period: Period,
+        pending: Mapping[tuple, Sequence[Period]] | None = None,
+    ) -> bool:
+        """The partial weighted pass refuses a lesson that gives a class a second gap hour."""
+        if self.weights is None or not self.may_leave_unplaced:
+            return True
+        occupancy = self.occupancy
+        if pending:
+            occupancy = defaultdict(list, self.occupancy)
+            for key, rows in pending.items():
+                if key[0] == "class":
+                    occupancy[key] = [
+                        *occupancy[key],
+                        *(_local_interval(row) for row in rows),
+                    ]
+        return not class_day_gap_refused(
+            occupancy,
+            assignment,
+            period,
+            self.slots_by_day.get(period.school_date.weekday(), ()),
+            self.snapshot.lunch_rule,
+        )
 
     def presence_run(
         self, assignment: Assignment, period: Period, room: int
@@ -1351,6 +1386,7 @@ class _ConstructionPass:
             weights=self.weights,
             strict=self.strict,
             fill=self.fill,
+            may_leave_unplaced=self.may_leave_unplaced,
         )
         if candidate.unplaced and not self.allow_partial:
             return None, self._ledger.refused, False
@@ -1421,6 +1457,8 @@ class _ConstructionPass:
         for assignment in sorted(
             active, key=lambda row: self.priority(row, period, preceding_end, signature)
         ):
+            if not self.admits_class_days(assignment, period):
+                continue
             rooms = self.rooms_for_option(assignment, period, signature)
             if not rooms or self.presence_run(assignment, period, rooms[0]) is None:
                 continue

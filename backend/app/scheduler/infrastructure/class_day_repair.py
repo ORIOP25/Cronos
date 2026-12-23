@@ -24,8 +24,9 @@ from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot, PriorityWeights
 from app.scheduler.domain.candidate_validation import accepted_short_days, last_compliant_day
 from app.scheduler.domain.capacity import eligible_periods
+from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import DayReason, Interval, day_reasons
-from app.scheduler.domain.priority_value import _local_interval
+from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 
 # ponytail: two fixing rounds, then whatever still breaks is released. Raise it only
@@ -47,11 +48,12 @@ def repair_class_days(
     weights: PriorityWeights | None = None,
     strict: bool = False,
     fill: bool = False,
+    may_leave_unplaced: bool = False,
 ) -> CandidateSchedule:
     """The candidate itself when every class day already has an accepted shape.
 
-    ``weights``, ``strict`` and ``fill`` are those of the calling pass: the repair
-    places no lesson that the pass itself would have refused.
+    ``weights``, ``strict``, ``fill`` and ``may_leave_unplaced`` are those of the
+    calling pass: the repair places no lesson that the pass itself would have refused.
     """
     rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
     if rules is None or (rules.short_day is None and not rules.lunch_turns):
@@ -64,7 +66,14 @@ def repair_class_days(
         return monotonic() >= deadline or (should_cancel is not None and should_cancel())
 
     return _Repair(
-        shapes, periods, candidate, out_of_time, weights=weights, strict=strict, fill=fill
+        shapes,
+        periods,
+        candidate,
+        out_of_time,
+        weights=weights,
+        strict=strict,
+        fill=fill,
+        may_leave_unplaced=may_leave_unplaced,
     ).run()
 
 
@@ -158,6 +167,7 @@ class _Repair:
         weights: PriorityWeights | None,
         strict: bool,
         fill: bool,
+        may_leave_unplaced: bool = False,
     ) -> None:
         # Imported here: the recovery pass itself calls the repair.
         from app.scheduler.infrastructure.recovery_construction import _RecoveryPass
@@ -173,6 +183,7 @@ class _Repair:
             weights=weights,
             strict=strict,
             fill=fill,
+            allow_partial=may_leave_unplaced,
         )
         self.published = {
             (row.assignment_id, row.period.start_utc) for row in snapshot.baseline_lessons
@@ -274,6 +285,21 @@ class _Repair:
             for left, right in self.intervals(class_id, period.school_date)
         )
 
+    def source_gaps_kept(self, booking) -> bool:
+        """True when removing the booking adds no excess gap minutes to its source day."""
+        if not self.plan.enforces_class_days:
+            return True
+        source = booking.period.school_date
+        slots = self.plan.slots_by_day.get(source.weekday(), ())
+        for class_id in booking.assignment.class_ids:
+            after = self.intervals(class_id, source)
+            before = [*after, _local_interval(booking.period)]
+            if class_day_excess_minutes(
+                _gap_minutes(after, slots, self.snapshot.lunch_rule)
+            ) > class_day_excess_minutes(_gap_minutes(before, slots, self.snapshot.lunch_rule)):
+                return False
+        return True
+
     def move(self, booking, period: Period):
         """The booking at ``period``, or ``None`` with nothing changed."""
         if not self.open(booking.assignment, period):
@@ -281,7 +307,9 @@ class _Repair:
         source = booking.period.school_date
         self.remove(booking)
         moved = None
-        if self.presence_kept(booking.assignment.teacher_id, source):
+        if self.presence_kept(booking.assignment.teacher_id, source) and (
+            period.school_date == source or self.source_gaps_kept(booking)
+        ):
             moved = self.place(booking.assignment, period)
         if moved is None:
             self.restore(booking)
@@ -398,7 +426,9 @@ class _Repair:
         source = booking.period.school_date
         self.remove(booking)
         new = None
-        if self.presence_kept(booking.assignment.teacher_id, source):
+        if self.presence_kept(booking.assignment.teacher_id, source) and self.source_gaps_kept(
+            booking
+        ):
             new = self.place_on(booking.assignment, others)
         if new is not None and only_if_ok and not self.ok(class_id, source):
             self.remove(new)
