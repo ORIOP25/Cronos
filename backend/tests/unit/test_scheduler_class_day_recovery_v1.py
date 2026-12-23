@@ -185,6 +185,29 @@ def test_necessary_lesson_takes_the_valid_position_beside_class_lessons():
     assert monday_internal_gap_minutes(snapshot, candidate) <= 60
 
 
+def test_complete_generation_takes_the_valid_position_beside_class_lessons():
+    snapshot, periods = necessary_afternoon_school()
+    open_hours = {1: {9}, 2: {10}, 3: {11, 14}}
+    snapshot = replace(
+        snapshot,
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        baseline_lessons=(),
+        unavailable=tuple(
+            Unavailability(UnavailableResource.TEACHER, teacher, period)
+            for teacher, hours in open_hours.items()
+            for period in periods
+            if period.start_local.hour not in hours
+        ),
+    )
+
+    candidate = construct_schedule(snapshot, periods, weights=default_weights())
+
+    assert candidate is not None
+    assert validate_candidate(snapshot, candidate).valid
+    hour_of = {row.assignment_id: row.period.start_local.hour for row in candidate.lessons}
+    assert hour_of == {1: 9, 2: 10, 3: 11}
+
+
 def default_weights():
     return PriorityWeights(dict(DEFAULT_LEVELS))
 

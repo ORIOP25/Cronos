@@ -1225,14 +1225,22 @@ class _ConstructionPass:
     def may_leave_unplaced(self) -> bool:
         return self.allow_partial or self.keep_partial
 
+    @property
+    def enforces_class_days(self) -> bool:
+        """Whether the pass refuses a lesson that gives a class a second gap hour.
+
+        Only the fill pass of a caller that wants a complete year puts the hours first.
+        """
+        return self.weights is not None and (self.may_leave_unplaced or not self.fill)
+
     def admits_class_days(
         self,
         assignment: Assignment,
         period: Period,
         pending: Mapping[tuple, Sequence[Period]] | None = None,
     ) -> bool:
-        """The partial weighted pass refuses a lesson that gives a class a second gap hour."""
-        if self.weights is None or not self.may_leave_unplaced:
+        """Owner rule: no weighted lesson adds a second gap hour to a class day."""
+        if not self.enforces_class_days:
             return True
         occupancy = self.occupancy
         if pending:
