@@ -1024,7 +1024,10 @@ async def _room_warning_issues(
                 schemas.PreflightIssue(
                     code="ROOM_RULE",
                     severity="WARNING",
-                    message=sentence,
+                    message=(
+                        f"A turma {row.class_name} / {row.subject_name} pode ficar sem sala "
+                        f"por causa desta regra: {sentence}"
+                    ),
                     route=ROOMS_ROUTE,
                     context={
                         "class_id": row.class_id,

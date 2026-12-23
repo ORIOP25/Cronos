@@ -127,7 +127,11 @@ async def test_preflight_warns_with_the_rule_sentence_when_the_required_room_is_
     assert report.status == "READY_WITH_WARNINGS"
     warnings = [issue for issue in report.issues if issue.code == "ROOM_RULE"]
     assert warnings
-    assert any(expected in issue.message for issue in warnings)
+    assert any(
+        issue.message == f"A turma {seed.class_.name} / {seed.subject.name} pode ficar sem sala "
+        f"por causa desta regra: {expected}"
+        for issue in warnings
+    )
     assert all(issue.severity == "WARNING" and issue.route == "/rooms" for issue in warnings)
 
 
@@ -172,7 +176,11 @@ async def test_preflight_warns_with_the_rule_sentence_when_the_required_room_is_
     assert [issue.code for issue in report.issues if issue.severity == "BLOCKER"] == []
     warnings = [issue for issue in report.issues if issue.code == "ROOM_RULE"]
     assert warnings
-    assert any(expected in issue.message for issue in warnings)
+    assert any(
+        issue.message == f"A turma {seed.class_.name} / {seed.subject.name} pode ficar sem sala "
+        f"por causa desta regra: {expected}"
+        for issue in warnings
+    )
     assert all(issue.severity == "WARNING" and issue.route == "/rooms" for issue in warnings)
 
 

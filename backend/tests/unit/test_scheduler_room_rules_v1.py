@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, time, timedelta
+from time import monotonic
 
 import pytest
 
@@ -55,6 +56,7 @@ from app.scheduler.domain.school_rules import (
     validate_rule,
 )
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
 from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
 
@@ -945,31 +947,73 @@ def test_computers_missing_leaves_the_hours_with_room_rule():
     assert unplaced_cause_map(target, candidate, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
 
 
-def test_a_published_editable_lesson_with_no_allowed_room_leaves_the_hour_and_others_keep_rooms():
-    periods = (_slot(0, time(9)),)
+def test_a_published_editable_lesson_with_no_allowed_room_leaves_the_recovery_and_others_keep_rooms():
+    periods = (_slot(0, time(9)), _slot(0, time(10)))
     gone = _assignment(1, classes=(10,), teacher=1, rooms=frozenset({100}))
     kept = _assignment(2, classes=(11,), teacher=2, subject=11, rooms=frozenset({100, 101}))
     forbidden = _rule(RuleKind.ROOM_FORBIDDEN, rooms=(100,), teachers=(1,))
     names = {(TargetKind.ROOM, 100): "Sala A", (TargetKind.TEACHER, 1): "Professor A"}
     snapshot = _snapshot((gone, kept), periods, home_rooms=(HomeRoom(11, 101),))
     target, _ = _with_rules(snapshot, periods, forbidden, names=names)
-    candidate = CandidateSchedule(
-        (
-            ScheduledLesson(1, 1, periods[0], 100, 60, (ModuleSlice(1, 1, 0, 60),)),
-            ScheduledLesson(2, 2, periods[0], 100, 60, (ModuleSlice(2, 1, 0, 60),)),
-        )
+    published = (
+        ScheduledLesson(1, 1, periods[0], 100, 60, (ModuleSlice(1, 1, 0, 60),)),
+        ScheduledLesson(2, 2, periods[0], 101, 60, (ModuleSlice(2, 1, 0, 60),)),
     )
+    target = replace(target, baseline_lessons=published)
 
-    passed = assign_rooms_by_period(target, candidate)
+    candidate = construct_recovery(target, periods, deadline=monotonic() + 20, allow_partial=True)
 
-    assert [(row.assignment_id, row.room_id) for row in passed.lessons] == [
-        (kept.assignment_id, 101)
-    ]
-    assert passed.unplaced == (UnplacedModule(1, 1, 60),)
-    assert unplaced_cause_map(target, passed, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
-    row = _partial_metrics(target, passed, periods)["unplaced"][0]
+    assert candidate is not None
+    assert validate_candidate(target, candidate).valid
+    assert [(row.assignment_id, row.room_id) for row in candidate.lessons] == [(2, 101)]
+    assert candidate.unplaced == (UnplacedModule(1, 1, 60),)
+    assert unplaced_cause_map(target, candidate, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
+    row = _partial_metrics(target, candidate, periods)["unplaced"][0]
     assert row["cause_code"] == "ROOM_RULE"
     assert row["cause_detail"] == rule_sentence(forbidden, names)
+
+
+def test_required_small_and_fitting_room_occupied_is_room_rule_not_too_small():
+    periods = (_slot(0, time(9)),)
+    first = _assignment(1, classes=(10,), teacher=1, rooms=frozenset({101, 102}))
+    second = _assignment(2, classes=(11,), teacher=2, subject=11, rooms=frozenset({101}))
+    required = _rule(RuleKind.ROOM_REQUIRED, rooms=(100, 101), teachers=(1,))
+    names = {
+        (TargetKind.ROOM, 100): "Sala Pequena",
+        (TargetKind.ROOM, 101): "Sala B",
+        (TargetKind.TEACHER, 1): "Professor A",
+    }
+    snapshot = _snapshot((first, second), periods)
+    target, _ = _with_rules(
+        snapshot,
+        periods,
+        required,
+        names=names,
+        room_capacities={100: 10, 101: 50, 102: 50},
+        class_sizes={10: 20, 11: 20},
+    )
+    occupied = ScheduledLesson(9, 2, periods[0], 101, 60, (ModuleSlice(9, 1, 0, 60),))
+    candidate = CandidateSchedule((occupied,), unplaced=(UnplacedModule(1, 1, 60),))
+
+    assert unplaced_cause_map(target, candidate, periods)[(1, 1)] is DiagnosisCode.ROOM_RULE
+    row = _partial_metrics(target, candidate, periods)["unplaced"][0]
+    assert row["cause_code"] == "ROOM_RULE"
+    assert row["cause_detail"] == rule_sentence(required, names)
+
+
+def test_partial_keeps_a_real_class_shortage_alongside_a_room_rule():
+    periods = (_slot(0, time(9)),)
+    assignment = _assignment(1, rooms=frozenset({100, 101}), minutes=120)
+    forbidden = _rule(RuleKind.ROOM_FORBIDDEN, rooms=(100, 101), teachers=(1,))
+    snapshot = _snapshot((assignment,), periods)
+    target, _ = _with_rules(snapshot, periods, forbidden)
+    candidate = CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 120),))
+
+    diagnoses = diagnose_partial(target, candidate, periods)
+
+    codes = [row.code for row in diagnoses]
+    assert DiagnosisCode.ROOM_RULE in codes
+    assert DiagnosisCode.INSUFFICIENT_CLASS_TIME in codes
 
 
 def test_a_protected_lesson_keeps_a_room_forbidden_by_a_new_rule_and_stays_valid():

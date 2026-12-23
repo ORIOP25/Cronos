@@ -166,9 +166,9 @@ class ForeignClaims:
         return self.room_totals.get(room_id, 0) - own
 
 
-def _room_rank(
+def room_choice_rank(
     homes: Mapping[int, int],
-    assignment: Assignment,
+    class_ids: Sequence[int],
     room_id: int,
     room_choice: RoomChoice | None,
 ) -> int:
@@ -177,9 +177,7 @@ def _room_rank(
         return 0
     if room_id in room_choice.relaxed:
         return 0
-    if any(
-        homes.get(class_id) == room_id for class_id in assignment.class_ids if class_id in homes
-    ):
+    if any(homes.get(class_id) == room_id for class_id in class_ids if class_id in homes):
         return 1
     preferred = [room for room in room_choice.preferred if room not in room_choice.relaxed]
     if room_id in preferred:
@@ -235,7 +233,7 @@ def room_choice_costs(
         room_choice.preferred or room_choice.relaxed or room_choice.course_rooms
     )
     if has_preference:
-        return (_room_rank(homes, assignment, room_id, room_choice), *costs)
+        return (room_choice_rank(homes, assignment.class_ids, room_id, room_choice), *costs)
     return costs
 
 

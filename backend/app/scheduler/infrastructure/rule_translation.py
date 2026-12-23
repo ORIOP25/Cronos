@@ -589,20 +589,26 @@ def _reaches_room_rule(rule: SchoolRule, assignment: RuleAssignment, scope: Rule
 
 
 def _too_small_rooms(
-    rules: Sequence[SchoolRule],
     required_union: frozenset[int],
+    allowed: set[int],
     assignment: RuleAssignment,
     scope: RuleScope,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Only when no room the rules allow is eligible and every required room lacks seats."""
+    if allowed or not required_union:
+        return (), ()
     if not scope.room_capacities or not scope.class_sizes:
         return (), ()
     if any(class_id not in scope.class_sizes for class_id in assignment.class_ids):
         return (), ()
+    if any(room_id not in scope.room_capacities for room_id in required_union):
+        return (), ()
     needed = sum(scope.class_sizes[class_id] for class_id in assignment.class_ids)
+    if any(scope.room_capacities[room_id] >= needed for room_id in required_union):
+        return (), ()
     small = [
         (scope.names.get((TargetKind.ROOM, room_id), str(room_id)), scope.room_capacities[room_id])
         for room_id in sorted(required_union)
-        if room_id in scope.room_capacities and scope.room_capacities[room_id] < needed
     ]
     return (
         tuple(name for name, _seats in small),
@@ -694,9 +700,9 @@ def _resolve_room(
         else:
             allowed &= required_union
             restricted = True
-        too_small, too_small_detail = _too_small_rooms(
-            chosen_required, required_union, assignment, scope
-        )
+            too_small, too_small_detail = _too_small_rooms(
+                required_union, allowed, assignment, scope
+            )
 
     ordered_preferred: list[int] = []
     seen_preferred: set[int] = set()
