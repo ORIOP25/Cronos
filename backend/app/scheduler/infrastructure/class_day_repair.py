@@ -501,14 +501,42 @@ class _Repair:
             self.restore(donor)
         return None, None
 
+    def _release_hold_breaches(self, assignment_id: int) -> None:
+        """Release the first lesson that breaks a hold, until the assignment is clean."""
+        gate = self.plan.subject_gate
+        if gate is None:
+            return
+        assignment = self.plan.assignments[assignment_id]
+        while (period := gate.first_hold_breach_period(assignment)) is not None:
+            booking = next(
+                (row for row in self.by_assignment[assignment_id] if row.period == period),
+                None,
+            )
+            if booking is None:
+                return
+            self.release(booking)
+
     def release(self, booking) -> None:
         """Leave the lesson unplaced, with everything that only held because of it."""
         assignment, day = booking.assignment, booking.period.school_date
+        gate = self.plan.subject_gate
+        breaks_hold = gate is not None and gate.refuses_removal(assignment, booking.period)
         held = self.presence_kept(assignment.teacher_id, day)
         self.remove(booking)
         self.release_successors(assignment.assignment_id)
+        if breaks_hold:
+            self._release_hold_breaches(assignment.assignment_id)
         if held:
             self.restore_presence(assignment.teacher_id, day)
+
+    def _trim_booking(self, class_id: int, day: date):
+        candidates = self.latest_first(class_id, day)
+        gate = self.plan.subject_gate
+        if gate is not None:
+            for booking in candidates:
+                if not gate.refuses_removal(booking.assignment, booking.period):
+                    return booking
+        return candidates[0]
 
     def release_successors(self, assignment_id: int) -> None:
         for target in self.successors[assignment_id]:
@@ -528,17 +556,21 @@ class _Repair:
         """
         others = self.other_days(class_id, day)
         while self.movable[(class_id, day)] and not self.ok(class_id, day):
-            booking = self.latest_first(class_id, day)[0]
+            booking = self._trim_booking(class_id, day)
             assignment = booking.assignment
             key = (assignment.assignment_id, booking.period.start_utc)
             if self.out_of_time() or key in self.moved:
                 self.release(booking)
                 continue
             held = self.presence_kept(assignment.teacher_id, day)
+            gate = self.plan.subject_gate
+            breaks_hold = gate is not None and gate.refuses_removal(assignment, booking.period)
             self.remove(booking)
             new = self.place_on(assignment, others)
             if new is None:
                 self.release_successors(assignment.assignment_id)
+                if breaks_hold:
+                    self._release_hold_breaches(assignment.assignment_id)
             else:
                 self.moved.add((assignment.assignment_id, new.period.start_utc))
             if held:
@@ -630,4 +662,4 @@ class _Repair:
                 return result
             for class_id, day in missed:
                 if self.movable[(class_id, day)]:
-                    self.release(self.latest_first(class_id, day)[0])
+                    self.release(self._trim_booking(class_id, day))

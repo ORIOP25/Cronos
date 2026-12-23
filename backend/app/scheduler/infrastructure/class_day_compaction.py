@@ -33,6 +33,7 @@ from app.scheduler.domain.class_day_shape import day_reasons
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import _preference_minutes
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
+from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
     lesson_building,
@@ -93,6 +94,7 @@ class _Compaction:
         self._slots = _slots_by_day(snapshot)
         self._gate = ClassHourGate.of(snapshot)
         self._blocks = BlockGate.of(snapshot)
+        self._subjects = SubjectGate.of(snapshot)
         self._linked: defaultdict[int, set[int]] = defaultdict(set)
         for source, target in snapshot.precedences:
             self._linked[source].add(target)
@@ -234,6 +236,8 @@ class _Compaction:
         teacher_id = _teacher_for(lesson, assignment)
         if not self._blocks_kept(lesson, assignment, period):
             return False
+        if not self._subjects_kept(lesson, assignment, period):
+            return False
         for kind, identity in self._resources(lesson, assignment):
             if self._hard_blocked(kind, identity, period):
                 return False
@@ -254,6 +258,17 @@ class _Compaction:
             if not self._lunch_kept(kind, identity, lesson, new_interval, placements):
                 return False
         return self._presence_kept(lesson, teacher_id, new_interval, placements)
+
+    def _subjects_kept(self, lesson: ScheduledLesson, assignment: Assignment, period) -> bool:
+        """The moved lesson keeps every module hold and simultaneous limit."""
+        gate = self._subjects
+        if gate is None:
+            return True
+        fact = lesson.lesson_id in self._protected
+        gate.add(assignment.assignment_id, lesson.period, -1, fact=fact)
+        refused = gate.refuses(assignment, period)
+        gate.add(assignment.assignment_id, lesson.period, fact=fact)
+        return not refused
 
     def _blocks_kept(self, lesson: ScheduledLesson, assignment: Assignment, period) -> bool:
         """No hard block or order limit breaks, and no block gets shorter than asked."""
@@ -439,6 +454,10 @@ class _Compaction:
             self._blocks.add(
                 lesson.assignment_id, lesson.period, fact=lesson.lesson_id in self._protected
             )
+        if self._subjects is not None:
+            self._subjects.add(
+                lesson.assignment_id, lesson.period, fact=lesson.lesson_id in self._protected
+            )
         for kind, identity in (*self._resources(lesson, assignment), (ROOM, lesson.room_id)):
             self._occupancy[(kind, identity, lesson.period.school_date)][lesson.lesson_id] = (
                 _local_interval(lesson.period)
@@ -448,6 +467,10 @@ class _Compaction:
         assignment = self._assignments[lesson.assignment_id]
         if self._blocks is not None:
             self._blocks.add(
+                lesson.assignment_id, lesson.period, -1, fact=lesson.lesson_id in self._protected
+            )
+        if self._subjects is not None:
+            self._subjects.add(
                 lesson.assignment_id, lesson.period, -1, fact=lesson.lesson_id in self._protected
             )
         for kind, identity in (*self._resources(lesson, assignment), (ROOM, lesson.room_id)):

@@ -74,6 +74,23 @@ class UnplacedModule:
         _integer(self.minutes, "minutes", minimum=1)
 
 
+def residual_module_ranges(
+    modules: Sequence[ModuleRequirement],
+    completed_minutes: Mapping[int, int],
+) -> tuple[tuple[int, int, int], ...]:
+    """The residual modules in sequence order as ``(module_id, start, end)`` ranges."""
+    ordered = sorted(modules, key=lambda module: (module.sequence, module.module_id))
+    ranges: list[tuple[int, int, int]] = []
+    cursor = 0
+    for module in ordered:
+        remaining = module.required_minutes - completed_minutes.get(module.module_id, 0)
+        if remaining <= 0:
+            continue
+        ranges.append((module.module_id, cursor, cursor + remaining))
+        cursor += remaining
+    return tuple(ranges)
+
+
 def project_module_slices(
     modules: Sequence[ModuleRequirement],
     *,

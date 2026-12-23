@@ -456,7 +456,6 @@ class _LessonBusyIndex:
 
     teacher_busy: Mapping[tuple[int, date], tuple[Period, ...]]
     class_busy: Mapping[tuple[int, date], tuple[Period, ...]]
-    room_busy: Mapping[tuple[int, date], tuple[Period, ...]]
     day_lessons: Mapping[date, tuple[tuple[int, Period], ...]]
     _occupied_at: dict[tuple, frozenset[int]] = field(default_factory=dict)
 
@@ -492,7 +491,6 @@ def _candidate_lesson_index(
 ) -> _LessonBusyIndex:
     teacher_busy: dict[tuple[int, date], list[Period]] = defaultdict(list)
     class_busy: dict[tuple[int, date], list[Period]] = defaultdict(list)
-    room_busy: dict[tuple[int, date], list[Period]] = defaultdict(list)
     day_lessons: dict[date, list[tuple[int, Period]]] = defaultdict(list)
     for lesson in candidate.lessons:
         owner = assignments.get(lesson.assignment_id)
@@ -502,12 +500,10 @@ def _candidate_lesson_index(
         teacher_busy[(lesson.teacher_id or owner.teacher_id, day)].append(lesson.period)
         for class_id in owner.class_ids:
             class_busy[(class_id, day)].append(lesson.period)
-        room_busy[(lesson.room_id, day)].append(lesson.period)
         day_lessons[day].append((lesson.room_id, lesson.period))
     return _LessonBusyIndex(
         teacher_busy={key: tuple(rows) for key, rows in teacher_busy.items()},
         class_busy={key: tuple(rows) for key, rows in class_busy.items()},
-        room_busy={key: tuple(rows) for key, rows in room_busy.items()},
         day_lessons={key: tuple(rows) for key, rows in day_lessons.items()},
     )
 
@@ -894,22 +890,17 @@ def diagnose_partial(
     cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
     room_causes = unplaced_room_causes(snapshot, candidate, periods)
     rules = snapshot.school_rules
-    without_rooms = (
-        replace(snapshot, school_rules=replace(rules, room_choices=()))
-        if rules is not None
-        else snapshot
-    )
-    without_room_diagnoses = {
-        (diagnosis.code, diagnosis.scope)
-        for diagnosis in diagnose_capacity(
-            without_rooms, aggregate_capacity_check(without_rooms, periods), periods
-        )
-    }
-    diagnoses: list[Diagnosis] = [
-        diagnosis
-        for diagnosis in diagnose_capacity(snapshot, cap, periods)
-        if (diagnosis.code, diagnosis.scope) in without_room_diagnoses
-    ]
+    diagnoses: list[Diagnosis] = list(diagnose_capacity(snapshot, cap, periods))
+    if diagnoses and rules is not None and rules.room_choices:
+        # A deficit that only the room rules create is explained by the rule itself.
+        without_rooms = replace(snapshot, school_rules=replace(rules, room_choices=()))
+        proven = {
+            (diagnosis.code, diagnosis.scope)
+            for diagnosis in diagnose_capacity(
+                without_rooms, aggregate_capacity_check(without_rooms, periods), periods
+            )
+        }
+        diagnoses = [row for row in diagnoses if (row.code, row.scope) in proven]
     covered_joint_subjects = {
         d.affected_subject_id for d in diagnoses if d.code is DiagnosisCode.JOINT_NO_COMMON_TIME
     }

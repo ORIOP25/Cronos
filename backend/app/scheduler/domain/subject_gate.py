@@ -8,13 +8,20 @@ facts make is not refused.
 
 from __future__ import annotations
 
+from bisect import insort
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 
 from .calendar import Period
 from .candidate import Assignment, PlanningSnapshot
+from .projection import residual_module_ranges
 from .rule_primitives import ModuleHold, SimultaneousLimit
+
+
+def _period_key(period: Period) -> tuple:
+    minute = period.start_local.hour * 60 + period.start_local.minute
+    return (period.school_date, minute, -1, period.start_utc, period.end_utc)
 
 
 class SubjectGate:
@@ -33,10 +40,12 @@ class SubjectGate:
         for limit in rules.simultaneous_limits:
             for identity in limit.assignment_ids:
                 self._limits_by_assignment[identity].append(limit)
+        self._limit_days = {id(limit): frozenset(limit.days) for limit in rules.simultaneous_limits}
         self._placed: dict[int, list[Period]] = defaultdict(list)
         self._facts: dict[int, list[Period]] = defaultdict(list)
+        self._by_day: dict[tuple[int, date], list[Period]] = defaultdict(list)
         self._ranges: dict[int, dict[int, tuple[int, int]]] = {}
-        self._base: dict[int, int] = {}
+        self._fixed: dict[int, tuple[tuple[tuple, int], ...]] = {}
 
     @classmethod
     def of(cls, snapshot: PlanningSnapshot) -> SubjectGate | None:
@@ -48,42 +57,62 @@ class SubjectGate:
     def add(self, assignment_id: int, period: Period, sign: int = 1, *, fact: bool = False) -> None:
         rows = self._facts if fact else self._placed
         if sign > 0:
-            rows[assignment_id].append(period)
+            bucket = rows[assignment_id]
+            if assignment_id in self._holds:
+                insort(bucket, period, key=_period_key)
+            else:
+                bucket.append(period)
+            self._by_day[(assignment_id, period.school_date)].append(period)
             return
-        if period in rows[assignment_id]:
-            rows[assignment_id].remove(period)
-        else:
-            other = self._placed if fact else self._facts
-            if period in other[assignment_id]:
-                other[assignment_id].remove(period)
+        bucket = rows.get(assignment_id, [])
+        if period not in bucket:
+            raise ValueError("SubjectGate cannot release a period it did not book.")
+        bucket.remove(period)
+        self._by_day[(assignment_id, period.school_date)].remove(period)
 
     def refuses(
         self, assignment: Assignment, period: Period, pending: Sequence[Period] = ()
     ) -> bool:
-        return (
-            self._hold_breach(
-                assignment, [*self._placed[assignment.assignment_id], period, *pending]
-            )
-            is not None
-            or self._limit_breach(assignment, [period, *pending]) is not None
-        )
+        identity = assignment.assignment_id
+        if identity in self._holds:
+            editable = list(self._placed.get(identity, ()))
+            if pending:
+                editable = sorted((*editable, period, *pending), key=_period_key)
+            else:
+                insort(editable, period, key=_period_key)
+            if self._hold_breach(assignment, editable) is not None:
+                return True
+        return self._limit_breach(assignment, [period, *pending]) is not None
 
     def refuses_removal(self, assignment: Assignment, period: Period) -> bool:
         identity = assignment.assignment_id
-        if not self._holds.get(identity) or period not in self._placed[identity]:
+        if not self._holds.get(identity) or period not in self._placed.get(identity, ()):
             return False
         remaining = list(self._placed[identity])
         remaining.remove(period)
         return self._hold_breach(assignment, remaining) is not None
 
+    def first_hold_breach_period(self, assignment: Assignment) -> Period | None:
+        """The first editable lesson of the assignment that breaks a hold now."""
+        identity = assignment.assignment_id
+        if identity not in self._holds:
+            return None
+        breach = self._hold_breach(assignment, self._placed.get(identity, ()))
+        return None if breach is None else breach[0]
+
     def refusal_sentence(
         self, assignment: Assignment, period: Period, pending: Sequence[Period] = ()
     ) -> str | None:
-        hold = self._hold_breach(
-            assignment, [*self._placed[assignment.assignment_id], period, *pending]
-        )
-        if hold is not None:
-            return hold.sentence
+        identity = assignment.assignment_id
+        if identity in self._holds:
+            editable = list(self._placed.get(identity, ()))
+            if pending:
+                editable = sorted((*editable, period, *pending), key=_period_key)
+            else:
+                insort(editable, period, key=_period_key)
+            breach = self._hold_breach(assignment, editable)
+            if breach is not None:
+                return breach[1].sentence
         limit = self._limit_breach(assignment, [period, *pending])
         return None if limit is None else limit.sentence
 
@@ -92,40 +121,59 @@ class SubjectGate:
     def _module_ranges(self, assignment: Assignment) -> dict[int, tuple[int, int]]:
         identity = assignment.assignment_id
         if identity not in self._ranges:
-            ranges: dict[int, tuple[int, int]] = {}
-            cursor = 0
-            for module in sorted(assignment.modules, key=lambda row: row.sequence):
-                ranges[module.module_id] = (cursor, cursor + module.required_minutes)
-                cursor += module.required_minutes
-            self._ranges[identity] = ranges
+            self._ranges[identity] = {
+                module_id: (start, end)
+                for module_id, start, end in residual_module_ranges(
+                    assignment.modules, self.snapshot.executed_for(identity)
+                )
+            }
         return self._ranges[identity]
 
-    def _base_credit(self, assignment_id: int) -> int:
-        if assignment_id not in self._base:
-            self._base[assignment_id] = sum(
-                self.snapshot.executed_for(assignment_id).values()
-            ) + sum(
-                lesson.credit_minutes
-                for lesson in self.snapshot.protected_lessons
-                if lesson.assignment_id == assignment_id
+    def _protected_events(self, assignment_id: int) -> tuple[tuple[tuple, int], ...]:
+        if assignment_id not in self._fixed:
+            rows = sorted(
+                (
+                    (
+                        (
+                            lesson.period.school_date,
+                            lesson.period.start_local.hour * 60 + lesson.period.start_local.minute,
+                            lesson.lesson_id,
+                        ),
+                        lesson.credit_minutes,
+                    )
+                    for lesson in self.snapshot.protected_lessons
+                    if lesson.assignment_id == assignment_id
+                ),
+                key=lambda row: row[0],
             )
-        return self._base[assignment_id]
+            self._fixed[assignment_id] = tuple(rows)
+        return self._fixed[assignment_id]
 
-    def _hold_breach(self, assignment: Assignment, editable: Sequence[Period]) -> ModuleHold | None:
+    def _hold_breach(
+        self, assignment: Assignment, editable: Sequence[Period]
+    ) -> tuple[Period, ModuleHold] | None:
         identity = assignment.assignment_id
-        holds = self._holds.get(identity)
-        if not holds:
+        if not self._holds.get(identity):
             return None
         ranges = self._module_ranges(assignment)
-        cursor = self._base_credit(identity)
-        for period in sorted(
-            editable, key=lambda row: (row.school_date, row.start_utc, row.end_utc)
-        ):
+        if not ranges:
+            return None
+        fixed = self._protected_events(identity)
+        fixed_index = 0
+        cursor = 0
+        for period in editable:
+            order = _period_key(period)
+            while fixed_index < len(fixed) and fixed[fixed_index][0] < order:
+                cursor += fixed[fixed_index][1]
+                fixed_index += 1
             high = cursor + period.duration_minutes
             for hold in self.rules.module_holds_on(identity, period.school_date):
-                start, end = ranges[hold.module_id]
+                module_range = ranges.get(hold.module_id)
+                if module_range is None:
+                    continue
+                start, end = module_range
                 if cursor < end and start < high:
-                    return hold
+                    return period, hold
             cursor = high
         return None
 
@@ -136,7 +184,8 @@ class SubjectGate:
     ) -> SimultaneousLimit | None:
         identity = assignment.assignment_id
         for limit in self._limits_by_assignment.get(identity, ()):
-            new = [row for row in added if row.school_date in limit.days]
+            allowed = self._limit_days[id(limit)]
+            new = [row for row in added if row.school_date in allowed]
             if not new:
                 continue
             if self._exceeds(limit, new):
@@ -145,9 +194,10 @@ class SubjectGate:
 
     def _exceeds(self, limit: SimultaneousLimit, new: Sequence[Period]) -> bool:
         events: dict[datetime, list[int]] = defaultdict(lambda: [0, 0])
+        days = {row.school_date for row in new}
         for other_id in limit.assignment_ids:
-            for row in (*self._placed.get(other_id, ()), *self._facts.get(other_id, ())):
-                if row.school_date in limit.days:
+            for day in days:
+                for row in self._by_day.get((other_id, day), ()):
                     events[row.start_utc][0] += 1
                     events[row.end_utc][0] -= 1
         for row in new:

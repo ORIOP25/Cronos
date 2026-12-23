@@ -11,10 +11,11 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from app import models
+from app import models, schemas
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.class_day_shape import ShortDay
+from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.diagnostics import diagnose_protected_availability
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules
@@ -26,7 +27,12 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerProposalV1,
 )
+from app.scheduler.infrastructure.occurrences import (
+    get_substitute_diagnostics,
+    update_occurrence,
+)
 from app.scheduler.infrastructure.operations import record_lesson_log
+from app.scheduler.infrastructure.progress import record_execution
 from app.scheduler.infrastructure.proposals import approve_proposal, reject_proposal
 from app.scheduler.infrastructure.queries import current_proposal, proposal_diff
 from app.scheduler.infrastructure.rule_translation import load_school_rules
@@ -1034,6 +1040,269 @@ async def test_substitution_blocks_and_the_teacher_week(db_session, case):
 
     refused = "school_rule" in {row["code"] for row in candidate["exclusions"]}
     assert refused is (case == "max_days")
+
+
+async def test_substitution_respects_a_module_hold_and_a_simultaneous_limit(db_session):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(
+        db_session, suffix="_subject_rules"
+    )
+    organization_id = seed.organization.id
+    module = await db_session.scalar(
+        select(models.Module)
+        .where(
+            models.Module.organization_id == organization_id,
+            models.Module.subject_id == assignment.subject_id,
+        )
+        .order_by(models.Module.order)
+        .limit(1)
+    )
+
+    async def candidate_after_change() -> dict:
+        diagnostics, _first = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
+        return next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
+
+    assert (await candidate_after_change())["eligible"] is True
+
+    hold = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}, {"module_id": module.id}],
+        kind="NO_LESSONS",
+        dates=[lesson.school_date],
+    )
+    held = await candidate_after_change()
+    assert held["eligible"] is False
+    assert {row["code"] for row in held["exclusions"]} == {"school_rule"}
+    hold.status = "OFF"
+    await db_session.commit()
+
+    other_teacher = await create_teacher_profile(
+        db_session, organization_id=organization_id, name="Outro professor"
+    )
+    other = CurricularAssignment(
+        organization_id=organization_id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=assignment.subject_id,
+        teacher_id=other_teacher.id,
+    )
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=organization_id,
+            assignment_id=other.id,
+            module_id=module.id,
+            sequence=1,
+            required_minutes=module.required_minutes,
+        )
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="limit-other",
+        school_date=lesson.school_date,
+        start=lesson.starts_at,
+        end=lesson.ends_at,
+        room_id=seed.room.id,
+        assignment_id=other.id,
+    )
+    await db_session.commit()
+    limit = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}],
+        kind="MAX_SIMULTANEOUS",
+        params={"max_teachers": 1},
+        dates=[lesson.school_date],
+    )
+    limited = await candidate_after_change()
+    assert limited["eligible"] is False
+    assert {row["code"] for row in limited["exclusions"]} == {"school_rule"}
+    limit.status = "OFF"
+    await db_session.commit()
+    assert (await candidate_after_change())["eligible"] is True
+
+
+async def _candidate_subject_with_two_modules(db_session, suffix: str):
+    seed, version, lesson, teacher, assignment = await _occurrence_school(db_session, suffix=suffix)
+    organization_id = seed.organization.id
+    module1 = await db_session.scalar(
+        select(models.Module)
+        .where(
+            models.Module.organization_id == organization_id,
+            models.Module.subject_id == assignment.subject_id,
+        )
+        .order_by(models.Module.order, models.Module.id)
+        .limit(1)
+    )
+    requirement1 = await db_session.scalar(
+        select(CurricularRequirement).where(
+            CurricularRequirement.organization_id == organization_id,
+            CurricularRequirement.assignment_id == assignment.id,
+            CurricularRequirement.module_id == module1.id,
+        )
+    )
+    credit = lesson.credit_minutes
+    requirement1.required_minutes = credit
+    module1.required_minutes = credit
+    module2 = models.Module(
+        organization_id=organization_id,
+        subject_id=assignment.subject_id,
+        name="Módulo B",
+        required_minutes=credit,
+        order=(module1.order or 0) + 1,
+    )
+    db_session.add(module2)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=organization_id,
+            assignment_id=assignment.id,
+            module_id=module2.id,
+            sequence=4,
+            required_minutes=credit,
+        )
+    )
+    await db_session.commit()
+    return seed, version, lesson, teacher, assignment, module1, module2
+
+
+async def _teacher_candidate(db_session, seed, lesson, teacher) -> dict:
+    diagnostics = await get_substitute_diagnostics(
+        db_session, seed.organization.id, await _occurrence_id(db_session, seed, lesson)
+    )
+    return next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
+
+
+async def _occurrence_id(db_session, seed, lesson) -> int:
+    log = await db_session.scalar(
+        select(SchedulerLessonLogV1.id).where(
+            SchedulerLessonLogV1.organization_id == seed.organization.id,
+            SchedulerLessonLogV1.lesson_id == lesson.id,
+        )
+    )
+    return log
+
+
+async def test_substitute_module_credit_follows_executed_progress_and_earlier_lessons(
+    db_session,
+):
+    (
+        seed,
+        _version,
+        lesson,
+        teacher,
+        assignment,
+        module1,
+        module2,
+    ) = await _candidate_subject_with_two_modules(db_session, "_module_credit")
+    organization_id = seed.organization.id
+    await record_execution(
+        db_session,
+        organization_id,
+        seed.year.id,
+        assignment.id,
+        ExecutionEntry(
+            origin="manual:module-credit",
+            revision=1,
+            author_id=seed.membership.id,
+            reason="Executado",
+            credits=(ModuleCredit(module1.id, lesson.credit_minutes),),
+            recorded_at=MOMENT,
+        ),
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    hold2 = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}, {"module_id": module2.id}],
+        kind="NO_LESSONS",
+        dates=[lesson.school_date],
+    )
+    excluded = await _teacher_candidate(db_session, seed, lesson, teacher)
+    assert excluded["eligible"] is False
+    assert {row["code"] for row in excluded["exclusions"]} == {"school_rule"}
+    hold2.status = "OFF"
+    await db_session.commit()
+
+    hold1 = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}, {"module_id": module1.id}],
+        kind="NO_LESSONS",
+        dates=[lesson.school_date],
+    )
+    offered = await _teacher_candidate(db_session, seed, lesson, teacher)
+    assert offered["eligible"] is True
+    log_id = await _occurrence_id(db_session, seed, lesson)
+    log = await db_session.get(SchedulerLessonLogV1, log_id)
+    await update_occurrence(
+        db_session,
+        organization_id,
+        log_id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=log.revision,
+            substitute_teacher_id=teacher.id,
+            substitute_subject_id=assignment.subject_id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == log_id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+        )
+    )
+    assert block.module_id == module2.id
+    hold1.status = "OFF"
+    await db_session.commit()
+
+
+async def test_earlier_published_lessons_move_a_substitute_into_a_held_module(db_session):
+    (
+        seed,
+        version,
+        lesson,
+        teacher,
+        assignment,
+        _module1,
+        module2,
+    ) = await _candidate_subject_with_two_modules(db_session, "_earlier_credit")
+    organization_id = seed.organization.id
+    hold = await _add_rule(
+        db_session,
+        organization_id,
+        [{"subject_id": assignment.subject_id}, {"module_id": module2.id}],
+        kind="NO_LESSONS",
+        dates=[lesson.school_date],
+    )
+    assert (await _teacher_candidate(db_session, seed, lesson, teacher))["eligible"] is True
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="candidate-earlier",
+        school_date=lesson.school_date - timedelta(days=7),
+        start=lesson.starts_at - timedelta(days=7),
+        end=lesson.ends_at - timedelta(days=7),
+        credit_minutes=lesson.credit_minutes,
+        room_id=seed.room.id,
+        assignment_id=assignment.id,
+    )
+    await db_session.commit()
+
+    excluded = await _teacher_candidate(db_session, seed, lesson, teacher)
+    assert excluded["eligible"] is False
+    assert {row["code"] for row in excluded["exclusions"]} == {"school_rule"}
+    hold.status = "OFF"
+    await db_session.commit()
 
 
 async def test_a_lesson_given_this_morning_counts_for_the_blocks_of_today(db_session):
