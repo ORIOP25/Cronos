@@ -1117,6 +1117,29 @@ def test_a_minimum_never_keeps_the_next_class_of_a_chain_from_its_hours(build) -
     assert not build(_ruled(snapshot, shapes, (), periods), periods).unplaced
 
 
+@pytest.mark.parametrize("build", [_constructive, _recovery], ids=["constructive", "recovery"])
+def test_a_chain_without_its_minimum_still_obeys_the_exceptions(build) -> None:
+    """The subject only asks for a minimum; the maximum comes from an exception."""
+    snapshot, periods = _school({1: [(SHARED, 4)], 3: [(SHARED, 4)]}, None, weeks=1)
+    snapshot = _teacher_only(
+        snapshot,
+        periods,
+        SHARED,
+        lambda row: row.school_date.weekday() < 2 and _starts_at(row) < 840,
+    )
+    snapshot = _ruled(
+        snapshot,
+        _shapes(snapshot, block_min=2, concentrated=True),
+        (_exception({"block_max": 2, "block_day_max": 2}, teachers=(SHARED,)),),
+        periods,
+    )
+
+    candidate = build(snapshot, periods)
+
+    assert candidate.unplaced
+    assert max(sum(row) for row in _runs(candidate).values()) <= 2
+
+
 def test_an_update_moves_a_late_lesson_of_the_first_class_of_a_chain() -> None:
     """Published before the subject was concentrated: the first class ends on Friday."""
     snapshot, periods = _school({1: [(SHARED, 2)], 3: [(SHARED, 3)]}, None, weeks=1)

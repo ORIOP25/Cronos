@@ -125,11 +125,16 @@ class BlockRules:
         return frozenset(row.assignment_id for row in self.shapes if row.concentrated)
 
     def without_minimum(self, identities: AbstractSet[int]) -> BlockRules:
-        """The same limits, but these assignments no longer ask for whole blocks."""
+        """The same limits, but one lesson is a whole block for these assignments.
+
+        The value stays set: an exception only applies to a subject with block values.
+        """
 
         def drop(rows):
             return tuple(
-                replace(row, block_min=None) if row.assignment_id in identities else row
+                replace(row, block_min=1)
+                if row.assignment_id in identities and row.block_min is not None
+                else row
                 for row in rows
             )
 

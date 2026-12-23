@@ -76,6 +76,8 @@ def complete_chains(
     snapshot: PlanningSnapshot,
     build: Callable[[PlanningSnapshot, frozenset[int]], CandidateSchedule | None],
     interrupted: Callable[[], bool],
+    *,
+    keeps_published: bool = False,
 ) -> CandidateSchedule | None:
     """Build a plan, and once more when a chain of concentrated assignments lacks hours.
 
@@ -93,7 +95,9 @@ def complete_chains(
     chained = frozenset(identity for chain in chains for identity in chain)
     rules = snapshot.school_rules
     blocks = rules.block_rules.without_minimum(chained)
-    published = any(row.assignment_id in chained for row in snapshot.baseline_lessons)
+    published = keeps_published and any(
+        row.assignment_id in chained for row in snapshot.baseline_lessons
+    )
     if blocks == rules.block_rules and not published:
         return plan
     freed = replace(snapshot, school_rules=replace(rules, block_rules=blocks))

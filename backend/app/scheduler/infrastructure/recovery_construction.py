@@ -206,6 +206,7 @@ def construct_recovery(
             released=released,
         ),
         lambda: _interrupted(deadline, should_cancel),
+        keeps_published=True,
     )
 
 
