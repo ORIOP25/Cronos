@@ -105,9 +105,9 @@ describe('Subjects new-module warning', () => {
 })
 
 const blockSubjects = [
-  { id: 1, name: 'Redes', modules: [], is_technological: false, is_concentrated: false },
-  { id: 2, name: 'Sistemas', modules: [], is_technological: true, is_concentrated: true },
-  { id: 3, name: 'Português', modules: [], is_technological: false, is_concentrated: false },
+  { id: 1, name: 'Redes', modules: [], is_technological: false, is_concentrated: false, requires_computers: false },
+  { id: 2, name: 'Sistemas', modules: [], is_technological: true, is_concentrated: true, requires_computers: true },
+  { id: 3, name: 'Português', modules: [], is_technological: false, is_concentrated: false, requires_computers: false },
 ]
 
 describe('Subjects block settings in batch', () => {
@@ -149,6 +149,8 @@ describe('Subjects block settings in batch', () => {
   it.each([
     ['Marcar como concentradas', { is_concentrated: true }],
     ['Retirar a marca concentrada', { is_concentrated: false }],
+    ['Marcar que precisam de computadores', { requires_computers: true }],
+    ['Retirar a marca de computadores', { requires_computers: false }],
   ])('%s sends only that change', async (action, changes) => {
     renderWithRouter(<Subjects />, { withToaster: true })
     fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Sistemas' }))
@@ -183,9 +185,22 @@ describe('Subjects block settings in batch', () => {
     const row = screen.getByRole('checkbox', { name: 'Selecionar Sistemas' }).closest('tr')
     expect(within(row).getByText('Tecnológica')).toBeInTheDocument()
     expect(within(row).getByText('Concentrada')).toBeInTheDocument()
+    expect(within(row).getByText('Computadores')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'portugues' } })
     expect(screen.getByRole('checkbox', { name: 'Selecionar Português' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'zzz' } })
     expect(screen.getByText('Nenhuma disciplina corresponde à procura.')).toBeInTheDocument()
+  })
+
+  it('filters the subjects that need or do not need computers', () => {
+    renderWithRouter(<Subjects />)
+    fireEvent.change(screen.getByLabelText('Marca'), { target: { value: 'computers' } })
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Sistemas' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Selecionar Redes' })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Marca'), { target: { value: 'not-computers' } })
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Redes' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Português' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Selecionar Sistemas' })).not.toBeInTheDocument()
   })
 })

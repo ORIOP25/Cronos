@@ -10,11 +10,13 @@ import RoomTypesModal from '../RoomTypesModal'
 import { getRoomTypeErrorMessage, ROOM_TYPE_NAME_MESSAGE } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
 import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH, externalCodeChange } from '../../utils/externalCode'
+import CheckList from '../CheckList'
 
 const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
   const { data: roomTypes = [], isLoading: roomTypesLoading, isError: roomTypesError, refetch } = useRoomTypes()
   const { data: buildings = [] } = useBuildings()
-  const { data: courses = [] } = useCourses()
+  const coursesQuery = useCourses()
+  const courses = coursesQuery.data ?? []
   const multiBuilding = buildings.length >= 2
   const createType = useCreateRoomType()
   const attemptScope = useAttemptScope()
@@ -77,13 +79,16 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       [name]: ['capacity', 'computers'].includes(name) && value !== '' ? Number(value) : value,
     }))
   }
-  const handleCoursesChange = (event) => {
+  const handleCoursesChange = (courseIds) => {
     setError('')
-    setFormData((previous) => ({
-      ...previous,
-      course_ids: Array.from(event.target.selectedOptions, (option) => Number(option.value)),
-    }))
+    setFormData((previous) => ({ ...previous, course_ids: courseIds }))
   }
+  const courseItems = [
+    ...courses.map((course) => ({ id: course.id, name: course.name })),
+    ...formData.course_ids
+      .filter((courseId) => !courses.some((course) => course.id === courseId))
+      .map((courseId) => ({ id: courseId, name: `Curso ${courseId} (arquivado)` })),
+  ]
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -162,20 +167,18 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
           />
         </CCol>
 
-        <CCol md={12}>
-          <CFormSelect
-            id="room-courses"
-            label="Cursos com preferência nesta sala"
-            name="course_ids"
-            multiple
-            value={formData.course_ids.map(String)}
-            onChange={handleCoursesChange}
-          >
-            {courses.map((course) => (
-              <option key={course.id} value={course.id}>{course.name}</option>
-            ))}
-          </CFormSelect>
-        </CCol>
+        {courseItems.length > 0 && (
+          <CCol md={12}>
+            <CheckList
+              legend="Cursos com preferência nesta sala"
+              items={courseItems}
+              list={coursesQuery}
+              selected={formData.course_ids}
+              onChange={handleCoursesChange}
+              disabled={isLoading}
+            />
+          </CCol>
+        )}
 
         {multiBuilding && (
           <CCol md={12}>

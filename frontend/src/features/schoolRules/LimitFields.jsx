@@ -18,7 +18,7 @@ const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0
 const ROOM_NOTES = {
   ROOM_REQUIRED: 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.',
   ROOM_PREFERRED: 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.',
-  ROOM_RESERVED: 'Ninguém mais pode usar estas salas, mesmo quando estão livres.',
+  ROOM_RESERVED: 'Só quem a regra indica pode usar estas salas, mesmo quando estão livres.',
   ROOM_FORBIDDEN: 'Estas salas não podem ser usadas por quem a regra indica.',
 }
 
@@ -101,6 +101,11 @@ export default function LimitFields({ form, set, disabled }) {
       <CRow className="g-3 mt-0">
         {number('maxTeachers', 'Professores ao mesmo tempo, no máximo', { max: '50' })}
       </CRow>
+    )
+  }
+  if (form.kind === 'SUBJECT_WINDOW') {
+    return (
+      <Note>A disciplina só pode ser dada nestes dias e horas. Nos outros dias da semana não tem aulas. Várias regras para a mesma disciplina somam-se.</Note>
     )
   }
   if (ROOM_KINDS.has(form.kind)) {

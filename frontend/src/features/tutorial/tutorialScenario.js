@@ -324,7 +324,7 @@ function applyExternalCode(entity, data) {
   if ('external_code' in data) entity.externalCode = String(data.external_code ?? '').trim() || null
 }
 
-const SUBJECT_BLOCK_FIELDS = ['is_technological', 'block_min', 'block_max', 'block_day_max', 'block_single_shift', 'is_concentrated']
+const SUBJECT_BLOCK_FIELDS = ['is_technological', 'block_min', 'block_max', 'block_day_max', 'block_single_shift', 'is_concentrated', 'requires_computers']
 
 function applySubjectUpdate(next, action) {
   if (action.subjectIds) {
@@ -504,6 +504,7 @@ function subjectApi(scenario, subject) {
     name: subject.name,
     external_code: subject.externalCode ?? null,
     ...subject.blockSettings,
+    requires_computers: subject.blockSettings?.requires_computers ?? false,
     room_type: roomTypeReference(scenario, subject.roomType),
     modules: scenario.modules.filter((module) => module.subjectId === subject.id).map((module, index) => ({
       id: numericId(scenario.modules, module.id),

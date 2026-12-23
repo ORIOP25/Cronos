@@ -1,7 +1,9 @@
 import { useEffect, useId, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { CButton, CCol, CFormCheck, CFormInput, CFormSelect, CRow, CSpinner } from '@coreui/react'
+import { CButton, CCol, CFormCheck, CFormSelect, CRow, CSpinner } from '@coreui/react'
+import CheckList from '../../components/CheckList'
 import FeedbackBanner from '../../components/FeedbackBanner'
+import { listState } from '../../components/listState'
 import PortugueseDateInput from '../../components/PortugueseDateInput'
 import { TimeField } from '../../components/TimeField'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
@@ -38,14 +40,12 @@ const WHEN_OPTIONS = [
   ['fortnight', 'De 15 em 15 dias'],
 ]
 
-const FILTER_FROM = 9
 // A role margin or a block exception leaves no published lesson against it.
 const KINDS_WITH_AFFECTED_LESSONS = new Set(['UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'SUBJECT_WINDOW', 'TEACHER_HOURS', 'TEACHER_DAYS'])
 // Changing any of these changes who the rule reaches, so it has to be confirmed again.
 const PEOPLE_FIELDS = new Set([
   'teacherIds', 'classIds', 'classScope', 'subjectIds', 'courseIds', 'roomIds', 'moduleId', 'buildingIds',
 ])
-const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
 
 /** Active records by name, plus those the edited rule already has, so editing keeps them. */
 function options(list, rule, kind) {
@@ -72,69 +72,6 @@ function useDebounced(value, delay) {
     return () => clearTimeout(timer)
   }, [value, delay])
   return debounced
-}
-
-/** What a list shows while it cannot be chosen from; null once it can. */
-function listState(list) {
-  if (list?.isError) {
-    return (
-      <FeedbackBanner
-        tone="warning"
-        action={<CButton type="button" color="link" className="p-0" onClick={() => list.refetch()}>Tentar novamente</CButton>}
-      >
-        Não foi possível carregar a lista.
-      </FeedbackBanner>
-    )
-  }
-  return list?.isLoading ? <span className="small text-body-secondary" role="status">A carregar…</span> : null
-}
-
-function CheckList({ legend, items, selected, onChange, disabled, list }) {
-  const id = useId()
-  const [filter, setFilter] = useState('')
-  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
-  let content = listState(list)
-  if (content) {
-    // Loading or failed: nothing to choose yet.
-  } else if (items.length === 0) {
-    content = <span className="small text-body-secondary">Sem registos.</span>
-  } else {
-    content = (
-      <>
-        {items.length >= FILTER_FROM && (
-          <CFormInput
-            type="search"
-            className="mb-2"
-            aria-label={`Filtrar ${legend.split(' (')[0].toLocaleLowerCase('pt-PT')}`}
-            placeholder="Procurar por nome"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }}
-          />
-        )}
-        <div className="d-flex flex-wrap gap-3 overflow-auto" style={{ maxHeight: '12rem' }}>
-          {shown.map((item) => (
-            <CFormCheck
-              key={item.id}
-              id={`${id}-${item.id}`}
-              label={item.name}
-              checked={selected.includes(item.id)}
-              disabled={disabled}
-              onChange={() => onChange(selected.includes(item.id)
-                ? selected.filter((value) => value !== item.id)
-                : [...selected, item.id])}
-            />
-          ))}
-        </div>
-      </>
-    )
-  }
-  return (
-    <fieldset className="border rounded p-2 mt-3">
-      <legend className="fs-6 fw-semibold float-none w-auto px-2 mb-1">{legend}</legend>
-      {content}
-    </fieldset>
-  )
 }
 
 function DateField({ label, value, onChange, disabled }) {
@@ -312,7 +249,8 @@ export default function RuleForm({
     ? subjects.data?.find((subject) => subject.id === form.subjectIds[0])
     : null
   const storedModule = rule?.targets?.find((target) => target.kind === 'module' && String(target.id) === String(form.moduleId))
-  const subjectModules = selectedSubject?.modules ?? []
+  const subjectModules = (selectedSubject?.modules ?? [])
+    .filter((module) => !module.is_archived && !module.archived)
   const moduleChoices = storedModule && !subjectModules.some((module) => module.id === storedModule.id)
     ? [storedModule, ...subjectModules]
     : subjectModules

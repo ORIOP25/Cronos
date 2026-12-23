@@ -329,6 +329,18 @@ describe('tutorial adapter subject blocks', () => {
       expect.objectContaining({ id: 2, is_concentrated: true }),
     ])
   })
+
+  it('answers requires_computers false by default and keeps the mark', async () => {
+    const runtime = makeRuntime('curriculum')
+    expect((await runtime.request('/subjects/')).data[0]).toMatchObject({ requires_computers: false })
+
+    const updated = await runtime.request('/subjects/1', {
+      method: 'patch',
+      data: JSON.stringify({ requires_computers: true }),
+    })
+    expect(updated.data).toMatchObject({ requires_computers: true })
+    expect((await runtime.request('/subjects/1')).data).toMatchObject({ requires_computers: true })
+  })
 })
 
 describe('tutorial adapter room fields', () => {

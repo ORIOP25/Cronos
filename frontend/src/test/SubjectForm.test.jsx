@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SubjectForm from '../components/Forms/SubjectForm'
@@ -226,7 +226,6 @@ describe('SubjectForm lesson blocks', () => {
       block_max: 3,
       is_concentrated: true,
     })
-    expect(screen.queryByLabelText(/computadores/i)).not.toBeInTheDocument()
   })
 
   it('shows the stored rules and sends only what changed, null when emptied', () => {
@@ -261,5 +260,52 @@ describe('SubjectForm lesson blocks', () => {
     submitNew()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Não foi possível guardar.')
+  })
+})
+
+describe('SubjectForm computers', () => {
+  beforeEach(() => {
+    useRoomTypesMock.mockReturnValue({ data: roomTypes, isLoading: false, isError: false, refetch: vi.fn() })
+  })
+
+  it('shows the computers checkbox in the general data with its help and sends it only when changed', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit })
+    const general = screen.getByRole('group', { name: 'Dados gerais' })
+    const computers = within(general).getByRole('checkbox', { name: 'Precisa de computadores' })
+    expect(computers).not.toBeChecked()
+    expect(within(general).getByText('Só fica em salas com computadores.')).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'Blocos de aulas' })).queryByRole('checkbox', { name: 'Precisa de computadores' })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText(/nome da disciplina/i), { target: { value: 'Redes' } })
+    fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('requires_computers')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Precisa de computadores' }))
+    fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ requires_computers: true }))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Precisa de computadores' }))
+    fireEvent.click(screen.getByRole('button', { name: /criar disciplina/i }))
+    expect(onSubmit.mock.calls.at(-1)[0]).not.toHaveProperty('requires_computers')
+  })
+
+  it('shows a stored mark and sends false only when it is removed', () => {
+    const onSubmit = vi.fn()
+    renderForm({ onSubmit, initialData: { name: 'Programação', room_type: roomTypes[0], requires_computers: true, modules: [] } })
+    const computers = screen.getByRole('checkbox', { name: 'Precisa de computadores' })
+    expect(computers).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: /guardar alterações/i }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.not.objectContaining({ requires_computers: false }))
+
+    fireEvent.click(computers)
+    fireEvent.click(screen.getByRole('button', { name: /guardar alterações/i }))
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ requires_computers: false }))
+  })
+
+  it('disables the computers checkbox in read-only mode', () => {
+    renderForm({ readOnly: true, initialData: { name: 'Programação', room_type: roomTypes[0], requires_computers: true, modules: [] } })
+    expect(screen.getByRole('checkbox', { name: 'Precisa de computadores' })).toBeDisabled()
   })
 })

@@ -15,7 +15,10 @@ const LISTS = {
   teachers: { data: TEACHERS },
   classes: { data: [{ id: 10, name: '10.º A' }, { id: 11, name: '10.º B' }] },
   subjects: { data: [
-    { id: 20, name: 'Matemática', modules: [{ id: 200, name: 'Módulo de Matemática' }] },
+    { id: 20, name: 'Matemática', modules: [
+      { id: 200, name: 'Módulo de Matemática' },
+      { id: 202, name: 'Módulo Arquivado', is_archived: true },
+    ] },
     { id: 21, name: 'Programação', modules: [{ id: 210, name: 'Módulo de Programação' }] },
   ] },
   buildings: { data: [
@@ -715,6 +718,7 @@ describe('RuleForm subject rules (Phase 4 S15)', () => {
     expect(screen.getByLabelText('Até')).toBeInTheDocument()
     expect(screen.queryByLabelText('Quando')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Módulo')).not.toBeInTheDocument()
+    expect(screen.getByText('A disciplina só pode ser dada nestes dias e horas. Nos outros dias da semana não tem aulas. Várias regras para a mesma disciplina somam-se.')).toBeInTheDocument()
   })
 
   it('sends a subject window with classes, building, weekdays, hours and a date range', async () => {
@@ -786,6 +790,33 @@ describe('RuleForm subject rules (Phase 4 S15)', () => {
     ])
   })
 
+  it('hides archived modules in the new rule but keeps the one in the edited rule', async () => {
+    const api = setupApi()
+    const rule = stored({
+      kind: 'NO_LESSONS',
+      targets: [
+        target('subject', 20),
+        target('module', 202, { name: 'Módulo Arquivado' }),
+        target('class', 11),
+      ],
+      target_count: 3,
+      sentence: 'Frase',
+      state: 'IN_FORCE',
+    })
+    const view = renderForm()
+    choose('Tipo de regra', 'NO_LESSONS')
+    check('Matemática')
+    expect(screen.queryByRole('option', { name: 'Módulo Arquivado' })).not.toBeInTheDocument()
+    view.unmount()
+
+    renderForm({ rule })
+    expect(screen.getByLabelText('Módulo')).toHaveValue('202')
+    expect(screen.getByRole('option', { name: 'Módulo Arquivado' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0].targets).toContainEqual({ kind: 'module', id: 202, role: 'INCLUDE' })
+  })
+
   it('hides and clears the module when hours are filled and sends a chosen module otherwise', async () => {
     const api = setupApi()
     renderForm()
@@ -840,7 +871,7 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
   const ROOM_KINDS = [
     ['ROOM_REQUIRED', 'Sala obrigatória', 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.'],
     ['ROOM_PREFERRED', 'Sala preferida', 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.'],
-    ['ROOM_RESERVED', 'Sala reservada', 'Ninguém mais pode usar estas salas, mesmo quando estão livres.'],
+    ['ROOM_RESERVED', 'Sala reservada', 'Só quem a regra indica pode usar estas salas, mesmo quando estão livres.'],
     ['ROOM_FORBIDDEN', 'Sala proibida', 'Estas salas não podem ser usadas por quem a regra indica.'],
   ]
 

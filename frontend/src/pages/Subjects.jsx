@@ -59,6 +59,16 @@ const BATCH_ACTIONS = [
     changes: { is_concentrated: false },
     effect: 'Deixam de ser concentradas.',
   },
+  {
+    label: 'Marcar que precisam de computadores',
+    changes: { requires_computers: true },
+    effect: 'As aulas desta disciplina ficam só em salas com computadores.',
+  },
+  {
+    label: 'Retirar a marca de computadores',
+    changes: { requires_computers: false },
+    effect: 'As aulas desta disciplina deixam de precisar de computadores.',
+  },
 ]
 
 const MARK_FILTERS = {
@@ -66,17 +76,20 @@ const MARK_FILTERS = {
   'not-technological': ['Não tecnológicas', (subject) => !subject.is_technological],
   concentrated: ['Concentradas', (subject) => subject.is_concentrated],
   'not-concentrated': ['Não concentradas', (subject) => !subject.is_concentrated],
+  computers: ['Precisam de computadores', (subject) => subject.requires_computers],
+  'not-computers': ['Não precisam de computadores', (subject) => !subject.requires_computers],
 }
 
 const searchKey = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
 const countLabel = (count) => `${count} ${count === 1 ? 'disciplina' : 'disciplinas'}`
 
 const Marks = ({ subject }) => {
-  if (!subject.is_technological && !subject.is_concentrated) return '—'
+  if (!subject.is_technological && !subject.is_concentrated && !subject.requires_computers) return '—'
   return (
     <span className="d-inline-flex flex-wrap gap-1">
       {subject.is_technological && <CBadge color="secondary" shape="rounded-pill">Tecnológica</CBadge>}
       {subject.is_concentrated && <CBadge color="secondary" shape="rounded-pill">Concentrada</CBadge>}
+      {subject.requires_computers && <CBadge color="secondary" shape="rounded-pill">Computadores</CBadge>}
     </span>
   )
 }
