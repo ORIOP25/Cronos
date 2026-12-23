@@ -25,8 +25,10 @@ from app.scheduler.domain.capacity import CapacityCheck, is_physically_protected
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.diagnostics import (
     Diagnosis,
+    DiagnosisCode,
     estimate_extra_school_days_by_class,
     unplaced_cause_map,
+    unplaced_rule_sentences,
 )
 from app.scheduler.domain.home_rooms import avoidable_room_changes, home_room_misses
 from app.scheduler.domain.priority_metrics import measure_priority_metrics
@@ -356,7 +358,10 @@ def _partial_metrics(
         return {}
     if periods is None:
         raise ValueError("Periods are required to describe unplaced demand.")
-    causes = unplaced_cause_map(snapshot, candidate, periods, capacity=capacity)
+    sentences = unplaced_rule_sentences(snapshot, candidate, periods)
+    causes = unplaced_cause_map(
+        snapshot, candidate, periods, capacity=capacity, teacher_rules=sentences
+    )
     rows: list[dict[str, Any]] = []
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -371,8 +376,12 @@ def _partial_metrics(
                 "cause_code": causes[(entry.assignment_id, entry.module_id)].value,
             }
         )
-        if entry.cause_detail is not None:
-            rows[-1]["cause_detail"] = entry.cause_detail
+        key = (entry.assignment_id, entry.module_id)
+        detail = entry.cause_detail
+        if detail is None and causes[key] is DiagnosisCode.SCHOOL_RULE:
+            detail = sentences.get(key)
+        if detail:
+            rows[-1]["cause_detail"] = detail
     return {
         "incomplete_class_ids": list(incomplete_class_ids(snapshot, candidate)),
         "unplaced_total_minutes": sum(entry.minutes for entry in candidate.unplaced),

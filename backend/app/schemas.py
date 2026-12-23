@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 
+from .core.subject_blocks import BlockRuleError, block_error_code
 from .models import (
     CalendarEventSource,
     CalendarEventType,
@@ -1046,7 +1047,29 @@ class RoomTypeMergeResult(BaseModel):
 
 
 # --- SUBJECT ---
-class SubjectBase(BaseModel):
+class _BlockRules(BaseModel):
+    """Block limits in consecutive lesson periods; null means no rule."""
+
+    block_min: int | None = None
+    block_max: int | None = None
+    block_day_max: int | None = None
+
+    @model_validator(mode="after")
+    def validate_blocks(self):
+        code = block_error_code(self.block_min, self.block_max, self.block_day_max)
+        if code is not None:
+            raise BlockRuleError(code)
+        return self
+
+
+class _SubjectSettings(_BlockRules):
+    is_technological: bool = False
+    block_single_shift: bool = False
+    is_concentrated: bool = False
+    requires_computers: bool = False
+
+
+class SubjectBase(_SubjectSettings):
     name: str
     room_type_id: int | None = Field(None, description="Tipo de sala da escola")
     external_code: ExternalCode = None
@@ -1084,7 +1107,7 @@ class SubjectCreate(SubjectBase):
         return self
 
 
-class SubjectUpdate(BaseModel):
+class SubjectUpdate(_SubjectSettings):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
@@ -1104,6 +1127,14 @@ class SubjectUpdate(BaseModel):
                 f"Recebido: {orders}, Esperado: {expected}"
             )
         return self
+
+
+class SubjectBlockSettingsUpdate(_SubjectSettings):
+    """The same block settings for several subjects; only the fields sent change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject_ids: list[int] = Field(min_length=1, max_length=1000)
 
 
 class SubjectRead(SubjectBase):
@@ -1126,10 +1157,15 @@ class RoomBase(BaseModel):
         ge=1,
         description="Edifício da sala. Omitido usa o primeiro edifício da escola.",
     )
+    computers: int = Field(0, ge=0, le=10_000, description="Computadores na sala")
 
 
 class RoomCreate(RoomBase):
     model_config = ConfigDict(extra="forbid")
+
+    course_ids: list[int] = Field(
+        default_factory=list, description="Cursos que preferem esta sala; vazio = sem preferência"
+    )
 
 
 class RoomUpdate(BaseModel):
@@ -1140,6 +1176,8 @@ class RoomUpdate(BaseModel):
     capacity: int | None = Field(None, gt=0)
     external_code: ExternalCode = None
     building_id: int | None = Field(None, ge=1)
+    computers: int = Field(0, ge=0, le=10_000)
+    course_ids: list[int] = Field(default_factory=list)
 
 
 class HomeClassRef(BaseModel):
@@ -1165,6 +1203,7 @@ class RoomRead(RoomBase):
     home_classes: list[HomeClassRef] = []
     is_archived: bool = False
     building_id: int
+    course_ids: list[int] = []
     model_config = model_config
 
 

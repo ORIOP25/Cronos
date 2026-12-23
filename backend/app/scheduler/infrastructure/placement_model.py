@@ -54,6 +54,7 @@ from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_WEEKS_PER_YEAR,
     iso_week_of,
 )
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.domain.travel import (
     lesson_building,
@@ -84,6 +85,7 @@ STATUS_CANCELLED = "CANCELLED"
 
 STAGE_THRESHOLD = "COMPLETION_THRESHOLD"
 STAGE_ROOM_DISRUPTION = "RECOVERY_ROOM_DISRUPTION"
+STAGE_TEACHER_MINIMUM = "TEACHER_MINIMUM"
 STAGE_TEACHER_GAPS = "TEACHER_GAP_MINUTES"
 STAGE_CLASS_GAPS = "CLASS_GAP_MINUTES"
 STAGE_PREFERENCES = "PREFERENCE_COST_MINUTES"
@@ -109,10 +111,11 @@ MAX_PLACEMENT_VARIABLES = 1_000_000
 _COMPONENT_ORDER = {
     STAGE_THRESHOLD: 0,
     STAGE_ROOM_DISRUPTION: 1,
-    STAGE_TEACHER_GAPS: 2,
-    STAGE_CLASS_GAPS: 3,
-    STAGE_PREFERENCES: 4,
-    STAGE_ROOM_CHANGES: 5,
+    STAGE_TEACHER_MINIMUM: 2,
+    STAGE_TEACHER_GAPS: 3,
+    STAGE_CLASS_GAPS: 4,
+    STAGE_PREFERENCES: 5,
+    STAGE_ROOM_CHANGES: 6,
 }
 
 
@@ -167,6 +170,7 @@ class _ScopeState:
     position_of: dict[Period, int] = field(default_factory=dict)
     days: dict[int, Any] = field(default_factory=dict)
     threshold_counts: dict[int, Any] = field(default_factory=dict)
+    minimum_shortfalls: list[Any] = field(default_factory=list)
     room_pairs: dict[tuple[int, int], dict[int, list[Any]]] = field(default_factory=dict)
 
 
@@ -746,6 +750,7 @@ def _build_scope_state(
     scope: _WindowScope,
     role_usage: Mapping[tuple[int, tuple[int, int]], int] | None = None,
     class_usage: Mapping[tuple[int, tuple[int, int]], int] | None = None,
+    teacher_weeks: TeacherWeeks | None = None,
 ) -> _ScopeState:
     state = _ScopeState(model=cp_model.CpModel(), snapshot=snapshot, scope=scope)
     state.assignment_by_id = {row.assignment_id: row for row in snapshot.assignments}
@@ -756,6 +761,8 @@ def _build_scope_state(
     _add_conflicts(state)
     _add_role_capacity(state, role_usage or {})
     _add_class_hours(state, class_usage or {})
+    if teacher_weeks is not None:
+        _add_teacher_limits(state, teacher_weeks)
     travel_options_by_day = _travel_building_options(state)
     lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
     _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
@@ -763,6 +770,50 @@ def _build_scope_state(
     _add_completion_measure(state)
     _add_precedence_constraints(state)
     return state
+
+
+def _add_teacher_limits(state: _ScopeState, carried: TeacherWeeks) -> None:
+    """Teacher week maxima as constraints and minimums as a measure (W11).
+
+    ``carried`` holds the protected lessons and what earlier windows placed.
+    """
+    model = state.model
+    by_teacher: dict[int, list[tuple[Assignment, Period, Any]]] = defaultdict(list)
+    for (assignment_id, period), variable in state.x.items():
+        assignment = state.assignment_by_id[assignment_id]
+        by_teacher[assignment.teacher_id].append((assignment, period, variable))
+    for index, limit in enumerate(carried.limits):
+        days = frozenset(limit.days)
+        terms = [
+            (period, variable)
+            for assignment, period, variable in by_teacher.get(limit.teacher_id, ())
+            if period.school_date in days and limit.counts(assignment.class_ids)
+        ]
+        if not terms:
+            continue
+        load = sum(period.duration_minutes * variable for period, variable in terms)
+        if limit.max_minutes is not None:
+            model.Add(load <= max(0, limit.max_minutes - carried.minutes(index)))
+        if limit.max_days is not None:
+            used = carried.days(index)
+            new_days: dict[date, list[Any]] = defaultdict(list)
+            for period, variable in terms:
+                if period.school_date not in used:
+                    new_days[period.school_date].append(variable)
+            taught = []
+            for day, variables in sorted(new_days.items()):
+                flag = model.NewBoolVar(f"tday_{index}_{day.isoformat()}")
+                for variable in variables:
+                    model.AddImplication(variable, flag)
+                taught.append(flag)
+            if taught:
+                model.Add(sum(taught) <= max(0, limit.max_days - len(used)))
+        if limit.min_minutes is not None:
+            need = limit.min_minutes - carried.minutes(index)
+            if need > 0:
+                short = model.NewIntVar(0, need, f"tshort_{index}")
+                model.Add(short >= need - load)
+                state.minimum_shortfalls.append(short)
 
 
 def _add_role_capacity(
@@ -1952,6 +2003,8 @@ def _solve_scope(
         room_disruption = _room_disruption_expression(state, room_cost)
         if room_disruption is not None:
             subordinate.append((STAGE_ROOM_DISRUPTION, room_disruption, None))
+    if state.minimum_shortfalls:
+        subordinate.append((STAGE_TEACHER_MINIMUM, sum(state.minimum_shortfalls), None))
     teacher_gaps = _gap_expression(state, "teacher")
     if teacher_gaps is not None:
         subordinate.append((STAGE_TEACHER_GAPS, teacher_gaps, None))
@@ -2389,10 +2442,19 @@ def solve_placement(
         )
     role_usage: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
     class_usage: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
+    if teacher_weeks is not None:
+        # Days and minutes carry forward across the windows of one ISO week.
+        ordered_scopes = sorted(
+            scopes, key=lambda row: (row.week is None, row.week if row.week is not None else 0)
+        )
+        teacher_weeks.add_lessons(
+            snapshot.protected_lessons, {row.assignment_id: row for row in snapshot.assignments}
+        )
     reserve = min(2.0, max(0.0, deadline - start) * 0.1)
 
     def remember_role_usage(selections: Mapping[int, Sequence]) -> None:
-        if not (has_role_cap or has_class_cap):
+        if not (has_role_cap or has_class_cap or teacher_weeks is not None):
             return
         assignments = {row.assignment_id: row for row in snapshot.assignments}
         for assignment_id, rows in selections.items():
@@ -2400,6 +2462,13 @@ def solve_placement(
             if assignment is None:
                 continue
             for period, _room, _credit in rows:
+                if teacher_weeks is not None:
+                    teacher_weeks.add(
+                        assignment.teacher_id,
+                        assignment.class_ids,
+                        period.school_date,
+                        period.duration_minutes,
+                    )
                 week = iso_week_of(period.school_date)
                 if has_role_cap:
                     role_usage[(assignment.teacher_id, week)] += period.duration_minutes
@@ -2457,6 +2526,8 @@ def solve_placement(
                 }
                 used = sorted((k, v) for k, v in taken.items() if k in scope_weeks and v)
                 scope_salt = f"{scope_salt}|class_usage:{used}"
+            if teacher_weeks is not None:
+                scope_salt = f"{scope_salt}|teacher_weeks:{teacher_weeks.state()}"
             cache_key = _scope_cache_key(scope, scope_salt)
             cached = cache.get(cache_key)
             if (
@@ -2487,6 +2558,8 @@ def solve_placement(
             build_start = monotonic()
             diagnostics.phase_started("PLACEMENT", window=scope.week)
             usage = {"class_usage": taken} if taken else {}
+            if teacher_weeks is not None:
+                usage["teacher_weeks"] = teacher_weeks
             state = (
                 _build_scope_state(snapshot, scope, role_usage, **usage)
                 if role_usage

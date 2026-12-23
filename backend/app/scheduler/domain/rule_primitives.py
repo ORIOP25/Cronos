@@ -11,6 +11,7 @@ import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, time
+from fractions import Fraction
 from functools import cached_property
 from typing import Any
 
@@ -47,6 +48,8 @@ class ClassHourRules:
     max_week_minutes: int | None = None
     short_day: ShortDay | None = None
     lunch_turns: tuple[tuple[int | None, tuple[Interval, ...]], ...] = ()
+    # ``(class_id, iso_year, iso_week, minutes)`` already given, not in the snapshot.
+    given: tuple[tuple[int, int, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         turns = tuple(
@@ -64,12 +67,15 @@ class ClassHourRules:
             or bool(self.lunch_turns)
         )
 
+    def given_minutes(self) -> dict[tuple[int, tuple[int, int]], int]:
+        return {(class_id, (year, week)): minutes for class_id, year, week, minutes in self.given}
+
     def turns_for(self, building_id: int | None) -> tuple[Interval, ...]:
         return next((turns for key, turns in self.lunch_turns if key == building_id), ())
 
     def to_dict(self) -> dict[str, Any]:
         short = self.short_day
-        return {
+        data = {
             "max_day_minutes": self.max_day_minutes,
             "max_week_minutes": self.max_week_minutes,
             "short_day": [short.single, short.each, short.with_group] if short else None,
@@ -78,6 +84,9 @@ class ClassHourRules:
                 for building_id, turns in self.lunch_turns
             ],
         }
+        if self.given:
+            data["given"] = [list(row) for row in self.given]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ClassHourRules:
@@ -87,15 +96,79 @@ class ClassHourRules:
             data["max_week_minutes"],
             ShortDay(*short) if short else None,
             tuple((building_id, turns) for building_id, turns in data["lunch_turns"]),
+            tuple(tuple(row) for row in data.get("given", ())),
         )
+
+
+@dataclass(frozen=True)
+class TeacherWeekLimit:
+    """One teacher in one ISO week, counting the lessons of ``class_ids`` on ``days``.
+
+    No classes means every lesson. ``max_minutes`` and ``max_days`` are invariants;
+    ``min_minutes`` is a request. ``rule_id`` and ``sentence`` only name the rule.
+    """
+
+    teacher_id: int
+    days: tuple[date, ...]
+    class_ids: tuple[int, ...] = ()
+    min_minutes: int | None = None
+    max_minutes: int | None = None
+    max_days: int | None = None
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def counts(self, class_ids: Iterable[int]) -> bool:
+        return not self.class_ids or any(class_id in self.class_ids for class_id in class_ids)
+
+    def row(self) -> list:
+        return [
+            self.teacher_id,
+            [day.isoformat() for day in self.days],
+            list(self.class_ids),
+            self.min_minutes,
+            self.max_minutes,
+            self.max_days,
+        ]
+
+
+@dataclass(frozen=True, order=True)
+class RoleMarginDay:
+    """The role margin of one teacher on one date, instead of the school's."""
+
+    teacher_id: int
+    day: date
+    percent: int
+
+
+def _limit_key(limit: TeacherWeekLimit) -> str:
+    return str(limit.row())
 
 
 @dataclass(frozen=True)
 class SchoolRuleSet:
     assignment_blocks: tuple[AssignmentBlock, ...] = ()
     class_hours: ClassHourRules | None = None
+    teacher_limits: tuple[TeacherWeekLimit, ...] = ()
+    role_margins: tuple[RoleMarginDay, ...] = ()
 
     def __post_init__(self) -> None:
+        limits: dict[str, TeacherWeekLimit] = {}
+        for limit in sorted(
+            self.teacher_limits, key=lambda row: (_limit_key(row), row.rule_id or 0)
+        ):
+            limits.setdefault(_limit_key(limit), limit)
+        object.__setattr__(self, "teacher_limits", tuple(limits.values()))
+        # Two rules on one day: the higher margin, whatever the row order.
+        margins: dict[tuple[int, date], int] = {}
+        for row in self.role_margins:
+            key = (row.teacher_id, row.day)
+            margins[key] = max(row.percent, margins.get(key, 0))
+        object.__setattr__(
+            self,
+            "role_margins",
+            tuple(RoleMarginDay(*key, percent) for key, percent in sorted(margins.items())),
+        )
+        object.__setattr__(self, "_margins", margins)
         unique: dict[tuple, AssignmentBlock] = {}
         for block in sorted(self.assignment_blocks, key=lambda row: (_key(row), row.rule_id or 0)):
             unique.setdefault(_key(block), block)
@@ -107,18 +180,35 @@ class SchoolRuleSet:
 
     @classmethod
     def of(
-        cls, blocks: Iterable[AssignmentBlock], class_hours: ClassHourRules | None = None
+        cls,
+        blocks: Iterable[AssignmentBlock],
+        class_hours: ClassHourRules | None = None,
+        teacher_limits: Iterable[TeacherWeekLimit] = (),
+        role_margins: Iterable[RoleMarginDay] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
-        return cls(blocks, hours) if blocks or hours else None
+        limits, margins = tuple(teacher_limits), tuple(role_margins)
+        if not (blocks or hours or limits or margins):
+            return None
+        return cls(blocks, hours, limits, margins)
 
     def blocks(self, assignment_id: int, period: Period) -> bool:
         return any(
             row.period.overlaps(period)
             for row in self._days.get((assignment_id, period.school_date), ())
         )
+
+    def margin_percent(
+        self, teacher_id: int, iso_year: int, iso_week: int, default: int
+    ) -> int | Fraction:
+        """Exact average of the Monday to Friday margins of one ISO week (W14)."""
+        days = [date.fromisocalendar(iso_year, iso_week, weekday) for weekday in range(1, 6)]
+        overrides = [self._margins.get((teacher_id, day)) for day in days]
+        if all(value is None for value in overrides):
+            return default
+        return Fraction(sum(default if value is None else value for value in overrides), 5)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -135,6 +225,12 @@ class SchoolRuleSet:
         }
         if self.class_hours:
             data["class_hours"] = self.class_hours.to_dict()
+        if self.teacher_limits:
+            data["teacher_limits"] = [limit.row() for limit in self.teacher_limits]
+        if self.role_margins:
+            data["role_margins"] = [
+                [row.teacher_id, row.day.isoformat(), row.percent] for row in self.role_margins
+            ]
         return data
 
     @classmethod
@@ -154,7 +250,24 @@ class SchoolRuleSet:
             )
             for assignment_id, day, start, end, timezone_name in data["assignment_blocks"]
         )
-        return cls.of(blocks, ClassHourRules.from_dict(hours) if hours else None)
+        limits = (
+            TeacherWeekLimit(
+                teacher_id,
+                tuple(date.fromisoformat(day) for day in days),
+                tuple(class_ids),
+                minimum,
+                maximum,
+                max_days,
+            )
+            for teacher_id, days, class_ids, minimum, maximum, max_days in data.get(
+                "teacher_limits", ()
+            )
+        )
+        margins = (
+            RoleMarginDay(teacher_id, date.fromisoformat(day), percent)
+            for teacher_id, day, percent in data.get("role_margins", ())
+        )
+        return cls.of(blocks, ClassHourRules.from_dict(hours) if hours else None, limits, margins)
 
     def cache_text(self) -> str:
         """A short key of the whole set: every cached window appends it."""
@@ -168,4 +281,7 @@ class SchoolRuleSet:
         )
         if self.class_hours:
             text += f"|{self.class_hours.to_dict()}"
+        if self.teacher_limits or self.role_margins:
+            data = self.to_dict()
+            text += f"|{data.get('teacher_limits')}|{data.get('role_margins')}"
         return hashlib.sha256(text.encode()).hexdigest()

@@ -4,14 +4,33 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.core.subject_blocks import BLOCK_ERROR_MESSAGES, BLOCK_FIELDS, block_error_code
 from app.services import external_codes, resource_removal
 from app.services.room_type_service import resolve_active_room_type
 from app.services.scheduler_state_service import record_scheduler_change
+
+_SETTING_FIELDS = (
+    "is_technological",
+    *BLOCK_FIELDS,
+    "block_single_shift",
+    "is_concentrated",
+    "requires_computers",
+)
+
+
+def _ensure_block_rules(subject: models.Subject, changes: dict) -> None:
+    """The limits of the subject after the change must still be in order."""
+    code = block_error_code(
+        *(changes.get(field, getattr(subject, field)) for field in BLOCK_FIELDS)
+    )
+    if code is not None:
+        raise AppError(kind="validation", code=code, detail=BLOCK_ERROR_MESSAGES[code])
 
 
 def _subject_demand_snapshot(subject: models.Subject) -> dict:
     return {
         "room_type_id": subject.room_type_id,
+        **{field: getattr(subject, field) for field in _SETTING_FIELDS},
         "module_sequence": [
             {
                 "id": module.id,
@@ -277,6 +296,7 @@ async def update_subject(
     update_data = subject_in.model_dump(exclude_unset=True, exclude={"modules"})
     if room_type is not None:
         update_data["room_type_id"] = room_type.id
+    _ensure_block_rules(subject, update_data)
     for field, value in update_data.items():
         setattr(subject, field, value)
 
@@ -307,6 +327,59 @@ async def update_subject(
     await db.flush()
     result = await db.execute(_subject_response_stmt(subject.id, organization_id))
     return result.scalars().first()
+
+
+async def update_block_settings(
+    db: AsyncSession,
+    data: schemas.SubjectBlockSettingsUpdate,
+    organization_id: int,
+    changed_by_membership_id: int | None = None,
+) -> list[models.Subject]:
+    """Change the same block settings in several subjects, all or none."""
+    ids = list(dict.fromkeys(data.subject_ids))
+    found = (
+        await db.scalars(
+            select(models.Subject)
+            .where(
+                models.Subject.organization_id == organization_id,
+                models.Subject.id.in_(ids),
+                models.Subject.is_archived.is_(False),
+            )
+            .options(selectinload(models.Subject.modules), joinedload(models.Subject.room_type))
+            # One order for every request, so two overlapping ones never deadlock.
+            .order_by(models.Subject.id)
+            .with_for_update(of=models.Subject)
+        )
+    ).all()
+    subjects = {subject.id: subject for subject in found}
+    if len(subjects) != len(ids):
+        raise AppError(
+            kind="not_found",
+            code="resource_not_found",
+            detail=f"A subject was not found in organization {organization_id}.",
+        )
+    changes = data.model_dump(exclude_unset=True, exclude={"subject_ids"})
+    for subject in subjects.values():
+        _ensure_block_rules(subject, changes)
+
+    for subject_id in ids:
+        subject = subjects[subject_id]
+        before = _subject_demand_snapshot(subject)
+        for field, value in changes.items():
+            setattr(subject, field, value)
+        await db.flush()
+        await record_scheduler_change(
+            db,
+            organization_id,
+            entity_type="SUBJECT_DEMAND",
+            entity_id=subject.id,
+            operation=models.SchedulerStateChangeOperation.UPDATE,
+            before=before,
+            after=_subject_demand_snapshot(subject),
+            changed_by_membership_id=changed_by_membership_id,
+            active_resource=await _subject_is_scheduled(db, organization_id, subject.id),
+        )
+    return [subjects[subject_id] for subject_id in ids]
 
 
 async def delete_subject(

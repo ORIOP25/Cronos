@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
+from fractions import Fraction
 from itertools import combinations, groupby
 from typing import Any
 
@@ -271,6 +272,32 @@ def _check_teacher_hours(rule: SchoolRule) -> None:
     _require(not rule.start_time, "WHEN_NOT_ALLOWED")
 
 
+def proportional_minutes(
+    value: int, *, school_days: int, week_days: int, lesson_minutes: int
+) -> int:
+    """The value of a week with ``school_days`` of the rule's ``week_days`` (W13).
+
+    A full week keeps the value; a shorter one gets its share, rounded half up to a
+    whole lesson. S12 shows the same figure before generating.
+    """
+    if school_days >= week_days:
+        return value
+    unit = 2 * week_days * lesson_minutes
+    return lesson_minutes * ((2 * value * school_days + week_days * lesson_minutes) // unit)
+
+
+def _check_teacher_days(rule: SchoolRule) -> None:
+    days = rule.params.get("max_days")
+    _require(type(days) is int and 1 <= days <= 5, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
+def _check_role_margin(rule: SchoolRule) -> None:
+    margin = rule.params.get("margin_percent")
+    _require(type(margin) is int and 0 <= margin <= 100, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
 @dataclass(frozen=True)
 class _KindSpec:
     """``targets`` maps each accepted (kind, role) to its (minimum, maximum)."""
@@ -320,6 +347,19 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
         },
         check=_check_teacher_hours,
         params=frozenset({"min_minutes", "max_minutes", "proportional"}),
+    ),
+    RuleKind.TEACHER_DAYS: _KindSpec(
+        targets={
+            (TargetKind.TEACHER, _INCLUDE): _AT_LEAST_ONE,
+            (TargetKind.CLASS, _INCLUDE): _ANY,
+        },
+        check=_check_teacher_days,
+        params=frozenset({"max_days"}),
+    ),
+    RuleKind.ROLE_MARGIN: _KindSpec(
+        targets={(TargetKind.TEACHER, _INCLUDE): _AT_LEAST_ONE},
+        check=_check_role_margin,
+        params=frozenset({"margin_percent"}),
     ),
 }
 
@@ -414,6 +454,37 @@ def _weekly_minimum_conflicts(
     return blocking
 
 
+def _share_of_week(rule: SchoolRule, value: int, days: Sequence[date]) -> Fraction:
+    """``value`` scaled to the days of one week, in exact fifths."""
+    if not rule.params.get("proportional"):
+        return Fraction(value)
+    return Fraction(value * len(days), len(rule.weekdays) or 5)
+
+
+def _minimum_above_maximum(low: SchoolRule, high: SchoolRule, days: Sequence[TeachingDay]) -> bool:
+    """True when a week asks ``low`` for more lessons than ``high`` allows of the same ones."""
+    minimum, maximum = low.params.get("min_minutes"), high.params.get("max_minutes")
+    if minimum is None or maximum is None:
+        return False
+    if not low.ids(TargetKind.TEACHER) & high.ids(TargetKind.TEACHER):
+        return False
+    # The maximum must count every lesson the minimum counts.
+    classes = high.ids(TargetKind.CLASS)
+    if classes and not (low.ids(TargetKind.CLASS) and low.ids(TargetKind.CLASS) <= classes):
+        return False
+    for _, week in groupby(days, key=lambda item: item.day.isocalendar()[:2]):
+        week = [item.day for item in week]
+        asked = [day for day in week if in_force_on(low, day)]
+        allowed = [day for day in week if in_force_on(high, day)]
+        if (
+            asked
+            and set(asked) <= set(allowed)
+            and _share_of_week(low, minimum, asked) > _share_of_week(high, maximum, allowed)
+        ):
+            return True
+    return False
+
+
 def _swap_target_conflicts(
     swap: SchoolRule,
     teacher_id: int,
@@ -488,6 +559,11 @@ def rule_conflicts(
             # Keyed by identity: each pair appears once, in the order first seen.
             for other in blocking:
                 pairs.setdefault((id(rule), id(other)), (rule, other))
+    limits = [rule for rule in hard if rule.kind is RuleKind.TEACHER_HOURS]
+    for low in limits:
+        for high in limits:
+            if low is not high and _minimum_above_maximum(low, high, upcoming):
+                pairs.setdefault((id(low), id(high)), (low, high))
     swaps = [rule for rule in hard if rule.kind is RuleKind.SWAP_DAY]
     for first, second in _swap_chain_conflicts(swaps, upcoming):
         pairs.setdefault((id(first), id(second)), (first, second))
@@ -623,11 +699,31 @@ def _teacher_hours_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, i
     return sentence
 
 
+def _teacher_days_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    days = rule.params["max_days"]
+    verb = "dão aulas cada um" if len(teachers) > 1 else "dá aulas"
+    sentence = f"{_join(teachers)} {verb} no máximo em {days} dia{'s' if days > 1 else ''}"
+    sentence += f" por semana{_class_scope(rule, names)}"
+    when = ", ".join(_when_parts(rule))
+    return f"{sentence} {when}" if when else sentence
+
+
+def _role_margin_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teachers = _join(_names(rule, names, TargetKind.TEACHER))
+    margin = rule.params["margin_percent"]
+    return (
+        f"A margem dos cargos não protegidos de {teachers} é de {margin}% {_when_text(rule, names)}"
+    )
+
+
 _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
     RuleKind.UNAVAILABLE: _unavailable_sentence,
     RuleKind.SWAP_DAY: _swap_day_sentence,
     RuleKind.NO_LESSONS: _no_lessons_sentence,
     RuleKind.TEACHER_HOURS: _teacher_hours_sentence,
+    RuleKind.TEACHER_DAYS: _teacher_days_sentence,
+    RuleKind.ROLE_MARGIN: _role_margin_sentence,
 }
 
 
@@ -636,6 +732,8 @@ _KIND_LABELS = {
     RuleKind.SWAP_DAY: "troca de dia",
     RuleKind.NO_LESSONS: "sem aulas",
     RuleKind.TEACHER_HOURS: "horas por semana",
+    RuleKind.TEACHER_DAYS: "dias por semana",
+    RuleKind.ROLE_MARGIN: "margem dos cargos",
 }
 _TARGET_NOUNS = {
     TargetKind.TEACHER: ("o professor", "os professores"),

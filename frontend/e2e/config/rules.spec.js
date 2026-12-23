@@ -111,8 +111,17 @@ test('regras: férias de um professor com aulas publicadas, copiar para outro pe
 
   try {
     founder = await createFreshFounder(page, client, 'Rules')
-    await completeFoundation(page, nextSchoolDates())
+    const schoolDates = nextSchoolDates()
+    await completeFoundation(page, schoolDates)
     const seededClass = await seedMinimalSchedulerInputs(page, founder.email)
+    // The shared seed starts the school two weeks ago, so before 9:00 the engine
+    // plans both lessons for today. Move the year to the next Monday first.
+    await apiRequest(page, 'POST', '/school/settings/', {
+      school_start_date: schoolDates.schoolStartDate,
+      school_hard_end_date: schoolDates.schoolHardEndDate,
+      preferred_end_date: schoolDates.schoolHardEndDate,
+      repair_stability_window_days: 0,
+    })
     await generateAndApproveThroughUi(page)
 
     const classSubjects = await apiRequest(page, 'GET', `/classes/${seededClass.id}/subjects`)

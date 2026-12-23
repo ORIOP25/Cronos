@@ -25,7 +25,9 @@ class ClassHourGate:
         rules = snapshot.school_rules.class_hours
         self.snapshot = snapshot
         self.max_week = rules.max_week_minutes
-        self.week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+        self.week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(
+            int, rules.given_minutes()
+        )
         self._shapes: dict[tuple[int, date], tuple[DayShape, tuple[Interval, ...]]] = {}
         self._gate_shapes: dict[tuple[int, date], DayShape] = {}
 

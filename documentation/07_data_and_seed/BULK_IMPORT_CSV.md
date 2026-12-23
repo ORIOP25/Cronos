@@ -43,7 +43,7 @@ Use-o para testar a importação num ambiente descartável.
 | Presença dos professores | `Cronos_PresencaProfessores_Template.csv` | `Nome do professor;Email do professor;Hora de almoço;Mínimo de horas por presença;Furo máximo (horas)` |
 | Horas já dadas antes do Cronos | `Cronos_HorasJaDadas_Template.csv` | `Sigla do curso;Nome da turma;Nome da disciplina;Ordem do módulo;Código do módulo;Nome do módulo;Nome do professor;Horas do módulo;Horas já dadas` |
 
-Os cabeçalhos devem manter nomes, ordem e quantidade.
+Os cabeçalhos devem manter nomes, ordem e quantidade. As colunas opcionais da secção seguinte são a exceção.
 Os modelos antigos, com cabeçalhos em inglês, deixam de ser aceites.
 Valores entre aspas podem conter vírgulas ou ponto e vírgula.
 
@@ -63,6 +63,22 @@ A coluna `Tipo de sala` escreve o **nome** de um tipo de sala da escola, igual a
 - Um nome com mais de 60 caracteres devolve `room_type_invalid`, com a mensagem «Escreva um nome de tipo com até 60 caracteres.».
 
 Os tipos novos são criados antes das salas e das disciplinas. Salas e disciplinas ficam ligadas ao tipo pelo identificador; o resto da secção não muda.
+
+## Colunas opcionais de salas e disciplinas
+
+Os modelos descarregados trazem estas colunas depois das colunas da tabela. Um ficheiro sem elas continua a ser aceite. Cada coluna presente pode vir em qualquer ordem, depois das colunas fixas. A importação só cria salas e disciplinas novas, por isso não muda as existentes.
+
+| Ficheiro | Coluna | Valor | Vazia ou ausente |
+| --- | --- | --- | --- |
+| Salas | `Computadores` | Número inteiro de 0 a 10000 | 0 |
+| Salas | `Cursos` | Siglas de cursos da escola ou do ficheiro de cursos, separadas por vírgulas | Sem preferência |
+| Disciplinas e módulos | `Tecnológica`, `Um só turno`, `Concentrada`, `Precisa de computadores` | `Sim` ou `Não` | Não |
+| Disciplinas e módulos | `Mínimo de tempos seguidos`, `Máximo de tempos seguidos`, `Máximo de tempos por dia` | Número inteiro de 1 a 12 | Sem regra |
+
+- Uma disciplina com várias linhas pode indicar os valores em qualquer linha. Dois valores diferentes devolvem `parent_contradiction`.
+- O mínimo não pode passar o máximo, e nenhum dos dois pode passar o máximo por dia (`block_rule_invalid`).
+- Uma disciplina tecnológica sem mínimo, máximo e máximo por dia fica com 2, 4, 4 e um só turno. Um «Não» em «Um só turno» mantém-se.
+- Uma sigla desconhecida em `Cursos` devolve `course_not_found`.
 
 ## Sala da turma
 

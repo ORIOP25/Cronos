@@ -38,8 +38,11 @@ def protected_class_days(snapshot: PlanningSnapshot) -> dict[tuple[int, date], i
 
 
 def protected_class_weeks(snapshot: PlanningSnapshot) -> dict[tuple[int, tuple[int, int]], int]:
-    """Protected minutes of each class and ISO week."""
-    minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
+    """Protected and already given minutes of each class and ISO week."""
+    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
+    minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(
+        int, rules.given_minutes() if rules else {}
+    )
     for (class_id, day), total in protected_class_days(snapshot).items():
         minutes[(class_id, iso_week_of(day))] += total
     return minutes
