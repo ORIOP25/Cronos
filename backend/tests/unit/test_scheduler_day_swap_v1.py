@@ -24,7 +24,7 @@ from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.role_capacity import TeacherRole
-from app.scheduler.domain.rule_primitives import SchoolRuleSet
+from app.scheduler.domain.rule_primitives import SchoolRuleSet, SimultaneousLimit
 from app.scheduler.infrastructure.rule_translation import translate_rules
 from app.scheduler.infrastructure.snapshot import _reproject_baseline, recovery_policy
 from tests.unit.test_scheduler_school_rules_v1 import (
@@ -264,6 +264,41 @@ def test_two_swaps_into_one_day_share_its_hours():
     _, moves = relocate(school(), published, sources=(MONDAY, THURSDAY))
 
     assert places(moves) == {1: on(WEDNESDAY, NINE), 2: on(WEDNESDAY, TEN_TEN)}
+
+
+def test_a_swap_does_not_publish_a_simultaneous_limit_breach_of_another_teacher():
+    units = [
+        assignment(1, minutes=60),
+        assignment(3, classes=(3,), teacher=2, subject=10, minutes=60),
+    ]
+    rules = SchoolRuleSet(simultaneous_limits=(SimultaneousLimit((1, 3), (day(WEDNESDAY),), 1),))
+    built = school(units, school_rules=rules)
+    published = [
+        lesson(1, 1, MONDAY, NINE),
+        lesson(2, 3, WEDNESDAY, NINE),
+    ]
+
+    _, moves = relocate(built, published)
+
+    assert moves[1].period.school_date == day(WEDNESDAY)
+    assert moves[1].period.start_local != NINE
+
+
+def test_a_swap_leaves_a_lesson_out_when_every_hour_breaks_the_simultaneous_limit():
+    units = [
+        assignment(1, minutes=60),
+        assignment(3, classes=(3,), teacher=2, subject=10, minutes=4 * 60),
+    ]
+    rules = SchoolRuleSet(simultaneous_limits=(SimultaneousLimit((1, 3), (day(WEDNESDAY),), 1),))
+    built = school(units, school_rules=rules)
+    published = [lesson(1, 1, MONDAY, NINE)] + [
+        lesson(number, 3, WEDNESDAY, start, position=number - 2)
+        for number, start in enumerate(B1_STARTS, start=2)
+    ]
+
+    _, moves = relocate(built, published)
+
+    assert moves == {}
 
 
 def test_a_holiday_on_the_new_day_leaves_the_lessons_out():

@@ -86,6 +86,7 @@ from app.scheduler.domain.projection import (
     project_module_slices,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
+from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
     option_building,
@@ -670,6 +671,7 @@ class _ConstructionPass:
         self.initialize_weekly_reference()
         self.initialize_identities()
         self.class_gate = ClassHourGate.of(snapshot)
+        self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
@@ -886,6 +888,8 @@ class _ConstructionPass:
     ) -> None:
         if self.block_gate is not None:
             self.block_gate.add(assignment.assignment_id, period, fact=fact)
+        if self.subject_gate is not None:
+            self.subject_gate.add(assignment.assignment_id, period, fact=fact)
         for class_id in assignment.class_ids:
             slot_key = (
                 class_id,
@@ -1002,6 +1006,15 @@ class _ConstructionPass:
         if self.block_gate is not None and self.blocks_refuse(assignment, period, bool(pending)):
             self.held_back.add(assignment.assignment_id)
             return ()
+        if self.subject_gate is not None:
+            preview = [
+                row
+                for other, row, _room in (self.preview_booked if pending else ())
+                if other.assignment_id == assignment.assignment_id
+            ]
+            if self.subject_gate.refuses(assignment, period, preview):
+                self.held_back.add(assignment.assignment_id)
+                return ()
 
         def booked(key: tuple) -> list[Period]:
             return [*self.busy[key], *pending.get(key, ())]
@@ -1496,6 +1509,9 @@ class _ConstructionPass:
             fill_admitted=scores is not None and not self.strict,
             **fairness,
         ):
+            if self.subject_gate is not None and self.subject_gate.refuses(assignment, period):
+                self.held_back.add(assignment.assignment_id)
+                continue
             run = self.presence_run(assignment, period, room)
             if run is None:
                 continue

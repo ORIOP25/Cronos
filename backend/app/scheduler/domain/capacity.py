@@ -157,7 +157,7 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
 
 
 def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:
-    """Eligible rooms of the assignment in the class building on the date (W17)."""
+    """Eligible rooms of the assignment in the class building on the date (W17, W21)."""
     buildings = {
         snapshot.class_building_on(class_id, period.school_date)
         for class_id in assignment.class_ids
@@ -166,13 +166,19 @@ def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period
     if len(known) > 1:
         return frozenset()
     if None in buildings or not known or not snapshot.room_building:
-        return assignment.eligible_room_ids
-    building_id = next(iter(known))
-    return frozenset(
-        room_id
-        for room_id in assignment.eligible_room_ids
-        if snapshot.room_building.get(room_id) == building_id
-    )
+        eligible = assignment.eligible_room_ids
+    else:
+        building_id = next(iter(known))
+        eligible = frozenset(
+            room_id
+            for room_id in assignment.eligible_room_ids
+            if snapshot.room_building.get(room_id) == building_id
+        )
+    rules = snapshot.school_rules
+    choice = rules.rooms_on(assignment.assignment_id, period.school_date) if rules else None
+    if choice is None or choice.allowed is None:
+        return eligible
+    return eligible & choice.allowed
 
 
 def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:
@@ -192,13 +198,14 @@ def is_released_from_window(
     class_blocked_dates: Mapping[int, frozenset[date]],
     unavailable: Iterable[Unavailability],
     school_rules: SchoolRuleSet | None = None,
+    module_ids: Iterable[int] | None = None,
 ) -> bool:
     """A future published lesson inside the window that the configuration rules out.
 
     The window keeps a published lesson in place, but it only forbids new lessons.
     A lesson on a school or class closure, overlapping a hard unavailability of its
-    teacher, one of its classes or its room, or blocked by a school rule, cannot
-    stay, so it is released.
+    teacher, one of its classes or its room, blocked by a school rule or carrying
+    credit of a held module, cannot stay, so it is released.
     """
     school_date = lesson.period.school_date
     if lesson.period.start_utc <= now_utc or school_date not in protected_dates:
@@ -209,6 +216,13 @@ def is_released_from_window(
     ):
         return True
     if school_rules and school_rules.blocks(assignment.assignment_id, lesson.period):
+        return True
+    if module_ids is None:
+        module_ids = tuple(slice_.module_id for slice_ in lesson.slices)
+    if school_rules and any(
+        school_rules.module_held(assignment.assignment_id, module_id, school_date)
+        for module_id in module_ids
+    ):
         return True
     resources = {
         (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),

@@ -429,6 +429,8 @@ class SchedulerFingerprintService:
                         models.Subject.block_day_max,
                         models.Subject.block_single_shift,
                         models.Subject.is_concentrated,
+                        models.Subject.requires_computers,
+                        models.Subject.is_technological,
                     ).where(
                         models.Subject.organization_id == organization_id,
                         models.Subject.is_archived.is_(False),
@@ -749,10 +751,18 @@ class SchedulerFingerprintService:
                     models.Room.capacity,
                     models.Room.room_type_id,
                     models.Room.building_id,
+                    models.Room.computers,
                 ).where(
                     models.Room.organization_id == organization_id,
                     models.Room.is_archived.is_(False),
                 )
+            )
+        ).all()
+        room_course_rows = (
+            await self._db.execute(
+                select(models.RoomCourse.room_id, models.RoomCourse.course_id)
+                .where(models.RoomCourse.organization_id == organization_id)
+                .order_by(models.RoomCourse.room_id, models.RoomCourse.course_id)
             )
         ).all()
         event_rows = (
@@ -925,6 +935,10 @@ class SchedulerFingerprintService:
             else grid_settings.role_margin_percent
         )
 
+        school_rules = await load_school_rules(self._db, organization_id)
+        technological_room_rule = any(
+            rule.params.get("technological_only") for rule in school_rules
+        )
         snapshot = {
             "organization_id": organization_id,
             "school_year_id": school_year_id,
@@ -1023,7 +1037,17 @@ class SchedulerFingerprintService:
                 for row in sorted(class_rows, key=lambda row: row.id)
             ],
             "subjects": [
-                {"id": row.id, "room_type_id": row.room_type_id, **_own_block_values(row)}
+                {
+                    "id": row.id,
+                    "room_type_id": row.room_type_id,
+                    **_own_block_values(row),
+                    **({"requires_computers": True} if row.requires_computers else {}),
+                    **(
+                        {"is_technological": True}
+                        if technological_room_rule and row.is_technological
+                        else {}
+                    ),
+                }
                 for row in sorted(subject_rows, key=lambda row: row.id)
             ],
             "teachers": [
@@ -1124,6 +1148,7 @@ class SchedulerFingerprintService:
                     "capacity": row.capacity,
                     "room_type_id": row.room_type_id,
                     **({"building_id": row.building_id} if multi_building else {}),
+                    **({"computers": row.computers} if row.computers else {}),
                 }
                 for row in sorted(room_rows, key=lambda row: row.id)
             ],
@@ -1149,6 +1174,10 @@ class SchedulerFingerprintService:
             ],
         }
 
+        if room_course_rows:
+            snapshot["room_courses"] = [
+                {"room_id": row.room_id, "course_id": row.course_id} for row in room_course_rows
+            ]
         if joint_lesson_groups:
             snapshot["joint_lesson_groups"] = joint_lesson_groups
         if role_rows:
@@ -1199,7 +1228,6 @@ class SchedulerFingerprintService:
                 ),
             )
 
-        school_rules = await load_school_rules(self._db, organization_id)
         if school_rules:
             snapshot["school_rules"] = sorted(
                 (_rule_input(rule) for rule in school_rules), key=repr

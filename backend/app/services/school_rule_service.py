@@ -46,6 +46,7 @@ from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonLogV1,
+    SchedulerLessonSliceV1,
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
@@ -80,6 +81,7 @@ class _PublishedLesson(NamedTuple):
     subject_id: int
     # Shared by the class rows of one joint lesson.
     stable_key: str
+    module_ids: frozenset[int] = frozenset()
 
 
 # ------------------------------------------------------------------ errors
@@ -205,6 +207,21 @@ async def _check_engine(db: AsyncSession, organization_id: int, rule: SchoolRule
         # It has no marks of its own to swap: the teacher would lose both days.
         if without_grid is not None:
             raise _refused("SWAP_DAY_BUILDING_WITHOUT_GRID")
+    modules = rule.ids(TargetKind.MODULE)
+    if modules:
+        subjects = rule.ids(TargetKind.SUBJECT)
+        subjects_of_module = dict(
+            (
+                await db.execute(
+                    select(models.Module.id, models.Module.subject_id).where(
+                        models.Module.organization_id == organization_id,
+                        models.Module.id.in_(modules),
+                    )
+                )
+            ).all()
+        )
+        if any(subject_id not in subjects for subject_id in subjects_of_module.values()):
+            raise _refused("PARAM_INVALID")
 
 
 async def _check_targets(
@@ -483,6 +500,41 @@ async def _published_lessons(
         )
     )
     zone = ZoneInfo(year.timezone)
+    slice_rows = await db.execute(
+        select(SchedulerLessonV1.stable_key, SchedulerLessonSliceV1.module_id)
+        .join(
+            SchedulerLessonSliceV1,
+            and_(
+                SchedulerLessonSliceV1.organization_id == organization_id,
+                SchedulerLessonSliceV1.school_year_id == year.id,
+                SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id,
+            ),
+        )
+        .join(
+            SchedulerVersionV1,
+            and_(
+                SchedulerVersionV1.id == SchedulerLessonV1.version_id,
+                SchedulerVersionV1.organization_id == organization_id,
+            ),
+        )
+        .outerjoin(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                SchedulerLessonLogV1.organization_id == organization_id,
+            ),
+        )
+        .where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.school_year_id == year.id,
+            SchedulerVersionV1.status == "ACTIVE",
+            SchedulerLessonV1.starts_at > since_utc,
+            SchedulerLessonLogV1.withdrawn_at.is_(None),
+        )
+    )
+    modules_by_key: dict[str, set[int]] = defaultdict(set)
+    for stable_key, module_id in slice_rows.all():
+        modules_by_key[stable_key].add(module_id)
     lessons = [
         _PublishedLesson(
             normalize_period(
@@ -496,6 +548,7 @@ async def _published_lessons(
             class_id,
             subject_id,
             lesson.stable_key,
+            frozenset(modules_by_key.get(lesson.stable_key, ())),
         )
         for lesson, class_id, subject_id in rows.all()
     ]
@@ -553,6 +606,7 @@ async def _affected_lessons(db: AsyncSession, organization_id: int, rule: School
             class_blocked_dates={},
             unavailable=unavailable[day],
             school_rules=effects.school_rules,
+            module_ids=lesson.module_ids,
         ):
             released.add(lesson.stable_key)
             continue

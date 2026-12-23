@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from itertools import combinations
 
@@ -52,7 +52,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v18"
+VALIDATOR_VERSION = "v20"
 
 
 class ValidationViolationCode(StrEnum):
@@ -89,6 +89,8 @@ class ValidationViolationCode(StrEnum):
     TEACHER_DAY_LIMIT = "TEACHER_DAY_LIMIT"
     SHORT_DAY = "SHORT_DAY"
     CLASS_LUNCH = "CLASS_LUNCH"
+    MODULE_HOLD = "MODULE_HOLD"
+    SIMULTANEOUS_LIMIT = "SIMULTANEOUS_LIMIT"
 
 
 @dataclass(frozen=True)
@@ -741,6 +743,23 @@ def lesson_violations(
                     resource_id=teacher_id,
                 )
             )
+    if (
+        lesson.lesson_id not in protected_ids
+        and not _has_started(snapshot, lesson)
+        and snapshot.school_rules
+    ):
+        for hold in snapshot.school_rules.module_holds_on(
+            assignment.assignment_id, lesson.period.school_date
+        ):
+            if any(slice_.module_id == hold.module_id for slice_ in lesson.slices):
+                violations.append(
+                    ValidationViolation(
+                        ValidationViolationCode.MODULE_HOLD,
+                        "The lesson credits a module held by a school rule on this date.",
+                        assignment_id=assignment.assignment_id,
+                        lesson_id=lesson.lesson_id,
+                    )
+                )
     _check_slices(assignment, lesson, violations)
     return tuple(violations)
 
@@ -1094,6 +1113,49 @@ def block_violations(
     return found
 
 
+def simultaneous_limit_violations(
+    snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
+) -> list[ValidationViolation]:
+    """The simultaneous limits that ``lessons`` break through an editable lesson (C09).
+
+    Facts count in the concurrency, but a peak made only of facts is never reported.
+    """
+    rules = snapshot.school_rules
+    if rules is None or not rules.simultaneous_limits:
+        return []
+    protected_ids = frozenset(lesson.lesson_id for lesson in snapshot.protected_lessons)
+    found: list[ValidationViolation] = []
+    for limit in rules.simultaneous_limits:
+        members = set(limit.assignment_ids)
+        days: dict[date, list[ScheduledLesson]] = defaultdict(list)
+        for lesson in lessons:
+            if lesson.assignment_id in members and lesson.period.school_date in limit.days:
+                days[lesson.period.school_date].append(lesson)
+        for day, rows in sorted(days.items()):
+            events: dict[datetime, list[int]] = defaultdict(lambda: [0, 0])
+            for lesson in rows:
+                fact = lesson.lesson_id in protected_ids or _has_started(snapshot, lesson)
+                column = 1 if fact else 0
+                events[lesson.period.start_utc][column] += 1
+                events[lesson.period.end_utc][column] -= 1
+            editable = facts = 0
+            for moment in sorted(events):
+                editable_delta, fact_delta = events[moment]
+                editable += editable_delta
+                facts += fact_delta
+                if editable > 0 and editable + facts > limit.maximum:
+                    detail = f" {limit.sentence}" if limit.sentence else ""
+                    found.append(
+                        ValidationViolation(
+                            ValidationViolationCode.SIMULTANEOUS_LIMIT,
+                            f"A school rule allows at most {limit.maximum} simultaneous lessons "
+                            f"on {day.isoformat()}.{detail}",
+                        )
+                    )
+                    break
+    return found
+
+
 def day_violations(
     snapshot: PlanningSnapshot, class_id: int, day: date, lessons: Sequence[ScheduledLesson]
 ) -> list[ValidationViolation]:
@@ -1324,6 +1386,7 @@ def day_rule_breaches(
     _check_lunch(snapshot, on_day, violations)
     _check_teacher_presence(snapshot, on_day, frozenset(), violations)
     _check_travel(snapshot, on_day, violations)
+    violations.extend(simultaneous_limit_violations(snapshot, on_day.lessons))
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     _check_role_capacity(snapshot, in_week, assignments, violations)
     breaches = Counter((row.code, row.resource_type, row.resource_id) for row in violations)
@@ -1492,6 +1555,7 @@ def validate_candidate(
     _check_role_capacity(snapshot, candidate, assignments, violations)
     violations.extend(teacher_week_violations(snapshot, candidate.lessons))
     violations.extend(block_violations(snapshot, candidate.lessons))
+    violations.extend(simultaneous_limit_violations(snapshot, candidate.lessons))
     violations.extend(_class_hour_report(snapshot, candidate, assignments)[0])
 
     credited_minutes = {

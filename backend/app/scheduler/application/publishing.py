@@ -29,6 +29,7 @@ from app.scheduler.domain.diagnostics import (
     DiagnosisCode,
     estimate_extra_school_days_by_class,
     unplaced_cause_map,
+    unplaced_room_causes,
     unplaced_rule_sentences,
 )
 from app.scheduler.domain.home_rooms import avoidable_room_changes, home_room_misses
@@ -360,8 +361,14 @@ def _partial_metrics(
     if periods is None:
         raise ValueError("Periods are required to describe unplaced demand.")
     sentences = unplaced_rule_sentences(snapshot, candidate, periods)
+    room_causes = unplaced_room_causes(snapshot, candidate, periods)
     causes = unplaced_cause_map(
-        snapshot, candidate, periods, capacity=capacity, teacher_rules=sentences
+        snapshot,
+        candidate,
+        periods,
+        capacity=capacity,
+        teacher_rules=sentences,
+        room_causes=room_causes,
     )
     rows: list[dict[str, Any]] = []
     for entry in candidate.unplaced:
@@ -383,6 +390,11 @@ def _partial_metrics(
             detail = sentences.get(key)
         if detail is None and causes[key] is DiagnosisCode.BLOCK_SHAPE:
             detail = BLOCK_CAUSE_DETAIL
+        if detail is None and causes[key] in (
+            DiagnosisCode.ROOM_RULE,
+            DiagnosisCode.ROOM_TOO_SMALL,
+        ):
+            detail = room_causes.get(key, (None, ""))[1]
         if detail:
             rows[-1]["cause_detail"] = detail
     return {

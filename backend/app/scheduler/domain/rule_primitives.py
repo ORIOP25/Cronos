@@ -24,17 +24,59 @@ from .class_day_shape import Interval, ShortDay
 class AssignmentBlock:
     """One assignment cannot have a lesson during ``period``, in any building.
 
-    ``rule_id`` names the rule for diagnostics only. It is neither compared nor
-    serialized, so equal rules have the effect, and the digest, of one (F4-R12).
+    ``rule_id`` and ``sentence`` name the rule for diagnostics only. They are
+    neither compared nor serialized, so equal rules have the effect, and the
+    digest, of one (F4-R12).
     """
 
     assignment_id: int
     period: Period
     rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
 
 
 def _key(block: AssignmentBlock) -> tuple:
     return (block.assignment_id, block.period.start_utc, block.period.end_utc)
+
+
+@dataclass(frozen=True)
+class ModuleHold:
+    """One assignment cannot earn credit of ``module_id`` on ``days``.
+
+    ``rule_id`` and ``sentence`` name the rule for diagnostics only.
+    """
+
+    assignment_id: int
+    module_id: int
+    days: tuple[date, ...]
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+
+
+def _hold_key(hold: ModuleHold) -> tuple:
+    return (hold.assignment_id, hold.module_id, hold.days)
+
+
+@dataclass(frozen=True)
+class SimultaneousLimit:
+    """At most ``maximum`` lessons of ``assignment_ids`` share an instant on ``days``."""
+
+    assignment_ids: tuple[int, ...]
+    days: tuple[date, ...]
+    maximum: int
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "assignment_ids", tuple(sorted(set(self.assignment_ids))))
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+
+
+def _simultaneous_key(limit: SimultaneousLimit) -> tuple:
+    return (limit.assignment_ids, limit.days, limit.maximum)
 
 
 @dataclass(frozen=True)
@@ -146,12 +188,61 @@ def _limit_key(limit: TeacherWeekLimit) -> str:
 
 
 @dataclass(frozen=True)
+class RoomChoice:
+    """Rooms one assignment may use on ``days``; empty days means every day.
+
+    ``allowed`` is ``None`` when the rules do not restrict the eligible rooms.
+    ``preferred`` ranks the rooms one by one in order, ``relaxed`` marks the
+    dropped required rooms that rank before the class home room, and
+    ``course_rooms`` are the rooms of the class course, which share one rank.
+    ``rule_id``, ``sentence``, ``too_small`` and ``too_small_detail`` only inform diagnostics.
+    """
+
+    assignment_id: int
+    days: tuple[date, ...] = ()
+    allowed: frozenset[int] | None = None
+    preferred: tuple[int, ...] = ()
+    relaxed: tuple[int, ...] = ()
+    course_rooms: tuple[int, ...] = ()
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+    too_small: tuple[str, ...] = field(default=(), compare=False)
+    too_small_detail: tuple[str, ...] = field(default=(), compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+        if self.allowed is not None:
+            object.__setattr__(self, "allowed", frozenset(self.allowed))
+        object.__setattr__(self, "preferred", tuple(dict.fromkeys(self.preferred)))
+        object.__setattr__(self, "relaxed", tuple(self.relaxed))
+        object.__setattr__(self, "course_rooms", tuple(self.course_rooms))
+        object.__setattr__(self, "too_small", tuple(self.too_small))
+        object.__setattr__(self, "too_small_detail", tuple(self.too_small_detail))
+
+
+def _room_choice_key(choice: RoomChoice) -> tuple:
+    allowed = None if choice.allowed is None else tuple(sorted(choice.allowed))
+    return (
+        choice.assignment_id,
+        choice.days,
+        choice.allowed is None,
+        allowed or (),
+        choice.preferred,
+        choice.relaxed,
+        choice.course_rooms,
+    )
+
+
+@dataclass(frozen=True)
 class SchoolRuleSet:
     assignment_blocks: tuple[AssignmentBlock, ...] = ()
     class_hours: ClassHourRules | None = None
     teacher_limits: tuple[TeacherWeekLimit, ...] = ()
     role_margins: tuple[RoleMarginDay, ...] = ()
     block_rules: BlockRules | None = None
+    module_holds: tuple[ModuleHold, ...] = ()
+    simultaneous_limits: tuple[SimultaneousLimit, ...] = ()
+    room_choices: tuple[RoomChoice, ...] = ()
 
     def __post_init__(self) -> None:
         limits: dict[str, TeacherWeekLimit] = {}
@@ -179,6 +270,39 @@ class SchoolRuleSet:
             days.setdefault((block.assignment_id, block.period.school_date), []).append(block)
         object.__setattr__(self, "assignment_blocks", tuple(unique.values()))
         object.__setattr__(self, "_days", days)
+        holds: dict[tuple, ModuleHold] = {}
+        for hold in sorted(self.module_holds, key=lambda row: (_hold_key(row), row.rule_id or 0)):
+            holds.setdefault(_hold_key(hold), hold)
+        held: dict[tuple[int, date], list[ModuleHold]] = {}
+        for hold in holds.values():
+            for held_day in hold.days:
+                held.setdefault((hold.assignment_id, held_day), []).append(hold)
+        object.__setattr__(self, "module_holds", tuple(holds.values()))
+        object.__setattr__(self, "_module_holds", held)
+        simultaneous: dict[tuple, SimultaneousLimit] = {}
+        for limit in sorted(
+            self.simultaneous_limits,
+            key=lambda row: (_simultaneous_key(row), row.rule_id or 0),
+        ):
+            simultaneous.setdefault(_simultaneous_key(limit), limit)
+        object.__setattr__(self, "simultaneous_limits", tuple(simultaneous.values()))
+        choices: dict[tuple, RoomChoice] = {}
+        for choice in sorted(
+            self.room_choices,
+            key=lambda row: (_room_choice_key(row), row.rule_id or 0),
+        ):
+            choices.setdefault(_room_choice_key(choice), choice)
+        object.__setattr__(self, "room_choices", tuple(choices.values()))
+        by_day: dict[tuple[int, date], RoomChoice] = {}
+        general: dict[int, RoomChoice] = {}
+        for choice in choices.values():
+            if choice.days:
+                for day in choice.days:
+                    by_day.setdefault((choice.assignment_id, day), choice)
+            else:
+                general.setdefault(choice.assignment_id, choice)
+        object.__setattr__(self, "_room_choices_by_day", by_day)
+        object.__setattr__(self, "_room_choices_general", general)
 
     @classmethod
     def of(
@@ -188,19 +312,49 @@ class SchoolRuleSet:
         teacher_limits: Iterable[TeacherWeekLimit] = (),
         role_margins: Iterable[RoleMarginDay] = (),
         block_rules: BlockRules | None = None,
+        module_holds: Iterable[ModuleHold] = (),
+        simultaneous_limits: Iterable[SimultaneousLimit] = (),
+        room_choices: Iterable[RoomChoice] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
         limits, margins = tuple(teacher_limits), tuple(role_margins)
-        if not (blocks or hours or limits or margins or block_rules):
+        holds, simultaneous = tuple(module_holds), tuple(simultaneous_limits)
+        choices = tuple(room_choices)
+        if not (
+            blocks or hours or limits or margins or block_rules or holds or simultaneous or choices
+        ):
             return None
-        return cls(blocks, hours, limits, margins, block_rules)
+        return cls(blocks, hours, limits, margins, block_rules, holds, simultaneous, choices)
+
+    def rooms_on(self, assignment_id: int, day: date) -> RoomChoice | None:
+        choice = self._room_choices_by_day.get((assignment_id, day))
+        if choice is not None:
+            return choice
+        return self._room_choices_general.get(assignment_id)
 
     def blocks(self, assignment_id: int, period: Period) -> bool:
         return any(
             row.period.overlaps(period)
             for row in self._days.get((assignment_id, period.school_date), ())
+        )
+
+    def block_on(self, assignment_id: int, period: Period) -> AssignmentBlock | None:
+        """The block that refuses ``period``, choosing the lowest rule id."""
+        rows = [
+            row
+            for row in self._days.get((assignment_id, period.school_date), ())
+            if row.period.overlaps(period)
+        ]
+        return min(rows, key=lambda row: row.rule_id or 0, default=None)
+
+    def module_holds_on(self, assignment_id: int, day: date) -> tuple[ModuleHold, ...]:
+        return tuple(self._module_holds.get((assignment_id, day), ()))
+
+    def module_held(self, assignment_id: int, module_id: int, day: date) -> bool:
+        return any(
+            hold.module_id == module_id for hold in self._module_holds.get((assignment_id, day), ())
         )
 
     def margin_percent(
@@ -236,6 +390,28 @@ class SchoolRuleSet:
             ]
         if self.block_rules:
             data["block_rules"] = self.block_rules.to_dict()
+        if self.module_holds:
+            data["module_holds"] = [
+                [row.assignment_id, row.module_id, [day.isoformat() for day in row.days]]
+                for row in self.module_holds
+            ]
+        if self.simultaneous_limits:
+            data["simultaneous_limits"] = [
+                [list(row.assignment_ids), [day.isoformat() for day in row.days], row.maximum]
+                for row in self.simultaneous_limits
+            ]
+        if self.room_choices:
+            data["room_choices"] = [
+                [
+                    row.assignment_id,
+                    [day.isoformat() for day in row.days],
+                    None if row.allowed is None else sorted(row.allowed),
+                    list(row.preferred),
+                    list(row.relaxed),
+                    list(row.course_rooms),
+                ]
+                for row in self.room_choices
+            ]
         return data
 
     @classmethod
@@ -273,12 +449,44 @@ class SchoolRuleSet:
             for teacher_id, day, percent in data.get("role_margins", ())
         )
         shapes = data.get("block_rules")
+        holds = (
+            ModuleHold(
+                assignment_id,
+                module_id,
+                tuple(date.fromisoformat(day) for day in days),
+            )
+            for assignment_id, module_id, days in data.get("module_holds", ())
+        )
+        simultaneous = (
+            SimultaneousLimit(
+                tuple(assignment_ids),
+                tuple(date.fromisoformat(day) for day in days),
+                maximum,
+            )
+            for assignment_ids, days, maximum in data.get("simultaneous_limits", ())
+        )
+        choices = (
+            RoomChoice(
+                assignment_id,
+                tuple(date.fromisoformat(day) for day in days),
+                None if allowed is None else frozenset(allowed),
+                tuple(preferred),
+                tuple(relaxed),
+                tuple(course),
+            )
+            for assignment_id, days, allowed, preferred, relaxed, course in data.get(
+                "room_choices", ()
+            )
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
             limits,
             margins,
             BlockRules.from_dict(shapes) if shapes else None,
+            holds,
+            simultaneous,
+            choices,
         )
 
     def cache_text(self) -> str:
@@ -298,4 +506,10 @@ class SchoolRuleSet:
             text += f"|{data.get('teacher_limits')}|{data.get('role_margins')}"
         if self.block_rules:
             text += f"|{self.block_rules.to_dict()}"
+        if self.module_holds:
+            text += f"|{self.to_dict().get('module_holds')}"
+        if self.simultaneous_limits:
+            text += f"|{self.to_dict().get('simultaneous_limits')}"
+        if self.room_choices:
+            text += f"|{self.to_dict().get('room_choices')}"
         return hashlib.sha256(text.encode()).hexdigest()

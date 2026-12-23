@@ -25,8 +25,17 @@ from app.scheduler.domain.home_rooms import (
 )
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.recovery import measure_disruption
+from app.scheduler.domain.rule_primitives import SchoolRuleSet
+from app.scheduler.domain.school_rules import (
+    RuleKind,
+    RuleStrength,
+    RuleTarget,
+    SchoolRule,
+    TargetKind,
+)
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
+from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_generation_quality_v1 import home_room_fixture
 from tests.unit.test_scheduler_recovery_v1 import POLICY
 
@@ -509,3 +518,88 @@ def test_r16_on_the_exact_path_a_room_pass_that_does_not_worsen_the_vector_is_ke
     assert profile.vector(snapshot, passed) <= profile.vector(snapshot, certified)
 
     assert search_module._room_pass(snapshot, profile, certified, guarded=True) == passed
+
+
+def _rule(kind, *, rooms=(), subjects=(), strength=RuleStrength.HARD, **fields):
+    targets = (
+        *(RuleTarget(TargetKind.ROOM, room_id) for room_id in rooms),
+        *(RuleTarget(TargetKind.SUBJECT, subject_id) for subject_id in subjects),
+    )
+    return SchoolRule(kind, targets, len(targets), strength=strength, dates=(ORIGIN,), **fields)
+
+
+def _with_room_rules(snapshot, *rules):
+    effects = translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=TZ,
+            dates=(ORIGIN,),
+            assignments=snapshot.assignments,
+            building_on=snapshot.class_building_on,
+            has_buildings=False,
+        ),
+    )
+    return replace(snapshot, school_rules=effects.school_rules)
+
+
+def test_a_relaxed_required_room_beats_the_home_room_when_its_choice_rank_is_better():
+    snapshot = _with_room_rules(
+        _snapshot(
+            [_assignment(1, (1,), {NORMAL_1, NORMAL_2})],
+            home_rooms=[HomeRoom(class_id=1, room_id=NORMAL_1)],
+        ),
+        _rule(RuleKind.ROOM_REQUIRED, rooms=(NORMAL_2,), subjects=(1,)),
+        _rule(
+            RuleKind.ROOM_EXCEPTION,
+            subjects=(1,),
+            params={"other_rooms": True},
+        ),
+    )
+    candidate = CandidateSchedule((_lesson(1, 1, NORMAL_1, 9),))
+
+    result = assign_rooms_by_period(snapshot, candidate)
+
+    assert _rooms_by_lesson(result) == {1: NORMAL_2}
+
+
+def test_a_preferred_room_is_used_before_avoidable_changes_without_a_home_room():
+    snapshot = _with_room_rules(
+        _snapshot(
+            [
+                _assignment(1, (1,), {NORMAL_1, NORMAL_2}),
+                _assignment(2, (1,), {NORMAL_1, NORMAL_2}),
+                _assignment(3, (1,), {NORMAL_1, NORMAL_2}),
+            ]
+        ),
+        _rule(
+            RuleKind.ROOM_PREFERRED,
+            rooms=(NORMAL_2,),
+            subjects=(2,),
+            strength=RuleStrength.PREFERENCE,
+            params={"room_order": [NORMAL_2]},
+        ),
+    )
+    candidate = CandidateSchedule(
+        (
+            _lesson(1, 1, NORMAL_1, 9),
+            _lesson(2, 2, NORMAL_1, 10),
+            _lesson(3, 3, NORMAL_1, 11),
+        )
+    )
+
+    result = assign_rooms_by_period(snapshot, candidate)
+
+    assert _rooms_by_lesson(result)[2] == NORMAL_2
+
+
+def test_without_room_choices_a_worse_plan_still_returns_the_input(monkeypatch):
+    snapshot = replace(
+        _snapshot([_assignment(1, (1,), {NORMAL_1, NORMAL_2}, lessons=2)]),
+        school_rules=SchoolRuleSet(),
+    )
+    candidate = CandidateSchedule(
+        (_lesson(1, 1, NORMAL_2, 9), _lesson(2, 1, NORMAL_2, 10, offset=60))
+    )
+    monkeypatch.setattr(room_module, "_choose_rooms", lambda *_args: {1: NORMAL_1, 2: NORMAL_2})
+
+    assert assign_rooms_by_period(snapshot, candidate) == candidate

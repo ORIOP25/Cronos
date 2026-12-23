@@ -234,7 +234,7 @@ SHORT_RULES = ClassHourRules(short_day=SHORT, lunch_turns=TURNS_IN_FIRST)
 
 
 def test_validator_version_names_the_class_hour_rules() -> None:
-    assert VALIDATOR_VERSION == "v18"
+    assert VALIDATOR_VERSION == "v20"
 
 
 @pytest.mark.parametrize(("hours", "expected"), [(36, ["CLASS_HOUR_LIMIT"]), (35, [])])
