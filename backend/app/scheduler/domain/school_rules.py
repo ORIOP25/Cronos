@@ -430,7 +430,7 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
     RuleKind.NO_LESSONS: _KindSpec(
         targets={
             (TargetKind.SUBJECT, _INCLUDE): _AT_LEAST_ONE,
-            (TargetKind.MODULE, _INCLUDE): _ANY,
+            (TargetKind.MODULE, _INCLUDE): (0, 1),
             (TargetKind.CLASS, _INCLUDE): _ANY,
             (TargetKind.CLASS, _EXCEPT): _ANY,
             (TargetKind.TEACHER, _INCLUDE): _ANY,

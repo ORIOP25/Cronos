@@ -16,7 +16,7 @@ const HOURS_INPUT = { type: 'text', inputMode: 'numeric', step: undefined, min: 
 const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
 
 const ROOM_NOTES = {
-  ROOM_REQUIRED: 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.',
+  ROOM_REQUIRED: 'A aula só pode ser dada nestas salas. Outras aulas podem usá-las quando estão livres.',
   ROOM_PREFERRED: 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.',
   ROOM_RESERVED: 'Só quem a regra indica pode usar estas salas, mesmo quando estão livres.',
   ROOM_FORBIDDEN: 'Estas salas não podem ser usadas por quem a regra indica.',
@@ -111,7 +111,7 @@ export default function LimitFields({ form, set, disabled }) {
   if (ROOM_KINDS.has(form.kind)) {
     return (
       <>
-        {check('technologicalOnly', 'Só disciplinas tecnológicas da turma')}
+        {check('technologicalOnly', 'Só para as disciplinas tecnológicas da turma')}
         <Note>{ROOM_NOTES[form.kind]}</Note>
       </>
     )
@@ -121,7 +121,7 @@ export default function LimitFields({ form, set, disabled }) {
       <>
         {check('otherRooms', 'Pode usar outras salas')}
         {check('withoutComputers', 'Não precisa de computadores')}
-        <Note>Esta exceção permite outras salas ou dispensa computadores nas datas da regra.</Note>
+        <Note>Quando esta regra se aplica, a aula pode usar outras salas, dispensar computadores, ou as duas coisas.</Note>
       </>
     )
   }

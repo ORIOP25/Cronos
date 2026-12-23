@@ -187,6 +187,7 @@ describe('S12 buildings — one building hides Edifício everywhere', () => {
       '/buildings/': ONE_BUILDING,
       '/rooms/': [{ id: 1, name: 'Sala C4', capacity: 30, room_type: { id: 1, name: 'Normal', is_normal: true }, building_id: 1, home_classes: [] }],
       '/room-types/': [{ id: 1, name: 'Normal', is_normal: true }],
+      '/courses/': [],
     })
     renderWithRouter(<Rooms />)
     await screen.findByText('Sala C4')
@@ -431,6 +432,7 @@ describe('S12 buildings — multiple buildings show controls', () => {
         { id: 2, name: 'Ginásio', capacity: 60, room_type: { id: 1, name: 'Normal', is_normal: true }, building_id: 2, home_classes: [] },
       ],
       '/room-types/': [{ id: 1, name: 'Normal', is_normal: true }],
+      '/courses/': [],
     })
     apiClient.post.mockResolvedValue({ id: 3, name: 'Sala Nova', capacity: 30, room_type_id: 1, building_id: 2 })
     renderWithRouter(<Rooms />)
@@ -451,6 +453,8 @@ describe('S12 buildings — multiple buildings show controls', () => {
       capacity: 30,
       room_type_id: 1,
       building_id: 2,
+      computers: 0,
+      course_ids: [],
     }))
   })
 

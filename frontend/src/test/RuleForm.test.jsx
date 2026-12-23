@@ -860,7 +860,7 @@ describe('RuleForm subject rules (Phase 4 S15)', () => {
 
 describe('RuleForm room kinds (Phase 4 S15)', () => {
   const ROOM_KINDS = [
-    ['ROOM_REQUIRED', 'Sala obrigatória', 'A aula só pode ser nestas salas; outras aulas podem usá-las quando estão livres.'],
+    ['ROOM_REQUIRED', 'Sala obrigatória', 'A aula só pode ser dada nestas salas. Outras aulas podem usá-las quando estão livres.'],
     ['ROOM_PREFERRED', 'Sala preferida', 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.'],
     ['ROOM_RESERVED', 'Sala reservada', 'Só quem a regra indica pode usar estas salas, mesmo quando estão livres.'],
     ['ROOM_FORBIDDEN', 'Sala proibida', 'Estas salas não podem ser usadas por quem a regra indica.'],
@@ -877,7 +877,7 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
     expect(screen.getByRole('group', { name: 'Disciplinas' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Cursos' })).toBeInTheDocument()
     expect(screen.getByLabelText('Em que turmas')).toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: 'Só disciplinas tecnológicas da turma' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Só para as disciplinas tecnológicas da turma' })).toBeInTheDocument()
     expect(screen.getByText(help)).toBeInTheDocument()
     expect(screen.getByLabelText('Quando')).toBeInTheDocument()
     expect(screen.queryByLabelText('Hora de início')).not.toBeInTheDocument()
@@ -893,7 +893,7 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
     check('Curso A')
     choose('Em que turmas', 'EXCEPT')
     check('10.º A')
-    check('Só disciplinas tecnológicas da turma')
+    check('Só para as disciplinas tecnológicas da turma')
     choose('Quando', 'range')
     type('Desde', '09/09/2030')
     type('Até', '18/09/2030')
@@ -923,11 +923,13 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
     check('Rui Costa')
     check('Sala 2')
     check('Sala 1')
+    expect(screen.getByRole('list', { name: 'Ordem de preferência' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Subir Sala 2' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Subir Sala 1' }))
     expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Descer Sala 1' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Descer Sala 1' })).toHaveFocus()
     save()
 
     await waitFor(() => expect(api.writes).toHaveLength(1))
@@ -942,6 +944,45 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
         { kind: 'teacher', id: 2, role: 'INCLUDE' },
       ],
     })
+  })
+
+  it('keeps focus on the same room when a move lands at the first or the last position', () => {
+    setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_PREFERRED')
+    check('Sala 1')
+    check('Sala 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Descer Sala 1' }))
+    expect(screen.getByRole('button', { name: 'Descer Sala 1' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Subir Sala 1' }))
+    expect(screen.getByRole('button', { name: 'Subir Sala 1' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Descer Sala 1' })).toHaveFocus()
+  })
+
+  it.each(['ROOM_REQUIRED', 'ROOM_FORBIDDEN'])('says excluded classes alone do not say who a %s room rule is for', (kind) => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', kind)
+    check('Sala 1')
+    choose('Em que turmas', 'EXCEPT')
+    check('10.º A')
+    save()
+    expect(screen.getByText('As turmas excluídas não bastam. Escolha também um professor, uma disciplina ou um curso.')).toBeInTheDocument()
+    expect(screen.queryByText('Escolha pelo menos um professor, disciplina, turma ou curso.')).not.toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it('says excluded classes alone do not say who a room exception is for', () => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'ROOM_EXCEPTION')
+    choose('Em que turmas', 'EXCEPT')
+    check('10.º A')
+    save()
+    expect(screen.getByText('As turmas excluídas não bastam. Escolha também um professor ou uma disciplina.')).toBeInTheDocument()
+    expect(screen.queryByText('Escolha pelo menos um professor, disciplina ou turma.')).not.toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
   })
 
   it('lets a forbidden room apply to nobody else with only the rooms', async () => {
@@ -980,7 +1021,7 @@ describe('RuleForm room kinds (Phase 4 S15)', () => {
     expect(screen.queryByRole('group', { name: 'Cursos' })).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Professores' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Disciplinas' })).toBeInTheDocument()
-    expect(screen.getByText('Esta exceção permite outras salas ou dispensa computadores nas datas da regra.')).toBeInTheDocument()
+    expect(screen.getByText('Quando esta regra se aplica, a aula pode usar outras salas, dispensar computadores, ou as duas coisas.')).toBeInTheDocument()
 
     save()
     expect(screen.getByText('Escolha pelo menos um professor, disciplina ou turma.')).toBeInTheDocument()

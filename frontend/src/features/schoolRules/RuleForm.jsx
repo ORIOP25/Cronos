@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { CButton, CCol, CFormCheck, CFormSelect, CRow, CSpinner } from '@coreui/react'
 import CheckList from '../../components/CheckList'
@@ -169,6 +169,7 @@ export default function RuleForm({
   const [submitted, setSubmitted] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const roomOrderFocus = useRef(null)
   const save = useSaveRule()
   const attemptScope = useAttemptScope()
 
@@ -184,6 +185,11 @@ export default function RuleForm({
   const serialized = previewBody ? JSON.stringify(previewBody) : ''
   const debounced = useDebounced(serialized, PREVIEW_DELAY_MS)
   const preview = useRulePreview(debounced ? JSON.parse(debounced) : null)
+  useEffect(() => {
+    if (!roomOrderFocus.current) return
+    document.getElementById(`${id}-room-${roomOrderFocus.current}`)?.focus()
+    roomOrderFocus.current = null
+  }, [form.roomIds, id])
 
   const busy = save.isPending
   const set = (field) => (value) => {
@@ -240,6 +246,9 @@ export default function RuleForm({
     if (index < 0 || target < 0 || target >= form.roomIds.length) return
     const next = [...form.roomIds]
     ;[next[index], next[target]] = [next[target], next[index]]
+    if (target === 0) roomOrderFocus.current = `${roomId}-down`
+    else if (target === next.length - 1) roomOrderFocus.current = `${roomId}-up`
+    else roomOrderFocus.current = null
     set('roomIds')(next)
   }
   const roomName = (roomId) => options(rooms, editing, 'room').find((room) => room.id === roomId)?.name
@@ -373,13 +382,14 @@ export default function RuleForm({
           {list('roomIds', 'Salas', rooms, 'room')}
           {form.kind === 'ROOM_PREFERRED' && form.roomIds.length > 0 && (
             <div className="mt-2">
-              <p className="small fw-semibold mb-1">Ordem de preferência</p>
-              <ol className="list-group mb-0">
+              <p id={`${id}-room-order-title`} className="small fw-semibold mb-1">Ordem de preferência</p>
+              <ol className="list-group mb-0" aria-labelledby={`${id}-room-order-title`}>
                 {form.roomIds.map((roomId, index) => (
                   <li key={roomId} className="list-group-item d-flex align-items-center justify-content-between gap-2 px-0">
                     <span>{roomName(roomId)}</span>
                     <span className="d-flex gap-1">
                       <CButton
+                        id={`${id}-room-${roomId}-up`}
                         type="button"
                         color="secondary"
                         variant="outline"
@@ -391,6 +401,7 @@ export default function RuleForm({
                         Subir
                       </CButton>
                       <CButton
+                        id={`${id}-room-${roomId}-down`}
                         type="button"
                         color="secondary"
                         variant="outline"

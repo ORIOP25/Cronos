@@ -332,6 +332,10 @@ const hasRoomAudience = (form) => form.teacherIds.length > 0
 const hasExceptionAudience = (form) => form.teacherIds.length > 0
   || form.subjectIds.length > 0
   || (form.classScope === 'ONLY' && form.classIds.length > 0)
+const onlyExcludedClasses = (form) => form.classScope === 'EXCEPT' && form.classIds.length > 0
+const ROOM_AUDIENCE_ERROR = 'Escolha pelo menos um professor, disciplina, turma ou curso.'
+const EXCLUDED_CLASSES_ROOM_ERROR = 'As turmas excluídas não bastam. Escolha também um professor, uma disciplina ou um curso.'
+const EXCLUDED_CLASSES_EXCEPTION_ERROR = 'As turmas excluídas não bastam. Escolha também um professor ou uma disciplina.'
 
 function targetError(form, unknownWho) {
   if (form.kind === 'BLOCK_EXCEPTION') {
@@ -355,17 +359,18 @@ function targetError(form, unknownWho) {
       return 'Escolha as turmas ou selecione "Todas as turmas".'
     }
     if (form.kind === 'ROOM_FORBIDDEN') {
-      return form.classScope === 'EXCEPT' && !hasRoomAudience(form)
-        ? 'Escolha pelo menos um professor, disciplina, turma ou curso.'
-        : ''
+      if (form.classScope !== 'EXCEPT' || hasRoomAudience(form)) return ''
+      return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_ROOM_ERROR : ROOM_AUDIENCE_ERROR
     }
-    return hasRoomAudience(form) ? '' : 'Escolha pelo menos um professor, disciplina, turma ou curso.'
+    if (hasRoomAudience(form)) return ''
+    return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_ROOM_ERROR : ROOM_AUDIENCE_ERROR
   }
   if (form.kind === 'ROOM_EXCEPTION') {
     if (form.classScope !== 'ALL' && !form.classIds.length) {
       return 'Escolha as turmas ou selecione "Todas as turmas".'
     }
-    return hasExceptionAudience(form) ? '' : 'Escolha pelo menos um professor, disciplina ou turma.'
+    if (hasExceptionAudience(form)) return ''
+    return onlyExcludedClasses(form) ? EXCLUDED_CLASSES_EXCEPTION_ERROR : 'Escolha pelo menos um professor, disciplina ou turma.'
   }
   if (form.kind === 'UNAVAILABLE' && form.who === 'class') {
     if (!form.classIds.length) return 'Escolha pelo menos uma turma.'
