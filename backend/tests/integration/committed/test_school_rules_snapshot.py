@@ -1273,6 +1273,58 @@ async def test_a_day_swap_counts_the_lessons_already_given_in_the_target_week(
     assert len(snapshot.relocated_from) == moved
 
 
+async def test_computers_room_courses_and_their_exception_reach_the_snapshot(db_session):
+    seed = await _school(db_session, "room_facts", module_minutes=120)
+    seed.subject.requires_computers = True
+    seed.subject.is_technological = True
+    seed.room.computers = 0
+    computer_room = models.Room(
+        name="Sala Computadores",
+        capacity=30,
+        computers=12,
+        organization_id=seed.organization.id,
+        room_type_id=seed.room.room_type_id,
+    )
+    db_session.add(computer_room)
+    await db_session.flush()
+    db_session.add(
+        models.RoomCourse(
+            organization_id=seed.organization.id,
+            room_id=computer_room.id,
+            course_id=seed.course.id,
+        )
+    )
+    await db_session.commit()
+    waived_day, normal_day = date(2027, 1, 4), date(2027, 1, 5)
+    await _add_rule(
+        db_session,
+        seed.organization.id,
+        [{"teacher_id": seed.assignment.teacher_id}],
+        kind="ROOM_EXCEPTION",
+        params={"without_computers": True},
+        dates=[waived_day],
+    )
+
+    snapshot = (
+        await _load(
+            db_session,
+            seed,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now=datetime(2026, 9, 8, 12, tzinfo=UTC),
+        )
+    ).snapshot
+    rules = snapshot.school_rules
+
+    assert rules is not None
+    assignment_id = seed.assignment.id
+    normal = rules.rooms_on(assignment_id, normal_day)
+    assert normal.allowed == frozenset({computer_room.id})
+    assert normal.preferred == (computer_room.id,)
+    waived = rules.rooms_on(assignment_id, waived_day)
+    assert waived.allowed is None
+    assert waived.preferred == (computer_room.id,)
+
+
 @pytest.mark.parametrize("where", ["own", "source"])
 async def test_an_absent_lesson_does_not_fill_the_substitute_week(db_session, where):
     seed, version, lesson, teacher, assignment = await _occurrence_school(

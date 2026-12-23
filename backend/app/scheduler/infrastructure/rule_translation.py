@@ -30,6 +30,7 @@ from app.scheduler.domain.rule_primitives import (
     ClassHourRules,
     ModuleHold,
     RoleMarginDay,
+    RoomChoice,
     SchoolRuleSet,
     SimultaneousLimit,
     TeacherWeekLimit,
@@ -83,6 +84,14 @@ class RuleScope:
     names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
     # The block values of the subjects; only the planning snapshot needs them.
     block_shapes: tuple[AssignmentShape, ...] = ()
+    # Room facts for the room rules, computers and room courses (W21, W22).
+    room_capacities: Mapping[int, int] = field(default_factory=dict)
+    room_computers: Mapping[int, int] = field(default_factory=dict)
+    room_courses: Mapping[int, frozenset[int]] = field(default_factory=dict)
+    class_courses: Mapping[int, int] = field(default_factory=dict)
+    class_sizes: Mapping[int, int] = field(default_factory=dict)
+    technological_subjects: frozenset[int] = frozenset()
+    computer_subjects: frozenset[int] = frozenset()
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]
@@ -108,6 +117,8 @@ class _Sink:
     windows: list[SchoolRule] = field(default_factory=list)
     module_holds: list[ModuleHold] = field(default_factory=list)
     simultaneous_limits: list[SimultaneousLimit] = field(default_factory=list)
+    room_rules: list[tuple[SchoolRule, tuple[date, ...]]] = field(default_factory=list)
+    room_choices: list[RoomChoice] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
@@ -527,6 +538,281 @@ def _translate_max_simultaneous(
     )
 
 
+def _translate_room_rule(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    if days:
+        sink.room_rules.append((rule, tuple(days)))
+
+
+def _room_level(rule: SchoolRule) -> int:
+    if rule.ids(TargetKind.CLASS) or rule.ids(TargetKind.CLASS, TargetRole.EXCEPT):
+        return 4
+    if rule.ids(TargetKind.TEACHER):
+        return 3
+    if rule.ids(TargetKind.SUBJECT):
+        return 2
+    if rule.ids(TargetKind.COURSE):
+        return 1
+    return 0
+
+
+def _reaches_room_rule(rule: SchoolRule, assignment: RuleAssignment, scope: RuleScope) -> bool:
+    teachers = rule.ids(TargetKind.TEACHER)
+    subjects = rule.ids(TargetKind.SUBJECT)
+    if teachers and assignment.teacher_id not in teachers:
+        return False
+    if subjects and assignment.subject_id not in subjects:
+        return False
+    if (
+        rule.params.get("technological_only")
+        and assignment.subject_id not in scope.technological_subjects
+    ):
+        return False
+    included = rule.ids(TargetKind.CLASS)
+    excepted = rule.ids(TargetKind.CLASS, TargetRole.EXCEPT)
+    courses = rule.ids(TargetKind.COURSE)
+    for class_id in assignment.class_ids:
+        if included and class_id not in included:
+            continue
+        if class_id in excepted:
+            continue
+        if courses and scope.class_courses.get(class_id) not in courses:
+            continue
+        return True
+    return False
+
+
+def _too_small_rooms(
+    rules: Sequence[SchoolRule],
+    required_union: frozenset[int],
+    assignment: RuleAssignment,
+    scope: RuleScope,
+) -> tuple[str, ...]:
+    if not scope.room_capacities or not scope.class_sizes:
+        return ()
+    if any(class_id not in scope.class_sizes for class_id in assignment.class_ids):
+        return ()
+    needed = sum(scope.class_sizes[class_id] for class_id in assignment.class_ids)
+    return tuple(
+        scope.names.get((TargetKind.ROOM, room_id), str(room_id))
+        for room_id in sorted(required_union)
+        if room_id in scope.room_capacities and scope.room_capacities[room_id] < needed
+    )
+
+
+class _RoomResolution(NamedTuple):
+    allowed: frozenset[int] | None
+    preferred: tuple[int, ...]
+    relaxed: tuple[int, ...]
+    sentence: str = ""
+    rule_id: int | None = None
+    too_small: tuple[str, ...] = ()
+
+    @property
+    def effect(self) -> tuple:
+        return (self.allowed, self.preferred, self.relaxed)
+
+    @property
+    def identity(self) -> bool:
+        return self.allowed is None and not self.preferred and not self.relaxed
+
+
+def _resolve_room(
+    assignment: RuleAssignment, rules: Sequence[SchoolRule], scope: RuleScope
+) -> _RoomResolution:
+    eligible = frozenset(assignment.eligible_room_ids)
+    forbidden: set[int] = set()
+    reserved: set[int] = set()
+    required: list[SchoolRule] = []
+    preferred_rules: list[SchoolRule] = []
+    exceptions: list[SchoolRule] = []
+    forbidden_rules: list[SchoolRule] = []
+    reserved_rules: list[SchoolRule] = []
+    for rule in rules:
+        rooms = rule.ids(TargetKind.ROOM)
+        if rule.kind is RuleKind.ROOM_RESERVED:
+            if not _reaches_room_rule(rule, assignment, scope):
+                reserved.update(rooms)
+                reserved_rules.append(rule)
+            continue
+        if not _reaches_room_rule(rule, assignment, scope):
+            continue
+        if rule.kind is RuleKind.ROOM_FORBIDDEN:
+            forbidden.update(rooms)
+            forbidden_rules.append(rule)
+        elif rule.kind is RuleKind.ROOM_REQUIRED:
+            required.append(rule)
+        elif rule.kind is RuleKind.ROOM_PREFERRED:
+            preferred_rules.append(rule)
+        elif rule.kind is RuleKind.ROOM_EXCEPTION:
+            exceptions.append(rule)
+    allowed = set(eligible)
+    removed = forbidden | reserved
+    restricted = bool(removed & allowed)
+    allowed -= removed
+
+    requires_computers = assignment.subject_id in scope.computer_subjects
+    waives_computers = any(rule.params.get("without_computers") is True for rule in exceptions)
+    if requires_computers and not waives_computers:
+        filtered = {room_id for room_id in allowed if scope.room_computers.get(room_id, 0) >= 1}
+        restricted = restricted or filtered != allowed
+        allowed = filtered
+
+    required_union = frozenset()
+    chosen_required: list[SchoolRule] = []
+    relaxed_rooms: tuple[int, ...] = ()
+    too_small: tuple[str, ...] = ()
+    if required:
+        best_level = max(_room_level(rule) for rule in required)
+        chosen_required = [rule for rule in required if _room_level(rule) == best_level]
+        required_union = frozenset().union(*(rule.ids(TargetKind.ROOM) for rule in chosen_required))
+        other_rooms = any(rule.params.get("other_rooms") is True for rule in exceptions)
+        if other_rooms:
+            relaxed_rooms = tuple(sorted(required_union))
+        else:
+            allowed &= required_union
+            restricted = True
+        too_small = _too_small_rooms(chosen_required, required_union, assignment, scope)
+
+    ordered_preferred: list[int] = []
+    seen_preferred: set[int] = set()
+    for rule in sorted(preferred_rules, key=lambda row: row.id or 0):
+        for room_id in rule.params.get("room_order", ()):
+            if room_id not in seen_preferred:
+                seen_preferred.add(room_id)
+                ordered_preferred.append(room_id)
+    class_courses = {
+        scope.class_courses[class_id]
+        for class_id in assignment.class_ids
+        if class_id in scope.class_courses
+    }
+    course_rooms = [
+        room_id
+        for room_id in sorted(scope.room_courses)
+        if scope.room_courses[room_id] & class_courses
+    ]
+    preferred = tuple(dict.fromkeys((*relaxed_rooms, *ordered_preferred, *course_rooms)))
+    if chosen_required:
+        causes: Sequence[SchoolRule] = chosen_required
+    elif forbidden_rules:
+        causes = forbidden_rules
+    elif reserved_rules:
+        causes = reserved_rules
+    elif preferred_rules:
+        causes = preferred_rules
+    else:
+        causes = exceptions
+    cause = min(causes, key=lambda row: row.id or 0) if causes else None
+    return _RoomResolution(
+        frozenset(allowed) if restricted else None,
+        preferred,
+        relaxed_rooms,
+        _sentence_of(cause, scope) if cause is not None else "",
+        cause.id if cause is not None else None,
+        too_small,
+    )
+
+
+def _effect_sort_key(effect: tuple) -> tuple:
+    allowed, preferred, relaxed = effect
+    return (
+        allowed is None,
+        () if allowed is None else tuple(sorted(allowed)),
+        preferred,
+        relaxed,
+    )
+
+
+def _resolve_room_choices(scope: RuleScope, sink: _Sink) -> None:
+    if not (sink.room_rules or scope.computer_subjects or scope.room_courses):
+        return
+    indexed = [
+        (index, rule, frozenset(days))
+        for index, (rule, days) in enumerate(
+            sorted(
+                sink.room_rules,
+                key=lambda item: (item[0].id is None, item[0].id or 0, item[0].kind.value),
+            )
+        )
+    ]
+    all_days = tuple(scope.dates)
+    for assignment in scope.assignments:
+        if not hasattr(assignment, "eligible_room_ids"):
+            continue
+        day_rules: dict[date, list[int]] = {}
+        rule_by_index: dict[int, SchoolRule] = {}
+        for index, rule, active_days in indexed:
+            if rule.kind is not RuleKind.ROOM_RESERVED and not _reaches_room_rule(
+                rule, assignment, scope
+            ):
+                continue
+            rule_by_index[index] = rule
+            for day in active_days:
+                day_rules.setdefault(day, []).append(index)
+        cache: dict[tuple[int, ...], _RoomResolution] = {}
+        if not day_rules:
+            empty = _resolve_room(assignment, (), scope)
+            if empty.identity:
+                continue
+        groups: dict[tuple, tuple[_RoomResolution, list[date]]] = {}
+        for day in all_days:
+            key = tuple(day_rules.get(day, ()))
+            if key not in cache:
+                cache[key] = _resolve_room(
+                    assignment, [rule_by_index[index] for index in key], scope
+                )
+            resolution = cache[key]
+            effect = resolution.effect
+            entry = groups.get(effect)
+            if entry is None:
+                groups[effect] = (resolution, [day])
+            else:
+                entry[1].append(day)
+        non_identity = {effect: value for effect, value in groups.items() if not value[0].identity}
+        if not non_identity:
+            continue
+        if len(non_identity) == 1:
+            effect, (resolution, days) = next(iter(non_identity.items()))
+            if len(days) == len(all_days):
+                sink.room_choices.append(_room_choice(assignment.assignment_id, resolution, ()))
+                continue
+        specific_count = sum(len(value[1]) for value in non_identity.values())
+        ordered_groups = sorted(
+            non_identity.items(), key=lambda item: (-len(item[1][1]), _effect_sort_key(item[0]))
+        )
+        large_effect, (large_resolution, large_days) = ordered_groups[0]
+        fallback_count = 1 + len(all_days) - len(large_days)
+        if fallback_count < specific_count:
+            sink.room_choices.append(_room_choice(assignment.assignment_id, large_resolution, ()))
+            for effect, (resolution, days) in groups.items():
+                if effect == large_effect:
+                    continue
+                sink.room_choices.append(
+                    _room_choice(assignment.assignment_id, resolution, tuple(days))
+                )
+        else:
+            for resolution, days in non_identity.values():
+                sink.room_choices.append(
+                    _room_choice(assignment.assignment_id, resolution, tuple(days))
+                )
+
+
+def _room_choice(
+    assignment_id: int, resolution: _RoomResolution, days: tuple[date, ...]
+) -> RoomChoice:
+    return RoomChoice(
+        assignment_id,
+        days,
+        resolution.allowed,
+        resolution.preferred,
+        resolution.relaxed,
+        rule_id=resolution.rule_id,
+        sentence=resolution.sentence,
+        too_small=resolution.too_small,
+    )
+
+
 def _translate_swap_day(
     rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
 ) -> None:
@@ -637,6 +923,11 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.TEACHER_HOURS: _translate_teacher_hours,
     RuleKind.TEACHER_DAYS: _translate_teacher_days,
     RuleKind.ROLE_MARGIN: _translate_role_margin,
+    RuleKind.ROOM_REQUIRED: _translate_room_rule,
+    RuleKind.ROOM_PREFERRED: _translate_room_rule,
+    RuleKind.ROOM_RESERVED: _translate_room_rule,
+    RuleKind.ROOM_FORBIDDEN: _translate_room_rule,
+    RuleKind.ROOM_EXCEPTION: _translate_room_rule,
 }
 
 
@@ -649,6 +940,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
         if days or rule.kind in (RuleKind.ROLE_MARGIN, RuleKind.SUBJECT_WINDOW):
             TRANSLATORS[rule.kind](rule, scope, days, sink)
     _resolve_subject_windows(scope, sink)
+    _resolve_room_choices(scope, sink)
     unavailable = sorted(
         set(sink.unavailable),
         key=lambda row: (
@@ -668,6 +960,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
             BlockRules(scope.block_shapes, tuple(sink.exceptions)) if scope.block_shapes else None,
             sink.module_holds,
             sink.simultaneous_limits,
+            sink.room_choices,
         ),
         sink.swapped_days,
         tuple(sink.swaps),

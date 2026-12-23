@@ -113,12 +113,32 @@ def assign_rooms_by_period(
         tuple(replace(row, room_id=rooms[row.lesson_id]) for row in candidate.lessons),
         unplaced=candidate.unplaced,
     )
-    guarded = baseline is None and not _shares_a_room(candidate)
+    guarded = (
+        baseline is None
+        and not _shares_a_room(candidate)
+        and _editable_rooms_allowed(snapshot, candidate, protected_ids)
+    )
     # ponytail: the guard returns the whole input when one period worsens, so the other
     # periods' gains are lost too; upgrade = guard each period's matching on its own.
     if guarded and _worse_room_plan(snapshot, result, candidate):
         return candidate
     return result
+
+
+def _editable_rooms_allowed(
+    snapshot: PlanningSnapshot, candidate: CandidateSchedule, protected_ids: set[int]
+) -> bool:
+    """A candidate in a room no rule allows is repaired, not compared."""
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    for row in candidate.lessons:
+        if row.lesson_id in protected_ids:
+            continue
+        assignment = assignments.get(row.assignment_id)
+        if assignment is not None and row.room_id not in rooms_for(
+            snapshot, assignment, row.period
+        ):
+            return False
+    return True
 
 
 def _shares_a_room(candidate: CandidateSchedule) -> bool:
@@ -220,36 +240,57 @@ def _choose_rooms(
                 row.room_id,
             )
         )
+    if any(not rows for rows in domains.values()):
+        return None
     claims = ForeignClaims.of(
         context.homes,
         [context.assignments[row.assignment_id] for row in editable],
         [date_rooms[row.lesson_id] for row in editable],
     )
-    components: dict[tuple[int, int], tuple[int, ...]] = {}
+    rules = context.snapshot.school_rules
+    raw: dict[tuple[int, int], tuple[int, ...]] = {}
+    keeps_room: dict[int, int] = {}
+    current_rooms: dict[int, int] = {}
     for row in editable:
         assignment = context.assignments[row.assignment_id]
+        choice = (
+            rules.rooms_on(assignment.assignment_id, row.period.school_date)
+            if rules is not None
+            else None
+        )
         # I09: a flexible lesson of classes without a home room keeps its current room on a
         # tie. This level sits just above the room_id tie-break.
         # ponytail: other lessons still take the lowest room id on a tie; upgrade = extend
         # this level to every class after the owner reviews the R19 and R20 expectations.
-        keeps_room = not assignment.needs_special_room and not any(
-            class_id in context.homes for class_id in assignment.class_ids
+        keeps_room[row.lesson_id] = int(
+            not assignment.needs_special_room
+            and not any(class_id in context.homes for class_id in assignment.class_ids)
         )
+        current_rooms[row.lesson_id] = row.room_id
         for room in domains[row.lesson_id]:
-            components[(row.lesson_id, room)] = (
-                *room_choice_costs(
-                    context.homes,
-                    habits,
-                    assignment,
-                    row.period.school_date,
-                    room,
-                    foreign_claims=claims.for_lesson(assignment, room),
-                    published_change=context.published_change(row, assignment, room),
-                    eligible_room_ids=date_rooms[row.lesson_id],
-                ),
-                int(keeps_room and room != row.room_id),
+            raw[(row.lesson_id, room)] = room_choice_costs(
+                context.homes,
+                habits,
+                assignment,
+                row.period.school_date,
                 room,
+                foreign_claims=claims.for_lesson(assignment, room),
+                published_change=context.published_change(row, assignment, room),
+                eligible_room_ids=date_rooms[row.lesson_id],
+                room_choice=choice,
             )
+    if not raw:
+        return None
+    # A room preference prepends its choice rank; align the lessons of the period without one.
+    width = max(len(values) for values in raw.values())
+    components: dict[tuple[int, int], tuple[int, ...]] = {
+        (lesson_id, room): (
+            *((0,) * (width - len(values)) + values),
+            int(keeps_room[lesson_id] and room != current_rooms[lesson_id]),
+            room,
+        )
+        for (lesson_id, room), values in raw.items()
+    }
     level_count = len(next(iter(components.values())))
     maxima = [max(values[level] for values in components.values()) for level in range(level_count)]
     weights = lexicographic_weights(maxima, len(editable))

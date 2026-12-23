@@ -347,6 +347,138 @@ async def test_subject_window_module_hold_and_simultaneous_rules_reach_the_snaps
     assert wrong.json()["detail"]["code"] == "SCHOOL_RULE_PARAM_INVALID"
 
 
+async def test_room_rules_created_through_the_api_reach_the_snapshot(async_client, db_session):
+    seed, headers = await _school(db_session, "room_rules")
+    teacher_id = seed.assignment.teacher_id
+    name = await _teacher_name(db_session, teacher_id)
+    extra = models.Room(
+        name="Sala Extra",
+        capacity=30,
+        computers=12,
+        organization_id=seed.organization.id,
+        room_type_id=seed.room.room_type_id,
+    )
+    reserved_room = models.Room(
+        name="Sala Reservada",
+        capacity=30,
+        organization_id=seed.organization.id,
+        room_type_id=seed.room.room_type_id,
+    )
+    other_class = models.Class(
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+    )
+    db_session.add_all((extra, reserved_room, other_class))
+    await db_session.flush()
+    db_session.add(
+        models.RoomCourse(
+            organization_id=seed.organization.id,
+            room_id=extra.id,
+            course_id=seed.course.id,
+        )
+    )
+    await db_session.commit()
+    teacher = ("teacher", teacher_id)
+    subject = ("subject", seed.subject.id)
+    required = await _create(
+        async_client,
+        headers,
+        subject,
+        ("room", seed.room.id),
+        kind="ROOM_REQUIRED",
+    )
+    preferred = await _create(
+        async_client,
+        headers,
+        teacher,
+        ("room", seed.room.id),
+        ("room", extra.id),
+        kind="ROOM_PREFERRED",
+        strength="PREFERENCE",
+        params={"room_order": [extra.id, seed.room.id]},
+    )
+    reserved = await _create(
+        async_client,
+        headers,
+        ("class", other_class.id),
+        ("room", reserved_room.id),
+        kind="ROOM_RESERVED",
+        dates=["2030-09-11"],
+    )
+    forbidden = await _create(
+        async_client,
+        headers,
+        ("room", extra.id),
+        kind="ROOM_FORBIDDEN",
+        dates=["2030-09-12"],
+    )
+    exception = await _create(
+        async_client,
+        headers,
+        teacher,
+        kind="ROOM_EXCEPTION",
+        params={"other_rooms": True, "without_computers": True},
+        dates=["2030-09-09"],
+    )
+
+    assert required["sentence"] == ("As aulas de Subject são só na sala Sala em todos os dias")
+    assert preferred["sentence"] == (
+        f"As aulas com {name} preferem as salas Sala Extra e Sala em todos os dias"
+    )
+    assert reserved["sentence"] == (
+        "A sala Sala Reservada está reservada para as aulas na turma B no dia 11/09/2030"
+    )
+    assert forbidden["sentence"] == ("Ninguém pode usar a sala Sala Extra no dia 12/09/2030")
+    assert exception["sentence"] == (
+        f"Exceção de sala com {name}: as salas obrigatórias passam a preferidas, "
+        "não são precisos computadores no dia 09/09/2030"
+    )
+    rules = (
+        await load_snapshot(
+            db_session,
+            seed.organization.id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2030, 9, 1, tzinfo=UTC),
+            school_year_id=seed.year.id,
+        )
+    ).snapshot.school_rules
+
+    assert rules is not None
+    assignment_id = seed.assignment.id
+    normal = rules.rooms_on(assignment_id, date(2030, 9, 10))
+    assert normal.allowed == frozenset({seed.room.id})
+    assert normal.preferred == (extra.id, seed.room.id)
+    excepted = rules.rooms_on(assignment_id, date(2030, 9, 9))
+    assert excepted.allowed is None
+    assert excepted.relaxed == (seed.room.id,)
+    assert excepted.preferred == (seed.room.id, extra.id)
+
+    invalid_preferred = await async_client.post(
+        API,
+        headers=headers,
+        json=_payload(
+            teacher,
+            ("room", seed.room.id),
+            kind="ROOM_PREFERRED",
+            params={"room_order": [seed.room.id]},
+        ),
+    )
+    assert invalid_preferred.status_code == 422
+    assert invalid_preferred.json()["detail"]["code"] == "SCHOOL_RULE_STRENGTH_NOT_ALLOWED"
+    invalid_audience = await async_client.post(
+        API,
+        headers=headers,
+        json=_payload(("room", seed.room.id), kind="ROOM_REQUIRED"),
+    )
+    assert invalid_audience.status_code == 422
+    assert invalid_audience.json()["detail"]["code"] == "SCHOOL_RULE_TARGET_REQUIRED"
+
+
 async def test_the_preview_of_a_module_hold_releases_future_lessons_of_that_module(
     async_client, db_session
 ):

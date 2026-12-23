@@ -35,6 +35,8 @@ BUILDING_2 = RuleTarget(TargetKind.BUILDING, 2)
 SUBJECT = RuleTarget(TargetKind.SUBJECT, 3)
 SUBJECT_9 = RuleTarget(TargetKind.SUBJECT, 9)
 MODULE = RuleTarget(TargetKind.MODULE, 5)
+ROOM = RuleTarget(TargetKind.ROOM, 7)
+COURSE = RuleTarget(TargetKind.COURSE, 4)
 
 
 def _hour(start: str, end: str) -> tuple[time, time]:
@@ -410,6 +412,217 @@ def test_new_rule_kinds_have_portuguese_sentences():
     )
     assert rule_sentence(simultaneous, names) == (
         "No máximo 2 professores de Matemática dão aulas ao mesmo tempo no dia 04/01/2027"
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        _rule(RuleKind.ROOM_REQUIRED, (TEACHER_A, ROOM), params={"technological_only": True}),
+        _rule(RuleKind.ROOM_REQUIRED, (CLASS_B, ROOM)),
+        _rule(RuleKind.ROOM_REQUIRED, (SUBJECT, ROOM)),
+        _rule(RuleKind.ROOM_REQUIRED, (COURSE, ROOM)),
+        _rule(
+            RuleKind.ROOM_PREFERRED,
+            (TEACHER_A, ROOM),
+            params={"room_order": [7]},
+            strength=RuleStrength.PREFERENCE,
+        ),
+        _rule(RuleKind.ROOM_RESERVED, (COURSE, ROOM)),
+        _rule(RuleKind.ROOM_FORBIDDEN, (ROOM,)),
+        _rule(RuleKind.ROOM_FORBIDDEN, (TEACHER_A, ROOM), dates=(MONDAY,)),
+        _rule(
+            RuleKind.ROOM_EXCEPTION,
+            (TEACHER_A, CLASS_B, SUBJECT),
+            params={"other_rooms": True},
+            dates=(MONDAY,),
+        ),
+        _rule(
+            RuleKind.ROOM_EXCEPTION,
+            (TEACHER_A, CLASS_B),
+            params={"other_rooms": True, "without_computers": True},
+            starts_on=MONDAY,
+            ends_on=_day(4),
+        ),
+    ],
+)
+def test_room_rules_are_accepted(rule):
+    validate_rule(rule)
+
+
+@pytest.mark.parametrize(
+    ("rule", "code"),
+    [
+        (_rule(RuleKind.ROOM_REQUIRED, (ROOM,)), "TARGET_REQUIRED"),
+        (
+            _rule(
+                RuleKind.ROOM_REQUIRED, (ROOM, RuleTarget(TargetKind.CLASS, 2, TargetRole.EXCEPT))
+            ),
+            "TARGET_REQUIRED",
+        ),
+        (_rule(RuleKind.ROOM_REQUIRED, (TEACHER_A,)), "TARGET_REQUIRED"),
+        (
+            _rule(RuleKind.ROOM_PREFERRED, (TEACHER_A,), strength=RuleStrength.PREFERENCE),
+            "TARGET_REQUIRED",
+        ),
+        (_rule(RuleKind.ROOM_RESERVED, (ROOM,)), "TARGET_REQUIRED"),
+        (
+            _rule(
+                RuleKind.ROOM_FORBIDDEN, (ROOM, RuleTarget(TargetKind.CLASS, 2, TargetRole.EXCEPT))
+            ),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_REQUIRED, (TEACHER_A, ROOM), strength=RuleStrength.PREFERENCE),
+            "STRENGTH_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_REQUIRED, (TEACHER_A, ROOM), params={"technological_only": "yes"}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.ROOM_EXCEPTION, (TEACHER_A,), params={}),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_EXCEPTION,
+                (TEACHER_A,),
+                params={"other_rooms": False, "without_computers": False},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_EXCEPTION,
+                (TEACHER_A,),
+                params={"other_rooms": "yes"},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(RuleKind.ROOM_EXCEPTION, (COURSE,), params={"other_rooms": True}),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_EXCEPTION, (TEACHER_A, ROOM), params={"other_rooms": True}),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_EXCEPTION, (ROOM,), params={"other_rooms": True}),
+            "TARGET_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_REQUIRED, (TEACHER_A, ROOM), start_time=time(9), end_time=time(10)),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(RuleKind.ROOM_FORBIDDEN, (ROOM,), start_time=time(9), end_time=time(10)),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_EXCEPTION,
+                (TEACHER_A,),
+                params={"other_rooms": True},
+                start_time=time(9),
+                end_time=time(10),
+            ),
+            "WHEN_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_PREFERRED,
+                (TEACHER_A, ROOM),
+                strength=RuleStrength.PREFERENCE,
+                params={},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_PREFERRED,
+                (TEACHER_A, ROOM),
+                strength=RuleStrength.PREFERENCE,
+                params={"room_order": [7, 7]},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_PREFERRED,
+                (TEACHER_A, ROOM),
+                strength=RuleStrength.PREFERENCE,
+                params={"room_order": [8]},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_PREFERRED,
+                (TEACHER_A, ROOM),
+                strength=RuleStrength.PREFERENCE,
+                params={"room_order": ["7"]},
+            ),
+            "PARAM_INVALID",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_PREFERRED,
+                (TEACHER_A, ROOM),
+                strength=RuleStrength.PREFERENCE,
+                params={"room_order": [7], "x": 1},
+            ),
+            "PARAM_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.ROOM_REQUIRED,
+                (TEACHER_A, RuleTarget(TargetKind.BUILDING, 1), ROOM),
+            ),
+            "TARGET_NOT_ALLOWED",
+        ),
+    ],
+)
+def test_invalid_room_rules_report_a_stable_code(rule, code):
+    assert _code(rule) == code
+
+
+def test_room_rules_read_as_portuguese_sentences():
+    names = {
+        (TargetKind.TEACHER, 1): "Ana",
+        (TargetKind.ROOM, 7): "Sala 7",
+    }
+    required = _rule(RuleKind.ROOM_REQUIRED, (TEACHER_A, ROOM), dates=(MONDAY,))
+    preferred = _rule(
+        RuleKind.ROOM_PREFERRED,
+        (TEACHER_A, ROOM),
+        strength=RuleStrength.PREFERENCE,
+        params={"room_order": [7]},
+        dates=(MONDAY,),
+    )
+    reserved = _rule(RuleKind.ROOM_RESERVED, (TEACHER_A, ROOM), dates=(MONDAY,))
+    forbidden = _rule(RuleKind.ROOM_FORBIDDEN, (ROOM,), dates=(MONDAY,))
+    exception = _rule(
+        RuleKind.ROOM_EXCEPTION,
+        (TEACHER_A,),
+        params={"other_rooms": True, "without_computers": True},
+        dates=(MONDAY,),
+    )
+
+    assert rule_sentence(required, names) == (
+        "As aulas com Ana são só na sala Sala 7 no dia 04/01/2027"
+    )
+    assert rule_sentence(preferred, names) == (
+        "As aulas com Ana preferem a sala Sala 7 no dia 04/01/2027"
+    )
+    assert rule_sentence(reserved, names) == (
+        "A sala Sala 7 está reservada para as aulas com Ana no dia 04/01/2027"
+    )
+    assert rule_sentence(forbidden, names) == ("Ninguém pode usar a sala Sala 7 no dia 04/01/2027")
+    assert rule_sentence(exception, names) == (
+        "Exceção de sala com Ana: as salas obrigatórias passam a preferidas, "
+        "não são precisos computadores no dia 04/01/2027"
     )
 
 

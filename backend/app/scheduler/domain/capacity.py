@@ -157,7 +157,7 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
 
 
 def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:
-    """Eligible rooms of the assignment in the class building on the date (W17)."""
+    """Eligible rooms of the assignment in the class building on the date (W17, W21)."""
     buildings = {
         snapshot.class_building_on(class_id, period.school_date)
         for class_id in assignment.class_ids
@@ -166,13 +166,19 @@ def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period
     if len(known) > 1:
         return frozenset()
     if None in buildings or not known or not snapshot.room_building:
-        return assignment.eligible_room_ids
-    building_id = next(iter(known))
-    return frozenset(
-        room_id
-        for room_id in assignment.eligible_room_ids
-        if snapshot.room_building.get(room_id) == building_id
-    )
+        eligible = assignment.eligible_room_ids
+    else:
+        building_id = next(iter(known))
+        eligible = frozenset(
+            room_id
+            for room_id in assignment.eligible_room_ids
+            if snapshot.room_building.get(room_id) == building_id
+        )
+    rules = snapshot.school_rules
+    choice = rules.rooms_on(assignment.assignment_id, period.school_date) if rules else None
+    if choice is None or choice.allowed is None:
+        return eligible
+    return eligible & choice.allowed
 
 
 def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:

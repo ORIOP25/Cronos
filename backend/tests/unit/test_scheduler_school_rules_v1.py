@@ -444,7 +444,7 @@ def test_the_validator_refuses_a_lesson_in_forbidden_hours():
     for forbidding in (rule(teachers=(1,)), rule(teachers=(1,), classes=(1,))):
         target = with_rules(base, periods, forbidding)
         assert codes(target, lesson) == {ValidationViolationCode.RESOURCE_UNAVAILABLE}
-    assert VALIDATOR_VERSION == "v19"
+    assert VALIDATOR_VERSION == "v20"
 
 
 def test_the_blocks_survive_serialization_and_change_the_cache_key():

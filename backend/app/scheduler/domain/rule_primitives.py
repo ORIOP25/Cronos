@@ -186,6 +186,46 @@ def _limit_key(limit: TeacherWeekLimit) -> str:
 
 
 @dataclass(frozen=True)
+class RoomChoice:
+    """Rooms one assignment may use on ``days``; empty days means every day.
+
+    ``allowed`` is ``None`` when the rules do not restrict the eligible rooms.
+    ``preferred`` ranks the rooms in order, and ``relaxed`` marks the dropped
+    required rooms that rank before the class home room. ``rule_id``, ``sentence``
+    and ``too_small`` only inform diagnostics.
+    """
+
+    assignment_id: int
+    days: tuple[date, ...] = ()
+    allowed: frozenset[int] | None = None
+    preferred: tuple[int, ...] = ()
+    relaxed: tuple[int, ...] = ()
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+    too_small: tuple[str, ...] = field(default=(), compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+        if self.allowed is not None:
+            object.__setattr__(self, "allowed", frozenset(self.allowed))
+        object.__setattr__(self, "preferred", tuple(dict.fromkeys(self.preferred)))
+        object.__setattr__(self, "relaxed", tuple(self.relaxed))
+        object.__setattr__(self, "too_small", tuple(self.too_small))
+
+
+def _room_choice_key(choice: RoomChoice) -> tuple:
+    allowed = None if choice.allowed is None else tuple(sorted(choice.allowed))
+    return (
+        choice.assignment_id,
+        choice.days,
+        choice.allowed is None,
+        allowed or (),
+        choice.preferred,
+        choice.relaxed,
+    )
+
+
+@dataclass(frozen=True)
 class SchoolRuleSet:
     assignment_blocks: tuple[AssignmentBlock, ...] = ()
     class_hours: ClassHourRules | None = None
@@ -194,6 +234,7 @@ class SchoolRuleSet:
     block_rules: BlockRules | None = None
     module_holds: tuple[ModuleHold, ...] = ()
     simultaneous_limits: tuple[SimultaneousLimit, ...] = ()
+    room_choices: tuple[RoomChoice, ...] = ()
 
     def __post_init__(self) -> None:
         limits: dict[str, TeacherWeekLimit] = {}
@@ -237,6 +278,23 @@ class SchoolRuleSet:
         ):
             simultaneous.setdefault(_simultaneous_key(limit), limit)
         object.__setattr__(self, "simultaneous_limits", tuple(simultaneous.values()))
+        choices: dict[tuple, RoomChoice] = {}
+        for choice in sorted(
+            self.room_choices,
+            key=lambda row: (_room_choice_key(row), row.rule_id or 0),
+        ):
+            choices.setdefault(_room_choice_key(choice), choice)
+        object.__setattr__(self, "room_choices", tuple(choices.values()))
+        by_day: dict[tuple[int, date], RoomChoice] = {}
+        general: dict[int, RoomChoice] = {}
+        for choice in choices.values():
+            if choice.days:
+                for day in choice.days:
+                    by_day.setdefault((choice.assignment_id, day), choice)
+            else:
+                general.setdefault(choice.assignment_id, choice)
+        object.__setattr__(self, "_room_choices_by_day", by_day)
+        object.__setattr__(self, "_room_choices_general", general)
 
     @classmethod
     def of(
@@ -248,15 +306,25 @@ class SchoolRuleSet:
         block_rules: BlockRules | None = None,
         module_holds: Iterable[ModuleHold] = (),
         simultaneous_limits: Iterable[SimultaneousLimit] = (),
+        room_choices: Iterable[RoomChoice] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
         limits, margins = tuple(teacher_limits), tuple(role_margins)
         holds, simultaneous = tuple(module_holds), tuple(simultaneous_limits)
-        if not (blocks or hours or limits or margins or block_rules or holds or simultaneous):
+        choices = tuple(room_choices)
+        if not (
+            blocks or hours or limits or margins or block_rules or holds or simultaneous or choices
+        ):
             return None
-        return cls(blocks, hours, limits, margins, block_rules, holds, simultaneous)
+        return cls(blocks, hours, limits, margins, block_rules, holds, simultaneous, choices)
+
+    def rooms_on(self, assignment_id: int, day: date) -> RoomChoice | None:
+        choice = self._room_choices_by_day.get((assignment_id, day))
+        if choice is not None:
+            return choice
+        return self._room_choices_general.get(assignment_id)
 
     def blocks(self, assignment_id: int, period: Period) -> bool:
         return any(
@@ -315,6 +383,17 @@ class SchoolRuleSet:
                 [list(row.assignment_ids), [day.isoformat() for day in row.days], row.maximum]
                 for row in self.simultaneous_limits
             ]
+        if self.room_choices:
+            data["room_choices"] = [
+                [
+                    row.assignment_id,
+                    [day.isoformat() for day in row.days],
+                    None if row.allowed is None else sorted(row.allowed),
+                    list(row.preferred),
+                    list(row.relaxed),
+                ]
+                for row in self.room_choices
+            ]
         return data
 
     @classmethod
@@ -368,6 +447,16 @@ class SchoolRuleSet:
             )
             for assignment_ids, days, maximum in data.get("simultaneous_limits", ())
         )
+        choices = (
+            RoomChoice(
+                assignment_id,
+                tuple(date.fromisoformat(day) for day in days),
+                None if allowed is None else frozenset(allowed),
+                tuple(preferred),
+                tuple(relaxed),
+            )
+            for assignment_id, days, allowed, preferred, relaxed in data.get("room_choices", ())
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
@@ -376,6 +465,7 @@ class SchoolRuleSet:
             BlockRules.from_dict(shapes) if shapes else None,
             holds,
             simultaneous,
+            choices,
         )
 
     def cache_text(self) -> str:
@@ -399,4 +489,6 @@ class SchoolRuleSet:
             text += f"|{self.to_dict().get('module_holds')}"
         if self.simultaneous_limits:
             text += f"|{self.to_dict().get('simultaneous_limits')}"
+        if self.room_choices:
+            text += f"|{self.to_dict().get('room_choices')}"
         return hashlib.sha256(text.encode()).hexdigest()

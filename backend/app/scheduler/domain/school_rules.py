@@ -331,6 +331,58 @@ def _check_block_exception(rule: SchoolRule) -> None:
     _require(not rule.start_time, "WHEN_NOT_ALLOWED")
 
 
+def _has_room_audience(rule: SchoolRule) -> bool:
+    return bool(
+        rule.ids(TargetKind.TEACHER)
+        or rule.ids(TargetKind.SUBJECT)
+        or rule.ids(TargetKind.CLASS)
+        or rule.ids(TargetKind.COURSE)
+    )
+
+
+def _check_room_common(rule: SchoolRule) -> None:
+    _require(type(rule.params.get("technological_only", False)) is bool, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
+def _check_room_audience(rule: SchoolRule) -> None:
+    _require(_has_room_audience(rule), "TARGET_REQUIRED")
+    _check_room_common(rule)
+
+
+def _check_room_preferred(rule: SchoolRule) -> None:
+    _check_room_audience(rule)
+    order = rule.params.get("room_order")
+    valid = (
+        isinstance(order, (list, tuple))
+        and bool(order)
+        and all(type(row) is int and row > 0 for row in order)
+        and len(set(order)) == len(order)
+        and set(order) == set(rule.ids(TargetKind.ROOM))
+    )
+    _require(valid, "PARAM_INVALID")
+
+
+def _check_room_forbidden(rule: SchoolRule) -> None:
+    _require(
+        not rule.ids(TargetKind.CLASS, TargetRole.EXCEPT) or _has_room_audience(rule),
+        "TARGET_NOT_ALLOWED",
+    )
+    _check_room_common(rule)
+
+
+def _check_room_exception(rule: SchoolRule) -> None:
+    _require(_has_room_audience(rule), "TARGET_REQUIRED")
+    flags = {
+        key: rule.params[key] for key in ("other_rooms", "without_computers") if key in rule.params
+    }
+    _require(
+        all(type(value) is bool for value in flags.values()) and any(flags.values()),
+        "PARAM_INVALID",
+    )
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
 @dataclass(frozen=True)
 class _KindSpec:
     """``targets`` maps each accepted (kind, role) to its (minimum, maximum)."""
@@ -344,6 +396,17 @@ class _KindSpec:
 _ANY = (0, None)
 _AT_LEAST_ONE = (1, None)
 _INCLUDE, _EXCEPT = TargetRole.INCLUDE, TargetRole.EXCEPT
+_ROOM_AUDIENCE = {
+    (TargetKind.TEACHER, _INCLUDE): _ANY,
+    (TargetKind.SUBJECT, _INCLUDE): _ANY,
+    (TargetKind.CLASS, _INCLUDE): _ANY,
+    (TargetKind.CLASS, _EXCEPT): _ANY,
+    (TargetKind.COURSE, _INCLUDE): _ANY,
+}
+_ROOM_EXCEPTION_AUDIENCE = {
+    key: value for key, value in _ROOM_AUDIENCE.items() if key[0] is not TargetKind.COURSE
+}
+_ROOM_TARGETS = {(TargetKind.ROOM, _INCLUDE): _AT_LEAST_ONE, **_ROOM_AUDIENCE}
 
 # A new kind is one entry here: what it targets, which params and its own check.
 _KIND_SPECS: dict[RuleKind, _KindSpec] = {
@@ -418,6 +481,32 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
         targets={(TargetKind.TEACHER, _INCLUDE): _AT_LEAST_ONE},
         check=_check_role_margin,
         params=frozenset({"margin_percent"}),
+    ),
+    RuleKind.ROOM_REQUIRED: _KindSpec(
+        targets=_ROOM_TARGETS,
+        check=_check_room_audience,
+        params=frozenset({"technological_only"}),
+    ),
+    RuleKind.ROOM_PREFERRED: _KindSpec(
+        targets=_ROOM_TARGETS,
+        check=_check_room_preferred,
+        params=frozenset({"room_order", "technological_only"}),
+        strengths=frozenset({RuleStrength.PREFERENCE}),
+    ),
+    RuleKind.ROOM_RESERVED: _KindSpec(
+        targets=_ROOM_TARGETS,
+        check=_check_room_audience,
+        params=frozenset({"technological_only"}),
+    ),
+    RuleKind.ROOM_FORBIDDEN: _KindSpec(
+        targets=_ROOM_TARGETS,
+        check=_check_room_forbidden,
+        params=frozenset({"technological_only"}),
+    ),
+    RuleKind.ROOM_EXCEPTION: _KindSpec(
+        targets=_ROOM_EXCEPTION_AUDIENCE,
+        check=_check_room_exception,
+        params=frozenset({"other_rooms", "without_computers"}),
     ),
 }
 
@@ -816,6 +905,73 @@ def _block_exception_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind,
     return f"Exceção de blocos{who}{what}{scope}: {', '.join(values)} {_when_text(rule, names)}"
 
 
+def _room_audience_text(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    subjects = _names(rule, names, TargetKind.SUBJECT)
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    courses = _names(rule, names, TargetKind.COURSE)
+    parts = []
+    if subjects:
+        parts.append(f"de {_join(subjects)}")
+    if teachers:
+        parts.append(f"com {_join(teachers)}")
+    scope = _class_scope(rule, names).strip()
+    if scope:
+        parts.append(scope)
+    if courses:
+        parts.append(_plural(courses, "do curso", "dos cursos"))
+    return " ".join(parts)
+
+
+def _room_tech_text(rule: SchoolRule) -> str:
+    return " (só disciplinas tecnológicas)" if rule.params.get("technological_only") else ""
+
+
+def _room_required_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    audience = _room_audience_text(rule, names)
+    rooms = _plural(_names(rule, names, TargetKind.ROOM), "na sala", "nas salas")
+    lead = f"As aulas {audience}" if audience else "As aulas"
+    return f"{lead} são só {rooms}{_room_tech_text(rule)} {_when_text(rule, names)}"
+
+
+def _room_preferred_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    audience = _room_audience_text(rule, names)
+    ordered = [
+        names[(TargetKind.ROOM, room_id)]
+        for room_id in rule.params.get("room_order", ())
+        if (TargetKind.ROOM, room_id) in names
+    ] or _names(rule, names, TargetKind.ROOM)
+    rooms = _plural(ordered, "a sala", "as salas")
+    lead = f"As aulas {audience}" if audience else "As aulas"
+    return f"{lead} preferem {rooms}{_room_tech_text(rule)} {_when_text(rule, names)}"
+
+
+def _room_reserved_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    audience = _room_audience_text(rule, names)
+    rooms = _names(rule, names, TargetKind.ROOM)
+    verb = "estão reservadas" if len(rooms) > 1 else "está reservada"
+    lead = _plural(rooms, "A sala", "As salas")
+    target = f" para as aulas {audience}" if audience else ""
+    return f"{lead} {verb}{target}{_room_tech_text(rule)} {_when_text(rule, names)}"
+
+
+def _room_forbidden_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    audience = _room_audience_text(rule, names)
+    rooms = _plural(_names(rule, names, TargetKind.ROOM), "a sala", "as salas")
+    lead = f"As aulas {audience} não podem usar" if audience else "Ninguém pode usar"
+    return f"{lead} {rooms}{_room_tech_text(rule)} {_when_text(rule, names)}"
+
+
+def _room_exception_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    audience = _room_audience_text(rule, names)
+    values = []
+    if rule.params.get("other_rooms") is True:
+        values.append("as salas obrigatórias passam a preferidas")
+    if rule.params.get("without_computers") is True:
+        values.append("não são precisos computadores")
+    lead = f"Exceção de sala {audience}" if audience else "Exceção de sala"
+    return f"{lead}: {', '.join(values)} {_when_text(rule, names)}"
+
+
 _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
     RuleKind.UNAVAILABLE: _unavailable_sentence,
     RuleKind.SWAP_DAY: _swap_day_sentence,
@@ -826,6 +982,11 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
     RuleKind.TEACHER_DAYS: _teacher_days_sentence,
     RuleKind.ROLE_MARGIN: _role_margin_sentence,
     RuleKind.BLOCK_EXCEPTION: _block_exception_sentence,
+    RuleKind.ROOM_REQUIRED: _room_required_sentence,
+    RuleKind.ROOM_PREFERRED: _room_preferred_sentence,
+    RuleKind.ROOM_RESERVED: _room_reserved_sentence,
+    RuleKind.ROOM_FORBIDDEN: _room_forbidden_sentence,
+    RuleKind.ROOM_EXCEPTION: _room_exception_sentence,
 }
 
 
@@ -839,12 +1000,19 @@ _KIND_LABELS = {
     RuleKind.TEACHER_DAYS: "dias por semana",
     RuleKind.ROLE_MARGIN: "margem dos cargos",
     RuleKind.BLOCK_EXCEPTION: "exceção de blocos",
+    RuleKind.ROOM_REQUIRED: "sala obrigatória",
+    RuleKind.ROOM_PREFERRED: "sala preferida",
+    RuleKind.ROOM_RESERVED: "sala reservada",
+    RuleKind.ROOM_FORBIDDEN: "sala interdita",
+    RuleKind.ROOM_EXCEPTION: "exceção de sala",
 }
 _TARGET_NOUNS = {
     TargetKind.TEACHER: ("o professor", "os professores"),
     TargetKind.CLASS: ("a turma", "as turmas"),
     TargetKind.SUBJECT: ("a disciplina", "as disciplinas"),
     TargetKind.MODULE: ("o módulo", "os módulos"),
+    TargetKind.COURSE: ("o curso", "os cursos"),
+    TargetKind.ROOM: ("a sala", "as salas"),
 }
 
 

@@ -18,6 +18,7 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
 )
 from app.scheduler.domain.capacity import rooms_for
+from app.scheduler.domain.rule_primitives import RoomChoice
 
 
 def _home_room_by_class(snapshot: PlanningSnapshot) -> dict[int, int]:
@@ -165,6 +166,26 @@ class ForeignClaims:
         return self.room_totals.get(room_id, 0) - own
 
 
+def _room_rank(
+    homes: Mapping[int, int],
+    assignment: Assignment,
+    room_id: int,
+    room_choice: RoomChoice | None,
+) -> int:
+    """0 dropped required; 1 class home room; then preferred and course order; last others."""
+    if room_choice is None:
+        return 0
+    if room_id in room_choice.relaxed:
+        return 0
+    if any(
+        homes.get(class_id) == room_id for class_id in assignment.class_ids if class_id in homes
+    ):
+        return 1
+    if room_id in room_choice.preferred:
+        return 2 + room_choice.preferred.index(room_id)
+    return 2 + len(room_choice.preferred)
+
+
 def room_choice_costs(
     homes: Mapping[int, int],
     habits: RoomHabits,
@@ -175,15 +196,19 @@ def room_choice_costs(
     foreign_claims: int,
     published_change: int,
     eligible_room_ids: frozenset[int] | None = None,
+    room_choice: RoomChoice | None = None,
 ) -> tuple[int, ...]:
     """Priority costs of putting one lesson in one room.
 
-    1. home-room misses (D04); 2. avoidable change from the class's previous lesson
-    that day (D03); 3. taking another class's home room (D04); 4. the habitual room of
-    a flexible lesson without a home room, or of a special-room subject (D07); 5. leaving
-    the published room, zero when justified (recovery only, T09). The published room
-    only breaks ties, so a class keeps one room even when a lesson changes room (B1).
-    ``eligible_room_ids`` overrides the assignment rooms with the rooms of the date (W17).
+    With room preferences: 0. the five choices of W21 (dropped required, home room,
+    preferred rooms in order, course rooms, any other); then 1. home-room misses (D04);
+    2. avoidable change from the class's previous lesson that day (D03); 3. taking
+    another class's home room (D04); 4. the habitual room of a flexible lesson without
+    a home room, or of a special-room subject (D07); 5. leaving the published room, zero
+    when justified (recovery only, T09). The published room only breaks ties, so a class
+    keeps one room even when a lesson changes room (B1). Without room preferences the
+    costs are exactly those of before. ``eligible_room_ids`` overrides the assignment
+    rooms with the rooms of the date (W17).
     """
     allowed = assignment.eligible_room_ids if eligible_room_ids is None else eligible_room_ids
     misses = sum(
@@ -202,7 +227,11 @@ def room_choice_costs(
         for class_id in assignment.class_ids
         if _habitual_room(habits, assignment, class_id, homes) not in (None, room_id)
     )
-    return (misses, avoidable, foreign_claims, habitual, published_change)
+    costs = (misses, avoidable, foreign_claims, habitual, published_change)
+    has_preference = room_choice is not None and bool(room_choice.preferred or room_choice.relaxed)
+    if has_preference:
+        return (_room_rank(homes, assignment, room_id, room_choice), *costs)
+    return costs
 
 
 def lexicographic_weights(maxima: Sequence[int], lesson_count: int) -> tuple[int, ...]:

@@ -323,6 +323,7 @@ async def load_snapshot(
         published_unit_keys,
         constraints=constraints,
     )
+    room_facts = await _load_room_facts(db, organization_id, domain_assignments)
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
@@ -349,6 +350,11 @@ async def load_snapshot(
             RuleKind.NO_LESSONS,
             RuleKind.SUBJECT_WINDOW,
             RuleKind.MAX_SIMULTANEOUS,
+            RuleKind.ROOM_REQUIRED,
+            RuleKind.ROOM_PREFERRED,
+            RuleKind.ROOM_RESERVED,
+            RuleKind.ROOM_FORBIDDEN,
+            RuleKind.ROOM_EXCEPTION,
         )
     ]
     lengths = Counter(
@@ -371,6 +377,7 @@ async def load_snapshot(
             class_hours=await load_class_hour_rules(
                 db, organization_id, has_buildings=not legacy_buildings
             ),
+            **room_facts,
         ),
     )
     loaded = await _load_unavailability(
@@ -1825,6 +1832,62 @@ async def _build_assignments(
         unit_executed,
         _valid_home_rooms(home_room_by_class, class_sizes, rooms),
     )
+
+
+async def _load_room_facts(
+    db: AsyncSession, organization_id: int, assignments: Sequence[Assignment]
+) -> dict[str, object]:
+    """Room capacities and computers, room courses, class courses and subject flags (W21, W22)."""
+    class_ids = {class_id for row in assignments for class_id in row.class_ids}
+    subject_ids = {row.subject_id for row in assignments}
+    class_rows = (
+        await db.execute(
+            select(models.Class.id, models.Class.size, models.Class.course_id).where(
+                models.Class.organization_id == organization_id,
+                models.Class.id.in_(class_ids),
+            )
+        )
+    ).all()
+    subject_rows = (
+        await db.execute(
+            select(
+                models.Subject.id,
+                models.Subject.is_technological,
+                models.Subject.requires_computers,
+            ).where(
+                models.Subject.organization_id == organization_id,
+                models.Subject.id.in_(subject_ids),
+            )
+        )
+    ).all()
+    room_rows = (
+        await db.execute(
+            select(models.Room.id, models.Room.capacity, models.Room.computers).where(
+                models.Room.organization_id == organization_id
+            )
+        )
+    ).all()
+    link_rows = (
+        await db.execute(
+            select(models.RoomCourse.room_id, models.RoomCourse.course_id).where(
+                models.RoomCourse.organization_id == organization_id
+            )
+        )
+    ).all()
+    courses_by_room: dict[int, set[int]] = defaultdict(set)
+    for room_id, course_id in link_rows:
+        courses_by_room[room_id].add(course_id)
+    return {
+        "class_sizes": {row.id: row.size for row in class_rows},
+        "class_courses": {row.id: row.course_id for row in class_rows},
+        "technological_subjects": frozenset(row.id for row in subject_rows if row.is_technological),
+        "computer_subjects": frozenset(row.id for row in subject_rows if row.requires_computers),
+        "room_capacities": {row.id: row.capacity for row in room_rows},
+        "room_computers": {row.id: row.computers for row in room_rows},
+        "room_courses": {
+            room_id: frozenset(course_ids) for room_id, course_ids in courses_by_room.items()
+        },
+    }
 
 
 async def _load_block_shapes(
