@@ -1033,3 +1033,40 @@ async def test_substitution_blocks_and_the_teacher_week(db_session, case):
 
     refused = "school_rule" in {row["code"] for row in candidate["exclusions"]}
     assert refused is (case == "max_days")
+
+
+async def test_a_lesson_given_this_morning_counts_for_the_blocks_of_today(db_session):
+    """Phase 4 S11: an update at midday must not give a whole day maximum again."""
+    seed = await _published_school(db_session, "given_block")
+    midday = datetime.combine(PAST, time(12), tzinfo=UTC)
+    subject = await db_session.get(models.Subject, seed.assignment.subject_id)
+    subject.block_day_max = 2
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == seed.organization.id,
+            SchedulerLessonV1.stable_key == "101",
+        )
+    )
+    seed.state.active_schedule_version_id = str(lesson.version_id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Aula dada.",
+        notes=None,
+        now_utc=midday,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed, now=midday)).snapshot
+
+    ((assignment_id, day, start, end),) = snapshot.school_rules.block_rules.given
+    assert (assignment_id, day, end - start) == (
+        snapshot.assignments[0].assignment_id,
+        PAST,
+        50,
+    )

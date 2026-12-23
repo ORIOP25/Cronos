@@ -25,6 +25,7 @@ from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window_days
 from app.scheduler.application.publishing import WARNING_PAST_LESSON_WITHOUT_CREDIT
 from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
+from app.scheduler.domain.block_shape import AssignmentShape
 from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
     Period,
@@ -54,6 +55,7 @@ from app.scheduler.domain.candidate import (
     split_consumed_lessons,
     split_uncredited_lessons,
 )
+from app.scheduler.domain.candidate_validation import local_interval
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
 from app.scheduler.domain.constraint_policy import (
     SchoolConstraintPolicy,
@@ -358,6 +360,7 @@ async def load_snapshot(
             assignments=domain_assignments,
             building_on=partial(building_of_class_on, building_days, class_building_ids),
             has_buildings=not legacy_buildings,
+            block_shapes=await _load_block_shapes(db, organization_id, domain_assignments),
             class_hours=await load_class_hour_rules(
                 db, organization_id, has_buildings=not legacy_buildings
             ),
@@ -1794,6 +1797,46 @@ async def _build_assignments(
     )
 
 
+async def _load_block_shapes(
+    db: AsyncSession, organization_id: int, assignments: Sequence[Assignment]
+) -> tuple[AssignmentShape, ...]:
+    """The assignments whose subject has a block or concentration rule (Phase 4)."""
+    subject = models.Subject
+    values = {
+        row.id: row
+        for row in (
+            await db.execute(
+                select(
+                    subject.id,
+                    subject.name,
+                    subject.block_min,
+                    subject.block_max,
+                    subject.block_day_max,
+                    subject.block_single_shift,
+                    subject.is_concentrated,
+                ).where(
+                    subject.organization_id == organization_id,
+                    subject.id.in_({row.subject_id for row in assignments}),
+                )
+            )
+        ).all()
+    }
+    shapes = (
+        AssignmentShape(
+            row.assignment_id,
+            values[row.subject_id].block_min,
+            values[row.subject_id].block_max,
+            values[row.subject_id].block_day_max,
+            bool(values[row.subject_id].block_single_shift),
+            bool(values[row.subject_id].is_concentrated),
+            values[row.subject_id].name,
+        )
+        for row in assignments
+        if row.subject_id in values
+    )
+    return tuple(row for row in shapes if row.limits is not None or row.concentrated)
+
+
 def _valid_home_rooms(
     home_room_by_class: Mapping[int, int],
     class_sizes: Mapping[int, tuple[int, str]],
@@ -2355,9 +2398,11 @@ async def _load_baseline(
         capped = hours is not None and hours.max_week_minutes is not None
         untaught = (
             await _untaught_stable_keys(db, organization_id, school_year_id, active_version)
-            if limits or capped
+            if limits or capped or (school_rules and school_rules.block_rules)
             else set()
         )
+        today = now_utc.astimezone(zone).date()
+        taught_today: list[tuple[int, date, int, int]] = []
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:
@@ -2371,6 +2416,9 @@ async def _load_baseline(
                 teacher_id = lesson.teacher_id or assignment.teacher_id
             if str(lesson.lesson_id) not in untaught:
                 day = lesson.period.school_date
+                if day >= today and lesson.lesson_id not in unresolved:
+                    start, end = local_interval(lesson.period)
+                    taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, class_ids, day, lesson.period.duration_minutes))
             if lesson.period.end_utc <= now_utc:
                 continue
@@ -2387,11 +2435,14 @@ async def _load_baseline(
             given += await _load_substitute_lessons(db, organization_id, school_year_id)
             school_rules = replace(school_rules, teacher_limits=remaining_limits(limits, given))
         if capped:
-            today = iso_week_of(now_utc.astimezone(zone).date())
+            this_week = iso_week_of(today)
             school_rules = replace(
                 school_rules,
-                class_hours=replace(hours, given=_class_week_minutes(given, since=today)),
+                class_hours=replace(hours, given=_class_week_minutes(given, since=this_week)),
             )
+        if school_rules and school_rules.block_rules and taught_today:
+            blocks = replace(school_rules.block_rules, given=tuple(taught_today))
+            school_rules = replace(school_rules, block_rules=blocks)
         keep = partial(
             _without_released_lessons,
             assignments=assignments,

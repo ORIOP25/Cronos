@@ -14,7 +14,12 @@ from datetime import date, timedelta
 
 from .calendar import Period
 from .candidate import Assignment, PlanningSnapshot, ScheduledLesson
-from .candidate_validation import ValidationViolationCode, day_rule_breaches, lesson_violations
+from .candidate_validation import (
+    ValidationViolationCode,
+    concentration_pairs,
+    day_rule_breaches,
+    lesson_violations,
+)
 from .capacity import rooms_for
 from .role_capacity import iso_week_of
 
@@ -105,7 +110,7 @@ class _Timetable:
             if lesson.lesson_id not in self.pending:
                 self.staying_on[lesson.period.school_date][lesson.lesson_id] = lesson
         self.predecessors: dict[int, set[int]] = defaultdict(set)
-        for source, target in snapshot.precedences:
+        for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
             self.predecessors[target].add(source)
         self.missing: dict[int, int] = {}
 
@@ -208,7 +213,10 @@ class _Timetable:
         accepted = day_rule_breaches(self.snapshot, published, target)
         tied = {row.assignment_id for row in movers}
         tied.update(
-            other for pair in self.snapshot.precedences if tied.intersection(pair) for other in pair
+            other
+            for pair in (*self.snapshot.precedences, *concentration_pairs(self.snapshot))
+            if tied.intersection(pair)
+            for other in pair
         )
         # A lesson without a place goes wherever the search finds: no order to keep here.
         before = [
@@ -374,7 +382,7 @@ def _out_of_order(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]
     by_assignment: dict[int, list[ScheduledLesson]] = {}
     for lesson in lessons:
         by_assignment.setdefault(lesson.assignment_id, []).append(lesson)
-    for source, target in snapshot.precedences:
+    for source, target in (*snapshot.precedences, *concentration_pairs(snapshot)):
         last = max((row.period.end_utc for row in by_assignment.get(source, ())), default=None)
         if last is not None:
             found.update(

@@ -298,6 +298,21 @@ def _check_role_margin(rule: SchoolRule) -> None:
     _require(not rule.start_time, "WHEN_NOT_ALLOWED")
 
 
+_BLOCK_PARAMS = ("block_min", "block_max", "block_day_max")
+
+
+def _check_block_exception(rule: SchoolRule) -> None:
+    _require(rule.ids(TargetKind.TEACHER) or rule.ids(TargetKind.CLASS), "TARGET_REQUIRED")
+    given = [rule.params[key] for key in _BLOCK_PARAMS if rule.params.get(key) is not None]
+    both_shifts = rule.params.get("block_single_shift")
+    _require(given or both_shifts is not None, "PARAM_INVALID")
+    _require(all(type(value) is int and 1 <= value <= 12 for value in given), "PARAM_INVALID")
+    _require(given == sorted(given), "PARAM_INVALID")
+    # An exception only relaxes the shift rule; it never adds one.
+    _require(both_shifts is None or both_shifts is False, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
 @dataclass(frozen=True)
 class _KindSpec:
     """``targets`` maps each accepted (kind, role) to its (minimum, maximum)."""
@@ -339,6 +354,15 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
             (TargetKind.TEACHER, _INCLUDE): _ANY,
             (TargetKind.BUILDING, _INCLUDE): _ANY,
         },
+    ),
+    RuleKind.BLOCK_EXCEPTION: _KindSpec(
+        targets={
+            (TargetKind.TEACHER, _INCLUDE): _ANY,
+            (TargetKind.CLASS, _INCLUDE): _ANY,
+            (TargetKind.SUBJECT, _INCLUDE): _ANY,
+        },
+        check=_check_block_exception,
+        params=frozenset({*_BLOCK_PARAMS, "block_single_shift"}),
     ),
     RuleKind.TEACHER_HOURS: _KindSpec(
         targets={
@@ -717,6 +741,26 @@ def _role_margin_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int
     )
 
 
+def _block_exception_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    subjects = _names(rule, names, TargetKind.SUBJECT)
+    who = f" de {_join(teachers)}" if teachers else ""
+    what = f" a {_join(subjects)}" if subjects else ""
+    values = [
+        f"{label} {rule.params[key]}"
+        for key, label in zip(
+            _BLOCK_PARAMS,
+            ("bloco mínimo de", "bloco máximo de", "máximo por dia de"),
+            strict=True,
+        )
+        if rule.params.get(key) is not None
+    ]
+    if rule.params.get("block_single_shift") is False:
+        values.append("pode usar os dois turnos")
+    scope = _class_scope(rule, names)
+    return f"Exceção de blocos{who}{what}{scope}: {', '.join(values)} {_when_text(rule, names)}"
+
+
 _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
     RuleKind.UNAVAILABLE: _unavailable_sentence,
     RuleKind.SWAP_DAY: _swap_day_sentence,
@@ -724,6 +768,7 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
     RuleKind.TEACHER_HOURS: _teacher_hours_sentence,
     RuleKind.TEACHER_DAYS: _teacher_days_sentence,
     RuleKind.ROLE_MARGIN: _role_margin_sentence,
+    RuleKind.BLOCK_EXCEPTION: _block_exception_sentence,
 }
 
 
@@ -734,6 +779,7 @@ _KIND_LABELS = {
     RuleKind.TEACHER_HOURS: "horas por semana",
     RuleKind.TEACHER_DAYS: "dias por semana",
     RuleKind.ROLE_MARGIN: "margem dos cargos",
+    RuleKind.BLOCK_EXCEPTION: "exceção de blocos",
 }
 _TARGET_NOUNS = {
     TargetKind.TEACHER: ("o professor", "os professores"),

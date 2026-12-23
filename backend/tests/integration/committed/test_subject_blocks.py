@@ -1,7 +1,7 @@
 """Subject block rules, subject flags and room equipment (Phase 4 S10, W16/W22)."""
 
 import base64
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -11,6 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.config import settings
 from app.core.error_catalog import PUBLIC_ERROR_CATALOG
+from app.scheduler.domain.candidate import SchedulingStrategy
+from app.scheduler.infrastructure.snapshot import load_snapshot
+from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
+from tests._support.scheduler_v1 import seed_generatable_school
 from tests.factories import room_type_ids
 
 API = settings.API_V1_STR
@@ -391,3 +395,75 @@ async def test_block_and_equipment_changes_are_recorded_for_the_scheduler(
         ("SUBJECT_DEMAND", False, True, None, None),
         ("ROOM", None, None, 0, 4),
     ]
+
+
+async def test_subject_blocks_and_an_exception_reach_the_snapshot_and_the_fingerprint(
+    async_client: AsyncClient, db_session: AsyncSession
+):
+    """Phase 4 S11: the engine reads what the API stored."""
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="p4s11_blocks",
+        clerk_org_id="p4s11_org_blocks",
+        module_minutes=300,
+    )
+    await db_session.commit()
+    headers = {"Authorization": "Bearer test_p4s11_blocks"}
+    service = SchedulerFingerprintService(db_session)
+
+    async def state():
+        bundle = await load_snapshot(
+            db_session,
+            seed.organization.id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2026, 9, 1, tzinfo=UTC),
+            school_year_id=seed.year.id,
+        )
+        fingerprint = await service.generation_input_fingerprint(
+            seed.organization.id,
+            seed.year.id,
+            models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
+        )
+        return bundle.snapshot, bundle.digest, fingerprint.value
+
+    plain, plain_digest, plain_fingerprint = await state()
+    assert plain.school_rules is None
+    subject_id = plain.assignments[0].subject_id
+    assignment_id = plain.assignments[0].assignment_id
+
+    changed = await async_client.patch(
+        f"{API}/subjects/block-settings",
+        json={"subject_ids": [subject_id], "block_min": 2, "block_max": 4},
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    with_blocks, blocks_digest, blocks_fingerprint = await state()
+
+    assert blocks_digest != plain_digest
+    assert blocks_fingerprint != plain_fingerprint
+    day = date(2026, 9, 14)
+    limits = with_blocks.school_rules.block_rules.limits_on(assignment_id, day)
+    assert (limits.block_min, limits.block_max) == (2, 4)
+    subject = await db_session.get(models.Subject, subject_id)
+    assert [row.subject_name for row in with_blocks.school_rules.block_rules.shapes] == [
+        subject.name
+    ]
+
+    created = await async_client.post(
+        f"{API}/school-rules",
+        json={
+            "kind": "BLOCK_EXCEPTION",
+            "targets": [{"kind": "teacher", "id": plain.assignments[0].teacher_id}],
+            "dates": [day.isoformat()],
+            "params": {"block_max": 7},
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    with_exception, exception_digest, exception_fingerprint = await state()
+
+    assert exception_digest != blocks_digest
+    assert exception_fingerprint != blocks_fingerprint
+    rules = with_exception.school_rules.block_rules
+    assert rules.limits_on(assignment_id, day).block_max == 7
+    assert rules.limits_on(assignment_id, day + timedelta(days=1)).block_max == 4

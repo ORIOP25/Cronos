@@ -24,6 +24,7 @@ from app.scheduler.domain.candidate_validation import ValidationReport
 from app.scheduler.domain.capacity import CapacityCheck, is_physically_protected
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.diagnostics import (
+    BLOCK_CAUSE_DETAIL,
     Diagnosis,
     DiagnosisCode,
     estimate_extra_school_days_by_class,
@@ -380,6 +381,8 @@ def _partial_metrics(
         detail = entry.cause_detail
         if detail is None and causes[key] is DiagnosisCode.SCHOOL_RULE:
             detail = sentences.get(key)
+        if detail is None and causes[key] is DiagnosisCode.BLOCK_SHAPE:
+            detail = BLOCK_CAUSE_DETAIL
         if detail:
             rows[-1]["cause_detail"] = detail
     return {
@@ -403,7 +406,10 @@ def _rule_outcomes(
     return {
         "rule_shortfalls": [asdict(row) for row in rule_shortfalls(snapshot, candidate)],
         "exceptions": [
-            {**asdict(row), "day": row.day.isoformat()}
+            {
+                **{key: value for key, value in asdict(row).items() if value is not None},
+                "day": row.day.isoformat(),
+            }
             for row in schedule_exceptions(snapshot, candidate)
         ],
     }
