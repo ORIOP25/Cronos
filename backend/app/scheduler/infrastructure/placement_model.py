@@ -2103,8 +2103,8 @@ def _subject_together_day_expression(
     variables: dict[tuple[int, int], list[Any]] = defaultdict(list)
     for period in periods:
         variables[local_interval(period)].append(state.x[(assignment.assignment_id, period)])
-    timeline = sorted(set(slots) | fact_set)
-    possible = {interval for interval in timeline if interval in fact_set or interval in variables}
+    possible = fact_set | variables.keys()
+    timeline = sorted(set(slots) | possible)
     if len(possible) <= 1:
         return 0
     model = state.model

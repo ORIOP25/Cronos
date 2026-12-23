@@ -401,7 +401,7 @@ def update_pair_record(event):
 
 def run_update_level(event, level):
     snapshot, periods, active, history, teacher, pair = update_pair(event)
-    weights = PriorityWeights({**DEFAULT_LEVELS, "update_stability": level})
+    weights = PriorityWeights({**DEFAULT_LEVELS, "subject_together": 0, "update_stability": level})
     planning = replace(snapshot, priority_weights=weights)
     policy = laboratory_policy(planning)
     costs = []

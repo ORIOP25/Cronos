@@ -1215,3 +1215,10 @@ def test_exact_subject_together_counts_a_protected_lesson_outside_the_grid():
     protected = (_lesson(1, 1, outside, room_id=101),)
     snapshot, periods, _grid = _parity_school(assignment, protected=protected)
     _assert_parity(snapshot, assignment, periods, protected)
+
+
+def test_exact_subject_together_prices_editable_hours_outside_the_class_grid():
+    assignment = _assignment(1, (1,), teacher_id=1, subject_id=1)
+    snapshot, periods, _grid = _parity_school(assignment)
+    outside = _period(MONDAY, 740, 10, building_id=1)
+    _assert_parity(snapshot, assignment, (*periods, outside))
