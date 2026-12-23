@@ -389,12 +389,30 @@ const exceptionHours = (minutes) => {
   return minutes === 60 ? '1 hora' : `${minutes / 60} horas`
 }
 
+const longDay = new Intl.DateTimeFormat('pt-PT', { day: 'numeric', month: 'long' })
+
+function exceptionText(row, classNames) {
+  const className = classNames.get(row.class_id) ?? `Turma ${row.class_id}`
+  if (row.kind === 'SHORT_BLOCK') {
+    const hours = `${exceptionHours(row.minutes)} ${row.minutes === 60 ? 'seguida' : 'seguidas'}`
+    const subject = row.subject_name ? ` de ${row.subject_name}` : ''
+    return `${className}, ${longDay.format(new Date(`${row.day}T12:00:00`))}: ${hours}${subject}, menos do que o mínimo do bloco`
+  }
+  return [className, formatDate(row.day), `${EXCEPTION_LABELS[row.kind] ?? 'Exceção'}: ${exceptionHours(row.minutes)}`].join(' · ')
+}
+
+function shortfallText({ sentence, missing_minutes: minutes }) {
+  const stop = sentence.endsWith('.') ? '' : '.'
+  return `${sentence}${stop} ${minutes === 60 ? 'Falta' : 'Faltam'} ${exceptionHours(minutes)}.`
+}
+
 // A school year can bring hundreds of rows: closed by default and scrollable when open.
-function ProposalList({ testId, title, rows }) {
+function ProposalList({ testId, title, rows, note }) {
   if (rows.length === 0) return null
   return (
     <details className="context-details mb-3" data-testid={testId}>
       <summary>{title} ({rows.length})</summary>
+      {note && <p className="small text-body-secondary mb-1">{note}</p>}
       <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
         <ul className="small mb-0">
           {rows.map((row, index) => <li key={index}>{row}</li>)}
@@ -452,14 +470,8 @@ const DraftPanel = ({
     [deadlineAuthorizations],
   )
   const classNames = new Map(classes.map((row) => [row.id, row.name]))
-  const exceptionRows = (draft.exceptions || []).map((row) => [
-    classNames.get(row.class_id) ?? `Turma ${row.class_id}`,
-    formatDate(row.day),
-    `${EXCEPTION_LABELS[row.kind] ?? 'Exceção'}: ${exceptionHours(row.minutes)}`,
-  ].join(' · '))
-  const shortfallRows = (draft.rule_shortfalls || []).map(
-    (row) => `${row.sentence} Faltam ${formatDurationMinutes(row.missing_minutes)}.`,
-  )
+  const exceptionRows = (draft.exceptions || []).map((row) => exceptionText(row, classNames))
+  const shortfallRows = (draft.rule_shortfalls || []).map(shortfallText)
   const approveLabel = isPartial
     ? (unplacedTotalMinutes > 0
         ? `Aprovar com ${formatDurationMinutes(unplacedTotalMinutes)} por colocar`
@@ -526,7 +538,7 @@ const DraftPanel = ({
           {!stale && (
             <>
               <ProposalList testId="proposal-exceptions" title="Exceções" rows={exceptionRows} />
-              <ProposalList testId="proposal-rule-shortfalls" title="Regras não cumpridas" rows={shortfallRows} />
+              <ProposalList testId="proposal-rule-shortfalls" title="Regras não cumpridas" rows={shortfallRows} note="O horário é válido na mesma." />
             </>
           )}
 

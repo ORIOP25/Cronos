@@ -20,7 +20,7 @@ export function BulkSelectionCheckbox({ label, checked, mixed = false, disabled,
   )
 }
 
-export function BulkRemovalActions({ bulk, message }) {
+export function BulkRemovalActions({ bulk, message, children }) {
   const count = bulk.available.length
   const clearSelection = (event) => {
     const selectionInput = event.currentTarget.closest('.bulk-selection-toolbar').parentElement.querySelector('.bulk-selection input:not(:disabled)')
@@ -33,6 +33,7 @@ export function BulkRemovalActions({ bulk, message }) {
         <section className="bulk-selection-toolbar" aria-label="Ações da seleção">
           <output className="fw-semibold" aria-live="polite">{count} {count === 1 ? 'selecionado' : 'selecionados'}</output>
           <div className="d-flex flex-wrap justify-content-end gap-2">
+            {children}
             <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Limpar seleção" title="Limpar seleção" disabled={bulk.pending} onClick={clearSelection}>
               <CIcon icon={cilX} aria-hidden="true" />
             </button>

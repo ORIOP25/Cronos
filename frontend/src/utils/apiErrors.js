@@ -1,7 +1,10 @@
+import { BLOCK_ERROR_MESSAGES } from './subjectBlocks'
 import { humanizeOperationalDetail, TXT } from './terminology'
 import { homeRoomSentenceSubject } from './presentation'
 
 const PRESENTATIONS = {
+  SUBJECT_BLOCK_RANGE: { title: 'Blocos de aulas', message: BLOCK_ERROR_MESSAGES.SUBJECT_BLOCK_RANGE },
+  SUBJECT_BLOCK_ORDER: { title: 'Blocos de aulas', message: BLOCK_ERROR_MESSAGES.SUBJECT_BLOCK_ORDER },
   authentication_required: { title: 'Sessão terminada', message: 'A sua sessão terminou. Entre novamente para continuar.', retryable: true },
   access_forbidden: { title: 'Acesso não disponível', message: 'Não tem permissão para realizar esta ação.' },
   resource_not_found: { title: 'Não encontrámos o que procura', message: 'O item pedido já não existe ou não está disponível.' },

@@ -14,11 +14,11 @@ TECHNOLOGICAL_BLOCK_DEFAULT = {
 }
 BLOCK_ERROR_MESSAGES = {
     "SUBJECT_BLOCK_RANGE": (
-        f"Os tempos por bloco e por dia têm de estar entre 1 e {MAX_BLOCK_PERIODS}."
+        f"As horas seguidas e por dia têm de estar entre 1 e {MAX_BLOCK_PERIODS}."
     ),
     "SUBJECT_BLOCK_ORDER": (
-        "O mínimo de tempos seguidos não pode passar o máximo, e nenhum dos dois "
-        "pode passar o máximo de tempos por dia."
+        "O mínimo de horas seguidas não pode passar o máximo, e nenhum dos dois "
+        "pode passar o máximo de horas por dia."
     ),
 }
 

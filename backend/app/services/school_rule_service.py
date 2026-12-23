@@ -8,10 +8,10 @@ for the engine only when the rule was or is effectively active.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -26,6 +26,7 @@ from app.scheduler.domain.availability_marks import alternation_week
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import SchedulingStrategy, building_of_class_on
 from app.scheduler.domain.capacity import is_released_from_window
+from app.scheduler.domain.rule_primitives import TeacherWeekLimit
 from app.scheduler.domain.school_rules import (
     RuleKind,
     RuleState,
@@ -40,6 +41,7 @@ from app.scheduler.domain.school_rules import (
     state_on,
     validate_rule,
 )
+from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.infrastructure import operations
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -400,16 +402,14 @@ async def delete_rule(
 # ------------------------------------------------------------------ preview
 
 
-async def _teaching_days(
-    db: AsyncSession, organization_id: int, today: date
-) -> tuple[TeachingDay, ...]:
-    """Real lesson intervals per building, in whole weeks from the current one."""
+async def _rule_calendar(db: AsyncSession, organization_id: int, today: date):
+    """The school calendar with every school day up to the hard end, or None without one."""
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     if year is None:
-        return ()
+        return None
     buildings = await _load_buildings(db, organization_id)
     try:
-        calendar = await _load_calendar(
+        return await _load_calendar(
             db,
             organization_id,
             year,
@@ -421,6 +421,12 @@ async def _teaching_days(
     except SnapshotConfigurationError:
         # Without a configured grid there are no lessons to contradict; the
         # preflight reports the configuration itself.
+        return None
+
+
+def _teaching_days(calendar, today: date) -> tuple[TeachingDay, ...]:
+    """Real lesson intervals per building, in whole weeks from the current one."""
+    if calendar is None:
         return ()
     monday = today - timedelta(days=today.weekday())
     days = []
@@ -439,8 +445,8 @@ async def _teaching_days(
     return tuple(days)
 
 
-async def _future_lessons(
-    db: AsyncSession, organization_id: int, now_utc: datetime
+async def _published_lessons(
+    db: AsyncSession, organization_id: int, since_utc: datetime
 ) -> tuple[list[_PublishedLesson], str]:
     year = await SchedulerStateService(db).get_active_school_year(organization_id)
     if year is None:
@@ -472,7 +478,7 @@ async def _future_lessons(
             SchedulerLessonV1.organization_id == organization_id,
             SchedulerLessonV1.school_year_id == year.id,
             SchedulerVersionV1.status == "ACTIVE",
-            SchedulerLessonV1.starts_at > now_utc,
+            SchedulerLessonV1.starts_at > since_utc,
             SchedulerLessonLogV1.withdrawn_at.is_(None),
         )
     )
@@ -499,7 +505,7 @@ async def _future_lessons(
 async def _affected_lessons(db: AsyncSession, organization_id: int, rule: SchoolRule) -> int:
     """Future published lessons against one rule, decided by the engine translation."""
     now_utc = datetime.now(UTC)
-    lessons, timezone_name = await _future_lessons(db, organization_id, now_utc)
+    lessons, timezone_name = await _published_lessons(db, organization_id, now_utc)
     if not lessons:
         return 0
     buildings = await _load_buildings(db, organization_id)
@@ -613,6 +619,87 @@ async def _outside_swapped_marks(
     return refused
 
 
+def _teacher_limits(
+    rule: SchoolRule, calendar, dates: Sequence[date]
+) -> tuple[TeacherWeekLimit, ...]:
+    """The weekly limits of one rule over these school days, as the engine translates them."""
+    # The same lesson length the generation snapshot hands to the translation.
+    lengths = Counter(
+        period.duration_minutes for rows in calendar.periods_by_date.values() for period in rows
+    )
+    effects = translate_rules(
+        [rule],
+        RuleScope(
+            timezone_name="UTC",
+            dates=tuple(dates),
+            assignments=(),
+            building_on=lambda class_id, day: None,
+            has_buildings=False,
+            lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
+        ),
+    )
+    return effects.school_rules.teacher_limits if effects.school_rules else ()
+
+
+def _incomplete_weeks(
+    rule: SchoolRule, calendar, days: tuple[TeachingDay, ...]
+) -> list[schemas.SchoolRuleWeekRead]:
+    """What a proportional rule asks in each shorter week (W13)."""
+    if rule.kind is not RuleKind.TEACHER_HOURS or not rule.params.get("proportional") or not days:
+        return []
+    limits = _teacher_limits(rule, calendar, [day.day for day in days])
+    full_week = len(rule.weekdays) or 5
+    return [
+        schemas.SchoolRuleWeekRead(
+            week_start=limit.days[0] - timedelta(days=limit.days[0].weekday()),
+            school_days=len(limit.days),
+            min_minutes=limit.min_minutes,
+            max_minutes=limit.max_minutes,
+        )
+        for limit in sorted(limits, key=lambda row: row.days)
+        if len(limit.days) < full_week
+    ]
+
+
+async def _lessons_over_a_limit(
+    db: AsyncSession, organization_id: int, rule: SchoolRule, calendar, today: date
+) -> int:
+    """Future published lessons of the weeks where the timetable is above the maximum."""
+    if calendar is None:
+        return 0
+    now_utc = datetime.now(UTC)
+    # The whole current week counts towards its total, lessons already given included.
+    monday = today - timedelta(days=today.weekday())
+    rows, _ = await _published_lessons(db, organization_id, datetime.combine(monday, time(), UTC))
+    # A joint lesson is one lesson for all its classes.
+    lessons: dict[str, tuple[_PublishedLesson, set[int]]] = {}
+    for row in rows:
+        lessons.setdefault(row.stable_key, (row, set()))[1].add(row.class_id)
+    weeks = TeacherWeeks(_teacher_limits(rule, calendar, sorted(calendar.periods_by_date)))
+    for lesson, class_ids in lessons.values():
+        weeks.add(
+            lesson.teacher_id,
+            class_ids,
+            lesson.period.school_date,
+            lesson.period.duration_minutes,
+        )
+    affected: set[str] = set()
+    for index, limit in enumerate(weeks.limits):
+        above = (limit.max_minutes is not None and weeks.minutes(index) > limit.max_minutes) or (
+            limit.max_days is not None and len(weeks.days(index)) > limit.max_days
+        )
+        if above:
+            affected |= {
+                key
+                for key, (lesson, class_ids) in lessons.items()
+                if lesson.teacher_id == limit.teacher_id
+                and lesson.period.school_date in limit.days
+                and limit.counts(class_ids)
+                and lesson.period.start_utc > now_utc
+            }
+    return len(affected)
+
+
 async def preview_rule(
     db: AsyncSession, organization_id: int, data: schemas.SchoolRulePreviewRequest
 ) -> schemas.SchoolRulePreviewRead:
@@ -634,7 +721,8 @@ async def preview_rule(
     ]
     directory = await load_target_directory(db, organization_id, [active, *others])
     today = await school_today(db, organization_id)
-    days = await _teaching_days(db, organization_id, today)
+    calendar = await _rule_calendar(db, organization_id, today)
+    days = _teaching_days(calendar, today)
     conflicts = [
         schemas.SchoolRuleConflictRead(
             rule_id=first.id,
@@ -645,10 +733,15 @@ async def preview_rule(
         for first, second in rule_conflicts([*others, active], days, since=today)
         if first is active or second is active
     ]
+    if active.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS):
+        affected = await _lessons_over_a_limit(db, organization_id, active, calendar, today)
+    else:
+        affected = await _affected_lessons(db, organization_id, active)
     return schemas.SchoolRulePreviewRead(
         sentence=_sentence(active, directory),
-        affected_lessons=await _affected_lessons(db, organization_id, active),
+        affected_lessons=affected,
         conflicts=conflicts,
+        weeks=_incomplete_weeks(active, calendar, days),
     )
 
 
@@ -672,7 +765,7 @@ async def preflight_warnings(
     directory = await load_target_directory(db, organization_id, rules)
     issues = []
     if any(rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.SWAP_DAY) for rule in rules):
-        days = await _teaching_days(db, organization_id, today)
+        days = _teaching_days(await _rule_calendar(db, organization_id, today), today)
         issues = [
             _warning(
                 "RULE_CONFLICT",

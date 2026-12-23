@@ -272,6 +272,14 @@ The **Horas das turmas** tab of `/config` holds the daily and weekly class limit
 - The minimum in each part counts twice against the daily limit, because it applies to the morning and to the afternoon.
 - The pending proposal lists the accepted short days under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
 
+## Regras com datas
+
+The **Regras** page holds the dated rules of the school. Besides absences, day swaps and subjects without lessons, it has **Horas de um professor**, **Dias de aulas de um professor**, **Margem dos cargos** and **Exceção aos blocos**.
+
+- A maximum of hours or days is never exceeded. A minimum is a request: the proposal lists what is missing under **Regras não cumpridas**, and the timetable stays valid.
+- With proportional hours, a week with fewer school days asks only for its share. The preview lists those weeks with the values the server computes.
+- A block exception changes only subjects that already have block rules, on its dates. Shorter blocks appear under **Exceções** in the proposal.
+
 ## Cargos e reuniões
 
 The **Cargos e reuniões** tab of `/config` holds role types, role settings and meetings.

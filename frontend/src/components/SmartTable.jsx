@@ -71,6 +71,9 @@ const SmartTable = ({
   onRowClick,
   getRowLabel,
   emptyAction,
+  emptyTitle = TXT.EMPTY_TABLE,
+  emptyHint = TXT.EMPTY_TABLE_HINT,
+  bulkActions,
   deleteMessage,
   bulkDeleteMessage = deleteMessage,
   allowEdit = true,
@@ -133,12 +136,14 @@ const SmartTable = ({
   }
 
   if (!data || data.length === 0) {
-    return <StatePanel state="empty" title={TXT.EMPTY_TABLE} description={TXT.EMPTY_TABLE_HINT} action={emptyAction} />
+    return <StatePanel state="empty" title={emptyTitle} description={emptyHint} action={emptyAction} />
   }
 
   return (
     <>
-      {bulkEnabled && <BulkRemovalActions bulk={bulk} message={bulkDeleteMessage} />}
+      {bulkEnabled && <BulkRemovalActions bulk={bulk} message={bulkDeleteMessage}>
+        {bulkActions?.(bulk.available, bulk.clearSelection)}
+      </BulkRemovalActions>}
       <CCard className="border-0 shadow-sm"><CCardBody className="p-0 zen-reveal">
         <table className={`zen-table${bulkEnabled ? ' zen-table--selectable' : ''}`}>
           <thead>

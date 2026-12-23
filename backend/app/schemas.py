@@ -3546,7 +3546,17 @@ class SchoolRuleConflictRead(BaseModel):
     other_sentence: str
 
 
+class SchoolRuleWeekRead(BaseModel):
+    """The hours a proportional rule asks for in a week with fewer school days."""
+
+    week_start: date
+    school_days: int
+    min_minutes: int | None = None
+    max_minutes: int | None = None
+
+
 class SchoolRulePreviewRead(BaseModel):
     sentence: str
     affected_lessons: int
     conflicts: list[SchoolRuleConflictRead]
+    weeks: list[SchoolRuleWeekRead] = Field(default_factory=list)

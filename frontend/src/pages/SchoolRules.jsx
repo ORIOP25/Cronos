@@ -107,7 +107,7 @@ const SchoolRules = () => {
         <StatePanel
           state="empty"
           title={history ? 'Ainda não há regras terminadas' : 'Sem regras'}
-          description={history ? undefined : 'Crie uma regra para férias, trocas de dia ou disciplinas sem aulas.'}
+          description={history ? undefined : 'Crie uma regra para férias, trocas de dia, disciplinas sem aulas, limites de professores ou exceções aos blocos.'}
           compact
         />
       )

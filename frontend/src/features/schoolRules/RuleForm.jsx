@@ -13,12 +13,15 @@ import {
   formForCopy,
   formFromRule,
   KIND_LABELS,
+  KINDS_WITH_TIMES,
   lostTarget,
   needsPeopleConfirmation,
   ruleBody,
   validateForm,
   WEEKDAY_LABELS,
 } from './ruleModel'
+import LimitFields from './LimitFields'
+import WeekValues from './WeekValues'
 
 const PREVIEW_DELAY_MS = 400
 const CLASS_SCOPES = [
@@ -35,6 +38,8 @@ const WHEN_OPTIONS = [
 ]
 
 const FILTER_FROM = 9
+// A role margin or a block exception leaves no published lesson against it.
+const KINDS_WITH_AFFECTED_LESSONS = new Set(['UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'TEACHER_HOURS', 'TEACHER_DAYS'])
 // Changing any of these changes who the rule reaches, so it has to be confirmed again.
 const PEOPLE_FIELDS = new Set(['teacherIds', 'classIds', 'classScope', 'subjectIds', 'buildingIds'])
 const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-PT')
@@ -66,13 +71,10 @@ function useDebounced(value, delay) {
   return debounced
 }
 
-function CheckList({ legend, items, selected, onChange, disabled, list }) {
-  const id = useId()
-  const [filter, setFilter] = useState('')
-  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
-  let content
+/** What a list shows while it cannot be chosen from; null once it can. */
+function listState(list) {
   if (list?.isError) {
-    content = (
+    return (
       <FeedbackBanner
         tone="warning"
         action={<CButton type="button" color="link" className="p-0" onClick={() => list.refetch()}>Tentar novamente</CButton>}
@@ -80,8 +82,17 @@ function CheckList({ legend, items, selected, onChange, disabled, list }) {
         Não foi possível carregar a lista.
       </FeedbackBanner>
     )
-  } else if (list?.isLoading) {
-    content = <span className="small text-body-secondary" role="status">A carregar…</span>
+  }
+  return list?.isLoading ? <span className="small text-body-secondary" role="status">A carregar…</span> : null
+}
+
+function CheckList({ legend, items, selected, onChange, disabled, list }) {
+  const id = useId()
+  const [filter, setFilter] = useState('')
+  const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
+  let content = listState(list)
+  if (content) {
+    // Loading or failed: nothing to choose yet.
   } else if (items.length === 0) {
     content = <span className="small text-body-secondary">Sem registos.</span>
   } else {
@@ -137,10 +148,16 @@ function FieldError({ message }) {
   return message ? <p className="text-danger small mt-1 mb-0" role="alert">{message}</p> : null
 }
 
-function lessonsText(count) {
+// A teacher limit counts every published lesson of the weeks above it, not only the ones in excess.
+const WEEKLY_LIMIT_KINDS = new Set(['TEACHER_HOURS', 'TEACHER_DAYS'])
+
+function lessonsText(count, kind) {
   if (count === 0) return 'Nenhuma aula publicada fica contra esta regra.'
-  const lessons = count === 1 ? '1 aula publicada fica' : `${count} aulas publicadas ficam`
-  return `${lessons} contra esta regra. Nada muda até atualizar o horário.`
+  const one = count === 1
+  const lessons = one ? '1 aula publicada' : `${count} aulas publicadas`
+  let effect = `${one ? 'fica' : 'ficam'} contra esta regra`
+  if (WEEKLY_LIMIT_KINDS.has(kind)) effect = one ? 'está numa semana acima do limite' : 'estão em semanas acima do limite'
+  return `${lessons} ${effect}. Nada muda até atualizar o horário.`
 }
 
 /** Only a missing answer or a server failure leaves the effect unknown; a refusal is final. */
@@ -166,7 +183,10 @@ function Preview({ body, settled, query }) {
     content = (
       <>
         <p className="fw-semibold mb-1">{query.data.sentence}</p>
-        <p className="mb-0">{lessonsText(query.data.affected_lessons)}</p>
+        {KINDS_WITH_AFFECTED_LESSONS.has(body.kind) && (
+          <p className="mb-0">{lessonsText(query.data.affected_lessons, body.kind)}</p>
+        )}
+        <WeekValues weeks={query.data.weeks} />
         {query.data.conflicts.length > 0 && (
           <div className="mt-2">
             <FeedbackBanner tone="warning">
@@ -378,7 +398,47 @@ export default function RuleForm({
           </CRow>
         </>
       )}
+      {form.kind === 'TEACHER_HOURS' && (
+        <>
+          <CRow className="mt-3">
+            <CCol md={6}>
+              {listState(teachers) ?? (
+                <CFormSelect
+                  id={`${id}-teacher`}
+                  label="Professor"
+                  value={form.teacherIds[0] ?? ''}
+                  disabled={busy}
+                  onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
+                >
+                  <option value="">Escolha o professor</option>
+                  {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                </CFormSelect>
+              )}
+            </CCol>
+          </CRow>
+          {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}
+        </>
+      )}
+
+      {form.kind === 'TEACHER_DAYS' && (
+        <>
+          {list('teacherIds', 'Professores', teachers, 'teacher')}
+          {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}
+        </>
+      )}
+
+      {form.kind === 'ROLE_MARGIN' && list('teacherIds', 'Professores', teachers, 'teacher')}
+
+      {form.kind === 'BLOCK_EXCEPTION' && (
+        <>
+          {list('teacherIds', 'Professores (nenhum marcado: todos)', teachers, 'teacher')}
+          {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}
+          {list('subjectIds', 'Disciplinas (nenhuma marcada: todas)', subjects, 'subject')}
+        </>
+      )}
       <FieldError message={shown.targets} />
+      <LimitFields form={form} set={set} disabled={busy} />
+      <FieldError message={shown.params} />
 
       {form.kind && form.kind !== 'SWAP_DAY' && (
         <>
@@ -427,16 +487,20 @@ export default function RuleForm({
             </>
           )}
           <FieldError message={shown.when} />
-          <CRow className="g-3 mt-0">
-            <CCol sm={6} md={3}>
-              <TimeField id={`${id}-start`} label="Hora de início" value={form.startTime} disabled={busy} onChange={set('startTime')} />
-            </CCol>
-            <CCol sm={6} md={3}>
-              <TimeField id={`${id}-end`} label="Hora de fim" value={form.endTime} disabled={busy} onChange={set('endTime')} />
-            </CCol>
-          </CRow>
-          <p className="small text-body-secondary mb-0">Sem horas, a regra vale o dia todo.</p>
-          <FieldError message={shown.time} />
+          {KINDS_WITH_TIMES.has(form.kind) && (
+            <>
+            <CRow className="g-3 mt-0">
+              <CCol sm={6} md={3}>
+                <TimeField id={`${id}-start`} label="Hora de início" value={form.startTime} disabled={busy} onChange={set('startTime')} />
+              </CCol>
+              <CCol sm={6} md={3}>
+                <TimeField id={`${id}-end`} label="Hora de fim" value={form.endTime} disabled={busy} onChange={set('endTime')} />
+              </CCol>
+            </CRow>
+            <p className="small text-body-secondary mb-0">Sem horas, a regra vale o dia todo.</p>
+            <FieldError message={shown.time} />
+            </>
+          )}
         </>
       )}
       {form.kind === 'SWAP_DAY' && <FieldError message={shown.when} />}

@@ -1,6 +1,7 @@
 """Pure school rules (F4-D18..D26): vigency, state, validation and conflicts."""
 
 from datetime import date, time, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,7 @@ from app.scheduler.domain.school_rules import (
     state_on,
     validate_rule,
 )
+from app.services import school_rule_service
 
 MONDAY = date(2027, 1, 4)
 TEACHER_A = RuleTarget(TargetKind.TEACHER, 1)
@@ -465,3 +467,9 @@ def test_conflicts_whose_blocked_days_are_past_are_not_reported():
     # The minutes still count the whole week: Monday is gone, and it still counts as lost.
     hours = _hours(1500)
     assert rule_conflicts([hours, away, later], _weekdays(1), since=_day(2)) == ((hours, later),)
+
+
+def test_teacher_limits_of_a_calendar_without_periods_are_empty():
+    calendar = SimpleNamespace(periods_by_date={})
+
+    assert school_rule_service._teacher_limits(_hours(60), calendar, []) == ()

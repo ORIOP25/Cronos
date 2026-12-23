@@ -365,6 +365,11 @@ function handleRolesRoutes(context) {
 
 function handleSubjectRoute(context) {
   const { method, path, scenario, snapshot, body, read, write, fail } = context
+  if (path === '/subjects/block-settings') {
+    if (method !== 'patch') return methodNotAllowed(context)
+    const { subject_ids: subjectIds, ...data } = body
+    return write(TUTORIAL_ACTIONS.UPDATE_SUBJECT, { subjectIds, data }, (_next, nextSnapshot) => subjectIds.map((subjectId) => nextSnapshot.subjects[subjectId - 1]))
+  }
   if (!/^\/subjects\/\d+$/.test(path)) return null
   const id = Number(path.split('/').at(-1))
   if (!findNumeric(scenario.subjects, id)) return fail('A disciplina indicada não existe no exemplo.', 404, 'DEMO_ENTITY_NOT_FOUND')

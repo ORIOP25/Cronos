@@ -98,6 +98,8 @@ The operation reports individual failures and keeps those records selected. Succ
 Room confirmations include the effects on fixed-room assignments. Changing organization clears the selection and feedback.
 `BulkRemoval.jsx` owns the shared selection controls, contextual actions, confirmation list and collapsible failure details. The select-all control stays available in the mobile table layout. `useBulkRemoval` keeps removal state and execution separate from presentation.
 
+Disciplinas can change the block settings of several selected subjects in one request (`PATCH /subjects/block-settings`); the search and mark filters limit what "Selecionar todos" selects. Removing the technological mark keeps the block limits.
+
 Route guards move through loading, signed-out, organization selection, member error, or authorized states.
 Contact submission moves through questionnaire steps, pending, error, and success states.
 Foundation moves through ten validated steps, draft persistence, conflict, and completion states.
