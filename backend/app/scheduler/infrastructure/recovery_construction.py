@@ -197,6 +197,7 @@ def construct_recovery(
         should_cancel=should_cancel,
         weights=weights,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
+        keep_partial=allow_partial,
     )
     if (
         candidate is None
@@ -210,6 +211,7 @@ def construct_recovery(
             should_cancel=should_cancel,
             weights=weights,
             strict=False,
+            keep_partial=allow_partial,
         )
     if candidate is None and weights is not None and not _interrupted(deadline, should_cancel):
         candidate, _ = _construct_recovery(
@@ -220,6 +222,7 @@ def construct_recovery(
             weights=weights,
             strict=False,
             fill=True,
+            keep_partial=allow_partial,
         )
     if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
         candidate, _ = _construct_recovery(
@@ -262,6 +265,9 @@ class _RecoveryPass:
         self.strict = strict
         self.fill = fill
         self.allow_partial = allow_partial
+        self.keep_partial = False
+        # Assignments a block rule refused or delayed: only they gain from a later walk.
+        self.held_back: set[int] = set()
         self.initialize_progress()
         self.initialize_reference()
         self.initialize_presence()
@@ -444,11 +450,19 @@ class _RecoveryPass:
                 for period, _room, _credit in rows
             ),
         )
+        self.index_options(self.assignments)
+
+    def index_options(self, identities) -> None:
         self.options_by_period: dict[Period, list[Assignment]] = defaultdict(list)
         for identity, assignment in self.assignments.items():
-            if self.remaining[identity] > 0:
+            if identity in identities and self.remaining[identity] > 0:
                 for period in self.eligible[identity]:
                     self.options_by_period[period].append(assignment)
+
+    def out_of_time(self) -> bool:
+        """The deadline passed; a cancelled run keeps nothing."""
+        cancelled = self.should_cancel is not None and self.should_cancel()
+        return not cancelled and self.interrupted()
 
     def interrupted(self) -> bool:
         return _interrupted(self.deadline, self.should_cancel)
@@ -537,6 +551,7 @@ class _RecoveryPass:
             )
             or gate.refuses(assignment, period)
         ):
+            self.held_back.add(assignment.assignment_id)
             return ()
         for class_id in assignment.class_ids:
             key = ("class", class_id, school_date)
@@ -802,9 +817,13 @@ class _RecoveryPass:
                 assignment, period, self.remaining[assignment.assignment_id]
             )
             if length is None:
+                self.held_back.add(assignment.assignment_id)
                 return []
             if length > 1:
-                return self.book_block(assignment, period, room, length)
+                booked = self.book_block(assignment, period, room, length)
+                if not booked:
+                    self.held_back.add(assignment.assignment_id)
+                return booked
         if teacher_id not in self.minimum_teachers:
             return [self.retain(assignment, period, room)]
         placement = (period, option_building(self.snapshot, assignment, room, period))
@@ -831,13 +850,28 @@ class _RecoveryPass:
             return None, 0
         self.initialize_options()
         for stage, (strict_blocks, self.hold_order) in enumerate(stages):
+            periods = self.canonical
+            if stage:
+                pending = {i for i in self.held_back if self.remaining[i] > 0}
+                if not pending:
+                    break
+                if not self.allow_partial and any(
+                    left and i not in pending for i, left in self.remaining.items()
+                ):
+                    break  # No later walk places hours that no block held back.
+                self.index_options(pending)
+                periods = [row for row in self.canonical if row in self.options_by_period]
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
-            for period in self.canonical:
+            for period in periods:
                 may_give_up = not self.allow_partial and stage == len(stages) - 1
                 if self.interrupted() or (
                     may_give_up and _gives_up(self._ledger, period, strict=self.strict)
                 ):
+                    if stage and self.keep_partial and self.out_of_time():
+                        # The walks so far are a plan: return it rather than nothing.
+                        self.allow_partial = True
+                        return self.finish(late=True)
                     return None, self._ledger.refused
                 options, scores = self.period_options(period)
                 self.book_period(period, options, scores)
@@ -848,9 +882,9 @@ class _RecoveryPass:
         self.hold_order = False
         return self.finish()
 
-    def finish(self):
+    def finish(self, *, late: bool = False):
         has_remaining = any(self.remaining.values())
-        if self.interrupted() or (not self.allow_partial and has_remaining):
+        if (not late and self.interrupted()) or (not self.allow_partial and has_remaining):
             return None, self._ledger.refused
         self.normalize_selections()
         if self.allow_partial:
@@ -1078,9 +1112,10 @@ def _construct_recovery(
     strict: bool,
     fill: bool = False,
     allow_partial: bool = False,
+    keep_partial: bool = False,
 ) -> tuple[CandidateSchedule | None, int]:
     """One recovery pass. Strict refuses Evitar options (T08) and counts the refusals."""
-    return _RecoveryPass(
+    recovery = _RecoveryPass(
         snapshot,
         periods,
         deadline=deadline,
@@ -1089,4 +1124,6 @@ def _construct_recovery(
         strict=strict,
         fill=fill,
         allow_partial=allow_partial,
-    ).run()
+    )
+    recovery.keep_partial = keep_partial
+    return recovery.run()

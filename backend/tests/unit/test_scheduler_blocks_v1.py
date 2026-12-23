@@ -16,6 +16,7 @@ from time import monotonic
 import pytest
 
 from app.scheduler.application.publishing import _rule_outcomes
+from app.scheduler.domain.block_gate import BlockGate
 from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.candidate import (
     Assignment,
@@ -55,6 +56,7 @@ from app.scheduler.domain.school_rules import (
     TargetRole,
     validate_rule,
 )
+from app.scheduler.infrastructure import constructive, recovery_construction
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
@@ -983,3 +985,91 @@ def test_seeded_hours_left_unplaced_match_the_best_possible(build, seed) -> None
     candidate = build(snapshot, periods)
 
     assert sum(row.minutes for row in candidate.unplaced) == max(0, hours - best) * 60
+
+
+# Speed at full size: a later block walk costs what can still gain, not the whole school.
+
+
+def _spy_walks(monkeypatch) -> list[bool]:
+    """Whether each block walk started, in order, asks for whole blocks."""
+    walks: list[bool] = []
+    real = BlockGate.start_walk
+
+    def start_walk(self, strict, *, last):
+        walks.append(strict)
+        real(self, strict, last=last)
+
+    monkeypatch.setattr(BlockGate, "start_walk", start_walk)
+    return walks
+
+
+def _two_teacher_school():
+    """SHARED fills whole blocks; OWN has one free hour a day, so blocks hold it back."""
+    snapshot, periods = _school({1: [(SHARED, 4)], 3: [(OWN, 4)]}, None, weeks=2)
+    snapshot = _teacher_only(snapshot, periods, OWN, lambda row: _starts_at(row) == 540)
+    return _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods), periods
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "build"),
+    [
+        (constructive, "_ConstructionPass", _constructive),
+        (recovery_construction, "_RecoveryPass", _recovery),
+    ],
+    ids=["constructive", "recovery"],
+)
+def test_a_later_walk_visits_only_what_a_block_held_back(monkeypatch, module, name, build):
+    snapshot, periods = _two_teacher_school()
+    walks = _spy_walks(monkeypatch)
+    later: set = set()
+    cls = getattr(module, name)
+    real = cls.period_options
+
+    def period_options(self, period):
+        if len(walks) > 1:
+            later.add(period)
+        return real(self, period)
+
+    monkeypatch.setattr(cls, "period_options", period_options)
+
+    candidate = build(snapshot, periods)
+
+    assert not candidate.unplaced
+    assert later
+    assert {_starts_at(period) for period in later} == {540}
+
+
+def test_a_complete_pass_stops_when_no_later_walk_can_help(monkeypatch) -> None:
+    """Hours no block held back stay missing, so the pass does not walk again."""
+    snapshot, periods = _school({1: [(SHARED, 4)], 2: [(OWN, 9)]}, None, weeks=1)
+    snapshot = _teacher_only(snapshot, periods, OWN, lambda row: _starts_at(row) == 540)
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=1), (), periods)
+    walks = _spy_walks(monkeypatch)
+
+    assert construct_schedule(snapshot, periods, deadline=monotonic() + 120) is None
+    assert walks and all(walks)
+
+
+@pytest.mark.parametrize(
+    ("module", "build"),
+    [(constructive, _constructive), (recovery_construction, _recovery)],
+    ids=["constructive", "recovery"],
+)
+def test_a_deadline_in_a_later_walk_keeps_the_partial_plan(monkeypatch, module, build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 6)]}, None, weeks=2)
+    snapshot = _teacher_only(
+        snapshot,
+        periods,
+        SHARED,
+        lambda row: (
+            _starts_at(row) == 540 or (row.school_date == MONDAY and _starts_at(row) == 610)
+        ),
+    )
+    snapshot = _ruled(snapshot, _shapes(snapshot, block_min=2), (), periods)
+    walks = _spy_walks(monkeypatch)
+    monkeypatch.setattr(module, "_interrupted", lambda deadline, should_cancel: len(walks) > 1)
+
+    candidate = build(snapshot, periods)
+
+    assert len(candidate.lessons) == 2
+    assert sum(row.minutes for row in candidate.unplaced) == 240

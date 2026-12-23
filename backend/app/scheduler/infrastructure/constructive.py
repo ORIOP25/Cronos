@@ -563,6 +563,7 @@ def construct_schedule(
         weekly_reference=weekly_reference,
         weights=weights,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
+        keep_partial=allow_partial,
     )
     if (
         candidate is None
@@ -577,6 +578,7 @@ def construct_schedule(
             weekly_reference=weekly_reference,
             weights=weights,
             strict=False,
+            keep_partial=allow_partial,
         )
     if candidate is None and weights is not None and not _interrupted(deadline, should_cancel):
         candidate, _refused, _paced_out = _construct_pass(
@@ -588,6 +590,7 @@ def construct_schedule(
             weights=weights,
             strict=False,
             fill=True,
+            keep_partial=allow_partial,
         )
     if candidate is None and allow_partial and not _interrupted(deadline, should_cancel):
         candidate, _refused, _paced_out = _construct_pass(
@@ -639,7 +642,7 @@ class _ConstructionPass:
         self.hold_order = False
         # Only these can gain from a later walk, which saves walking for everyone again.
         self.held_back: set[int] = set()
-        self.walk = 0
+        self.keep_partial = False
         self.last_eligible: dict[int, datetime] = {}
         self.initialize_protected()
         self.initialize_precedence()
@@ -1222,15 +1225,28 @@ class _ConstructionPass:
         self.initialize_presence()
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
+        self.walk_options = self.options_by_period
         for stage, (strict_blocks, self.hold_order) in enumerate(stages):
-            self.walk = stage
-            if stage and not any(self.remaining[identity] for identity in self.held_back):
-                break
+            periods = self.canonical
+            if stage:
+                pending = {i for i in self.held_back if self.remaining[i] > 0}
+                if not pending:
+                    break
+                if not self.allow_partial and any(
+                    left and i not in pending for i, left in self.remaining.items()
+                ):
+                    break  # No later walk places hours that no block held back.
+                self.walk_options = self.options_of(pending)
+                periods = [row for row in self.canonical if row in self.walk_options]
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
-            for period in self.canonical:
+            for period in periods:
                 # An earlier walk leaves hours for the next one, so only the last gives up.
                 stop, paced_out = self.stop_before_period(period, stage == len(stages) - 1)
+                if stop and stage and self.keep_partial and self.out_of_time():
+                    # The walks so far are a plan: return it rather than nothing.
+                    self.allow_partial = True
+                    return self.build_candidate(late=True)
                 if stop:
                     return None, self._ledger.refused, paced_out
                 options = self.period_options(period)
@@ -1244,6 +1260,19 @@ class _ConstructionPass:
                 break
         self.hold_order = False
         return self.build_candidate()
+
+    def options_of(self, pending: set[int]) -> dict[Period, list[Assignment]]:
+        options: dict[Period, list[Assignment]] = defaultdict(list)
+        for identity, assignment in self.assignments.items():
+            if identity in pending:
+                for period in self.eligible_by_assignment[identity]:
+                    options[period].append(assignment)
+        return options
+
+    def out_of_time(self) -> bool:
+        """The deadline passed; a cancelled run keeps nothing."""
+        cancelled = self.should_cancel is not None and self.should_cancel()
+        return not cancelled and _interrupted(self.deadline, self.should_cancel)
 
     def stop_before_period(self, period, may_give_up: bool = True):
         if _interrupted(self.deadline, self.should_cancel):
@@ -1266,9 +1295,9 @@ class _ConstructionPass:
                     entries.append(UnplacedModule(identity, module.module_id, left))
         return tuple(entries)
 
-    def build_candidate(self):
+    def build_candidate(self, *, late: bool = False):
         has_remaining = any(self.remaining.values())
-        if self.allow_partial and _interrupted(self.deadline, self.should_cancel):
+        if self.allow_partial and not late and _interrupted(self.deadline, self.should_cancel):
             return None, self._ledger.refused, False
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
@@ -1342,10 +1371,8 @@ class _ConstructionPass:
     def period_options(self, period):
         active = [
             row
-            for row in self.options_by_period[period]
-            if self.remaining[row.assignment_id] > 0
-            and (self.walk == 0 or row.assignment_id in self.held_back)
-            and self.ready(row.assignment_id, period)
+            for row in self.walk_options[period]
+            if self.remaining[row.assignment_id] > 0 and self.ready(row.assignment_id, period)
         ]
         if not active:
             return None
@@ -1568,13 +1595,14 @@ def _construct_pass(
     strict: bool,
     fill: bool = False,
     allow_partial: bool = False,
+    keep_partial: bool = False,
 ) -> tuple[CandidateSchedule | None, int, bool]:
     """One construction pass.
 
     Returns the plan, the options the Evitar filter refused, and whether the weekly pace
     check stopped the pass (SCHEDULE_PRIORITIES T07).
     """
-    return _ConstructionPass(
+    construction = _ConstructionPass(
         snapshot,
         periods,
         deadline=deadline,
@@ -1584,4 +1612,6 @@ def _construct_pass(
         strict=strict,
         fill=fill,
         allow_partial=allow_partial,
-    ).run()
+    )
+    construction.keep_partial = keep_partial
+    return construction.run()

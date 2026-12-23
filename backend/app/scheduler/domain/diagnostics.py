@@ -554,8 +554,12 @@ def _block_refusals(
                 for row in rows
             )
         )
-        refusals = [gate.refuses(assignment, period) for period in free]
-        return bool(refusals) and all(refusals)
+        found = False
+        for period in free:
+            if not gate.refuses(assignment, period):
+                return False
+            found = True
+        return found
 
     return refused
 
