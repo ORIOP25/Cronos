@@ -4,6 +4,7 @@ import hashlib
 from dataclasses import replace
 from datetime import date, time, timedelta
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
@@ -602,13 +603,14 @@ def test_a_fill_pass_follows_the_priorities_when_empty_hours_left_both_passes_sh
         return (built if fill else None), 1, False
 
     monkeypatch.setattr(constructive, "_construct_pass", fake_pass)
-    result = construct_schedule(None, (), weights=PriorityWeights(DEFAULT_LEVELS))
+    no_rules = SimpleNamespace(school_rules=None)
+    result = construct_schedule(no_rules, (), weights=PriorityWeights(DEFAULT_LEVELS))
 
     assert result is built
     assert calls == [(True, False), (False, False), (False, True)]
     # Without weights there is no fill pass: the legacy flow stays as it was (I02).
     calls.clear()
-    assert construct_schedule(None, ()) is None
+    assert construct_schedule(no_rules, ()) is None
     assert calls == [(True, False), (False, False)]
 
 

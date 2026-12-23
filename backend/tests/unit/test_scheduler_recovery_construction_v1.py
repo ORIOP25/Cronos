@@ -986,7 +986,10 @@ def test_weighted_recovery_tries_a_fill_pass_before_giving_up_the_priorities(mon
 
     assert (
         recovery.construct_recovery(
-            None, (), deadline=monotonic() + 60, weights=PriorityWeights(DEFAULT_LEVELS)
+            SimpleNamespace(school_rules=None),
+            (),
+            deadline=monotonic() + 60,
+            weights=PriorityWeights(DEFAULT_LEVELS),
         )
         is built
     )

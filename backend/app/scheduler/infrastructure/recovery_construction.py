@@ -20,7 +20,7 @@ from app.scheduler.domain.candidate import (
     allocate_lesson_identity,
     continuous_break_minutes,
 )
-from app.scheduler.domain.candidate_validation import concentration_chains, validate_candidate
+from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.capacity import (
     available_rooms,
     canonical_periods,
@@ -70,6 +70,7 @@ from app.scheduler.infrastructure.construction_support import (
     _slots_by_day,
     class_day_excess_option_value,
     class_day_gap_refused,
+    complete_chains,
     walk_again,
 )
 from app.scheduler.infrastructure.constructive import (
@@ -190,41 +191,23 @@ def construct_recovery(
     With ``allow_partial=True``, a pass that cannot complete returns a valid partial
     candidate with ``unplaced`` modules unless interrupted or empty.
 
-    A concentrated assignment keeps its published lessons after the earlier ones of its
-    chain. When that leaves hours unplaced, a second attempt lets those lessons move,
-    and the plan with fewer unplaced minutes wins.
+    A chain of concentrated assignments that lacks hours gets a second attempt, in which
+    its published lessons may move (``complete_chains``).
     """
-    kept = _construct_passes(
+    return complete_chains(
         snapshot,
-        periods,
-        deadline=deadline,
-        should_cancel=should_cancel,
-        weights=weights,
-        allow_partial=allow_partial,
+        lambda target, released: _construct_passes(
+            target,
+            periods,
+            deadline=deadline,
+            should_cancel=should_cancel,
+            weights=weights,
+            allow_partial=allow_partial,
+            released=released,
+        ),
+        lambda: _interrupted(deadline, should_cancel),
+        keeps_published=True,
     )
-    if (
-        (kept is not None and not kept.unplaced)
-        or not _published_after_an_earlier_one(snapshot)
-        or _interrupted(deadline, should_cancel)
-    ):
-        return kept
-    moved = _construct_passes(
-        snapshot,
-        periods,
-        deadline=deadline,
-        should_cancel=should_cancel,
-        weights=weights,
-        allow_partial=allow_partial,
-        move_chained=True,
-    )
-    if kept is None or moved is None:
-        return kept or moved
-    return min((kept, moved), key=lambda plan: sum(row.minutes for row in plan.unplaced))
-
-
-def _published_after_an_earlier_one(snapshot: PlanningSnapshot) -> bool:
-    published = {row.assignment_id for row in snapshot.baseline_lessons}
-    return any(published & set(chain[1:]) for chain in concentration_chains(snapshot))
 
 
 def _construct_passes(
@@ -235,7 +218,7 @@ def _construct_passes(
     should_cancel: Callable[[], bool] | None,
     weights: PriorityWeights | None,
     allow_partial: bool,
-    move_chained: bool = False,
+    released: frozenset[int] = frozenset(),
 ) -> CandidateSchedule | None:
     """The strict, relaxed, fill and partial passes, in turn, until one gives a plan."""
     strict_periods = strict_window_periods(snapshot, periods, weights)
@@ -245,7 +228,7 @@ def _construct_passes(
         deadline=deadline,
         should_cancel=should_cancel,
         weights=weights,
-        move_chained=move_chained,
+        released=released,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
         keep_partial=allow_partial,
     )
@@ -260,7 +243,7 @@ def _construct_passes(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
-            move_chained=move_chained,
+            released=released,
             strict=False,
             keep_partial=allow_partial,
         )
@@ -271,7 +254,7 @@ def _construct_passes(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
-            move_chained=move_chained,
+            released=released,
             strict=False,
             fill=True,
             keep_partial=allow_partial,
@@ -283,7 +266,7 @@ def _construct_passes(
             deadline=deadline,
             should_cancel=should_cancel,
             weights=weights,
-            move_chained=move_chained,
+            released=released,
             strict=False,
             fill=weights is not None,
             allow_partial=True,
@@ -319,7 +302,8 @@ class _RecoveryPass:
         self.fill = fill
         self.allow_partial = allow_partial
         self.keep_partial = False
-        self.move_chained = False
+        # Published lessons of these assignments may move.
+        self.released: frozenset[int] = frozenset()
         # Assignments a block rule refused or delayed: only they gain from a later walk.
         self.held_back: set[int] = set()
         self.initialize_progress()
@@ -468,17 +452,16 @@ class _RecoveryPass:
                 (row.assignment_id, row.period.school_date.weekday(), row.period.start_local),
                 row.room_id,
             )
-            if row.period not in self.eligible[row.assignment_id]:
+            if (
+                row.assignment_id in self.released
+                or row.period not in self.eligible[row.assignment_id]
+            ):
                 continue
             if any(
                 other in last_end and last_end[other] > row.period.start_utc
                 for other in earlier.get(row.assignment_id, ())
             ):
                 # Published out of the concentration order: only what respects it stays.
-                continue
-            if self.move_chained and self.block_gate.waits(
-                row.assignment_id, row.period, self.remaining, self.last_eligible
-            ):
                 continue
             if self.strict and is_avoided(
                 self.snapshot, assignment, row.period, evitar_kinds=self.evitar_kinds
@@ -915,10 +898,13 @@ class _RecoveryPass:
                 pending = walk_again(self.held_back, self.remaining, self.snapshot.precedences)
                 if not pending:
                     break
-                if not self.allow_partial and any(
-                    left and i not in pending for i, left in self.remaining.items()
+                # Only a presence run books hours that no block held back in a later walk.
+                if (
+                    not self.allow_partial
+                    and not self.minimum_teachers
+                    and any(left and i not in pending for i, left in self.remaining.items())
                 ):
-                    break  # No later walk places hours that no block held back.
+                    break
                 self.index_options(pending)
                 periods = [row for row in self.canonical if row in self.options_by_period]
             if self.block_gate:
@@ -1174,7 +1160,7 @@ def _construct_recovery(
     fill: bool = False,
     allow_partial: bool = False,
     keep_partial: bool = False,
-    move_chained: bool = False,
+    released: frozenset[int] = frozenset(),
 ) -> tuple[CandidateSchedule | None, int]:
     """One recovery pass. Strict refuses Evitar options (T08) and counts the refusals."""
     recovery = _RecoveryPass(
@@ -1188,5 +1174,5 @@ def _construct_recovery(
         allow_partial=allow_partial,
     )
     recovery.keep_partial = keep_partial
-    recovery.move_chained = move_chained
+    recovery.released = released
     return recovery.run()
