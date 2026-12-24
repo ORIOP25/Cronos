@@ -138,6 +138,22 @@ def over_capacity(
     return ledger.over_capacity()
 
 
+def _reached_by_an_overload(
+    snapshot: PlanningSnapshot, periods: tuple[Period, ...]
+) -> frozenset[ResourceKey]:
+    """The teachers and classes over capacity, and all that share lessons with them.
+
+    The hours left out move along these links, so no plan places them all and a few
+    hours between two plans there are chance.
+    """
+    reached = set(over_capacity(snapshot, periods))
+    waiting = [set(resource_keys(row)) for row in snapshot.assignments] if reached else []
+    while linked := [keys for keys in waiting if not reached.isdisjoint(keys)]:
+        waiting = [keys for keys in waiting if reached.isdisjoint(keys)]
+        reached.update(*linked)
+    return frozenset(reached)
+
+
 @contextmanager
 def leaving_no_trace(construction) -> Iterator[None]:
     """Ask a pass about a later lesson without changing what it has noted."""
@@ -163,8 +179,8 @@ def keep_every_hour(
     The order chooses inside one period and cannot see what a class will lack later.
     It can also push out another teacher of the class. When hours that the calendar
     could hold stay unplaced, the plan without the order is also built, and kept only
-    if it leaves fewer minutes unplaced. Hours of a teacher or class with more hours
-    than places do not count: no plan holds them all.
+    if it leaves fewer minutes unplaced. Hours that an overload reaches do not count:
+    a second plan would only double the time there.
     """
     plan = build(snapshot)
     rules = snapshot.school_rules
@@ -179,7 +195,7 @@ def keep_every_hour(
             if not snapshot.teacher_is_inactive(assignments[row.assignment_id].teacher_id)
         )
 
-    full = over_capacity(snapshot, periods)
+    full = _reached_by_an_overload(snapshot, periods)
 
     def could_help(candidate: CandidateSchedule) -> bool:
         return any(

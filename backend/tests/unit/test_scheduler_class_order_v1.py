@@ -970,6 +970,29 @@ def _school_of_other_teachers(seed: int):
     return replace(snapshot, unavailable=(*snapshot.unavailable, *closed)), periods, rules
 
 
+@pytest.mark.parametrize(
+    ("unplaced", "plans"),
+    [(None, 1), (110, 1), (312, 1), (211, 2)],
+    ids=["complete", "the-overload", "linked-to-the-overload", "apart-from-it"],
+)
+def test_the_second_plan_is_only_built_where_every_hour_fits(unplaced, plans) -> None:
+    """Teacher 9 links class 3 to class 1, which has more hours than places."""
+    snapshot, periods = _school(
+        {1: [(SHARED, 8), (OWN, 200)], 2: [(11, 20)], 3: [(SHARED, 8), (12, 8)]}, None, weeks=1
+    )
+    left = () if unplaced is None else (SimpleNamespace(assignment_id=unplaced, minutes=60),)
+    built = []
+
+    def build(_school) -> SimpleNamespace:
+        built.append(1)
+        return SimpleNamespace(unplaced=left)
+
+    ruled = _with(snapshot, periods, _balance((1, 3)))
+    keep_every_hour(ruled, periods, build, lambda: False)
+
+    assert len(built) == plans
+
+
 @ROUTES
 @pytest.mark.parametrize("seed", [0, 58, 91, 114, 182])
 def test_an_order_costs_no_hour_of_another_teacher_of_the_class(build, seed) -> None:
