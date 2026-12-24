@@ -30,6 +30,7 @@ from app.scheduler.domain.capacity import (
     rooms_for,
 )
 from app.scheduler.domain.class_order import ClassTurns
+from app.scheduler.domain.pins import pin_wants, pins_at
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
@@ -85,6 +86,7 @@ from app.scheduler.infrastructure.constructive import (
     _select_period_in_order,
     strict_window_periods,
 )
+from app.scheduler.infrastructure.pin_booking import book_pins, walk_steps
 from app.scheduler.infrastructure.placement_model import (
     _baseline_sources,
     _build_candidate,
@@ -206,7 +208,7 @@ def construct_recovery(
     return keep_every_hour(
         snapshot,
         periods,
-        lambda ordered: complete_chains(
+        lambda ordered, book_ahead: complete_chains(
             ordered,
             lambda target, released: _construct_passes(
                 target,
@@ -216,6 +218,7 @@ def construct_recovery(
                 weights=weights,
                 allow_partial=allow_partial,
                 released=released,
+                book_ahead=book_ahead,
             ),
             interrupted,
             keeps_published=True,
@@ -233,6 +236,7 @@ def _construct_passes(
     weights: PriorityWeights | None,
     allow_partial: bool,
     released: frozenset[int] = frozenset(),
+    book_ahead: bool = True,
 ) -> CandidateSchedule | None:
     """The strict, relaxed, fill and partial passes, in turn, until one gives a plan."""
     strict_periods = strict_window_periods(snapshot, periods, weights)
@@ -243,6 +247,7 @@ def _construct_passes(
         should_cancel=should_cancel,
         weights=weights,
         released=released,
+        book_ahead=book_ahead,
         strict=weights is None or bool(weights.teacher_preferences or weights.class_preferences),
         keep_partial=allow_partial,
     )
@@ -258,6 +263,7 @@ def _construct_passes(
             should_cancel=should_cancel,
             weights=weights,
             released=released,
+            book_ahead=book_ahead,
             strict=False,
             keep_partial=allow_partial,
         )
@@ -269,6 +275,7 @@ def _construct_passes(
             should_cancel=should_cancel,
             weights=weights,
             released=released,
+            book_ahead=book_ahead,
             strict=False,
             fill=True,
             keep_partial=allow_partial,
@@ -281,6 +288,7 @@ def _construct_passes(
             should_cancel=should_cancel,
             weights=weights,
             released=released,
+            book_ahead=book_ahead,
             strict=False,
             fill=weights is not None,
             allow_partial=True,
@@ -318,6 +326,9 @@ class _RecoveryPass:
         self.keep_partial = False
         # Published lessons of these assignments may move.
         self.released: frozenset[int] = frozenset()
+        # Pins go first: booked ahead of the walk, or else only offered first.
+        self.book_ahead = True
+        self.pin_groups: list[tuple[int, date, list[_Booking]]] = []
         # Assignments a block rule refused or delayed: only they gain from a later walk.
         self.held_back: set[int] = set()
         self.initialize_progress()
@@ -482,8 +493,12 @@ class _RecoveryPass:
             ):
                 # Published out of the concentration order: only what respects it stays.
                 continue
-            if self.strict and is_avoided(
-                self.snapshot, assignment, row.period, evitar_kinds=self.evitar_kinds
+            if (
+                self.strict
+                and is_avoided(
+                    self.snapshot, assignment, row.period, evitar_kinds=self.evitar_kinds
+                )
+                and not self.pin_wanted(assignment, row.period)
             ):
                 # D10: a published lesson now in Evitar moves while the strict pass can
                 # place it elsewhere; the relaxed pass keeps the published position.
@@ -498,6 +513,118 @@ class _RecoveryPass:
             )
         self.release_broken_days(retained)
         return True
+
+    # The pin desk (``pin_booking``): pins are retained, and undone when they cannot stay.
+
+    def start_pins(self) -> None:
+        self.pin_bookings: list[_Booking] = []
+
+    def holds_pin(self, assignment_id: int, period: Period) -> bool:
+        booked = self.assignment_occupancy.get((assignment_id, period.school_date), ())
+        return _local_interval(period) in booked
+
+    def try_pin(self, assignment_id: int, period: Period) -> bool:
+        assignment = self.assignments[assignment_id]
+        if self.remaining[assignment_id] <= 0:
+            return False
+        time_ = (period.school_date, period.start_local, period.end_local)
+        target = next(
+            (
+                row
+                for row in self.eligible[assignment_id]
+                if (row.school_date, row.start_local, row.end_local) == time_
+            ),
+            None,
+        )
+        if (
+            target is None
+            or not self.ready(assignment_id, target)
+            or (
+                self.block_gate is not None
+                and any(
+                    self.remaining[row] for row in self.block_gate.earlier.get(assignment_id, ())
+                )
+            )
+            or not self.admits_class_days(assignment, target)
+        ):
+            return False
+        rooms = self.free_rooms(assignment, target)
+        if not rooms:
+            return False
+        # A published lesson already at the pin keeps its room, so it stays the same lesson.
+        preferred = [
+            row.room_id
+            for row in self.snapshot.baseline_lessons
+            if row.assignment_id == assignment_id and row.period.start_utc == target.start_utc
+        ] or [self.home_rooms.get(class_id) for class_id in assignment.class_ids]
+        room = next((row for row in preferred if row in rooms), rooms[0])
+        self.pin_bookings.append(self.retain(assignment, target, room))
+        return True
+
+    def undo_pins(self, count: int) -> None:
+        for _ in range(count):
+            self.undo(self.pin_bookings.pop())
+
+    def keep_pins(self, teacher_id: int, day: date) -> None:
+        # The presence minimum waits for the published lessons (``settle_pins``).
+        if self.pin_bookings:
+            self.pin_groups.append((teacher_id, day, self.pin_bookings))
+
+    def settle_pins(self) -> None:
+        """Undo the pins of a teacher day that cannot reach the presence minimum."""
+        changed = False
+        for teacher_id, day, booked in self.pin_groups:
+            if teacher_id not in self.minimum_teachers or self.presence_settled(teacher_id, day):
+                continue
+            changed = True
+            if not self.complete_presence(teacher_id, day, booked):
+                for booking in reversed(booked):
+                    self.undo(booking)
+                booked.clear()
+        if changed:
+            self.initialize_options()
+
+    def presence_settled(self, teacher_id: int, day: date) -> bool:
+        return self.complies(teacher_id, day) and self.left_fits(
+            teacher_id, self.minutes_left(teacher_id)
+        )
+
+    def complete_presence(self, teacher_id: int, day: date, booked: list[_Booking]) -> bool:
+        """Add the teacher's other lessons of the date until the day is settled, or none."""
+        added: list[_Booking] = []
+        for period in self.periods_by_date[day]:
+            choice = self.next_presence_lesson(teacher_id, period, [*booked, *added])
+            if choice is None:
+                continue
+            added.append(self.retain(choice[0], period, choice[1]))
+            if self.presence_settled(teacher_id, day):
+                return True
+        for booking in reversed(added):
+            self.undo(booking)
+        return False
+
+    def classes_ahead(self) -> dict[date, set[int]]:
+        ahead: defaultdict[date, set[int]] = defaultdict(set)
+        for _teacher_id, day, booked in self.pin_groups:
+            for booking in booked:
+                ahead[day].update(booking.assignment.class_ids)
+        return ahead
+
+    def pin_wanted(self, assignment: Assignment, period: Period) -> bool:
+        return pin_wants(self.snapshot, self.assignment_occupancy, assignment.assignment_id, period)
+
+    def allows(
+        self,
+        assignment: Assignment,
+        period: Period,
+        planned: Sequence[tuple[Assignment, int]] = (),
+    ) -> bool:
+        """Whether the pass accepts the preferences; they never refuse a pin."""
+        return (
+            not self.strict
+            or self.pin_wanted(assignment, period)
+            or self._ledger.allows(assignment, period, planned, evitar_kinds=self.evitar_kinds)
+        )
 
     def initialize_options(self):
         self._ledger = AvailabilityLedger.build(
@@ -810,10 +937,7 @@ class _RecoveryPass:
             if not self.admits_class_days(row, later):
                 continue
             rooms = self.free_rooms(row, later)
-            if rooms and (
-                not self.strict
-                or self._ledger.allows(row, later, planned, evitar_kinds=self.evitar_kinds)
-            ):
+            if rooms and self.allows(row, later, planned):
                 return row, rooms[0]
         return None
 
@@ -885,9 +1009,7 @@ class _RecoveryPass:
         adds a class gap only by taking the class lunch, which ``free_rooms`` refuses.
         """
         planned = [(booking.assignment, booking.credit) for booking in booked]
-        return not self.strict or self._ledger.allows(
-            assignment, later, planned, evitar_kinds=self.evitar_kinds
-        )
+        return self.allows(assignment, later, planned)
 
     def book(self, assignment: Assignment, period: Period, room: int) -> list[_Booking]:
         """Retain a selected lesson, or the presence run that completes its teacher's day.
@@ -932,9 +1054,14 @@ class _RecoveryPass:
             for identity, rows in self.eligible.items()
             if rows
         }
+        # Before the published lessons, so that one in the way of a pin moves.
+        if self.book_ahead:
+            book_pins(self.snapshot, self)
         if not self.retain_baseline():
             return None, 0
         self.initialize_options()
+        self.settle_pins()
+        ahead = self.classes_ahead()
         # Hours that exceed the capacity of the whole calendar fit in no later walk.
         hopeless = bool(self.canonical) and self._ledger.cannot_finish(self.canonical[0])
         for stage, (strict_blocks, self.hold_order) in enumerate(stages):
@@ -954,15 +1081,20 @@ class _RecoveryPass:
                 periods = [row for row in self.canonical if row in self.options_by_period]
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
-            for period in periods:
-                may_give_up = not self.allow_partial and (hopeless or stage == len(stages) - 1)
+            for period, served in walk_steps(periods, ahead):
+                # Capacity is read forwards only, not on the way back.
+                may_give_up = (
+                    served is None
+                    and not self.allow_partial
+                    and (hopeless or stage == len(stages) - 1)
+                )
                 if self.interrupted() or (
                     may_give_up and _gives_up(self._ledger, period, strict=self.strict)
                 ):
                     if stage and self.keep_partial and self.out_of_time():
                         break
                     return None, self._ledger.refused
-                options, scores = self.period_options(period)
+                options, scores = self.period_options(period, served)
                 self.book_period(period, options, scores)
                 if not any(self.remaining.values()):
                     break
@@ -1029,24 +1161,23 @@ class _RecoveryPass:
             self.snapshot.lunch_rule,
         )
 
-    def period_options(self, period):
+    def period_options(self, period, served=None):
         options = [
             (row, rooms)
             for row in self.options_by_period[period]
             if self.remaining[row.assignment_id] > 0
+            and (served is None or not served.isdisjoint(row.class_ids))
             and self.ready(row.assignment_id, period)
             and (rooms := self.free_rooms(row, period))
             and self.admits_class_days(row, period)
-            and (
-                not self.strict or self._ledger.allows(row, period, evitar_kinds=self.evitar_kinds)
-            )
+            and self.allows(row, period)
         ]
         scores = {} if self.weights is not None else None
         if self.weights is None:
             self.sort_unweighted_options(options, period)
         else:
             options = self.weighted_options(options, period, scores)
-        if self.teacher_weeks is not None:
+        if self.teacher_weeks is not None or pins_at(self.snapshot, period):
             options.sort(key=lambda item: not self.wants(item[0], period))
         options = give_way_to_later_lessons(
             self.snapshot,
@@ -1136,9 +1267,12 @@ class _RecoveryPass:
                 self._ledger.place(booking.assignment, booking.credit)
 
     def wants(self, assignment, period) -> bool:
-        """A teacher week minimum goes first, as an order only (W11)."""
-        return self.teacher_weeks is not None and self.teacher_weeks.wants(
-            assignment.teacher_id, assignment.class_ids, period.school_date
+        """A pin or a teacher week minimum goes first, as an order only (W11)."""
+        return self.pin_wanted(assignment, period) or (
+            self.teacher_weeks is not None
+            and self.teacher_weeks.wants(
+                assignment.teacher_id, assignment.class_ids, period.school_date
+            )
         )
 
     def sort_unweighted_options(self, options, period):
@@ -1268,6 +1402,7 @@ def _construct_recovery(
     allow_partial: bool = False,
     keep_partial: bool = False,
     released: frozenset[int] = frozenset(),
+    book_ahead: bool = True,
 ) -> tuple[CandidateSchedule | None, int]:
     """One recovery pass. Strict refuses Evitar options (T08) and counts the refusals."""
     recovery = _RecoveryPass(
@@ -1282,4 +1417,5 @@ def _construct_recovery(
     )
     recovery.keep_partial = keep_partial
     recovery.released = released
+    recovery.book_ahead = book_ahead
     return recovery.run()

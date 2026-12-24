@@ -272,6 +272,12 @@ def _check_priority_classes(rule: SchoolRule) -> None:
     _require(not rule.start_time, "WHEN_NOT_ALLOWED")
 
 
+def _check_fixed_lesson(rule: SchoolRule) -> None:
+    _require(rule.start_time is not None and rule.end_time is not None, "TIME_RANGE_INVALID")
+    lessons = rule.params.get("lessons")
+    _require(lessons is None or (type(lessons) is int and 1 <= lessons <= 12), "PARAM_INVALID")
+
+
 def _check_swap_day(rule: SchoolRule) -> None:
     from_date, to_date = (_iso_date(rule.params.get(key)) for key in ("from_date", "to_date"))
     _require(from_date and to_date and from_date != to_date, "PARAM_INVALID")
@@ -534,6 +540,15 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
         targets=_ROOM_EXCEPTION_AUDIENCE,
         check=_check_room_exception,
         params=frozenset({"other_rooms", "without_computers"}),
+    ),
+    RuleKind.FIXED_LESSON: _KindSpec(
+        targets={
+            (TargetKind.TEACHER, _INCLUDE): (1, 1),
+            (TargetKind.CLASS, _INCLUDE): (1, 1),
+            (TargetKind.SUBJECT, _INCLUDE): (0, 1),
+        },
+        check=_check_fixed_lesson,
+        params=frozenset({"lessons"}),
     ),
 }
 
@@ -1025,6 +1040,23 @@ def _room_exception_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, 
     return f"{lead}: {', '.join(values)} {_when_text(rule, names)}"
 
 
+def _fixed_lesson_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teacher = _join(_names(rule, names, TargetKind.TEACHER))
+    subject = _join(_names(rule, names, TargetKind.SUBJECT)) or "aula"
+    group = _join(_names(rule, names, TargetKind.CLASS))
+    lessons = rule.params.get("lessons")
+    hours = (
+        [
+            f"{lessons} tempo{'s' if lessons > 1 else ''} entre as {rule.start_time:%H:%M} "
+            f"e as {rule.end_time:%H:%M}"
+        ]
+        if lessons
+        else _time_part(rule)
+    )
+    when = ", ".join([*(_when_parts(rule) or ["em todos os dias"]), *hours])
+    return f"A turma {group} tem {subject} com {teacher} {when}"
+
+
 _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
     RuleKind.UNAVAILABLE: _unavailable_sentence,
     RuleKind.SWAP_DAY: _swap_day_sentence,
@@ -1042,6 +1074,7 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
     RuleKind.ROOM_RESERVED: _room_reserved_sentence,
     RuleKind.ROOM_FORBIDDEN: _room_forbidden_sentence,
     RuleKind.ROOM_EXCEPTION: _room_exception_sentence,
+    RuleKind.FIXED_LESSON: _fixed_lesson_sentence,
 }
 
 
@@ -1062,6 +1095,7 @@ _KIND_LABELS = {
     RuleKind.ROOM_RESERVED: "sala reservada",
     RuleKind.ROOM_FORBIDDEN: "sala interdita",
     RuleKind.ROOM_EXCEPTION: "exceção de sala",
+    RuleKind.FIXED_LESSON: "aula em hora marcada",
 }
 _TARGET_NOUNS = {
     TargetKind.TEACHER: ("o professor", "os professores"),

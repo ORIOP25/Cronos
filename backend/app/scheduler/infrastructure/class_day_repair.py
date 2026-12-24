@@ -26,6 +26,7 @@ from app.scheduler.domain.candidate_validation import accepted_short_days, last_
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import DayReason, Interval, day_reasons
+from app.scheduler.domain.pins import booked_intervals, is_pinned, pin_wants
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.infrastructure.class_hour_gate import ClassHourGate
 
@@ -125,12 +126,19 @@ def _has_broken_day(
     minutes: defaultdict[int, defaultdict[date, int]] = defaultdict(lambda: defaultdict(int))
     fixed: set[tuple[int, date]] = set()
     movable: set[tuple[int, date]] = set()
+    booked = booked_intervals(candidate.lessons)
     for lesson in candidate.lessons:
         day = lesson.period.school_date
         for class_id in assignments[lesson.assignment_id].class_ids:
             days[(class_id, day)].append(_local_interval(lesson.period))
             minutes[class_id][day] += lesson.period.duration_minutes
-            (fixed if lesson.lesson_id in protected else movable).add((class_id, day))
+            if lesson.lesson_id not in protected:
+                movable.add((class_id, day))
+            # A pinned lesson is as fixed as a protected one (W10 (c)).
+            if lesson.lesson_id in protected or is_pinned(
+                snapshot, booked, lesson.assignment_id, lesson.period
+            ):
+                fixed.add((class_id, day))
     for (class_id, day), intervals in days.items():
         reasons = shapes.reasons(class_id, day, intervals)
         if (
@@ -195,8 +203,8 @@ class _Repair:
         self.successors: defaultdict[int, list[int]] = defaultdict(list)
         for source, target in snapshot.precedences:
             self.successors[source].append(target)
-        #: The movable bookings of each class day, teacher day and assignment.
-        self.movable: defaultdict[tuple[int, date], list] = defaultdict(list)
+        #: The bookings of each class day, teacher day and assignment that can change.
+        self.booked: defaultdict[tuple[int, date], list] = defaultdict(list)
         self.teacher_days: defaultdict[tuple[int, date], list] = defaultdict(list)
         self.by_assignment: defaultdict[int, list] = defaultdict(list)
         #: class -> dates with any lesson, protected ones included
@@ -222,7 +230,7 @@ class _Repair:
         booking = self.plan.retain(assignment, period, room)
         day = period.school_date
         for class_id in assignment.class_ids:
-            self.movable[(class_id, day)].append(booking)
+            self.booked[(class_id, day)].append(booking)
             self.class_days[class_id].add(day)
             self.dirty.add((class_id, day))
         self.teacher_days[(assignment.teacher_id, day)].append(booking)
@@ -233,12 +241,24 @@ class _Repair:
         self.plan.undo(booking)
         day = booking.period.school_date
         for class_id in booking.assignment.class_ids:
-            self.movable[(class_id, day)].remove(booking)
+            self.booked[(class_id, day)].remove(booking)
             if not self.intervals(class_id, day):
                 self.class_days[class_id].discard(day)
             self.dirty.add((class_id, day))
         self.teacher_days[(booking.assignment.teacher_id, day)].remove(booking)
         self.by_assignment[booking.assignment.assignment_id].remove(booking)
+
+    def is_pinned(self, booking) -> bool:
+        return is_pinned(
+            self.snapshot,
+            self.plan.assignment_occupancy,
+            booking.assignment.assignment_id,
+            booking.period,
+        )
+
+    def movable(self, class_id: int, day: date) -> list:
+        """The bookings the repair may choose to move: no pin needs them."""
+        return [row for row in self.booked[(class_id, day)] if not self.is_pinned(row)]
 
     def restore(self, booking) -> None:
         self.add(booking.assignment, booking.period, booking.room)
@@ -254,8 +274,12 @@ class _Repair:
             for row, _, _ in plan.selections.get(target, ())
         ):
             return None
-        if plan.strict and is_avoided(
-            self.snapshot, assignment, period, evitar_kinds=plan.evitar_kinds
+        if (
+            plan.strict
+            and is_avoided(self.snapshot, assignment, period, evitar_kinds=plan.evitar_kinds)
+            and not pin_wants(
+                self.snapshot, plan.assignment_occupancy, assignment.assignment_id, period
+            )
         ):
             return None
         if not plan.admits_class_days(assignment, period):
@@ -348,7 +372,7 @@ class _Repair:
                 for start, end in self.intervals(class_id, other)
             )
 
-        fixed = len(self.intervals(class_id, day)) > len(self.movable[(class_id, day)])
+        fixed = len(self.intervals(class_id, day)) > len(self.movable(class_id, day))
         return self.shapes.excused(class_id, day, reasons, minutes_from_day, fixed)
 
     def ok(self, class_id: int, day: date) -> bool:
@@ -359,7 +383,7 @@ class _Repair:
         """Days the repair must change, in date order; only touched days are recomputed."""
         for class_id, day in self.dirty:
             reasons = self.shapes.reasons(class_id, day, self.intervals(class_id, day))
-            if reasons and self.movable[(class_id, day)]:
+            if reasons and self.booked[(class_id, day)]:
                 self.shaped[(class_id, day)] = reasons
             else:
                 self.shaped.pop((class_id, day), None)
@@ -378,7 +402,7 @@ class _Repair:
 
     def latest_first(self, class_id: int, day: date) -> list:
         return sorted(
-            self.movable[(class_id, day)], key=lambda row: row.period.start_utc, reverse=True
+            self.movable(class_id, day), key=lambda row: row.period.start_utc, reverse=True
         )
 
     # Steps
@@ -530,7 +554,10 @@ class _Repair:
             self.restore_presence(assignment.teacher_id, day)
 
     def _trim_booking(self, class_id: int, day: date):
-        candidates = self.latest_first(class_id, day)
+        # A pinned lesson goes last, when only pinned lessons break the day.
+        candidates = self.latest_first(class_id, day) or sorted(
+            self.booked[(class_id, day)], key=lambda row: row.period.start_utc, reverse=True
+        )
         last, first = candidates[0], candidates[-1]
         gate = self.plan.subject_gate
         if (
@@ -549,7 +576,10 @@ class _Repair:
     def restore_presence(self, teacher_id: int, day: date) -> None:
         while not self.presence_kept(teacher_id, day) and self.teacher_days[(teacher_id, day)]:
             self.release(
-                max(self.teacher_days[(teacher_id, day)], key=lambda row: row.period.start_utc)
+                max(
+                    self.teacher_days[(teacher_id, day)],
+                    key=lambda row: (not self.is_pinned(row), row.period.start_utc),
+                )
             )
 
     def trim(self, class_id: int, day: date) -> None:
@@ -558,7 +588,7 @@ class _Repair:
         Each step releases a lesson or moves it, and a lesson is moved once at most.
         """
         others = self.other_days(class_id, day)
-        while self.movable[(class_id, day)] and not self.ok(class_id, day):
+        while self.booked[(class_id, day)] and not self.ok(class_id, day):
             booking = self._trim_booking(class_id, day)
             assignment = booking.assignment
             key = (assignment.assignment_id, booking.period.start_utc)
@@ -664,5 +694,5 @@ class _Repair:
             if not missed:
                 return result
             for class_id, day in missed:
-                if self.movable[(class_id, day)]:
+                if self.movable(class_id, day):
                     self.release(self._trim_booking(class_id, day))
