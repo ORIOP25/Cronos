@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import time
+from datetime import time, timedelta
+from random import Random
 from time import monotonic
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ import pytest
 
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
+    HomeRoom,
+    LunchRule,
     PlanningSnapshot,
     SchedulingStrategy,
     UnplacedModule,
@@ -28,7 +31,9 @@ from app.scheduler.domain.capacity import (
     rooms_for,
 )
 from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
+from app.scheduler.domain.home_rooms import avoidable_room_changes
 from app.scheduler.domain.pins import pin_shortfalls
+from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
 from app.scheduler.domain.rule_primitives import Pin, SchoolRuleSet
 from app.scheduler.domain.school_rules import (
     RuleKind,
@@ -39,13 +44,18 @@ from app.scheduler.domain.school_rules import (
     validate_rule,
 )
 from app.scheduler.domain.serialization import (
+    candidate_digest,
     snapshot_from_dict,
     snapshot_to_dict,
 )
 from app.scheduler.domain.travel import class_may_attend
+from app.scheduler.infrastructure.annual_model import plan_annual_quotas
+from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.occurrences import _substitute_room
+from app.scheduler.infrastructure.placement_model import solve_placement
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
+from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_buildings_construction_v1 import (
     MONDAY,
@@ -117,12 +127,17 @@ def _school(*pins, assignments=None, periods=None, **changes) -> PlanningSnapsho
 
 
 def _codes(snapshot, lessons):
-    report = validate_candidate(snapshot, CandidateSchedule(tuple(lessons)))
-    # The hours left over are not the subject here.
-    return {(row.code.value, row.resource_type) for row in report.violations} - {
-        ("COVERAGE_MISMATCH", None),
-        ("MODULE_MISMATCH", None),
-    }
+    """Violations of the proposal that declares the hours it leaves out."""
+    left = []
+    for assignment in snapshot.assignments:
+        (module,) = assignment.modules
+        minutes = module.required_minutes - sum(
+            row.credit_minutes for row in lessons if row.assignment_id == assignment.assignment_id
+        )
+        if minutes > 0:
+            left.append(UnplacedModule(assignment.assignment_id, module.module_id, minutes))
+    report = validate_candidate(snapshot, CandidateSchedule(tuple(lessons), unplaced=tuple(left)))
+    return {(row.code.value, row.resource_type) for row in report.violations}
 
 
 # ------------------------------------------------------------------ rule, sentence, resolution
@@ -508,9 +523,7 @@ def test_no_constructor_puts_a_class_at_school_within_the_travel_time(
 ) -> None:
     """F4-R39."""
     day = _day_periods()
-    periods = tuple(day[index] for index in open_slots)
-    assignments = (_assignment(1, room_ids=frozenset({301}), minutes=110),)
-    snapshot = _school(_pin((day[asked],)), assignments=assignments, periods=periods)
+    snapshot, periods = _travel_school(asked, open_slots)
 
     candidate = build(snapshot, periods)
 
@@ -541,3 +554,253 @@ def test_a_joint_lesson_waits_for_the_class_that_was_outside(build) -> None:
         (1, HOURS[1][0], PLACE_ROOM),
         (2, AFTER[1][0], 302),
     ]
+
+
+def test_a_place_with_its_own_grid_keeps_the_shared_teacher_in_one_building_at_a_time() -> None:
+    home = tuple(
+        _period(MONDAY, start, time(start.hour + 1, start.minute), building_id=1)
+        for start in (time(8, 30), time(9, 40), time(11))
+    )
+    there = (_period(MONDAY, NINE, TEN, building_id=PLACE),)
+    assignments = (
+        _assignment(1, class_ids=(10,), teacher_id=201, room_ids=frozenset({301}), minutes=60),
+        _assignment(2, class_ids=(11,), teacher_id=201, room_ids=frozenset({302}), minutes=60),
+    )
+    snapshot = _school(
+        _pin(there),
+        assignments=assignments,
+        periods=(*home, *there),
+        building_grid={1: 1, PLACE: PLACE},
+    )
+
+    for build in (_generation, _update):
+        candidate = build(snapshot, (*home, *there))
+
+        assert _placed(candidate) == [(1, NINE, PLACE_ROOM), (2, time(11), 302)]
+
+
+def test_an_update_keeps_the_published_activity_and_its_room() -> None:
+    periods = _day_periods()
+    published = _lesson(1, 1, periods[0], room_id=PLACE_ROOM)
+    assignments = (_assignment(1, room_ids=frozenset({301}), minutes=55),)
+    snapshot = _school(_pin(periods[:1]), assignments=assignments, baseline_lessons=(published,))
+
+    (kept,) = _update(snapshot, periods).lessons
+
+    assert (kept.source_lesson_id, kept.period, kept.room_id) == (1, periods[0], PLACE_ROOM)
+
+
+def test_a_full_day_outside_the_school() -> None:
+    """F4-R22: seven lessons, the lunch is kept, the home room serves another class."""
+    hours = tuple(
+        _period(MONDAY, time(hour, 30), time(hour + 1, 25), building_id=1) for hour in range(8, 18)
+    )
+    assignments = (
+        _assignment(1, room_ids=frozenset({301}), minutes=7 * 55),
+        _assignment(
+            2,
+            class_ids=(11,),
+            teacher_id=202,
+            room_ids=frozenset({301}),
+            module_id=2,
+            minutes=55,
+        ),
+        _assignment(
+            3,
+            class_ids=(11,),
+            teacher_id=201,
+            room_ids=frozenset({302}),
+            module_id=3,
+            minutes=55,
+        ),
+    )
+    lunch = LunchRule(time(12), time(14), 55)
+    snapshot = _school(
+        _pin(hours[:8], lessons=7), assignments=assignments, periods=hours, lunch_rule=lunch
+    )
+
+    candidate = _generation(snapshot, hours)
+
+    away = [row for row in candidate.lessons if row.assignment_id == 1]
+    assert [row.room_id for row in away] == [PLACE_ROOM] * 7
+    assert {time(12, 30), time(13, 30)} - {row.period.start_local for row in away}
+    others = {row.assignment_id: row for row in candidate.lessons if row.assignment_id != 1}
+    assert others[2].room_id == 301 and others[2].period.start_local < time(16)
+    # The teacher of the activity is back at school only after the travel time.
+    assert others[3].period.start_local == time(17, 30)
+
+
+def _weights():
+    return PriorityWeights(dict(DEFAULT_LEVELS))
+
+
+# The activity is asked at ``asked``; the other lesson fits only the ``open_slots``.
+PARITY = [
+    pytest.param(1, (1, 2, 3), 3, id="after"),
+    pytest.param(2, (0, 1, 2), 0, id="before"),
+]
+
+
+def _two_teachers():
+    """One class, two teachers: only the travel time of the class links the lessons."""
+    return (
+        _assignment(1, room_ids=frozenset({301}), minutes=55),
+        _assignment(2, teacher_id=202, room_ids=frozenset({301}), module_id=2, minutes=55),
+    )
+
+
+def _travel_school(asked, open_slots):
+    day = _day_periods()
+    periods = tuple(day[index] for index in open_slots)
+    return _school(_pin((day[asked],)), assignments=_two_teachers(), periods=periods), periods
+
+
+@pytest.mark.parametrize(("asked", "open_slots", "expected"), PARITY)
+def test_the_placement_model_keeps_the_travel_time_of_the_class(
+    asked, open_slots, expected
+) -> None:
+    """F4-R39."""
+    snapshot, periods = _travel_school(asked, open_slots)
+
+    candidate = solve_placement(snapshot, periods, time_limit_seconds=30.0).candidate
+
+    day = _day_periods()
+    assert sorted(row.period.start_local for row in _valid(snapshot, candidate).lessons) == sorted(
+        [day[asked].start_local, day[expected].start_local]
+    )
+
+
+@pytest.mark.parametrize("outside", [True, False], ids=["place", "school"])
+def test_compaction_does_not_close_the_travel_gap(outside) -> None:
+    periods = (
+        *_day_periods()[1:],
+        _period(MONDAY, time(14, 30), time(15, 25), building_id=1),
+    )
+    assignments = _two_teachers()
+    if outside:
+        snapshot = _school(_pin(periods[:1]), assignments=assignments, periods=periods)
+    else:
+        # The same lesson asked at school, so that it stays where it is.
+        pin = _pin(periods[:1], rooms=())
+        snapshot = _school(
+            pin, assignments=assignments, periods=periods, shared_room_ids=frozenset()
+        )
+    first = _lesson(1, 1, periods[0], room_id=PLACE_ROOM if outside else 301)
+    second = _lesson(2, 2, periods[3], room_id=301, module_id=2)
+    candidate = CandidateSchedule((first, second))
+
+    compacted = compact_class_days(snapshot, candidate, _weights())
+
+    # Without the travel time the second lesson comes right after the first.
+    starts = sorted(row.period.start_local for row in compacted.lessons)
+    assert starts[1] == (AFTER[1][0] if outside else AFTER[0][0])
+
+
+def _two_in_the_place():
+    periods = _day_periods()[:1]
+    assignments = (
+        _assignment(1, class_ids=(10,), teacher_id=201, room_ids=frozenset({301}), minutes=55),
+        _assignment(
+            2,
+            class_ids=(11,),
+            teacher_id=202,
+            room_ids=frozenset({302}),
+            module_id=2,
+            minutes=55,
+        ),
+    )
+    pins = (_pin(periods, 1), _pin(periods, 2))
+    return _school(*pins, assignments=assignments, periods=periods), periods
+
+
+def test_the_models_put_two_classes_in_the_place_room() -> None:
+    """F4-R38."""
+    snapshot, periods = _two_in_the_place()
+
+    plan = plan_annual_quotas(snapshot, periods, time_limit_seconds=30.0)
+    exact = solve_placement(snapshot, periods, time_limit_seconds=30.0).candidate
+    detailed = solve_placement(
+        snapshot, periods, distribution=plan.distribution, time_limit_seconds=30.0
+    ).candidate
+
+    # The one place period is no capacity of the room: both classes have their week.
+    assert plan.distribution is not None
+    for candidate in (exact, detailed):
+        assert [row.room_id for row in _valid(snapshot, candidate).lessons] == [PLACE_ROOM] * 2
+    assert assign_rooms_by_period(snapshot, exact) == exact
+
+
+def test_the_room_pass_still_moves_the_school_lesson_next_to_the_shared_room() -> None:
+    two, periods = _two_in_the_place()
+    third = _assignment(
+        3,
+        class_ids=(12,),
+        teacher_id=203,
+        room_ids=frozenset({301, 302}),
+        module_id=3,
+        minutes=55,
+    )
+    snapshot = replace(two, assignments=(*two.assignments, third), home_rooms=(HomeRoom(12, 302),))
+    lessons = (
+        _lesson(1, 1, periods[0], room_id=PLACE_ROOM),
+        _lesson(2, 2, periods[0], room_id=PLACE_ROOM, module_id=2),
+        _lesson(3, 3, periods[0], room_id=301, module_id=3),
+    )
+
+    chosen = assign_rooms_by_period(snapshot, CandidateSchedule(lessons))
+
+    assert [row.room_id for row in chosen.lessons] == [PLACE_ROOM, PLACE_ROOM, 302]
+
+
+def test_going_to_the_place_is_no_avoidable_room_change() -> None:
+    periods = _day_periods()
+    snapshot = _school(_pin(periods[:1]))
+    lessons = (
+        _lesson(1, 1, periods[0], room_id=PLACE_ROOM),
+        _lesson(2, 1, periods[2], room_id=301),
+    )
+
+    assert avoidable_room_changes(snapshot, CandidateSchedule(lessons)) == 0
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_request_costs_no_hour_in_a_school_that_fits(seed) -> None:
+    random = Random(seed)
+    days = tuple(MONDAY + timedelta(days=offset) for offset in range(3))
+    periods = tuple(row for day in days for row in _day_periods(day))
+    assignments = tuple(
+        _assignment(
+            identity,
+            class_ids=(10 + identity % 2,),
+            teacher_id=201 + random.randrange(3),
+            room_ids=frozenset({301 + identity % 2}),
+            module_id=identity,
+            minutes=55 * random.randint(1, 2),
+        )
+        for identity in range(1, 6)
+    )
+    asked = random.choice(periods)
+    plain = _school(assignments=assignments, periods=periods)
+    ruled = _school(_pin((asked,), random.randint(1, 5)), assignments=assignments, periods=periods)
+
+    without, with_rule = (
+        sum(row.credit_minutes for row in _generation(snapshot, periods).lessons)
+        for snapshot in (plain, ruled)
+    )
+
+    assert with_rule >= without
+
+
+# Recorded from commit 3d7dba4b, before places existed: two buildings, no rule.
+_DIGEST_WITHOUT_PLACES = {
+    "_generation": "823e4f32ee2e448f022a73fd0e530ec3e432b4805a6096e269e0541921aab710",
+    "_update": "823e4f32ee2e448f022a73fd0e530ec3e432b4805a6096e269e0541921aab710",
+}
+
+
+@ROUTES
+def test_a_school_without_places_builds_the_same_candidate(build) -> None:
+    """F4-R42."""
+    candidate = build(_school(), _day_periods())
+
+    assert candidate_digest(candidate) == _DIGEST_WITHOUT_PLACES[build.__name__]

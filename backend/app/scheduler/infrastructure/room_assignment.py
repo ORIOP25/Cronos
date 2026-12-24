@@ -117,7 +117,7 @@ def assign_rooms_by_period(
     )
     guarded = (
         baseline is None
-        and not _shares_a_room(candidate)
+        and not _shares_a_room(candidate, snapshot.shared_room_ids)
         and _editable_rooms_allowed(snapshot, candidate, protected_ids)
     )
     # ponytail: the guard returns the whole input when one period worsens, so the other
@@ -143,10 +143,12 @@ def _editable_rooms_allowed(
     return True
 
 
-def _shares_a_room(candidate: CandidateSchedule) -> bool:
+def _shares_a_room(candidate: CandidateSchedule, shared_room_ids: frozenset[int]) -> bool:
     """True when two lessons of one period hold the same room; the pass repairs that clash."""
     seen: set[tuple[date, datetime, datetime, int]] = set()
     for row in candidate.lessons:
+        if row.room_id in shared_room_ids:
+            continue
         key = (row.period.school_date, row.period.start_utc, row.period.end_utc, row.room_id)
         if key in seen:
             return True
@@ -322,13 +324,17 @@ def _choose_rooms(
         key: sum(weight * value for weight, value in zip(weights, values, strict=True))
         for key, values in components.items()
     }
-    return _match(domains, costs)
+    return _match(domains, costs, context.snapshot.shared_room_ids)
 
 
 def _match(
-    domains: Mapping[int, Sequence[int]], costs: Mapping[tuple[int, int], int]
+    domains: Mapping[int, Sequence[int]],
+    costs: Mapping[tuple[int, int], int],
+    shared_room_ids: frozenset[int],
 ) -> dict[int, int] | None:
     """Give each lesson one room, each room to one lesson, at the lowest total cost.
+
+    A shared room takes any number of lessons.
 
     None when no such matching exists; the solver must still reach an optimal flow.
     """
@@ -348,7 +354,8 @@ def _match(
                 node("lesson", lesson_id), node("room", room), 1, costs[(lesson_id, room)]
             )
     for room in sorted({room for rooms in domains.values() for room in rooms}):
-        flow.add_arc_with_capacity_and_unit_cost(node("room", room), sink, 1, 0)
+        capacity = len(domains) if room in shared_room_ids else 1
+        flow.add_arc_with_capacity_and_unit_cost(node("room", room), sink, capacity, 0)
     supply = len(domains)
     flow.set_node_supply(source, supply)
     flow.set_node_supply(sink, -supply)

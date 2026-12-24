@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
-from itertools import pairwise
+from itertools import combinations, pairwise
 from time import monotonic
 from typing import Any
 
@@ -72,6 +72,8 @@ from app.scheduler.domain.rule_primitives import ModuleHold
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.domain.travel import (
+    class_travel_applies,
+    class_travel_forbids,
     lesson_building,
     option_building,
     rooms_in_current_building,
@@ -869,6 +871,7 @@ def _build_scope_state(
     travel_options_by_day = _travel_building_options(state)
     lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
     _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
+    _add_class_travel(state)
     _add_teacher_presence(state, lunch_options_by_resource)
     _add_completion_measure(state)
     _add_precedence_constraints(state)
@@ -1295,8 +1298,9 @@ def _add_conflicts(state: _ScopeState) -> None:
         _add_resource_exclusivity(model, rows)
     for rows in by_teacher.values():
         _add_resource_exclusivity(model, rows)
-    for _room_id, rows in sorted(by_room.items()):
-        _add_resource_exclusivity(model, rows)
+    for room_id, rows in sorted(by_room.items()):
+        if room_id not in state.snapshot.shared_room_ids:
+            _add_resource_exclusivity(model, rows)
 
 
 @dataclass(frozen=True)
@@ -1481,6 +1485,46 @@ def _add_travel_constraints(
                     if first.period == last.period:
                         continue
                     _forbid_at_once(model, (first, middle, last))
+
+
+def _add_class_travel(state: _ScopeState) -> None:
+    """A class that leaves its building keeps the travel time (S20), class by class."""
+    snapshot = state.snapshot
+    if not class_travel_applies(snapshot):
+        return
+    dates = {period.school_date for _assignment_id, period in state.x}
+    options_by_day: dict[tuple[int, date], list[_BuildingOption]] = defaultdict(list)
+    for assignment_id, period in state.x:
+        for literal, building in _building_literals(state, assignment_id, period):
+            for class_id in state.assignment_by_id[assignment_id].class_ids:
+                options_by_day[(class_id, period.school_date)].append(
+                    _BuildingOption(period, building, (literal,))
+                )
+    for lesson in snapshot.protected_lessons:
+        assignment = state.assignment_by_id.get(lesson.assignment_id)
+        if assignment is None or lesson.period.school_date not in dates:
+            continue
+        building = lesson_building(snapshot, lesson)
+        if building is None:
+            continue
+        for class_id in assignment.class_ids:
+            options_by_day[(class_id, lesson.period.school_date)].append(
+                _BuildingOption(lesson.period, building, (), always=True)
+            )
+    for (class_id, _school_date), options in sorted(options_by_day.items()):
+        if len({option.building for option in options}) <= 1:
+            continue
+        for first, second in combinations(options, 2):
+            # Two facts that already clash are for the validator, not for the model.
+            if first.always and second.always:
+                continue
+            if class_travel_forbids(
+                snapshot,
+                class_id,
+                (first.period, first.building),
+                (second.period, second.building),
+            ):
+                _forbid_at_once(state.model, (first, second))
 
 
 def _period_minutes(period: Period) -> tuple[int, int]:
@@ -2609,8 +2653,9 @@ def _optimize_rooms(
                     else 1,
                 )
             )
-    for rows in exclusive.values():
-        _add_resource_exclusivity(model, rows)
+    for room_id, rows in exclusive.items():
+        if room_id not in snapshot.shared_room_ids:
+            _add_resource_exclusivity(model, rows)
 
     room_preference = 0
     for lesson in lessons:

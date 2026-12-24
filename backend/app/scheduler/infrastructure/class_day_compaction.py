@@ -42,6 +42,8 @@ from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
+    class_may_attend,
+    class_travel_applies,
     lesson_building,
     option_building,
     teacher_day_lunch_complies,
@@ -99,6 +101,7 @@ class _Compaction:
         self._assignments = {row.assignment_id: row for row in snapshot.assignments}
         self._protected = frozenset(row.lesson_id for row in snapshot.protected_lessons)
         self._slots = _slots_by_day(snapshot)
+        self._class_travel = class_travel_applies(snapshot)
         self._gate = ClassHourGate.of(snapshot)
         self._blocks = BlockGate.of(snapshot)
         self._subjects = SubjectGate.of(snapshot)
@@ -429,10 +432,38 @@ class _Compaction:
         )
         if travel_violation_for_placements(self._snapshot, placements) is not None:
             return False
+        if self._class_travel and not self._class_travel_kept(lesson, assignment, period, building):
+            return False
         for kind, identity in self._resources(lesson, assignment):
             if not self._lunch_kept(kind, identity, lesson, new_interval, placements):
                 return False
         return self._presence_kept(lesson, teacher_id, new_interval, placements)
+
+    def _class_travel_kept(
+        self,
+        lesson: ScheduledLesson,
+        assignment: Assignment,
+        period,
+        building: int | None,
+    ) -> bool:
+        """Every class of the moved lesson still has its travel time that day."""
+        return all(
+            class_may_attend(
+                self._snapshot,
+                class_id,
+                period,
+                building,
+                [
+                    (
+                        self._lessons[other].period,
+                        lesson_building(self._snapshot, self._lessons[other]),
+                    )
+                    for other in self._occupancy[(CLASS, class_id, period.school_date)]
+                    if other != lesson.lesson_id
+                ],
+            )
+            for class_id in assignment.class_ids
+        )
 
     def _subjects_kept(self, lesson: ScheduledLesson, assignment: Assignment, period) -> bool:
         """The moved lesson keeps every module hold and simultaneous limit."""
@@ -545,7 +576,8 @@ class _Compaction:
         free = [
             room_id
             for room_id in available_rooms(self._snapshot, assignment, period)
-            if not any(
+            if room_id in self._snapshot.shared_room_ids
+            or not any(
                 _overlaps(interval, new_interval)
                 for other, interval in self._occupancy[(ROOM, room_id, period.school_date)].items()
                 if other != lesson.lesson_id

@@ -85,7 +85,8 @@ def class_travel_applies(snapshot: PlanningSnapshot) -> bool:
     """
     if not snapshot.room_building:
         return False
-    if snapshot.school_rules.has_places or snapshot.shared_room_ids:
+    rules = snapshot.school_rules
+    if snapshot.shared_room_ids or (rules is not None and rules.has_places):
         return True
     home = set(snapshot.class_building_ids.values())
     return any(

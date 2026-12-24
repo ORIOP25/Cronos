@@ -214,9 +214,11 @@ class _HintCapacity:
 def _group_rooms(
     snapshot: PlanningSnapshot | None, assignment, rows: Iterable[Period]
 ) -> frozenset[int]:
+    """Rooms that bound the group, none when a shared room of a place serves it."""
     if snapshot is None:
         return assignment.eligible_room_ids
-    return frozenset().union(*(rooms_for(snapshot, assignment, period) for period in rows))
+    rooms = frozenset().union(*(rooms_for(snapshot, assignment, period) for period in rows))
+    return frozenset() if rooms & snapshot.shared_room_ids else rooms
 
 
 def _partial_assignment_hint(
@@ -466,9 +468,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             for class_id in assignment.class_ids:
                 load_terms[("class", class_id, week)].append(duration * q[key])
                 class_window_dates[(class_id, week)].update(row.school_date for row in rows)
-            room_set_terms[(_group_rooms(snapshot, assignment, rows), week)].append(
-                duration * q[key]
-            )
+            if group_rooms := _group_rooms(snapshot, assignment, rows):
+                room_set_terms[(group_rooms, week)].append(duration * q[key])
         if snapshot is not None:
             _add_block_week_caps(model, snapshot, assignment, groups, q)
         keys = sorted((assignment.assignment_id, week, duration) for week, duration in groups)
