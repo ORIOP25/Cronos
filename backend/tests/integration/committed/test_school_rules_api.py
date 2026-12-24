@@ -1270,6 +1270,30 @@ async def test_class_order_rules_are_previewed_and_created(async_client, db_sess
         assert created.json()["sentence"] == preview.json()["sentence"]
 
 
+async def test_a_class_order_with_another_school_is_not_found(async_client, db_session):
+    seed, headers = await _school(db_session, "class_order_a")
+    other, _headers = await _school(db_session, "class_order_b")
+    second, _assignment, _link = await add_class_sharing_subject(
+        db_session, seed, name="B", module_minutes=300
+    )
+    await db_session.commit()
+    teacher = ("teacher", seed.assignment.teacher_id)
+    classes = (("class", seed.class_.id), ("class", second.id))
+
+    for targets in (
+        (("teacher", other.assignment.teacher_id), *classes),
+        (teacher, classes[0], ("class", other.class_.id)),
+    ):
+        for kind, params in (
+            ("BALANCE_CLASSES", {"max_difference_minutes": 60}),
+            ("PRIORITY_CLASSES", {}),
+        ):
+            body = _payload(*targets, kind=kind, strength="PREFERENCE", params=params)
+            for url in (API, f"{API}/preview"):
+                response = await async_client.post(url, headers=headers, json=body)
+                assert response.status_code == 404, (kind, targets, response.text)
+
+
 async def test_a_class_order_needs_a_teacher_of_every_class(async_client, db_session):
     seed, headers = await _school(db_session, "class_order_link")
     other, _assignment, link = await add_class_sharing_subject(

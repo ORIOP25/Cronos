@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import app.scheduler.infrastructure.recovery_construction as recovery_construction
+import app.scheduler.infrastructure.constructive as constructive
 import app.scheduler.infrastructure.search as search_module
 from app.scheduler.composition import repair_published_schedule
 from app.scheduler.domain.calendar import normalize_period
@@ -94,14 +94,14 @@ def test_joint_recovery_weekly_score_ignores_a_different_lesson_in_each_class(mo
     levels["weekly_stability"] = 4
     selected_weights = PriorityWeights(levels)
     captured = {}
-    original_select = recovery_construction._select_period
+    original_select = constructive._select_period
 
     def capture_scores(options, *, deadline, scores=None, fill_admitted=False):
         if not captured and 3 in {row.assignment_id for row, _rooms in options}:
             captured.update(scores or {})
         return original_select(options, deadline=deadline, scores=scores)
 
-    monkeypatch.setattr(recovery_construction, "_select_period", capture_scores)
+    monkeypatch.setattr(constructive, "_select_period", capture_scores)
 
     candidate = construct_recovery(
         target,
@@ -132,14 +132,14 @@ def test_recovery_weekly_reference_is_the_empty_previous_teaching_day_not_an_old
     levels["weekly_stability"] = 4
     selected_weights = PriorityWeights(levels)
     captured = {}
-    original_select = recovery_construction._select_period
+    original_select = constructive._select_period
 
     def capture_scores(options, *, deadline, scores=None, fill_admitted=False):
         if not captured and 1 in {row.assignment_id for row, _rooms in options}:
             captured.update(scores or {})
         return original_select(options, deadline=deadline, scores=scores)
 
-    monkeypatch.setattr(recovery_construction, "_select_period", capture_scores)
+    monkeypatch.setattr(constructive, "_select_period", capture_scores)
 
     candidate = construct_recovery(
         target,

@@ -73,6 +73,7 @@ from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value,
     class_day_gap_refused,
     complete_chains,
+    give_way_to_later_lessons,
     keep_every_hour,
     walk_again,
 )
@@ -1044,7 +1045,42 @@ class _RecoveryPass:
             options = self.weighted_options(options, period, scores)
         if self.teacher_weeks is not None:
             options.sort(key=lambda item: not self.wants(item[0], period))
+        options = give_way_to_later_lessons(
+            self.snapshot,
+            self.class_turns,
+            options,
+            period,
+            scores=scores,
+            wants=self.wants,
+            day_periods=self.periods_by_date[period.school_date],
+            eligible_at=lambda later: self.options_by_period.get(later, ()),
+            rooms_at=self.later_rooms,
+            left=self.remaining,
+            day_buildings=self.teacher_day_buildings,
+        )
         return options, scores
+
+    def later_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
+        """Rooms where the pass would teach a later period now, leaving no trace in it."""
+        if self.remaining[assignment.assignment_id] <= 0 or not self.ready(
+            assignment.assignment_id, period
+        ):
+            return ()
+        held_back, refused = set(self.held_back), self._ledger.refused
+        rooms = self.free_rooms(assignment, period)
+        if rooms and not (
+            self.admits_class_days(assignment, period)
+            and (
+                not self.strict
+                or self._ledger.allows(assignment, period, evitar_kinds=self.evitar_kinds)
+            )
+        ):
+            rooms = ()
+        if rooms and self.weights is not None:
+            option = self.weighted_option(assignment, rooms, period, {})
+            rooms = option[1][1] if option is not None else ()
+        self.held_back, self._ledger.refused = held_back, refused
+        return rooms
 
     def weighted_options(self, options, period, scores):
         weighted = []

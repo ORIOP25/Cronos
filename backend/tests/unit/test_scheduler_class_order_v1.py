@@ -34,6 +34,7 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     TargetKind,
 )
+from app.scheduler.domain.serialization import candidate_digest
 from app.scheduler.infrastructure import annual_model, constructive, recovery_construction
 from app.scheduler.infrastructure.annual_model import (
     _add_quota_variables,
@@ -41,6 +42,7 @@ from app.scheduler.infrastructure.annual_model import (
     plan_annual_quotas,
 )
 from app.scheduler.infrastructure.construction_support import (
+    give_way_to_later_lessons,
     keep_every_hour,
     more_hours_than_places,
 )
@@ -322,10 +324,6 @@ def test_two_buildings_keep_every_hour(build, kind) -> None:
     assert _placed(candidate) >= _placed(build(snapshot, periods))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The order acts inside one period; buildings with other hours never share one.",
-)
 @ROUTES
 def test_balance_across_two_buildings(build) -> None:
     # Class 2 is in building 2 (08:30...), class 1 in building 1 (09:00...); the
@@ -339,6 +337,183 @@ def test_balance_across_two_buildings(build) -> None:
     spreads = _spread_while_both_have_hours(ruled, candidate, (1, 2))
     assert spreads and max(spreads) <= 120
     assert _placed(candidate) >= _placed(plain)
+
+
+@ROUTES
+@pytest.mark.parametrize("first", [1, 2])
+def test_priority_across_two_buildings(build, first) -> None:
+    snapshot, periods = _school({1: [(SHARED, 60)], 2: [(SHARED, 60)]}, None, weeks=5)
+    if first == 2:
+        # Without its 08:30 lesson class 2 is no longer the first of the day by itself.
+        closed = tuple(
+            Unavailability(UnavailableResource.CLASS, 2, row)
+            for row in periods
+            if row.building_id == 2 and (row.start_local.hour, row.start_local.minute) == (8, 30)
+        )
+        snapshot = replace(snapshot, unavailable=(*snapshot.unavailable, *closed))
+    ruled = _with(snapshot, periods, _priority((first,)))
+
+    candidate = build(ruled, periods)
+    plain = build(snapshot, periods)
+
+    def early(snap, built) -> int:
+        return sum(week[first] for _key, week in sorted(_by_week(snap, built).items())[:2])
+
+    assert early(ruled, candidate) > early(snapshot, plain)
+    assert _placed(candidate) >= _placed(plain)
+
+
+def _two_building_school(seed: int):
+    random_ = random.Random(seed)
+    weeks = 2
+    classes = (1, 2, 3)[: random_.randint(2, 3)]
+    hours = {
+        class_id: [(SHARED, random_.randint(8, 16) * weeks)]
+        + ([(OWN, random_.randint(4, 12) * weeks)] if random_.random() < 0.5 else [])
+        for class_id in classes
+    }
+    snapshot, periods = _school(hours, None, weeks=weeks)
+    if random_.random() < 0.5:
+        closed = random_.choice(classes)
+        snapshot = _only_on(snapshot, periods, closed, set(random_.sample(range(5), 3)))
+    if random_.random() < 0.5:
+        rule = _balance(classes, random_.choice((0, 60, 180)))
+    else:
+        rule = _priority((random_.choice(classes),))
+    return snapshot, periods, rule
+
+
+@ROUTES
+@WEIGHTS
+def test_random_two_building_schools_that_fit_never_lose_minutes(build, weights) -> None:
+    lost = {}
+    for seed in range(20):
+        snapshot, periods, rule = _two_building_school(seed)
+        ruled_snapshot = _with(snapshot, periods, rule)
+        plain = _placed(build(snapshot, periods, weights))
+        ruled = _placed(build(ruled_snapshot, periods, weights))
+        if ruled < plain and not more_hours_than_places(ruled_snapshot, periods):
+            lost[seed] = (ruled, plain)
+
+    assert not lost, lost
+
+
+# Digests of the parent commit: a school without an order gets the same timetable.
+NO_ORDER_DIGESTS = {
+    "unweighted-constructive": ("0b7d3619d8a28291", "9b149e6327cbf069", "e182d4892c32e33b"),
+    "unweighted-recovery": ("08072e948d497bac", "94b2be12bee1633a", "e182d4892c32e33b"),
+    "weighted-constructive": ("045b27e6f051de02", "6a0a1e1cf96c972e", "795dff37eb593069"),
+    "weighted-recovery": ("de2698d8bf2ad347", "c82d14b5b099d541", "b562eaea0e3a2a88"),
+}
+
+
+@ROUTES
+@WEIGHTS
+def test_without_an_order_the_timetable_is_the_same(build, weights, request) -> None:
+    digests = tuple(
+        candidate_digest(build(*_two_building_school(seed)[:2], weights))[:16] for seed in range(3)
+    )
+
+    assert digests == NO_ORDER_DIGESTS[request.node.callspec.id]
+
+
+def _option_pass(build, snapshot, periods):
+    """One strict unweighted pass, ready to list the options of a period."""
+    arguments = dict(should_cancel=None, weights=None, strict=True, fill=False)
+    if build is _constructive:
+        pass_ = constructive._ConstructionPass(
+            snapshot, periods, deadline=None, weekly_reference=None, **arguments
+        )
+        assert pass_.prepare_options()
+        pass_.initialize_presence()
+        pass_.walk_options = pass_.options_by_period
+    else:
+        pass_ = recovery_construction._RecoveryPass(
+            snapshot, periods, deadline=monotonic() + 60, **arguments
+        )
+        assert pass_.prepare_eligible()
+        pass_.initialize_options()
+    return pass_
+
+
+def _at(periods, building: int, hour: int, minute: int):
+    return next(
+        row
+        for row in periods
+        if row.school_date == MONDAY
+        and row.building_id == building
+        and (row.start_local.hour, row.start_local.minute) == (hour, minute)
+    )
+
+
+def _offered(pass_, period) -> set[int]:
+    return {row.assignment_id for row, _rooms in pass_.period_options(period)[0]}
+
+
+@ROUTES
+def test_a_lesson_gives_way_to_a_better_class_that_starts_later(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)], 2: [(SHARED, 20)]}, None, weeks=2)
+    pass_ = _option_pass(build, _with(snapshot, periods, _priority((1,))), periods)
+
+    # 08:30 in building 2 would cost the 09:00 lesson of the priority class.
+    assert 200 + SHARED not in _offered(pass_, _at(periods, 2, 8, 30))
+    assert 100 + SHARED in _offered(pass_, _at(periods, 1, 9, 0))
+
+
+@ROUTES
+def test_a_wanted_lesson_does_not_give_way(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)], 2: [(SHARED, 20)]}, None, weeks=2)
+    pass_ = _option_pass(build, _with(snapshot, periods, _priority((1,))), periods)
+    pass_.wants = lambda assignment, _period: assignment.assignment_id == 200 + SHARED
+
+    assert 200 + SHARED in _offered(pass_, _at(periods, 2, 8, 30))
+
+
+def test_a_necessary_lesson_does_not_give_way() -> None:
+    snapshot, periods = _school({1: [(SHARED, 4)], 2: [(SHARED, 4)]}, None, weeks=1)
+    ruled = _with(snapshot, periods, _priority((1,)))
+    first, second = ruled.assignments
+    period, later = _at(periods, 2, 8, 30), _at(periods, 1, 9, 0)
+
+    def offered(necessary: bool) -> list:
+        return give_way_to_later_lessons(
+            ruled,
+            ClassTurns.of(ruled.school_rules),
+            [(second, (302,))],
+            period,
+            scores={(second.assignment_id, 302): (necessary, 0, 0)},
+            wants=lambda *_: False,
+            day_periods=(period, later),
+            eligible_at=lambda _period: (first,),
+            rooms_at=lambda *_: (301,),
+            left={first.assignment_id: 240},
+            day_buildings={},
+        )
+
+    assert offered(False) == []
+    assert offered(True) == [(second, (302,))]
+
+
+@ROUTES
+@pytest.mark.parametrize("why", ["class taken", "no room", "second gap"])
+def test_a_better_class_that_cannot_be_taught_later_takes_nothing(build, why) -> None:
+    snapshot, periods = _school({1: [(SHARED, 20), (OWN, 20)], 2: [(SHARED, 20)]}, None, weeks=2)
+    pass_ = _option_pass(build, _with(snapshot, periods, _priority((1,))), periods)
+    rows = pass_.assignments
+    if why == "class taken":
+        pass_.occupy(rows[100 + OWN], _at(periods, 1, 9, 0), 301, OWN)
+    elif why == "no room":
+        name = "open_rooms" if build is _constructive else "free_rooms"
+        free = getattr(pass_, name)
+        setattr(
+            pass_,
+            name,
+            lambda row, *rest: () if row.assignment_id == 100 + SHARED else free(row, *rest),
+        )
+    else:
+        pass_.admits_class_days = lambda row, *_: row.assignment_id != 100 + SHARED
+
+    assert 200 + SHARED in _offered(pass_, _at(periods, 2, 8, 30))
 
 
 def test_a_rule_counts_only_on_its_days() -> None:

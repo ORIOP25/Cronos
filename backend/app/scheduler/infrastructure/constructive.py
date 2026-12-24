@@ -118,6 +118,7 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
     complete_chains,
+    give_way_to_later_lessons,
     keep_every_hour,
     walk_again,
 )
@@ -1569,7 +1570,41 @@ class _ConstructionPass:
             self.sort_weighted_options(options, scores)
         if self.teacher_weeks is not None:
             options.sort(key=lambda row: not self.wants(row[0], period))
+        options = give_way_to_later_lessons(
+            self.snapshot,
+            self.class_turns,
+            options,
+            period,
+            scores=scores,
+            wants=self.wants,
+            day_periods=self.periods_by_date[period.school_date],
+            eligible_at=lambda later: self.walk_options.get(later, ()),
+            rooms_at=self.later_rooms,
+            left=self.remaining,
+            day_buildings=self.teacher_day_buildings,
+        )
         return options, scores
+
+    def later_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
+        """Rooms where the pass would teach a later period now, leaving no trace in it."""
+        if (
+            self.remaining[assignment.assignment_id] <= 0
+            or not self.ready(assignment.assignment_id, period)
+            or not self.admits_class_days(assignment, period)
+        ):
+            return ()
+        held_back, refused = set(self.held_back), self._ledger.refused
+        rooms = self.rooms_for_option(
+            assignment,
+            period,
+            (period.school_date.weekday(), period.start_local, period.end_local),
+        )
+        if rooms and self.presence_run(assignment, period, rooms[0]) is None:
+            rooms = ()
+        if rooms and self.weights is not None:
+            rooms = self.weighted_rooms(assignment, period, rooms, {})
+        self.held_back, self._ledger.refused = held_back, refused
+        return rooms
 
     def place_period(self, period, options, scores):
         # Legacy passes keep the exact legacy call; only partial passes add fairness.

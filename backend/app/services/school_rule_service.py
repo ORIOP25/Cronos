@@ -351,8 +351,8 @@ async def create_rule(
     changed_by_membership_id: int,
 ) -> schemas.SchoolRuleDetail:
     rule = data.to_rule()
-    await _check_engine(db, organization_id, rule)
     await _check_targets(db, organization_id, rule)
+    await _check_engine(db, organization_id, rule)
     row = models.SchoolRule(
         organization_id=organization_id,
         created_by_membership_id=changed_by_membership_id,
@@ -384,8 +384,8 @@ async def replace_rule(
     row = await _row(db, organization_id, rule_id, for_update=True)
     old = school_rule_from_row(row)
     new = replace(data.to_rule(), id=rule_id)
-    await _check_engine(db, organization_id, new)
     await _check_targets(db, organization_id, new, old)
+    await _check_engine(db, organization_id, new)
     # Delete the old targets first: the unit of work would insert a kept one before.
     row.targets.clear()
     await db.flush()
@@ -809,8 +809,8 @@ async def preview_rule(
         else school_rule_from_row(await _row(db, organization_id, data.rule_id))
     )
     candidate = replace(data.to_rule(), id=data.rule_id)
-    await _check_engine(db, organization_id, candidate)
     await _check_targets(db, organization_id, candidate, existing)
+    await _check_engine(db, organization_id, candidate)
     # An off rule is shown as if it were on: that is what the school wants to know.
     active = replace(candidate, status=RuleStatus.ACTIVE)
     others = [

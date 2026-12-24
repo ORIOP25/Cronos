@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from app.scheduler.domain.availability_priority import (
     CLASS,
@@ -27,6 +27,7 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import concentration_chains
 from app.scheduler.domain.capacity import canonical_periods, eligible_periods, residual_minutes
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
@@ -36,6 +37,7 @@ from app.scheduler.domain.teacher_presence import (
     presence_minutes_fit,
     teacher_day_complies,
 )
+from app.scheduler.domain.travel import option_building
 
 
 def _scarcity(
@@ -166,6 +168,82 @@ def keep_every_hour(
     other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
     plans = [row for row in (plan, other) if row is not None]
     return min(plans, key=short, default=None)
+
+
+def give_way_to_later_lessons(
+    snapshot: PlanningSnapshot,
+    turns: ClassTurns | None,
+    options: list[tuple[Assignment, tuple[int, ...]]],
+    period: Period,
+    *,
+    scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
+    wants: Callable[[Assignment, Period], bool],
+    day_periods: Sequence[Period],
+    eligible_at: Callable[[Period], Iterable[Assignment]],
+    rooms_at: Callable[[Assignment, Period], Sequence[int]],
+    left: Mapping[int, int],
+    day_buildings: Mapping[tuple, Sequence[tuple[Period, int | None]]],
+) -> list[tuple[Assignment, tuple[int, ...]]]:
+    """W20 between buildings with other hours, where two classes never share a start.
+
+    An option leaves the period when a better class of its teacher could be taught
+    later that day and a lesson now would make that impossible: the two overlap, or
+    the travel time does not fit between their buildings. A necessary or wanted
+    option stays. ``rooms_at`` is the pass's own answer to "can this be taught".
+
+    A teacher changes building once a day. When the lesson would have to leave the
+    building the teacher already taught in that day, the other class is judged with
+    all the minutes it would then get there: it cannot be undone later.
+    """
+    if turns is None:
+        return options
+    day, minutes = period.school_date, period.duration_minutes
+    reach = period.end_utc + timedelta(minutes=snapshot.travel_minutes)
+    clashing = [row for row in day_periods if period.start_utc < row.start_utc < reach]
+
+    def minutes_from(other: Assignment, first: Period) -> int:
+        """Minutes ``other`` could get from ``first`` on, in the building of ``first``."""
+        total = sum(
+            row.duration_minutes
+            for row in day_periods
+            if row.start_utc >= first.start_utc
+            and row.building_id == first.building_id
+            and other in eligible_at(row)
+        )
+        return min(total, left[other.assignment_id])
+
+    def gives_way(assignment: Assignment, rooms: tuple[int, ...]) -> bool:
+        teacher = assignment.teacher_id
+        if not clashing or not turns.in_force(teacher, day) or wants(assignment, period):
+            return False
+        if scores is not None and scores[(assignment.assignment_id, rooms[0])][0]:
+            return False
+        rank = turns.rank(teacher, assignment.class_ids, day, minutes)
+        here = option_building(snapshot, assignment, rooms[0], period)
+        taught = day_buildings.get(("teacher", teacher, day), ())
+        settled = any(building == here for _period, building in taught)
+        for later in clashing:
+            for other in eligible_at(later):
+                if (
+                    other.teacher_id != teacher
+                    or turns.rank(teacher, other.class_ids, day, minutes) >= rank
+                ):
+                    continue
+                found = rooms_at(other, later)
+                if not found:
+                    continue
+                moves = option_building(snapshot, other, found[0], later) != here
+                if not (moves or period.overlaps(later)):
+                    continue
+                if not (moves and settled) or (
+                    turns.rank(teacher, other.class_ids, day, minutes_from(other, later)) < rank
+                ):
+                    return True
+        return False
+
+    return [
+        (assignment, rooms) for assignment, rooms in options if not gives_way(assignment, rooms)
+    ]
 
 
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:
