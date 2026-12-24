@@ -16,15 +16,19 @@ from types import SimpleNamespace
 import pytest
 from ortools.sat.python import cp_model
 
+from app.scheduler.domain.block_shape import AssignmentShape, BlockRules
 from app.scheduler.domain.candidate import (
+    Assignment,
     CandidateSchedule,
     SchedulingStrategy,
+    TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import CRITERION_KEYS, PriorityWeights
+from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules, ClassOrder, SchoolRuleSet
 from app.scheduler.domain.school_rules import (
@@ -44,7 +48,7 @@ from app.scheduler.infrastructure.annual_model import (
 from app.scheduler.infrastructure.construction_support import (
     give_way_to_later_lessons,
     keep_every_hour,
-    more_hours_than_places,
+    over_capacity,
 )
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
@@ -53,6 +57,7 @@ from tests.unit.test_scheduler_class_hours_construction_v1 import (
     MONDAY,
     OWN,
     SHARED,
+    STARTS,
     TZ,
     _school,
 )
@@ -256,7 +261,7 @@ def test_random_schools_that_fit_never_lose_minutes(build, weights) -> None:
         plain = _placed(build(snapshot, periods, weights))
         ruled = _placed(build(ruled_snapshot, periods, weights))
         # A school with more hours than places is built once: only validity holds there.
-        if ruled < plain and not more_hours_than_places(ruled_snapshot, periods):
+        if ruled < plain and not over_capacity(ruled_snapshot, periods):
             lost[seed] = (ruled, plain)
 
     assert not lost, lost
@@ -392,7 +397,7 @@ def test_random_two_building_schools_that_fit_never_lose_minutes(build, weights)
         ruled_snapshot = _with(snapshot, periods, rule)
         plain = _placed(build(snapshot, periods, weights))
         ruled = _placed(build(ruled_snapshot, periods, weights))
-        if ruled < plain and not more_hours_than_places(ruled_snapshot, periods):
+        if ruled < plain and not over_capacity(ruled_snapshot, periods):
             lost[seed] = (ruled, plain)
 
     assert not lost, lost
@@ -598,7 +603,7 @@ def test_rank_matches_a_recount_from_the_lessons(seed) -> None:
                 0,
                 after[class_id]
                 - min(value for other, value in after.items() if other != class_id)
-                - order.max_difference_minutes,
+                - max(order.max_difference_minutes, minutes),
             )
             for class_id in class_ids
             if class_id in after
@@ -608,8 +613,11 @@ def test_rank_matches_a_recount_from_the_lessons(seed) -> None:
     assert turns.rank(1, class_ids, day, minutes) == (above, behind)
 
 
-def _excess_of(snapshot, rules, distribution) -> int:
-    """The domain measure on a quota plan: one synthetic lesson per weekly quota."""
+def _excess_of(snapshot, rules, distribution, *, weighted: bool = False) -> int:
+    """The domain measure on a quota plan: one synthetic lesson per weekly quota.
+
+    ``weighted`` counts an earlier week more, as the annual stage does.
+    """
     turns = ClassTurns.of(rules)
     for lesson in snapshot.protected_lessons:
         row = snapshot.assignment_for(lesson.assignment_id)
@@ -619,7 +627,13 @@ def _excess_of(snapshot, rules, distribution) -> int:
         row = snapshot.assignment_for(identity)
         day = MONDAY + timedelta(weeks=week)
         turns.add(row.teacher_id, row.class_ids, day, duration * count)
-    return sum(turns.excess().values())
+    if not weighted:
+        return sum(turns.excess().values())
+    weeks = max(week for _identity, week, _duration in distribution.counts) + 1
+    return sum(
+        (weeks - (iso[1] - iso_week_of(MONDAY)[1])) * minutes
+        for (_rule, iso), minutes in turns.excess().items()
+    )
 
 
 def test_the_annual_plan_shares_the_weeks_without_a_later_end_or_more_waste() -> None:
@@ -690,7 +704,7 @@ def test_the_annual_cost_is_the_domain_measure(seed) -> None:
 
     cost, distribution = _solved(*_order_model(ruled, periods))
 
-    assert cost == _excess_of(ruled, ruled.school_rules, distribution)
+    assert cost == _excess_of(ruled, ruled.school_rules, distribution, weighted=True)
 
 
 def test_the_annual_cost_counts_the_protected_lessons() -> None:
@@ -705,7 +719,7 @@ def test_the_annual_cost_counts_the_protected_lessons() -> None:
 
     cost, distribution = _solved(*_order_model(ruled, periods))
 
-    assert cost == _excess_of(ruled, ruled.school_rules, distribution)
+    assert cost == _excess_of(ruled, ruled.school_rules, distribution, weighted=True)
 
 
 # The teacher has 39 starts that week, 8 on Thursday: 31 lessons fit outside it.
@@ -814,3 +828,144 @@ def test_a_joint_lesson_of_the_teacher_counts_each_of_its_classes() -> None:
     ruled = _with(snapshot, periods, _balance((1, 4, 5)))
 
     assert [row.class_ids for row in ruled.school_rules.class_orders] == [(1, 4)]
+
+
+def _first_week(snapshot, candidate) -> dict[int, int]:
+    return dict(min(_by_week(snapshot, candidate).items())[1])
+
+
+@ROUTES
+def test_a_difference_below_one_lesson_does_not_put_its_classes_last(build) -> None:
+    hours = {class_id: [(SHARED, 20)] for class_id in (1, 3, 4)}
+    snapshot, periods = _school(hours, None, weeks=3)
+    ruled = _with(snapshot, periods, _balance((3, 4), 0))
+
+    candidate = build(ruled, periods)
+
+    assert _first_week(ruled, candidate) == _first_week(snapshot, build(snapshot, periods))
+
+
+def test_a_class_without_hours_left_does_not_hold_the_others_back() -> None:
+    snapshot, periods = _school({1: [(SHARED, 4)], 3: [(SHARED, 4)]}, None, weeks=2)
+    joint = replace(snapshot.assignments[1], class_ids=(3, 4))
+    rows = (snapshot.assignments[0], joint)
+    remaining = {100 + SHARED: 240, 300 + SHARED: 240}
+    order = ClassOrder(SHARED, (1, 3), (MONDAY,), 60)
+    turns = ClassTurns.of(SchoolRuleSet.of((), class_orders=(order,)), rows, remaining)
+    turns.add(SHARED, (1,), MONDAY, 120)
+
+    assert turns.rank(SHARED, (1,), MONDAY, 60) == (120, 0)
+    remaining[300 + SHARED] = 0
+    assert turns.rank(SHARED, (1,), MONDAY, 60) == (0, 0)
+    # An update can take a lesson back, and then the class counts again.
+    remaining[300 + SHARED] = 60
+    assert turns.rank(SHARED, (1,), MONDAY, 60) == (120, 0)
+
+
+@ROUTES
+def test_the_classes_left_are_not_held_back_after_one_ends(build) -> None:
+    hours = {1: [(SHARED, 60)], 3: [(SHARED, 8)], 4: [(SHARED, 60)]}
+    snapshot, periods = _school(hours, None, weeks=5)
+    ruled = _with(snapshot, periods, _balance((1, 3)))
+
+    weeks = sorted(_by_week(ruled, build(ruled, periods)).items())
+
+    # Class 3 ends in week 2; class 1 then grows past it instead of waiting for class 4.
+    second = weeks[1][1]
+    assert weeks[0][1][3] + second[3] == 8 * 60
+    assert second[1] >= 10 * 60
+
+
+@ROUTES
+@pytest.mark.parametrize("kind", ["priority", "balance"])
+def test_buildings_with_the_same_hours_and_no_travel(build, kind, monkeypatch) -> None:
+    monkeypatch.setitem(STARTS, 2, STARTS[1])
+    snapshot, periods = _school({1: [(SHARED, 60)], 2: [(SHARED, 60)]}, None, weeks=5)
+    snapshot = replace(snapshot, travel_minutes=0)
+    rule = _priority((2,)) if kind == "priority" else _balance((1, 2), 120)
+    ruled = _with(snapshot, periods, rule)
+
+    candidate = build(ruled, periods)
+    plain = build(snapshot, periods)
+
+    if kind == "priority":
+
+        def early(snap, built) -> int:
+            return sum(week[2] for _key, week in sorted(_by_week(snap, built).items())[:2])
+
+        assert early(ruled, candidate) > early(snapshot, plain)
+    else:
+        spreads = _spread_while_both_have_hours(ruled, candidate, (1, 2))
+        assert spreads and max(spreads) <= 120
+    assert _placed(candidate) >= _placed(plain)
+
+
+@pytest.mark.parametrize("priority", [False, True], ids=["balance", "balance-and-priority"])
+def test_the_annual_plan_shares_the_first_weeks_of_unequal_totals(priority) -> None:
+    snapshot, periods = _school({1: [(SHARED, 60)], 3: [(SHARED, 30)]}, None, weeks=4)
+    rules = [_balance((1, 3), 60)] + ([_priority((1,), identity=2)] if priority else [])
+    plan = plan_annual_quotas(_with(snapshot, periods, *rules), periods, time_limit_seconds=30.0)
+
+    weeks: dict = defaultdict(lambda: defaultdict(int))
+    for (identity, week, duration), count in plan.distribution.counts.items():
+        weeks[week][identity // 100] += duration * count
+    given = 0
+    spreads = []
+    for _week, minutes in sorted(weeks.items()):
+        given += minutes[3]
+        if given >= 30 * 60:
+            break
+        spreads.append(abs(minutes[1] - minutes[3]))
+
+    assert spreads and max(spreads) <= 60
+
+
+@ROUTES
+@pytest.mark.parametrize("seed", [41, 70, 100])
+def test_an_overload_elsewhere_keeps_the_hours_of_the_ordered_teacher(build, seed) -> None:
+    snapshot, periods, rules = _random_school(seed)
+    other = Assignment(577, (5,), 77, 77, frozenset({305}), (ModuleRequirement(577, 1, 60000),))
+    snapshot = replace(
+        snapshot,
+        assignments=(*snapshot.assignments, other),
+        class_building_ids={**snapshot.class_building_ids, 5: 1},
+        room_building={**snapshot.room_building, 305: 1},
+    )
+
+    def mine(school) -> int:
+        lessons = build(school, periods).lessons
+        return sum(row.credit_minutes for row in lessons if row.assignment_id != 577)
+
+    assert mine(_with(snapshot, periods, *rules)) >= mine(snapshot)
+
+
+@ROUTES
+def test_asking_about_a_later_lesson_leaves_the_block_wait_as_it_was(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)], 3: [(SHARED, 20)]}, None, weeks=2)
+    ruled = _with(snapshot, periods, _priority((1,)))
+    shapes = tuple(AssignmentShape(row, concentrated=True) for row in (109, 309))
+    blocks = BlockRules(shapes)
+    ruled = replace(ruled, school_rules=replace(ruled.school_rules, block_rules=blocks))
+    pass_ = _option_pass(build, ruled, periods)
+    pass_.hold_order = True
+    pass_.last_eligible = {row: periods[-1].start_utc for row in (109, 309)}
+    later = max(pass_.block_gate.earlier, key=lambda row: len(pass_.block_gate.earlier[row]))
+
+    rooms = pass_.later_rooms(pass_.assignments[later], _at(periods, 1, 9, 0))
+
+    assert rooms == ()
+    assert pass_.block_gate.waited == set()
+
+
+def test_an_update_refuses_a_later_lesson_that_breaks_the_presence_minimum() -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)]}, None, weeks=1)
+    snapshot = replace(snapshot, teacher_presence=(TeacherPresenceRule(SHARED, True, 120, 60),))
+    pass_ = _option_pass(_recovery, _with(snapshot, periods, _priority((1,))), periods)
+    row = pass_.assignments[100 + SHARED]
+
+    # The last lesson of the day cannot reach two hours of presence.
+    assert pass_.later_rooms(row, _at(periods, 1, 17, 10)) == ()
+    assert pass_.later_rooms(row, _at(periods, 1, 9, 0))
+    assert pass_.remaining[row.assignment_id] == 20 * 60
+    assert not any(pass_.selections.values())
+    assert not any(pass_.teacher_day_buildings.values())

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
@@ -12,6 +13,8 @@ from app.scheduler.domain.availability_priority import (
     RESOURCE_KINDS,
     TEACHER,
     AvailabilityLedger,
+    ResourceKey,
+    resource_keys,
 )
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
@@ -109,11 +112,11 @@ def complete_chains(
     return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
 
 
-def more_hours_than_places(snapshot: PlanningSnapshot, periods: tuple[Period, ...]) -> bool:
-    """True when some resource has more hours left than the whole calendar can hold."""
+def over_capacity(
+    snapshot: PlanningSnapshot, periods: tuple[Period, ...]
+) -> frozenset[ResourceKey]:
+    """The teachers and classes with more hours left than the whole calendar can hold."""
     canonical = canonical_periods(periods)
-    if not canonical:
-        return False
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     remaining = {
         identity: residual_minutes(snapshot, identity)
@@ -132,7 +135,21 @@ def more_hours_than_places(snapshot: PlanningSnapshot, periods: tuple[Period, ..
             (assignments[row.assignment_id], row.period) for row in snapshot.protected_lessons
         ),
     )
-    return ledger.cannot_finish(canonical[0])
+    return ledger.over_capacity()
+
+
+@contextmanager
+def leaving_no_trace(construction) -> Iterator[None]:
+    """Ask a pass about a later lesson without changing what it has noted."""
+    gate = construction.block_gate
+    held_back, refused = set(construction.held_back), construction._ledger.refused
+    waited = None if gate is None else set(gate.waited)
+    try:
+        yield
+    finally:
+        construction.held_back, construction._ledger.refused = held_back, refused
+        if gate is not None:
+            gate.waited = waited
 
 
 def keep_every_hour(
@@ -144,9 +161,10 @@ def keep_every_hour(
     """W20: a class order does not cost an hour that the calendar could hold.
 
     The order chooses inside one period and cannot see what a class will lack later.
-    When the ordered plan is not complete, the plan without the order is also built,
-    and kept only if it leaves fewer minutes unplaced. A school with more hours than
-    places cannot be completed by either, so there the ordered plan stands.
+    When an ordered teacher has hours unplaced that the calendar could hold, the plan
+    without the order is also built, and kept only if it leaves fewer minutes unplaced.
+    Hours of a teacher or class with more hours than places do not count: no plan
+    holds them all.
     """
     plan = build(snapshot)
     rules = snapshot.school_rules
@@ -161,9 +179,18 @@ def keep_every_hour(
             if not snapshot.teacher_is_inactive(assignments[row.assignment_id].teacher_id)
         )
 
-    if plan is not None and not short(plan):
-        return plan
-    if more_hours_than_places(snapshot, periods):
+    full = over_capacity(snapshot, periods)
+
+    def could_help(candidate: CandidateSchedule) -> bool:
+        ordered = {row.teacher_id for row in rules.class_orders}
+        return any(
+            row.teacher_id in ordered
+            and not snapshot.teacher_is_inactive(row.teacher_id)
+            and full.isdisjoint(resource_keys(row))
+            for row in (assignments[one.assignment_id] for one in candidate.unplaced)
+        )
+
+    if not (could_help(plan) if plan is not None else not full):
         return plan
     other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
     plans = [row for row in (plan, other) if row is not None]
@@ -199,7 +226,14 @@ def give_way_to_later_lessons(
         return options
     day, minutes = period.school_date, period.duration_minutes
     reach = period.end_utc + timedelta(minutes=snapshot.travel_minutes)
-    clashing = [row for row in day_periods if period.start_utc < row.start_utc < reach]
+    # The walk goes through the periods in order. With the same hours in two buildings,
+    # the other building's period at this start is still ahead of this one.
+    clashing = [
+        row
+        for row in (day_periods[day_periods.index(period) + 1 :] if period in day_periods else ())
+        if row.start_utc < reach
+        and (row.start_utc > period.start_utc or row.building_id != period.building_id)
+    ]
 
     def minutes_from(other: Assignment, first: Period) -> int:
         """Minutes ``other`` could get from ``first`` on, in the building of ``first``."""
@@ -236,7 +270,8 @@ def give_way_to_later_lessons(
                 if not (moves or period.overlaps(later)):
                     continue
                 if not (moves and settled) or (
-                    turns.rank(teacher, other.class_ids, day, minutes_from(other, later)) < rank
+                    turns.rank(teacher, other.class_ids, day, minutes_from(other, later), minutes)
+                    < rank
                 ):
                     return True
         return False

@@ -7,15 +7,27 @@ These rules only order choices: they never refuse a lesson.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 
+from app.scheduler.domain.candidate import Assignment
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassOrder, SchoolRuleSet
 
 
 class ClassTurns:
-    def __init__(self, orders: Sequence[ClassOrder]) -> None:
+    def __init__(
+        self,
+        orders: Sequence[ClassOrder],
+        assignments: Iterable[Assignment] = (),
+        remaining: Mapping[int, int] | None = None,
+    ) -> None:
+        """``remaining`` is read live: a balance compares only the classes with hours left."""
+        self._remaining = remaining or {}
+        self._taught: dict[tuple[int, int], list[int]] = {}
+        for row in assignments if remaining is not None else ():
+            for class_id in row.class_ids:
+                self._taught.setdefault((row.teacher_id, class_id), []).append(row.assignment_id)
         self.balances = tuple(row for row in orders if row.max_difference_minutes is not None)
         self._priorities: dict[tuple[int, date], set[int]] = {}
         for row in orders:
@@ -30,9 +42,20 @@ class ClassTurns:
         self._used: list[Counter[tuple[int, tuple[int, int]]]] = [Counter() for _ in self.balances]
 
     @classmethod
-    def of(cls, rules: SchoolRuleSet | None) -> ClassTurns | None:
+    def of(
+        cls,
+        rules: SchoolRuleSet | None,
+        assignments: Iterable[Assignment] = (),
+        remaining: Mapping[int, int] | None = None,
+    ) -> ClassTurns | None:
         """``None`` without these rules, so a school without them pays nothing."""
-        return cls(rules.class_orders) if rules and rules.class_orders else None
+        if not rules or not rules.class_orders:
+            return None
+        return cls(rules.class_orders, assignments, remaining)
+
+    def _has_hours(self, teacher_id: int, class_id: int) -> bool:
+        rows = self._taught.get((teacher_id, class_id))
+        return rows is None or any(self._remaining.get(row, 0) > 0 for row in rows)
 
     def in_force(self, teacher_id: int, day: date) -> bool:
         return (teacher_id, day) in self._at or (teacher_id, day) in self._priorities
@@ -47,9 +70,18 @@ class ClassTurns:
                     self._used[index][(class_id, week)] += sign * minutes
 
     def rank(
-        self, teacher_id: int, class_ids: Sequence[int], day: date, minutes: int
+        self,
+        teacher_id: int,
+        class_ids: Sequence[int],
+        day: date,
+        minutes: int,
+        lesson: int | None = None,
     ) -> tuple[int, int]:
-        """Lower goes first: ``(minutes above a balance, 1 when behind a priority)``."""
+        """Lower goes first: ``(minutes above a balance, 1 when behind a priority)``.
+
+        ``minutes`` are the minutes given now. A lesson cannot be split, so a difference
+        below one ``lesson`` (by default ``minutes``) counts as one lesson.
+        """
         week = iso_week_of(day)
         above = 0
         for index in self._at.get((teacher_id, day), ()):
@@ -58,11 +90,15 @@ class ClassTurns:
             after = {
                 class_id: used[(class_id, week)] + (minutes if class_id in class_ids else 0)
                 for class_id in rule.class_ids
+                if class_id in class_ids or self._has_hours(teacher_id, class_id)
             }
+            allowed = max(rule.max_difference_minutes, lesson or minutes)
             for class_id in class_ids:
                 if class_id in after:
-                    least = min(value for other, value in after.items() if other != class_id)
-                    above += max(0, after[class_id] - least - rule.max_difference_minutes)
+                    others = (value for other, value in after.items() if other != class_id)
+                    above += max(
+                        0, after[class_id] - min(others, default=after[class_id]) - allowed
+                    )
         first = self._priorities.get((teacher_id, day))
         behind = 1 if first and first.isdisjoint(class_ids) else 0
         return above, behind

@@ -75,6 +75,7 @@ from app.scheduler.infrastructure.construction_support import (
     complete_chains,
     give_way_to_later_lessons,
     keep_every_hour,
+    leaving_no_trace,
     walk_again,
 )
 from app.scheduler.infrastructure.constructive import (
@@ -326,7 +327,9 @@ class _RecoveryPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
-        self.class_turns = ClassTurns.of(snapshot.school_rules)
+        self.class_turns = ClassTurns.of(
+            snapshot.school_rules, snapshot.assignments, self.remaining
+        )
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
         self.last_eligible: dict[int, datetime] = {}
@@ -1066,21 +1069,32 @@ class _RecoveryPass:
             assignment.assignment_id, period
         ):
             return ()
-        held_back, refused = set(self.held_back), self._ledger.refused
-        rooms = self.free_rooms(assignment, period)
-        if rooms and not (
-            self.admits_class_days(assignment, period)
-            and (
-                not self.strict
-                or self._ledger.allows(assignment, period, evitar_kinds=self.evitar_kinds)
-            )
-        ):
-            rooms = ()
-        if rooms and self.weights is not None:
-            option = self.weighted_option(assignment, rooms, period, {})
-            rooms = option[1][1] if option is not None else ()
-        self.held_back, self._ledger.refused = held_back, refused
+        with leaving_no_trace(self):
+            rooms = self.free_rooms(assignment, period)
+            if rooms and not (
+                self.admits_class_days(assignment, period)
+                and (
+                    not self.strict
+                    or self._ledger.allows(assignment, period, evitar_kinds=self.evitar_kinds)
+                )
+            ):
+                rooms = ()
+            if rooms and self.weights is not None:
+                option = self.weighted_option(assignment, rooms, period, {})
+                rooms = option[1][1] if option is not None else ()
+            if rooms and not self.would_book(assignment, period, rooms[0]):
+                rooms = ()
         return rooms
+
+    def would_book(self, assignment: Assignment, period: Period, room: int) -> bool:
+        """Whether ``book`` accepts the lesson now; whatever it retains is undone."""
+        # A scratch history: ``undo`` would also drop a published reference of the slot.
+        history, self.weekly_history = self.weekly_history, WeeklyHistory(self.snapshot)
+        booked = self.book(assignment, period, room)
+        for row in reversed(booked):
+            self.undo(row)
+        self.weekly_history = history
+        return bool(booked)
 
     def weighted_options(self, options, period, scores):
         weighted = []

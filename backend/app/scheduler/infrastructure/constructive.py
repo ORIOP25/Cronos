@@ -120,6 +120,7 @@ from app.scheduler.infrastructure.construction_support import (
     complete_chains,
     give_way_to_later_lessons,
     keep_every_hour,
+    leaving_no_trace,
     walk_again,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -741,7 +742,9 @@ class _ConstructionPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
-        self.class_turns = ClassTurns.of(snapshot.school_rules)
+        self.class_turns = ClassTurns.of(
+            snapshot.school_rules, snapshot.assignments, self.remaining
+        )
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
         # Only these can gain from a later walk, which saves walking for everyone again.
@@ -1593,17 +1596,16 @@ class _ConstructionPass:
             or not self.admits_class_days(assignment, period)
         ):
             return ()
-        held_back, refused = set(self.held_back), self._ledger.refused
-        rooms = self.rooms_for_option(
-            assignment,
-            period,
-            (period.school_date.weekday(), period.start_local, period.end_local),
-        )
-        if rooms and self.presence_run(assignment, period, rooms[0]) is None:
-            rooms = ()
-        if rooms and self.weights is not None:
-            rooms = self.weighted_rooms(assignment, period, rooms, {})
-        self.held_back, self._ledger.refused = held_back, refused
+        with leaving_no_trace(self):
+            rooms = self.rooms_for_option(
+                assignment,
+                period,
+                (period.school_date.weekday(), period.start_local, period.end_local),
+            )
+            if rooms and self.presence_run(assignment, period, rooms[0]) is None:
+                rooms = ()
+            if rooms and self.weights is not None:
+                rooms = self.weighted_rooms(assignment, period, rooms, {})
         return rooms
 
     def place_period(self, period, options, scores):

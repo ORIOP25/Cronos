@@ -352,6 +352,10 @@ class AvailabilityLedger:
             track.demand > track.capacity_from(period.start_utc) for track in self._tracks.values()
         )
 
+    def over_capacity(self) -> frozenset[ResourceKey]:
+        """The resources with more minutes to teach than all their eligible periods hold."""
+        return frozenset(key for key, row in self._tracks.items() if row.demand > row.total)
+
     def pace_signal(self, start: datetime) -> PaceSignal:
         """The tracked resources behind their linear pace from ``start``, and their deficit."""
         tracked = [track for track in self._tracks.values() if track.demand > 0]

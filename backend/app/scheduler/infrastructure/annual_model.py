@@ -540,10 +540,14 @@ def _class_order_cost(
 
     A balance costs its minutes above the allowed difference in each ISO week,
     the same figure as ``domain.class_order.ClassTurns.excess``. A priority is a
-    reward, larger in earlier plan weeks, for the lessons of its classes on the
-    rule's days, so they come early without leaving the rule's period.
+    reward for the lessons of its classes on the rule's days, so they come early
+    without leaving the rule's period. Both weigh an earlier plan week more: the
+    total difference of unequal classes is fixed, so only its weeks can move. As
+    in ``ClassTurns.rank``, one minute of balance beats every priority.
     """
     cost: list[Any] = []
+    balance: list[tuple[int, Any]] = []
+    most_priority = 0
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     for order in snapshot.school_rules.class_orders:
         days = frozenset(order.days)
@@ -559,10 +563,9 @@ def _class_order_cost(
                 duration = periods[0].duration_minutes
                 counted.append((classes, week, iso, duration, part, duration * len(periods)))
         if order.max_difference_minutes is None:
-            cost.extend(
-                -(max_week + 1 - week) * duration * part
-                for _, week, _, duration, part, _ in counted
-            )
+            for _, week, _, duration, part, most in counted:
+                cost.append(-(max_week + 1 - week) * duration * part)
+                most_priority += (max_week + 1 - week) * most
             continue
         given: dict[tuple[tuple[int, int], int], int] = defaultdict(int)
         for lesson in snapshot.protected_lessons:
@@ -591,8 +594,9 @@ def _class_order_cost(
                 model.Add(low <= total)
             above = model.NewIntVar(0, most, f"order_above_{len(model.Proto().variables)}")
             model.Add(above >= high - low - order.max_difference_minutes)
-            cost.append(above)
-    return cost
+            week = min((row[1] for row in counted if row[2] == iso), default=max_week)
+            balance.append((max_week + 1 - week, above))
+    return cost + [(most_priority + 1) * weight * above for weight, above in balance]
 
 
 def _add_module_holds(model, snapshot, demands, q, waste) -> None:
