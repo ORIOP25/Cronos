@@ -377,6 +377,19 @@ def test_a_window_without_a_slot_is_a_pin_nothing_can_place() -> None:
     ]
 
 
+def test_a_rule_for_every_day_skips_the_days_without_a_slot() -> None:
+    periods = (*_hours(MONDAY, NINE, time(11)), *_hours(TUESDAY, NINE))
+    eleven = _rule(start=time(11), end=TWELVE, weekdays=())
+
+    (pin,) = _resolve(eleven, (_assignment(),), periods)
+    named = _resolve(replace(eleven, weekdays=(0, 1)), (_assignment(),), periods)
+    nowhere = _resolve(eleven, (_assignment(),), _hours(MONDAY, NINE))
+
+    assert pin.periods == _hours(MONDAY, time(11))
+    assert [row.periods[0].school_date for row in named] == [MONDAY, TUESDAY]
+    assert len(nowhere) == 1
+
+
 def test_the_pin_uses_the_slots_of_the_class_building() -> None:
     _snapshot_, periods = _marked_only_school()
     assignments = (_assignment(3, class_ids=(10,), teacher_id=201),)

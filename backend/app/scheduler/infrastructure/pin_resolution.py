@@ -32,20 +32,30 @@ def resolve_pins(
     (class_id,) = rule.ids(TargetKind.CLASS)
     # Empty when the rule matches no assignment any more: nothing can give it (W11).
     assignment_ids = _alternatives(rule, scope, class_id)
+    slots_by_day = {day: _slots(rule, scope, class_id, day) for day in days}
+    # A rule for every day does not ask for a lesson where the grid has no slot.
+    names_days = bool(rule.weekdays or rule.dates)
+    keeps_empty = names_days or not any(slots_by_day.values())
     pins = []
-    for day in days:
-        building = scope.grid_building_on(class_id, day)
-        slots = {
-            (period.start_local, period.end_local): period
-            for period in scope.periods_by_date.get(day, ())
-            if period.building_id in (None, building)
-            and rule.start_time <= period.start_local
-            and period.end_local <= rule.end_time
-        }
-        periods = tuple(slots.values()) or (window[day],)
-        lessons = (rule.params.get("lessons") or len(periods)) if slots else 1
-        pins.append(Pin(assignment_ids, periods, lessons, rule.id, sentence))
+    for day, slots in slots_by_day.items():
+        if not slots and not keeps_empty:
+            continue
+        lessons = (rule.params.get("lessons") or len(slots)) if slots else 1
+        pins.append(Pin(assignment_ids, slots or (window[day],), lessons, rule.id, sentence))
     return pins
+
+
+def _slots(rule: SchoolRule, scope: RuleScope, class_id: int, day: date) -> tuple[Period, ...]:
+    """The slots of the grid the class follows that day, inside the rule hours."""
+    building = scope.grid_building_on(class_id, day)
+    slots = {
+        (period.start_local, period.end_local): period
+        for period in scope.periods_by_date.get(day, ())
+        if period.building_id in (None, building)
+        and rule.start_time <= period.start_local
+        and period.end_local <= rule.end_time
+    }
+    return tuple(slots.values())
 
 
 def _alternatives(rule: SchoolRule, scope: RuleScope, class_id: int) -> tuple[int, ...]:
