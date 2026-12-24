@@ -32,6 +32,11 @@ Apply these rules to each resource:
    return HTTP 409 with the `resource_in_use` code. See
    [Professional Education](../02_domain_model/PROFESSIONAL_EDUCATION.md).
 
+7. Block a room or subject used by a student group, even when it would only be
+   archived. The HTTP 409 `resource_in_use` context lists the groups. A teacher
+   with a group is never deleted: the member or teacher profile is kept
+   (archived), like a teacher with history.
+
 ## HTTP contract
 
 The DELETE routes keep HTTP 200 and the `message` field. They add the

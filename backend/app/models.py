@@ -2937,5 +2937,123 @@ class SchoolImport(Base):
     )
 
 
+class StudentGroup(Base):
+    """Students of several classes taught together by one teacher in one room.
+
+    Only the number of students is stored. A linked subject makes the linked
+    classes have it at the same time.
+    """
+
+    __tablename__ = "student_group"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_student_group_organization"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    room_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    subject_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weekly_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    lessons_per_day: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    starts_on: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    ends_on: Mapped[date_type | None] = mapped_column(Date, nullable=True)
+    # How many classes the group was given; fewer rows means one was deleted.
+    class_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    classes: Mapped[list["StudentGroupClass"]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, order_by="StudentGroupClass.id"
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            ["teacher.organization_id", FK_TEACHER_ID],
+            name="fk_student_group_teacher_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "room_id"],
+            ["room.organization_id", FK_ROOM_ID],
+            name="fk_student_group_room_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "subject_id"],
+            ["subject.organization_id", FK_SUBJECT_ID],
+            name="fk_student_group_subject_org",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "created_by_membership_id"],
+            ["organization_membership.organization_id", FK_MEMBERSHIP_ID],
+            name="fk_student_group_created_by_membership_id_org",
+            ondelete="SET NULL (created_by_membership_id)",
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_student_group_org_id"),
+        Index("uq_student_group_org_name", "organization_id", func.lower(name), unique=True),
+        Index("ix_student_group_teacher_id", "organization_id", "teacher_id"),
+        Index("ix_student_group_room_id", "organization_id", "room_id"),
+        Index("ix_student_group_subject_id", "organization_id", "subject_id"),
+        CheckConstraint("length(trim(name)) > 0", name="ck_student_group_name"),
+        CheckConstraint(
+            "weekly_minutes > 0 AND weekly_minutes <= 2400",
+            name="ck_student_group_weekly_minutes",
+        ),
+        CheckConstraint("lessons_per_day IN (1, 2)", name="ck_student_group_lessons_per_day"),
+        CheckConstraint("ends_on >= starts_on", name="ck_student_group_date_range"),
+        CheckConstraint("class_count >= 0", name="ck_student_group_class_count"),
+    )
+
+
+class StudentGroupClass(Base):
+    """How many students of one class are in a group; deleted with the class."""
+
+    __tablename__ = "student_group_class"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_student_group_class_organization"),
+        nullable=False,
+    )
+    group_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    class_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    student_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    linked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "group_id"],
+            ["student_group.organization_id", "student_group.id"],
+            name="fk_student_group_class_group_org",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "class_id"],
+            ["class.organization_id", FK_CLASS_ID],
+            name="fk_student_group_class_class_org",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id", "group_id", "class_id", name="uq_student_group_class_class"
+        ),
+        Index("ix_student_group_class_class_id", "organization_id", "class_id"),
+        CheckConstraint(
+            "student_count >= 1 AND student_count <= 100",
+            name="ck_student_group_class_student_count",
+        ),
+    )
+
+
 # Register the replacement curricular tables in the shared Alembic metadata.
 from app.scheduler.infrastructure import models as scheduler_v1_models  # noqa: E402,F401

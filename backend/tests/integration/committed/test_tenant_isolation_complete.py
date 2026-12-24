@@ -16,11 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.config import settings
+from app.scheduler.infrastructure.models import SchedulerGroupLessonV1
 from tests._support.db_fixtures import (
     create_org_and_user,
     create_teacher_profile,
     get_school_room_type_id,
 )
+from tests._support.scheduler_v1 import add_version, lesson_interval, seed_v1_assignment
 
 API = settings.API_V1_STR
 
@@ -621,6 +623,71 @@ async def test_school_rule_and_target_isolated_between_orgs(
     targets = (await runtime_db_session.scalars(select(models.SchoolRuleTarget))).all()
     assert [(row.id, row.organization_id) for row in rules] == [(rule_a.id, org_a.id)]
     assert [(row.rule_id, row.organization_id) for row in targets] == [(rule_a.id, org_a.id)]
+
+
+async def test_student_groups_and_their_lessons_isolated_between_orgs(
+    db_session: AsyncSession, runtime_db_session: AsyncSession
+):
+    seed = await seed_v1_assignment(db_session)
+    version = await add_version(db_session, seed)
+    (org_b, _), _ = await _setup_pair(db_session, "student_group")
+    group = models.StudentGroup(
+        organization_id=seed.organization.id,
+        name="Grupo",
+        teacher_id=seed.assignment.teacher_id,
+        room_id=seed.room.id,
+        weekly_minutes=50,
+        lessons_per_day=1,
+        class_count=1,
+        classes=[
+            models.StudentGroupClass(
+                organization_id=seed.organization.id,
+                class_id=seed.assignment.class_id,
+                student_count=5,
+            )
+        ],
+    )
+    db_session.add(group)
+    await db_session.flush()
+    starts_at, ends_at = lesson_interval(date(2026, 9, 22), 10)
+    db_session.add(
+        SchedulerGroupLessonV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            version_id=version.id,
+            group_id=group.id,
+            stable_key="G:1",
+            teacher_id=seed.assignment.teacher_id,
+            room_id=seed.room.id,
+            starts_at=starts_at,
+            ends_at=ends_at,
+        )
+    )
+    await db_session.commit()
+    org_id, teacher_id, room_id = seed.organization.id, group.teacher_id, group.room_id
+    tables = (models.StudentGroup, models.StudentGroupClass, SchedulerGroupLessonV1)
+
+    await _set_runtime_tenant(runtime_db_session, org_b.id)
+    for model in tables:
+        assert (await runtime_db_session.scalars(select(model))).all() == []
+    with pytest.raises(DBAPIError):
+        runtime_db_session.add(
+            models.StudentGroup(
+                organization_id=org_id,
+                name="Intruso",
+                teacher_id=teacher_id,
+                room_id=room_id,
+                weekly_minutes=50,
+                lessons_per_day=1,
+                class_count=0,
+            )
+        )
+        await runtime_db_session.flush()
+    await runtime_db_session.rollback()
+
+    await _set_runtime_tenant(runtime_db_session, org_id)
+    for model in tables:
+        assert len((await runtime_db_session.scalars(select(model))).all()) == 1
 
 
 async def test_building_lunch_turn_isolated_between_orgs(

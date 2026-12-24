@@ -2,8 +2,8 @@
 
 The domain rule is shared by rooms, subjects, classes and courses:
 
-- a resource published or operating right now cannot leave the current
-  management (the caller raises an explicit conflict);
+- a resource used by a student group, published or operating right now cannot
+  leave the current management (the caller raises an explicit conflict);
 - a resource with preserved history is archived so old schedules, summaries
   and progress keep resolving;
 - only a resource with no reference at all is physically deleted.
@@ -18,6 +18,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.core.exceptions import AppError
 from app.scheduler.infrastructure import models as scheduler_models
 
 _ACTIVE_OPERATIONAL = models.OperationalBlockStatus.ACTIVE
@@ -57,6 +58,28 @@ def _published_lessons(organization_id: int):
             scheduler_models.SchedulerLessonV1.organization_id == organization_id,
             scheduler_models.SchedulerVersionV1.status == "ACTIVE",
         )
+    )
+
+
+# --- STUDENT GROUPS ---
+async def group_names(db: AsyncSession, organization_id: int, uses_resource) -> list[str]:
+    """Names of the student groups that need a resource; they block its removal."""
+    group = models.StudentGroup
+    rows = await db.scalars(
+        select(group.name)
+        .where(group.organization_id == organization_id, uses_resource)
+        .order_by(group.name)
+    )
+    return list(rows.all())
+
+
+def group_block(resource: str, names: list[str]) -> AppError:
+    labels = ", ".join(f"Grupo {name}" for name in names)
+    return AppError(
+        kind="conflict",
+        code="resource_in_use",
+        detail=f"This {resource} is used by: {labels}.",
+        public_context={"resource": resource, "groups": names},
     )
 
 

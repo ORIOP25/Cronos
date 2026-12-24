@@ -36,6 +36,7 @@ Separate scheduler v1 records preserve curricular demand, execution evidence, de
 | School imports | `school_import` |
 | Resources | `room`, `room_type`, `timeslot`, `grid_version`, `availability`, `class_availability`, `constraint` |
 | School rules | `school_rule`, `school_rule_target`, `building_lunch_turn` |
+| Student groups | `student_group`, `student_group_class`, `scheduler_group_lesson_v1` |
 | School calendar | `organization_settings`, `organization_grid_settings`, `school_calendar_event`, `school_calendar_event_class` |
 | Scheduler lifecycle | `scheduler_school_year`, `scheduler_school_year_state`, `scheduler_state_version_events` |
 | Operational records | `lesson_occurrence`, `operational_schedule_block` |
@@ -63,6 +64,8 @@ Migration `0014_school_import` gives `class`, `room`, `subject` and `class_subje
 Migration `0012_teacher_process_number_and_lesson_switches` adds `teacher.process_number` (optional text up to 40 characters, non-blank, unique per organization), allows `organization_membership.account_id` to be nullable for `scheduler_only` members (`ck_membership_account_required`), and adds `organization_settings.lesson_logs_enabled` and `organization_settings.lesson_approval_enabled` (both default `true`, with `ck_org_settings_logs_off_approval_off` enforcing that approval cannot be on when logs are off).
 
 `school_rule` is a rule with dates written by the school and `school_rule_target` names whom it concerns: one row per teacher, class, subject, module, course, room or building (migration `0020_school_rules`). Weekdays count from Monday as 0. Deleting a resource deletes only its target row; `school_rule.target_count` keeps the saved number, so a rule that lost a target counts as to confirm and never widens. `backend/app/scheduler/domain/school_rules.py` owns vigency, state and validation. The rules API writes these tables and `infrastructure/rule_translation.py` turns them into engine input.
+
+`student_group` joins some students of several classes with one teacher, one room and weekly minutes (migration `0023_student_groups`). `student_group_class` stores only the number of students per class, never names. A linked `subject_id` means the linked classes have that subject at the same time. Teacher, room and subject cannot be deleted while a group uses them; deleting a class removes its row and `student_group.class_count` keeps the saved number. `scheduler_group_lesson_v1` holds published group lessons, append-only and without module or credit; nothing writes to it yet.
 
 Migration `0021_class_hour_rules` adds the class hour limits (null means no limit) and the short day fields (off by default) to `organization_grid_settings`, the table `building_lunch_turn`, and the optional `scheduler_version_unplaced_v1.cause_detail` (a rule sentence or a room name). No schedule generation reads the limits or the lunch turns yet.
 
