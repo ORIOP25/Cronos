@@ -40,7 +40,7 @@ const WHEN_OPTIONS = [
   ['fortnight', 'De 15 em 15 dias'],
 ]
 
-// A role margin or a block exception leaves no published lesson against it.
+// A role margin, a block exception or a class order leaves no published lesson against it.
 const KINDS_WITH_AFFECTED_LESSONS = new Set(['UNAVAILABLE', 'SWAP_DAY', 'NO_LESSONS', 'SUBJECT_WINDOW', 'TEACHER_HOURS', 'TEACHER_DAYS'])
 // Changing any of these changes who the rule reaches, so it has to be confirmed again.
 const PEOPLE_FIELDS = new Set([

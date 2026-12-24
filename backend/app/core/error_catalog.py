@@ -91,6 +91,9 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "SCHOOL_RULE_TARGETS_MISSING": {
         "message": "Falta um destinatário da regra. Edite-a e guarde antes de a ligar.",
     },
+    "SCHOOL_RULE_ASSIGNMENT_REQUIRED": {
+        "message": "O professor não dá aulas a todas as turmas desta regra.",
+    },
     "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID": {
         "message": (
             "Este edifício não tem grelha própria, por isso não há marcas para trocar. "

@@ -508,9 +508,13 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         room_set_terms,
         max_week,
         class_window_terms if class_week_cap else {},
-        _class_order_cost(model, snapshot, order_terms) if ordered else [],
+        _class_order_cost(model, snapshot, order_terms, max_week) if ordered else [],
     )
 
+
+# ponytail: deterministic-time budget for the ORDER stage, which only improves a plan
+# that is already feasible; raise it if a large school keeps visibly unshared weeks.
+ANNUAL_ORDER_DETERMINISTIC_TIME = 5.0
 
 # One weekly quota: assignment, plan week, ISO week, its variable and its periods.
 _OrderTerm = tuple[Any, int, tuple[int, int], Any, list[Period]]
@@ -529,12 +533,15 @@ def _on_rule_days(model, variable, periods: list[Period], days: frozenset[date])
     return part
 
 
-def _class_order_cost(model, snapshot: PlanningSnapshot, terms: list[_OrderTerm]) -> list:
+def _class_order_cost(
+    model, snapshot: PlanningSnapshot, terms: list[_OrderTerm], max_week: int
+) -> list:
     """The order cost of W20 on the quotas: nothing here limits a quota.
 
     A balance costs its minutes above the allowed difference in each ISO week,
-    the same figure as ``domain.class_order.balance_excess``. A priority costs
-    the minutes of its classes times their plan week, so they come earlier.
+    the same figure as ``domain.class_order.ClassTurns.excess``. A priority is a
+    reward, larger in earlier plan weeks, for the lessons of its classes on the
+    rule's days, so they come early without leaving the rule's period.
     """
     cost: list[Any] = []
     assignments = {row.assignment_id: row for row in snapshot.assignments}
@@ -552,7 +559,10 @@ def _class_order_cost(model, snapshot: PlanningSnapshot, terms: list[_OrderTerm]
                 duration = periods[0].duration_minutes
                 counted.append((classes, week, iso, duration, part, duration * len(periods)))
         if order.max_difference_minutes is None:
-            cost.extend(week * duration * part for _, week, _, duration, part, _ in counted)
+            cost.extend(
+                -(max_week + 1 - week) * duration * part
+                for _, week, _, duration, part, _ in counted
+            )
             continue
         given: dict[tuple[tuple[int, int], int], int] = defaultdict(int)
         for lesson in snapshot.protected_lessons:
@@ -1079,6 +1089,7 @@ def plan_annual_quotas(
                 solve_start = monotonic()
                 diagnostics.phase_started("ANNUAL", stage="ORDER")
                 solver.parameters.max_time_in_seconds = remaining_time
+                solver.parameters.max_deterministic_time = ANNUAL_ORDER_DETERMINISTIC_TIME
                 status = run_solve()
                 diagnostics.phase_finished(
                     "ANNUAL",

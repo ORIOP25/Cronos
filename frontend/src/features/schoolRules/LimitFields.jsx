@@ -15,7 +15,7 @@ const HOURS_INPUT = { type: 'text', inputMode: 'numeric', step: undefined, min: 
 
 const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
 
-const ORDER_NOTE = 'Esta regra só muda a ordem: nunca deixa horas por colocar.'
+const ORDER_NOTE = 'Esta regra só muda a ordem das aulas. Não proíbe nenhuma aula.'
 
 const ROOM_NOTES = {
   ROOM_REQUIRED: 'A aula só pode ser dada nestas salas. Outras aulas podem usá-las quando estão livres.',

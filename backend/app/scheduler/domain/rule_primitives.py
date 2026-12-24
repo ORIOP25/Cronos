@@ -85,15 +85,13 @@ class ClassOrder:
 
     With ``max_difference_minutes`` the teacher's hours to ``class_ids`` in each
     ISO week should differ by at most that much (balance). ``None`` puts these
-    classes first (priority). ``rule_id`` and ``sentence`` only name the rule.
+    classes first (priority).
     """
 
     teacher_id: int
     class_ids: tuple[int, ...]
     days: tuple[date, ...]
     max_difference_minutes: int | None = None
-    rule_id: int | None = field(default=None, compare=False)
-    sentence: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "class_ids", tuple(sorted(set(self.class_ids))))
@@ -320,9 +318,7 @@ class SchoolRuleSet:
             simultaneous.setdefault(_simultaneous_key(limit), limit)
         object.__setattr__(self, "simultaneous_limits", tuple(simultaneous.values()))
         orders: dict[tuple, ClassOrder] = {}
-        for order in sorted(
-            self.class_orders, key=lambda row: (_class_order_key(row), row.rule_id or 0)
-        ):
+        for order in sorted(self.class_orders, key=_class_order_key):
             orders.setdefault(_class_order_key(order), order)
         object.__setattr__(self, "class_orders", tuple(orders.values()))
         choices: dict[tuple, RoomChoice] = {}

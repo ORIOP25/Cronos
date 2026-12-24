@@ -530,6 +530,7 @@ def _select_period_in_order(
     period: Period,
     turns: ClassTurns | None,
     *,
+    wants: Callable[[Assignment, Period], bool],
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None = None,
     **arguments,
 ) -> list[tuple[Assignment, int]]:
@@ -537,6 +538,7 @@ def _select_period_in_order(
 
     A teacher's classes are swapped only when the period keeps as many lessons and
     as many necessary ones, so the order never leaves an hour out of the period.
+    A lesson that a weekly minimum wants only gives way to another one it wants.
     """
     selected = _select_period(options, scores=scores, **arguments)
     if turns is None:
@@ -556,22 +558,26 @@ def _select_period_in_order(
             for row, _rooms in options
             if row.teacher_id == teacher
         }
-        best = min(ranks.values())
         current = next((row for row, _room in selected if row.teacher_id == teacher), None)
-        if current is None or ranks[current.assignment_id] == best:
+        if current is None:
             continue
-        narrowed = [
-            (row, rooms)
-            for row, rooms in options
-            if row.teacher_id != teacher or ranks[row.assignment_id] == best
-        ]
-        retried = _select_period(narrowed, scores=scores, **arguments)
-        if (
-            len(retried) >= len(selected)
-            and necessary(retried) >= necessary(selected)
-            and any(row.teacher_id == teacher for row, _room in retried)
-        ):
-            selected, options = retried, narrowed
+        wanted = wants(current, period)
+        now = ranks[current.assignment_id]
+        for rank in sorted({value for value in ranks.values() if value < now}):
+            narrowed = [
+                (row, rooms)
+                for row, rooms in options
+                if row.teacher_id != teacher
+                or (ranks[row.assignment_id] == rank and (not wanted or wants(row, period)))
+            ]
+            retried = _select_period(narrowed, scores=scores, **arguments)
+            if (
+                len(retried) >= len(selected)
+                and necessary(retried) >= necessary(selected)
+                and any(row.teacher_id == teacher for row, _room in retried)
+            ):
+                selected, options = retried, narrowed
+                break
     return selected
 
 
@@ -1576,6 +1582,7 @@ class _ConstructionPass:
             options,
             period,
             self.class_turns,
+            wants=self.wants,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,

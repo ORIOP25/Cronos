@@ -351,8 +351,6 @@ async def load_snapshot(
             RuleKind.NO_LESSONS,
             RuleKind.SUBJECT_WINDOW,
             RuleKind.MAX_SIMULTANEOUS,
-            RuleKind.BALANCE_CLASSES,
-            RuleKind.PRIORITY_CLASSES,
             RuleKind.ROOM_REQUIRED,
             RuleKind.ROOM_PREFERRED,
             RuleKind.ROOM_RESERVED,

@@ -7,9 +7,8 @@ These rules only order choices: they never refuse a lesson.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date
-from typing import Any
 
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassOrder, SchoolRuleSet
@@ -47,18 +46,6 @@ class ClassTurns:
                 if class_id in self.balances[index].class_ids:
                     self._used[index][(class_id, week)] += sign * minutes
 
-    def add_lessons(self, lessons: Iterable, assignments: Mapping[int, Any]) -> None:
-        """Count lessons; ``assignments`` are those of the snapshot, by identity."""
-        for lesson in lessons:
-            assignment = assignments.get(lesson.assignment_id)
-            if assignment is not None:
-                self.add(
-                    lesson.teacher_id or assignment.teacher_id,
-                    assignment.class_ids,
-                    lesson.period.school_date,
-                    lesson.period.duration_minutes,
-                )
-
     def rank(
         self, teacher_id: int, class_ids: Sequence[int], day: date, minutes: int
     ) -> tuple[int, int]:
@@ -81,7 +68,10 @@ class ClassTurns:
         return above, behind
 
     def excess(self) -> dict[tuple[int, tuple[int, int]], int]:
-        """Minutes above the allowed difference per (balance rule, ISO week) counted so far."""
+        """Minutes above the allowed difference per (balance rule, ISO week) counted so far.
+
+        The engine only ranks choices; the tests use this to measure a finished plan.
+        """
         result = {}
         for index, (rule, used) in enumerate(zip(self.balances, self._used, strict=True)):
             for week in sorted({week for (_class, week), minutes in used.items() if minutes}):
@@ -89,14 +79,3 @@ class ClassTurns:
                 above = max(values) - min(values) - rule.max_difference_minutes
                 result[(index, week)] = max(0, above)
         return result
-
-
-def balance_excess(
-    rules: SchoolRuleSet | None, lessons: Iterable, assignments: Mapping[int, Any]
-) -> dict[tuple[int, tuple[int, int]], int]:
-    """The measure of a finished timetable, on the same counting as the constructors."""
-    turns = ClassTurns.of(rules)
-    if turns is None:
-        return {}
-    turns.add_lessons(lessons, assignments)
-    return turns.excess()

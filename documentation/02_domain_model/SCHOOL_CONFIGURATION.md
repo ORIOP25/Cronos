@@ -269,7 +269,6 @@ A building with classes, rooms, class building days, a grid version or future le
 The **Horas das turmas** tab of `/config` holds the daily and weekly class limits, the **Evitar dias curtos** switch with its three minimums, and up to two lunch turns per building. The screen shows hours; the API stores minutes. An empty limit means no limit. A building without turns keeps the school's lunch window. One **Guardar** replaces the whole configuration through the [class hours endpoint](../05_backend_api/API_REFERENCE.md#class-hours).
 
 - A school that completes Foundation starts with 7 hours per day and 35 per week, short days off and no lunch turns ([`foundation_service.py`](../../backend/app/services/foundation_service.py)). Other schools have no limit until they set one.
-
 - The minimum in each part counts twice against the daily limit, because it applies to the morning and to the afternoon.
 - The pending proposal lists the accepted short days under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
 
@@ -283,7 +282,7 @@ The **Regras** page holds the dated rules of the school. Besides absences, day s
 - **Sem aulas de uma disciplina** can name one module: only that module waits, and the modules after it wait too because the order never changes.
 - **Disciplina só em certas horas** keeps a subject inside some hours. A weekday that no such rule covers has no lessons of the subject. It accepts weekdays and a date range, not single dates.
 - **Aulas ao mesmo tempo** limits how many teachers give the chosen subjects at the same time.
-- **Equilíbrio entre turmas** (one teacher, two or more classes, the largest difference per week, 1 hour by default) and **Prioridade entre turmas** (the classes that come first for one or more teachers) are only preferences. They change the order and never leave hours unplaced. See the [scheduler guide](../03_scheduler_engine/README.md).
+- **Equilíbrio entre turmas** (one teacher, two or more classes, the largest difference per week, 1 hour by default) and **Prioridade entre turmas** (the classes that come first for one or more teachers) are only preferences. They only change the order of the lessons and forbid none. The school can save one only when a chosen teacher teaches each chosen class. See the [scheduler guide](../03_scheduler_engine/README.md).
 - **Sala obrigatória**, **Sala preferida**, **Sala reservada** and **Sala proibida** apply to teachers, subjects, classes or courses. Preferred rooms have an order. **Exceção de sala** allows other rooms, or a room without computers, on its dates.
 - A room has a number of computers and the courses that prefer it (**Salas**). A subject can require computers (**Disciplinas**).
 - Hours that no allowed room can take stay unplaced with their cause; the timetable stays valid.

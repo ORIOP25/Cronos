@@ -1156,7 +1156,7 @@ describe('RuleForm class order preferences (Phase 4 S17)', () => {
   const OTHER_TEACHER = { kind: 'teacher', id: 2, role: 'INCLUDE' }
   const CLASS_A = { kind: 'class', id: 10, role: 'INCLUDE' }
   const CLASS_B = { kind: 'class', id: 11, role: 'INCLUDE' }
-  const HELP = 'Esta regra só muda a ordem: nunca deixa horas por colocar.'
+  const HELP = 'Esta regra só muda a ordem das aulas. Não proíbe nenhuma aula.'
   const rule = (kind, params, targets) => ({ ...BASE, kind, strength: 'PREFERENCE', params, targets })
   const stored = (kind, params, targets) => ({
     ...rule(kind, params, targets.map((target) => ({ ...target, name: 'Nome', archived: false }))),

@@ -150,13 +150,22 @@ def keep_every_hour(
     rules = snapshot.school_rules
     if rules is None or not rules.class_orders or interrupted():
         return plan
-    if plan is not None and not plan.unplaced:
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+
+    def short(candidate: CandidateSchedule) -> int:
+        return sum(
+            row.minutes
+            for row in candidate.unplaced
+            if not snapshot.teacher_is_inactive(assignments[row.assignment_id].teacher_id)
+        )
+
+    if plan is not None and not short(plan):
         return plan
     if more_hours_than_places(snapshot, periods):
         return plan
     other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
     plans = [row for row in (plan, other) if row is not None]
-    return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
+    return min(plans, key=short, default=None)
 
 
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:

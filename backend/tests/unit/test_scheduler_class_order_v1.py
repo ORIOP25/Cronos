@@ -23,7 +23,7 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
-from app.scheduler.domain.class_order import ClassTurns, balance_excess
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import CRITERION_KEYS, PriorityWeights
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules, ClassOrder, SchoolRuleSet
@@ -34,13 +34,16 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     TargetKind,
 )
-from app.scheduler.infrastructure import constructive, recovery_construction
+from app.scheduler.infrastructure import annual_model, constructive, recovery_construction
 from app.scheduler.infrastructure.annual_model import (
     _add_quota_variables,
     _quota_demands,
     plan_annual_quotas,
 )
-from app.scheduler.infrastructure.construction_support import more_hours_than_places
+from app.scheduler.infrastructure.construction_support import (
+    keep_every_hour,
+    more_hours_than_places,
+)
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
@@ -365,9 +368,9 @@ def test_without_these_rules_the_rule_set_keeps_its_form() -> None:
 
 
 def test_round_trip_and_duplicates_count_once() -> None:
-    balance = ClassOrder(1, (3, 1), (THURSDAY, MONDAY), 60, rule_id=1)
-    again = replace(balance, class_ids=(1, 3, 3), rule_id=2)
-    priority = ClassOrder(1, (1, 3), (MONDAY,), rule_id=3)
+    balance = ClassOrder(1, (3, 1), (THURSDAY, MONDAY), 60)
+    again = replace(balance, class_ids=(1, 3, 3))
+    priority = ClassOrder(1, (1, 3), (MONDAY,))
     rules = SchoolRuleSet.of((), class_orders=(balance, again, priority))
 
     assert len(rules.class_orders) == 2
@@ -433,6 +436,10 @@ def test_rank_matches_a_recount_from_the_lessons(seed) -> None:
 def _excess_of(snapshot, rules, distribution) -> int:
     """The domain measure on a quota plan: one synthetic lesson per weekly quota."""
     turns = ClassTurns.of(rules)
+    for lesson in snapshot.protected_lessons:
+        row = snapshot.assignment_for(lesson.assignment_id)
+        period = lesson.period
+        turns.add(row.teacher_id, row.class_ids, period.school_date, period.duration_minutes)
     for (identity, week, duration), count in distribution.counts.items():
         row = snapshot.assignment_for(identity)
         day = MONDAY + timedelta(weeks=week)
@@ -449,9 +456,55 @@ def test_the_annual_plan_shares_the_weeks_without_a_later_end_or_more_waste() ->
 
     assert plan.latest_week <= plain.latest_week
     assert plan.waste_minutes <= plain.waste_minutes
-    assert _excess_of(ruled, ruled.school_rules, plan.distribution) <= _excess_of(
+    assert _excess_of(ruled, ruled.school_rules, plan.distribution) < _excess_of(
         ruled, ruled.school_rules, plain.distribution
     )
+
+
+def test_the_annual_priority_does_not_push_its_class_out_of_the_rule_period() -> None:
+    snapshot, periods = _school({1: [(SHARED, 40)], 3: [(SHARED, 40)]}, None, weeks=4)
+    ruled = _with(snapshot, periods, _priority((3,), ends_on=MONDAY + timedelta(days=11)))
+
+    def in_period(school) -> int:
+        plan = plan_annual_quotas(school, periods, time_limit_seconds=30.0)
+        return sum(
+            count
+            for (identity, week, _duration), count in plan.distribution.counts.items()
+            if identity // 100 == 3 and week < 2
+        )
+
+    assert in_period(ruled) >= in_period(snapshot)
+
+
+def test_the_annual_order_stage_has_a_deterministic_limit(monkeypatch) -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)], 3: [(SHARED, 10)]}, None, weeks=2)
+    ruled = _with(snapshot, periods, _balance((1, 3), 60))
+    limits = []
+    solve = cp_model.CpSolver.Solve
+
+    def recording(solver, *args, **kwargs):
+        limits.append(solver.parameters.max_deterministic_time)
+        return solve(solver, *args, **kwargs)
+
+    monkeypatch.setattr(cp_model.CpSolver, "Solve", recording)
+    plan_annual_quotas(ruled, periods, time_limit_seconds=30.0)
+
+    assert limits[-1] == annual_model.ANNUAL_ORDER_DETERMINISTIC_TIME
+
+
+def _order_model(snapshot, periods):
+    model = cp_model.CpModel()
+    demands = _quota_demands(snapshot, periods, monotonic() + 60, monotonic())
+    variables = _add_quota_variables(model, demands, monotonic() + 60, monotonic(), snapshot)
+    model.Minimize(sum(variables[-1]))
+    return model, variables[0]
+
+
+def _solved(model, quotas) -> tuple[float, SimpleNamespace]:
+    solver = cp_model.CpSolver()
+    assert solver.Solve(model) == cp_model.OPTIMAL
+    counts = {key: solver.Value(variable) for key, variable in quotas.items()}
+    return solver.ObjectiveValue(), SimpleNamespace(counts=counts)
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -459,27 +512,130 @@ def test_the_annual_cost_is_the_domain_measure(seed) -> None:
     snapshot, periods, _rules = _random_school(seed)
     classes = tuple(sorted({row.class_ids[0] for row in snapshot.assignments}))
     ruled = _with(snapshot, periods, _balance(classes, 60))
-    model = cp_model.CpModel()
-    demands = _quota_demands(ruled, periods, monotonic() + 60, monotonic())
-    variables = _add_quota_variables(model, demands, monotonic() + 60, monotonic(), ruled)
-    quotas, order_cost = variables[0], variables[-1]
-    model.Minimize(sum(order_cost))
-    solver = cp_model.CpSolver()
 
-    assert solver.Solve(model) == cp_model.OPTIMAL
-    counts = {key: solver.Value(variable) for key, variable in quotas.items()}
-    distribution = SimpleNamespace(counts=counts)
-    assert solver.ObjectiveValue() == _excess_of(ruled, ruled.school_rules, distribution)
+    cost, distribution = _solved(*_order_model(ruled, periods))
+
+    assert cost == _excess_of(ruled, ruled.school_rules, distribution)
 
 
-def test_balance_excess_reads_a_finished_timetable() -> None:
+def test_the_annual_cost_counts_the_protected_lessons() -> None:
     snapshot, periods = _school({1: [(SHARED, 20)], 3: [(SHARED, 20)]}, None, weeks=2)
-    ruled = _with(snapshot, periods, _balance((1, 3), 0))
-    candidate = _constructive(ruled, periods)
-    assignments = {row.assignment_id: row for row in ruled.assignments}
+    given = tuple(
+        row
+        for row in _constructive(snapshot, periods).lessons
+        if row.assignment_id // 100 == 1 and row.period.school_date < THURSDAY
+    )
+    assert given
+    ruled = _with(replace(snapshot, protected_lessons=given), periods, _balance((1, 3), 0))
 
-    result = balance_excess(ruled.school_rules, candidate.lessons, assignments)
+    cost, distribution = _solved(*_order_model(ruled, periods))
 
-    weeks = _by_week(ruled, candidate)
-    assert result == {(0, week): abs(minutes[1] - minutes[3]) for week, minutes in weeks.items()}
-    assert balance_excess(snapshot.school_rules, candidate.lessons, assignments) == {}
+    assert cost == _excess_of(ruled, ruled.school_rules, distribution)
+
+
+# The teacher has 39 starts that week, 8 on Thursday: 31 lessons fit outside it.
+@pytest.mark.parametrize(("hours", "forced_on_thursday"), [((31, 8), 0), ((38, 1), 6)])
+def test_the_annual_cost_of_some_weekdays_counts_only_the_lessons_on_them(
+    hours, forced_on_thursday
+) -> None:
+    snapshot, periods = _school({1: [(SHARED, hours[0])], 3: [(SHARED, hours[1])]}, None, weeks=1)
+    ruled = _with(snapshot, periods, _balance((1, 3), 0, weekdays=(3,)))
+
+    assert _solved(*_order_model(ruled, periods))[0] == forced_on_thursday * 60
+
+
+def test_the_annual_priority_cost_rewards_the_early_lessons_of_the_rule() -> None:
+    snapshot, periods = _school({1: [(SHARED, 20)], 3: [(SHARED, 20)]}, None, weeks=2)
+    ruled = _with(snapshot, periods, _priority((3,)))
+    model, quotas = _order_model(ruled, periods)
+    for (identity, week, _duration), variable in quotas.items():
+        if identity // 100 == 3:
+            model.Add(variable == (12, 8)[week])
+
+    # Two plan weeks: week 0 weighs 2 and week 1 weighs 1.
+    assert _solved(model, quotas)[0] == -(2 * 12 * 60 + 1 * 8 * 60)
+
+
+def test_a_period_order_tries_the_next_class_when_the_best_is_taken() -> None:
+    snapshot, periods = _school(
+        {1: [(SHARED, 20)], 3: [(SHARED, 20), (OWN, 20)], 4: [(SHARED, 20)]}, None, weeks=2
+    )
+    rows = {row.assignment_id: row for row in snapshot.assignments}
+    options = [
+        (rows[identity], (min(rows[identity].eligible_room_ids),))
+        for identity in (100 + SHARED, 300 + SHARED, 300 + OWN, 400 + SHARED)
+    ]
+    turns = ClassTurns.of(
+        SchoolRuleSet.of((), class_orders=(ClassOrder(SHARED, (1, 3, 4), (MONDAY,), 0),))
+    )
+    turns.add(SHARED, (1,), MONDAY, 120)
+    turns.add(SHARED, (4,), MONDAY, 60)
+    period = next(row for row in periods if row.school_date == MONDAY and row.building_id == 1)
+
+    selected = constructive._select_period_in_order(
+        options, period, turns, wants=lambda *_: False, deadline=None
+    )
+
+    assert sorted(row.assignment_id for row, _room in selected) == [300 + OWN, 400 + SHARED]
+
+
+@ROUTES
+def test_a_class_order_keeps_the_lesson_a_weekly_minimum_wants(build) -> None:
+    snapshot, periods = _school({1: [(SHARED, 40)], 3: [(SHARED, 40)]}, None, weeks=4)
+    minimum = SchoolRule(
+        RuleKind.TEACHER_HOURS,
+        (RuleTarget(TargetKind.TEACHER, SHARED), RuleTarget(TargetKind.CLASS, 1)),
+        2,
+        strength=RuleStrength.HARD,
+        params={"min_minutes": 240},
+        id=3,
+    )
+    ruled = _with(snapshot, periods, minimum, _priority((3,)))
+
+    weeks = sorted(_by_week(ruled, build(ruled, periods)).items())
+
+    assert weeks[0][1][1] >= 240
+
+
+def test_hours_of_an_inactive_teacher_do_not_make_the_plan_incomplete() -> None:
+    snapshot, periods = _school({1: [(SHARED, 4)], 3: [(OWN, 4)]}, None, weeks=2)
+    snapshot = replace(snapshot, inactive_teacher_ids=frozenset({OWN}))
+    ruled = _with(snapshot, periods, _priority((1,)))
+    built = []
+
+    def build(target):
+        built.append(target)
+        return SimpleNamespace(unplaced=[SimpleNamespace(assignment_id=300 + OWN, minutes=240)])
+
+    keep_every_hour(ruled, periods, build, lambda: False)
+
+    assert len(built) == 1
+
+
+def test_a_rule_orders_only_the_classes_its_teacher_teaches() -> None:
+    snapshot, periods = _school(
+        {1: [(SHARED, 4)], 3: [(SHARED, 4), (OWN, 4)], 4: [(OWN, 4)]}, None, weeks=2
+    )
+    both = (SHARED, OWN)
+
+    def orders(*rules):
+        return [
+            (row.teacher_id, row.class_ids)
+            for row in (
+                _with(snapshot, periods, *rules).school_rules or SchoolRuleSet(())
+            ).class_orders
+        ]
+
+    assert orders(_balance((1, 3, 4))) == [(SHARED, (1, 3))]
+    assert orders(_balance((1, 4))) == []
+    assert orders(_priority((1,), teachers=both)) == [(SHARED, (1,))]
+
+
+def test_a_joint_lesson_of_the_teacher_counts_each_of_its_classes() -> None:
+    snapshot, periods = _school({1: [(SHARED, 4)]}, None, weeks=2)
+    joint = replace(snapshot.assignments[0], class_ids=(1, 4))
+    snapshot = replace(snapshot, assignments=(joint,))
+
+    ruled = _with(snapshot, periods, _balance((1, 4, 5)))
+
+    assert [row.class_ids for row in ruled.school_rules.class_orders] == [(1, 4)]

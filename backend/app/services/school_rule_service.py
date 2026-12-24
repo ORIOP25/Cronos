@@ -9,14 +9,14 @@ for the engine only when the rule was or is effectively active.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -189,6 +189,45 @@ async def list_rules(db: AsyncSession, organization_id: int) -> list[schemas.Sch
 # ------------------------------------------------------------------ checks
 
 
+async def _missing_teaching_pairs(
+    db: AsyncSession,
+    organization_id: int,
+    teacher_ids: Collection[int],
+    class_ids: Collection[int],
+    subject_ids: Collection[int] | None = None,
+) -> set[tuple[int, int]]:
+    """``(teacher, class)`` pairs with no live subject link, of ``subject_ids`` if given.
+
+    A module of a link with its own teacher counts for that teacher, as in the plan.
+    """
+    link = models.ClassSubjectLink
+    selection = models.class_subject_module
+    teacher_id = func.coalesce(selection.c.teacher_id, link.teacher_id)
+    query = (
+        select(teacher_id, link.class_id)
+        .join(
+            models.Class,
+            (models.Class.organization_id == link.organization_id)
+            & (models.Class.id == link.class_id),
+        )
+        .outerjoin(
+            selection,
+            (selection.c.organization_id == link.organization_id)
+            & (selection.c.class_subject_link_id == link.id),
+        )
+        .where(
+            link.organization_id == organization_id,
+            link.grade_level == models.Class.grade_level,
+            link.class_id.in_(class_ids),
+            teacher_id.in_(teacher_ids),
+        )
+    )
+    if subject_ids is not None:
+        query = query.where(link.subject_id.in_(subject_ids))
+    taught = {tuple(row) for row in (await db.execute(query)).all()}
+    return {(teacher, class_id) for teacher in teacher_ids for class_id in class_ids} - taught
+
+
 async def _check_engine(db: AsyncSession, organization_id: int, rule: SchoolRule) -> None:
     """Only promise what the engine obeys (W02)."""
     if rule.kind not in TRANSLATORS:
@@ -207,6 +246,12 @@ async def _check_engine(db: AsyncSession, organization_id: int, rule: SchoolRule
         # It has no marks of its own to swap: the teacher would lose both days.
         if without_grid is not None:
             raise _refused("SWAP_DAY_BUILDING_WITHOUT_GRID")
+    if rule.kind in (RuleKind.BALANCE_CLASSES, RuleKind.PRIORITY_CLASSES):
+        teachers, classes = rule.ids(TargetKind.TEACHER), rule.ids(TargetKind.CLASS)
+        missing = await _missing_teaching_pairs(db, organization_id, teachers, classes)
+        # With several teachers, one of them is enough for a class.
+        if any(all((teacher, row) in missing for teacher in teachers) for row in classes):
+            raise _refused("ASSIGNMENT_REQUIRED")
     modules = rule.ids(TargetKind.MODULE)
     if modules:
         subjects = rule.ids(TargetKind.SUBJECT)

@@ -979,18 +979,21 @@ def _translate_role_margin(
 def _translate_class_order(
     rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
 ) -> None:
-    """A balance carries its difference; a priority carries none."""
-    sink.class_orders.extend(
-        ClassOrder(
-            teacher_id,
-            tuple(rule.ids(TargetKind.CLASS)),
-            tuple(days),
-            rule.params.get("max_difference_minutes"),
-            rule.id,
-            _sentence_of(rule, scope),
+    """A balance carries its difference; a priority carries none.
+
+    A rule orders only the classes its teacher teaches: a balance needs two of them.
+    """
+    classes = set(rule.ids(TargetKind.CLASS))
+    difference = rule.params.get("max_difference_minutes")
+    for teacher_id in sorted(rule.ids(TargetKind.TEACHER)):
+        taught = classes.intersection(
+            class_id
+            for row in scope.assignments
+            if row.teacher_id == teacher_id
+            for class_id in row.class_ids
         )
-        for teacher_id in sorted(rule.ids(TargetKind.TEACHER))
-    )
+        if len(taught) >= (1 if difference is None else 2):
+            sink.class_orders.append(ClassOrder(teacher_id, tuple(taught), tuple(days), difference))
 
 
 TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Sink], None]] = {

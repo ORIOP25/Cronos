@@ -25,9 +25,14 @@ from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import school_rule_service
 from app.services.preflight_service import PreflightService
 from app.services.progression_service import _rule_dated_slots, get_progression
-from tests._support.db_fixtures import create_org_and_user, test_engine
+from tests._support.db_fixtures import (
+    create_org_and_user,
+    create_teacher_profile,
+    test_engine,
+)
 from tests._support.scheduler_v1 import (
     MOMENT,
+    add_class_sharing_subject,
     add_lesson,
     add_version,
     run_job,
@@ -618,6 +623,25 @@ async def test_f4_r24_creating_a_rule_changes_no_lesson_and_counts_the_future_on
     assert preview.json()["affected_lessons"] == 2
     assert preview.json()["conflicts"] == []
     assert await db_session.scalar(select(func.count(models.SchoolRule.id))) == 0
+
+    # The class order preferences are never against a published lesson.
+    other, _assignment, _link = await add_class_sharing_subject(
+        db_session, seed, name="B", module_minutes=300
+    )
+    await db_session.commit()
+    targets = (
+        ("teacher", seed.assignment.teacher_id),
+        ("class", seed.class_.id),
+        ("class", other.id),
+    )
+    for kind, params in (
+        ("BALANCE_CLASSES", {"max_difference_minutes": 60}),
+        ("PRIORITY_CLASSES", {}),
+    ):
+        order = _payload(*targets, kind=kind, strength="PREFERENCE", params=params)
+        previewed = await async_client.post(f"{API}/preview", headers=headers, json=order)
+        assert previewed.status_code == 200, previewed.text
+        assert previewed.json()["affected_lessons"] == 0
 
     created = await async_client.post(API, headers=headers, json=body)
     assert created.status_code == 201
@@ -1226,16 +1250,9 @@ async def test_the_preview_counts_the_published_lessons_of_the_weeks_above_a_tea
 
 async def test_class_order_rules_are_previewed_and_created(async_client, db_session):
     seed, headers = await _school(db_session, "class_order")
-    other = models.Class(
-        name="Outra turma",
-        size=seed.class_.size,
-        grade_level=seed.class_.grade_level,
-        organization_id=seed.organization.id,
-        course_id=seed.class_.course_id,
-        start_year=seed.class_.start_year,
-        end_year=seed.class_.end_year,
+    other, _assignment, _link = await add_class_sharing_subject(
+        db_session, seed, name="Outra turma", module_minutes=300
     )
-    db_session.add(other)
     await db_session.commit()
     teacher = ("teacher", seed.assignment.teacher_id)
     classes = (("class", seed.class_.id), ("class", other.id))
@@ -1251,3 +1268,36 @@ async def test_class_order_rules_are_previewed_and_created(async_client, db_sess
         created = await async_client.post(API, headers=headers, json=body)
         assert created.status_code in (200, 201), created.text
         assert created.json()["sentence"] == preview.json()["sentence"]
+
+
+async def test_a_class_order_needs_a_teacher_of_every_class(async_client, db_session):
+    seed, headers = await _school(db_session, "class_order_link")
+    other, _assignment, link = await add_class_sharing_subject(
+        db_session, seed, name="B", module_minutes=300
+    )
+    link.teacher_id = None
+    idle = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    await db_session.commit()
+    taught = ("teacher", seed.assignment.teacher_id)
+    classes = (("class", seed.class_.id), ("class", other.id))
+
+    async def saved(kind, *targets, **params):
+        body = _payload(*targets, kind=kind, strength="PREFERENCE", params=params)
+        response = await async_client.post(API, headers=headers, json=body)
+        return response.status_code, response.json().get("detail", {}).get("code")
+
+    refused = (422, "SCHOOL_RULE_ASSIGNMENT_REQUIRED")
+    assert await saved("BALANCE_CLASSES", taught, *classes, max_difference_minutes=60) == refused
+    assert await saved("PRIORITY_CLASSES", taught, *classes) == refused
+    assert await saved("PRIORITY_CLASSES", ("teacher", idle.id), classes[0]) == refused
+    # One of several teachers is enough for a priority.
+    both = (taught, ("teacher", idle.id), classes[0])
+    assert (await saved("PRIORITY_CLASSES", *both))[0] == 201
+    # The teacher of one module of the class teaches it too.
+    await db_session.execute(
+        models.class_subject_module.update()
+        .where(models.class_subject_module.c.class_subject_link_id == link.id)
+        .values(teacher_id=idle.id)
+    )
+    await db_session.commit()
+    assert (await saved("PRIORITY_CLASSES", ("teacher", idle.id), classes[1]))[0] == 201

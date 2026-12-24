@@ -908,10 +908,12 @@ def _balance_classes_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind,
     teacher = _join(_names(rule, names, TargetKind.TEACHER))
     classes = _plural(_names(rule, names, TargetKind.CLASS), "a turma", "as turmas")
     difference = rule.params["max_difference_minutes"]
-    most = _duration_text(difference) if difference else "0 minutos"
-    sentence = (
-        f"{teacher} reparte as horas entre {classes}: no máximo {most} de diferença por semana"
+    most = (
+        f"no máximo {_duration_text(difference)} de diferença"
+        if difference
+        else "sem diferença de horas"
     )
+    sentence = f"{teacher} reparte as horas entre {classes}: {most} por semana"
     when = ", ".join(_when_parts(rule))
     return f"{sentence} {when}" if when else sentence
 

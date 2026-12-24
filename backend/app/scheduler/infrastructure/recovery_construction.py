@@ -1076,6 +1076,7 @@ class _RecoveryPass:
             options,
             period,
             self.class_turns,
+            wants=self.wants,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,

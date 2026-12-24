@@ -908,3 +908,21 @@ def test_class_order_rules_have_portuguese_sentences():
     assert rule_sentence(priority, names) == (
         "Ana Exemplo dá prioridade às turmas B e C às quintas-feiras"
     )
+
+
+def test_a_balance_without_difference_says_so():
+    names = {
+        (TargetKind.TEACHER, 1): "Ana Exemplo",
+        (TargetKind.CLASS, 2): "B",
+        (TargetKind.CLASS, 8): "C",
+    }
+    balance = _rule(
+        RuleKind.BALANCE_CLASSES,
+        (TEACHER_A, CLASS_B, RuleTarget(TargetKind.CLASS, 8)),
+        strength=RuleStrength.PREFERENCE,
+        params={"max_difference_minutes": 0},
+    )
+
+    assert rule_sentence(balance, names) == (
+        "Ana Exemplo reparte as horas entre as turmas B e C: sem diferença de horas por semana"
+    )
