@@ -44,6 +44,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
     rooms_for,
 )
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
@@ -117,6 +118,7 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
     complete_chains,
+    keep_every_hour,
     walk_again,
 )
 from app.scheduler.infrastructure.construction_support import (
@@ -523,6 +525,56 @@ def _select_period(
     return _solve_period_repair(model, choices, selected, deadline=deadline, scores=scores)
 
 
+def _select_period_in_order(
+    options: list[tuple[Assignment, tuple[int, ...]]],
+    period: Period,
+    turns: ClassTurns | None,
+    *,
+    scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None = None,
+    **arguments,
+) -> list[tuple[Assignment, int]]:
+    """:func:`_select_period`, then the class order of each teacher (W20).
+
+    A teacher's classes are swapped only when the period keeps as many lessons and
+    as many necessary ones, so the order never leaves an hour out of the period.
+    """
+    selected = _select_period(options, scores=scores, **arguments)
+    if turns is None:
+        return selected
+
+    def necessary(rows: list[tuple[Assignment, int]]) -> int:
+        if scores is None:
+            return 0
+        return sum(scores.get((row.assignment_id, room), (False, 0, 0))[0] for row, room in rows)
+
+    day, minutes = period.school_date, period.duration_minutes
+    for teacher in sorted({row.teacher_id for row, _room in selected}):
+        if not turns.in_force(teacher, day):
+            continue
+        ranks = {
+            row.assignment_id: turns.rank(teacher, row.class_ids, day, minutes)
+            for row, _rooms in options
+            if row.teacher_id == teacher
+        }
+        best = min(ranks.values())
+        current = next((row for row, _room in selected if row.teacher_id == teacher), None)
+        if current is None or ranks[current.assignment_id] == best:
+            continue
+        narrowed = [
+            (row, rooms)
+            for row, rooms in options
+            if row.teacher_id != teacher or ranks[row.assignment_id] == best
+        ]
+        retried = _select_period(narrowed, scores=scores, **arguments)
+        if (
+            len(retried) >= len(selected)
+            and necessary(retried) >= necessary(selected)
+            and any(row.teacher_id == teacher for row, _room in retried)
+        ):
+            selected, options = retried, narrowed
+    return selected
+
+
 def _interrupted(deadline: float | None, should_cancel: Callable[[], bool] | None) -> bool:
     return (should_cancel is not None and should_cancel()) or (
         deadline is not None and monotonic() >= deadline
@@ -562,18 +614,26 @@ def construct_schedule(
     A chain of concentrated assignments that lacks hours gets a second attempt without
     whole blocks (``complete_chains``).
     """
-    return complete_chains(
+
+    def interrupted() -> bool:
+        return _interrupted(deadline, should_cancel)
+
+    return keep_every_hour(
         snapshot,
-        lambda target, _released: _construct_passes(
-            target,
-            periods,
-            deadline=deadline,
-            should_cancel=should_cancel,
-            weekly_reference=weekly_reference,
-            weights=weights,
-            allow_partial=allow_partial,
+        lambda ordered: complete_chains(
+            ordered,
+            lambda target, _released: _construct_passes(
+                target,
+                periods,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                weekly_reference=weekly_reference,
+                weights=weights,
+                allow_partial=allow_partial,
+            ),
+            interrupted,
         ),
-        lambda: _interrupted(deadline, should_cancel),
+        interrupted,
     )
 
 
@@ -673,6 +733,7 @@ class _ConstructionPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
+        self.class_turns = ClassTurns.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
         # Only these can gain from a later walk, which saves walking for everyone again.
@@ -921,6 +982,10 @@ class _ConstructionPass:
         )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes
+            )
+        if self.class_turns is not None:
+            self.class_turns.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes
             )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
@@ -1506,8 +1571,10 @@ class _ConstructionPass:
             if self.allow_partial
             else {}
         )
-        for assignment, room in _select_period(
+        for assignment, room in _select_period_in_order(
             options,
+            period,
+            self.class_turns,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,

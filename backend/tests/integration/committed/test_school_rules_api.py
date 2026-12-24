@@ -519,7 +519,7 @@ async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_clien
         response = await async_client.post(API, headers=headers, json=payload)
         return response.status_code, response.json()["detail"]["code"]
 
-    limit = _payload(teacher, kind="BALANCE_CLASSES", params={"max_lessons": 1})
+    limit = _payload(teacher, kind="FIXED_LESSON", params={"max_lessons": 1})
     assert await code(limit) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
     assert await code(_payload(teacher, start_time="10:00:00", end_time="09:00:00")) == (
         422,
@@ -1222,3 +1222,32 @@ async def test_the_preview_counts_the_published_lessons_of_the_weeks_above_a_tea
     assert await affected("TEACHER_HOURS", min_minutes=600) == 0
     assert await affected("TEACHER_DAYS", max_days=1) == 2
     assert await affected("TEACHER_DAYS", max_days=2) == 0
+
+
+async def test_class_order_rules_are_previewed_and_created(async_client, db_session):
+    seed, headers = await _school(db_session, "class_order")
+    other = models.Class(
+        name="Outra turma",
+        size=seed.class_.size,
+        grade_level=seed.class_.grade_level,
+        organization_id=seed.organization.id,
+        course_id=seed.class_.course_id,
+        start_year=seed.class_.start_year,
+        end_year=seed.class_.end_year,
+    )
+    db_session.add(other)
+    await db_session.commit()
+    teacher = ("teacher", seed.assignment.teacher_id)
+    classes = (("class", seed.class_.id), ("class", other.id))
+
+    for kind, params in (
+        ("BALANCE_CLASSES", {"max_difference_minutes": 60}),
+        ("PRIORITY_CLASSES", {}),
+    ):
+        body = _payload(teacher, *classes, kind=kind, strength="PREFERENCE", params=params)
+        preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["affected_lessons"] == 0
+        created = await async_client.post(API, headers=headers, json=body)
+        assert created.status_code in (200, 201), created.text
+        assert created.json()["sentence"] == preview.json()["sentence"]

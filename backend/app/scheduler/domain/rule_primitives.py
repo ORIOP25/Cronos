@@ -80,6 +80,38 @@ def _simultaneous_key(limit: SimultaneousLimit) -> tuple:
 
 
 @dataclass(frozen=True)
+class ClassOrder:
+    """The order of the classes of one teacher on ``days`` (W20), never a prohibition.
+
+    With ``max_difference_minutes`` the teacher's hours to ``class_ids`` in each
+    ISO week should differ by at most that much (balance). ``None`` puts these
+    classes first (priority). ``rule_id`` and ``sentence`` only name the rule.
+    """
+
+    teacher_id: int
+    class_ids: tuple[int, ...]
+    days: tuple[date, ...]
+    max_difference_minutes: int | None = None
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "class_ids", tuple(sorted(set(self.class_ids))))
+        object.__setattr__(self, "days", tuple(sorted(set(self.days))))
+
+
+def _class_order_key(order: ClassOrder) -> tuple:
+    difference = order.max_difference_minutes
+    return (
+        order.teacher_id,
+        order.class_ids,
+        order.days,
+        difference is not None,
+        difference or 0,
+    )
+
+
+@dataclass(frozen=True)
 class ClassHourRules:
     """The school's class hours (W07, W09). ``None`` means the rule is off.
 
@@ -243,6 +275,7 @@ class SchoolRuleSet:
     module_holds: tuple[ModuleHold, ...] = ()
     simultaneous_limits: tuple[SimultaneousLimit, ...] = ()
     room_choices: tuple[RoomChoice, ...] = ()
+    class_orders: tuple[ClassOrder, ...] = ()
 
     def __post_init__(self) -> None:
         limits: dict[str, TeacherWeekLimit] = {}
@@ -286,6 +319,12 @@ class SchoolRuleSet:
         ):
             simultaneous.setdefault(_simultaneous_key(limit), limit)
         object.__setattr__(self, "simultaneous_limits", tuple(simultaneous.values()))
+        orders: dict[tuple, ClassOrder] = {}
+        for order in sorted(
+            self.class_orders, key=lambda row: (_class_order_key(row), row.rule_id or 0)
+        ):
+            orders.setdefault(_class_order_key(order), order)
+        object.__setattr__(self, "class_orders", tuple(orders.values()))
         choices: dict[tuple, RoomChoice] = {}
         for choice in sorted(
             self.room_choices,
@@ -315,18 +354,28 @@ class SchoolRuleSet:
         module_holds: Iterable[ModuleHold] = (),
         simultaneous_limits: Iterable[SimultaneousLimit] = (),
         room_choices: Iterable[RoomChoice] = (),
+        class_orders: Iterable[ClassOrder] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
         hours = class_hours or None
         limits, margins = tuple(teacher_limits), tuple(role_margins)
         holds, simultaneous = tuple(module_holds), tuple(simultaneous_limits)
-        choices = tuple(room_choices)
-        if not (
-            blocks or hours or limits or margins or block_rules or holds or simultaneous or choices
-        ):
+        choices, orders = tuple(room_choices), tuple(class_orders)
+        parts = (
+            blocks,
+            hours,
+            limits,
+            margins,
+            block_rules,
+            holds,
+            simultaneous,
+            choices,
+            orders,
+        )
+        if not any(parts):
             return None
-        return cls(blocks, hours, limits, margins, block_rules, holds, simultaneous, choices)
+        return cls(*parts)
 
     def rooms_on(self, assignment_id: int, day: date) -> RoomChoice | None:
         choice = self._room_choices_by_day.get((assignment_id, day))
@@ -412,6 +461,16 @@ class SchoolRuleSet:
                 ]
                 for row in self.room_choices
             ]
+        if self.class_orders:
+            data["class_orders"] = [
+                [
+                    row.teacher_id,
+                    list(row.class_ids),
+                    [day.isoformat() for day in row.days],
+                    row.max_difference_minutes,
+                ]
+                for row in self.class_orders
+            ]
         return data
 
     @classmethod
@@ -478,6 +537,15 @@ class SchoolRuleSet:
                 "room_choices", ()
             )
         )
+        orders = (
+            ClassOrder(
+                teacher_id,
+                tuple(class_ids),
+                tuple(date.fromisoformat(day) for day in days),
+                difference,
+            )
+            for teacher_id, class_ids, days, difference in data.get("class_orders", ())
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
@@ -487,6 +555,7 @@ class SchoolRuleSet:
             holds,
             simultaneous,
             choices,
+            orders,
         )
 
     def cache_text(self) -> str:
@@ -512,4 +581,6 @@ class SchoolRuleSet:
             text += f"|{self.to_dict().get('simultaneous_limits')}"
         if self.room_choices:
             text += f"|{self.to_dict().get('room_choices')}"
+        if self.class_orders:
+            text += f"|{self.to_dict().get('class_orders')}"
         return hashlib.sha256(text.encode()).hexdigest()

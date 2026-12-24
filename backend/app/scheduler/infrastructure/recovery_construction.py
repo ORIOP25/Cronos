@@ -29,6 +29,7 @@ from app.scheduler.domain.capacity import (
     residual_minutes,
     rooms_for,
 )
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
@@ -72,13 +73,14 @@ from app.scheduler.infrastructure.construction_support import (
     class_day_excess_option_value,
     class_day_gap_refused,
     complete_chains,
+    keep_every_hour,
     walk_again,
 )
 from app.scheduler.infrastructure.constructive import (
     _deficit_teachers,
     _fairness_key,
     _fairness_ratios,
-    _select_period,
+    _select_period_in_order,
     strict_window_periods,
 )
 from app.scheduler.infrastructure.placement_model import (
@@ -195,19 +197,27 @@ def construct_recovery(
     A chain of concentrated assignments that lacks hours gets a second attempt, in which
     its published lessons may move (``complete_chains``).
     """
-    return complete_chains(
+
+    def interrupted() -> bool:
+        return _interrupted(deadline, should_cancel)
+
+    return keep_every_hour(
         snapshot,
-        lambda target, released: _construct_passes(
-            target,
-            periods,
-            deadline=deadline,
-            should_cancel=should_cancel,
-            weights=weights,
-            allow_partial=allow_partial,
-            released=released,
+        lambda ordered: complete_chains(
+            ordered,
+            lambda target, released: _construct_passes(
+                target,
+                periods,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                weights=weights,
+                allow_partial=allow_partial,
+                released=released,
+            ),
+            interrupted,
+            keeps_published=True,
         ),
-        lambda: _interrupted(deadline, should_cancel),
-        keeps_published=True,
+        interrupted,
     )
 
 
@@ -314,6 +324,7 @@ class _RecoveryPass:
         self.class_gate = ClassHourGate.of(snapshot)
         self.subject_gate = SubjectGate.of(snapshot)
         self.teacher_weeks = TeacherWeeks.of(snapshot.school_rules)
+        self.class_turns = ClassTurns.of(snapshot.school_rules)
         self.block_gate = BlockGate.of(snapshot)
         self.hold_order = False
         self.last_eligible: dict[int, datetime] = {}
@@ -544,6 +555,10 @@ class _RecoveryPass:
             self.teacher_weeks.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes
             )
+        if self.class_turns is not None:
+            self.class_turns.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes
+            )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] += (
             period.duration_minutes
         )
@@ -575,6 +590,10 @@ class _RecoveryPass:
         )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
+                teacher, assignment.class_ids, period.school_date, period.duration_minutes, -1
+            )
+        if self.class_turns is not None:
+            self.class_turns.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes, -1
             )
         self._teacher_week_minutes[(teacher, iso_week_of(period.school_date))] -= (
@@ -1052,8 +1071,10 @@ class _RecoveryPass:
             if self.allow_partial
             else {}
         )
-        for assignment, room in _select_period(
+        for assignment, room in _select_period_in_order(
             options,
+            period,
+            self.class_turns,
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,

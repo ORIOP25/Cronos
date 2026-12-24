@@ -106,6 +106,28 @@ def complete_chains(
     return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
 
 
+def keep_every_hour(
+    snapshot: PlanningSnapshot,
+    build: Callable[[PlanningSnapshot], CandidateSchedule | None],
+    interrupted: Callable[[], bool],
+) -> CandidateSchedule | None:
+    """W20: a class order never costs an hour.
+
+    The order chooses inside one period and cannot see what a class will lack later.
+    When the ordered plan is not complete, the plan without the order is also built,
+    and kept only if it leaves fewer minutes unplaced.
+    """
+    plan = build(snapshot)
+    rules = snapshot.school_rules
+    if rules is None or not rules.class_orders or interrupted():
+        return plan
+    if plan is not None and not plan.unplaced:
+        return plan
+    other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
+    plans = [row for row in (plan, other) if row is not None]
+    return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
+
+
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:
     """The resource kinds whose Evitar blocks steer the construction (D01, I05).
 

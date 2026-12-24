@@ -33,6 +33,7 @@ from app.scheduler.domain.candidate_validation import (
     local_interval,
 )
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.projection import residual_module_ranges
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -403,6 +404,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     )
     class_week_cap = snapshot is not None and max_week_minutes(snapshot) is not None
     teacher_weeks = None if snapshot is None else TeacherWeeks.of(snapshot.school_rules)
+    ordered = None if snapshot is None else ClassTurns.of(snapshot.school_rules)
+    order_terms: list[_OrderTerm] = []
     limit_terms: dict[tuple[int, tuple[int, int]], list[_LimitTerm]] = defaultdict(list)
     class_iso_terms: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
     class_window_terms: dict[tuple[int, tuple[int, int], int], list[tuple[int, Any]]] = defaultdict(
@@ -432,7 +435,7 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
             model.Add(q[key] >= final[key])
             model.Add(waste[key] <= (duration - 1) * final[key])
             load_terms[("teacher", assignment.teacher_id, week)].append(duration * q[key])
-            if has_role_cap or class_week_cap or teacher_weeks is not None:
+            if has_role_cap or class_week_cap or teacher_weeks is not None or ordered:
                 iso_rows: dict[tuple[int, int], list[Period]] = defaultdict(list)
                 for period in rows:
                     iso_rows[iso_week_of(period.school_date)].append(period)
@@ -450,6 +453,8 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
                         iso_vars.append(((iso_year, iso_week), split_var))
                     model.Add(q[key] == sum(variable for _, variable in iso_vars))
                 for iso, variable in iso_vars:
+                    if ordered is not None:
+                        order_terms.append((assignment, week, iso, variable, iso_rows[iso]))
                     role_load_terms[(assignment.teacher_id, iso)].append((duration, variable))
                     limit_terms[(assignment.teacher_id, iso)].append(
                         (assignment.class_ids, duration, variable, iso_rows[iso])
@@ -503,7 +508,81 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         room_set_terms,
         max_week,
         class_window_terms if class_week_cap else {},
+        _class_order_cost(model, snapshot, order_terms) if ordered else [],
     )
+
+
+# One weekly quota: assignment, plan week, ISO week, its variable and its periods.
+_OrderTerm = tuple[Any, int, tuple[int, int], Any, list[Period]]
+
+
+def _on_rule_days(model, variable, periods: list[Period], days: frozenset[date]):
+    """The lessons of one quota that fall on a rule's days; ``None`` when none can."""
+    inside = sum(period.school_date in days for period in periods)
+    if inside == len(periods):
+        return variable
+    if not inside:
+        return None
+    part = model.NewIntVar(0, inside, f"order_part_{len(model.Proto().variables)}")
+    model.Add(part <= variable)
+    model.Add(variable - part <= len(periods) - inside)
+    return part
+
+
+def _class_order_cost(model, snapshot: PlanningSnapshot, terms: list[_OrderTerm]) -> list:
+    """The order cost of W20 on the quotas: nothing here limits a quota.
+
+    A balance costs its minutes above the allowed difference in each ISO week,
+    the same figure as ``domain.class_order.balance_excess``. A priority costs
+    the minutes of its classes times their plan week, so they come earlier.
+    """
+    cost: list[Any] = []
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    for order in snapshot.school_rules.class_orders:
+        days = frozenset(order.days)
+        counted = []
+        for assignment, week, iso, variable, periods in terms:
+            if assignment.teacher_id != order.teacher_id:
+                continue
+            classes = [row for row in assignment.class_ids if row in order.class_ids]
+            if not classes:
+                continue
+            part = _on_rule_days(model, variable, periods, days)
+            if part is not None:
+                duration = periods[0].duration_minutes
+                counted.append((classes, week, iso, duration, part, duration * len(periods)))
+        if order.max_difference_minutes is None:
+            cost.extend(week * duration * part for _, week, _, duration, part, _ in counted)
+            continue
+        given: dict[tuple[tuple[int, int], int], int] = defaultdict(int)
+        for lesson in snapshot.protected_lessons:
+            assignment = assignments.get(lesson.assignment_id)
+            day = lesson.period.school_date
+            if assignment is None or day not in days:
+                continue
+            if (lesson.teacher_id or assignment.teacher_id) != order.teacher_id:
+                continue
+            for class_id in assignment.class_ids:
+                if class_id in order.class_ids:
+                    given[(iso_week_of(day), class_id)] += lesson.period.duration_minutes
+        weeks = {row[2] for row in counted} | {iso for iso, _ in given}
+        for iso in sorted(weeks):
+            totals = []
+            most = 0
+            for class_id in order.class_ids:
+                rows = [row for row in counted if row[2] == iso and class_id in row[0]]
+                fixed = given.get((iso, class_id), 0)
+                totals.append(fixed + sum(row[3] * row[4] for row in rows))
+                most = max(most, fixed + sum(row[5] for row in rows))
+            high = model.NewIntVar(0, most, f"order_high_{len(model.Proto().variables)}")
+            low = model.NewIntVar(0, most, f"order_low_{len(model.Proto().variables)}")
+            for total in totals:
+                model.Add(high >= total)
+                model.Add(low <= total)
+            above = model.NewIntVar(0, most, f"order_above_{len(model.Proto().variables)}")
+            model.Add(above >= high - low - order.max_difference_minutes)
+            cost.append(above)
+    return cost
 
 
 def _add_module_holds(model, snapshot, demands, q, waste) -> None:
@@ -879,6 +958,7 @@ def plan_annual_quotas(
         room_set_terms,
         max_week,
         class_window_terms,
+        order_cost,
     ) = variables
     available, room_minutes = _availability_minutes(snapshot, demands)
     for key, minutes in sorted(available.items()):
@@ -988,6 +1068,35 @@ def plan_annual_quotas(
                 if solver.Value(variable)
             }
             waste_minutes = sum(solver.Value(variable) for variable in waste.values())
+            remaining_time = deadline - monotonic()
+            if order_cost and remaining_time > 0:
+                # Third, and only now: latest week and waste can no longer get worse.
+                model.Add(sum(waste.values()) <= waste_minutes)
+                model.Minimize(sum(order_cost))
+                model.ClearHints()
+                for variable in (*q.values(), *final.values(), *waste.values()):
+                    model.AddHint(variable, solver.Value(variable))
+                solve_start = monotonic()
+                diagnostics.phase_started("ANNUAL", stage="ORDER")
+                solver.parameters.max_time_in_seconds = remaining_time
+                status = run_solve()
+                diagnostics.phase_finished(
+                    "ANNUAL",
+                    stage="ORDER",
+                    started_at=solve_start,
+                    status=solver.StatusName(status),
+                )
+                statistics["solve_ms"] += int((monotonic() - solve_start) * 1000)
+                if should_cancel is not None and should_cancel():
+                    return cancelled_plan(statistics)
+                if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                    counts = _counts(q, solver)
+                    shares = _shares(class_window_terms, solver)
+                    finals = {
+                        assignment_id: (week, duration)
+                        for (assignment_id, week, duration), variable in final.items()
+                        if solver.Value(variable)
+                    }
     diagnostics.phase_finished("ANNUAL", started_at=start, status=STATUS_FEASIBLE)
     return AnnualPlan(
         STATUS_FEASIBLE,

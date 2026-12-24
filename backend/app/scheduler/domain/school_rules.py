@@ -262,6 +262,16 @@ def _iso_date(value: object) -> date | None:
     return parsed if parsed.isoformat() == value else None
 
 
+def _check_balance_classes(rule: SchoolRule) -> None:
+    difference = rule.params.get("max_difference_minutes")
+    _require(type(difference) is int and 0 <= difference <= 2400, "PARAM_INVALID")
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
+def _check_priority_classes(rule: SchoolRule) -> None:
+    _require(not rule.start_time, "WHEN_NOT_ALLOWED")
+
+
 def _check_swap_day(rule: SchoolRule) -> None:
     from_date, to_date = (_iso_date(rule.params.get(key)) for key in ("from_date", "to_date"))
     _require(from_date and to_date and from_date != to_date, "PARAM_INVALID")
@@ -451,6 +461,23 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
         targets={(TargetKind.SUBJECT, _INCLUDE): _AT_LEAST_ONE},
         check=_check_max_simultaneous,
         params=frozenset({"max_teachers"}),
+    ),
+    RuleKind.BALANCE_CLASSES: _KindSpec(
+        targets={
+            (TargetKind.TEACHER, _INCLUDE): (1, 1),
+            (TargetKind.CLASS, _INCLUDE): (2, None),
+        },
+        check=_check_balance_classes,
+        params=frozenset({"max_difference_minutes"}),
+        strengths=frozenset({RuleStrength.PREFERENCE}),
+    ),
+    RuleKind.PRIORITY_CLASSES: _KindSpec(
+        targets={
+            (TargetKind.TEACHER, _INCLUDE): _AT_LEAST_ONE,
+            (TargetKind.CLASS, _INCLUDE): _AT_LEAST_ONE,
+        },
+        check=_check_priority_classes,
+        strengths=frozenset({RuleStrength.PREFERENCE}),
     ),
     RuleKind.BLOCK_EXCEPTION: _KindSpec(
         targets={
@@ -877,6 +904,30 @@ def _teacher_days_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, in
     return f"{sentence} {when}" if when else sentence
 
 
+def _balance_classes_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
+    teacher = _join(_names(rule, names, TargetKind.TEACHER))
+    classes = _plural(_names(rule, names, TargetKind.CLASS), "a turma", "as turmas")
+    difference = rule.params["max_difference_minutes"]
+    most = _duration_text(difference) if difference else "0 minutos"
+    sentence = (
+        f"{teacher} reparte as horas entre {classes}: no máximo {most} de diferença por semana"
+    )
+    when = ", ".join(_when_parts(rule))
+    return f"{sentence} {when}" if when else sentence
+
+
+def _priority_classes_sentence(
+    rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]
+) -> str:
+    teachers = _names(rule, names, TargetKind.TEACHER)
+    classes = _names(rule, names, TargetKind.CLASS)
+    verb = "dão" if len(teachers) > 1 else "dá"
+    target = _plural(classes, "à turma", "às turmas")
+    sentence = f"{_join(teachers)} {verb} prioridade {target}"
+    when = ", ".join(_when_parts(rule))
+    return f"{sentence} {when}" if when else sentence
+
+
 def _role_margin_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int], str]) -> str:
     teachers = _join(_names(rule, names, TargetKind.TEACHER))
     margin = rule.params["margin_percent"]
@@ -981,6 +1032,8 @@ _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int],
     RuleKind.TEACHER_HOURS: _teacher_hours_sentence,
     RuleKind.TEACHER_DAYS: _teacher_days_sentence,
     RuleKind.ROLE_MARGIN: _role_margin_sentence,
+    RuleKind.BALANCE_CLASSES: _balance_classes_sentence,
+    RuleKind.PRIORITY_CLASSES: _priority_classes_sentence,
     RuleKind.BLOCK_EXCEPTION: _block_exception_sentence,
     RuleKind.ROOM_REQUIRED: _room_required_sentence,
     RuleKind.ROOM_PREFERRED: _room_preferred_sentence,
@@ -999,6 +1052,8 @@ _KIND_LABELS = {
     RuleKind.TEACHER_HOURS: "horas por semana",
     RuleKind.TEACHER_DAYS: "dias por semana",
     RuleKind.ROLE_MARGIN: "margem dos cargos",
+    RuleKind.BALANCE_CLASSES: "repartir entre turmas",
+    RuleKind.PRIORITY_CLASSES: "prioridade a turmas",
     RuleKind.BLOCK_EXCEPTION: "exceção de blocos",
     RuleKind.ROOM_REQUIRED: "sala obrigatória",
     RuleKind.ROOM_PREFERRED: "sala preferida",

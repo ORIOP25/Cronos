@@ -53,6 +53,8 @@ Lessons of one subject together. The criterion `subject_together` prices the spl
 
 Lunch turns. In a building with two or more lunch turns, the day compaction of a generation ends with a balance pass: a class changes turn only when the two turns differ by two classes or more, the lesson keeps its room, and no priced cost rises. It never runs in an update and has no setting.
 
+Class order. The school rules `BALANCE_CLASSES` and `PRIORITY_CLASSES` are preferences that reach the snapshot as `ClassOrder`; `domain/class_order.py` (`ClassTurns`) is the one measure. They only change which class of a teacher the constructors pick inside one start time, and add a last stage to the annual quota model. They are never a prohibition: when the ordered plan is incomplete, the plan without the order is kept if it places more minutes. Classes whose lessons never share a start time (buildings with other hours) are not reordered by the constructors.
+
 A conflict is proven infeasible because recovery must preserve those physical positions.
 The generation panel asks the administrator to review availability or the protection window; it never moves protected lessons automatically.
 The diagnosis includes the affected classes and subject. See `domain/diagnostics.py` `diagnose_protected_availability`.
