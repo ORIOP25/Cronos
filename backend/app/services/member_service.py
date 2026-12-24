@@ -14,8 +14,8 @@ from app.core.clerk import ClerkGateway
 from app.core.exceptions import AppError
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.infrastructure import operations
-from app.scheduler.infrastructure.models import CurricularAssignment
-from app.services import clerk_sync
+from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerGroupLessonV1
+from app.services import clerk_sync, resource_removal
 from app.services.clerk_access_service import (
     SAFE_PROVIDER_ERROR,
     ClerkAccessResult,
@@ -430,6 +430,8 @@ async def _teacher_ids_with_history(
         (models.ClassSubjectLink, models.ClassSubjectLink.teacher_id),
         (models.OperationalScheduleBlock, models.OperationalScheduleBlock.teacher_id),
         (CurricularAssignment, CurricularAssignment.teacher_id),
+        (models.StudentGroup, models.StudentGroup.teacher_id),
+        (SchedulerGroupLessonV1, SchedulerGroupLessonV1.teacher_id),
     ]
     columns = [column for _, column in simple_checks]
     columns.extend(
@@ -483,6 +485,10 @@ async def _teacher_ids_with_scheduler_references(
             models.Class.organization_id == organization_id,
             models.Class.is_archived.is_(False),
             models.ClassSubjectLink.grade_level == models.Class.grade_level,
+        ),
+        select(models.StudentGroup.teacher_id).where(
+            models.StudentGroup.organization_id == organization_id,
+            models.StudentGroup.teacher_id.in_(teacher_ids),
         ),
         select(models.OperationalScheduleBlock.teacher_id).where(
             models.OperationalScheduleBlock.organization_id == organization_id,
@@ -666,7 +672,11 @@ async def _sync_teacher_profile(
         scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
             db, member.organization_id, [teacher.id]
         )
-        has_history = bool(teacher.availabilities)
+        has_history = bool(teacher.availabilities) or bool(
+            await resource_removal.group_names(
+                db, member.organization_id, models.StudentGroup.teacher_id == teacher.id
+            )
+        )
         if not has_history:
             await db.delete(teacher)
         if record_change and previous_can_teach is not False:

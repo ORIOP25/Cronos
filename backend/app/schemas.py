@@ -3539,6 +3539,69 @@ class SchoolRuleDetail(SchoolRuleRead):
     created_at: datetime
 
 
+class StudentGroupClassWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_id: int = Field(..., ge=1)
+    student_count: int = Field(..., ge=1, le=100)
+    # The class has the linked subject at the same time as the group.
+    linked: bool = True
+
+
+class StudentGroupWrite(BaseModel):
+    """A student group as saved; `PUT` replaces it whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    teacher_id: int = Field(..., ge=1)
+    room_id: int = Field(..., ge=1)
+    subject_id: int | None = Field(None, ge=1)
+    weekly_minutes: int = Field(..., ge=5, le=2400, multiple_of=5)
+    lessons_per_day: int = Field(..., ge=1, le=2)
+    starts_on: date | None = None
+    ends_on: date | None = None
+    classes: list[StudentGroupClassWrite] = Field(..., min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def validate_classes_and_dates(self):
+        if len({row.class_id for row in self.classes}) != len(self.classes):
+            raise ValueError("classes must not repeat")
+        if self.starts_on and self.ends_on and self.ends_on < self.starts_on:
+            raise ValueError("ends_on must not be before starts_on")
+        return self
+
+
+class StudentGroupResourceRead(BaseModel):
+    id: int
+    name: str
+    archived: bool
+
+
+class StudentGroupClassRead(StudentGroupResourceRead):
+    student_count: int
+    linked: bool
+
+
+class StudentGroupRead(BaseModel):
+    id: int
+    name: str
+    teacher: StudentGroupResourceRead
+    room: StudentGroupResourceRead
+    subject: StudentGroupResourceRead | None
+    weekly_minutes: int
+    lessons_per_day: int
+    starts_on: date | None
+    ends_on: date | None
+    classes: list[StudentGroupClassRead]
+    student_total: int
+    needs_confirmation: bool
+    # class_missing, teacher_archived, room_archived, subject_archived, class_archived
+    confirmation_reasons: list[str]
+    created_by_name: str | None = None
+    created_at: datetime
+
+
 class SchoolRuleConflictRead(BaseModel):
     rule_id: int | None
     sentence: str

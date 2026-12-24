@@ -171,6 +171,19 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "joint_module_values_differ": {
         "message": "Um módulo em aula conjunta tem de ter o mesmo professor e as mesmas horas em todas as turmas.",
     },
+    "group_room_too_small": {
+        "message": "A sala não tem lugares para todos os alunos do grupo.",
+    },
+    "group_too_many_students": {
+        "message": "O grupo não pode ter mais alunos de uma turma do que a turma tem.",
+    },
+    "group_subject_missing": {
+        "message": "Para ligar uma turma à disciplina, o grupo e a turma têm de ter essa disciplina.",
+    },
+    "group_impossible": {
+        "message": "Este grupo é impossível: o mesmo professor teria de estar em dois sítios ao mesmo tempo.",
+    },
+    "group_name_exists": {"message": "Já existe um grupo com este nome."},
     "duplicate_timeslot": {
         "message": "A disponibilidade contém um horário duplicado.",
     },

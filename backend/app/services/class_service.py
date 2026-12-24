@@ -577,6 +577,15 @@ async def delete_class_in_course(
             detail=f"Class {class_id} is used by the active schedule.",
         )
 
+    # Same first lock as a student group save, which also writes rows of this class.
+    await SchedulerStateService(db).get_active_school_year(organization_id, for_update=True)
+    in_a_group = bool(
+        await resource_removal.group_names(
+            db,
+            organization_id,
+            models.StudentGroup.classes.any(models.StudentGroupClass.class_id == class_id),
+        )
+    )
     before = _class_demand_snapshot(db_class)
     effect = (
         "archive"
@@ -603,7 +612,7 @@ async def delete_class_in_course(
         before=before,
         after=after,
         changed_by_membership_id=changed_by_membership_id,
-        active_resource=False,
+        active_resource=in_a_group,
     )
     await db.flush()
     return effect

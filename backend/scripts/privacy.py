@@ -66,6 +66,8 @@ PRIVACY_TABLES = {
     "school_meeting_teacher": "delete",
     "school_rule": "delete",
     "school_rule_target": "delete",
+    "student_group": "delete",
+    "student_group_class": "delete",
     "grid_version": "delete",
     "organization_grid_settings": "delete",
     "organization_membership": "delete",
@@ -116,6 +118,7 @@ PRIVACY_TABLES = {
     "scheduler_job_v1": "delete",
     "scheduler_proposal_v1": "delete",
     "scheduler_version_unplaced_v1": "delete",
+    "scheduler_group_lesson_v1": "delete",
     "scheduler_class_deadline_authorization": "delete",
     "organization_legal_acceptance": "preserve",
 }

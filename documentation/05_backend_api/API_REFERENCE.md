@@ -237,6 +237,24 @@ Saving a rule changes no lesson. The preflight reports `RULE_CONFLICT` and `RULE
 `affected_lessons` counts a joint lesson once. It does not include the lessons that the teacher gives as a substitute.
 The progression report uses one weekly grid per school, as before: rules limited to another building follow that grid's hours.
 
+### Student groups
+
+The engine does not use student groups yet: only this API exists.
+
+| Method | Route | Access |
+| :--- | :--- | :--- |
+| `GET` / `POST` | `/api/v1/student-groups` | Admin |
+| `GET` / `PUT` / `DELETE` | `/api/v1/student-groups/{group_id}` | Admin; `PUT` replaces the whole group |
+
+`StudentGroupWrite` in [schemas.py](../../backend/app/schemas.py) owns the fields and their limits; an invalid value returns `422`.
+A teacher, room, subject or class of another school, or a new one that is archived or inactive, returns `404`.
+A save returns `400` with `group_room_too_small`, `group_too_many_students` or `group_subject_missing`.
+It returns `409` with `group_impossible` when the group needs one teacher in two places: two linked classes have the same teacher in the linked subject, or the group teacher teaches a linked class. The context lists each teacher and the classes.
+Two classes in one joint lesson group of the subject count as one, whatever modules it covers.
+A repeated name, without regard to case, returns `409` with `group_name_exists`.
+`needs_confirmation` is true when a class of the group was deleted or a resource of it is archived; `confirmation_reasons` says which.
+A group with published group lessons cannot be deleted (`409` `resource_in_use`).
+
 ### Scheduler and schedule operations
 
 | Method | Route | Access |

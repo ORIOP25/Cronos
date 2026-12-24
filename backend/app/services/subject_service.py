@@ -413,6 +413,11 @@ async def delete_subject(
             detail=f"Subject {subject_id} was not found in organization {organization_id}.",
         )
 
+    if groups := await resource_removal.group_names(
+        db, organization_id, models.StudentGroup.subject_id == subject_id
+    ):
+        raise resource_removal.group_block("subject", groups)
+
     if await resource_removal.subject_in_use(db, organization_id, subject_id):
         raise AppError(
             kind="conflict",

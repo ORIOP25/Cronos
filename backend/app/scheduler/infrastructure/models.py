@@ -491,6 +491,54 @@ def _default_teaching_unit_key(mapper, connection, target) -> None:
         target.teaching_unit_key = f"A:{target.assignment_id}"
 
 
+class SchedulerGroupLessonV1(Base):
+    """A published lesson of a student group: no module and no credit."""
+
+    __tablename__ = "scheduler_group_lesson_v1"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, name="fk_scheduler_group_lesson_v1_organization"), nullable=False
+    )
+    school_year_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    group_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    stable_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    teacher_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    room_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "school_year_id", "version_id"],
+            _columns("scheduler_version_v1", "organization_id", "school_year_id", "id"),
+            name="fk_scheduler_group_lesson_v1_version",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "group_id"],
+            _columns("student_group", "organization_id", "id"),
+            name="fk_scheduler_group_lesson_v1_group",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "teacher_id"],
+            _columns("teacher", "organization_id", "id"),
+            name="fk_scheduler_group_lesson_v1_teacher",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "room_id"],
+            _columns("room", "organization_id", "id"),
+            name="fk_scheduler_group_lesson_v1_room",
+        ),
+        UniqueConstraint(
+            "version_id", "stable_key", name="uq_scheduler_group_lesson_v1_stable_key"
+        ),
+        CheckConstraint("ends_at > starts_at", name="ck_scheduler_group_lesson_v1_interval"),
+        CheckConstraint("length(trim(stable_key)) > 0", name="ck_scheduler_group_lesson_v1_key"),
+        Index("ix_scheduler_group_lesson_v1_group", "organization_id", "group_id", "starts_at"),
+    )
+
+
 class SchedulerLessonSliceV1(Base):
     __tablename__ = "scheduler_lesson_slice_v1"
 

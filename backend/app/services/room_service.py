@@ -211,6 +211,11 @@ async def delete_room(
             detail=f"Room {room_id} was not found in organization {organization_id}.",
         )
 
+    if groups := await resource_removal.group_names(
+        db, organization_id, models.StudentGroup.room_id == room_id
+    ):
+        raise resource_removal.group_block("room", groups)
+
     if await resource_removal.room_in_use(db, organization_id, room_id):
         raise AppError(
             kind="conflict",
