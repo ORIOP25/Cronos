@@ -24,6 +24,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.class_order import ClassTurns, balance_excess
+from app.scheduler.domain.priorities import CRITERION_KEYS, PriorityWeights
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules, ClassOrder, SchoolRuleSet
 from app.scheduler.domain.school_rules import (
@@ -33,11 +34,13 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     TargetKind,
 )
+from app.scheduler.infrastructure import constructive, recovery_construction
 from app.scheduler.infrastructure.annual_model import (
     _add_quota_variables,
     _quota_demands,
     plan_annual_quotas,
 )
+from app.scheduler.infrastructure.construction_support import more_hours_than_places
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
@@ -88,17 +91,19 @@ def _with(snapshot, periods, *rules):
     return replace(snapshot, school_rules=translate_rules(rules, scope).school_rules)
 
 
-def _constructive(snapshot, periods) -> CandidateSchedule:
+def _constructive(snapshot, periods, weights=None) -> CandidateSchedule:
     candidate = construct_schedule(
-        snapshot, periods, allow_partial=True, deadline=monotonic() + 120
+        snapshot, periods, weights=weights, allow_partial=True, deadline=monotonic() + 120
     )
     assert candidate is not None
     return _valid(snapshot, candidate)
 
 
-def _recovery(snapshot, periods) -> CandidateSchedule:
+def _recovery(snapshot, periods, weights=None) -> CandidateSchedule:
     updated = replace(snapshot, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
-    candidate = construct_recovery(updated, periods, allow_partial=True, deadline=monotonic() + 120)
+    candidate = construct_recovery(
+        updated, periods, weights=weights, allow_partial=True, deadline=monotonic() + 120
+    )
     assert candidate is not None
     return _valid(updated, candidate)
 
@@ -227,17 +232,57 @@ def _random_school(seed: int):
     return snapshot, periods, rules
 
 
+WEIGHTS = pytest.mark.parametrize(
+    "weights",
+    [None, PriorityWeights({key: 2 for key in CRITERION_KEYS})],
+    ids=["unweighted", "weighted"],
+)
+
+
 @ROUTES
-def test_random_schools_never_lose_minutes(build) -> None:
+@WEIGHTS
+def test_random_schools_that_fit_never_lose_minutes(build, weights) -> None:
     lost = {}
-    for seed in range(30):
+    # 41, 70 and 100 lose hours when the school is built only with the order.
+    # Weighted construction is several times slower, so it takes fewer seeds (under 60 s).
+    for seed in (*range(30 if weights is None else 10), 41, 70, 100):
         snapshot, periods, rules = _random_school(seed)
-        plain = _placed(build(snapshot, periods))
-        ruled = _placed(build(_with(snapshot, periods, *rules), periods))
-        if ruled < plain:
+        ruled_snapshot = _with(snapshot, periods, *rules)
+        plain = _placed(build(snapshot, periods, weights))
+        ruled = _placed(build(ruled_snapshot, periods, weights))
+        # A school with more hours than places is built once: only validity holds there.
+        if ruled < plain and not more_hours_than_places(ruled_snapshot, periods):
             lost[seed] = (ruled, plain)
 
     assert not lost, lost
+
+
+@pytest.mark.parametrize(
+    ("build", "module"),
+    [(_constructive, constructive), (_recovery, recovery_construction)],
+    ids=["constructive", "recovery"],
+)
+@WEIGHTS
+def test_a_school_with_more_hours_than_places_is_built_once(
+    build, module, weights, monkeypatch
+) -> None:
+    snapshot, periods = _school({1: [(SHARED, 60)], 3: [(SHARED, 60)]}, None, weeks=2)
+    ruled = _with(snapshot, periods, _priority((3,)))
+    plain = build(snapshot, periods, weights)
+    calls = []
+    passes = module._construct_passes
+    monkeypatch.setattr(
+        module, "_construct_passes", lambda *a, **k: calls.append(1) or passes(*a, **k)
+    )
+
+    candidate = build(ruled, periods, weights)
+
+    def of_class_three(built) -> int:
+        return sum(week.get(3, 0) for week in _by_week(snapshot, built).values())
+
+    assert candidate.unplaced
+    assert len(calls) == 1
+    assert of_class_three(candidate) > of_class_three(plain)
 
 
 @ROUTES

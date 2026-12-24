@@ -203,6 +203,7 @@ def construct_recovery(
 
     return keep_every_hour(
         snapshot,
+        periods,
         lambda ordered: complete_chains(
             ordered,
             lambda target, released: _construct_passes(

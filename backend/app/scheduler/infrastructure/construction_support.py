@@ -25,6 +25,7 @@ from app.scheduler.domain.candidate import (
     day_timeline,
 )
 from app.scheduler.domain.candidate_validation import concentration_chains
+from app.scheduler.domain.capacity import canonical_periods, eligible_periods, residual_minutes
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
@@ -106,22 +107,52 @@ def complete_chains(
     return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
 
 
+def more_hours_than_places(snapshot: PlanningSnapshot, periods: tuple[Period, ...]) -> bool:
+    """True when some resource has more hours left than the whole calendar can hold."""
+    canonical = canonical_periods(periods)
+    if not canonical:
+        return False
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    remaining = {
+        identity: residual_minutes(snapshot, identity)
+        for identity, row in assignments.items()
+        if not snapshot.teacher_is_inactive(row.teacher_id)
+    }
+    ledger = AvailabilityLedger.build(
+        snapshot,
+        {
+            identity: eligible_periods(snapshot, assignments[identity], canonical)
+            for identity, minutes in remaining.items()
+            if minutes > 0
+        },
+        remaining,
+        occupied=(
+            (assignments[row.assignment_id], row.period) for row in snapshot.protected_lessons
+        ),
+    )
+    return ledger.cannot_finish(canonical[0])
+
+
 def keep_every_hour(
     snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
     build: Callable[[PlanningSnapshot], CandidateSchedule | None],
     interrupted: Callable[[], bool],
 ) -> CandidateSchedule | None:
-    """W20: a class order never costs an hour.
+    """W20: a class order does not cost an hour that the calendar could hold.
 
     The order chooses inside one period and cannot see what a class will lack later.
     When the ordered plan is not complete, the plan without the order is also built,
-    and kept only if it leaves fewer minutes unplaced.
+    and kept only if it leaves fewer minutes unplaced. A school with more hours than
+    places cannot be completed by either, so there the ordered plan stands.
     """
     plan = build(snapshot)
     rules = snapshot.school_rules
     if rules is None or not rules.class_orders or interrupted():
         return plan
     if plan is not None and not plan.unplaced:
+        return plan
+    if more_hours_than_places(snapshot, periods):
         return plan
     other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
     plans = [row for row in (plan, other) if row is not None]

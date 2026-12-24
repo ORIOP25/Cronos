@@ -620,6 +620,7 @@ def construct_schedule(
 
     return keep_every_hour(
         snapshot,
+        periods,
         lambda ordered: complete_chains(
             ordered,
             lambda target, _released: _construct_passes(
