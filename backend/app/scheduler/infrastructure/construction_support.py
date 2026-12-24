@@ -161,10 +161,10 @@ def keep_every_hour(
     """W20: a class order does not cost an hour that the calendar could hold.
 
     The order chooses inside one period and cannot see what a class will lack later.
-    When an ordered teacher has hours unplaced that the calendar could hold, the plan
-    without the order is also built, and kept only if it leaves fewer minutes unplaced.
-    Hours of a teacher or class with more hours than places do not count: no plan
-    holds them all.
+    It can also push out another teacher of the class. When hours that the calendar
+    could hold stay unplaced, the plan without the order is also built, and kept only
+    if it leaves fewer minutes unplaced. Hours of a teacher or class with more hours
+    than places do not count: no plan holds them all.
     """
     plan = build(snapshot)
     rules = snapshot.school_rules
@@ -182,11 +182,8 @@ def keep_every_hour(
     full = over_capacity(snapshot, periods)
 
     def could_help(candidate: CandidateSchedule) -> bool:
-        ordered = {row.teacher_id for row in rules.class_orders}
         return any(
-            row.teacher_id in ordered
-            and not snapshot.teacher_is_inactive(row.teacher_id)
-            and full.isdisjoint(resource_keys(row))
+            not snapshot.teacher_is_inactive(row.teacher_id) and full.isdisjoint(resource_keys(row))
             for row in (assignments[one.assignment_id] for one in candidate.unplaced)
         )
 

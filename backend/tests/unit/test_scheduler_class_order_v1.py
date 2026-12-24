@@ -939,6 +939,47 @@ def test_an_overload_elsewhere_keeps_the_hours_of_the_ordered_teacher(build, see
     assert mine(_with(snapshot, periods, *rules)) >= mine(snapshot)
 
 
+def _school_of_other_teachers(seed: int):
+    """Classes that share the ordered teacher and have lessons of three others."""
+    rng = random.Random(seed)
+    classes = (1, 2, 3)[: rng.randint(2, 3)]
+    hours = {row: [(SHARED, rng.randint(4, 16) * 2)] for row in classes}
+    for row in classes:
+        for teacher in (10, 11, 12):
+            if rng.random() < 0.5:
+                hours[row].append((teacher, rng.randint(6, 16) * 2))
+    snapshot, periods = _school(hours, None, weeks=2)
+    for row in classes:
+        if rng.random() < 0.4:
+            open_days = set(rng.sample(range(5), rng.randint(2, 4)))
+            snapshot = _only_on(snapshot, periods, row, open_days)
+    closed = []
+    for teacher in (10, 11, 12):
+        if rng.random() < 0.5:
+            open_days = set(rng.sample(range(5), rng.randint(2, 3)))
+            closed += [
+                Unavailability(UnavailableResource.TEACHER, teacher, row)
+                for row in periods
+                if row.school_date.weekday() not in open_days
+            ]
+    rules = []
+    if rng.random() < 0.6:
+        rules.append(_balance(classes, rng.choice((0, 60, 180))))
+    if not rules or rng.random() < 0.4:
+        rules.append(_priority((rng.choice(classes),), identity=2))
+    return replace(snapshot, unavailable=(*snapshot.unavailable, *closed)), periods, rules
+
+
+@ROUTES
+@pytest.mark.parametrize("seed", [0, 58, 91, 114, 182])
+def test_an_order_costs_no_hour_of_another_teacher_of_the_class(build, seed) -> None:
+    snapshot, periods, rules = _school_of_other_teachers(seed)
+
+    ruled = build(_with(snapshot, periods, *rules), periods)
+
+    assert _placed(ruled) >= _placed(build(snapshot, periods))
+
+
 @ROUTES
 def test_asking_about_a_later_lesson_leaves_the_block_wait_as_it_was(build) -> None:
     snapshot, periods = _school({1: [(SHARED, 20)], 3: [(SHARED, 20)]}, None, weeks=2)
