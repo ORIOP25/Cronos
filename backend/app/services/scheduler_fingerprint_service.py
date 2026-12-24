@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app import models
 from app.core.task_keys import resolve_repair_window_days
@@ -26,6 +27,7 @@ from app.scheduler.domain.serialization import (
 from app.scheduler.infrastructure.models import SchedulerClassDeadlineAuthorization
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.services import grid_version_service
+from app.services.student_group_policy import group_input
 
 
 def _own_module_values(row) -> dict[str, int]:
@@ -257,6 +259,19 @@ class SchedulerFingerprintService:
         if turns:
             inputs["lunch_turns"] = [list(row) for row in turns]
         return inputs
+
+    async def _student_group_inputs(self, organization_id: int) -> dict:
+        """No key without groups, so a school without them keeps its fingerprint."""
+        groups = (
+            await self._db.scalars(
+                select(models.StudentGroup)
+                .options(selectinload(models.StudentGroup.classes))
+                .where(models.StudentGroup.organization_id == organization_id)
+                .order_by(models.StudentGroup.id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        return {"student_groups": [group_input(group) for group in groups]} if groups else {}
 
     async def generation_input_snapshot(
         self,
@@ -1233,5 +1248,6 @@ class SchedulerFingerprintService:
                 (_rule_input(rule) for rule in school_rules), key=repr
             )
         snapshot.update(await self._class_hour_inputs(organization_id, grid_settings))
+        snapshot.update(await self._student_group_inputs(organization_id))
 
         return canonical_json_value(snapshot)

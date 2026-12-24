@@ -83,6 +83,27 @@ def group_block(resource: str, names: list[str]) -> AppError:
     )
 
 
+async def group_has_lessons(db: AsyncSession, organization_id: int, group_id: int) -> bool:
+    lesson = scheduler_models.SchedulerGroupLessonV1
+    return await _any(
+        db,
+        [
+            select(lesson.id).where(
+                lesson.organization_id == organization_id, lesson.group_id == group_id
+            )
+        ],
+    )
+
+
+def group_lessons_block() -> AppError:
+    return AppError(
+        kind="conflict",
+        code="resource_in_use",
+        detail="This student group has published lessons.",
+        public_context={"resource": "student_group"},
+    )
+
+
 # --- ROOMS ---
 async def room_in_use(db: AsyncSession, organization_id: int, room_id: int) -> bool:
     return await _any(
