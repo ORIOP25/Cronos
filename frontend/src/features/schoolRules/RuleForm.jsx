@@ -275,6 +275,24 @@ export default function RuleForm({
       {form.classScope !== 'ALL' && list('classIds', 'Turmas', classes, 'class')}
     </>
   )
+  const teacherSelect = (
+    <CRow className="mt-3">
+      <CCol md={6}>
+        {listState(teachers) ?? (
+          <CFormSelect
+            id={`${id}-teacher`}
+            label="Professor"
+            value={form.teacherIds[0] ?? ''}
+            disabled={busy}
+            onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
+          >
+            <option value="">Escolha o professor</option>
+            {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+          </CFormSelect>
+        )}
+      </CCol>
+    </CRow>
+  )
   // A rule that has a building always shows it, so it can be seen and unticked.
   const hasBuildings = (buildings.data?.length ?? 0) >= 2 || form.buildingIds.length > 0
     || Boolean(rule?.targets.some((target) => target.kind === 'building'))
@@ -458,22 +476,7 @@ export default function RuleForm({
       )}
       {form.kind === 'TEACHER_HOURS' && (
         <>
-          <CRow className="mt-3">
-            <CCol md={6}>
-              {listState(teachers) ?? (
-                <CFormSelect
-                  id={`${id}-teacher`}
-                  label="Professor"
-                  value={form.teacherIds[0] ?? ''}
-                  disabled={busy}
-                  onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
-                >
-                  <option value="">Escolha o professor</option>
-                  {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
-                </CFormSelect>
-              )}
-            </CCol>
-          </CRow>
+          {teacherSelect}
           {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}
         </>
       )}
@@ -482,6 +485,20 @@ export default function RuleForm({
         <>
           {list('teacherIds', 'Professores', teachers, 'teacher')}
           {list('classIds', 'Turmas (nenhuma marcada: todas)', classes, 'class')}
+        </>
+      )}
+
+      {form.kind === 'BALANCE_CLASSES' && (
+        <>
+          {teacherSelect}
+          {list('classIds', 'Turmas (pelo menos duas)', classes, 'class')}
+        </>
+      )}
+
+      {form.kind === 'PRIORITY_CLASSES' && (
+        <>
+          {list('teacherIds', 'Professores', teachers, 'teacher')}
+          {list('classIds', 'Turmas que passam à frente', classes, 'class')}
         </>
       )}
 

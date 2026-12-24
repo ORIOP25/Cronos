@@ -15,6 +15,8 @@ const HOURS_INPUT = { type: 'text', inputMode: 'numeric', step: undefined, min: 
 
 const Note = ({ children }) => <p className="small text-body-secondary mt-2 mb-0">{children}</p>
 
+const ORDER_NOTE = 'Esta regra só muda a ordem: nunca deixa horas por colocar.'
+
 const ROOM_NOTES = {
   ROOM_REQUIRED: 'A aula só pode ser dada nestas salas. Outras aulas podem usá-las quando estão livres.',
   ROOM_PREFERRED: 'A aula prefere estas salas, por esta ordem; se estiverem ocupadas, pode usar outra sala adequada.',
@@ -82,6 +84,15 @@ export default function LimitFields({ form, set, disabled }) {
       </CRow>
     )
   }
+  if (form.kind === 'BALANCE_CLASSES') {
+    return (
+      <>
+        <CRow className="g-3 mt-0">{number('maxDifference', 'Diferença máxima por semana (horas)', HOURS_INPUT)}</CRow>
+        <Note>{ORDER_NOTE}</Note>
+      </>
+    )
+  }
+  if (form.kind === 'PRIORITY_CLASSES') return <Note>{ORDER_NOTE}</Note>
   if (form.kind === 'ROLE_MARGIN') {
     return (
       <>
