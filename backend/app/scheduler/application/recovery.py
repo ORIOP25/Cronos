@@ -27,6 +27,7 @@ from app.scheduler.domain.candidate_validation import ValidationReport, validate
 from app.scheduler.domain.capacity import aggregate_capacity_check, residual_minutes
 from app.scheduler.domain.diagnostics import (
     Diagnosis,
+    UnplacedExplanation,
     diagnose_baseline_stale,
     diagnose_capacity,
     diagnose_failure,
@@ -38,6 +39,7 @@ from app.scheduler.domain.diagnostics import (
     diagnose_protected_availability,
     diagnose_scope_proof,
     diagnose_teacher_presence_rules,
+    explain_unplaced,
     places_no_new_lesson,
 )
 from app.scheduler.domain.quality import SearchEvidence
@@ -80,6 +82,8 @@ class RepairResult:
     wall_time_seconds: float = 0.0
     search_seconds: float = 0.0
     statistics: Mapping[str, int] = field(default_factory=dict)
+    # Why hours of a partial candidate were not placed, for the proposal payload.
+    explanation: UnplacedExplanation | None = None
 
     @property
     def within_budget(self) -> bool:
@@ -353,9 +357,11 @@ def repair_schedule(
                     baseline_assessment.missing_minutes, baseline_assessment.excess_minutes
                 )
             )
+        explanation = None
         if final_status == OUTCOME_PARTIAL:
+            explanation = explain_unplaced(snapshot, outcome.candidate, periods, capacity=capacity)
             diagnoses_list.extend(
-                diagnose_partial(snapshot, outcome.candidate, periods, capacity=capacity)
+                diagnose_partial(snapshot, outcome.candidate, periods, explanation=explanation)
             )
         return RepairResult(
             final_status,
@@ -371,6 +377,7 @@ def repair_schedule(
             wall_time_seconds=monotonic() - started,
             search_seconds=search_seconds,
             statistics=dict(outcome.statistics),
+            explanation=explanation,
         )
     if outcome.status == OUTCOME_INFEASIBLE:
         diagnoses = (

@@ -285,6 +285,7 @@ def _build_payload(claim: JobClaim, bundle, result):
             diagnoses=result.diagnoses,
             warnings=bundle.warnings,
             periods=bundle.periods,
+            explanation=result.explanation,
         )
     return initial_proposal_payload(
         bundle.snapshot,
@@ -300,6 +301,7 @@ def _build_payload(claim: JobClaim, bundle, result):
         ),
         diagnoses=result.diagnoses,
         periods=bundle.periods,
+        explanation=result.explanation,
     )
 
 

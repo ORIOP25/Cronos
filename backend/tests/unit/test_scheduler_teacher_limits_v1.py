@@ -535,7 +535,6 @@ def test_the_refusing_rules_are_looked_up_once_per_proposal(monkeypatch) -> None
         return real(*args, **kwargs)
 
     monkeypatch.setattr(diagnostics, "unplaced_rule_sentences", counted)
-    monkeypatch.setattr(publishing, "unplaced_rule_sentences", counted)
 
     rows = publishing._partial_metrics(snapshot, candidate, periods, None)["unplaced"]
 

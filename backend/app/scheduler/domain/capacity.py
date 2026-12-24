@@ -31,6 +31,8 @@ class CapacityCheck:
     class_deficits: Mapping[int, int] = field(default_factory=dict)
     teacher_deficits: Mapping[int, int] = field(default_factory=dict)
     evidence_kind: str = "PROVEN_LOWER_BOUND"
+    # Assignments with demand and no eligible period; None when the check did not look.
+    without_periods: tuple[int, ...] | None = field(default=None, compare=False)
 
     @property
     def proven_infeasible(self) -> bool:
@@ -153,7 +155,7 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
         return True
     if period.building_id is not None:
         return period.building_id == grid_building
-    return not any(slot.building_id is not None for slot in snapshot.grid_slots)
+    return not snapshot.grid_has_buildings
 
 
 def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:
@@ -284,19 +286,28 @@ def fixed_periods(snapshot: PlanningSnapshot, assignment: Assignment) -> tuple[P
     class or the teacher (WBS 2.3.3).
     """
     member_classes = set(assignment.class_ids)
-    return tuple(
-        lesson.period
-        for lesson in snapshot.protected_lessons
-        if lesson.assignment_id == assignment.assignment_id
-        or member_classes
-        & set((snapshot.assignment_for(lesson.assignment_id) or assignment).class_ids)
-        or (
-            (
-                lesson.teacher_id
-                or (snapshot.assignment_for(lesson.assignment_id) or assignment).teacher_id
-            )
-            == assignment.teacher_id
+
+    def clashes(lesson: ScheduledLesson) -> bool:
+        if lesson.assignment_id == assignment.assignment_id:
+            return True
+        owner = snapshot.assignment_for(lesson.assignment_id) or assignment
+        return (
+            not member_classes.isdisjoint(owner.class_ids)
+            or (lesson.teacher_id or owner.teacher_id) == assignment.teacher_id
         )
+
+    return tuple(lesson.period for lesson in snapshot.protected_lessons if clashes(lesson))
+
+
+def _open_periods(snapshot: PlanningSnapshot, periods: tuple[Period, ...]) -> tuple[Period, ...]:
+    """Canonical periods that some assignment could use: nothing here depends on one."""
+    return tuple(
+        period
+        for period in canonical_periods(periods)
+        if period.timezone_name == snapshot.timezone_name
+        and period.school_date >= snapshot.origin
+        and not is_physically_protected(snapshot, period)
+        and snapshot.on_grid(period)
     )
 
 
@@ -320,17 +331,13 @@ def eligible_periods(
         default=None,
     )
     eligible = []
-    for period in canonical_periods(periods):
+    for period in snapshot.memoized_for_periods(periods, _open_periods):
         if (
-            period.timezone_name != snapshot.timezone_name
-            or period.school_date < snapshot.origin
-            or period.school_date > limit
+            period.school_date > limit
             or any(
                 snapshot.blocked_on(class_id, period.school_date)
                 for class_id in assignment.class_ids
             )
-            or is_physically_protected(snapshot, period)
-            or not any(slot.matches(period) for slot in snapshot.grid_slots)
             or not period_in_building(snapshot, assignment, period)
             or _is_unavailable(snapshot, assignment, period)
             or not any(
@@ -371,6 +378,7 @@ def aggregate_capacity_check(
     teacher_remaining: dict[int, int] = {}
     teacher_periods: dict[int, dict[tuple, int]] = {}
     teacher_assignment_deficits: dict[int, int] = {}
+    without_periods: list[int] = []
     for assignment in snapshot.assignments:
         if snapshot.teacher_is_inactive(assignment.teacher_id):
             continue
@@ -378,6 +386,8 @@ def aggregate_capacity_check(
         if remaining <= 0:
             continue
         eligible = eligible_periods(snapshot, assignment, periods)
+        if not eligible:
+            without_periods.append(assignment.assignment_id)
         available = sum(period.duration_minutes for period in eligible)
         if available < remaining:
             deficits[assignment.assignment_id] = remaining - available
@@ -400,4 +410,6 @@ def aggregate_capacity_check(
         shortage = remaining - sum(teacher_periods[teacher_id].values())
         if shortage > teacher_assignment_deficits[teacher_id]:
             teacher_deficits[teacher_id] = shortage
-    return CapacityCheck(deficits, class_deficits, teacher_deficits)
+    return CapacityCheck(
+        deficits, class_deficits, teacher_deficits, without_periods=tuple(without_periods)
+    )
