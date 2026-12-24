@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app import models
 from app.config import settings
 from app.scheduler.infrastructure.models import SchedulerGroupLessonV1
+from app.services import class_service, resource_removal
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_org_and_user, create_teacher_profile
 from tests._support.scheduler_v1 import (
@@ -398,6 +399,37 @@ async def test_a_deleted_class_asks_for_confirmation_until_saved_again(async_cli
     assert repaired.json()["needs_confirmation"] is False
 
 
+async def test_removing_a_class_of_a_group_moves_the_state_version(async_client, db_session):
+    school = await _school(db_session, "removed_class")
+    school.year_id = school.seed.year.id
+    course_id, org_id = school.seed.course.id, school.org_id
+    extra = [
+        models.Class(
+            organization_id=org_id,
+            name=name,
+            size=20,
+            start_year=2026,
+            end_year=2029,
+            grade_level=10,
+            course_id=course_id,
+        )
+        for name in ("In", "Out")
+    ]
+    db_session.add_all(extra)
+    await db_session.commit()
+    inside, outside = (row.id for row in extra)
+    await _create(async_client, school, classes=[_member(school.class_a), _member(inside)])
+    before, _snapshot = await _state(db_session, school)
+
+    await class_service.delete_class_in_course(db_session, course_id, outside, org_id)
+    await db_session.commit()
+    assert (await _state(db_session, school))[0] == before
+
+    await class_service.delete_class_in_course(db_session, course_id, inside, org_id)
+    await db_session.commit()
+    assert (await _state(db_session, school))[0] == before + 1
+
+
 async def test_duplicate_names_are_refused_without_looking_at_case(async_client, db_session):
     school = await _school(db_session, "duplicate")
     await _create(async_client, school, name="Nível 1")
@@ -447,6 +479,8 @@ async def test_a_group_with_published_lessons_cannot_be_deleted(async_client, db
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "resource_in_use"
     assert response.json()["detail"]["context"] == {"resource": "student_group"}
+    # An old lesson keeps its room even after the group moves to another one.
+    assert await resource_removal.room_has_history(db_session, school.org_id, school.room_id)
 
 
 async def test_a_teacher_without_the_direction_capability_gets_403(async_client, db_session):

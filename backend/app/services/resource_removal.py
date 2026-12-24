@@ -139,6 +139,10 @@ async def room_has_history(db: AsyncSession, organization_id: int, room_id: int)
                 scheduler_models.SchedulerLessonV1.organization_id == organization_id,
                 scheduler_models.SchedulerLessonV1.room_id == room_id,
             ),
+            select(scheduler_models.SchedulerGroupLessonV1.id).where(
+                scheduler_models.SchedulerGroupLessonV1.organization_id == organization_id,
+                scheduler_models.SchedulerGroupLessonV1.room_id == room_id,
+            ),
         ],
     )
 
