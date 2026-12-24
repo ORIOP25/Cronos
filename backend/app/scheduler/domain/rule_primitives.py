@@ -264,6 +264,31 @@ def _room_choice_key(choice: RoomChoice) -> tuple:
 
 
 @dataclass(frozen=True)
+class Pin:
+    """``lessons`` lessons asked at one of ``periods``, a request: never an invariant."""
+
+    assignment_ids: tuple[int, ...]  # alternatives, in order: the first with hours left teaches
+    periods: tuple[Period, ...]  # same school date, chronological
+    lessons: int
+    rule_id: int | None = field(default=None, compare=False)
+    sentence: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "assignment_ids", tuple(dict.fromkeys(self.assignment_ids)))
+        object.__setattr__(
+            self, "periods", tuple(sorted(self.periods, key=lambda row: row.start_utc))
+        )
+
+
+def _pin_key(pin: Pin) -> tuple:
+    return (
+        pin.assignment_ids,
+        tuple((row.start_utc, row.end_utc, row.building_id or 0) for row in pin.periods),
+        pin.lessons,
+    )
+
+
+@dataclass(frozen=True)
 class SchoolRuleSet:
     assignment_blocks: tuple[AssignmentBlock, ...] = ()
     class_hours: ClassHourRules | None = None
@@ -274,8 +299,13 @@ class SchoolRuleSet:
     simultaneous_limits: tuple[SimultaneousLimit, ...] = ()
     room_choices: tuple[RoomChoice, ...] = ()
     class_orders: tuple[ClassOrder, ...] = ()
+    pins: tuple[Pin, ...] = ()
 
     def __post_init__(self) -> None:
+        pins: dict[tuple, Pin] = {}
+        for pin in sorted(self.pins, key=lambda row: (_pin_key(row), row.rule_id or 0)):
+            pins.setdefault(_pin_key(pin), pin)
+        object.__setattr__(self, "pins", tuple(pins.values()))
         limits: dict[str, TeacherWeekLimit] = {}
         for limit in sorted(
             self.teacher_limits, key=lambda row: (_limit_key(row), row.rule_id or 0)
@@ -351,6 +381,7 @@ class SchoolRuleSet:
         simultaneous_limits: Iterable[SimultaneousLimit] = (),
         room_choices: Iterable[RoomChoice] = (),
         class_orders: Iterable[ClassOrder] = (),
+        pins: Iterable[Pin] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
@@ -358,6 +389,7 @@ class SchoolRuleSet:
         limits, margins = tuple(teacher_limits), tuple(role_margins)
         holds, simultaneous = tuple(module_holds), tuple(simultaneous_limits)
         choices, orders = tuple(room_choices), tuple(class_orders)
+        pins = tuple(pins)
         parts = (
             blocks,
             hours,
@@ -368,6 +400,7 @@ class SchoolRuleSet:
             simultaneous,
             choices,
             orders,
+            pins,
         )
         if not any(parts):
             return None
@@ -467,6 +500,24 @@ class SchoolRuleSet:
                 ]
                 for row in self.class_orders
             ]
+        if self.pins:
+            data["pins"] = [
+                [
+                    list(row.assignment_ids),
+                    row.periods[0].school_date.isoformat(),
+                    [
+                        [
+                            period.start_local.strftime("%H:%M"),
+                            period.end_local.strftime("%H:%M"),
+                            period.building_id,
+                        ]
+                        for period in row.periods
+                    ],
+                    row.periods[0].timezone_name,
+                    row.lessons,
+                ]
+                for row in self.pins
+            ]
         return data
 
     @classmethod
@@ -542,6 +593,23 @@ class SchoolRuleSet:
             )
             for teacher_id, class_ids, days, difference in data.get("class_orders", ())
         )
+        pins = (
+            Pin(
+                tuple(assignment_ids),
+                tuple(
+                    normalize_period(
+                        date.fromisoformat(day),
+                        time.fromisoformat(start),
+                        time.fromisoformat(end),
+                        timezone_name,
+                        building_id,
+                    )
+                    for start, end, building_id in hours
+                ),
+                lessons,
+            )
+            for assignment_ids, day, hours, timezone_name, lessons in data.get("pins", ())
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
@@ -552,6 +620,7 @@ class SchoolRuleSet:
             simultaneous,
             choices,
             orders,
+            pins,
         )
 
     def cache_text(self) -> str:
@@ -579,4 +648,6 @@ class SchoolRuleSet:
             text += f"|{self.to_dict().get('room_choices')}"
         if self.class_orders:
             text += f"|{self.to_dict().get('class_orders')}"
+        if self.pins:
+            text += f"|{self.to_dict().get('pins')}"
         return hashlib.sha256(text.encode()).hexdigest()

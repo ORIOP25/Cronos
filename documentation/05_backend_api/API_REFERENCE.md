@@ -229,7 +229,7 @@ A building takes at most two lunch turns that do not overlap; turns that touch a
 | `PATCH` | `/api/v1/school-rules/{rule_id}/status` | Admin; `ACTIVE`, `OFF` or `TO_CONFIRM` |
 | `POST` | `/api/v1/school-rules/preview` | Admin; writes nothing; optional `rule_id` of the rule being edited |
 
-The accepted kinds are the keys of `TRANSLATORS` in [rule_translation.py](../../backend/app/scheduler/infrastructure/rule_translation.py); an invalid rule returns `422` with a `SCHOOL_RULE_*` code.
+The accepted kinds are the keys of `TRANSLATORS` in [rule_translation.py](../../backend/app/scheduler/infrastructure/rule_translation.py); an invalid rule returns `422` with a `SCHOOL_RULE_*` code. A `FIXED_LESSON` rule also needs an assignment of that teacher and class (`SCHOOL_RULE_ASSIGNMENT_REQUIRED`) and a grid slot inside its hours on one of the weekdays or dates of the rule (`SCHOOL_RULE_NO_SLOT`). Switching a rule on runs the same checks.
 A target of another school, or a new target that is archived or inactive, returns `404`.
 A rule that lost a target reads as `TO_CONFIRM` and cannot be switched on until it is saved again; switching it off always works.
 Each rule carries one Portuguese `sentence`; the preview adds `affected_lessons` (future published lessons against the rule) and `conflicts`.

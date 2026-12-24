@@ -45,6 +45,7 @@ from app.scheduler.domain.capacity import (
     rooms_for,
 )
 from app.scheduler.domain.class_order import ClassTurns
+from app.scheduler.domain.pins import open_pins, pin_wants, pins_at
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.priority_value import (
     WeeklyHistory,
@@ -144,6 +145,7 @@ from app.scheduler.infrastructure.construction_support import (
 from app.scheduler.infrastructure.construction_support import (
     class_day_gap_refused as class_day_gap_refused,
 )
+from app.scheduler.infrastructure.pin_booking import book_pins, walk_steps
 from app.scheduler.infrastructure.placement_model import _module_completed
 
 
@@ -595,11 +597,15 @@ def strict_window_periods(
     """T09: a weighted strict pass places no lesson after the preferred end date.
 
     Without weights the strict pass keeps every period (I02). The relaxed and fill
-    passes always keep every period.
+    passes always keep every period. A period asked by a pin stays: it was asked for.
     """
     if weights is None:
         return periods
-    return tuple(row for row in periods if row.school_date <= snapshot.preferred_end_date)
+    return tuple(
+        row
+        for row in periods
+        if row.school_date <= snapshot.preferred_end_date or pins_at(snapshot, row)
+    )
 
 
 def construct_schedule(
@@ -629,7 +635,7 @@ def construct_schedule(
     return keep_every_hour(
         snapshot,
         periods,
-        lambda ordered: complete_chains(
+        lambda ordered, book_ahead: complete_chains(
             ordered,
             lambda target, _released: _construct_passes(
                 target,
@@ -639,6 +645,7 @@ def construct_schedule(
                 weekly_reference=weekly_reference,
                 weights=weights,
                 allow_partial=allow_partial,
+                book_ahead=book_ahead,
             ),
             interrupted,
         ),
@@ -655,12 +662,14 @@ def _construct_passes(
     weekly_reference: CandidateSchedule | None,
     weights: PriorityWeights | None,
     allow_partial: bool,
+    book_ahead: bool,
 ) -> CandidateSchedule | None:
     """The strict, relaxed, fill and partial passes, in turn, until one gives a plan."""
     strict_periods = strict_window_periods(snapshot, periods, weights)
     candidate, refused, paced_out = _construct_pass(
         snapshot,
         strict_periods,
+        book_ahead=book_ahead,
         deadline=deadline,
         should_cancel=should_cancel,
         weekly_reference=weekly_reference,
@@ -676,6 +685,7 @@ def _construct_passes(
         candidate, _refused, _paced_out = _construct_pass(
             snapshot,
             periods,
+            book_ahead=book_ahead,
             deadline=deadline,
             should_cancel=should_cancel,
             weekly_reference=weekly_reference,
@@ -687,6 +697,7 @@ def _construct_passes(
         candidate, _refused, _paced_out = _construct_pass(
             snapshot,
             periods,
+            book_ahead=book_ahead,
             deadline=deadline,
             should_cancel=should_cancel,
             weekly_reference=weekly_reference,
@@ -699,6 +710,7 @@ def _construct_passes(
         candidate, _refused, _paced_out = _construct_pass(
             snapshot,
             periods,
+            book_ahead=book_ahead,
             deadline=deadline,
             should_cancel=should_cancel,
             weekly_reference=weekly_reference,
@@ -751,6 +763,10 @@ class _ConstructionPass:
         self.held_back: set[int] = set()
         self.keep_partial = False
         self.last_eligible: dict[int, datetime] = {}
+        # Pins go first: booked ahead of the walk, or else only offered first.
+        self.book_ahead = True
+        self.ahead: defaultdict[date, set[int]] = defaultdict(set)
+        self.pin_slots: dict[int, dict[tuple, Period]] = {}
         self.initialize_protected()
         self.initialize_precedence()
 
@@ -1204,6 +1220,7 @@ class _ConstructionPass:
         if not rooms or (
             self.strict
             and preference_avoided
+            and not self.pin_wanted(assignment, period)
             and not self._ledger.allows(assignment, period, planned, evitar_kinds=self.evitar_kinds)
         ):
             return ()
@@ -1226,11 +1243,7 @@ class _ConstructionPass:
         """Preview later lessons without committing resources or curricular credit."""
         teacher_id = assignment.teacher_id
         school_date = period.school_date
-        self.preview_booked = []
-        self.preview_pending = defaultdict(list)
-        self.preview_planned = []
-        self.preview_buildings = []
-        self.preview_credited = defaultdict(int)
+        self.start_preview()
         self.add_preview((assignment, period, room), teacher_id)
         for later in self.periods_by_date[school_date]:
             if later.start_utc <= period.start_utc:
@@ -1257,6 +1270,100 @@ class _ConstructionPass:
             ):
                 return self.preview_booked
         return None
+
+    def start_preview(self) -> None:
+        self.preview_booked = []
+        self.preview_pending = defaultdict(list)
+        self.preview_planned = []
+        self.preview_buildings = []
+        self.preview_credited = defaultdict(int)
+
+    # The pin desk (``pin_booking``): pins are previewed, then placed.
+
+    def start_pins(self) -> None:
+        self.start_preview()
+
+    def holds_pin(self, assignment_id: int, period: Period) -> bool:
+        interval = _local_interval(period)
+        day = period.school_date
+        return interval in self.assignment_occupancy.get((assignment_id, day), ()) or any(
+            row.assignment_id == assignment_id
+            and booked.school_date == day
+            and _local_interval(booked) == interval
+            for row, booked, _room in self.preview_booked
+        )
+
+    def try_pin(self, assignment_id: int, period: Period) -> bool:
+        assignment = self.assignments[assignment_id]
+        if self.remaining[assignment_id] - self.preview_credited[assignment_id] <= 0:
+            return False
+        target = self.pin_slot(assignment_id, period)
+        if (
+            target is None
+            or not self.ready(assignment_id, target)
+            or (
+                self.block_gate is not None
+                and any(
+                    self.remaining[row] for row in self.block_gate.earlier.get(assignment_id, ())
+                )
+            )
+            or not self.admits_class_days(assignment, target, self.preview_pending)
+        ):
+            return False
+        rooms = self.open_rooms(assignment, target, self.preview_pending, self.preview_planned)
+        if not rooms:
+            return False
+        home = {self.home_rooms.get(class_id) for class_id in assignment.class_ids}
+        room = min(rooms, key=lambda row: (row not in home, self.room_pressure[row], row))
+        self.add_preview((assignment, target, room), assignment.teacher_id)
+        return True
+
+    def pin_slot(self, assignment_id: int, period: Period) -> Period | None:
+        """The eligible period of the assignment at the time the pin asks for."""
+        slots = self.pin_slots.get(assignment_id)
+        if slots is None:
+            slots = self.pin_slots[assignment_id] = {
+                (row.school_date, row.start_local, row.end_local): row
+                for row in self.eligible_by_assignment.get(assignment_id, ())
+            }
+        return slots.get((period.school_date, period.start_local, period.end_local))
+
+    def undo_pins(self, count: int) -> None:
+        if not count:
+            return
+        rows = self.preview_booked[:-count]
+        self.start_preview()
+        for row in rows:
+            self.add_preview(row, row[0].teacher_id)
+
+    def keep_pins(self, teacher_id: int, day: date) -> None:
+        if self.preview_booked and (
+            teacher_id not in self.presence_rules or self.preview_complete(teacher_id, day)
+        ):
+            for row in sorted(self.preview_booked, key=lambda item: item[1].start_utc):
+                self.place(*row)
+        self.start_preview()
+
+    def book_pins_ahead(self) -> None:
+        """The pins go first; the ledger then counts their periods as taken."""
+        if not self.book_ahead or not open_pins(self.snapshot):
+            return
+        self.start_preview()
+        book_pins(self.snapshot, self)
+        for row in self.lessons:
+            self.ahead[row.period.school_date].update(self.assignments[row.assignment_id].class_ids)
+        if self.lessons:
+            self._ledger = AvailabilityLedger.build(
+                self.snapshot,
+                self.eligible_by_assignment,
+                self.remaining,
+                occupied=(
+                    (self.assignments[row.assignment_id], row.period) for row in self.lessons
+                ),
+            )
+
+    def pin_wanted(self, assignment: Assignment, period: Period) -> bool:
+        return pin_wants(self.snapshot, self.assignment_occupancy, assignment.assignment_id, period)
 
     def add_preview(self, row, teacher_id):
         self.preview_booked.append(row)
@@ -1389,6 +1496,7 @@ class _ConstructionPass:
         if not self.prepare_options():
             return None, 0, False
         self.initialize_presence()
+        self.book_pins_ahead()
         self.pace_watch = PaceWatch() if self.weights is not None and self.strict else None
         stages = self.block_gate.stages() if self.block_gate else ((False, False),)
         self.walk_options = self.options_by_period
@@ -1411,16 +1519,19 @@ class _ConstructionPass:
                 periods = [row for row in self.canonical if row in self.walk_options]
             if self.block_gate:
                 self.block_gate.start_walk(strict_blocks, last=stage == len(stages) - 1)
-            for period in periods:
+            for period, served in walk_steps(periods, self.ahead):
                 # An earlier walk leaves hours for the next one, which starts over.
-                stop, paced_out = self.stop_before_period(
-                    period, hopeless or stage == len(stages) - 1
+                # Capacity and pace are read forwards only, not on the way back.
+                stop, paced_out = (
+                    self.stop_before_period(period, hopeless or stage == len(stages) - 1)
+                    if served is None
+                    else (_interrupted(self.deadline, self.should_cancel), False)
                 )
                 if stop and stage and self.keep_partial and self.out_of_time():
                     break
                 if stop:
                     return None, self._ledger.refused, paced_out
-                options = self.period_options(period)
+                options = self.period_options(period, served)
                 if options is None:
                     continue
                 if not self.place_period(period, *options):
@@ -1475,7 +1586,7 @@ class _ConstructionPass:
             return None, self._ledger.refused, False
         if has_remaining and not self.allow_partial:
             return None, self._ledger.refused, False
-        if self.block_gate:
+        if self.block_gate or self.ahead:
             self.restore_module_order()
         lessons = (*self.snapshot.protected_lessons, *self.lessons)
         candidate = repair_class_days(
@@ -1497,7 +1608,7 @@ class _ConstructionPass:
         return (candidate if valid else None), self._ledger.refused, False
 
     def restore_module_order(self) -> None:
-        """A later block walk books earlier times, so the modules follow the dates again."""
+        """Pins and later block walks book out of date order: the modules follow the dates."""
         booked: dict[int, list[ScheduledLesson]] = defaultdict(list)
         for lesson in self.lessons:
             booked[lesson.assignment_id].append(lesson)
@@ -1524,9 +1635,12 @@ class _ConstructionPass:
         ]
 
     def wants(self, assignment, period) -> bool:
-        """A teacher week minimum goes first, as an order only (W11)."""
-        return self.teacher_weeks is not None and self.teacher_weeks.wants(
-            assignment.teacher_id, assignment.class_ids, period.school_date
+        """A pin or a teacher week minimum goes first, as an order only (W11)."""
+        return self.pin_wanted(assignment, period) or (
+            self.teacher_weeks is not None
+            and self.teacher_weeks.wants(
+                assignment.teacher_id, assignment.class_ids, period.school_date
+            )
         )
 
     def rooms_for_option(self, assignment, period, signature):
@@ -1543,11 +1657,13 @@ class _ConstructionPass:
             )
         )
 
-    def period_options(self, period):
+    def period_options(self, period, served=None):
         active = [
             row
             for row in self.walk_options[period]
-            if self.remaining[row.assignment_id] > 0 and self.ready(row.assignment_id, period)
+            if self.remaining[row.assignment_id] > 0
+            and self.ready(row.assignment_id, period)
+            and (served is None or not served.isdisjoint(row.class_ids))
         ]
         if not active:
             return None
@@ -1571,7 +1687,7 @@ class _ConstructionPass:
                 options.append((assignment, admitted))
         if scores is not None:
             self.sort_weighted_options(options, scores)
-        if self.teacher_weeks is not None:
+        if self.teacher_weeks is not None or pins_at(self.snapshot, period):
             options.sort(key=lambda row: not self.wants(row[0], period))
         options = give_way_to_later_lessons(
             self.snapshot,
@@ -1814,6 +1930,7 @@ def _construct_pass(
     fill: bool = False,
     allow_partial: bool = False,
     keep_partial: bool = False,
+    book_ahead: bool = True,
 ) -> tuple[CandidateSchedule | None, int, bool]:
     """One construction pass.
 
@@ -1832,4 +1949,5 @@ def _construct_pass(
         allow_partial=allow_partial,
     )
     construction.keep_partial = keep_partial
+    construction.book_ahead = book_ahead
     return construction.run()

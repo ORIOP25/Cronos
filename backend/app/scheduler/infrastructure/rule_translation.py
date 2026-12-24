@@ -30,6 +30,7 @@ from app.scheduler.domain.rule_primitives import (
     ClassHourRules,
     ClassOrder,
     ModuleHold,
+    Pin,
     RoleMarginDay,
     RoomChoice,
     SchoolRuleSet,
@@ -49,6 +50,7 @@ from app.scheduler.domain.school_rules import (
     proportional_minutes,
     rule_sentence,
 )
+from app.scheduler.infrastructure.pin_resolution import resolve_pins
 
 WHOLE_DAY = (time(0, 0), time(23, 59))
 
@@ -98,6 +100,11 @@ class RuleScope:
     class_sizes: Mapping[int, int] = field(default_factory=dict)
     technological_subjects: frozenset[int] = frozenset()
     computer_subjects: frozenset[int] = frozenset()
+    # The grid periods and the building whose grid a class follows. Only the planning
+    # snapshot fills them: a reader without them gets no pins.
+    periods_by_date: Mapping[date, Sequence[Period]] | None = None
+    grid_building_on: Callable[[int, date], int | None] = lambda class_id, day: None
+    precedences: tuple[tuple[int, int], ...] = ()
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]
@@ -126,6 +133,7 @@ class _Sink:
     room_rules: list[tuple[SchoolRule, tuple[date, ...]]] = field(default_factory=list)
     room_choices: list[RoomChoice] = field(default_factory=list)
     class_orders: list[ClassOrder] = field(default_factory=list)
+    pins: list[Pin] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
@@ -996,6 +1004,13 @@ def _translate_class_order(
             sink.class_orders.append(ClassOrder(teacher_id, tuple(taught), tuple(days), difference))
 
 
+def _translate_fixed_lesson(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    window = {day: _rule_period(rule, day, scope.timezone_name) for day in days}
+    sink.pins.extend(resolve_pins(rule, scope, days, window, _sentence_of(rule, scope)))
+
+
 TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Sink], None]] = {
     RuleKind.UNAVAILABLE: _translate_unavailable,
     RuleKind.SWAP_DAY: _translate_swap_day,
@@ -1013,6 +1028,7 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.ROOM_RESERVED: _translate_room_rule,
     RuleKind.ROOM_FORBIDDEN: _translate_room_rule,
     RuleKind.ROOM_EXCEPTION: _translate_room_rule,
+    RuleKind.FIXED_LESSON: _translate_fixed_lesson,
 }
 
 
@@ -1047,6 +1063,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
             sink.simultaneous_limits,
             sink.room_choices,
             sink.class_orders,
+            sink.pins,
         ),
         sink.swapped_days,
         tuple(sink.swaps),

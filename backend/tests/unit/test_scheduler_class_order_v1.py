@@ -793,7 +793,7 @@ def test_hours_of_an_inactive_teacher_do_not_make_the_plan_incomplete() -> None:
     ruled = _with(snapshot, periods, _priority((1,)))
     built = []
 
-    def build(target):
+    def build(target, _book_ahead):
         built.append(target)
         return SimpleNamespace(unplaced=[SimpleNamespace(assignment_id=300 + OWN, minutes=240)])
 
@@ -984,7 +984,7 @@ def test_the_second_plan_is_only_built_where_every_hour_fits(unplaced, plans) ->
     left = () if unplaced is None else (SimpleNamespace(assignment_id=unplaced, minutes=60),)
     built = []
 
-    def build(_school) -> SimpleNamespace:
+    def build(_school, _book_ahead) -> SimpleNamespace:
         built.append(1)
         return SimpleNamespace(unplaced=left)
 

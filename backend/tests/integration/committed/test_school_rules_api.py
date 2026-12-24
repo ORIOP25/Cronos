@@ -14,6 +14,7 @@ from sqlalchemy import delete, event, func, select
 from app import models
 from app.config import settings
 from app.scheduler.domain.candidate import SchedulingStrategy
+from app.scheduler.domain.school_rules import RuleKind
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonSliceV1,
@@ -516,7 +517,9 @@ async def test_the_preview_of_a_module_hold_releases_future_lessons_of_that_modu
     assert preview.json()["affected_lessons"] == 1
 
 
-async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_client, db_session):
+async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(
+    async_client, db_session, monkeypatch
+):
     seed, headers = await _school(db_session, "codes")
     teacher = ("teacher", seed.assignment.teacher_id)
 
@@ -524,8 +527,11 @@ async def test_unsupported_kinds_and_invalid_rules_have_stable_codes(async_clien
         response = await async_client.post(API, headers=headers, json=payload)
         return response.status_code, response.json()["detail"]["code"]
 
-    limit = _payload(teacher, kind="FIXED_LESSON", params={"max_lessons": 1})
-    assert await code(limit) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
+    # A kind the engine does not translate is never accepted (W02).
+    with monkeypatch.context() as patched:
+        patched.delitem(school_rule_service.TRANSLATORS, RuleKind.ROLE_MARGIN)
+        margin = _payload(teacher, kind="ROLE_MARGIN", params={"margin_percent": 100})
+        assert await code(margin) == (422, "SCHOOL_RULE_KIND_NOT_SUPPORTED")
     assert await code(_payload(teacher, start_time="10:00:00", end_time="09:00:00")) == (
         422,
         "SCHOOL_RULE_TIME_RANGE_INVALID",
@@ -688,6 +694,108 @@ async def test_f4_r27_another_school_never_shows_or_is_reachable(async_client, d
         mine["id"]
     ]
     assert (await async_client.get(API, headers=other_headers)).json()[0]["status"] == "ACTIVE"
+
+
+async def test_a_fixed_time_lesson_is_saved_and_reaches_the_snapshot(async_client, db_session):
+    seed, headers = await _school(db_session, "fixed")
+    other, _other_headers = await _school(db_session, "fixed_b")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    targets = (teacher, ("class", seed.class_.id), ("subject", seed.subject.id))
+    name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    window = {"start_time": "09:00:00", "end_time": "10:00:00", "weekdays": [0]}
+    fixed = {"kind": "FIXED_LESSON", **window}
+
+    created = await _create(async_client, headers, *targets, **fixed)
+
+    assert created["sentence"] == (
+        f"A turma A tem Subject com {name} às segundas-feiras, das 09:00 às 10:00"
+    )
+    preview = await async_client.post(
+        f"{API}/preview", headers=headers, json=_payload(*targets, **fixed)
+    )
+    assert preview.status_code == 200, preview.text
+    await _rule_issues(db_session, seed)
+    snapshot = (
+        await load_snapshot(
+            db_session,
+            seed.organization.id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2030, 9, 1, tzinfo=UTC),
+            school_year_id=seed.year.id,
+        )
+    ).snapshot
+    pins = snapshot.school_rules.pins
+    assert {(row.assignment_ids, row.rule_id, row.lessons) for row in pins} == {
+        ((seed.assignment.id,), created["id"], 1)
+    }
+    assert {row.periods[0].school_date.weekday() for row in pins} == {0}
+    assert {row.sentence for row in pins} == {created["sentence"]}
+
+    async def refused(*chosen, **fields) -> tuple[int, str]:
+        response = await async_client.post(
+            API, headers=headers, json=_payload(*chosen, **{**fixed, **fields})
+        )
+        return response.status_code, response.json()["detail"]["code"]
+
+    foreign_class = (teacher, ("class", other.class_.id))
+    assert (await refused(*foreign_class))[0] == 404
+    foreign_subject = (*targets[:2], ("subject", other.subject.id))
+    assert (await refused(*foreign_subject))[0] == 404
+    unrelated = models.Subject(
+        name="Other",
+        organization_id=seed.organization.id,
+        room_type_id=seed.subject.room_type_id,
+    )
+    db_session.add(unrelated)
+    await db_session.commit()
+    assert await refused(*targets[:2], ("subject", unrelated.id)) == (
+        422,
+        "SCHOOL_RULE_ASSIGNMENT_REQUIRED",
+    )
+    assert await refused(*targets, start_time="10:00:00", end_time="11:00:00") == (
+        422,
+        "SCHOOL_RULE_NO_SLOT",
+    )
+
+
+async def test_switching_a_fixed_time_lesson_on_runs_its_checks_again(async_client, db_session):
+    seed, headers = await _school(db_session, "fixed_on")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    fixed = {"kind": "FIXED_LESSON", "start_time": "09:00:00", "end_time": "10:00:00"}
+    rule = await _create(async_client, headers, teacher, ("class", seed.class_.id), **fixed)
+    status_url = f"{API}/{rule['id']}/status"
+    off = await async_client.patch(status_url, headers=headers, json={"status": "OFF"})
+    assert off.status_code == 200, off.text
+
+    other = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    seed.assignment.teacher_id = other.id
+    await db_session.commit()
+    refused = await async_client.patch(status_url, headers=headers, json={"status": "ACTIVE"})
+
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (
+        422,
+        "SCHOOL_RULE_ASSIGNMENT_REQUIRED",
+    )
+
+
+async def test_a_fixed_time_needs_a_slot_on_the_days_of_the_rule(async_client, db_session):
+    seed, headers = await _school(db_session, "fixed_days")
+    await _move_tuesday_to_the_afternoon(db_session, seed)
+    targets = (("teacher", seed.assignment.teacher_id), ("class", seed.class_.id))
+    morning = {"kind": "FIXED_LESSON", "start_time": "09:00:00", "end_time": "10:00:00"}
+
+    async def send(**when):
+        response = await async_client.post(
+            API, headers=headers, json=_payload(*targets, **morning, **when)
+        )
+        return response.status_code, response.json().get("detail", {}).get("code")
+
+    refused = (422, "SCHOOL_RULE_NO_SLOT")
+    assert await send(weekdays=[4]) == refused
+    assert await send(weekdays=[1]) == refused
+    assert await send(dates=["2031-01-03"]) == refused  # a Friday
+    assert (await send(dates=["2031-01-06"]))[0] == 201  # a Monday
+    assert (await send(weekdays=[0, 4]))[0] == 201
 
 
 async def test_a_teacher_without_the_direction_capability_gets_403(async_client, db_session):

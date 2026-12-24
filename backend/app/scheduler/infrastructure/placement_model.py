@@ -50,6 +50,7 @@ from app.scheduler.domain.capacity import (
     eligible_periods,
     residual_minutes,
 )
+from app.scheduler.domain.pins import open_pins
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS
 from app.scheduler.domain.priority_metrics import _run_slots
 from app.scheduler.domain.projection import (
@@ -874,6 +875,7 @@ def _build_scope_state(
     _add_blocks(state)
     _add_module_holds(state)
     _add_simultaneous_limits(state)
+    _add_pins(state)
     return state
 
 
@@ -919,6 +921,29 @@ def _add_teacher_limits(state: _ScopeState, carried: TeacherWeeks) -> None:
                 short = model.NewIntVar(0, need, f"tshort_{index}")
                 model.Add(short >= need - load)
                 state.minimum_shortfalls.append(short)
+
+
+def _add_pins(state: _ScopeState) -> None:
+    """The minutes each pin of the window misses, a measure and never a limit."""
+    for index, pin in enumerate(open_pins(state.snapshot)):
+        taken = []
+        for period in pin.periods:
+            options = [
+                state.x[(assignment_id, period)]
+                for assignment_id in pin.assignment_ids
+                if (assignment_id, period) in state.x
+            ]
+            if options:
+                flag = state.model.NewBoolVar(f"pin_{index}_{len(taken)}")
+                state.model.Add(flag <= sum(options))
+                taken.append(flag)
+        if not taken:
+            continue
+        duration = pin.periods[0].duration_minutes
+        need = duration * min(pin.lessons, len(taken))
+        short = state.model.NewIntVar(0, need, f"pshort_{index}")
+        state.model.Add(short >= need - duration * sum(taken))
+        state.minimum_shortfalls.append(short)
 
 
 def _add_role_capacity(

@@ -356,6 +356,7 @@ async def load_snapshot(
             RuleKind.ROOM_RESERVED,
             RuleKind.ROOM_FORBIDDEN,
             RuleKind.ROOM_EXCEPTION,
+            RuleKind.FIXED_LESSON,
         )
     ]
     lengths = Counter(
@@ -378,6 +379,13 @@ async def load_snapshot(
             class_hours=await load_class_hour_rules(
                 db, organization_id, has_buildings=not legacy_buildings
             ),
+            periods_by_date=_slot_periods(calendar),
+            grid_building_on=lambda class_id, day: _grid_building_for(
+                building_of_class_on(building_days, class_building_ids, class_id, day),
+                class_building_ids.get(class_id),
+                building_grid,
+            ),
+            precedences=unit_plan.precedences,
             **room_facts,
         ),
     )
@@ -750,6 +758,19 @@ async def _load_operational_reservations(
             demand[assignment_id].get(block.module_id, 0) + credit_minutes
         )
     return unavailable, {key: dict(value) for key, value in demand.items()}
+
+
+def _slot_periods(calendar: _CalendarData) -> dict[date, list[Period]]:
+    """The periods of real grid slots: one building crosses each date with every weekday's."""
+    return {
+        day: [
+            period
+            for period in periods
+            if (period.building_id, day.weekday(), period.start_local, period.end_local)
+            in calendar.timeslots_by_signature
+        ]
+        for day, periods in calendar.periods_by_date.items()
+    }
 
 
 def _grid_building_for(

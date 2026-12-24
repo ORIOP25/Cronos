@@ -213,7 +213,6 @@ def test_supported_rules_are_accepted(rule):
 @pytest.mark.parametrize(
     ("rule", "code"),
     [
-        (_rule(RuleKind.FIXED_LESSON), "KIND_NOT_SUPPORTED"),
         (_rule(strength=RuleStrength.PREFERENCE), "STRENGTH_NOT_ALLOWED"),
         (
             _rule(RuleKind.PRIORITY_CLASSES, (TEACHER_A, CLASS_B)),

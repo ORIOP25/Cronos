@@ -42,6 +42,7 @@ from app.scheduler.domain.class_day_shape import (
     day_complies,
     day_reasons,
 )
+from app.scheduler.domain.pins import booked_intervals, is_pinned
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import TeacherWeekLimit
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -52,7 +53,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v20"
+VALIDATOR_VERSION = "v21"
 
 
 class ValidationViolationCode(StrEnum):
@@ -1279,9 +1280,17 @@ def _short_day_exceptions(
     last_possible: dict[int, date] = {}
     minutes_by_class: dict[int, list[tuple[date, int]]] = {}
     single = _class_hours(snapshot).short_day.single
+    booked = booked_intervals(
+        {lesson.lesson_id: lesson for rows in days.values() for lesson in rows}.values()
+    )
     for class_id, day in short:
         lessons = days[(class_id, day)]
-        if any(not _any_editable(snapshot, (lesson,)) for lesson in lessons):
+        # A lesson that cannot move, or that a rule asked for at this time (W10 (c)).
+        if any(
+            not _any_editable(snapshot, (lesson,))
+            or is_pinned(snapshot, booked, lesson.assignment_id, lesson.period)
+            for lesson in lessons
+        ):
             accepted.add((class_id, day))
             continue
         if class_id not in minutes_by_class:

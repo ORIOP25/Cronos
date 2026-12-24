@@ -16,6 +16,7 @@ from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import PlanningSnapshot
 from app.scheduler.domain.candidate_validation import class_day_shape
 from app.scheduler.domain.class_day_shape import DayShape, Interval, day_reasons, within_minutes
+from app.scheduler.domain.pins import open_pins
 from app.scheduler.domain.priority_value import _local_interval
 from app.scheduler.domain.role_capacity import iso_week_of
 
@@ -30,6 +31,13 @@ class ClassHourGate:
         )
         self._shapes: dict[tuple[int, date], tuple[DayShape, tuple[Interval, ...]]] = {}
         self._gate_shapes: dict[tuple[int, date], DayShape] = {}
+        # Only a pin books a lesson ahead of the walk.
+        self._pinned_days = frozenset(
+            (class_id, pin.periods[0].school_date)
+            for pin in open_pins(snapshot)
+            for assignment_id in pin.assignment_ids
+            for class_id in snapshot.assignment_for(assignment_id).class_ids
+        )
 
     @classmethod
     def of(cls, snapshot: PlanningSnapshot) -> ClassHourGate | None:
@@ -64,7 +72,8 @@ class ClassHourGate:
 
         ``day_intervals`` are the class's booked local intervals of that date. A lunch
         longer than allowed counts only its hours before the period: the constructors
-        walk forward in time, so later hours can still be filled.
+        walk forward in time, so later hours can still be filled. Where a lesson is
+        already booked later on a day with a pin, the whole day is judged.
         """
         if self.max_week is not None:
             used = self.week_minutes[(class_id, iso_week_of(period.school_date))]
@@ -82,5 +91,8 @@ class ClassHourGate:
         key = (class_id, period.school_date)
         if key not in self._gate_shapes:
             self._gate_shapes[key] = replace(shape, short_day=None)
-        past = [slot for slot in slots if slot[1] <= new[0]]
+        if key in self._pinned_days and any(start >= new[1] for start, _ in day_intervals):
+            past = slots
+        else:
+            past = [slot for slot in slots if slot[1] <= new[0]]
         return bool(day_reasons(intervals, past, self._gate_shapes[key]))

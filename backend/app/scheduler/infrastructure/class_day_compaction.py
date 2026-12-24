@@ -31,6 +31,7 @@ from app.scheduler.domain.candidate_validation import lesson_violations, validat
 from app.scheduler.domain.capacity import available_rooms
 from app.scheduler.domain.class_day_gaps import class_day_excess_cost, class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import day_reasons
+from app.scheduler.domain.pins import is_pinned
 from app.scheduler.domain.priorities import PRIORITY_MULTIPLIERS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import (
     _preference_minutes,
@@ -110,6 +111,8 @@ class _Compaction:
         self._occupancy: defaultdict[tuple[str, int, date], dict[int, tuple[int, int]]] = (
             defaultdict(dict)
         )
+        # (assignment id, date) -> local intervals, which tell whether a pin needs a lesson
+        self._booked: defaultdict[tuple[int, date], list[tuple[int, int]]] = defaultdict(list)
         self._moved = False
         for lesson in candidate.lessons:
             self._lessons[lesson.lesson_id] = lesson
@@ -310,6 +313,8 @@ class _Compaction:
         if lesson_id in self._protected:
             return None
         lesson = self._lessons[lesson_id]
+        if is_pinned(self._snapshot, self._booked, lesson.assignment_id, lesson.period):
+            return None
         if lesson.period.duration_minutes != slot.duration_minutes:
             return None
         assignment = self._assignments[lesson.assignment_id]
@@ -661,6 +666,9 @@ class _Compaction:
             self._occupancy[(kind, identity, lesson.period.school_date)][lesson.lesson_id] = (
                 _local_interval(lesson.period)
             )
+        self._booked[(lesson.assignment_id, lesson.period.school_date)].append(
+            _local_interval(lesson.period)
+        )
 
     def _unindex(self, lesson: ScheduledLesson) -> None:
         assignment = self._assignments[lesson.assignment_id]
@@ -674,6 +682,9 @@ class _Compaction:
             )
         for kind, identity in (*self._resources(lesson, assignment), (ROOM, lesson.room_id)):
             del self._occupancy[(kind, identity, lesson.period.school_date)][lesson.lesson_id]
+        self._booked[(lesson.assignment_id, lesson.period.school_date)].remove(
+            _local_interval(lesson.period)
+        )
 
 
 def _teacher_for(lesson: ScheduledLesson, assignment: Assignment) -> int:

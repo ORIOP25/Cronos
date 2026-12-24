@@ -34,6 +34,7 @@ from app.scheduler.domain.candidate_validation import (
 )
 from app.scheduler.domain.capacity import eligible_periods, residual_minutes, rooms_for
 from app.scheduler.domain.class_order import ClassTurns
+from app.scheduler.domain.pins import open_pins
 from app.scheduler.domain.projection import residual_module_ranges
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -394,7 +395,6 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
     q: dict[QuotaKey, Any] = {}
     final: dict[QuotaKey, Any] = {}
     waste: dict[QuotaKey, Any] = {}
-    last_week_vars: list[Any] = []
     last_week_by_assignment: dict[int, Any] = {}
     load_terms: dict[tuple[str, int, int], list[Any]] = defaultdict(list)
     room_set_terms: dict[tuple[frozenset[int], int], list[Any]] = defaultdict(list)
@@ -476,7 +476,6 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         model.Add(sum(key[2] * q[key] - waste[key] for key in keys) == remaining)
         last_week = model.NewIntVar(0, max_week, f"last_week_{assignment.assignment_id}")
         model.Add(last_week == sum(key[1] * final[key] for key in keys))
-        last_week_vars.append(last_week)
         last_week_by_assignment[assignment.assignment_id] = last_week
         for (week, duration), rows in sorted(groups.items()):
             after = model.NewBoolVar(f"after_{assignment.assignment_id}_{week}_{duration}")
@@ -502,14 +501,67 @@ def _add_quota_variables(model, demands, deadline, start, snapshot: PlanningSnap
         q,
         final,
         waste,
-        last_week_vars,
         last_week_by_assignment,
         load_terms,
         room_set_terms,
         max_week,
         class_window_terms if class_week_cap else {},
+        *_pin_quota_terms(model, snapshot, q),
         _class_order_cost(model, snapshot, order_terms, max_week) if ordered else [],
     )
+
+
+# Alternative quotas of one week and duration, and the pinned lessons asked of them.
+_PinnedQuota = tuple[tuple[QuotaKey, ...], int]
+
+
+def _pin_quota_terms(model, snapshot: PlanningSnapshot | None, q) -> tuple[list, list]:
+    """The pinned lessons each week quota lacks, and the quotas that are asked."""
+    asked: dict[tuple[QuotaKey, ...], int] = defaultdict(int)
+    for pin in open_pins(snapshot) if snapshot is not None else ():
+        week = week_index(snapshot.origin, pin.periods[0])
+        duration = pin.periods[0].duration_minutes
+        keys = tuple(
+            (assignment_id, week, duration)
+            for assignment_id in pin.assignment_ids
+            if (assignment_id, week, duration) in q
+        )
+        if keys:
+            asked[keys] += pin.lessons
+    short: list[Any] = []
+    for keys, lessons in asked.items():
+        missing = model.NewIntVar(0, lessons, f"pin_short_{len(short)}")
+        model.Add(missing >= lessons - sum(q[key] for key in keys))
+        short.append(missing)
+    return short, list(asked.items())
+
+
+def _latest_week_terms(model, q, last_weeks: Mapping[int, Any], pinned: list[_PinnedQuota]) -> list:
+    """What ``latest`` is the maximum of: the lessons nobody asked for at that time.
+
+    An assignment without pins gives its last week. One with pins gives each week
+    that holds more lessons than its pins ask.
+    """
+    owners = {key[0] for keys, _ in pinned for key in keys}
+    terms = [week for assignment_id, week in last_weeks.items() if assignment_id not in owners]
+    # Pins that share a quota ask of it together.
+    groups: list[tuple[set[QuotaKey], int]] = []
+    for keys, lessons in pinned:
+        merged = set(keys)
+        for group in [row for row in groups if row[0] & merged]:
+            groups.remove(group)
+            merged |= group[0]
+            lessons += group[1]
+        groups.append((merged, lessons))
+    asked = {key for keys, _ in groups for key in keys}
+    groups += [({key}, 0) for key in q if key[0] in owners and key not in asked]
+    for keys, lessons in groups:
+        week = next(iter(keys))[1]
+        if week:
+            over = model.NewBoolVar(f"over_pin_{len(model.Proto().variables)}")
+            model.Add(sum(q[key] for key in sorted(keys)) <= lessons).OnlyEnforceIf(over.Not())
+            terms.append(week * over)
+    return terms
 
 
 # ponytail: deterministic-time budget for the ORDER stage, which only improves a plan
@@ -966,12 +1018,13 @@ def plan_annual_quotas(
         q,
         final,
         waste,
-        last_week_vars,
         last_week_by_assignment,
         load_terms,
         room_set_terms,
         max_week,
         class_window_terms,
+        pin_short,
+        pinned,
         order_cost,
     ) = variables
     available, room_minutes = _availability_minutes(snapshot, demands)
@@ -999,8 +1052,9 @@ def plan_annual_quotas(
     solver.parameters.random_seed = random_seed
     solver.parameters.stop_after_first_solution = stop_at_first_complete
     latest = model.NewIntVar(0, max_week, "latest_week")
-    if last_week_vars:
-        model.AddMaxEquality(latest, last_week_vars)
+    latest_terms = _latest_week_terms(model, q, last_week_by_assignment, pinned)
+    if latest_terms:
+        model.AddMaxEquality(latest, latest_terms)
     else:
         model.Add(latest == 0)
     if latest_week_limit is not None:
@@ -1060,7 +1114,11 @@ def plan_annual_quotas(
     }
     waste_minutes = sum(solver.Value(variable) for variable in waste.values())
     model.Add(latest == latest_value)
-    model.Minimize(sum(waste.values()) if waste else 0)
+    wasted = sum(waste.values()) if waste else 0
+    if pin_short:
+        # One pinned lesson weighs more than every possible wasted minute.
+        wasted += (1 + sum(key[2] for key in waste)) * sum(pin_short)
+    model.Minimize(wasted)
     remaining_time = deadline - monotonic()
     if remaining_time > 0 and not stop_at_first_complete:
         solve_start = monotonic()
@@ -1081,11 +1139,14 @@ def plan_annual_quotas(
                 for (assignment_id, week, duration), variable in final.items()
                 if solver.Value(variable)
             }
+            unpinned = sum(solver.Value(variable) for variable in pin_short)
             waste_minutes = sum(solver.Value(variable) for variable in waste.values())
             remaining_time = deadline - monotonic()
             if order_cost and remaining_time > 0:
                 # Third, and only now: latest week and waste can no longer get worse.
                 model.Add(sum(waste.values()) <= waste_minutes)
+                if pin_short:
+                    model.Add(sum(pin_short) <= unpinned)
                 model.Minimize(sum(order_cost))
                 model.ClearHints()
                 for variable in (*q.values(), *final.values(), *waste.values()):

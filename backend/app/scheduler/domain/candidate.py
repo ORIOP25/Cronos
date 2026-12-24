@@ -1153,6 +1153,13 @@ class PlanningSnapshot:
         )
         # Derived values of a periods tuple; a ``replace``d snapshot starts empty.
         object.__setattr__(self, "_period_memo", deque(maxlen=4))
+        object.__setattr__(self, "_memo", {})
+
+    def memoized[T](self, compute: Callable[[PlanningSnapshot], T]) -> T:
+        """``compute(self)``, computed once per snapshot."""
+        if compute not in self._memo:
+            self._memo[compute] = compute(self)
+        return self._memo[compute]
 
     def memoized_for_periods(
         self,

@@ -734,7 +734,7 @@ def test_room_rule_sentences_and_validation_are_complete():
 
 def test_f4_r42_no_room_choices_keeps_the_legacy_digest_and_dict():
     assert SchoolRuleSet.of((), None, (), (), None, (), (), ()) is None
-    assert VALIDATOR_VERSION == "v20"
+    assert VALIDATOR_VERSION == "v21"
     period = normalize_period(date(2026, 9, 21), time(9), time(10), "UTC")
     rules = SchoolRuleSet(
         assignment_blocks=(AssignmentBlock(7, period),),

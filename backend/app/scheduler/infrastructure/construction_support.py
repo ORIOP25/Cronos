@@ -31,6 +31,7 @@ from app.scheduler.domain.candidate_validation import concentration_chains
 from app.scheduler.domain.capacity import canonical_periods, eligible_periods, residual_minutes
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
 from app.scheduler.domain.class_order import ClassTurns
+from app.scheduler.domain.pins import open_pins, pin_shortfalls
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
@@ -107,9 +108,24 @@ def complete_chains(
     if blocks == rules.block_rules and not published:
         return plan
     freed = replace(snapshot, school_rules=replace(rules, block_rules=blocks))
-    other = build(freed, chained)
-    plans = [row for row in (plan, other) if row is not None]
-    return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
+    return _better(snapshot, plan, build(freed, chained))
+
+
+def _left_out(snapshot: PlanningSnapshot, plan: CandidateSchedule) -> tuple[int, int]:
+    """The score of a plan, lower is better: unplaced plus missing pin minutes, then pins."""
+    missing = sum(minutes for _pin, minutes in pin_shortfalls(snapshot, plan))
+    return sum(row.minutes for row in plan.unplaced) + missing, missing
+
+
+def _better(
+    snapshot: PlanningSnapshot,
+    plan: CandidateSchedule | None,
+    other: CandidateSchedule | None,
+) -> CandidateSchedule | None:
+    """The second attempt only when it leaves out less."""
+    if plan is None or other is None:
+        return plan or other
+    return min((plan, other), key=lambda row: _left_out(snapshot, row))
 
 
 def _minutes_to_place(snapshot: PlanningSnapshot) -> dict[int, int]:
@@ -179,43 +195,50 @@ def leaving_no_trace(construction) -> Iterator[None]:
 def keep_every_hour(
     snapshot: PlanningSnapshot,
     periods: tuple[Period, ...],
-    build: Callable[[PlanningSnapshot], CandidateSchedule | None],
+    build: Callable[[PlanningSnapshot, bool], CandidateSchedule | None],
     interrupted: Callable[[], bool],
 ) -> CandidateSchedule | None:
-    """W20: a class order does not cost an hour that the calendar could hold.
+    """W11, W20: a class order or a pin does not cost an hour that the calendar could hold.
 
-    The order chooses inside one period and cannot see what a class will lack later.
-    It can also push out another teacher of the class. When hours that the calendar
-    could hold stay unplaced, the plan without the order is also built, and kept only
-    if it leaves fewer minutes unplaced. Hours that an overload reaches do not count:
-    a second plan would only double the time there.
+    An order chooses inside one period and cannot see what a class will lack later. It
+    can also push out another teacher of the class. A pin booked ahead takes a place
+    before the others. When hours that the calendar could hold stay out, the plan is
+    built again: without the orders, then with the pins only as an order (``build``
+    books nothing ahead when its second argument is False), then without either. The
+    plan that leaves out less stays (``_left_out``). Hours that an overload reaches do not count: a
+    second plan would only double the time there.
     """
-    plan = build(snapshot)
-    rules = snapshot.school_rules
-    if rules is None or not rules.class_orders or interrupted():
+    plan = build(snapshot, True)
+    rules, pins = snapshot.school_rules, open_pins(snapshot)
+    if rules is None or not (rules.class_orders or pins):
         return plan
     assignments = {row.assignment_id: row for row in snapshot.assignments}
+    full: frozenset[ResourceKey] | None = None
 
-    def short(candidate: CandidateSchedule) -> int:
-        return sum(
-            row.minutes
-            for row in candidate.unplaced
-            if not snapshot.teacher_is_inactive(assignments[row.assignment_id].teacher_id)
-        )
-
-    full = _reached_by_an_overload(snapshot, periods)
-
-    def could_help(candidate: CandidateSchedule) -> bool:
+    def could_help() -> bool:
+        """The plan leaves out an hour that the calendar could hold."""
+        nonlocal full
+        if interrupted() or (plan is not None and not plan.unplaced):
+            return False
+        if full is None:
+            full = _reached_by_an_overload(snapshot, periods)
+        if plan is None:
+            return not full
         return any(
             not snapshot.teacher_is_inactive(row.teacher_id) and full.isdisjoint(resource_keys(row))
-            for row in (assignments[one.assignment_id] for one in candidate.unplaced)
+            for row in (assignments[one.assignment_id] for one in plan.unplaced)
         )
 
-    if not (could_help(plan) if plan is not None else not full):
-        return plan
-    other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
-    plans = [row for row in (plan, other) if row is not None]
-    return min(plans, key=short, default=None)
+    attempts: list[tuple[PlanningSnapshot, bool]] = []
+    if rules.class_orders:
+        attempts.append((replace(snapshot, school_rules=replace(rules, class_orders=())), True))
+    if pins:
+        plain = replace(snapshot, school_rules=replace(rules, class_orders=(), pins=()))
+        attempts += [(snapshot, False), (plain, False)]
+    for school, book_ahead in attempts:
+        if could_help():
+            plan = _better(snapshot, plan, build(school, book_ahead))
+    return plan
 
 
 def give_way_to_later_lessons(

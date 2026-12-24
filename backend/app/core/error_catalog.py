@@ -88,11 +88,14 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     **{
         f"SCHOOL_RULE_{code}": {"message": message} for code, message in RULE_ERROR_MESSAGES.items()
     },
+    "SCHOOL_RULE_ASSIGNMENT_REQUIRED": {
+        "message": (
+            "O professor não dá estas aulas. Confirme o professor, a disciplina e as turmas."
+        ),
+    },
+    "SCHOOL_RULE_NO_SLOT": {"message": "Nenhum tempo da grelha cabe entre estas horas."},
     "SCHOOL_RULE_TARGETS_MISSING": {
         "message": "Falta um destinatário da regra. Edite-a e guarde antes de a ligar.",
-    },
-    "SCHOOL_RULE_ASSIGNMENT_REQUIRED": {
-        "message": "O professor não dá aulas a todas as turmas desta regra.",
     },
     "SCHOOL_RULE_SWAP_DAY_BUILDING_WITHOUT_GRID": {
         "message": (

@@ -14,6 +14,7 @@ from app.scheduler.domain.candidate_validation import (
     block_day,
     local_interval,
 )
+from app.scheduler.domain.pins import pin_shortfalls
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 
 
@@ -40,7 +41,48 @@ class ScheduleException:
 def rule_shortfalls(
     snapshot: PlanningSnapshot, candidate: CandidateSchedule
 ) -> tuple[RuleShortfall, ...]:
-    """The minimums of the teacher week that the timetable does not reach (W11).
+    """The requests that the timetable does not reach (W11), one row per rule."""
+    missing: dict[tuple[int | None, str], int] = defaultdict(int)
+    _add_week_minimums(snapshot, candidate, missing)
+    for pin, minutes in pin_shortfalls(snapshot, candidate):
+        missing[(pin.rule_id, pin.sentence)] += minutes
+    _add_unmatched_pins(snapshot, missing)
+    return tuple(
+        RuleShortfall(rule_id, sentence, minutes)
+        for (rule_id, sentence), minutes in sorted(
+            missing.items(), key=lambda item: (item[0][0] or 0, item[0][1])
+        )
+    )
+
+
+def _today(snapshot: PlanningSnapshot) -> date:
+    now = snapshot.now_utc
+    return now.astimezone(ZoneInfo(snapshot.timezone_name)).date() if now else date.min
+
+
+def _add_unmatched_pins(
+    snapshot: PlanningSnapshot, missing: dict[tuple[int | None, str], int]
+) -> None:
+    """Fixed-time lessons of a rule with no assignment, or only of archived teachers (W11)."""
+    today = _today(snapshot)
+    archived = {
+        row.assignment_id
+        for row in snapshot.assignments
+        if snapshot.teacher_is_inactive(row.teacher_id)
+    }
+    for pin in snapshot.school_rules.pins if snapshot.school_rules else ():
+        if archived.issuperset(pin.assignment_ids) and _open(
+            snapshot, pin.periods[0].school_date, today
+        ):
+            missing[(pin.rule_id, pin.sentence)] += pin.lessons * pin.periods[0].duration_minutes
+
+
+def _add_week_minimums(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    missing: dict[tuple[int | None, str], int],
+) -> None:
+    """The minimums of the teacher week.
 
     A week with no day left to plan is not judged; the current one is judged on
     what is left of its limits (``remaining_limits``). Nor is a week after the last lesson the
@@ -48,10 +90,9 @@ def rule_shortfalls(
     """
     weeks = TeacherWeeks.of(snapshot.school_rules)
     if weeks is None:
-        return ()
+        return
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    now = snapshot.now_utc
-    today = now.astimezone(ZoneInfo(snapshot.timezone_name)).date() if now else date.min
+    today = _today(snapshot)
     lessons = []
     for lesson in candidate.lessons:
         assignment = assignments.get(lesson.assignment_id)
@@ -62,7 +103,6 @@ def rule_shortfalls(
         weeks.add(teacher_id, assignment.class_ids, day, lesson.period.duration_minutes)
         lessons.append((teacher_id, assignment.class_ids, day))
     unplaced = [assignments[row.assignment_id] for row in candidate.unplaced]
-    missing: dict[tuple[int | None, str], int] = defaultdict(int)
     for index, limit in enumerate(weeks.limits):
         if limit.min_minutes is None or not any(_open(snapshot, day, today) for day in limit.days):
             continue
@@ -82,12 +122,6 @@ def rule_shortfalls(
         )
         if pending or last is None or limit.days[0] <= last:
             missing[(limit.rule_id, limit.sentence)] += short
-    return tuple(
-        RuleShortfall(rule_id, sentence, minutes)
-        for (rule_id, sentence), minutes in sorted(
-            missing.items(), key=lambda item: (item[0][0] or 0, item[0][1])
-        )
-    )
 
 
 def _open(snapshot: PlanningSnapshot, day: date, today: date) -> bool:

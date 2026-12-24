@@ -1025,10 +1025,10 @@ def test_a_later_walk_visits_only_what_a_block_held_back(monkeypatch, module, na
     cls = getattr(module, name)
     real = cls.period_options
 
-    def period_options(self, period):
+    def period_options(self, period, served=None):
         if len(walks) > 1:
             later.add(period)
-        return real(self, period)
+        return real(self, period, served)
 
     monkeypatch.setattr(cls, "period_options", period_options)
 
@@ -1062,9 +1062,9 @@ def test_a_pass_that_can_never_finish_gives_up_early_with_blocks(
     cls = getattr(module, name)
     real = cls.period_options
 
-    def period_options(self, period):
+    def period_options(self, period, served=None):
         visited.append(self.allow_partial)
-        return real(self, period)
+        return real(self, period, served)
 
     monkeypatch.setattr(cls, "period_options", period_options)
 

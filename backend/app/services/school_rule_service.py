@@ -282,7 +282,56 @@ async def _check_targets(
         key = (target.kind, target.id)
         if key not in directory or (directory[key].archived and key not in kept):
             raise _not_found(target.kind.value)
+    if rule.kind is RuleKind.FIXED_LESSON:
+        await _check_fixed_lesson(db, organization_id, rule)
     return directory
+
+
+async def _check_fixed_lesson(db: AsyncSession, organization_id: int, rule: SchoolRule) -> None:
+    """The lesson must exist, and a slot of the class grid on a day of the rule must fit."""
+    (class_id,) = rule.ids(TargetKind.CLASS)
+    query = select(CurricularAssignment.id).where(
+        CurricularAssignment.organization_id == organization_id,
+        CurricularAssignment.class_id == class_id,
+        CurricularAssignment.teacher_id.in_(rule.ids(TargetKind.TEACHER)),
+    )
+    if subjects := rule.ids(TargetKind.SUBJECT):
+        query = query.where(CurricularAssignment.subject_id.in_(subjects))
+    if await db.scalar(query.limit(1)) is None:
+        raise _refused("ASSIGNMENT_REQUIRED")
+    calendar = await _rule_calendar(db, organization_id, await school_today(db, organization_id))
+    # Without a configured grid there is nothing to compare: the preflight reports it.
+    if calendar is None:
+        return
+    buildings = await _class_grid_buildings(db, organization_id, class_id)
+    weekdays = {day.weekday() for day in rule.dates} or set(rule.weekdays) or set(range(7))
+    if not any(
+        slot.building_id in buildings
+        and slot.day_of_week in weekdays
+        and rule.start_time <= slot.start_local
+        and slot.end_local <= rule.end_time
+        for slot in calendar.grid_slots
+    ):
+        raise _refused("NO_SLOT")
+
+
+async def _class_grid_buildings(
+    db: AsyncSession, organization_id: int, class_id: int
+) -> set[int | None]:
+    """Every grid the class follows on some day; ``None`` is the single-building grid."""
+    buildings = {row.id: row for row in await _load_buildings(db, organization_id)}
+    if len(buildings) <= 1:
+        return {None}
+    home = await db.scalar(
+        select(models.Class.building_id).where(
+            models.Class.organization_id == organization_id, models.Class.id == class_id
+        )
+    )
+    day_rules = await load_class_building_days(db, organization_id)
+    followed = {home, *(row.building_id for row in day_rules if row.class_id == class_id)}
+    with_grid = {key for key, row in buildings.items() if row.has_own_grid}
+    # A venue without its own grid uses the grid of the home building (F3-D05).
+    return {None, *(key if key in with_grid else home for key in followed)}
 
 
 # ------------------------------------------------------------------ changes
@@ -425,6 +474,8 @@ async def set_rule_status(
         except SchoolRuleError as exc:
             raise _refused(exc.code) from exc
         await _check_engine(db, organization_id, new)
+        # The school may have changed since the rule was saved.
+        await _check_targets(db, organization_id, new, old)
     row.status = status.value
     await db.flush()
     await _record(
