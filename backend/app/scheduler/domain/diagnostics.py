@@ -724,16 +724,12 @@ def _block_refusals(
     periods: tuple[Period, ...],
     eligible_cache: dict[int, tuple[Period, ...]],
     *,
-    index: _LessonBusyIndex | None = None,
+    index: _LessonBusyIndex,
 ) -> Callable[[Assignment], bool]:
     """Tell, once per assignment, whether block rules refuse every otherwise free hour."""
     gate = BlockGate.of(snapshot)
     if gate is None:
         return lambda assignment: False
-    if index is None:
-        index = _candidate_lesson_index(
-            candidate, {row.assignment_id: row for row in snapshot.assignments}
-        )
     for lesson in candidate.lessons:
         gate.add(lesson.assignment_id, lesson.period)
 
