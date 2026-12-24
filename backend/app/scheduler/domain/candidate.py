@@ -892,15 +892,16 @@ def rooms_in_shared_use(
     """Of the ``shared_rooms``, those a snapshot treats as shared (S20).
 
     A room is shared when a pin asks for it as a place, or when a loaded lesson
-    shows an activity there: it is not a usual room of its assignment, or another
+    shows an activity there: it is not a usual room of any assignment, or another
     lesson is in it at the same time. A venue with ordinary lessons only, a gym or
     a pool, keeps its rooms exclusive.
     """
     used = {room for pin in pins for room in pin.room_ids}
+    ordinary = {room for rooms in usual_rooms.values() for room in rooms}
     taken: defaultdict[int, list[Period]] = defaultdict(list)
     for lesson in lessons:
         others = taken[lesson.room_id]
-        if lesson.room_id not in usual_rooms.get(lesson.assignment_id, ()) or any(
+        if lesson.room_id not in ordinary or any(
             lesson.period.overlaps(period) for period in others
         ):
             used.add(lesson.room_id)

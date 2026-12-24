@@ -80,6 +80,7 @@ from tests.unit.test_scheduler_buildings_construction_v1 import (
 
 PLACE = 3
 PLACE_ROOM = 303
+OTHER_ROOM = 309
 NINE, TEN = time(9), time(10)
 # Lessons of the class building: the activity ends at 12:25, the next slot is at 12:30.
 HOURS = ((time(10, 30), time(11, 25)), (time(11, 30), time(12, 25)))
@@ -467,6 +468,7 @@ def _substitute_context(room_type_id, **changes):
         "room_rules": (),
         "shared_room_ids": frozenset({PLACE_ROOM}),
         "occupied_rooms": frozenset(),
+        "planned_room_type_id": 1,
     }
     values.update(changes)
     return SimpleNamespace(**values)
@@ -491,6 +493,17 @@ def test_a_substitute_lesson_at_the_place_stays_in_its_room(context, computers) 
         PLACE_ROOM,
         "",
     )
+
+
+def test_a_gym_lesson_does_not_keep_the_gym_for_a_substitute_of_another_type() -> None:
+    """The published lesson has the room type of its own subject: it is no activity."""
+    lesson = SimpleNamespace(room_id=PLACE_ROOM, school_date=MONDAY, id=1)
+    maths = SimpleNamespace(id=101, room_type_id=1, requires_computers=False)
+    context = _substitute_context(7, planned_room_type_id=7)
+
+    room, _sentence = _substitute_room({}, lesson, maths, (10,), 201, context, member_log_ids=())
+
+    assert room is None
 
 
 def test_an_ordinary_lesson_in_a_venue_keeps_the_room_judgment() -> None:
@@ -1026,7 +1039,8 @@ def test_a_shared_room_takes_every_class_of_a_period(select) -> None:
     [
         pytest.param([(1, PLACE_ROOM, 0)], (), set(), id="usual-lesson"),
         pytest.param([(1, PLACE_ROOM, 0), (2, PLACE_ROOM, 1)], (), set(), id="one-at-a-time"),
-        pytest.param([(3, PLACE_ROOM, 0)], (), {PLACE_ROOM}, id="not-its-usual-room"),
+        pytest.param([(3, PLACE_ROOM, 0)], (), set(), id="gym-that-no-longer-fits-one-class"),
+        pytest.param([(3, OTHER_ROOM, 0)], (), {OTHER_ROOM}, id="usual-room-of-nobody"),
         pytest.param([(1, PLACE_ROOM, 0), (2, PLACE_ROOM, 0)], (), {PLACE_ROOM}, id="two-at-once"),
         pytest.param([], (PLACE_ROOM,), {PLACE_ROOM}, id="asked-by-a-rule"),
         pytest.param([(3, 301, 0)], (301,), set(), id="school-room"),
@@ -1041,7 +1055,8 @@ def test_a_room_of_a_place_is_shared_only_for_an_activity(lessons, pins, expecte
     asked = (_pin(periods[:1], rooms=pins),) if pins else ()
     usual = {1: frozenset({PLACE_ROOM}), 2: frozenset({PLACE_ROOM}), 3: frozenset({301})}
 
-    assert rooms_in_shared_use(frozenset({PLACE_ROOM}), asked, rows, usual) == expected
+    venues = frozenset({PLACE_ROOM, OTHER_ROOM})
+    assert rooms_in_shared_use(venues, asked, rows, usual) == expected
 
 
 @pytest.mark.parametrize("outside", [True, False], ids=["place", "school"])

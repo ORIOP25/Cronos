@@ -1036,13 +1036,12 @@ _ROOM_RULE_KINDS = frozenset(
 
 def _is_activity(
     lesson: SchedulerLessonV1,
-    subject: models.Subject,
     class_ids: Sequence[int],
     week_context: _SubstituteWeekContext,
 ) -> bool:
     """A lesson outside the class building that is no ordinary lesson of its room (S20).
 
-    Its room is not of the type of the subject, or it is the room of a place that
+    Its room is not of the type of the planned subject, or it is the room of a place that
     another published lesson uses at the same time.
     """
     if not week_context.has_buildings:
@@ -1059,7 +1058,7 @@ def _is_activity(
     }
     if room is None or room.building_id is None or None in homes or room.building_id in homes:
         return False
-    return room.room_type_id != subject.room_type_id or (
+    return room.room_type_id != week_context.planned_room_type_id or (
         room.id in week_context.shared_room_ids & week_context.occupied_rooms
     )
 
@@ -1076,7 +1075,7 @@ def _substitute_room(
 ) -> tuple[int | None, str]:
     """The room the substitute lesson may use on its date, or None and the rule sentence."""
     # An activity stays where it is, whatever the room type (S20).
-    if _is_activity(lesson, subject, class_ids, week_context):
+    if _is_activity(lesson, class_ids, week_context):
         return lesson.room_id, ""
     original = next((room for room in week_context.rooms if room.id == lesson.room_id), None)
     home_ids = {
@@ -1595,6 +1594,8 @@ class _SubstituteWeekContext:
     rule_names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
     occupied_rooms: frozenset[int] = frozenset()
     shared_room_ids: frozenset[int] = frozenset()
+    # The room type of the subject that the published lesson was planned for.
+    planned_room_type_id: int | None = None
     lesson_blocks: tuple[tuple[int, int, int | None], ...] = ()
     joint_member_log_ids: tuple[int, ...] = ()
     joint_member_class_ids: tuple[int, ...] = ()
@@ -1983,6 +1984,15 @@ async def _substitute_week_context(
             )
         ).all()
     )
+    planned_room_type_id = await db.scalar(
+        select(models.Subject.room_type_id)
+        .join(CurricularAssignment, CurricularAssignment.subject_id == models.Subject.id)
+        .where(
+            models.Subject.organization_id == organization_id,
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.id == lesson.assignment_id,
+        )
+    )
     lesson_block_rows = (
         await db.execute(
             select(
@@ -2240,6 +2250,7 @@ async def _substitute_week_context(
         rule_names=rule_names,
         occupied_rooms=occupied_rooms,
         shared_room_ids=await load_shared_room_ids(db, organization_id),
+        planned_room_type_id=planned_room_type_id,
         lesson_blocks=lesson_blocks,
         joint_member_log_ids=joint_member_log_ids,
         joint_member_class_ids=joint_member_class_ids,
@@ -3220,7 +3231,7 @@ async def _substitute_exclusions(
         []
         if wanted_room in week_context.shared_room_ids
         and subject is not None
-        and _is_activity(lesson, subject, class_ids, week_context)
+        and _is_activity(lesson, class_ids, week_context)
         else [models.OperationalScheduleBlock.room_id == wanted_room]
     )
     block_conflict = await db.scalar(
