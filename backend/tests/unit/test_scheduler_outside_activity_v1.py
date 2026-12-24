@@ -905,19 +905,26 @@ def test_the_last_attempt_still_puts_the_pinned_lessons_in_the_place(build) -> N
     build(_three_classes(periods), periods)
 
 
-def test_every_attempt_keeps_the_place_pins_and_none_is_built_twice() -> None:
+def test_the_last_attempt_has_no_activity_and_no_lesson_at_its_time() -> None:
+    """A lesson of the assignment there would get a school room, which is not valid."""
     periods = _day_periods()
     built = []
 
     def never_places(school, book_ahead):
-        built.append((school.school_rules.pins, book_ahead))
+        rules = school.school_rules
+        blocked = [(row.assignment_id, row.period) for row in rules.assignment_blocks]
+        built.append((rules.pins, blocked, book_ahead))
         return CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 110),))
 
     snapshot = _school(_pin(periods[:2]), periods=periods)
     keep_every_hour(snapshot, periods, never_places, lambda: False)
 
     places = snapshot.school_rules.pins
-    assert built == [(places, True), (places, False)]
+    assert built == [
+        (places, [], True),
+        (places, [], False),
+        ((), [(1, periods[0]), (1, periods[1])], False),
+    ]
 
 
 def _random_school(seed):

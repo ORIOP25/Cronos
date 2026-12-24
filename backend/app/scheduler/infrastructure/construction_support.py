@@ -35,6 +35,7 @@ from app.scheduler.domain.pins import open_pins, pin_shortfalls
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
+from app.scheduler.domain.rule_primitives import AssignmentBlock
 from app.scheduler.domain.teacher_presence import (
     PresenceLesson,
     longest_presence_minutes,
@@ -204,11 +205,9 @@ def keep_every_hour(
     can also push out another teacher of the class. A pin booked ahead takes a place
     before the others. When hours that the calendar could hold stay out, the plan is
     built again: without the orders, then with the pins only as an order (``build``
-    books nothing ahead when its second argument is False), then without either. A pin
-    with a place stays in every attempt: without it, a lesson at its time would get a
-    school room, which the real snapshot refuses. The plan that leaves out less stays
-    (``_left_out``). Hours that an overload reaches do not count: a second plan would
-    only double the time there.
+    books nothing ahead when its second argument is False), then without either. The
+    plan that leaves out less stays (``_left_out``). Hours that an overload reaches do
+    not count: a second plan would only double the time there.
     """
     plan = build(snapshot, True)
     rules, pins = snapshot.school_rules, open_pins(snapshot)
@@ -235,11 +234,18 @@ def keep_every_hour(
     if rules.class_orders:
         attempts.append((replace(snapshot, school_rules=replace(rules, class_orders=())), True))
     if pins:
-        attempts.append((snapshot, False))
-        places = tuple(pin for pin in rules.pins if pin.room_ids)
-        plain = replace(rules, class_orders=(), pins=places)
-        if plain != rules:
-            attempts.append((replace(snapshot, school_rules=plain), False))
+        # Without its pin, a lesson at the time of an activity would get a school room.
+        closed = tuple(
+            AssignmentBlock(identity, period)
+            for pin in pins
+            if pin.room_ids
+            for identity in pin.assignment_ids
+            for period in pin.periods
+        )
+        plain = replace(
+            rules, class_orders=(), pins=(), assignment_blocks=(*rules.assignment_blocks, *closed)
+        )
+        attempts += [(snapshot, False), (replace(snapshot, school_rules=plain), False)]
     for school, book_ahead in attempts:
         if could_help():
             plan = _better(snapshot, plan, build(school, book_ahead))
