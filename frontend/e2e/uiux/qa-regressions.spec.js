@@ -28,7 +28,7 @@ test('compact imports and priorities fit mobile, tablet and desktop', async ({ p
   await page.getByRole('tab', { name: 'Prioridades do horário' }).click()
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 })
-    await expect(page.getByRole('radiogroup')).toHaveCount(10)
+    await expect(page.getByRole('radiogroup')).toHaveCount(11)
     const selectedPriority = page.locator('.priority-levels input:checked + label').first()
     const selectedColors = await selectedPriority.evaluate((element) => {
       const style = getComputedStyle(element)
