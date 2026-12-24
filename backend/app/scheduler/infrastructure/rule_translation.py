@@ -28,6 +28,7 @@ from app.scheduler.domain.day_swap import DaySwap
 from app.scheduler.domain.rule_primitives import (
     AssignmentBlock,
     ClassHourRules,
+    ClassOrder,
     ModuleHold,
     RoleMarginDay,
     RoomChoice,
@@ -124,6 +125,7 @@ class _Sink:
     simultaneous_limits: list[SimultaneousLimit] = field(default_factory=list)
     room_rules: list[tuple[SchoolRule, tuple[date, ...]]] = field(default_factory=list)
     room_choices: list[RoomChoice] = field(default_factory=list)
+    class_orders: list[ClassOrder] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ loading
@@ -974,6 +976,26 @@ def _translate_role_margin(
     )
 
 
+def _translate_class_order(
+    rule: SchoolRule, scope: RuleScope, days: Sequence[date], sink: _Sink
+) -> None:
+    """A balance carries its difference; a priority carries none.
+
+    A rule orders only the classes its teacher teaches: a balance needs two of them.
+    """
+    classes = set(rule.ids(TargetKind.CLASS))
+    difference = rule.params.get("max_difference_minutes")
+    for teacher_id in sorted(rule.ids(TargetKind.TEACHER)):
+        taught = classes.intersection(
+            class_id
+            for row in scope.assignments
+            if row.teacher_id == teacher_id
+            for class_id in row.class_ids
+        )
+        if len(taught) >= (1 if difference is None else 2):
+            sink.class_orders.append(ClassOrder(teacher_id, tuple(taught), tuple(days), difference))
+
+
 TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Sink], None]] = {
     RuleKind.UNAVAILABLE: _translate_unavailable,
     RuleKind.SWAP_DAY: _translate_swap_day,
@@ -984,6 +1006,8 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.TEACHER_HOURS: _translate_teacher_hours,
     RuleKind.TEACHER_DAYS: _translate_teacher_days,
     RuleKind.ROLE_MARGIN: _translate_role_margin,
+    RuleKind.BALANCE_CLASSES: _translate_class_order,
+    RuleKind.PRIORITY_CLASSES: _translate_class_order,
     RuleKind.ROOM_REQUIRED: _translate_room_rule,
     RuleKind.ROOM_PREFERRED: _translate_room_rule,
     RuleKind.ROOM_RESERVED: _translate_room_rule,
@@ -1022,6 +1046,7 @@ def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffect
             sink.module_holds,
             sink.simultaneous_limits,
             sink.room_choices,
+            sink.class_orders,
         ),
         sink.swapped_days,
         tuple(sink.swaps),

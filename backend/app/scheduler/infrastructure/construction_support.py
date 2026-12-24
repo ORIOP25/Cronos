@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from app.scheduler.domain.availability_priority import (
     CLASS,
     RESOURCE_KINDS,
     TEACHER,
     AvailabilityLedger,
+    ResourceKey,
+    resource_keys,
 )
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import (
@@ -25,7 +28,9 @@ from app.scheduler.domain.candidate import (
     day_timeline,
 )
 from app.scheduler.domain.candidate_validation import concentration_chains
+from app.scheduler.domain.capacity import canonical_periods, eligible_periods, residual_minutes
 from app.scheduler.domain.class_day_gaps import class_day_excess_value, class_day_gap_worsened
+from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
@@ -35,6 +40,7 @@ from app.scheduler.domain.teacher_presence import (
     presence_minutes_fit,
     teacher_day_complies,
 )
+from app.scheduler.domain.travel import option_building
 
 
 def _scarcity(
@@ -104,6 +110,196 @@ def complete_chains(
     other = build(freed, chained)
     plans = [row for row in (plan, other) if row is not None]
     return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
+
+
+def _minutes_to_place(snapshot: PlanningSnapshot) -> dict[int, int]:
+    """The minutes left of each assignment that a plan can still teach."""
+    return {
+        row.assignment_id: minutes
+        for row in snapshot.assignments
+        if not snapshot.teacher_is_inactive(row.teacher_id)
+        and (minutes := residual_minutes(snapshot, row.assignment_id)) > 0
+    }
+
+
+def over_capacity(
+    snapshot: PlanningSnapshot, periods: tuple[Period, ...]
+) -> frozenset[ResourceKey]:
+    """The teachers and classes with more hours left than the whole calendar can hold."""
+    canonical = canonical_periods(periods)
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    remaining = _minutes_to_place(snapshot)
+    ledger = AvailabilityLedger.build(
+        snapshot,
+        {
+            identity: eligible_periods(snapshot, assignments[identity], canonical)
+            for identity in remaining
+        },
+        remaining,
+        occupied=(
+            (assignments[row.assignment_id], row.period) for row in snapshot.protected_lessons
+        ),
+    )
+    return ledger.over_capacity()
+
+
+def _reached_by_an_overload(
+    snapshot: PlanningSnapshot, periods: tuple[Period, ...]
+) -> frozenset[ResourceKey]:
+    """The teachers and classes over capacity, and all that share lessons to place with them.
+
+    The hours left out move along these links, so no plan places them all and a few
+    hours between two plans there are chance.
+    """
+    reached = set(over_capacity(snapshot, periods))
+    open_ids = _minutes_to_place(snapshot) if reached else {}
+    waiting = [
+        set(resource_keys(row)) for row in snapshot.assignments if row.assignment_id in open_ids
+    ]
+    while linked := [keys for keys in waiting if not reached.isdisjoint(keys)]:
+        waiting = [keys for keys in waiting if reached.isdisjoint(keys)]
+        reached.update(*linked)
+    return frozenset(reached)
+
+
+@contextmanager
+def leaving_no_trace(construction) -> Iterator[None]:
+    """Ask a pass about a later lesson without changing what it has noted."""
+    gate = construction.block_gate
+    held_back, refused = set(construction.held_back), construction._ledger.refused
+    waited = None if gate is None else set(gate.waited)
+    try:
+        yield
+    finally:
+        construction.held_back, construction._ledger.refused = held_back, refused
+        if gate is not None:
+            gate.waited = waited
+
+
+def keep_every_hour(
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    build: Callable[[PlanningSnapshot], CandidateSchedule | None],
+    interrupted: Callable[[], bool],
+) -> CandidateSchedule | None:
+    """W20: a class order does not cost an hour that the calendar could hold.
+
+    The order chooses inside one period and cannot see what a class will lack later.
+    It can also push out another teacher of the class. When hours that the calendar
+    could hold stay unplaced, the plan without the order is also built, and kept only
+    if it leaves fewer minutes unplaced. Hours that an overload reaches do not count:
+    a second plan would only double the time there.
+    """
+    plan = build(snapshot)
+    rules = snapshot.school_rules
+    if rules is None or not rules.class_orders or interrupted():
+        return plan
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+
+    def short(candidate: CandidateSchedule) -> int:
+        return sum(
+            row.minutes
+            for row in candidate.unplaced
+            if not snapshot.teacher_is_inactive(assignments[row.assignment_id].teacher_id)
+        )
+
+    full = _reached_by_an_overload(snapshot, periods)
+
+    def could_help(candidate: CandidateSchedule) -> bool:
+        return any(
+            not snapshot.teacher_is_inactive(row.teacher_id) and full.isdisjoint(resource_keys(row))
+            for row in (assignments[one.assignment_id] for one in candidate.unplaced)
+        )
+
+    if not (could_help(plan) if plan is not None else not full):
+        return plan
+    other = build(replace(snapshot, school_rules=replace(rules, class_orders=())))
+    plans = [row for row in (plan, other) if row is not None]
+    return min(plans, key=short, default=None)
+
+
+def give_way_to_later_lessons(
+    snapshot: PlanningSnapshot,
+    turns: ClassTurns | None,
+    options: list[tuple[Assignment, tuple[int, ...]]],
+    period: Period,
+    *,
+    scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
+    wants: Callable[[Assignment, Period], bool],
+    day_periods: Sequence[Period],
+    eligible_at: Callable[[Period], Iterable[Assignment]],
+    rooms_at: Callable[[Assignment, Period], Sequence[int]],
+    left: Mapping[int, int],
+    day_buildings: Mapping[tuple, Sequence[tuple[Period, int | None]]],
+) -> list[tuple[Assignment, tuple[int, ...]]]:
+    """W20 between buildings with other hours, where two classes never share a start.
+
+    An option leaves the period when a better class of its teacher could be taught
+    later that day and a lesson now would make that impossible: the two overlap, or
+    the travel time does not fit between their buildings. A necessary or wanted
+    option stays. ``rooms_at`` is the pass's own answer to "can this be taught".
+
+    A teacher changes building once a day. When the lesson would have to leave the
+    building the teacher already taught in that day, the other class is judged with
+    all the minutes it would then get there: it cannot be undone later.
+    """
+    if turns is None:
+        return options
+    day, minutes = period.school_date, period.duration_minutes
+    reach = period.end_utc + timedelta(minutes=snapshot.travel_minutes)
+    # The walk goes through the periods in order. With the same hours in two buildings,
+    # the other building's period at this start is still ahead of this one.
+    clashing = [
+        row
+        for row in (day_periods[day_periods.index(period) + 1 :] if period in day_periods else ())
+        if row.start_utc < reach
+        and (row.start_utc > period.start_utc or row.building_id != period.building_id)
+    ]
+
+    def minutes_from(other: Assignment, first: Period) -> int:
+        """Minutes ``other`` could get from ``first`` on, in the building of ``first``."""
+        total = sum(
+            row.duration_minutes
+            for row in day_periods
+            if row.start_utc >= first.start_utc
+            and row.building_id == first.building_id
+            and other in eligible_at(row)
+        )
+        return min(total, left[other.assignment_id])
+
+    def gives_way(assignment: Assignment, rooms: tuple[int, ...]) -> bool:
+        teacher = assignment.teacher_id
+        if not clashing or not turns.in_force(teacher, day) or wants(assignment, period):
+            return False
+        if scores is not None and scores[(assignment.assignment_id, rooms[0])][0]:
+            return False
+        rank = turns.rank(teacher, assignment.class_ids, day, minutes)
+        here = option_building(snapshot, assignment, rooms[0], period)
+        taught = day_buildings.get(("teacher", teacher, day), ())
+        settled = any(building == here for _period, building in taught)
+        for later in clashing:
+            for other in eligible_at(later):
+                if (
+                    other.teacher_id != teacher
+                    or turns.rank(teacher, other.class_ids, day, minutes) >= rank
+                ):
+                    continue
+                found = rooms_at(other, later)
+                if not found:
+                    continue
+                moves = option_building(snapshot, other, found[0], later) != here
+                if not (moves or period.overlaps(later)):
+                    continue
+                if not (moves and settled) or (
+                    turns.rank(teacher, other.class_ids, day, minutes_from(other, later), minutes)
+                    < rank
+                ):
+                    return True
+        return False
+
+    return [
+        (assignment, rooms) for assignment, rooms in options if not gives_way(assignment, rooms)
+    ]
 
 
 def _evitar_kinds(weights: PriorityWeights | None) -> frozenset[str]:

@@ -282,6 +282,7 @@ The **Regras** page holds the dated rules of the school. Besides absences, day s
 - **Sem aulas de uma disciplina** can name one module: only that module waits, and the modules after it wait too because the order never changes.
 - **Disciplina só em certas horas** keeps a subject inside some hours. A weekday that no such rule covers has no lessons of the subject. It accepts weekdays and a date range, not single dates.
 - **Aulas ao mesmo tempo** limits how many teachers give the chosen subjects at the same time.
+- **Equilíbrio entre turmas** (one teacher, two or more classes, the largest difference per week, 1 hour by default) and **Prioridade entre turmas** (the classes that come first for one or more teachers) are only preferences. They only change the order of the lessons and forbid none. The school can save one only when a chosen teacher teaches each chosen class. See the [scheduler guide](../03_scheduler_engine/README.md).
 - **Sala obrigatória**, **Sala preferida**, **Sala reservada** and **Sala proibida** apply to teachers, subjects, classes or courses. Preferred rooms have an order. **Exceção de sala** allows other rooms, or a room without computers, on its dates.
 - A room has a number of computers and the courses that prefer it (**Salas**). A subject can require computers (**Disciplinas**).
 - Hours that no allowed room can take stay unplaced with their cause; the timetable stays valid.

@@ -9,6 +9,8 @@ export const KIND_LABELS = Object.freeze({
   MAX_SIMULTANEOUS: 'Aulas ao mesmo tempo',
   TEACHER_HOURS: 'Horas de um professor',
   TEACHER_DAYS: 'Dias de aulas de um professor',
+  BALANCE_CLASSES: 'Equilíbrio entre turmas',
+  PRIORITY_CLASSES: 'Prioridade entre turmas',
   ROLE_MARGIN: 'Margem dos cargos',
   BLOCK_EXCEPTION: 'Exceção aos blocos',
   ROOM_REQUIRED: 'Sala obrigatória',
@@ -19,6 +21,9 @@ export const KIND_LABELS = Object.freeze({
 })
 
 export const ROOM_KINDS = new Set(['ROOM_REQUIRED', 'ROOM_PREFERRED', 'ROOM_RESERVED', 'ROOM_FORBIDDEN'])
+
+/** The server only accepts these as preferences. */
+const PREFERENCE_KINDS = new Set(['ROOM_PREFERRED', 'BALANCE_CLASSES', 'PRIORITY_CLASSES'])
 
 /** Rules limited to hours of the day. Only a subject window requires them. */
 export const KINDS_WITH_TIMES = new Set(['UNAVAILABLE', 'NO_LESSONS', 'SUBJECT_WINDOW'])
@@ -62,6 +67,7 @@ export const emptyForm = () => ({
   proportional: false,
   maxDays: '',
   maxTeachers: '',
+  maxDifference: '1',
   margin: '',
   blockMin: '',
   blockMax: '',
@@ -85,7 +91,7 @@ function whenOf(rule) {
 
 const text = (value) => (value === undefined || value === null ? '' : String(value))
 // Two decimals at most; validation refuses anything but whole hours, so the value is never saved rounded.
-const hoursText = (minutes) => (minutes ? String(Math.round((minutes / 60) * 100) / 100).replace('.', ',') : '')
+const hoursText = (minutes) => (minutes === undefined ? '' : String(Math.round((minutes / 60) * 100) / 100).replace('.', ','))
 
 function limitsFromParams(params = {}) {
   const { min_minutes: minimum, max_minutes: maximum } = params
@@ -100,6 +106,7 @@ function limitsFromParams(params = {}) {
     proportional: Boolean(params.proportional),
     maxDays: text(params.max_days),
     maxTeachers: text(params.max_teachers),
+    maxDifference: hoursText(params.max_difference_minutes ?? 60),
     margin: text(params.margin_percent),
     blockMin: text(params.block_min),
     blockMax: text(params.block_max),
@@ -192,6 +199,8 @@ function classTargets(form) {
   return targetsOf('class', form.classIds, form.classScope === 'ONLY' ? 'INCLUDE' : 'EXCEPT')
 }
 
+const teacherAndClassTargets = (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)]
+
 const KIND_TARGETS = {
   UNAVAILABLE: (form) => [
     ...(form.who === 'class'
@@ -225,8 +234,10 @@ const KIND_TARGETS = {
     ...targetsOf('subject', form.subjectIds),
     ...classTargets(form),
   ],
-  TEACHER_HOURS: (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)],
-  TEACHER_DAYS: (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)],
+  TEACHER_HOURS: teacherAndClassTargets,
+  TEACHER_DAYS: teacherAndClassTargets,
+  BALANCE_CLASSES: teacherAndClassTargets,
+  PRIORITY_CLASSES: teacherAndClassTargets,
   ROLE_MARGIN: (form) => targetsOf('teacher', form.teacherIds),
   BLOCK_EXCEPTION: (form) => [
     ...targetsOf('teacher', form.teacherIds),
@@ -252,6 +263,7 @@ const KIND_PARAMS = {
   TEACHER_HOURS: (form) => ({ ...hourLimits(form), proportional: form.proportional }),
   TEACHER_DAYS: (form) => ({ max_days: Number(form.maxDays) }),
   ROLE_MARGIN: (form) => ({ margin_percent: Number(form.margin) }),
+  BALANCE_CLASSES: (form) => ({ max_difference_minutes: Number(form.maxDifference) * 60 }),
   BLOCK_EXCEPTION: (form) => {
     const [block_min, block_max, block_day_max] = blockLimits(form)
     return Object.fromEntries(Object.entries({
@@ -317,7 +329,7 @@ export function ruleBody(form, currentStatus = 'ACTIVE') {
   const resting = currentStatus === 'OFF' ? 'OFF' : 'ACTIVE'
   return {
     kind: form.kind,
-    ...(form.kind === 'ROOM_PREFERRED' ? { strength: 'PREFERENCE' } : {}),
+    ...(PREFERENCE_KINDS.has(form.kind) ? { strength: 'PREFERENCE' } : {}),
     status: form.toConfirm ? 'TO_CONFIRM' : resting,
     ...whenBody(form),
     params: KIND_PARAMS[form.kind]?.(form) ?? {},
@@ -342,6 +354,13 @@ function targetError(form, unknownWho) {
     return form.teacherIds.length || form.classIds.length ? '' : 'Escolha pelo menos um professor ou uma turma.'
   }
   if (form.kind === 'TEACHER_HOURS') return form.teacherIds.length === 1 ? '' : 'Escolha um professor.'
+  if (form.kind === 'BALANCE_CLASSES') {
+    if (form.teacherIds.length !== 1) return 'Escolha um professor.'
+    return form.classIds.length >= 2 ? '' : 'Escolha pelo menos duas turmas.'
+  }
+  if (form.kind === 'PRIORITY_CLASSES' && form.teacherIds.length && !form.classIds.length) {
+    return 'Escolha pelo menos uma turma.'
+  }
   if (['NO_LESSONS', 'SUBJECT_WINDOW', 'MAX_SIMULTANEOUS'].includes(form.kind)) {
     if (!form.subjectIds.length) return 'Escolha pelo menos uma disciplina.'
     if (form.kind === 'NO_LESSONS' && form.moduleId && form.subjectIds.length !== 1) {
@@ -437,6 +456,9 @@ const PARAM_ERRORS = {
   },
   TEACHER_DAYS: (form) => (form.maxDays ? '' : 'Escolha o número de dias.'),
   ROLE_MARGIN: (form) => (isWholeNumber(form.margin, 0, 100) ? '' : 'A margem tem de estar entre 0 e 100.'),
+  BALANCE_CLASSES: (form) => (isWholeNumber(form.maxDifference, 0, 40)
+    ? ''
+    : 'Indique um número inteiro de horas, entre 0 e 40.'),
   BLOCK_EXCEPTION: (form) => {
     const limits = blockLimits(form)
     if (!form.bothShifts && limits.every((value) => value === null)) {

@@ -191,6 +191,19 @@ VALID_SWAP = {"from_date": "2027-01-04", "to_date": "2027-01-05"}
             params={"max_teachers": 2},
             dates=(MONDAY,),
         ),
+        _rule(
+            RuleKind.BALANCE_CLASSES,
+            (TEACHER_A, CLASS_B, RuleTarget(TargetKind.CLASS, 8)),
+            params={"max_difference_minutes": 0},
+            strength=RuleStrength.PREFERENCE,
+            weekdays=(1,),
+        ),
+        _rule(
+            RuleKind.PRIORITY_CLASSES,
+            (TEACHER_A, CLASS_B),
+            strength=RuleStrength.PREFERENCE,
+            dates=(MONDAY,),
+        ),
     ],
 )
 def test_supported_rules_are_accepted(rule):
@@ -202,6 +215,36 @@ def test_supported_rules_are_accepted(rule):
     [
         (_rule(RuleKind.FIXED_LESSON), "KIND_NOT_SUPPORTED"),
         (_rule(strength=RuleStrength.PREFERENCE), "STRENGTH_NOT_ALLOWED"),
+        (
+            _rule(RuleKind.PRIORITY_CLASSES, (TEACHER_A, CLASS_B)),
+            "STRENGTH_NOT_ALLOWED",
+        ),
+        (
+            _rule(
+                RuleKind.PRIORITY_CLASSES,
+                (TEACHER_A,),
+                strength=RuleStrength.PREFERENCE,
+            ),
+            "TARGET_REQUIRED",
+        ),
+        (
+            _rule(
+                RuleKind.BALANCE_CLASSES,
+                (TEACHER_A, CLASS_B),
+                strength=RuleStrength.PREFERENCE,
+                params={"max_difference_minutes": 60},
+            ),
+            "TARGET_REQUIRED",
+        ),
+        (
+            _rule(
+                RuleKind.BALANCE_CLASSES,
+                (TEACHER_A, CLASS_B, RuleTarget(TargetKind.CLASS, 8)),
+                strength=RuleStrength.PREFERENCE,
+                params={"max_difference_minutes": 2401},
+            ),
+            "PARAM_INVALID",
+        ),
         (_rule(starts_on=_day(1), ends_on=_day(0)), "DATE_RANGE_INVALID"),
         (_rule(start_time=time(9)), "TIME_RANGE_INVALID"),
         (_rule(start_time=time(10), end_time=time(10)), "TIME_RANGE_INVALID"),
@@ -839,3 +882,47 @@ def test_teacher_limits_of_a_calendar_without_periods_are_empty():
     calendar = SimpleNamespace(periods_by_date={})
 
     assert school_rule_service._teacher_limits(_hours(60), calendar, []) == ()
+
+
+def test_class_order_rules_have_portuguese_sentences():
+    names = {
+        (TargetKind.TEACHER, 1): "Ana Exemplo",
+        (TargetKind.CLASS, 2): "B",
+        (TargetKind.CLASS, 8): "C",
+    }
+    classes = (TEACHER_A, CLASS_B, RuleTarget(TargetKind.CLASS, 8))
+    balance = _rule(
+        RuleKind.BALANCE_CLASSES,
+        classes,
+        strength=RuleStrength.PREFERENCE,
+        params={"max_difference_minutes": 60},
+    )
+    priority = _rule(
+        RuleKind.PRIORITY_CLASSES, classes, strength=RuleStrength.PREFERENCE, weekdays=(3,)
+    )
+
+    assert rule_sentence(balance, names) == (
+        "Ana Exemplo reparte as horas entre as turmas B e C: "
+        "no máximo 1 hora de diferença por semana"
+    )
+    assert rule_sentence(priority, names) == (
+        "Ana Exemplo dá prioridade às turmas B e C às quintas-feiras"
+    )
+
+
+def test_a_balance_without_difference_says_so():
+    names = {
+        (TargetKind.TEACHER, 1): "Ana Exemplo",
+        (TargetKind.CLASS, 2): "B",
+        (TargetKind.CLASS, 8): "C",
+    }
+    balance = _rule(
+        RuleKind.BALANCE_CLASSES,
+        (TEACHER_A, CLASS_B, RuleTarget(TargetKind.CLASS, 8)),
+        strength=RuleStrength.PREFERENCE,
+        params={"max_difference_minutes": 0},
+    )
+
+    assert rule_sentence(balance, names) == (
+        "Ana Exemplo reparte as horas entre as turmas B e C: sem diferença de horas por semana"
+    )

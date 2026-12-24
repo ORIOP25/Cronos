@@ -1150,3 +1150,83 @@ describe('RuleForm stored new kinds round trip (Phase 4 S15)', () => {
     expect(api.writes[0]).toEqual(expected(item))
   })
 })
+
+describe('RuleForm class order preferences (Phase 4 S17)', () => {
+  const TEACHER = { kind: 'teacher', id: 1, role: 'INCLUDE' }
+  const OTHER_TEACHER = { kind: 'teacher', id: 2, role: 'INCLUDE' }
+  const CLASS_A = { kind: 'class', id: 10, role: 'INCLUDE' }
+  const CLASS_B = { kind: 'class', id: 11, role: 'INCLUDE' }
+  const HELP = 'Esta regra só muda a ordem das aulas. Não proíbe nenhuma aula.'
+  const rule = (kind, params, targets) => ({ ...BASE, kind, strength: 'PREFERENCE', params, targets })
+  const stored = (kind, params, targets) => ({
+    ...rule(kind, params, targets.map((target) => ({ ...target, name: 'Nome', archived: false }))),
+    id: 7,
+    target_count: targets.length,
+    sentence: 'Frase',
+    state: 'IN_FORCE',
+  })
+  const balance = () => {
+    choose('Tipo de regra', 'BALANCE_CLASSES')
+    choose('Professor', '1')
+    check('10.º A')
+    check('10.º B')
+  }
+
+  it.each([
+    ['a balance with the default difference of one hour', balance,
+      rule('BALANCE_CLASSES', { max_difference_minutes: 60 }, [TEACHER, CLASS_A, CLASS_B])],
+    ['a balance with no difference', () => {
+      balance()
+      choose('Diferença máxima por semana (horas)', '0')
+    }, rule('BALANCE_CLASSES', { max_difference_minutes: 0 }, [TEACHER, CLASS_A, CLASS_B])],
+    ['a priority of two teachers on a weekday', () => {
+      choose('Tipo de regra', 'PRIORITY_CLASSES')
+      check('Ana Silva')
+      check('Rui Costa')
+      check('10.º B')
+      choose('Quando', 'weekdays')
+      check('Segunda-feira')
+    }, { ...rule('PRIORITY_CLASSES', {}, [TEACHER, OTHER_TEACHER, CLASS_B]), weekdays: [0] }],
+  ])('sends exactly %s', async (_, prepare, expected) => {
+    const api = setupApi()
+    renderForm()
+    prepare()
+    expect(screen.getByText(HELP)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Hora de início')).not.toBeInTheDocument()
+    save()
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(expected)
+  })
+
+  it.each([
+    ['BALANCE_CLASSES', () => check('10.º A'), ['Escolha um professor.']],
+    ['BALANCE_CLASSES', () => {
+      choose('Professor', '1')
+      check('10.º A')
+      choose('Diferença máxima por semana (horas)', '41')
+    }, ['Escolha pelo menos duas turmas.', 'Indique um número inteiro de horas, entre 0 e 40.']],
+    ['BALANCE_CLASSES', () => choose('Diferença máxima por semana (horas)', ''), ['Indique um número inteiro de horas, entre 0 e 40.']],
+    ['PRIORITY_CLASSES', () => check('10.º A'), ['Escolha pelo menos um professor.']],
+    ['PRIORITY_CLASSES', () => check('Ana Silva'), ['Escolha pelo menos uma turma.']],
+  ])('blocks an incomplete %s rule', (kind, prepare, messages) => {
+    const api = setupApi()
+    renderForm()
+    choose('Tipo de regra', kind)
+    prepare()
+    save()
+    for (const message of messages) expect(screen.getByText(message)).toBeInTheDocument()
+    expect(api.writes).toHaveLength(0)
+  })
+
+  it.each([
+    ['BALANCE_CLASSES', { max_difference_minutes: 0 }, [TEACHER, CLASS_A, CLASS_B]],
+    ['BALANCE_CLASSES', { max_difference_minutes: 120 }, [TEACHER, CLASS_A, CLASS_B]],
+    ['PRIORITY_CLASSES', {}, [TEACHER, OTHER_TEACHER, CLASS_A]],
+  ])('edits a stored %s %j without changing it', async (kind, params, targets) => {
+    const api = setupApi()
+    renderForm({ rule: stored(kind, params, targets) })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toEqual(rule(kind, params, targets))
+  })
+})

@@ -43,6 +43,7 @@ UNIT_PATHS: tuple[str, ...] = (
     "tests/unit/test_scheduler_class_hours_validation_v1.py",
     "tests/unit/test_scheduler_blocks_v1.py",
     "tests/unit/test_scheduler_subject_rules_v1.py",
+    "tests/unit/test_scheduler_class_order_v1.py",
     "tests/unit/test_scheduler_room_rules_v1.py",
     "tests/unit/test_scheduler_subject_together_v1.py",
     "tests/unit/test_scheduler_teacher_limits_v1.py",
