@@ -248,7 +248,7 @@ async def test_invalid_block_order_is_refused_with_a_portuguese_message(
     async_client: AsyncClient, clerk_admin_headers: dict
 ):
     message = PUBLIC_ERROR_CATALOG["SUBJECT_BLOCK_ORDER"]["message"]
-    assert message.startswith("O mínimo de tempos")
+    assert message.startswith("O mínimo de horas seguidas")
     subject = await _create_subject(async_client, clerk_admin_headers, "Torno", block_max=3)
     cases = (
         ("post", "/subjects/", {"name": "Fresa", "block_min": 5, "block_max": 4}),
