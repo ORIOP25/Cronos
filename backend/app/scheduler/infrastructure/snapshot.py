@@ -52,6 +52,7 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     building_of_class_on,
     hand_over_future_lessons,
+    shared_rooms,
     split_consumed_lessons,
     split_uncredited_lessons,
 )
@@ -282,6 +283,9 @@ async def load_snapshot(
         if legacy_buildings
         else {building.id: building.id for building in buildings if building.has_own_grid}
     )
+    shared_room_ids = (
+        frozenset() if legacy_buildings else await load_shared_room_ids(db, organization_id)
+    )
     constraints = await _load_constraint_policy(db, organization_id)
     active_version = await db.scalar(
         select(SchedulerVersionV1).where(
@@ -386,6 +390,8 @@ async def load_snapshot(
                 building_grid,
             ),
             precedences=unit_plan.precedences,
+            room_building=room_building,
+            own_grid_buildings=frozenset(building_grid),
             **room_facts,
         ),
     )
@@ -402,7 +408,11 @@ async def load_snapshot(
         meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
         meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
-    unavailable = (*loaded.hard, *operational_unavailable, *rule_effects.unavailable)
+    unavailable = (
+        *loaded.hard,
+        *_without_shared_rooms(operational_unavailable, shared_room_ids),
+        *rule_effects.unavailable,
+    )
     open_debt, raw_claim_assignments = await load_open_debt(
         db, organization_id, [row.id for row in assignments]
     )
@@ -465,6 +475,7 @@ async def load_snapshot(
         class_building_days=building_days,
         room_building=room_building,
         building_grid=building_grid,
+        shared_room_ids=shared_room_ids,
         travel_minutes=travel_minutes,
         role_weeks_per_year=role_weeks_per_year,
         role_margin_percent=role_margin_percent,
@@ -504,6 +515,10 @@ async def load_snapshot(
         draft=draft,
         swaps=rule_effects.swaps,
     )
+    # The key enters the snapshot only when a request or a loaded lesson uses such a room.
+    used_room_ids = {row.room_id for row in (*protected_lessons, *baseline_lessons)}
+    if school_rules is not None:
+        used_room_ids.update(room for pin in school_rules.pins for room in pin.room_ids)
     try:
         snapshot = draft(
             unavailable=(*unavailable, *history_unavailable),
@@ -515,6 +530,7 @@ async def load_snapshot(
             ),
             relocated_from=relocated_from,
             school_rules=school_rules,
+            shared_room_ids=shared_room_ids if used_room_ids & shared_room_ids else frozenset(),
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -1104,6 +1120,39 @@ async def _load_building_maps(
         room_id: building_id for room_id, building_id in room_rows.all() if building_id is not None
     }
     return class_buildings, room_buildings
+
+
+async def load_shared_room_ids(db: AsyncSession, organization_id: int) -> frozenset[int]:
+    """Rooms of the places outside the school, which are never exclusive (S20)."""
+    buildings = await _load_buildings(db, organization_id)
+    if len(buildings) <= 1:
+        return frozenset()
+    class_buildings = await db.scalars(
+        select(models.Class.building_id).where(
+            models.Class.organization_id == organization_id,
+            models.Class.is_archived.is_(False),
+        )
+    )
+    _, room_building = await _load_building_maps(db, organization_id, set(), False)
+    day_rules = await load_class_building_days(db, organization_id)
+    return shared_rooms(
+        room_building,
+        {row.id for row in buildings if row.has_own_grid},
+        class_buildings.all(),
+        (row.building_id for row in day_rules),
+    )
+
+
+def _without_shared_rooms(
+    rows: Sequence[Unavailability], shared_room_ids: frozenset[int]
+) -> list[Unavailability]:
+    """Lessons never occupy a shared room, so they leave no unavailability on it."""
+    return [
+        row
+        for row in rows
+        if row.resource_type is not UnavailableResource.ROOM
+        or row.resource_id not in shared_room_ids
+    ]
 
 
 async def _load_calendar(
@@ -2549,6 +2598,9 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
+        history_unavailable = _without_shared_rooms(
+            history_unavailable, draft.keywords["shared_room_ids"]
+        )
         substituted = []
         if limits or capped or (school_rules and school_rules.block_rules):
             substituted = await _load_substitute_lessons(db, organization_id, school_year_id)

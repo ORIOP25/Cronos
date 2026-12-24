@@ -342,7 +342,7 @@ def _options(
             continue
         for room_id in _rooms(snapshot, lesson, assignment, period):
             moved: ScheduledLesson = replace(lesson, period=period, room_id=room_id)
-            if not _clashes(moved, current, assignments) and all(
+            if not _clashes(moved, current, assignments, snapshot.shared_room_ids) and all(
                 violation.code in _IGNORED
                 for violation in lesson_violations(snapshot, moved, assignments=assignments)
             ):
@@ -378,6 +378,7 @@ def _clashes(
     moved: ScheduledLesson,
     others: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
+    shared_room_ids: frozenset[int],
 ) -> bool:
     own = assignments[moved.assignment_id]
     for other in others:
@@ -385,7 +386,7 @@ def _clashes(
             continue
         theirs = assignments[other.assignment_id]
         if (
-            other.room_id == moved.room_id
+            (other.room_id == moved.room_id and moved.room_id not in shared_room_ids)
             or _teacher(other, theirs) == _teacher(moved, own)
             or set(theirs.class_ids) & set(own.class_ids)
         ):

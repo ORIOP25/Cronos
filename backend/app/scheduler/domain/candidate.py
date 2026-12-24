@@ -8,7 +8,7 @@ philosophy-free data only; no clock, database, solver or environment access.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -864,6 +864,32 @@ def building_of_class_on(
     return default_buildings.get(class_id)
 
 
+def shared_rooms(
+    room_building: Mapping[int, int],
+    grid_buildings: Set[int],
+    class_buildings: Iterable[int | None],
+    day_buildings: Iterable[int],
+) -> frozenset[int]:
+    """Rooms of a place outside the school, which several classes may use at once (S20).
+
+    A place is a building without its own grid to which no class belongs, in a
+    school where every class has a building. ``class_buildings`` holds one entry
+    per class of the school.
+    """
+    homes = set(class_buildings)
+    if None in homes:
+        return frozenset()
+    used = homes | set(day_buildings) | set(grid_buildings)
+    return frozenset(room for room, building in room_building.items() if building not in used)
+
+
+def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:
+    """Past instants and protected dates cannot receive new lessons."""
+    if period.school_date in snapshot.protected_dates:
+        return True
+    return snapshot.now_utc is not None and period.start_utc <= snapshot.now_utc
+
+
 @dataclass(frozen=True)
 class PlanningSnapshot:
     strategy: SchedulingStrategy
@@ -906,6 +932,8 @@ class PlanningSnapshot:
     class_building_days: tuple[ClassBuildingDayRule, ...] = ()
     room_building: Mapping[int, int] = field(default_factory=dict)
     building_grid: Mapping[int, int] = field(default_factory=dict)
+    # Rooms that are never exclusive: see ``shared_rooms``.
+    shared_room_ids: frozenset[int] = frozenset()
     travel_minutes: int = DEFAULT_TRAVEL_MINUTES
     # Roles and meetings (W22): empty defaults keep legacy snapshots identical (F3-I08).
     role_weeks_per_year: int = DEFAULT_ROLE_WEEKS_PER_YEAR
@@ -1081,6 +1109,7 @@ class PlanningSnapshot:
         object.__setattr__(self, "class_building_days", tuple(self.class_building_days))
         object.__setattr__(self, "room_building", MappingProxyType(dict(self.room_building)))
         object.__setattr__(self, "building_grid", MappingProxyType(dict(self.building_grid)))
+        object.__setattr__(self, "shared_room_ids", frozenset(self.shared_room_ids))
         object.__setattr__(
             self,
             "class_blocked_dates",

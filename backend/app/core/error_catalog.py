@@ -94,6 +94,7 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         ),
     },
     "SCHOOL_RULE_NO_SLOT": {"message": "Nenhum tempo da grelha cabe entre estas horas."},
+    "SCHOOL_RULE_PLACE_WITHOUT_ROOM": {"message": "Este local ainda não tem nenhuma sala."},
     "SCHOOL_RULE_TARGETS_MISSING": {
         "message": "Falta um destinatário da regra. Edite-a e guarde antes de a ligar.",
     },

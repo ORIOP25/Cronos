@@ -299,12 +299,26 @@ async def _check_fixed_lesson(db: AsyncSession, organization_id: int, rule: Scho
         query = query.where(CurricularAssignment.subject_id.in_(subjects))
     if await db.scalar(query.limit(1)) is None:
         raise _refused("ASSIGNMENT_REQUIRED")
+    place = next(iter(rule.ids(TargetKind.BUILDING)), None)
+    if place is not None:
+        room = select(models.Room.id).where(
+            models.Room.organization_id == organization_id,
+            models.Room.building_id == place,
+            models.Room.is_archived.is_(False),
+        )
+        if await db.scalar(room.limit(1)) is None:
+            raise _refused("PLACE_WITHOUT_ROOM")
     calendar = await _rule_calendar(db, organization_id, await school_today(db, organization_id))
     # Without a configured grid there is nothing to compare: the preflight reports it.
     if calendar is None:
         return
     buildings = await _class_grid_buildings(db, organization_id, class_id)
     weekdays = {day.weekday() for day in rule.dates} or set(rule.weekdays) or set(range(7))
+    # A place with its own grid gives its own hours (S20).
+    if place is not None and None in buildings and len(buildings) > 1:
+        own = {row.id for row in await _load_buildings(db, organization_id) if row.has_own_grid}
+        if place in own:
+            buildings = {None, place}
     if not any(
         slot.building_id in buildings
         and slot.day_of_week in weekdays

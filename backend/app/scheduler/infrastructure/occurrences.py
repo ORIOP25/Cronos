@@ -122,7 +122,11 @@ from app.scheduler.infrastructure.rule_translation import (
     load_target_directory,
     translate_rules,
 )
-from app.scheduler.infrastructure.snapshot import lesson_not_taught, load_class_building_days
+from app.scheduler.infrastructure.snapshot import (
+    lesson_not_taught,
+    load_class_building_days,
+    load_shared_room_ids,
+)
 
 OCCURRENCE_NOT_FOUND = "Ocorrência não encontrada"
 OCCURRENCE_WITHOUT_LESSON = "Ocorrência sem aula publicada."
@@ -1041,6 +1045,9 @@ def _substitute_room(
     member_log_ids: Sequence[int],
 ) -> tuple[int | None, str]:
     """The room the substitute lesson may use on its date, or None and the rule sentence."""
+    # A lesson in a place outside the school stays there, whatever the room type (S20).
+    if lesson.room_id in week_context.shared_room_ids:
+        return lesson.room_id, ""
     original = next((room for room in week_context.rooms if room.id == lesson.room_id), None)
     home_ids = {
         week_context.class_home_rooms[class_id]
@@ -1557,6 +1564,7 @@ class _SubstituteWeekContext:
     room_rules: tuple[SchoolRule, ...] = ()
     rule_names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
     occupied_rooms: frozenset[int] = frozenset()
+    shared_room_ids: frozenset[int] = frozenset()
     lesson_blocks: tuple[tuple[int, int, int | None], ...] = ()
     joint_member_log_ids: tuple[int, ...] = ()
     joint_member_class_ids: tuple[int, ...] = ()
@@ -2201,6 +2209,7 @@ async def _substitute_week_context(
         room_rules=room_rules,
         rule_names=rule_names,
         occupied_rooms=occupied_rooms,
+        shared_room_ids=await load_shared_room_ids(db, organization_id),
         lesson_blocks=lesson_blocks,
         joint_member_log_ids=joint_member_log_ids,
         joint_member_class_ids=joint_member_class_ids,
@@ -3175,6 +3184,13 @@ async def _substitute_exclusions(
             room_id=chosen_room,
         )
     )
+    wanted_room = lesson.room_id if chosen_room is None else chosen_room
+    # A shared room is never taken by another block (S20).
+    room_taken = (
+        []
+        if wanted_room in week_context.shared_room_ids
+        else [models.OperationalScheduleBlock.room_id == wanted_room]
+    )
     block_conflict = await db.scalar(
         select(models.OperationalScheduleBlock.id)
         .where(
@@ -3188,8 +3204,7 @@ async def _substitute_exclusions(
             ),
             or_(
                 models.OperationalScheduleBlock.teacher_id == teacher_id,
-                models.OperationalScheduleBlock.room_id
-                == (lesson.room_id if chosen_room is None else chosen_room),
+                *room_taken,
                 models.OperationalScheduleBlock.class_id.in_(class_ids),
             ),
         )

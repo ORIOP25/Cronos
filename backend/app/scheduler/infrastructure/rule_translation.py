@@ -105,6 +105,10 @@ class RuleScope:
     periods_by_date: Mapping[date, Sequence[Period]] | None = None
     grid_building_on: Callable[[int, date], int | None] = lambda class_id, day: None
     precedences: tuple[tuple[int, int], ...] = ()
+    # Where each room is and which buildings have their own grid: a fixed lesson in a
+    # place (S20) takes the rooms and the periods of the place.
+    room_building: Mapping[int, int] = field(default_factory=dict)
+    own_grid_buildings: frozenset[int] = frozenset()
 
 
 SwappedDays = dict[tuple[int, date, int | None], date]

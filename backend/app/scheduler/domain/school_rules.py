@@ -546,6 +546,7 @@ _KIND_SPECS: dict[RuleKind, _KindSpec] = {
             (TargetKind.TEACHER, _INCLUDE): (1, 1),
             (TargetKind.CLASS, _INCLUDE): (1, 1),
             (TargetKind.SUBJECT, _INCLUDE): (0, 1),
+            (TargetKind.BUILDING, _INCLUDE): (0, 1),
         },
         check=_check_fixed_lesson,
         params=frozenset({"lessons"}),
@@ -1044,6 +1045,7 @@ def _fixed_lesson_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, in
     teacher = _join(_names(rule, names, TargetKind.TEACHER))
     subject = _join(_names(rule, names, TargetKind.SUBJECT)) or "aula"
     group = _join(_names(rule, names, TargetKind.CLASS))
+    place = "".join(f" em {name}" for name in _names(rule, names, TargetKind.BUILDING))
     lessons = rule.params.get("lessons")
     hours = (
         [
@@ -1054,7 +1056,7 @@ def _fixed_lesson_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, in
         else _time_part(rule)
     )
     when = ", ".join([*(_when_parts(rule) or ["em todos os dias"]), *hours])
-    return f"A turma {group} tem {subject} com {teacher} {when}"
+    return f"A turma {group} tem {subject} com {teacher}{place} {when}"
 
 
 _SENTENCES: dict[RuleKind, Callable[[SchoolRule, Mapping[tuple[TargetKind, int], str]], str]] = {
@@ -1114,6 +1116,9 @@ def _incomplete_sentence(rule: SchoolRule, names: Mapping[tuple[TargetKind, int]
         for kind, (one, many) in _TARGET_NOUNS.items():
             if found := _names(rule, names, kind, role):
                 remaining.append(prefix + _plural(found, one, many))
+    places = _names(rule, names, TargetKind.BUILDING)
+    if rule.kind is RuleKind.FIXED_LESSON and places:
+        remaining.append(_plural(places, "o edifício", "os edifícios"))
     who = f"Resta: {', '.join(remaining)}" if remaining else "Não resta nenhum"
     if rule.kind is RuleKind.SWAP_DAY:
         source, target = (_day_text(day) for day in _loose_dates(rule))
