@@ -83,7 +83,7 @@ class RepairResult:
     search_seconds: float = 0.0
     statistics: Mapping[str, int] = field(default_factory=dict)
     # Why hours of a partial candidate were not placed, for the proposal payload.
-    explanation: UnplacedExplanation | None = None
+    explanation: UnplacedExplanation | None = field(default=None, repr=False, compare=False)
 
     @property
     def within_budget(self) -> bool:

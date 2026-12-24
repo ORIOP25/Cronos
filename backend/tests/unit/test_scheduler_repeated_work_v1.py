@@ -182,6 +182,21 @@ def test_eligible_periods_match_the_plain_definition_and_follow_a_replaced_snaps
     _assert_matches_reference(snapshot, periods)
 
 
+@pytest.mark.parametrize("slot_building", (None, B1, B2))
+@pytest.mark.parametrize("period_building", (None, B1, B2))
+def test_a_grid_or_period_without_building_matches_as_the_slots_decide(
+    slot_building, period_building
+):
+    snapshot, _periods = _two_building_school()
+    start, end = HOURS[B1][0]
+    snapshot = replace(snapshot, grid_slots=(GridSlot(0, start, end, slot_building),))
+    for offset, first in ((0, start), (1, start), (0, time(8, 30))):
+        period = normalize_period(
+            rooms.day(offset), first, end, rooms.TZ, building_id=period_building
+        )
+        assert snapshot.on_grid(period) == snapshot.grid_slots[0].matches(period)
+
+
 def test_the_grid_is_read_once_for_all_assignments(monkeypatch):
     snapshot, periods = _two_building_school()
     sorts, matches = [], []

@@ -86,7 +86,7 @@ class GenerationResult:
     diagnoses: tuple[Diagnosis, ...] = ()
     statistics: Mapping[str, int] = field(default_factory=dict)
     # Why hours of a partial candidate were not placed, for the proposal payload.
-    explanation: UnplacedExplanation | None = None
+    explanation: UnplacedExplanation | None = field(default=None, repr=False, compare=False)
 
 
 def _completion_report(
