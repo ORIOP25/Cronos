@@ -52,6 +52,7 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     building_of_class_on,
     hand_over_future_lessons,
+    rooms_in_shared_use,
     shared_rooms,
     split_consumed_lessons,
     split_uncredited_lessons,
@@ -283,7 +284,7 @@ async def load_snapshot(
         if legacy_buildings
         else {building.id: building.id for building in buildings if building.has_own_grid}
     )
-    shared_room_ids = (
+    venue_room_ids = (
         frozenset() if legacy_buildings else await load_shared_room_ids(db, organization_id)
     )
     constraints = await _load_constraint_policy(db, organization_id)
@@ -408,10 +409,14 @@ async def load_snapshot(
         meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
         meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
-    unavailable = (
-        *loaded.hard,
-        *_without_shared_rooms(operational_unavailable, shared_room_ids),
-        *rule_effects.unavailable,
+    # Which rooms of the places are shared depends on the lessons that are loaded.
+    shared_among = partial(
+        rooms_in_shared_use,
+        venue_room_ids,
+        rule_effects.school_rules.pins if rule_effects.school_rules else (),
+        usual_rooms={
+            row.assignment_id: row.eligible_room_ids or frozenset() for row in domain_assignments
+        },
     )
     open_debt, raw_claim_assignments = await load_open_debt(
         db, organization_id, [row.id for row in assignments]
@@ -475,7 +480,6 @@ async def load_snapshot(
         class_building_days=building_days,
         room_building=room_building,
         building_grid=building_grid,
-        shared_room_ids=shared_room_ids,
         travel_minutes=travel_minutes,
         role_weeks_per_year=role_weeks_per_year,
         role_margin_percent=role_margin_percent,
@@ -494,6 +498,7 @@ async def load_snapshot(
         uncredited_count,
         relocated_from,
         school_rules,
+        shared_room_ids,
     ) = await _load_baseline(
         db,
         organization_id,
@@ -510,18 +515,21 @@ async def load_snapshot(
         units={row.assignment_id: row for row in domain_assignments},
         unit_accounting=unit_accounting,
         calendar=calendar,
-        unavailable=unavailable,
+        unavailable=(*loaded.hard, *rule_effects.unavailable),
+        operational_unavailable=operational_unavailable,
+        shared_among=shared_among,
         school_rules=rule_effects.school_rules,
         draft=draft,
         swaps=rule_effects.swaps,
     )
-    # The key enters the snapshot only when a request or a loaded lesson uses such a room.
-    used_room_ids = {row.room_id for row in (*protected_lessons, *baseline_lessons)}
-    if school_rules is not None:
-        used_room_ids.update(room for pin in school_rules.pins for room in pin.room_ids)
     try:
         snapshot = draft(
-            unavailable=(*unavailable, *history_unavailable),
+            unavailable=(
+                *loaded.hard,
+                *_without_shared_rooms(operational_unavailable, shared_room_ids),
+                *rule_effects.unavailable,
+                *history_unavailable,
+            ),
             protected_lessons=protected_lessons,
             baseline_lessons=baseline_lessons,
             reservations=tuple(row for row in reservations if row.claim_id in open_debt),
@@ -530,7 +538,7 @@ async def load_snapshot(
             ),
             relocated_from=relocated_from,
             school_rules=school_rules,
-            shared_room_ids=shared_room_ids if used_room_ids & shared_room_ids else frozenset(),
+            shared_room_ids=shared_room_ids,
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -1123,7 +1131,7 @@ async def _load_building_maps(
 
 
 async def load_shared_room_ids(db: AsyncSession, organization_id: int) -> frozenset[int]:
-    """Rooms of the places outside the school, which are never exclusive (S20)."""
+    """Rooms of the places outside the school, which activities may share (S20)."""
     buildings = await _load_buildings(db, organization_id)
     if len(buildings) <= 1:
         return frozenset()
@@ -2492,6 +2500,8 @@ async def _load_baseline(
     unit_accounting: Mapping[int, tuple[int, ...]] = MappingProxyType({}),
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
+    operational_unavailable: Sequence[Unavailability],
+    shared_among: Callable[[Iterable[ScheduledLesson]], frozenset[int]],
     school_rules: SchoolRuleSet | None,
     draft: Callable[..., PlanningSnapshot] | None = None,
     swaps: tuple[DaySwap, ...] = (),
@@ -2505,10 +2515,12 @@ async def _load_baseline(
     int,
     Mapping[int, ScheduledLesson],
     SchoolRuleSet | None,
+    frozenset[int],
 ]:
+    shared_room_ids = shared_among(())
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0, empty, school_rules
+        return (), (), (), empty, (), empty, 0, empty, school_rules, shared_room_ids
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2598,8 +2610,11 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
-        history_unavailable = _without_shared_rooms(
-            history_unavailable, draft.keywords["shared_room_ids"]
+        shared_room_ids = shared_among(baseline)
+        history_unavailable = _without_shared_rooms(history_unavailable, shared_room_ids)
+        unavailable = (
+            *unavailable,
+            *_without_shared_rooms(operational_unavailable, shared_room_ids),
         )
         substituted = []
         if limits or capped or (school_rules and school_rules.block_rules):
@@ -2635,7 +2650,11 @@ async def _load_baseline(
         if swaps:
             # Before the release: the lessons of the old date move instead of leaving.
             moves = relocate_swapped_lessons(
-                draft(unavailable=(*unavailable, *history_unavailable), school_rules=school_rules),
+                draft(
+                    unavailable=(*unavailable, *history_unavailable),
+                    school_rules=school_rules,
+                    shared_room_ids=shared_room_ids,
+                ),
                 baseline,
                 keep(baseline),
                 swaps,
@@ -2683,6 +2702,7 @@ async def _load_baseline(
         uncredited_count,
         MappingProxyType(relocated_from),
         school_rules,
+        shared_room_ids,
     )
 
 

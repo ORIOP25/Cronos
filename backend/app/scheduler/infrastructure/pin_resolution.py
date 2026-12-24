@@ -32,7 +32,10 @@ def resolve_pins(
     (class_id,) = rule.ids(TargetKind.CLASS)
     # Empty when the rule matches no assignment any more: nothing can give it (W11).
     assignment_ids = _alternatives(rule, scope, class_id)
-    place = next(iter(rule.ids(TargetKind.BUILDING)), None)
+    # With one building the place says nothing: it is an ordinary pin.
+    place = next(iter(rule.ids(TargetKind.BUILDING)), None) if scope.room_building else None
+    # A place takes every slot of its hours, also in a stored rule that names a number.
+    wanted = None if rule.ids(TargetKind.BUILDING) else rule.params.get("lessons")
     rooms = _place_rooms(scope, assignment_ids, place)
     # On these days the place is where the class already is: an ordinary pin.
     usual = {
@@ -54,7 +57,7 @@ def resolve_pins(
     for day, slots in slots_by_day.items():
         if not slots and not keeps_empty:
             continue
-        lessons = (rule.params.get("lessons") or len(slots)) if slots else 1
+        lessons = (wanted or len(slots)) if slots else 1
         pins.append(
             Pin(
                 assignment_ids,

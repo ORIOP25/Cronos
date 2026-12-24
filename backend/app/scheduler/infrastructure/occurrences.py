@@ -1034,6 +1034,36 @@ _ROOM_RULE_KINDS = frozenset(
 )
 
 
+def _is_activity(
+    lesson: SchedulerLessonV1,
+    subject: models.Subject,
+    class_ids: Sequence[int],
+    week_context: _SubstituteWeekContext,
+) -> bool:
+    """A lesson outside the class building that is no ordinary lesson of its room (S20).
+
+    Its room is not of the type of the subject, or it is the room of a place that
+    another published lesson uses at the same time.
+    """
+    if not week_context.has_buildings:
+        return False
+    room = next((row for row in week_context.rooms if row.id == lesson.room_id), None)
+    homes = {
+        building_of_class_on(
+            week_context.class_building_days,
+            week_context.class_building_ids,
+            class_id,
+            lesson.school_date,
+        )
+        for class_id in class_ids
+    }
+    if room is None or room.building_id is None or None in homes or room.building_id in homes:
+        return False
+    return room.room_type_id != subject.room_type_id or (
+        room.id in week_context.shared_room_ids & week_context.occupied_rooms
+    )
+
+
 def _substitute_room(
     item: Mapping,
     lesson: SchedulerLessonV1,
@@ -1045,8 +1075,8 @@ def _substitute_room(
     member_log_ids: Sequence[int],
 ) -> tuple[int | None, str]:
     """The room the substitute lesson may use on its date, or None and the rule sentence."""
-    # A lesson in a place outside the school stays there, whatever the room type (S20).
-    if lesson.room_id in week_context.shared_room_ids:
+    # An activity stays where it is, whatever the room type (S20).
+    if _is_activity(lesson, subject, class_ids, week_context):
         return lesson.room_id, ""
     original = next((room for room in week_context.rooms if room.id == lesson.room_id), None)
     home_ids = {
@@ -3185,10 +3215,12 @@ async def _substitute_exclusions(
         )
     )
     wanted_room = lesson.room_id if chosen_room is None else chosen_room
-    # A shared room is never taken by another block (S20).
+    # The room of an activity in a place is never taken by another block (S20).
     room_taken = (
         []
         if wanted_room in week_context.shared_room_ids
+        and subject is not None
+        and _is_activity(lesson, subject, class_ids, week_context)
         else [models.OperationalScheduleBlock.room_id == wanted_room]
     )
     block_conflict = await db.scalar(

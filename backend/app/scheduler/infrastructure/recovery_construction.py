@@ -1266,12 +1266,15 @@ class _RecoveryPass:
         return [item for _key, item in sorted(weighted, key=lambda row: row[0])]
 
     def book_period(self, period, options, scores):
-        # Legacy passes keep the exact legacy call; only partial passes add fairness.
-        fairness = (
+        # Legacy passes keep the exact legacy call; only partial passes add fairness,
+        # and only a school with activities in shared rooms names them.
+        extras = (
             {"fairness": _fairness_ratios(options, self.class_remaining, self.class_initial)}
             if self.allow_partial
             else {}
         )
+        if self.snapshot.shared_room_ids:
+            extras["shared"] = self.snapshot.shared_room_ids
         for assignment, room in _select_period_in_order(
             options,
             period,
@@ -1280,7 +1283,7 @@ class _RecoveryPass:
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
-            **fairness,
+            **extras,
         ):
             for booking in self.book(assignment, period, room):
                 self._ledger.place(booking.assignment, booking.credit)

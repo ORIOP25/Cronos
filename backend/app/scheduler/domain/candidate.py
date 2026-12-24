@@ -33,7 +33,7 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
-from app.scheduler.domain.rule_primitives import SchoolRuleSet
+from app.scheduler.domain.rule_primitives import Pin, SchoolRuleSet
 
 
 class SchedulingStrategy(StrEnum):
@@ -881,6 +881,31 @@ def shared_rooms(
         return frozenset()
     used = homes | set(day_buildings) | set(grid_buildings)
     return frozenset(room for room, building in room_building.items() if building not in used)
+
+
+def rooms_in_shared_use(
+    shared: frozenset[int],
+    pins: Iterable[Pin],
+    lessons: Iterable[ScheduledLesson],
+    usual_rooms: Mapping[int, Set[int]],
+) -> frozenset[int]:
+    """Of the ``shared_rooms``, those a snapshot treats as shared (S20).
+
+    A room is shared when a pin asks for it as a place, or when a loaded lesson
+    shows an activity there: it is not a usual room of its assignment, or another
+    lesson is in it at the same time. A venue with ordinary lessons only, a gym or
+    a pool, keeps its rooms exclusive.
+    """
+    used = {room for pin in pins for room in pin.room_ids}
+    taken: defaultdict[int, list[Period]] = defaultdict(list)
+    for lesson in lessons:
+        others = taken[lesson.room_id]
+        if lesson.room_id not in usual_rooms.get(lesson.assignment_id, ()) or any(
+            lesson.period.overlaps(period) for period in others
+        ):
+            used.add(lesson.room_id)
+        others.append(lesson.period)
+    return shared & used
 
 
 def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:

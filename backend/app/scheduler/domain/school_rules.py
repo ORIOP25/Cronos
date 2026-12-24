@@ -276,6 +276,8 @@ def _check_fixed_lesson(rule: SchoolRule) -> None:
     _require(rule.start_time is not None and rule.end_time is not None, "TIME_RANGE_INVALID")
     lessons = rule.params.get("lessons")
     _require(lessons is None or (type(lessons) is int and 1 <= lessons <= 12), "PARAM_INVALID")
+    # An activity in a place takes all its hours, so it names no number of lessons.
+    _require(lessons is None or not rule.ids(TargetKind.BUILDING), "PARAM_INVALID")
 
 
 def _check_swap_day(rule: SchoolRule) -> None:
