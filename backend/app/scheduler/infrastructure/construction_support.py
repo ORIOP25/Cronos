@@ -112,23 +112,28 @@ def complete_chains(
     return min(plans, key=lambda row: sum(one.minutes for one in row.unplaced), default=None)
 
 
+def _minutes_to_place(snapshot: PlanningSnapshot) -> dict[int, int]:
+    """The minutes left of each assignment that a plan can still teach."""
+    return {
+        row.assignment_id: minutes
+        for row in snapshot.assignments
+        if not snapshot.teacher_is_inactive(row.teacher_id)
+        and (minutes := residual_minutes(snapshot, row.assignment_id)) > 0
+    }
+
+
 def over_capacity(
     snapshot: PlanningSnapshot, periods: tuple[Period, ...]
 ) -> frozenset[ResourceKey]:
     """The teachers and classes with more hours left than the whole calendar can hold."""
     canonical = canonical_periods(periods)
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    remaining = {
-        identity: residual_minutes(snapshot, identity)
-        for identity, row in assignments.items()
-        if not snapshot.teacher_is_inactive(row.teacher_id)
-    }
+    remaining = _minutes_to_place(snapshot)
     ledger = AvailabilityLedger.build(
         snapshot,
         {
             identity: eligible_periods(snapshot, assignments[identity], canonical)
-            for identity, minutes in remaining.items()
-            if minutes > 0
+            for identity in remaining
         },
         remaining,
         occupied=(
@@ -141,13 +146,16 @@ def over_capacity(
 def _reached_by_an_overload(
     snapshot: PlanningSnapshot, periods: tuple[Period, ...]
 ) -> frozenset[ResourceKey]:
-    """The teachers and classes over capacity, and all that share lessons with them.
+    """The teachers and classes over capacity, and all that share lessons to place with them.
 
     The hours left out move along these links, so no plan places them all and a few
     hours between two plans there are chance.
     """
     reached = set(over_capacity(snapshot, periods))
-    waiting = [set(resource_keys(row)) for row in snapshot.assignments] if reached else []
+    open_ids = _minutes_to_place(snapshot) if reached else {}
+    waiting = [
+        set(resource_keys(row)) for row in snapshot.assignments if row.assignment_id in open_ids
+    ]
     while linked := [keys for keys in waiting if not reached.isdisjoint(keys)]:
         waiting = [keys for keys in waiting if reached.isdisjoint(keys)]
         reached.update(*linked)

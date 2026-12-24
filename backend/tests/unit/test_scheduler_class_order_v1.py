@@ -46,6 +46,7 @@ from app.scheduler.infrastructure.annual_model import (
     plan_annual_quotas,
 )
 from app.scheduler.infrastructure.construction_support import (
+    _reached_by_an_overload,
     give_way_to_later_lessons,
     keep_every_hour,
     over_capacity,
@@ -991,6 +992,23 @@ def test_the_second_plan_is_only_built_where_every_hour_fits(unplaced, plans) ->
     keep_every_hour(ruled, periods, build, lambda: False)
 
     assert len(built) == plans
+
+
+@pytest.mark.parametrize("link", ["finished", "inactive"])
+def test_lessons_that_nobody_places_do_not_carry_an_overload(link) -> None:
+    """Teacher 9 would link class 3 to class 1, but has no hour to give there."""
+    snapshot, periods = _school(
+        {1: [(SHARED, 8), (OWN, 200)], 3: [(SHARED, 8), (12, 8)]}, None, weeks=1
+    )
+    if link == "finished":
+        snapshot = replace(snapshot, executed_minutes={309: {309: 480}})
+    else:
+        snapshot = replace(snapshot, inactive_teacher_ids=frozenset({SHARED}))
+
+    reached = _reached_by_an_overload(snapshot, periods)
+
+    assert ("class", 1) in reached
+    assert ("teacher", 12) not in reached
 
 
 @ROUTES
