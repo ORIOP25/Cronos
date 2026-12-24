@@ -394,7 +394,7 @@ async def persist_proposal(
     # writes one sister per member class, all sharing the stable key, the unit
     # key, the physical interval and the slices (WBS 3.8.1). No synthetic unit
     # id is ever written as an assignment foreign key.
-    lesson_rows: dict[tuple[int, int | None], int] = {}
+    new_rows: list[tuple[tuple[int, int | None], SchedulerLessonV1]] = []
     for lesson in candidate.lessons:
         accounting_ids = bundle.unit_accounting.get(lesson.assignment_id) or (lesson.assignment_id,)
         unit_key = unit_key_by_id.get(lesson.assignment_id)
@@ -427,13 +427,16 @@ async def persist_proposal(
                 source_lesson_id=bundle.base_lesson_classes.get(source_identity, {}).get(class_id),
                 teaching_unit_key=unit_key,
             )
-            db.add(row)
-            await db.flush()
-            lesson_rows[(lesson.lesson_id, class_id)] = row.id
+            new_rows.append(((lesson.lesson_id, class_id), row))
+    # One flush for all lessons: the database assigns the ids in this order.
+    db.add_all([row for _key, row in new_rows])
+    await db.flush()
+    lesson_rows = {key: row.id for key, row in new_rows}
+    row_ids_by_identity: defaultdict[int, list[int]] = defaultdict(list)
+    for (identity, _class_id), row_id in lesson_rows.items():
+        row_ids_by_identity[identity].append(row_id)
     for lesson in candidate.lessons:
-        for (identity, _class_id), row_id in lesson_rows.items():
-            if identity != lesson.lesson_id:
-                continue
+        for row_id in row_ids_by_identity.get(lesson.lesson_id, ()):
             for slice_ in lesson.slices:
                 db.add(
                     SchedulerLessonSliceV1(
@@ -946,22 +949,27 @@ async def _carry_consumed_lessons(
             .order_by(SchedulerLessonV1.id)
         )
     ).all()
-    previous_ids = [row.id for row in previous_rows]
     teacher_by_assignment = await _assignment_teachers(db, organization_id, school_year_id)
     slices_by_db_id: dict[int, list[SchedulerLessonSliceV1]] = defaultdict(list)
-    if previous_ids:
-        for slice_row in (
-            await db.scalars(
-                select(SchedulerLessonSliceV1)
-                .where(
-                    SchedulerLessonSliceV1.organization_id == organization_id,
-                    SchedulerLessonSliceV1.school_year_id == school_year_id,
-                    SchedulerLessonSliceV1.lesson_id.in_(previous_ids),
-                )
-                .order_by(SchedulerLessonSliceV1.id)
+    # A subquery: a whole year of ids would exceed the driver's bind-parameter limit.
+    previous_ids = select(SchedulerLessonV1.id).where(
+        SchedulerLessonV1.organization_id == organization_id,
+        SchedulerLessonV1.school_year_id == school_year_id,
+        SchedulerLessonV1.version_id == previous_version_id,
+    )
+    for slice_row in (
+        await db.scalars(
+            select(SchedulerLessonSliceV1)
+            .where(
+                SchedulerLessonSliceV1.organization_id == organization_id,
+                SchedulerLessonSliceV1.school_year_id == school_year_id,
+                SchedulerLessonSliceV1.lesson_id.in_(previous_ids),
             )
-        ).all():
-            slices_by_db_id[slice_row.lesson_id].append(slice_row)
+            .order_by(SchedulerLessonSliceV1.id)
+        )
+    ).all():
+        slices_by_db_id[slice_row.lesson_id].append(slice_row)
+    carried: list[tuple[int, SchedulerLessonV1, SchedulerLessonV1]] = []
     for row in previous_rows:
         identity = version_lessons.identity_by_db_id.get(row.id)
         if identity is None or identity not in consumed_identities:
@@ -983,8 +991,10 @@ async def _carry_consumed_lessons(
             source_lesson_id=row.id,
             teaching_unit_key=row.teaching_unit_key,
         )
-        db.add(new_row)
-        await db.flush()
+        carried.append((identity, row, new_row))
+    db.add_all([new_row for _identity, _row, new_row in carried])
+    await db.flush()
+    for identity, row, new_row in carried:
         lesson_rows[(identity, bundle.accounting_classes.get(row.assignment_id))] = new_row.id
         for slice_row in slices_by_db_id.get(row.id, ()):
             db.add(

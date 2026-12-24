@@ -34,12 +34,14 @@ from app.scheduler.domain.candidate_validation import (
 from app.scheduler.domain.capacity import aggregate_capacity_check, residual_minutes
 from app.scheduler.domain.diagnostics import (
     Diagnosis,
+    UnplacedExplanation,
     diagnose_capacity,
     diagnose_impossible_teacher_presence,
     diagnose_inactive_teachers,
     diagnose_joint_isolation,
     diagnose_partial,
     diagnose_teacher_presence_rules,
+    explain_unplaced,
     places_no_new_lesson,
 )
 from app.scheduler.domain.quality import (
@@ -83,6 +85,8 @@ class GenerationResult:
     completion: CompletionReport | None = None
     diagnoses: tuple[Diagnosis, ...] = ()
     statistics: Mapping[str, int] = field(default_factory=dict)
+    # Why hours of a partial candidate were not placed, for the proposal payload.
+    explanation: UnplacedExplanation | None = field(default=None, repr=False, compare=False)
 
 
 def _completion_report(
@@ -356,11 +360,12 @@ def generate_complete(
             )
         else:
             recovery = RecoveryAssessment(RECOVERY_SCENARIO, NOT_ASSESSED, "Not tested.")
-        diagnoses = (
-            diagnose_partial(snapshot, outcome.candidate, periods, capacity=capacity)
-            if final_status == OUTCOME_PARTIAL
-            else ()
-        )
+        explanation, diagnoses = None, ()
+        if final_status == OUTCOME_PARTIAL:
+            explanation = explain_unplaced(snapshot, outcome.candidate, periods, capacity=capacity)
+            diagnoses = diagnose_partial(
+                snapshot, outcome.candidate, periods, explanation=explanation
+            )
         return GenerationResult(
             final_status,
             outcome.candidate,
@@ -373,6 +378,7 @@ def generate_complete(
             statistics=dict(outcome.statistics),
             evidence=outcome.evidence,
             completion=_completion_report(snapshot, quality, recovery),
+            explanation=explanation,
         )
     if outcome.status == OUTCOME_INFEASIBLE:
         base_diagnoses = (

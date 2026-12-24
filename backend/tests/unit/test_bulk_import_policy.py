@@ -47,10 +47,14 @@ def test_templates_use_the_official_names_and_are_deterministic():
 
     assert all(value == render_template(resource) for resource, value in rendered.items())
     assert all(value.startswith(b"\xef\xbb\xbf") for value in rendered.values())
-    assert text["rooms"].splitlines()[0] == "Nome da sala;Tipo de sala;Capacidade"
+    assert text["rooms"].splitlines()[0] == (
+        "Nome da sala;Tipo de sala;Capacidade;Computadores;Cursos"
+    )
     assert text["subjects"].splitlines()[0] == (
         "Nome da disciplina;Tipo de sala;Nome do módulo;Código do módulo;"
-        "Horas do módulo;Ordem do módulo"
+        "Horas do módulo;Ordem do módulo;Tecnológica;"
+        "Mínimo de tempos seguidos;Máximo de tempos seguidos;Máximo de tempos por dia;"
+        "Um só turno;Concentrada;Precisa de computadores"
     )
     assert text["courses"].splitlines()[0] == (
         "Sigla do curso;Nome do curso;Nome da turma;Ano escolar;Ano de início;"

@@ -27,10 +27,9 @@ from app.scheduler.domain.diagnostics import (
     BLOCK_CAUSE_DETAIL,
     Diagnosis,
     DiagnosisCode,
+    UnplacedExplanation,
     estimate_extra_school_days_by_class,
-    unplaced_cause_map,
-    unplaced_room_causes,
-    unplaced_rule_sentences,
+    explain_unplaced,
 )
 from app.scheduler.domain.home_rooms import avoidable_room_changes, home_room_misses
 from app.scheduler.domain.priority_metrics import measure_priority_metrics
@@ -354,22 +353,17 @@ def _partial_metrics(
     candidate: CandidateSchedule | None,
     periods: tuple[Period, ...] | None,
     capacity: CapacityCheck | None,
+    explanation: UnplacedExplanation | None = None,
 ) -> dict[str, Any]:
     """Unplaced demand, its causes and the extra school days; empty for complete candidates."""
     if candidate is None or not candidate.unplaced:
         return {}
     if periods is None:
         raise ValueError("Periods are required to describe unplaced demand.")
-    sentences = unplaced_rule_sentences(snapshot, candidate, periods)
-    room_causes = unplaced_room_causes(snapshot, candidate, periods)
-    causes = unplaced_cause_map(
-        snapshot,
-        candidate,
-        periods,
-        capacity=capacity,
-        teacher_rules=sentences,
-        room_causes=room_causes,
-    )
+    if explanation is None:
+        explanation = explain_unplaced(snapshot, candidate, periods, capacity=capacity)
+    sentences, room_causes = explanation.sentences, explanation.room_causes
+    causes = explanation.causes
     rows: list[dict[str, Any]] = []
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
@@ -437,6 +431,7 @@ def _base_metrics(
     candidate: CandidateSchedule | None = None,
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
+    explanation: UnplacedExplanation | None = None,
 ) -> dict[str, Any]:
     completion_dates = dict(report.completion_dates)
     preferred = snapshot.preferred_end_date
@@ -451,7 +446,7 @@ def _base_metrics(
         margin_days = None
         excess_days = 0
         after = []
-    partial = _partial_metrics(snapshot, candidate, periods, capacity)
+    partial = _partial_metrics(snapshot, candidate, periods, capacity, explanation)
     return {
         "completion_dates": {
             str(class_id): day.isoformat() for class_id, day in sorted(completion_dates.items())
@@ -562,6 +557,7 @@ def initial_proposal_payload(
     diagnoses: tuple[Diagnosis, ...] = (),
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
+    explanation: UnplacedExplanation | None = None,
 ) -> ProposalPayload:
     metrics = _base_metrics(
         snapshot,
@@ -572,6 +568,7 @@ def initial_proposal_payload(
         candidate=candidate,
         periods=periods,
         capacity=capacity,
+        explanation=explanation,
     )
     _apply_quality(metrics, quality)
     _apply_home_rooms(metrics, snapshot, candidate)
@@ -596,6 +593,7 @@ def recovery_proposal_payload(
     warnings: tuple[str, ...] = (),
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
+    explanation: UnplacedExplanation | None = None,
 ) -> ProposalPayload:
     # The search sees a moved lesson as already in place; the approver does not.
     changed = {row.source_lesson_id for row in quality.disruption.changes}
@@ -611,6 +609,7 @@ def recovery_proposal_payload(
         candidate=candidate,
         periods=periods,
         capacity=capacity,
+        explanation=explanation,
     )
     _apply_quality(metrics, quality.initial)
     _apply_home_rooms(metrics, snapshot, candidate)

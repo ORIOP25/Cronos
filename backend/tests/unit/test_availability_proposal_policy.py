@@ -511,7 +511,8 @@ def test_superscript_very_long_position_and_deep_json_are_errors_not_crashes():
     )
     assert _errors(analyse_proposals(long_digits, SCHOOL), "slot_invalid")
     deep_analysis = analyse_proposals(parse_proposal_sheet([["key", "json"], ["K", deep]]), SCHOOL)
-    assert _errors(deep_analysis, "json_invalid")[0].line == 2
+    # Whether the parser reads this depth depends on the Python build; both ways it is refused.
+    assert {issue.line for issue in _errors(deep_analysis)} == {2}
 
 
 def test_counts_all_valid_proposals_as_written_in_the_file():

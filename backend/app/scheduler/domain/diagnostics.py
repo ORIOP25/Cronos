@@ -168,7 +168,9 @@ def diagnose_capacity(
         capacity = aggregate_capacity_check(snapshot, periods)
     classes = {row.assignment_id: tuple(row.class_ids) for row in snapshot.assignments}
     subjects = {row.assignment_id: row.subject_id for row in snapshot.assignments}
-    isolated = _isolated_joint_unit(snapshot, periods) if periods is not None else None
+    isolated = None
+    if periods is not None:
+        isolated = _isolated_joint_unit(snapshot, periods, capacity.without_periods)
     diagnoses: list[Diagnosis] = []
     if isolated is not None:
         diagnoses.append(joint_diagnosis(isolated))
@@ -229,16 +231,24 @@ def diagnose_capacity(
 
 
 def _isolated_joint_unit(
-    snapshot: PlanningSnapshot, periods: tuple[Period, ...]
+    snapshot: PlanningSnapshot,
+    periods: tuple[Period, ...],
+    without_periods: tuple[int, ...] | None = None,
 ) -> Assignment | None:
-    """The single joint unit left without any eligible period, if it is alone."""
-    blocked = [
-        assignment
-        for assignment in snapshot.assignments
-        if not snapshot.teacher_is_inactive(assignment.teacher_id)
-        and residual_minutes(snapshot, assignment.assignment_id) > 0
-        and not eligible_periods(snapshot, assignment, periods)
-    ]
+    """The single joint unit left without any eligible period, if it is alone.
+
+    ``without_periods`` is what the capacity check of these periods already found.
+    """
+    if without_periods is None:
+        blocked = [
+            assignment
+            for assignment in snapshot.assignments
+            if not snapshot.teacher_is_inactive(assignment.teacher_id)
+            and residual_minutes(snapshot, assignment.assignment_id) > 0
+            and not eligible_periods(snapshot, assignment, periods)
+        ]
+    else:
+        blocked = [snapshot.assignment_for(identity) for identity in without_periods]
     if len(blocked) == 1 and len(blocked[0].class_ids) > 1:
         return blocked[0]
     return None
@@ -603,7 +613,7 @@ def unplaced_cause_map(
         return {}
     rules = snapshot.school_rules
     base = (
-        replace(snapshot, school_rules=replace(rules, assignment_blocks=()))
+        _without_assignment_blocks(snapshot)
         if rules is not None and rules.assignment_blocks
         else None
     )
@@ -746,11 +756,7 @@ def unplaced_rule_sentences(
     )
     if weeks is None and gate is None and not blocked_ids:
         return {}
-    base = (
-        replace(snapshot, school_rules=replace(rules, assignment_blocks=()))
-        if blocked_ids
-        else None
-    )
+    base = _without_assignment_blocks(snapshot) if blocked_ids else None
     eligible_cache = {} if eligible_cache is None else eligible_cache
     baseline_cache = {} if baseline_cache is None else baseline_cache
     assignments = {row.assignment_id: row for row in snapshot.assignments}
@@ -940,28 +946,69 @@ def _travel_cause(
     return cache[assignment.assignment_id]
 
 
+def _without_assignment_blocks(snapshot: PlanningSnapshot) -> PlanningSnapshot:
+    rules = replace(snapshot.school_rules, assignment_blocks=())
+    return replace(snapshot, school_rules=rules)
+
+
+@dataclass(frozen=True)
+class UnplacedExplanation:
+    """Why the hours of one partial candidate were not placed, computed once per job.
+
+    ``proving_snapshot`` and ``proving_capacity`` are the ones the deficits are proven
+    with: the assignment blocks are lifted when a block sentence explains the hours.
+    """
+
+    sentences: Mapping[tuple[int, int], str]
+    room_causes: Mapping[tuple[int, int], tuple[DiagnosisCode, str]]
+    causes: Mapping[tuple[int, int], DiagnosisCode]
+    proving_snapshot: PlanningSnapshot
+    proving_capacity: CapacityCheck
+
+
+def explain_unplaced(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    periods: tuple[Period, ...],
+    *,
+    capacity: CapacityCheck | None = None,
+) -> UnplacedExplanation:
+    """``capacity`` is the aggregate check of ``snapshot`` over ``periods``, if already done."""
+    rules = snapshot.school_rules
+    sentences = unplaced_rule_sentences(snapshot, candidate, periods)
+    room_causes = unplaced_room_causes(snapshot, candidate, periods)
+    full = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
+    base, proving = snapshot, full
+    if rules is not None and rules.assignment_blocks and sentences:
+        base = _without_assignment_blocks(snapshot)
+        proving = aggregate_capacity_check(base, periods)
+    causes = unplaced_cause_map(
+        snapshot,
+        candidate,
+        periods,
+        capacity=full,
+        base_capacity=None if base is snapshot else proving,
+        teacher_rules=sentences,
+        room_causes=room_causes,
+    )
+    return UnplacedExplanation(sentences, room_causes, causes, base, proving)
+
+
 def diagnose_partial(
     snapshot: PlanningSnapshot,
     candidate: CandidateSchedule,
     periods: tuple[Period, ...],
     *,
     capacity: CapacityCheck | None = None,
+    explanation: UnplacedExplanation | None = None,
 ) -> tuple[Diagnosis, ...]:
     """Structured diagnoses explaining unplaced demand in a partial candidate."""
     if not candidate.unplaced:
         return ()
-    rules = snapshot.school_rules
-    sentences = unplaced_rule_sentences(snapshot, candidate, periods)
-    base = (
-        replace(snapshot, school_rules=replace(rules, assignment_blocks=()))
-        if rules is not None and rules.assignment_blocks and sentences
-        else snapshot
-    )
-    if base is snapshot:
-        cap = aggregate_capacity_check(snapshot, periods) if capacity is None else capacity
-    else:
-        cap = aggregate_capacity_check(base, periods)
-    room_causes = unplaced_room_causes(snapshot, candidate, periods)
+    if explanation is None:
+        explanation = explain_unplaced(snapshot, candidate, periods, capacity=capacity)
+    sentences, room_causes = explanation.sentences, explanation.room_causes
+    base, cap = explanation.proving_snapshot, explanation.proving_capacity
     diagnoses: list[Diagnosis] = list(diagnose_capacity(base, cap, periods))
     if diagnoses and base.school_rules is not None and base.school_rules.room_choices:
         # A deficit that only the room rules create is explained by the rule itself.
@@ -995,15 +1042,7 @@ def diagnose_partial(
     covered_rule_classes: set[int] = set()
     covered_room_scopes: set[str] = set()
     covered_school_scopes: set[str] = set()
-    causes = unplaced_cause_map(
-        snapshot,
-        candidate,
-        periods,
-        capacity=cap if base is snapshot else capacity,
-        base_capacity=None if base is snapshot else cap,
-        teacher_rules=sentences,
-        room_causes=room_causes,
-    )
+    causes = explanation.causes
     for entry in candidate.unplaced:
         assignment = snapshot.assignment_for(entry.assignment_id)
         if assignment is None:

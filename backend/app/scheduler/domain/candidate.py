@@ -7,8 +7,8 @@ philosophy-free data only; no clock, database, solver or environment access.
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -1146,6 +1146,38 @@ class PlanningSnapshot:
                     for day in slots_by_weekday
                 }
             ),
+        )
+
+        object.__setattr__(
+            self, "grid_has_buildings", any(s.building_id is not None for s in self.grid_slots)
+        )
+        # Derived values of a periods tuple; a ``replace``d snapshot starts empty.
+        object.__setattr__(self, "_period_memo", deque(maxlen=4))
+
+    def memoized_for_periods(
+        self,
+        periods: tuple[Period, ...],
+        compute: Callable[[PlanningSnapshot, tuple[Period, ...]], tuple[Period, ...]],
+    ) -> tuple[Period, ...]:
+        """``compute(self, periods)``, kept for the last few periods tuples by identity."""
+        for key, value in tuple(self._period_memo):
+            if key is periods:
+                return value
+        value = compute(self, periods)
+        if type(periods) is tuple:
+            self._period_memo.append((periods, value))
+        return value
+
+    def on_grid(self, period: Period) -> bool:
+        """Whether some grid slot is this period, as ``GridSlot.matches`` decides it."""
+        start, end = _minute_of_day(period.start_local), _minute_of_day(period.end_local)
+        return any(
+            slot_start == start
+            and slot_end == end
+            and (building is None or period.building_id is None or building == period.building_id)
+            for slot_start, slot_end, building in self._grid_intervals_by_weekday.get(
+                period.school_date.weekday(), ()
+            )
         )
 
     def day_grid(self, weekday: int) -> DayGrid:
