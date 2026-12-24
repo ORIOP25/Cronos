@@ -63,10 +63,17 @@ def _today(snapshot: PlanningSnapshot) -> date:
 def _add_unmatched_pins(
     snapshot: PlanningSnapshot, missing: dict[tuple[int | None, str], int]
 ) -> None:
-    """Fixed-time lessons of a rule that matches no assignment any more (W11)."""
+    """Fixed-time lessons of a rule with no assignment, or only of archived teachers (W11)."""
     today = _today(snapshot)
+    archived = {
+        row.assignment_id
+        for row in snapshot.assignments
+        if snapshot.teacher_is_inactive(row.teacher_id)
+    }
     for pin in snapshot.school_rules.pins if snapshot.school_rules else ():
-        if not pin.assignment_ids and _open(snapshot, pin.periods[0].school_date, today):
+        if archived.issuperset(pin.assignment_ids) and _open(
+            snapshot, pin.periods[0].school_date, today
+        ):
             missing[(pin.rule_id, pin.sentence)] += pin.lessons * pin.periods[0].duration_minutes
 
 

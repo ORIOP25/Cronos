@@ -227,6 +227,17 @@ def test_a_rule_that_matches_no_assignment_is_silent_on_past_days() -> None:
     assert rule_shortfalls(snapshot, CandidateSchedule(())) == ()
 
 
+def test_a_rule_of_an_archived_teacher_is_reported_with_what_it_asks() -> None:
+    snapshot = _with_pins(_pin(_hours(MONDAY, NINE)), assignments=(_assignment(minutes=60),))
+    archived = replace(
+        snapshot, inactive_teacher_ids=frozenset({snapshot.assignments[0].teacher_id})
+    )
+
+    (row,) = rule_shortfalls(archived, CandidateSchedule(()))
+
+    assert row.missing_minutes == 60
+
+
 @pytest.mark.parametrize("edited", [False, True], ids=["switched off", "edited"])
 def test_a_published_short_day_of_a_pin_stays_valid_without_the_pin(edited) -> None:
     pinned, free, candidate, _ = _short_day_week()

@@ -40,6 +40,7 @@ from app.scheduler.domain.priority_value import _gap_minutes
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.rule_primitives import (
     ClassHourRules,
+    ClassOrder,
     ModuleHold,
     Pin,
     SchoolRuleSet,
@@ -59,7 +60,7 @@ from app.scheduler.domain.serialization import candidate_digest
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas, week_index
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
-from app.scheduler.infrastructure.construction_support import _better
+from app.scheduler.infrastructure.construction_support import _better, keep_every_hour
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.placement_model import solve_placement
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
@@ -936,6 +937,28 @@ def test_random_pins_cost_no_hour(build, weights, seed) -> None:
     assert _minutes(candidate) >= _minutes(without)
     if weights is not None:
         assert _gap_hour_days(pinned, candidate) <= _gap_hour_days(plain, without)
+
+
+def test_the_last_attempt_is_the_school_without_orders_and_pins() -> None:
+    nine, ten = _hours(MONDAY, NINE, TEN)
+    snapshot = _with_pins(_pin((nine,)), assignments=(_assignment(minutes=60),))
+    order = ClassOrder(1, (1,), (MONDAY,))
+    rules = replace(snapshot.school_rules, class_orders=(order,))
+    tried = []
+
+    def build(school, book_ahead) -> CandidateSchedule:
+        kept = school.school_rules
+        tried.append((bool(kept.class_orders), bool(kept.pins), book_ahead))
+        return CandidateSchedule((), unplaced=(UnplacedModule(1, 1, 60),))
+
+    keep_every_hour(replace(snapshot, school_rules=rules), (nine, ten), build, lambda: False)
+
+    assert tried == [
+        (True, True, True),
+        (False, True, True),
+        (True, True, False),
+        (False, False, False),
+    ]
 
 
 def test_the_better_plan_leaves_out_less() -> None:

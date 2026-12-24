@@ -204,8 +204,8 @@ def keep_every_hour(
     can also push out another teacher of the class. A pin booked ahead takes a place
     before the others. When hours that the calendar could hold stay out, the plan is
     built again: without the orders, then with the pins only as an order (``build``
-    books nothing ahead when its second argument is False), then without the pins. The
-    plan that leaves out less stays. Hours that an overload reaches do not count: a
+    books nothing ahead when its second argument is False), then without either. The
+    plan that leaves out less stays (``_left_out``). Hours that an overload reaches do not count: a
     second plan would only double the time there.
     """
     plan = build(snapshot, True)
@@ -233,8 +233,8 @@ def keep_every_hour(
     if rules.class_orders:
         attempts.append((replace(snapshot, school_rules=replace(rules, class_orders=())), True))
     if pins:
-        unpinned = replace(snapshot, school_rules=replace(rules, pins=()))
-        attempts += [(snapshot, False), (unpinned, False)]
+        plain = replace(snapshot, school_rules=replace(rules, class_orders=(), pins=()))
+        attempts += [(snapshot, False), (plain, False)]
     for school, book_ahead in attempts:
         if could_help():
             plan = _better(snapshot, plan, build(school, book_ahead))
