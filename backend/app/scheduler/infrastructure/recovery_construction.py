@@ -52,6 +52,7 @@ from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
+    class_travel_applies,
     option_building,
     teacher_day_lunch_complies,
     travel_options_for_placements,
@@ -73,6 +74,7 @@ from app.scheduler.infrastructure.construction_support import (
     _slots_by_day,
     class_day_excess_option_value,
     class_day_gap_refused,
+    classes_may_attend,
     complete_chains,
     give_way_to_later_lessons,
     keep_every_hour,
@@ -371,6 +373,7 @@ class _RecoveryPass:
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
+        self.class_travel = class_travel_applies(self.snapshot)
         self.protected_intervals: dict[tuple, set[tuple[int, int]]] = defaultdict(set)
         self.selections: dict[int, list[tuple[Period, int, int]]] = defaultdict(list)
         self.protected_ids = {row.lesson_id for row in self.snapshot.protected_lessons}
@@ -673,16 +676,22 @@ class _RecoveryPass:
             self.block_gate.add(assignment.assignment_id, period, fact=fact)
         if self.subject_gate is not None:
             self.subject_gate.add(assignment.assignment_id, period, fact=fact)
-        for key in _resource_keys(assignment, room, teacher, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
         self.assignment_occupancy[(assignment.assignment_id, period.school_date)].append(
             _local_interval(period)
         )
-        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
-            (period, option_building(self.snapshot, assignment, room, period))
-        )
+        placement = (period, option_building(self.snapshot, assignment, room, period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(placement)
+        if self.class_travel:
+            for class_id in assignment.class_ids:
+                self.teacher_day_buildings[("class", class_id, period.school_date)].append(
+                    placement
+                )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes
@@ -710,16 +719,22 @@ class _RecoveryPass:
             self.block_gate.add(assignment.assignment_id, period, -1)
         if self.subject_gate is not None:
             self.subject_gate.add(assignment.assignment_id, period, -1)
-        for key in _resource_keys(assignment, room, teacher, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.busy[key].remove(period)
             if key[0] != "room":
                 self.occupancy[key].remove(_local_interval(period))
         self.assignment_occupancy[(assignment.assignment_id, period.school_date)].remove(
             _local_interval(period)
         )
-        self.teacher_day_buildings[("teacher", teacher, period.school_date)].remove(
-            (period, option_building(self.snapshot, assignment, room, period))
-        )
+        placement = (period, option_building(self.snapshot, assignment, room, period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].remove(placement)
+        if self.class_travel:
+            for class_id in assignment.class_ids:
+                self.teacher_day_buildings[("class", class_id, period.school_date)].remove(
+                    placement
+                )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes, -1
@@ -814,6 +829,10 @@ class _RecoveryPass:
                 continue
             if not teacher_day_lunch_complies(
                 self.snapshot, assignment.teacher_id, school_date, trial
+            ):
+                continue
+            if self.class_travel and not classes_may_attend(
+                self.snapshot, assignment, period, room, self.teacher_day_buildings
             ):
                 continue
             allowed_rooms.append(room)

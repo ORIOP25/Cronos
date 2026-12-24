@@ -41,7 +41,7 @@ from app.scheduler.domain.teacher_presence import (
     presence_minutes_fit,
     teacher_day_complies,
 )
-from app.scheduler.domain.travel import option_building
+from app.scheduler.domain.travel import class_may_attend, option_building
 
 
 def _scarcity(
@@ -418,13 +418,53 @@ def _presence_day_complies(
 
 
 def _resource_keys(
-    assignment: Assignment, room: int, teacher: int, school_date: date
+    assignment: Assignment,
+    room: int,
+    teacher: int,
+    school_date: date,
+    shared_room_ids: frozenset[int],
 ) -> tuple[tuple, ...]:
-    """Busy keys of one lesson: its teacher, room and classes on the date."""
+    """Busy keys of one lesson: its teacher, room and classes on the date.
+
+    A shared room, of a place outside the school, is never busy.
+    """
     return (
         ("teacher", teacher, school_date),
-        ("room", room, school_date),
+        *((("room", room, school_date),) if room not in shared_room_ids else ()),
         *(("class", class_id, school_date) for class_id in assignment.class_ids),
+    )
+
+
+def classes_may_attend(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    room: int,
+    day_buildings: Mapping[tuple, Sequence[tuple[Period, int | None]]],
+    pending: Sequence[tuple[Assignment, Period, int]] = (),
+) -> bool:
+    """Every class of the lesson has its travel time from its other lessons of the day.
+
+    ``day_buildings`` holds the booked lessons per ("class", class, date); ``pending``
+    the tentative ones of a presence run.
+    """
+    building = option_building(snapshot, assignment, room, period)
+    return all(
+        class_may_attend(
+            snapshot,
+            class_id,
+            period,
+            building,
+            (
+                *day_buildings.get(("class", class_id, period.school_date), ()),
+                *(
+                    (later, option_building(snapshot, row, other, later))
+                    for row, later, other in pending
+                    if class_id in row.class_ids
+                ),
+            ),
+        )
+        for class_id in assignment.class_ids
     )
 
 

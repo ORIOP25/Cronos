@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import time
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     PlanningSnapshot,
+    SchedulingStrategy,
     UnplacedModule,
     shared_rooms,
 )
@@ -41,7 +43,9 @@ from app.scheduler.domain.serialization import (
     snapshot_to_dict,
 )
 from app.scheduler.domain.travel import class_may_attend
+from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.occurrences import _substitute_room
+from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_buildings_construction_v1 import (
     MONDAY,
@@ -437,3 +441,103 @@ def test_a_substitute_lesson_at_the_place_stays_in_its_room() -> None:
 
 def test_the_validator_version_names_the_new_rules() -> None:
     assert VALIDATOR_VERSION == "v22"
+
+
+# ------------------------------------------------------------------ constructors
+
+
+def _generation(snapshot, periods):
+    candidate = construct_schedule(snapshot, periods, allow_partial=True, deadline=monotonic() + 60)
+    return _valid(snapshot, candidate)
+
+
+def _update(snapshot, periods):
+    updated = replace(snapshot, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+    candidate = construct_recovery(updated, periods, deadline=monotonic() + 60, allow_partial=True)
+    return _valid(updated, candidate)
+
+
+def _valid(snapshot, candidate):
+    assert candidate is not None
+    report = validate_candidate(snapshot, candidate)
+    assert report.valid, [row.message for row in report.violations[:5]]
+    return candidate
+
+
+ROUTES = pytest.mark.parametrize("build", [_generation, _update], ids=["generation", "update"])
+
+
+def _placed(candidate):
+    return sorted(
+        (row.assignment_id, row.period.start_local, row.room_id) for row in candidate.lessons
+    )
+
+
+@ROUTES
+def test_two_classes_are_at_the_place_at_the_same_time(build) -> None:
+    periods = _day_periods()
+    asked = periods[0]
+    assignments = (
+        _assignment(1, class_ids=(10,), teacher_id=201, room_ids=frozenset({301}), minutes=55),
+        _assignment(
+            2,
+            class_ids=(11,),
+            teacher_id=202,
+            room_ids=frozenset({302}),
+            module_id=2,
+            minutes=55,
+        ),
+    )
+    snapshot = _school(_pin((asked,), 1), _pin((asked,), 2), assignments=assignments)
+
+    candidate = build(snapshot, periods)
+
+    assert _placed(candidate) == [(1, HOURS[0][0], PLACE_ROOM), (2, HOURS[0][0], PLACE_ROOM)]
+
+
+@ROUTES
+@pytest.mark.parametrize(
+    ("asked", "open_slots", "expected"),
+    [
+        pytest.param(1, (1, 2, 3), 3, id="after"),
+        pytest.param(2, (0, 1, 2), 0, id="before"),
+    ],
+)
+def test_no_constructor_puts_a_class_at_school_within_the_travel_time(
+    build, asked, open_slots, expected
+) -> None:
+    """F4-R39."""
+    day = _day_periods()
+    periods = tuple(day[index] for index in open_slots)
+    assignments = (_assignment(1, room_ids=frozenset({301}), minutes=110),)
+    snapshot = _school(_pin((day[asked],)), assignments=assignments, periods=periods)
+
+    candidate = build(snapshot, periods)
+
+    assert sorted(row.period.start_local for row in candidate.lessons) == sorted(
+        [day[asked].start_local, day[expected].start_local]
+    )
+
+
+@ROUTES
+def test_a_joint_lesson_waits_for_the_class_that_was_outside(build) -> None:
+    periods = _day_periods()[1:]
+    assignments = (
+        _assignment(1, class_ids=(10,), teacher_id=201, room_ids=frozenset({301}), minutes=55),
+        _assignment(
+            2,
+            class_ids=(10, 11),
+            teacher_id=202,
+            room_ids=frozenset({302}),
+            module_id=2,
+            minutes=55,
+        ),
+    )
+    snapshot = _school(_pin(periods[:1]), assignments=assignments, periods=periods)
+
+    candidate = build(snapshot, periods)
+
+    assert _placed(candidate) == [
+        (1, HOURS[1][0], PLACE_ROOM),
+        (2, AFTER[1][0], 302),
+    ]

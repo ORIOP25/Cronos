@@ -77,6 +77,23 @@ def class_travel_forbids(
     return 0 <= _switch_gap_minutes(earlier, later) < snapshot.travel_minutes
 
 
+def class_travel_applies(snapshot: PlanningSnapshot) -> bool:
+    """Whether a class can be outside its building, so a pass must ask about its travel.
+
+    A place is a building without classes. Once its rule is off, only published
+    lessons can still be there.
+    """
+    if not snapshot.room_building:
+        return False
+    if snapshot.school_rules.has_places or snapshot.shared_room_ids:
+        return True
+    home = set(snapshot.class_building_ids.values())
+    return any(
+        snapshot.room_building.get(lesson.room_id) not in home
+        for lesson in snapshot.protected_lessons
+    )
+
+
 def class_may_attend(
     snapshot: PlanningSnapshot,
     class_id: int,

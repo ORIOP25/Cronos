@@ -91,6 +91,7 @@ from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
+    class_travel_applies,
     option_building,
     teacher_day_lunch_complies,
     travel_options_for_placements,
@@ -118,6 +119,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    classes_may_attend,
     complete_chains,
     give_way_to_later_lessons,
     keep_every_hour,
@@ -842,6 +844,7 @@ class _ConstructionPass:
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
+        self.class_travel = class_travel_applies(self.snapshot)
         self.preview_buildings: list[tuple[Period, int | None]] = []
         self.weekly_pattern: dict[tuple, tuple[int, int]] = {}
         # Weighted weekly stability compares with the previous teaching day, as the metric
@@ -931,7 +934,8 @@ class _ConstructionPass:
                 *(rooms_for(self.snapshot, assignment, period) for period in eligible)
             )
             self.room_domain[identity] = domain
-            for room in domain:
+            # A shared room is never scarce.
+            for room in domain - self.snapshot.shared_room_ids:
                 self.room_pressure[room] += Fraction(self.remaining[identity], len(domain))
         self.class_initial: dict[int, int] = dict(self.class_remaining)
         return True
@@ -997,16 +1001,22 @@ class _ConstructionPass:
                 )
         if self.class_gate is not None:
             self.class_gate.add(assignment.class_ids, period)
-        for key in _resource_keys(assignment, room, teacher, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
         self.assignment_occupancy[(assignment.assignment_id, period.school_date)].append(
             _local_interval(period)
         )
-        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
-            (period, option_building(self.snapshot, assignment, room, period))
-        )
+        placement = (period, option_building(self.snapshot, assignment, room, period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(placement)
+        if self.class_travel:
+            for class_id in assignment.class_ids:
+                self.teacher_day_buildings[("class", class_id, period.school_date)].append(
+                    placement
+                )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes
@@ -1194,6 +1204,19 @@ class _ConstructionPass:
                     continue
                 allowed.append(room)
             rooms = tuple(allowed)
+        if self.class_travel:
+            rooms = tuple(
+                room
+                for room in rooms
+                if classes_may_attend(
+                    self.snapshot,
+                    assignment,
+                    period,
+                    room,
+                    self.teacher_day_buildings,
+                    self.preview_booked if pending else (),
+                )
+            )
         preference_avoided = (
             self.weights is None
             or (
@@ -1377,7 +1400,9 @@ class _ConstructionPass:
         self.preview_buildings.append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
-        for key in _resource_keys(assignment, room, teacher_id, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher_id, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.preview_pending[key].append(period)
 
     def preview_complete(self, teacher_id, school_date):
