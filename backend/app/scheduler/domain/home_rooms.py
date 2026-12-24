@@ -18,6 +18,7 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
 )
 from app.scheduler.domain.capacity import rooms_for
+from app.scheduler.domain.pins import place_pins
 from app.scheduler.domain.rule_primitives import RoomChoice
 
 
@@ -49,7 +50,10 @@ def home_room_misses(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -
 
 
 def avoidable_room_changes(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> int:
-    """Room changes between two consecutive flexible lessons of one class on one day."""
+    """Room changes between two consecutive flexible lessons of one class on one day.
+
+    Going to a place outside the school was asked for, so it is no avoidable change.
+    """
     assignments = _assignment_by_id(snapshot)
     by_class_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
     for lesson in candidate.lessons:
@@ -64,9 +68,17 @@ def avoidable_room_changes(snapshot: PlanningSnapshot, candidate: CandidateSched
                 _is_flexible(assignments, previous)
                 and _is_flexible(assignments, current)
                 and previous.room_id != current.room_id
+                and not _at_a_place(snapshot, previous)
+                and not _at_a_place(snapshot, current)
             ):
                 changes += 1
     return changes
+
+
+def _at_a_place(snapshot: PlanningSnapshot, lesson: ScheduledLesson) -> bool:
+    return lesson.room_id in snapshot.shared_room_ids or bool(
+        place_pins(snapshot, lesson.assignment_id, lesson.period)
+    )
 
 
 def is_justified_room_change(

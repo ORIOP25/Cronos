@@ -20,6 +20,7 @@ from app.scheduler.domain.diagnostics import diagnose_protected_availability
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import ClassHourRules
 from app.scheduler.domain.school_rules import TargetKind, rule_sentence
+from app.scheduler.domain.serialization import snapshot_to_dict
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
@@ -1712,3 +1713,43 @@ async def test_an_absent_lesson_does_not_fill_the_substitute_week(db_session, wh
     _, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
 
     assert "school_rule" not in {row["code"] for row in candidate["exclusions"]}
+
+
+@pytest.mark.parametrize("seats", [40, 1], ids=["usual-room", "activity"])
+async def test_a_venue_room_is_shared_only_for_an_activity(db_session, seats):
+    """S20: a gym with ordinary lessons and no request keeps the digest it had."""
+    seed = await _school(db_session, f"venue_{seats}", module_minutes=300)
+    organization_id = seed.organization.id
+    polo = await _first_building(db_session, organization_id)
+    gym_building = await _add_building(
+        db_session, organization_id, name="Ginasio", code="GIN", has_own_grid=False
+    )
+    seed.class_.building_id = polo.id
+    seed.room.building_id = polo.id
+    gym = models.Room(
+        name="Pavilhao",
+        # One seat cannot hold the class: whatever is published there is an activity.
+        capacity=seats,
+        organization_id=organization_id,
+        room_type_id=seed.room.room_type_id,
+        building_id=gym_building.id,
+    )
+    db_session.add(gym)
+    version = await add_version(db_session, seed, approved_at=NOW)
+    await _publish(db_session, seed, version, {"101": (FIRST, 0)})
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await db_session.flush()
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(SchedulerLessonV1.organization_id == organization_id)
+    )
+    lesson.room_id = gym.id
+    await db_session.commit()
+
+    snapshot = (await _load(db_session, seed)).snapshot
+
+    (assignment,) = snapshot.assignments
+    assert (gym.id in assignment.eligible_room_ids) is (seats == 40)
+    expected = set() if seats == 40 else {gym.id}
+    assert snapshot.shared_room_ids == expected
+    assert ("shared_room_ids" in snapshot_to_dict(snapshot)) is bool(expected)

@@ -1433,3 +1433,82 @@ async def test_a_class_order_needs_a_teacher_of_every_class(async_client, db_ses
     )
     await db_session.commit()
     assert (await saved("PRIORITY_CLASSES", ("teacher", idle.id), classes[1]))[0] == 201
+
+
+async def test_a_fixed_time_lesson_takes_a_place_outside_the_school(async_client, db_session):
+    seed, headers = await _school(db_session, "place")
+    other, _other_headers = await _school(db_session, "place_b")
+    organization_id = seed.organization.id
+    place = models.SchoolBuilding(
+        organization_id=organization_id,
+        name="Quartel",
+        code="QUA",
+        has_own_grid=False,
+        sort_order=1,
+    )
+    db_session.add(place)
+    await db_session.commit()
+    teacher = ("teacher", seed.assignment.teacher_id)
+    targets = (teacher, ("class", seed.class_.id), ("building", place.id))
+    name = await _teacher_name(db_session, seed.assignment.teacher_id)
+    fixed = {"kind": "FIXED_LESSON", "weekdays": [0]}
+    fixed |= {"start_time": "09:00:00", "end_time": "10:00:00"}
+
+    async def refused(*chosen) -> tuple[int, str]:
+        response = await async_client.post(API, headers=headers, json=_payload(*chosen, **fixed))
+        return response.status_code, response.json()["detail"]["code"]
+
+    assert await refused(*targets) == (422, "SCHOOL_RULE_PLACE_WITHOUT_ROOM")
+    foreign = await _first_building(db_session, other.organization.id)
+    await db_session.commit()
+    assert (await refused(*targets[:2], ("building", foreign.id)))[0] == 404
+
+    room = models.Room(
+        name="Parada",
+        capacity=5,
+        organization_id=organization_id,
+        room_type_id=seed.room.room_type_id,
+        building_id=place.id,
+    )
+    db_session.add(room)
+    await db_session.commit()
+    created = await _create(async_client, headers, *targets, **fixed)
+
+    assert created["sentence"] == (
+        f"A turma A tem aula com {name} em Quartel às segundas-feiras, das 09:00 às 10:00"
+    )
+
+    async def load(strategy=SchedulingStrategy.COMPLETE_GENERATION):
+        return (
+            await load_snapshot(
+                db_session,
+                organization_id,
+                strategy=strategy,
+                now_utc=datetime(2030, 9, 1, tzinfo=UTC),
+                school_year_id=seed.year.id,
+            )
+        ).snapshot
+
+    snapshot = await load()
+    assert {row.room_ids for row in snapshot.school_rules.pins} == {(room.id,)}
+    assert snapshot.shared_room_ids == {room.id}
+
+    # The published lesson keeps the room shared after the rule is gone.
+    version = await add_version(db_session, seed)
+    begins = datetime.combine(MONDAY, time(9, 0), tzinfo=LISBON).astimezone(UTC)
+    published = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="1",
+        school_date=MONDAY,
+        start=begins,
+        end=begins + LESSON,
+    )
+    published.room_id = room.id
+    await db_session.commit()
+    response = await async_client.delete(f"{API}/{created['id']}", headers=headers)
+    assert response.status_code < 300, response.text
+
+    updated = await load(SchedulingStrategy.ADAPTIVE_RECOVERY)
+    assert updated.shared_room_ids == {room.id}

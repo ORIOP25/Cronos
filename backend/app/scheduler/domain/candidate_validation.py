@@ -49,11 +49,13 @@ from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
     building_switches,
+    class_travel_forbids,
     day_travel_violation,
+    lesson_building,
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v21"
+VALIDATOR_VERSION = "v22"
 
 
 class ValidationViolationCode(StrEnum):
@@ -819,7 +821,7 @@ def _check_travel(
     candidate: CandidateSchedule,
     violations: list[ValidationViolation],
 ) -> None:
-    """Reject a teacher day with more than one building switch or a short travel gap."""
+    """Reject a short travel gap of a teacher or class, and two building switches of a teacher."""
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     by_teacher_day: dict[tuple[int, date], list[ScheduledLesson]] = defaultdict(list)
     for lesson in candidate.lessons:
@@ -838,6 +840,20 @@ def _check_travel(
                     reason,
                     resource_type="teacher",
                     resource_id=teacher_id,
+                )
+            )
+    for (class_id, _school_date), lessons in sorted(_class_days(candidate, assignments).items()):
+        placements = [(row.period, lesson_building(snapshot, row)) for row in lessons]
+        if any(
+            class_travel_forbids(snapshot, class_id, first, second)
+            for first, second in combinations(placements, 2)
+        ):
+            violations.append(
+                ValidationViolation(
+                    ValidationViolationCode.TRAVEL_VIOLATION,
+                    "A class has less than the school travel minutes between buildings.",
+                    resource_type="class",
+                    resource_id=class_id,
                 )
             )
 
@@ -1521,10 +1537,10 @@ def validate_candidate(
                 resource_intervals[("class", class_id, lesson.period.school_date)].append(
                     (lesson.period.start_utc, lesson.period.end_utc)
                 )
-            for kind, resource_id in (
-                ("teacher", _teacher_for(lesson, assignment)),
-                ("room", lesson.room_id),
-            ):
+            exclusive = [("teacher", _teacher_for(lesson, assignment))]
+            if lesson.room_id not in snapshot.shared_room_ids:
+                exclusive.append(("room", lesson.room_id))
+            for kind, resource_id in exclusive:
                 resource_intervals[(kind, resource_id, lesson.period.school_date)].append(
                     (lesson.period.start_utc, lesson.period.end_utc)
                 )

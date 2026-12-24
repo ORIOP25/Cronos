@@ -10,7 +10,8 @@ Construction failure is inconclusive; every returned plan is independently valid
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from datetime import date, datetime
 from fractions import Fraction
@@ -91,6 +92,7 @@ from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
+    class_travel_applies,
     option_building,
     teacher_day_lunch_complies,
     travel_options_for_placements,
@@ -118,6 +120,7 @@ from app.scheduler.infrastructure.construction_support import (
 )
 from app.scheduler.infrastructure.construction_support import (
     _predecessors_ready,
+    classes_may_attend,
     complete_chains,
     give_way_to_later_lessons,
     keep_every_hour,
@@ -151,6 +154,7 @@ from app.scheduler.infrastructure.placement_model import _module_completed
 
 def _flow_selection(
     options: list[tuple[Assignment, tuple[int, ...]]],
+    shared: AbstractSet[int] = frozenset(),
 ) -> list[tuple[Assignment, int]] | None:
     """Match resources; validate each selected subject's actual room domain.
 
@@ -180,7 +184,8 @@ def _flow_selection(
             node("class", class_id), node("class_out", class_id), 1, 0
         )
     for room in rooms:
-        flow.add_arc_with_capacity_and_unit_cost(node("room", room), sink, 1, 0)
+        capacity = len(rooms_by_class) if room in shared else 1
+        flow.add_arc_with_capacity_and_unit_cost(node("room", room), sink, capacity, 0)
     assignment_arcs = []
     for rank, (assignment, _rooms) in enumerate(options):
         arc = flow.add_arc_with_capacity_and_unit_cost(
@@ -197,7 +202,7 @@ def _flow_selection(
         for class_id, values in sorted(rooms_by_class.items())
         for room in values
     }
-    upper = min(len(teachers), len(rooms_by_class), len(rooms))
+    upper = min(len(teachers), len(rooms_by_class), _room_places(rooms, shared, len(options)))
     flow.set_node_supply(source, upper)
     flow.set_node_supply(sink, -upper)
     status = flow.solve_max_flow_with_min_cost()
@@ -218,7 +223,7 @@ def _flow_selection(
     if any(room not in rooms_by_assignment[row.assignment_id] for row, room in selected):
         # Selected classes are unique. A second flow assigns their actual rooms.
         refined = _flow_selection(
-            [(row, rooms_by_assignment[row.assignment_id]) for row, _room in selected]
+            [(row, rooms_by_assignment[row.assignment_id]) for row, _room in selected], shared
         )
         return refined if refined is not None and len(refined) == len(selected) else None
     return selected
@@ -229,8 +234,14 @@ def _flow_selection(
 PERIOD_REPAIR_DETERMINISTIC_TIME = 0.02
 
 
+def _room_places(rooms: Iterable[int], shared: AbstractSet[int], lessons: int) -> int:
+    """Lessons the rooms can hold in one period: a shared room takes any number."""
+    return sum(lessons if room in shared else 1 for room in rooms)
+
+
 def _greedy_period_selection(
     options: list[tuple[Assignment, tuple[int, ...]]],
+    shared: AbstractSet[int] = frozenset(),
 ) -> list[tuple[Assignment, int]]:
     """Choose the first available resource combination in option order."""
     selected = []
@@ -238,7 +249,7 @@ def _greedy_period_selection(
     teachers: set[int] = set()
     rooms: set[int] = set()
     for assignment, available in options:
-        room = next((value for value in available if value not in rooms), None)
+        room = next((value for value in available if value in shared or value not in rooms), None)
         if classes & set(assignment.class_ids) or assignment.teacher_id in teachers or room is None:
             continue
         selected.append((assignment, room))
@@ -276,11 +287,15 @@ def _deficit_teachers(
     )
 
 
-def _period_resource_upper_bound(options: list[tuple[Assignment, tuple[int, ...]]]) -> int:
+def _period_resource_upper_bound(
+    options: list[tuple[Assignment, tuple[int, ...]]], shared: AbstractSet[int] = frozenset()
+) -> int:
     return min(
         len({class_id for row, _ in options for class_id in row.class_ids}),
         len({row.teacher_id for row, _ in options}),
-        len({room for _, available in options for room in available}),
+        _room_places(
+            {room for _, available in options for room in available}, shared, len(options)
+        ),
     )
 
 
@@ -337,6 +352,7 @@ def _period_objective_weights(
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
     fair_levels: Mapping[int, int] | None = None,
+    shared: AbstractSet[int] = frozenset(),
 ) -> tuple[dict[int, int], int, int, int, int]:
     """Keep count, urgency, fill, fairness and school values in their integer scale.
 
@@ -375,7 +391,7 @@ def _period_objective_weights(
     )
     urgency_rank = {priority: len(urgencies) - index for index, priority in enumerate(urgencies)}
     max_rank = len(urgencies)
-    chosen = _period_resource_upper_bound(options)
+    chosen = _period_resource_upper_bound(options, shared)
     fair_tiers = (
         ((2 * total_value + 1, max(fair_levels.values())),)
         if fair_levels and scores is not None
@@ -409,6 +425,7 @@ def _period_repair_model(
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None,
     fill_admitted: bool,
     fairness: Mapping[int, Fraction] | None = None,
+    shared: AbstractSet[int] = frozenset(),
 ) -> tuple[cp_model.CpModel, dict[tuple, tuple[Assignment, cp_model.IntVar]]]:
     """Build the period model in its original variable and constraint order."""
     model = cp_model.CpModel()
@@ -419,7 +436,7 @@ def _period_repair_model(
     coefficients: list[int] = []
     fair_levels = _fairness_levels(fairness) if fairness else {}
     urgency_rank, fair_weight, fill_weight, priority_weight, count_weight = (
-        _period_objective_weights(options, scores, fill_admitted, fair_levels)
+        _period_objective_weights(options, scores, fill_admitted, fair_levels, shared)
     )
     for rank, (assignment, available) in enumerate(options):
         for room in available:
@@ -431,7 +448,7 @@ def _period_repair_model(
             choices[key] = (assignment, variable)
             identities = [
                 ("teacher", assignment.teacher_id),
-                ("room", room),
+                *((("room", room),) if room not in shared else ()),
                 *(("class", class_id) for class_id in assignment.class_ids),
             ]
             for kind, identity in identities:
@@ -503,6 +520,7 @@ def _select_period(
     scores: Mapping[tuple[int, int], tuple[bool, int, int]] | None = None,
     fill_admitted: bool = False,
     fairness: Mapping[int, Fraction] | None = None,
+    shared: AbstractSet[int] = frozenset(),
 ) -> list[tuple[Assignment, int]]:
     """Fill a period; repair greedy resource choices with a small native model.
 
@@ -513,19 +531,21 @@ def _select_period(
     still unplaced. It orders only solutions with the same lessons, and the flow matching,
     which ignores that order, is skipped.
     """
-    selected = _greedy_period_selection(options)
-    upper = _period_resource_upper_bound(options)
+    selected = _greedy_period_selection(options, shared)
+    upper = _period_resource_upper_bound(options, shared)
     if scores is None and len(selected) == upper:
         return selected
 
     if scores is None and fairness is None:
-        matched = _flow_selection(options)
+        matched = _flow_selection(options, shared)
         if matched is not None:
             return matched
 
     # ponytail: resolve only this period, without annual placement variables.
     # A construction dead end still falls back to the existing complete search.
-    model, choices = _period_repair_model(options, selected, scores, fill_admitted, fairness)
+    model, choices = _period_repair_model(
+        options, selected, scores, fill_admitted, fairness, shared
+    )
     return _solve_period_repair(model, choices, selected, deadline=deadline, scores=scores)
 
 
@@ -842,6 +862,7 @@ class _ConstructionPass:
         self.teacher_day_buildings: dict[tuple, list[tuple[Period, int | None]]] = defaultdict(list)
         self._teacher_week_minutes: dict[tuple[int, tuple[int, int]], int] = defaultdict(int)
         self._weekly_cap_cache: dict[tuple[int, tuple[int, int]], int | None] = {}
+        self.class_travel = class_travel_applies(self.snapshot)
         self.preview_buildings: list[tuple[Period, int | None]] = []
         self.weekly_pattern: dict[tuple, tuple[int, int]] = {}
         # Weighted weekly stability compares with the previous teaching day, as the metric
@@ -931,7 +952,8 @@ class _ConstructionPass:
                 *(rooms_for(self.snapshot, assignment, period) for period in eligible)
             )
             self.room_domain[identity] = domain
-            for room in domain:
+            # A shared room is never scarce.
+            for room in domain - self.snapshot.shared_room_ids:
                 self.room_pressure[room] += Fraction(self.remaining[identity], len(domain))
         self.class_initial: dict[int, int] = dict(self.class_remaining)
         return True
@@ -997,16 +1019,22 @@ class _ConstructionPass:
                 )
         if self.class_gate is not None:
             self.class_gate.add(assignment.class_ids, period)
-        for key in _resource_keys(assignment, room, teacher, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.busy[key].append(period)
             if key[0] != "room":
                 self.occupancy[key].append(_local_interval(period))
         self.assignment_occupancy[(assignment.assignment_id, period.school_date)].append(
             _local_interval(period)
         )
-        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(
-            (period, option_building(self.snapshot, assignment, room, period))
-        )
+        placement = (period, option_building(self.snapshot, assignment, room, period))
+        self.teacher_day_buildings[("teacher", teacher, period.school_date)].append(placement)
+        if self.class_travel:
+            for class_id in assignment.class_ids:
+                self.teacher_day_buildings[("class", class_id, period.school_date)].append(
+                    placement
+                )
         if self.teacher_weeks is not None:
             self.teacher_weeks.add(
                 teacher, assignment.class_ids, period.school_date, period.duration_minutes
@@ -1194,6 +1222,19 @@ class _ConstructionPass:
                     continue
                 allowed.append(room)
             rooms = tuple(allowed)
+        if self.class_travel:
+            rooms = tuple(
+                room
+                for room in rooms
+                if classes_may_attend(
+                    self.snapshot,
+                    assignment,
+                    period,
+                    room,
+                    self.teacher_day_buildings,
+                    self.preview_booked if pending else (),
+                )
+            )
         preference_avoided = (
             self.weights is None
             or (
@@ -1377,7 +1418,9 @@ class _ConstructionPass:
         self.preview_buildings.append(
             (period, option_building(self.snapshot, assignment, room, period))
         )
-        for key in _resource_keys(assignment, room, teacher_id, period.school_date):
+        for key in _resource_keys(
+            assignment, room, teacher_id, period.school_date, self.snapshot.shared_room_ids
+        ):
             self.preview_pending[key].append(period)
 
     def preview_complete(self, teacher_id, school_date):
@@ -1725,12 +1768,15 @@ class _ConstructionPass:
         return rooms
 
     def place_period(self, period, options, scores):
-        # Legacy passes keep the exact legacy call; only partial passes add fairness.
-        fairness = (
+        # Legacy passes keep the exact legacy call; only partial passes add fairness,
+        # and only a school with activities in shared rooms names them.
+        extras = (
             {"fairness": _fairness_ratios(options, self.class_remaining, self.class_initial)}
             if self.allow_partial
             else {}
         )
+        if self.snapshot.shared_room_ids:
+            extras["shared"] = self.snapshot.shared_room_ids
         for assignment, room in _select_period_in_order(
             options,
             period,
@@ -1739,7 +1785,7 @@ class _ConstructionPass:
             deadline=self.deadline,
             scores=scores,
             fill_admitted=scores is not None and not self.strict,
-            **fairness,
+            **extras,
         ):
             if self.subject_gate is not None and self.subject_gate.refuses(assignment, period):
                 self.held_back.add(assignment.assignment_id)

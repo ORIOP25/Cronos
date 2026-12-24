@@ -35,13 +35,14 @@ from app.scheduler.domain.pins import open_pins, pin_shortfalls
 from app.scheduler.domain.priorities import SCARCITY_UNIT_COST, PriorityWeights
 from app.scheduler.domain.priority_value import _grid_interval, _local_interval
 from app.scheduler.domain.role_capacity import union_minutes
+from app.scheduler.domain.rule_primitives import AssignmentBlock
 from app.scheduler.domain.teacher_presence import (
     PresenceLesson,
     longest_presence_minutes,
     presence_minutes_fit,
     teacher_day_complies,
 )
-from app.scheduler.domain.travel import option_building
+from app.scheduler.domain.travel import class_may_attend, option_building
 
 
 def _scarcity(
@@ -205,8 +206,8 @@ def keep_every_hour(
     before the others. When hours that the calendar could hold stay out, the plan is
     built again: without the orders, then with the pins only as an order (``build``
     books nothing ahead when its second argument is False), then without either. The
-    plan that leaves out less stays (``_left_out``). Hours that an overload reaches do not count: a
-    second plan would only double the time there.
+    plan that leaves out less stays (``_left_out``). Hours that an overload reaches do
+    not count: a second plan would only double the time there.
     """
     plan = build(snapshot, True)
     rules, pins = snapshot.school_rules, open_pins(snapshot)
@@ -233,8 +234,18 @@ def keep_every_hour(
     if rules.class_orders:
         attempts.append((replace(snapshot, school_rules=replace(rules, class_orders=())), True))
     if pins:
-        plain = replace(snapshot, school_rules=replace(rules, class_orders=(), pins=()))
-        attempts += [(snapshot, False), (plain, False)]
+        # Without its pin, a lesson at the time of an activity would get a school room.
+        closed = tuple(
+            AssignmentBlock(identity, period)
+            for pin in pins
+            if pin.room_ids
+            for identity in pin.assignment_ids
+            for period in pin.periods
+        )
+        plain = replace(
+            rules, class_orders=(), pins=(), assignment_blocks=(*rules.assignment_blocks, *closed)
+        )
+        attempts += [(snapshot, False), (replace(snapshot, school_rules=plain), False)]
     for school, book_ahead in attempts:
         if could_help():
             plan = _better(snapshot, plan, build(school, book_ahead))
@@ -418,13 +429,53 @@ def _presence_day_complies(
 
 
 def _resource_keys(
-    assignment: Assignment, room: int, teacher: int, school_date: date
+    assignment: Assignment,
+    room: int,
+    teacher: int,
+    school_date: date,
+    shared_room_ids: frozenset[int],
 ) -> tuple[tuple, ...]:
-    """Busy keys of one lesson: its teacher, room and classes on the date."""
+    """Busy keys of one lesson: its teacher, room and classes on the date.
+
+    A shared room, of a place outside the school, is never busy.
+    """
     return (
         ("teacher", teacher, school_date),
-        ("room", room, school_date),
+        *((("room", room, school_date),) if room not in shared_room_ids else ()),
         *(("class", class_id, school_date) for class_id in assignment.class_ids),
+    )
+
+
+def classes_may_attend(
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    room: int,
+    day_buildings: Mapping[tuple, Sequence[tuple[Period, int | None]]],
+    pending: Sequence[tuple[Assignment, Period, int]] = (),
+) -> bool:
+    """Every class of the lesson has its travel time from its other lessons of the day.
+
+    ``day_buildings`` holds the booked lessons per ("class", class, date); ``pending``
+    the tentative ones of a presence run.
+    """
+    building = option_building(snapshot, assignment, room, period)
+    return all(
+        class_may_attend(
+            snapshot,
+            class_id,
+            period,
+            building,
+            (
+                *day_buildings.get(("class", class_id, period.school_date), ()),
+                *(
+                    (later, option_building(snapshot, row, other, later))
+                    for row, later, other in pending
+                    if class_id in row.class_ids
+                ),
+            ),
+        )
+        for class_id in assignment.class_ids
     )
 
 

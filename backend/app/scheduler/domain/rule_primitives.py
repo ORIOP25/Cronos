@@ -272,8 +272,11 @@ class Pin:
     lessons: int
     rule_id: int | None = field(default=None, compare=False)
     sentence: str = field(default="", compare=False)
+    # The rooms of the place where the lessons happen (S20); empty: the usual rooms.
+    room_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "room_ids", tuple(sorted(set(self.room_ids))))
         object.__setattr__(self, "assignment_ids", tuple(dict.fromkeys(self.assignment_ids)))
         object.__setattr__(
             self, "periods", tuple(sorted(self.periods, key=lambda row: row.start_utc))
@@ -285,6 +288,7 @@ def _pin_key(pin: Pin) -> tuple:
         pin.assignment_ids,
         tuple((row.start_utc, row.end_utc, row.building_id or 0) for row in pin.periods),
         pin.lessons,
+        pin.room_ids,
     )
 
 
@@ -300,12 +304,15 @@ class SchoolRuleSet:
     room_choices: tuple[RoomChoice, ...] = ()
     class_orders: tuple[ClassOrder, ...] = ()
     pins: tuple[Pin, ...] = ()
+    # Derived: some pin names a place. Read on every eligibility test.
+    has_places: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pins: dict[tuple, Pin] = {}
         for pin in sorted(self.pins, key=lambda row: (_pin_key(row), row.rule_id or 0)):
             pins.setdefault(_pin_key(pin), pin)
         object.__setattr__(self, "pins", tuple(pins.values()))
+        object.__setattr__(self, "has_places", any(row.room_ids for row in self.pins))
         limits: dict[str, TeacherWeekLimit] = {}
         for limit in sorted(
             self.teacher_limits, key=lambda row: (_limit_key(row), row.rule_id or 0)
@@ -515,6 +522,7 @@ class SchoolRuleSet:
                     ],
                     row.periods[0].timezone_name,
                     row.lessons,
+                    *([list(row.room_ids)] if row.room_ids else []),
                 ]
                 for row in self.pins
             ]
@@ -607,8 +615,9 @@ class SchoolRuleSet:
                     for start, end, building_id in hours
                 ),
                 lessons,
+                room_ids=tuple(rooms[0]) if rooms else (),
             )
-            for assignment_ids, day, hours, timezone_name, lessons in data.get("pins", ())
+            for assignment_ids, day, hours, timezone_name, lessons, *rooms in data.get("pins", ())
         )
         return cls.of(
             blocks,

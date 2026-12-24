@@ -308,6 +308,8 @@ def snapshot_to_dict(snapshot: PlanningSnapshot) -> dict[str, Any]:
             [building_id, grid_building_id]
             for building_id, grid_building_id in snapshot.building_grid.items()
         )
+    if snapshot.shared_room_ids:
+        payload["shared_room_ids"] = sorted(snapshot.shared_room_ids)
     if snapshot.travel_minutes != DEFAULT_TRAVEL_MINUTES:
         payload["travel_minutes"] = snapshot.travel_minutes
     if snapshot.role_weeks_per_year != DEFAULT_ROLE_WEEKS_PER_YEAR:
@@ -433,6 +435,7 @@ def snapshot_from_dict(data: Mapping[str, Any]) -> PlanningSnapshot:
         ),
         room_building=dict(data.get("room_building", ())),
         building_grid=dict(data.get("building_grid", ())),
+        shared_room_ids=frozenset(data.get("shared_room_ids", ())),
         travel_minutes=data.get("travel_minutes", DEFAULT_TRAVEL_MINUTES),
         role_weeks_per_year=data.get("role_weeks_per_year", DEFAULT_ROLE_WEEKS_PER_YEAR),
         role_margin_percent=data.get("role_margin_percent", DEFAULT_ROLE_MARGIN_PERCENT),

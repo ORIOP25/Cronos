@@ -21,7 +21,9 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     Unavailability,
     UnavailableResource,
+    is_physically_protected,
 )
+from app.scheduler.domain.pins import place_pins
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
 
 
@@ -141,7 +143,11 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
     A joint unit only accepts a period when all its classes are in the same
     building (F3-D11). A period without a building is only legacy when the grid
     carries no buildings; a building-tagged grid requires the period's building.
+
+    At a time a pin asks for a place, only the period of the pin counts (S20).
     """
+    if asked := place_pins(snapshot, assignment.assignment_id, period):
+        return any(pin.periods[0].building_id == period.building_id for pin in asked)
     buildings = {
         snapshot.class_building_on(class_id, period.school_date)
         for class_id in assignment.class_ids
@@ -159,7 +165,12 @@ def period_in_building(snapshot: PlanningSnapshot, assignment: Assignment, perio
 
 
 def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period) -> frozenset[int]:
-    """Eligible rooms of the assignment in the class building on the date (W17, W21)."""
+    """Eligible rooms of the assignment in the class building on the date (W17, W21).
+
+    Where a pin asks for a place, its rooms serve instead, whatever their type (S20).
+    """
+    if asked := place_pins(snapshot, assignment.assignment_id, period):
+        return frozenset(room_id for pin in asked for room_id in pin.room_ids)
     buildings = {
         snapshot.class_building_on(class_id, period.school_date)
         for class_id in assignment.class_ids
@@ -181,13 +192,6 @@ def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period
     if choice is None or choice.allowed is None:
         return eligible
     return eligible & choice.allowed
-
-
-def is_physically_protected(snapshot: PlanningSnapshot, period: Period) -> bool:
-    """Past instants and protected dates cannot receive new lessons."""
-    if period.school_date in snapshot.protected_dates:
-        return True
-    return snapshot.now_utc is not None and period.start_utc <= snapshot.now_utc
 
 
 def is_released_from_window(
@@ -262,6 +266,8 @@ def room_free(snapshot: PlanningSnapshot, room_id: int, period: Period) -> bool:
         )
     ):
         return False
+    if room_id in snapshot.shared_room_ids:
+        return True
     return not any(
         lesson.room_id == room_id and _overlaps(period, lesson.period)
         for lesson in snapshot.protected_on(period.school_date)

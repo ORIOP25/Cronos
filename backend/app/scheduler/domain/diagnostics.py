@@ -44,6 +44,7 @@ from app.scheduler.domain.subject_gate import SubjectGate
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import impossible_presence_teacher_ids
 from app.scheduler.domain.travel import (
+    class_may_attend,
     lesson_building,
     option_building,
     teacher_day_lunch_complies,
@@ -404,11 +405,16 @@ def _travel_blocked_unplaced(
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     lessons_by_day: dict[date, list[ScheduledLesson]] = defaultdict(list)
     teacher_days: dict[date, list[tuple[Period, int | None]]] = defaultdict(list)
+    class_days: dict[tuple[int, date], list[tuple[Period, int | None]]] = defaultdict(list)
     for lesson in candidate.lessons:
         lessons_by_day[lesson.period.school_date].append(lesson)
         owner = assignments.get(lesson.assignment_id)
         if owner is None:
             continue
+        for class_id in set(owner.class_ids) & set(assignment.class_ids):
+            class_days[(class_id, lesson.period.school_date)].append(
+                (lesson.period, lesson_building(snapshot, lesson))
+            )
         teacher_id = lesson.teacher_id or owner.teacher_id
         if teacher_id == assignment.teacher_id:
             teacher_days[lesson.period.school_date].append(
@@ -434,7 +440,8 @@ def _travel_blocked_unplaced(
         rooms = [
             room_id
             for room_id in available_rooms(snapshot, assignment, period)
-            if not any(
+            if room_id in snapshot.shared_room_ids
+            or not any(
                 lesson.room_id == room_id and period.overlaps(lesson.period)
                 for lesson in day_lessons
             )
@@ -443,7 +450,15 @@ def _travel_blocked_unplaced(
             continue
         existing = teacher_days.get(day, [])
         for room in rooms:
-            trial = [*existing, (period, option_building(snapshot, assignment, room, period))]
+            building = option_building(snapshot, assignment, room, period)
+            if not all(
+                class_may_attend(
+                    snapshot, class_id, period, building, class_days.get((class_id, day), ())
+                )
+                for class_id in assignment.class_ids
+            ):
+                continue
+            trial = [*existing, (period, building)]
             if travel_violation_for_placements(snapshot, trial) is not None:
                 continue
             if not teacher_day_lunch_complies(snapshot, assignment.teacher_id, day, trial):
@@ -497,7 +512,9 @@ class _LessonBusyIndex:
 
 
 def _candidate_lesson_index(
-    candidate: CandidateSchedule, assignments: Mapping[int, Assignment]
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    assignments: Mapping[int, Assignment],
 ) -> _LessonBusyIndex:
     teacher_busy: dict[tuple[int, date], list[Period]] = defaultdict(list)
     class_busy: dict[tuple[int, date], list[Period]] = defaultdict(list)
@@ -510,7 +527,8 @@ def _candidate_lesson_index(
         teacher_busy[(lesson.teacher_id or owner.teacher_id, day)].append(lesson.period)
         for class_id in owner.class_ids:
             class_busy[(class_id, day)].append(lesson.period)
-        day_lessons[day].append((lesson.room_id, lesson.period))
+        if lesson.room_id not in snapshot.shared_room_ids:
+            day_lessons[day].append((lesson.room_id, lesson.period))
     return _LessonBusyIndex(
         teacher_busy={key: tuple(rows) for key, rows in teacher_busy.items()},
         class_busy={key: tuple(rows) for key, rows in class_busy.items()},
@@ -532,7 +550,7 @@ def unplaced_room_causes(
     baseline = replace(snapshot, school_rules=replace(rules, room_choices=()))
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     if index is None:
-        index = _candidate_lesson_index(candidate, assignments)
+        index = _candidate_lesson_index(snapshot, candidate, assignments)
 
     def has_free_room(source: PlanningSnapshot, assignment: Assignment, period: Period) -> bool:
         return any(
@@ -626,7 +644,7 @@ def unplaced_cause_map(
     travel_cache: dict[int, bool] = {}
     class_cache: dict[int, DiagnosisCode | None] = {}
     assignments = {row.assignment_id: row for row in snapshot.assignments}
-    index = _candidate_lesson_index(candidate, assignments)
+    index = _candidate_lesson_index(snapshot, candidate, assignments)
     block_refused = _block_refusals(snapshot, candidate, periods, eligible_cache, index=index)
     causes: dict[tuple[int, int], DiagnosisCode] = {}
     if teacher_rules is None:
@@ -706,16 +724,12 @@ def _block_refusals(
     periods: tuple[Period, ...],
     eligible_cache: dict[int, tuple[Period, ...]],
     *,
-    index: _LessonBusyIndex | None = None,
+    index: _LessonBusyIndex,
 ) -> Callable[[Assignment], bool]:
     """Tell, once per assignment, whether block rules refuse every otherwise free hour."""
     gate = BlockGate.of(snapshot)
     if gate is None:
         return lambda assignment: False
-    if index is None:
-        index = _candidate_lesson_index(
-            candidate, {row.assignment_id: row for row in snapshot.assignments}
-        )
     for lesson in candidate.lessons:
         gate.add(lesson.assignment_id, lesson.period)
 
@@ -761,7 +775,7 @@ def unplaced_rule_sentences(
     baseline_cache = {} if baseline_cache is None else baseline_cache
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     if index is None:
-        index = _candidate_lesson_index(candidate, assignments)
+        index = _candidate_lesson_index(snapshot, candidate, assignments)
     if weeks is not None:
         weeks.add_lessons(candidate.lessons, assignments)
     protected_ids = frozenset(row.lesson_id for row in snapshot.protected_lessons)

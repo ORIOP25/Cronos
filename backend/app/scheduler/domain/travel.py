@@ -1,4 +1,4 @@
-"""Pure building-travel rules for one teacher's school day (W18, F3-D12..D14).
+"""Pure building-travel rules of a school day: teacher (W18, F3-D12..D14) and class (S20).
 
 No clock, database, solver or environment access lives here. The validator,
 the constructors and the compaction pass call these helpers so the rule has a
@@ -7,7 +7,7 @@ single source of truth.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, time
 from itertools import pairwise
@@ -52,6 +52,59 @@ def lesson_building(snapshot: PlanningSnapshot, lesson: ScheduledLesson) -> int 
     if building_id is not None:
         return building_id
     return lesson.period.building_id
+
+
+def class_travel_forbids(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    first: tuple[Period, int | None],
+    second: tuple[Period, int | None],
+) -> bool:
+    """True when a class cannot have both (period, building) lessons (S20).
+
+    Two buildings on a day of a class with a known building means one of them is
+    outside it; the travel time of the school must separate the two lessons.
+    Overlapping lessons are a class conflict, not a travel one. This is the only
+    definition of a forbidden pair: models list it, constructors ask it.
+    """
+    if not snapshot.room_building or first[1] is None or second[1] is None:
+        return False
+    if first[1] == second[1] or first[0].school_date != second[0].school_date:
+        return False
+    if snapshot.class_building_on(class_id, first[0].school_date) is None:
+        return False
+    earlier, later = sorted((first[0], second[0]), key=lambda period: period.start_utc)
+    return 0 <= _switch_gap_minutes(earlier, later) < snapshot.travel_minutes
+
+
+def class_travel_applies(snapshot: PlanningSnapshot) -> bool:
+    """Whether a class can be outside its building, so a pass must ask about its travel.
+
+    A place is a building without classes. Once its rule is off, only published
+    lessons can still be there.
+    """
+    if not snapshot.room_building:
+        return False
+    rules = snapshot.school_rules
+    if snapshot.shared_room_ids or (rules is not None and rules.has_places):
+        return True
+    home = set(snapshot.class_building_ids.values())
+    return any(
+        snapshot.room_building.get(lesson.room_id) not in home
+        for lesson in snapshot.protected_lessons
+    )
+
+
+def class_may_attend(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    period: Period,
+    building_id: int | None,
+    placements: Iterable[tuple[Period, int | None]],
+) -> bool:
+    """True when a lesson here leaves the class its travel time from its other lessons."""
+    lesson = (period, building_id)
+    return not any(class_travel_forbids(snapshot, class_id, lesson, row) for row in placements)
 
 
 def _ordered_known(

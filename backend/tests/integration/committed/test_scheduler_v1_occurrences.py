@@ -339,6 +339,30 @@ async def _second_assignment(db_session, seed: V1Seed):
     return subject, module, teacher, assignment
 
 
+async def _two_buildings(db_session, seed: V1Seed) -> list[models.SchoolBuilding]:
+    buildings = list(
+        (
+            await db_session.scalars(
+                select(models.SchoolBuilding)
+                .where(models.SchoolBuilding.organization_id == seed.organization.id)
+                .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
+            )
+        ).all()
+    )
+    while len(buildings) < 2:
+        building = models.SchoolBuilding(
+            organization_id=seed.organization.id,
+            name=f"Edifício {len(buildings) + 1}",
+            code=f"ED{len(buildings) + 1}",
+            sort_order=len(buildings) + 1,
+            has_own_grid=False,
+        )
+        db_session.add(building)
+        await db_session.flush()
+        buildings.append(building)
+    return buildings
+
+
 async def _occurrence(db_session, seed: V1Seed, lesson: SchedulerLessonV1) -> None:
     await record_lesson_log(
         db_session,
@@ -1751,26 +1775,7 @@ async def test_a_substitute_keeps_its_room_ignoring_other_rooms_spans_and_buildi
         room_id=seed.room.id,
         assignment_id=seed.assignment.id,
     )
-    buildings = list(
-        (
-            await db_session.scalars(
-                select(models.SchoolBuilding)
-                .where(models.SchoolBuilding.organization_id == seed.organization.id)
-                .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
-            )
-        ).all()
-    )
-    while len(buildings) < 2:
-        building = models.SchoolBuilding(
-            organization_id=seed.organization.id,
-            name=f"Edifício {len(buildings) + 1}",
-            code=f"ED{len(buildings) + 1}",
-            sort_order=len(buildings) + 1,
-            has_own_grid=False,
-        )
-        db_session.add(building)
-        await db_session.flush()
-        buildings.append(building)
+    buildings = await _two_buildings(db_session, seed)
     seed.class_.building_id = buildings[0].id
     seed.room.building_id = buildings[1].id
     second.building_id = buildings[0].id
@@ -1801,6 +1806,28 @@ async def test_a_substitute_keeps_its_room_ignoring_other_rooms_spans_and_buildi
     assert block is not None
     assert block.room_id == lesson.room_id
     assert decided["status"] == "SUBSTITUTED"
+
+
+async def test_a_lesson_in_a_gym_outside_the_class_building_is_no_activity(db_session):
+    """The gym fits the planned subject, so a substitute of another room type cannot use it."""
+    seed = await _school(db_session, suffix="_sub_gym")
+    await seed_published_baseline(db_session, seed)
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    other_type = models.SchoolRoomType(
+        organization_id=seed.organization.id, name="Oficina do substituto", is_normal=False
+    )
+    db_session.add(other_type)
+    await db_session.flush()
+    subject.room_type_id = other_type.id
+    buildings = await _two_buildings(db_session, seed)
+    seed.class_.building_id = buildings[0].id
+    seed.room.building_id = buildings[1].id
+    await _occurrence(db_session, seed, lesson)
+
+    _item, candidate = await _substitute_room_candidate(db_session, seed, teacher.id)
+
+    assert "room_mismatch" in {row["code"] for row in candidate["exclusions"]}
 
 
 async def test_a_new_substitute_room_must_seat_the_classes(db_session):

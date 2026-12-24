@@ -9,6 +9,7 @@ Constructors, repair, compaction, validator, models and shortfalls read pins her
   lesson, which is not booked yet.
 - ``is_pinned(snapshot, booked, assignment_id, period)``: without this booked lesson a
   pin would have fewer than it asks, so it counts as fixed and is not moved.
+- ``place_pins(snapshot, assignment_id, period)``: the open pins that put it in a place.
 - ``pin_shortfalls(snapshot, candidate)``: ``(open pin, missing minutes)``.
 
 A pin is a request: it never makes a proposal invalid. A school without pins pays nothing.
@@ -27,8 +28,8 @@ from app.scheduler.domain.candidate import (
     LessonInterval,
     PlanningSnapshot,
     ScheduledLesson,
+    is_physically_protected,
 )
-from app.scheduler.domain.capacity import is_physically_protected
 from app.scheduler.domain.rule_primitives import Pin
 
 _Time = tuple[date, time, time]
@@ -95,6 +96,18 @@ def pins_at(snapshot: PlanningSnapshot, period: Period) -> tuple[Pin, ...]:
     if not _all_pins(snapshot):
         return ()
     return snapshot.memoized(_open_by_time).get(period_time(period), ())
+
+
+def place_pins(snapshot: PlanningSnapshot, assignment_id: int, period: Period) -> tuple[Pin, ...]:
+    """The open pins that ask this assignment to have this lesson in a place (S20)."""
+    rules = snapshot.school_rules
+    if rules is None or not rules.has_places:
+        return ()
+    return tuple(
+        pin
+        for pin in pins_at(snapshot, period)
+        if pin.room_ids and assignment_id in pin.assignment_ids
+    )
 
 
 def booked_intervals(lessons: Iterable[ScheduledLesson]) -> Booked:

@@ -87,7 +87,8 @@ def _fixed_periods(
         owner = snapshot.assignment_for(lesson.assignment_id)
         if owner is None:
             continue
-        by_room[lesson.room_id].append(lesson.period)
+        if lesson.room_id not in snapshot.shared_room_ids:
+            by_room[lesson.room_id].append(lesson.period)
         if member_classes & set(owner.class_ids):
             by_class.append(lesson.period)
         teacher = lesson.teacher_id if lesson.teacher_id is not None else owner.teacher_id
