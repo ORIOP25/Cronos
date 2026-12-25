@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +10,9 @@ from sqlalchemy import select
 
 from app import models
 from app.config import settings
+from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.infrastructure.models import SchedulerGroupLessonV1
+from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import class_service, resource_removal
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from tests._support.db_fixtures import create_org_and_user, create_teacher_profile
@@ -520,6 +522,38 @@ async def _state(db_session, school) -> tuple[int, dict]:
         models.ScheduleGenerationStrategy.COMPLETE_GENERATION,
     )
     return version, snapshot
+
+
+async def test_the_engine_snapshot_holds_the_group_lessons(async_client, db_session):
+    school = await _school(db_session, "engine")
+
+    async def bundle():
+        return await load_snapshot(
+            db_session,
+            school.org_id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2026, 1, 1, tzinfo=UTC),
+            school_year_id=school.seed.year.id,
+        )
+
+    # The linked lesson keeps its room, so the group needs another one.
+    room = models.Room(
+        name="Sala do grupo",
+        capacity=25,
+        organization_id=school.org_id,
+        room_type_id=school.seed.room.room_type_id,
+    )
+    db_session.add(room)
+    await db_session.commit()
+    without = await bundle()
+    await _create(async_client, school, room_id=room.id, classes=_linked(school)[:1])
+    planned = await bundle()
+
+    rules = planned.snapshot.school_rules
+    assert without.snapshot.school_rules is None
+    assert {lesson.teacher_id for lesson in rules.group_lessons} == {school.teacher_id}
+    assert rules.pins
+    assert planned.digest != without.digest
 
 
 async def test_changes_move_the_state_version_and_the_fingerprint(async_client, db_session):
