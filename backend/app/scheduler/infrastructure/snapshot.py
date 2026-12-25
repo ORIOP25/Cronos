@@ -117,11 +117,13 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
 from app.scheduler.infrastructure.rule_translation import (
     Directory,
+    LessonScope,
     RuleScope,
     SwappedDays,
     load_class_hour_rules,
     load_school_rules,
     load_target_directory,
+    subject_window_hours,
     translate_rules,
 )
 from app.services.student_group_policy import confirmation_reasons, group_targets
@@ -393,34 +395,45 @@ async def load_snapshot(
     lengths = Counter(
         period.duration_minutes for rows in calendar.periods_by_date.values() for period in rows
     )
-    rule_effects = translate_rules(
-        school_rules,
-        RuleScope(
-            lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
-            names={
-                key: info.name
-                for key, info in (await load_target_directory(db, organization_id, named)).items()
-            },
-            timezone_name=year.timezone,
-            dates=tuple(sorted(calendar.periods_by_date)),
-            assignments=domain_assignments,
-            building_on=partial(building_of_class_on, building_days, class_building_ids),
-            has_buildings=not legacy_buildings,
-            block_shapes=await _load_block_shapes(db, organization_id, domain_assignments),
-            class_hours=await load_class_hour_rules(
-                db, organization_id, has_buildings=not legacy_buildings
-            ),
-            periods_by_date=_slot_periods(calendar),
-            grid_building_on=lambda class_id, day: _grid_building_for(
-                building_of_class_on(building_days, class_building_ids, class_id, day),
-                class_building_ids.get(class_id),
-                building_grid,
-            ),
-            precedences=unit_plan.precedences,
-            room_building=room_building,
-            own_grid_buildings=frozenset(building_grid),
-            **room_facts,
+    scope = RuleScope(
+        lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
+        names={
+            key: info.name
+            for key, info in (await load_target_directory(db, organization_id, named)).items()
+        },
+        timezone_name=year.timezone,
+        dates=tuple(sorted(calendar.periods_by_date)),
+        assignments=domain_assignments,
+        building_on=partial(building_of_class_on, building_days, class_building_ids),
+        has_buildings=not legacy_buildings,
+        block_shapes=await _load_block_shapes(db, organization_id, domain_assignments),
+        class_hours=await load_class_hour_rules(
+            db, organization_id, has_buildings=not legacy_buildings
         ),
+        periods_by_date=_slot_periods(calendar),
+        grid_building_on=lambda class_id, day: _grid_building_for(
+            building_of_class_on(building_days, class_building_ids, class_id, day),
+            class_building_ids.get(class_id),
+            building_grid,
+        ),
+        precedences=unit_plan.precedences,
+        room_building=room_building,
+        own_grid_buildings=frozenset(building_grid),
+        **room_facts,
+    )
+    rule_effects = translate_rules(school_rules, scope)
+    group_windows = subject_window_hours(
+        school_rules,
+        scope,
+        [
+            LessonScope(
+                group.id,
+                group.teacher_id,
+                group.subject_id,
+                tuple(sorted(row.class_id for row in group.classes)),
+            )
+            for group in student_groups
+        ],
     )
     loaded = await _load_unavailability(
         db,
@@ -576,7 +589,13 @@ async def load_snapshot(
         ) from exc
     # The digest reads what the school asks, not the hours chosen: they depend on the clock.
     digest_payload = snapshot_to_dict(snapshot)
-    needs = _group_needs(student_groups, group_directory, domain_assignments, unit_plan.precedences)
+    needs = _group_needs(
+        student_groups,
+        group_directory,
+        domain_assignments,
+        unit_plan.precedences,
+        closed=group_windows,
+    )
     snapshot = plan_groups(
         snapshot, needs, calendar.periods, published=published_groups, chosen=group_lessons
     )
@@ -663,6 +682,8 @@ def _group_needs(
     directory: Directory,
     assignments: Sequence[Assignment],
     precedences: Sequence[tuple[int, int]],
+    *,
+    closed: Mapping[int, tuple[Period, ...]] = MappingProxyType({}),
 ) -> tuple[StudentGroupNeed, ...]:
     needs = []
     for group in groups:
@@ -695,6 +716,7 @@ def _group_needs(
                 ends_on=group.ends_on,
                 subject_id=group.subject_id,
                 classes=tuple(classes),
+                closed=closed.get(group.id, ()),
             )
         )
     return tuple(needs)
@@ -712,6 +734,8 @@ def _need_row(need: StudentGroupNeed) -> list:
         need.starts_on and need.starts_on.isoformat(),
         need.ends_on and need.ends_on.isoformat(),
         [[row.class_id, list(row.unit_ids)] for row in need.classes],
+        # Only with a window, so that the digest of the other schools does not change.
+        *([[period_to_dict(row) for row in need.closed]] if need.closed else []),
     ]
 
 

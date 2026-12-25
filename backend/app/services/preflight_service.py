@@ -1784,6 +1784,8 @@ class PreflightService:
                     school_year_id=school_year_id,
                     strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
                     now_utc=datetime.now(UTC),
+                    # Teacher presence does not depend on the group hours.
+                    group_lessons=(),
                 )
             except SnapshotConfigurationError as exc:
                 issues.append(

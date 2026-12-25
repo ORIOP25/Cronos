@@ -36,10 +36,15 @@ from app.scheduler.domain.rule_primitives import (
     SimultaneousLimit,
 )
 from app.scheduler.domain.rule_shortfalls import rule_shortfalls
-from app.scheduler.domain.school_rules import TargetKind
+from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.serialization import snapshot_from_dict, snapshot_to_dict
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
+from app.scheduler.infrastructure.rule_translation import (
+    LessonScope,
+    RuleScope,
+    subject_window_hours,
+)
 from app.scheduler.infrastructure.snapshot import _group_needs, _need_row
 from tests.unit.test_scheduler_buildings_construction_v1 import (
     ORIGIN,
@@ -853,3 +858,80 @@ def test_the_weekly_pattern_is_free_in_as_many_weeks_as_possible(seed) -> None:
     used = Counter(frozenset(rows) for rows in chosen.values() if len(rows) == lessons)
     if best:
         assert max(used.values()) == best
+
+
+@pytest.mark.parametrize(
+    ("classes", "lessons", "missing"),
+    [((10, 11), 6, {}), ((12,), 6, {}), ((11,), 0, {"Grupo 1": 360})],
+    ids=["reaches one class", "reaches none", "no free hour"],
+)
+def test_a_subject_window_holds_for_an_unlinked_group(classes, lessons, missing) -> None:
+    """The window of 10:00 to 11:00 is for the subject in classes 10 and 11."""
+    snapshot, periods = _school((_unit(1, 10, subject_id=102),))
+    scope = RuleScope(
+        timezone_name=periods[0].timezone_name,
+        dates=tuple(sorted({row.school_date for row in periods})),
+        assignments=(),
+        building_on=lambda class_id, day: None,
+        has_buildings=False,
+    )
+    start = time(20) if classes == (11,) else TEN
+    window = SchoolRule(
+        RuleKind.SUBJECT_WINDOW,
+        (RuleTarget(TargetKind.SUBJECT, 101),)
+        + tuple(RuleTarget(TargetKind.CLASS, row) for row in (10, 11)),
+        3,
+        id=1,
+        start_time=start,
+        end_time=time(start.hour + 1),
+    )
+    group = LessonScope(1, 209, 101, classes)
+    closed = subject_window_hours((window,), scope, (group,))
+    need = _need(*((row,) for row in classes), closed=closed.get(1, ()))
+
+    planned = plan_groups(snapshot, (need,), periods)
+
+    assert len(_lessons(planned)) == lessons
+    if 12 not in classes:
+        assert all(row.period.start_local == TEN for row in _lessons(planned))
+    assert dict(planned.school_rules.group_missing) == missing
+
+
+@pytest.mark.parametrize("first", [1, 2], ids=["the far group first", "the near group first"])
+def test_two_groups_that_share_a_joint_linked_lesson_leave_time_to_travel(first) -> None:
+    """Class 10 cannot have the joint lesson at 11:00 and the other group at 12:00 far away."""
+    units = (_unit(1, 10, ids=(10, 11), teacher=201, room=301, minutes=120),)
+    hours = ((ELEVEN, TWELVE), (TWELVE, time(13)))
+    periods = _calendar(weeks=1, buildings=(1, 2), hours={1: hours, 2: hours})
+    marks = tuple(
+        Unavailability.physical(UnavailableResource.TEACHER, teacher, row)
+        for teacher, start in ((209, TWELVE), (208, ELEVEN))
+        for row in periods
+        if (row.school_date, row.start_local) != (ORIGIN, start)
+    )
+    snapshot, _ = _school(
+        units,
+        periods=periods,
+        unavailable=marks,
+        class_building_ids={10: 1, 11: 1},
+        room_building={301: 1, 308: 1, 309: 2},
+        building_grid={1: 1, 2: 2},
+        travel_minutes=30,
+    )
+    far = _need((10, (1,)), group_id=first, minutes=60)
+    near = _need((11, (1,)), group_id=3 - first, teacher_id=208, room_id=308, minutes=60)
+
+    planned = plan_groups(snapshot, (far, near), periods)
+
+    assert len(_lessons(planned)) == 1
+    assert sum(minutes for _, minutes in planned.school_rules.group_missing) == 60
+
+
+def test_a_joint_lesson_shared_with_an_unlinked_class_is_reported_as_not_met() -> None:
+    snapshot, periods = _school((_unit(1, 10, ids=(10, 11)),))
+    need = _need(GroupClass(10, (1,), "Grupo 1 na turma A"), GroupClass(11))
+
+    planned = plan_groups(snapshot, (need,), periods)
+
+    assert len(_lessons(planned)) == 6
+    assert dict(planned.school_rules.group_missing) == {"Grupo 1 na turma A": 360}

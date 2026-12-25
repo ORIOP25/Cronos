@@ -70,6 +70,8 @@ class StudentGroupNeed:
     ends_on: date | None
     subject_id: int | None
     classes: tuple[GroupClass, ...]
+    # The hours that the subject windows close to the group's lessons.
+    closed: tuple[Period, ...] = ()
 
     @property
     def class_ids(self) -> tuple[int, ...]:
@@ -149,6 +151,10 @@ def _minutes_of(value: time) -> int:
     return value.hour * 60 + value.minute
 
 
+def _same_time(first: Period, second: Period) -> bool:
+    return (first.start_utc, first.end_utc) == (second.start_utc, second.end_utc)
+
+
 def _widened(period: Period, minutes: int) -> Period:
     """The period plus ``minutes`` on each side, inside its day."""
     if not minutes:
@@ -205,6 +211,8 @@ class _Planner:
         self.possible: dict[tuple[int, date, frozenset], bool] = {}
         # ``(class, day) -> (shape, grid hours, hours still usable)``: the group changes none.
         self.class_days: dict[tuple[int, date], tuple] = {}
+        # Most classes share their hours: ``(free, grid, shape) -> a day can comply``.
+        self.compliant: dict[tuple, bool] = {}
         # The chosen lessons, by date.
         self.taken: dict[date, list[tuple[StudentGroupNeed, _Slot]]] = defaultdict(list)
         self.missing: Counter[str] = Counter()
@@ -241,6 +249,26 @@ class _Planner:
             )
 
         return {key: tuple(filter(usable, units)) for key, units in linked.items()}
+
+    def report_split_lessons(self, need: StudentGroupNeed) -> None:
+        """A linked class cannot be met when its lesson is joint with an unlinked one."""
+        linked = {row.class_id: row.unit_ids for row in need.classes}
+        usable = self.usable_units(need)
+        minutes = sum(
+            slot.period.duration_minutes
+            for rows in self.taken.values()
+            for other, slot in rows
+            if other is need
+        )
+        for row in need.classes:
+            split = any(
+                unit_id not in linked.get(class_id, (unit_id,))
+                for unit_id in row.unit_ids
+                if (unit := self.snapshot.assignment_for(unit_id)) is not None
+                for class_id in unit.class_ids
+            )
+            if minutes and split and not usable[row.class_id]:
+                self.missing[row.pin_sentence or need.sentence] += minutes
 
     def unit_can(self, need: StudentGroupNeed, unit_id: int, period: Period) -> bool:
         if unit_id not in self.eligible:
@@ -301,6 +329,7 @@ class _Planner:
         ):
             days.open_dates.add(day)
         days.grid[day.weekday()] = sorted({*days.grid.get(day.weekday(), ()), *keys})
+        closed = [row for row in need.closed if row.school_date == day]
         for index, key in enumerate(keys):
             views = [grid[key] for grid in grids]
             views.append(replace(views[0], building_id=room_grid if views[0].building_id else None))
@@ -308,6 +337,8 @@ class _Planner:
             if is_physically_protected(snapshot, period):
                 continue
             lengths[period.duration_minutes] += 1
+            if any(row.overlaps(view) for row in closed for view in views):
+                continue
             slot = self.slot_at(need, period, views, present, units, grid_of)
             if slot is None:
                 continue
@@ -432,21 +463,43 @@ class _Planner:
 
     def clash_travel(self, need, slot: _Slot, other, chosen: _Slot) -> int | None:
         """The travel needed between the two lessons; None when they share nobody."""
+        together = _same_time(slot.period, chosen.period)
         trips = [
             self.travel_between(here, there)
             for teacher, unit, here in self.busy_people(need, slot)
             for someone, same, there in self.busy_people(other, chosen)
-            # One joint lesson can serve both groups.
-            if teacher == someone and (unit is None or unit != same)
+            # One joint lesson can serve both groups, at one time.
+            if teacher == someone and (unit is None or unit != same or not together)
         ]
+        trips += self.split_trips(slot, chosen)
+        trips += self.split_trips(chosen, slot)
         if not set(chosen.class_ids).isdisjoint(slot.class_ids):
             trips.append(self.travel_between(slot.period.building_id, chosen.period.building_id))
         return max(trips, default=None)
 
+    def split_trips(self, asking: _Slot, other: _Slot) -> Iterable[int]:
+        """The travel of the classes of ``other`` from a linked lesson that ``asking`` needs."""
+        day = asking.period.school_date
+        together = _same_time(asking.period, other.period)
+        for unit_id in asking.linked_ids:
+            if together and unit_id in other.linked_ids:
+                continue
+            for class_id in self.snapshot.assignment_for(unit_id).class_ids:
+                if class_id in other.class_ids:
+                    building = self.snapshot.class_building_on(class_id, day)
+                    yield self.travel_between(building, other.period.building_id)
+
     def fits(self, need: StudentGroupNeed, slot: _Slot) -> bool:
         period = slot.period
         day = period.school_date
+        reach = timedelta(minutes=self.snapshot.travel_minutes)
         for other, chosen in self.taken.get(day, ()):
+            # Too far apart to clash, whoever is in them.
+            if (
+                chosen.period.start_utc >= period.end_utc + reach
+                or period.start_utc >= chosen.period.end_utc + reach
+            ):
+                continue
             travel = self.clash_travel(need, slot, other, chosen)
             # The lessons of one group are all in its room: no trip between them.
             if other.group_id == need.group_id and travel is not None:
@@ -545,8 +598,11 @@ class _Planner:
                 if all(end <= left or start >= right for left, right in group)
             ]
             shape = replace(shape, group=tuple(sorted(group)))
+            same = tuple(outside), hours, shape
+            if same not in self.compliant:
+                self.compliant[same] = compliant_day_possible(outside, hours, shape)
             # A class without lessons of its own has no day to keep.
-            self.possible[key] = not units or compliant_day_possible(outside, hours, shape)
+            self.possible[key] = not units or self.compliant[same]
         return self.possible[key]
 
     def free_slots(self, need: StudentGroupNeed, days: _Days) -> int:
@@ -822,6 +878,7 @@ def plan_groups(
     free = {row.group_id: planner.free_slots(row, days[row.group_id]) for row in needs}
     for need in sorted(needs, key=lambda row: (free[row.group_id], row.group_id)):
         planner.choose(need, days[need.group_id], movable[need.group_id])
+        planner.report_split_lessons(need)
     return _with_facts(planner)
 
 
@@ -906,9 +963,11 @@ def _blocks_of(planner: _Planner, need: StudentGroupNeed, slot: _Slot) -> list[A
         if shared and unit.assignment_id not in slot.linked_ids:
             times = (_widened(period, travel(shared)),)
         elif shared:
-            # Never during a group lesson that asks for this unit, such as the other of a pair.
+            # Never during a lesson of this group that asks for this unit, as the other of a pair.
             asked = [
-                row.period for _, row in planner.taken[day] if unit.assignment_id in row.linked_ids
+                row.period
+                for other, row in planner.taken[day]
+                if other.group_id == need.group_id and unit.assignment_id in row.linked_ids
             ]
             times = tuple(
                 margin
