@@ -615,23 +615,17 @@ async def week_schedule(
 
     slots: list[dict] = []
 
-    async def _group_week_slot(row: StoredGroupLesson) -> dict:
+    def _group_week_slot(row: StoredGroupLesson) -> dict:
         start, end = row.starts_at.astimezone(zone), row.ends_at.astimezone(zone)
         school_date = start.date()
         class_infos = [{"id": member_id, "name": name} for member_id, name in row.classes]
-        if class_id is not None:
-            timeslots = await _timeslots_for(class_id, school_date)
-        else:
-            timeslots = await grid_timeslot_ids(
-                db, organization_id, building_id=row.room_building_id, on_date=school_date
-            )
         return {
             "scheduler_lesson_id": None,
             "operational_block_id": None,
             "block_source": "group",
             "date": school_date.isoformat(),
             "timeslot": {
-                "id": timeslots.get((school_date.weekday(), start.time(), end.time())),
+                "id": None,
                 "day_of_week": school_date.weekday(),
                 "start_time": start.strftime("%H:%M"),
                 "end_time": end.strftime("%H:%M"),
@@ -864,7 +858,7 @@ async def week_schedule(
             }
 
         slots.extend([await _operational_week_slot(row) for row in block_rows])
-    slots.extend([await _group_week_slot(row) for row in group_rows])
+    slots.extend([_group_week_slot(row) for row in group_rows])
     if block_rows or group_rows:
         slots.sort(
             key=lambda row: (
