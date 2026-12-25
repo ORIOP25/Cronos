@@ -12,7 +12,7 @@ is valid either way.
 
 Last, a weighted pass closes the class days it left with a second gap hour (owner
 rule, 23 Oct 2026): a released or moved lesson can open one that no single placement
-sees. A gap that was published, or that a teacher's absence opened, is not touched,
+sees. A gap that was published, or that an absence opened, is not touched,
 and no lesson is left out to close a gap.
 """
 
@@ -329,6 +329,9 @@ class _Repair:
         """The bookings the repair may choose to move: no pin needs them."""
         return [row for row in self.booked[(class_id, day)] if not self.is_pinned(row)]
 
+    def was_published(self, booking) -> bool:
+        return (booking.assignment.assignment_id, booking.period.start_utc) in self.published
+
     def restore(self, booking) -> None:
         self.add(booking.assignment, booking.period, booking.room)
 
@@ -593,7 +596,7 @@ class _Repair:
         gate = self.plan.block_gate
         donors.sort(
             key=lambda row: (
-                (row.assignment.assignment_id, row.period.start_utc) in self.published,
+                self.was_published(row),
                 0 if gate is None else gate.added_short_lessons(row.assignment, row.period, period),
             )
         )
@@ -652,12 +655,16 @@ class _Repair:
         """Move the last or the first lessons of the day to other days, as few as possible.
 
         One lesson may not do: the rest of its shift could be too short to stay alone.
+        The side with fewer published lessons goes first.
         """
         bookings = self.latest_first(class_id, day)
         return any(
             self.move_away(class_id, day, side)
-            for count in range(1, len(bookings) // 2 + 1)
-            for side in (bookings[:count], bookings[::-1][:count])
+            for count in range(1, len(bookings) + 1)
+            for side in sorted(
+                (bookings[:count], bookings[::-1][:count]),
+                key=lambda side: sum(self.was_published(row) for row in side),
+            )
         )
 
     def move_away(self, class_id: int, day: date, bookings: list) -> bool:
@@ -780,8 +787,10 @@ class _Repair:
         # A pass that may give a second gap hour to place every lesson keeps it.
         if not self.plan.enforces_class_days:
             return source
-        changed = [self.close_day(class_id, day, keep) for class_id, day, keep in opened]
-        if not any(changed):
+        changed = False
+        for class_id, day, keep in opened:
+            changed = self.close_day(class_id, day, keep) or changed
+        if not changed:
             return source
         result = self.candidate()
         return result if validate_candidate(self.snapshot, result).valid else source

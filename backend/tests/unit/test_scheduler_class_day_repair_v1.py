@@ -773,3 +773,85 @@ def test_a_whole_morning_moves_when_one_lesson_would_leave_it_too_short() -> Non
         for row in result.lessons
         if row.period.school_date == MONDAY
     } == {(3, 14), (4, 15)}
+
+
+def _two_edges_school(last_hour, *, fixed_hours=(), published_hours=()):
+    """Monday 9:00, 10:00 when fixed, and ``last_hour``; every teacher can also teach Tuesday."""
+    hours = (9, 10, 11, 12, 13)
+    periods = _repair_periods(hours)
+    lessons = tuple(
+        _repair_lesson(row, row, MONDAY, hour, 100 + row)
+        for row, hour in enumerate(sorted({9, *fixed_hours, last_hour}), start=1)
+    )
+    monday = {row.assignment_id: row.period for row in lessons}
+    unavailable = tuple(
+        mark
+        for teacher, own in monday.items()
+        for mark in _closed(
+            teacher, periods, {p for p in periods if p.school_date == TUESDAY or p == own}
+        )
+    )
+
+    def at(chosen):
+        return tuple(row for row in lessons if row.period.start_local.hour in chosen)
+
+    snapshot = _repair_snapshot(
+        tuple(_repair_assignment(row, 1, row, 100 + row) for row in monday),
+        None,
+        unavailable,
+        hours=hours,
+        paper=at(published_hours),
+    )
+    # A lesson on Tuesday, because the class moves only to days it already has.
+    extra = _repair_assignment(9, 1, 9, 109)
+    snapshot = replace(
+        snapshot,
+        assignments=(*snapshot.assignments, extra),
+        unavailable=(
+            *snapshot.unavailable,
+            *_closed(9, periods, {p for p in periods if p.start_local.hour == 9}),
+        ),
+        protected_lessons=at(fixed_hours),
+    )
+    return (
+        snapshot,
+        periods,
+        CandidateSchedule((*lessons, _repair_lesson(9, 9, TUESDAY, 9, 109))),
+    )
+
+
+def _monday_hours(result) -> set[int]:
+    return {
+        row.period.start_local.hour for row in result.lessons if row.period.school_date == MONDAY
+    }
+
+
+def test_the_only_free_lesson_of_a_day_with_started_lessons_moves() -> None:
+    snapshot, periods, candidate = _two_edges_school(13, fixed_hours=(9, 10))
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert _monday_hours(result) == {9, 10}
+
+
+def test_a_new_lesson_moves_before_a_published_one() -> None:
+    snapshot, periods, candidate = _two_edges_school(12, published_hours=(12,))
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert _monday_hours(result) == {12}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"fill": True}, {"should_cancel": lambda: True}],
+    ids=["last_attempt_at_a_complete_year", "cancelled"],
+)
+def test_a_pass_that_keeps_its_gaps_returns_the_same_plan(options) -> None:
+    snapshot, periods, candidate = _opened_gap_school()
+
+    assert repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS, **options) is candidate
