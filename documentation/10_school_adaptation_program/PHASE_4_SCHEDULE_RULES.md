@@ -271,10 +271,49 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 6. Confirmar os ensaios 2, 3 e 4 de HO-03, sem a comparação A/B.
 7. Mostrar o horário ao responsável. É o primeiro que o professor pode comparar com o dele.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (caminhos em `backend/app/`; PR #337–#366):
+
+- Regras: `school_rule` e `school_rule_target` (migração `0020_school_rules`); tipos, força, estado e vigência em `scheduler/domain/school_rules.py` (`validate_rule`, `in_force_on`, `effective_status`, `rule_conflicts`, `rule_sentence`); `services/school_rule_service.py`; `/api/v1/school-rules` (e `/preview`, `/{rule_id}/status`).
+- Primitivas: `SchoolRuleSet` em `scheduler/domain/rule_primitives.py`. `scheduler/infrastructure/rule_translation.py` traduz as regras; o motor não conhece os tipos.
+- C09, funções puras de `scheduler/domain/candidate_validation.py`: `lesson_violations` (uma aula), `day_violations` e `week_violations` (turma), `teacher_week_violations`, `block_violations`, `simultaneous_limit_violations`. `day_rule_breaches` conta o que um dia já quebra: uma mudança à mão aceita-se quando a conta não sobe. É assim que `day_swap.py` decide.
+- Salas: `RoomChoice` e `scheduler/domain/room_eligibility.py`.
+- Horas das turmas e turnos de almoço: `0021_class_hour_rules`, `scheduler/domain/class_day_shape.py`. Blocos e equipamento: `0022_subject_blocks_room_equipment`, `scheduler/domain/block_shape.py`.
+- Grupos: `student_group`, `student_group_class`, `scheduler_group_lesson_v1` (`0023_student_groups`); `services/student_group_service.py`; `/api/v1/student-groups`; `scheduler/domain/group_slots.py` (`plan_groups`).
+- Exceções explicadas: `rule_shortfalls` e `schedule_exceptions` em `scheduler/domain/rule_shortfalls.py`.
+- A tabela `constraint` acabou (`0024_convert_constraints`, `0025_drop_constraint`).
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 4` (`school_acceptance_phase4.py`, verificador escrito a partir do ficheiro da escola).
+
+**Desvios:**
+
+- Ao mudar a grelha já não se pergunta por "copiar ou descartar" regras: uma regra guarda horas.
+- Uma janela de disciplina aceita dias da semana e um intervalo de datas, sem datas soltas nem quinzenas.
+- As regras de sala indicam salas, não um edifício.
+
+**Riscos abertos:**
+
+- As horas do grupo não contam para o máximo diário da turma: os alunos de um grupo passam das 7 horas em 62 dias de turma do ano medido. É uma pergunta para o responsável.
+- Um grupo sem data de fim continua até ao fim do ano, também em dias sem outras aulas da turma.
+- Uma turma com parte da disciplina concentrada em aula conjunta tem duas unidades: uma pode começar muito antes da outra (7 casos).
+- Uma troca de dia pode abrir um furo num dia publicado. Fica para a substituição (fase 5).
+- Mudar só o professor de um grupo não aparece na comparação da proposta. O efeito de uma reunião não mostra aulas de grupo.
+- As horas já dadas na semana em curso não contam para a margem dos cargos.
+
+**Medições** (aceitação local, dados reais, base descartável, início 4 jan., data preferencial 2 jul., limite 30 jul., com três grupos):
+
+- Ronda 1: `PARTIAL` em 492 s. 20 117 de 24 266 horas de turma colocadas (83%). Aprovar: 6 s.
+- Ronda 2, com as 36 turmas autorizadas: `PARTIAL` em 361 s. 21 139 horas (87%; 21 678 na fase 3, sem regras). Aprovar: 31 s.
+- Por colocar, por causa (uma aula conjunta conta uma vez): módulos sem professor ativo 1 733 h, falta de tempo do professor 610 h, falta de horas em comum 410 h, máximo de horas da turma 113 h, forma dos blocos 25 h.
+- Regras: 99 criadas a partir do ficheiro da escola, 3 recusadas (duas de professores que já saíram da escola e uma de uma sala fora de uso). Zero violações nas duas rondas, também em `F3-I01` a `F3-I06`. Uma aula em hora marcada pediu 2 horas num dia e não as teve.
+- Furos das 36 turmas: 498 h no ano e nenhum dia com dois. Com a hora do grupo contada como ocupada, os alunos de um dos grupos têm 4 dias com dois furos.
+- Memória máxima do processo: 633 MiB (523 MiB na fase 3).
+
 ## Source Map
 
-- `backend/app/scheduler/domain/candidate_validation.py`, `constraint_policy.py`, `priorities.py`
-- `backend/app/scheduler/infrastructure/snapshot.py`, `constructive.py`, `room_assignment.py`
+- `backend/app/scheduler/domain/candidate_validation.py`, `room_eligibility.py`, `school_rules.py`, `rule_primitives.py`, `priorities.py`
+- `backend/app/scheduler/infrastructure/rule_translation.py`, `snapshot.py`, `constructive.py`, `room_assignment.py`
+- `backend/app/services/school_rule_service.py`, `student_group_service.py`; `frontend/src/features/schoolRules/`
 - `frontend/src/features/schoolConfig/`
 
 ## Related Documents

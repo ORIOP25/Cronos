@@ -44,7 +44,7 @@ The engine preserves execution, curricular minutes, debt, and protected physical
 | D16 | A module is not a permanent identity of a future lesson. It follows the subject's minute sequence. |
 | D17 | One lesson can finish a module and start subsequent modules. Exact minute credits never overlap. |
 | D18 | Recalculate future modular projection automatically, including inside the window. Never rewrite execution evidence. |
-| D19 | The grid defines maximum capacity. The engine adds no implicit daily, weekly, or consecutive-load limit; it applies only the presence rules the school defines per teacher. |
+| D19 | The grid defines maximum capacity. The engine adds no implicit daily, weekly, or consecutive-load limit; it applies the limits and rules the school sets, such as class minutes per day and week, subject blocks, teacher hours and presence, and room rules. An empty limit means no limit. |
 | D20 | Mandatory unavailability excludes periods. An unfavorable preference still permits placement. |
 | D21 | Between equivalent higher-priority solutions, reduce teacher gaps first, then class gaps. |
 | D22 | The school assigns each module's teacher (inheriting the class-subject link teacher when unset). The solver does not allocate teaching service. |

@@ -260,7 +260,7 @@ O [Glossário](../00_getting_started/GLOSSARY.md) ganha a entrada "Nível de dis
 | `SubjectForm.jsx` | Rótulo `Sala Preferencial` | `Tipo de sala` |
 | `Subjects.jsx` | Coluna `Requisito de Sala` | `Tipo de sala` |
 
-O tipo de sala é obrigatório no motor (`constraint_policy.py`). "Preferencial" sugeria o contrário e confundia-se com o nível.
+O tipo de sala é obrigatório no motor (`room_eligibility.py`). "Preferencial" sugeria o contrário e confundia-se com o nível.
 
 ## Contracts and Invariants
 

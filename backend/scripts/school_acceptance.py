@@ -2907,10 +2907,18 @@ async def run_phase_3(config: argparse.Namespace) -> dict[str, Any]:
     return await _run_phase_3(config)
 
 
+async def run_phase_4(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 4 school rules acceptance checks."""
+    from scripts.school_acceptance_phase4_run import run_phase_4 as _run_phase_4
+
+    return await _run_phase_4(config)
+
+
 PHASE_RUNNERS: dict[int, Callable[[argparse.Namespace], Awaitable[dict[str, Any]]]] = {
     1: run_phase_1,
     2: run_phase_2,
     3: run_phase_3,
+    4: run_phase_4,
 }
 
 
@@ -2925,7 +2933,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--hard-end", type=date.fromisoformat, default=None)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--expected-json", type=Path, default=None)
-    return parser.parse_args(argv)
+    parser.add_argument("--phase4-choices", type=Path, default=None)
+    args = parser.parse_args(argv)
+    if args.phase == 4 and args.phase4_choices is None:
+        parser.error("--phase4-choices is required for phase 4.")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:

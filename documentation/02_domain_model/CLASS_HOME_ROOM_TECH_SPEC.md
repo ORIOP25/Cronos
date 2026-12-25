@@ -134,7 +134,7 @@ Os tipos próprios evitam que uma aula de Química vá parar a uma sala de Infor
 | `backend/app/services/scheduler_fingerprint_service.py` | `room_type_id` em salas e disciplinas (S3); `home_room_id` em turmas (S8) | S3, S8 |
 | `backend/app/scheduler/infrastructure/occurrences.py` | `room_mismatch` das substituições por id (S3) e com sala da turma (S9) | S3, S9 |
 | `backend/app/services/schedule_service.py` | validação de `specific_room` por id | S3 |
-| `backend/app/scheduler/domain/constraint_policy.py` | `assess_room_eligibility` com `home_room_ids` | S9 |
+| `backend/app/scheduler/domain/room_eligibility.py` | `assess_room_eligibility` com `home_room_ids` | S9 |
 | `backend/app/scheduler/domain/candidate.py`, `serialization.py` | `HomeRoom`, `PlanningSnapshot.home_rooms`, `Assignment.needs_special_room` | S9 |
 | `backend/app/scheduler/domain/home_rooms.py` (novo) | medidas, mudança justificada, chave de escolha de sala | S10 |
 | `backend/app/scheduler/domain/recovery.py` | custo 0 da mudança justificada (T09) | S10 |
@@ -343,7 +343,7 @@ Verificação manual depois do PR 4: dar a uma turma uma sala Normal e a outra u
 ## Source Map
 
 - Dados e API: `backend/app/models.py`, `backend/app/schemas.py`, `backend/app/services/room_type_service.py`, `room_service.py`, `subject_service.py`, `class_service.py`.
-- Motor: `backend/app/scheduler/domain/constraint_policy.py`, `home_rooms.py`, `quality.py`, `recovery.py`; `backend/app/scheduler/infrastructure/snapshot.py`, `room_assignment.py`, `search.py`, `placement_model.py`.
+- Motor: `backend/app/scheduler/domain/room_eligibility.py`, `home_rooms.py`, `quality.py`, `recovery.py`; `backend/app/scheduler/infrastructure/snapshot.py`, `room_assignment.py`, `search.py`, `placement_model.py`.
 - Interface: `frontend/src/pages/Rooms.jsx`, `frontend/src/components/RoomTypesModal.jsx`, `frontend/src/pages/ClassDetails.jsx`, `frontend/src/components/schedules/DraftPanel.jsx`.
 - CSV: `backend/app/services/bulk_import_policy.py`, `backend/app/services/bulk_import_service.py`.
 

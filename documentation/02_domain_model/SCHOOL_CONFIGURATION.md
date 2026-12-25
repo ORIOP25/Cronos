@@ -272,9 +272,17 @@ The **Horas das turmas** tab of `/config` holds the daily and weekly class limit
 - The minimum in each part counts twice against the daily limit, because it applies to the morning and to the afternoon.
 - The pending proposal lists the accepted short days under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
 
-## Regras com datas
+## Regras da escola
 
-The **Regras** page holds the dated rules of the school. Besides absences, day swaps and subjects without lessons, it has **Horas de um professor**, **Dias de aulas de um professor**, **Margem dos cargos** and **Exceção aos blocos**.
+The **Regras** page (`/school-rules`) holds the dated rules of the school. Each rule reads as one sentence: what applies, to whom and when. A rule has a kind, targets, a strength, a status and an author. A rule stores hours of the day or the whole day, not timetable periods. The [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors) describes how the engine applies rules.
+
+The strength is **Obrigatória** or **Preferência**. Only **Sala preferida**, **Equilíbrio entre turmas** and **Prioridade entre turmas** accept **Preferência**; every other kind is always **Obrigatória**. A **Preferência** never forbids a lesson; it guides the choice.
+
+The status is **Ativa**, **Desligada** or **Por confirmar**. Outside its dates, an active rule is **Ainda não começou** or **Terminou**; that state is computed, not saved, and ended rules stay under **Histórico**. A rule that is **Por confirmar** is not applied and appears in a warning.
+
+A rule reaches teachers, classes, subjects, modules, courses, rooms or buildings. Some kinds accept classes as an exception (**Todas exceto estas**). A rule applies always, between two dates, on weekdays, on single dates, or every 15 days from a start date. The form asks only the fields of the chosen kind.
+
+A rule saves how many targets it had (`target_count`). If a target is deleted, the rule has fewer targets than saved and becomes **Por confirmar** until someone saves it again. An archived target stays on the rule, and the preflight warns about it.
 
 - A maximum of hours or days is never exceeded. A minimum is a request: the proposal lists what is missing under **Regras não cumpridas**, and the timetable stays valid.
 - With proportional hours, a week with fewer school days asks only for its share. The preview lists those weeks with the values the server computes.
@@ -286,6 +294,14 @@ The **Regras** page holds the dated rules of the school. Besides absences, day s
 - **Sala obrigatória**, **Sala preferida**, **Sala reservada** and **Sala proibida** apply to teachers, subjects, classes or courses. Preferred rooms have an order. **Exceção de sala** allows other rooms, or a room without computers, on its dates.
 - A room has a number of computers and the courses that prefer it (**Salas**). A subject can require computers (**Disciplinas**).
 - Hours that no allowed room can take stay unplaced with their cause; the timetable stays valid.
+
+## Grupos de alunos
+
+The **Grupos** tab of the **Regras** page (`/school-rules?tab=grupos`) holds student groups. A group has a name, a teacher, a room, a weekly time, lessons per day (1 or 2), optional start and end dates, and one or more member classes. Each member class carries only the number of students in the group, never names; the total must fit the room, and the count of a class must not exceed its size. See the [API Reference](../05_backend_api/API_REFERENCE.md#student-groups) for the fields and limits in [`StudentGroupWrite`](../../backend/app/schemas.py), and the [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors) for how its lessons are placed.
+
+A group may be linked to a subject (**Disciplina ligada**). By default every member class is linked: that class has the subject at the same hour and its group students leave to the group lesson. A class can stay outside the link (**fora da ligação**); the group lesson then falls when that class has no lessons. Saving refuses an impossible group with `409 group_impossible` when a teacher would need to be in two places at once, such as the group teacher teaching a linked class or one teacher teaching two linked classes that are not in a joint lesson group. The form offers **Tirar da ligação** or **Criar outro grupo** as ways out.
+
+**A group should have an end date.** Without `ends_on`, the engine plans the group until the class assignment end date (`assignment_end_date` in [`candidate.py`](../../backend/app/scheduler/domain/candidate.py)): the preferred end date in a full generation, unless every class is authorized past it, and the hard end date in an update. It also gets hours on days on which a class has no other lesson. A group with a deleted member class or an archived resource shows **Por confirmar** and is left out of generation until someone edits and saves it.
 
 ## Cargos e reuniões
 
