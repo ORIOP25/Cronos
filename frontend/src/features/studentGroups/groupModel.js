@@ -84,6 +84,6 @@ export function validateForm(form) {
 
 /** A new form with the same teacher, room, subject and time, for classes set aside. */
 export function followUpForm(form, classes) {
-  const { teacherId, roomId, subjectId, hours, minutes, lessonsPerDay } = form
-  return { ...emptyForm(), teacherId, roomId, subjectId, hours, minutes, lessonsPerDay, classes }
+  const { teacherId, roomId, subjectId, hours, minutes, lessonsPerDay, startsOn, endsOn } = form
+  return { ...emptyForm(), teacherId, roomId, subjectId, hours, minutes, lessonsPerDay, startsOn, endsOn, classes }
 }

@@ -343,7 +343,7 @@ export default function RuleForm({
         <div className="mt-3">
           <FeedbackBanner tone="warning">
             {lostTarget(rule)
-              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Se só valia para uma turma, disciplina ou edifício, pode ter perdido esse limite. Reveja a quem se aplica antes de guardar.`
+              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Se só valia para uma turma, disciplina ou edifício, pode ter perdido esse limite. Reveja a quem se aplica antes de guardar.${rule.kind === 'FIXED_LESSON' ? ' Se a regra tinha um local, o local pode ter sido apagado; nesse caso, apague a regra e crie-a de novo.' : ''}`
               : `A cópia deixa de fora destinatários arquivados: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`}
           </FeedbackBanner>
           <CFormCheck

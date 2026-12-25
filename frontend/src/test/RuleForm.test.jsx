@@ -1304,6 +1304,16 @@ describe('RuleForm fixed lessons and outside activities', () => {
     expect(screen.getByRole('link', { name: /Grelha horária/ })).toHaveAttribute('href', '/config')
   })
 
+  it.each([
+    ['says that the place of a fixed lesson that lost a target may be gone', fixed, true],
+    ['says nothing of a place for another kind of rule', { ...fixed, kind: 'UNAVAILABLE' }, false],
+  ])('%s', (_, rule, said) => {
+    setupApi()
+    renderForm({ rule: { ...rule, target_count: 3 } })
+
+    expect(screen.queryByText(/o local pode ter sido apagado.*apague a regra e crie-a de novo/) !== null).toBe(said)
+  })
+
   it('opens a stored rule in the form that matches its place', () => {
     setupApi()
     renderForm({ rule: { ...fixed, params: { lessons: 2 } } })

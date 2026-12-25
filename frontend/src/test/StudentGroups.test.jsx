@@ -5,6 +5,7 @@ import { resetClerkState, setClerkState } from './setup'
 import { renderWithRouter } from './testUtils'
 import { server } from './msw.setup'
 import SchoolRules from '../pages/SchoolRules'
+import { emptyForm, followUpForm } from '../features/studentGroups/groupModel'
 
 const GROUP = {
   id: 5,
@@ -70,5 +71,13 @@ describe('SchoolRules groups tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Grupos' }))
     expect(await screen.findByRole('button', { name: 'Novo grupo' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Nova regra' })).not.toBeInTheDocument()
+  })
+})
+
+describe('followUpForm', () => {
+  it('keeps the dates of the group for the classes set aside', () => {
+    const form = { ...emptyForm(), name: 'Alemão', startsOn: '2030-09-09', endsOn: '2030-12-20' }
+
+    expect(followUpForm(form, [])).toMatchObject({ name: '', startsOn: '2030-09-09', endsOn: '2030-12-20' })
   })
 })
