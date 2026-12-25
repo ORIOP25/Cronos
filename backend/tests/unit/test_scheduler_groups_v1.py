@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.scheduler.domain.candidate import (
+    LunchRule,
     SchedulingStrategy,
     Unavailability,
     UnavailableResource,
@@ -430,6 +431,40 @@ def test_an_update_keeps_the_group_and_moves_the_published_lesson_it_covers() ->
 
     assert _lessons(planned) == _lessons(first)
     assert _overlapping(planned, candidate, 10) == []
+
+
+@pytest.mark.parametrize("other_hour", [True, False])
+def test_the_group_uses_the_lunch_hour_only_when_nothing_else_is_free(other_hour) -> None:
+    def free(row):
+        day, start = row.school_date.weekday(), row.start_local
+        return (day, start) == (0, TWELVE) or (other_hour and (day, start) == (1, TEN))
+
+    periods = _calendar()
+    marks = tuple(
+        Unavailability(UnavailableResource.TEACHER, 209, row) for row in periods if not free(row)
+    )
+    snapshot, _ = _school(
+        (_unit(1, 10),), unavailable=marks, lunch_rule=LunchRule(TWELVE, time(13), 60)
+    )
+
+    planned = plan_groups(snapshot, (_need((10, ()), minutes=60),), periods)
+
+    assert [row.period.start_local for row in _lessons(planned)] == [
+        TEN if other_hour else TWELVE
+    ] * 3
+
+
+def test_a_group_that_is_not_planned_any_more_keeps_the_lessons_it_already_gave() -> None:
+    snapshot, periods = _school((_unit(1, 10), _unit(2, 11, subject_id=102)))
+    published = _lessons(plan_groups(snapshot, (_need((10, ())),), periods))
+    week = frozenset(ORIGIN + timedelta(days=day) for day in range(7))
+    later = replace(snapshot, protected_dates=week)
+
+    planned = plan_groups(later, (), periods, published=published)
+    candidate = _update(planned, periods)
+
+    assert _lessons(planned) == tuple(row for row in published if row.period.school_date in week)
+    assert _lessons(planned) and _overlapping(planned, candidate, 10) == []
 
 
 def test_the_new_facts_survive_serialization() -> None:
