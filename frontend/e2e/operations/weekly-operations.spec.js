@@ -21,12 +21,15 @@ const isApi = (response, path, method) => new URL(response.url()).pathname === `
 
 // Keep only lessons that end well after now: with lesson logs off, a lesson that has ended counts
 // automatically and leaves the planned state, and the published period can start today.
+// Leave out lessons with a record: on a Friday the only lesson left in the week can be the
+// one that an earlier test reported as an absence.
 const LESSON_MARGIN_MS = 30 * 60 * 1000
 async function firstPublishedWeek(page, horizon) {
   const after = Date.now() + LESSON_MARGIN_MS
   for (let weekStart = horizon.min_week_start; weekStart <= horizon.hard_end_date; weekStart = addDays(weekStart, 7)) {
     const rows = (await apiRequest(page, 'GET', `/schedule/week?week_start=${weekStart}`))
-      .filter((row) => row.scheduler_lesson_id && Date.parse(row.ends_at) > after)
+      .filter((row) => row.scheduler_lesson_id && Date.parse(row.ends_at) > after
+        && !row.lesson_log_status)
     if (rows.length) return { weekStart, rows: [...rows].sort((a, b) => Date.parse(a.ends_at) - Date.parse(b.ends_at)) }
   }
   throw new Error('The published CI schedule has no lessons for the teacher')
