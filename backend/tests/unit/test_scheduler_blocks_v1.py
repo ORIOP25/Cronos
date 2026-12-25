@@ -7,7 +7,7 @@ teaches in both with availability marks in only one.
 from __future__ import annotations
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import time, timedelta
 from itertools import combinations, pairwise
@@ -37,7 +37,11 @@ from app.scheduler.domain.candidate_validation import (
 )
 from app.scheduler.domain.class_day_gaps import class_day_gap_worsened
 from app.scheduler.domain.diagnostics import DiagnosisCode, unplaced_cause_map
-from app.scheduler.domain.priorities import school_priority_weights
+from app.scheduler.domain.priorities import (
+    DEFAULT_LEVELS,
+    PriorityWeights,
+    school_priority_weights,
+)
 from app.scheduler.domain.projection import (
     ModuleRequirement,
     ModuleSlice,
@@ -1156,6 +1160,48 @@ def test_an_update_moves_a_late_lesson_of_the_first_class_of_a_chain() -> None:
     snapshot = _ruled(snapshot, _shapes(snapshot, concentrated=True), (), periods)
 
     assert not _recovery(snapshot, periods).unplaced
+
+
+def test_an_update_that_moves_a_chain_leaves_no_day_with_two_gap_hours() -> None:
+    """The first class loses its two middle lessons of Friday to an earlier day."""
+    snapshot, periods = _school({1: [(SHARED, 4), (OWN, 4)], 3: [(SHARED, 6)]}, None, weeks=1)
+    middle = (680, 750)
+    snapshot = _teacher_only(snapshot, periods, SHARED, lambda row: _starts_at(row) in middle)
+    first, second, own = 100 + SHARED, 300 + SHARED, 100 + OWN
+    published = [
+        *((first, day, minute) for day in (0, 4) for minute in middle),
+        *((second, day, minute) for day in (1, 2, 3) for minute in middle),
+        *((own, 4, minute) for minute in (540, 610, 820, 890)),
+    ]
+    places = Counter()
+    lessons = []
+    for number, (identity, day, minute) in enumerate(published, start=200):
+        period = _at(periods, day, minute)
+        lessons.append(_lesson(identity, period, number=number, position=places[identity]))
+        places[identity] += 1
+    snapshot = replace(snapshot, baseline_lessons=tuple(lessons))
+    snapshot = _ruled(
+        snapshot, _shapes(snapshot, subjects={SHARED}, concentrated=True), (), periods
+    )
+    updated = replace(snapshot, strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+
+    candidate = _valid(
+        updated,
+        construct_recovery(
+            updated,
+            periods,
+            weights=PriorityWeights(dict(DEFAULT_LEVELS)),
+            allow_partial=True,
+            deadline=monotonic() + 120,
+        ),
+    )
+
+    days = defaultdict(list)
+    for lesson in candidate.lessons:
+        if lesson.assignment_id in (first, own):
+            days[lesson.period.school_date].append(_index(lesson))
+    assert not candidate.unplaced
+    assert all(max(row) - min(row) + 1 - len(row) <= 1 for row in days.values()), dict(days)
 
 
 def test_an_update_moves_the_next_class_when_the_earlier_one_would_lose_an_hour() -> None:

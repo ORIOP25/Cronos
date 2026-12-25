@@ -18,6 +18,7 @@ from app.scheduler.domain.candidate import (
     Assignment,
     CandidateSchedule,
     GridSlot,
+    LunchRule,
     ModuleSlice,
     PlanningSnapshot,
     ScheduledLesson,
@@ -574,3 +575,201 @@ def test_a_published_two_gap_day_keeps_its_lessons_in_an_update() -> None:
         if row.period.school_date == TUESDAY
     } == {(1, 9), (2, 11), (3, 13)}
     assert {row.assignment_id for row in result.unplaced} == {4}
+
+
+_WEIGHTS = PriorityWeights(dict(DEFAULT_LEVELS))
+
+
+def _opened_gap_school(*, absent=(), only_the_plan_fits=False):
+    """Published Monday 9 to 13 without a gap; the plan lost the lessons at 10 and 11.
+
+    Assignment 5 (teacher 5) taught both and now has them on Tuesday, where it fits.
+    """
+    hours = (9, 10, 11, 12, 13)
+    periods = _repair_periods(hours)
+    assignments = (
+        _repair_assignment(1, 1, 1, 101),
+        _repair_assignment(2, 1, 2, 102),
+        _repair_assignment(3, 1, 3, 103),
+        Assignment(5, (1,), 5, 5, frozenset({105}), (ModuleRequirement(50, 1, 120),)),
+    )
+    published = (
+        _repair_lesson(1, 1, MONDAY, 9, 101),
+        _repair_lesson(2, 5, MONDAY, 10, 105),
+        _repair_lesson(3, 5, MONDAY, 11, 105, offset=60),
+        _repair_lesson(4, 2, MONDAY, 12, 102),
+        _repair_lesson(5, 3, MONDAY, 13, 103),
+    )
+    unavailable = [
+        Unavailability(UnavailableResource.TEACHER, 5, period)
+        for period in periods
+        if period.school_date == MONDAY and period.start_local.hour in absent
+    ]
+    if only_the_plan_fits:
+        plan_hours = {1: (MONDAY, 9), 2: (MONDAY, 12), 3: (MONDAY, 13)}
+        for teacher, (day, hour) in plan_hours.items():
+            unavailable += _closed(
+                teacher,
+                periods,
+                {p for p in periods if p.school_date == day and p.start_local.hour == hour},
+            )
+        unavailable += _closed(5, periods, {p for p in periods if p.school_date == TUESDAY})
+    snapshot = _repair_snapshot(assignments, None, unavailable, hours=hours, paper=published)
+    plan = CandidateSchedule(
+        (
+            published[0],
+            published[3],
+            published[4],
+            _repair_lesson(6, 5, TUESDAY, 9, 105),
+            _repair_lesson(7, 5, TUESDAY, 10, 105, offset=60),
+        )
+    )
+    return snapshot, periods, plan
+
+
+def test_a_gap_the_plan_opened_is_closed_with_a_lesson_of_another_day() -> None:
+    snapshot, periods, candidate = _opened_gap_school()
+    assert _class_day_gap(snapshot, candidate, 1, MONDAY) == 120
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert _class_day_gap(snapshot, result, 1, MONDAY) <= 60
+    assert not result.unplaced
+    assert len(_positions(candidate) - _positions(result)) == 1
+
+
+def test_a_gap_of_an_absence_waits_for_a_substitution() -> None:
+    snapshot, periods, candidate = _opened_gap_school(absent=(10, 11))
+
+    assert repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS) is candidate
+
+
+def test_no_lesson_is_left_out_to_close_a_gap() -> None:
+    snapshot, periods, candidate = _opened_gap_school(only_the_plan_fits=True)
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    assert result is candidate
+
+
+def test_a_move_inside_the_day_does_not_open_two_gap_hours() -> None:
+    """The afternoon needs a second hour: the 9:00 lesson moves, not the one at 10:00."""
+    hours = (9, 10, 11, 12, 13, 14, 15)
+    taught = {1: 9, 2: 10, 3: 12, 4: 14}
+    periods = _repair_periods(hours)
+    open_hours = {1: {9, 15}, 2: {10, 15}, 3: {12}, 4: {14}}
+    snapshot = _repair_snapshot(
+        tuple(_repair_assignment(row, 1, row, 100 + row) for row in taught),
+        ClassHourRules(short_day=ShortDay(180, 120, 180), lunch_turns=((None, ((780, 840),)),)),
+        tuple(
+            mark
+            for teacher, allowed in open_hours.items()
+            for mark in _closed(
+                teacher,
+                periods,
+                {p for p in periods if p.school_date == MONDAY and p.start_local.hour in allowed},
+            )
+        ),
+        hours=hours,
+    )
+    snapshot = replace(snapshot, lunch_rule=LunchRule(time(13), time(14), 60))
+    candidate = CandidateSchedule(
+        tuple(_repair_lesson(row, row, MONDAY, hour, 100 + row) for row, hour in taught.items())
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert _class_day_gap(snapshot, result, 1, MONDAY) == 60
+
+
+@pytest.mark.parametrize(("other_hour", "closes"), [(12, True), (14, False)])
+def test_a_joint_lesson_closes_a_gap_only_when_every_class_accepts_it(other_hour, closes) -> None:
+    """The joint lesson of Tuesday fits class 1's Monday; class 2 has its own Monday."""
+    hours = (9, 10, 11, 12, 13, 14)
+    periods = _repair_periods(hours)
+    joint = Assignment(5, (1, 2), 5, 5, frozenset({105}), (ModuleRequirement(50, 1, 60),))
+    fixed = {1: (1, 9), 2: (1, 12), 3: (1, 13), 4: (2, other_hour)}
+    assignments = (
+        *(
+            _repair_assignment(row, class_id, row, 100 + row)
+            for row, (class_id, _) in fixed.items()
+        ),
+        joint,
+    )
+    unavailable = tuple(
+        mark
+        for teacher, (_class_id, hour) in fixed.items()
+        for mark in _closed(
+            teacher,
+            periods,
+            {p for p in periods if p.school_date == MONDAY and p.start_local.hour == hour},
+        )
+    )
+    snapshot = _repair_snapshot(assignments, None, unavailable, hours=hours)
+    lessons = tuple(
+        _repair_lesson(row, row, MONDAY, hour, 100 + row) for row, (_, hour) in fixed.items()
+    )
+    candidate = CandidateSchedule((*lessons, _repair_lesson(5, 5, TUESDAY, 9, 105)))
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert (result is not candidate) == closes
+    for class_id in (1, 2):
+        gap = _class_day_gap(snapshot, result, class_id, MONDAY)
+        assert gap <= 60 or (class_id == 1 and not closes)
+
+
+def test_a_whole_morning_moves_when_one_lesson_would_leave_it_too_short() -> None:
+    """9:00 and 12:00 stand around the gap: neither may stay alone before lunch."""
+    hours = (9, 10, 11, 12, 13, 14, 15)
+    periods = _repair_periods(hours)
+    monday = {1: 9, 2: 12, 3: 14, 4: 15}
+    tuesday = {1: 9, 2: 12}
+    assignments = (
+        *(_repair_assignment(row, 1, row, 100 + row) for row in monday),
+        Assignment(5, (1,), 5, 5, frozenset({105}), (ModuleRequirement(50, 1, 120),)),
+    )
+    open_hours = {
+        **{
+            row: {(MONDAY, monday[row]), *([(TUESDAY, tuesday[row])] if row in tuesday else [])}
+            for row in monday
+        },
+        5: {(TUESDAY, 10), (TUESDAY, 11)},
+    }
+    unavailable = tuple(
+        mark
+        for teacher, allowed in open_hours.items()
+        for mark in _closed(
+            teacher,
+            periods,
+            {p for p in periods if (p.school_date, p.start_local.hour) in allowed},
+        )
+    )
+    snapshot = replace(
+        _repair_snapshot(
+            assignments, ClassHourRules(short_day=ShortDay(120, 120, 180)), unavailable, hours=hours
+        ),
+        lunch_rule=LunchRule(time(13), time(14), 60),
+    )
+    candidate = CandidateSchedule(
+        (
+            *(_repair_lesson(row, row, MONDAY, hour, 100 + row) for row, hour in monday.items()),
+            _repair_lesson(5, 5, TUESDAY, 10, 105),
+            _repair_lesson(6, 5, TUESDAY, 11, 105, offset=60),
+        )
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert {
+        (row.assignment_id, row.period.start_local.hour)
+        for row in result.lessons
+        if row.period.school_date == MONDAY
+    } == {(3, 14), (4, 15)}
