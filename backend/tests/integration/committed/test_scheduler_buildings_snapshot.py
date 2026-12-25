@@ -512,7 +512,7 @@ async def test_w15_operational_reservation_and_history_are_busy_in_every_buildin
     assert {row.period.building_id for row in snapshot.unavailable} == {None}
 
 
-async def test_teacher_constraints_and_meetings_are_busy_in_every_building(db_session):
+async def test_teacher_rule_and_meetings_are_busy_in_every_building(db_session):
     seed = await seed_generatable_school(
         db_session,
         clerk_user_id="s19-facts-admin",
@@ -528,29 +528,36 @@ async def test_teacher_constraints_and_meetings_are_busy_in_every_building(db_se
         sede.id,
         [(0, time(8, 30), time(9, 30)), (1, time(8, 30), time(9, 30))],
     )
-    polo_slot = await db_session.scalar(
-        select(models.Timeslot)
-        .join(models.GridVersion, models.GridVersion.id == models.Timeslot.grid_version_id)
-        .where(
-            models.Timeslot.organization_id == seed.organization.id,
-            models.GridVersion.building_id == polo.id,
-        )
-    )
-    assert polo_slot is not None
     teacher_id = seed.assignment.teacher_id
     db_session.add_all(
         (
-            models.Constraint(
+            models.SchoolRule(
                 organization_id=seed.organization.id,
-                rule_type=models.ConstraintType.teacher_unavailable,
-                teacher_id=teacher_id,
-                timeslot_id=polo_slot.id,
+                kind="UNAVAILABLE",
+                strength="HARD",
+                target_count=1,
+                weekdays=[0],
+                start_time=time(9),
+                end_time=time(10),
+                targets=[
+                    models.SchoolRuleTarget(
+                        organization_id=seed.organization.id,
+                        teacher_id=teacher_id,
+                    )
+                ],
             ),
-            models.Constraint(
+            models.SchoolRule(
                 organization_id=seed.organization.id,
-                rule_type=models.ConstraintType.teacher_unavailable,
-                teacher_id=teacher_id,
-                day_of_week=1,
+                kind="UNAVAILABLE",
+                strength="HARD",
+                target_count=1,
+                weekdays=[1],
+                targets=[
+                    models.SchoolRuleTarget(
+                        organization_id=seed.organization.id,
+                        teacher_id=teacher_id,
+                    )
+                ],
             ),
         )
     )

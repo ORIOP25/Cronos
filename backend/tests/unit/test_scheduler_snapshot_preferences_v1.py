@@ -96,19 +96,6 @@ def test_lessons_marks_cover_the_preferred_blocks_and_the_others_are_soft():
     assert {row.period for row in soft} == {periods[1], periods[2]}
 
 
-def test_extra_preferred_timeslots_feed_the_preferred_rule():
-    periods = (period(0), period(1), period(2))
-    calendar = _calendar(periods, SIGNATURES)
-
-    hard, soft, _ = _preference_unavailability(
-        UnavailableResource.TEACHER, [], calendar, submitted={}, extra_preferred=[(3, 10)]
-    )
-
-    assert hard == []
-    assert {row.period for row in soft} == {periods[1], periods[2]}
-    assert all(row.resource_type is UnavailableResource.TEACHER for row in soft)
-
-
 def test_an_unknown_timeslot_is_ignored():
     periods = (period(0),)
     calendar = _calendar(periods, SIGNATURES)

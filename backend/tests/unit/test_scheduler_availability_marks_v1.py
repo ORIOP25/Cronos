@@ -117,34 +117,6 @@ def test_adicionais_and_cargos_are_soft_and_aulas_weighs_nothing():
     assert {row.period for row in soft} == {periods[1], periods[2]}
 
 
-def test_extra_preferred_still_softens_a_teacher_that_did_not_submit():
-    periods = (period(0), period(1), period(2))
-    calendar = _calendar(periods, SIGNATURES)
-
-    hard, soft, _ = _preference_unavailability(
-        TEACHER, [], calendar, submitted={}, extra_preferred=[(1, 10)]
-    )
-
-    assert hard == []
-    assert {row.period for row in soft} == {periods[1], periods[2]}
-
-
-def test_extra_preferred_adds_to_the_aulas_coverage_of_a_submitted_teacher():
-    periods = (period(0), period(1), period(2))
-    calendar = _calendar(periods, SIGNATURES)
-
-    hard, soft, _ = _preference_unavailability(
-        TEACHER,
-        _rows((10, AULAS), (11, AULAS), (12, ADICIONAIS)),
-        calendar,
-        submitted={1: None},
-        extra_preferred=[(1, 11)],
-    )
-
-    assert hard == []
-    assert {row.period for row in soft} == {periods[2]}
-
-
 # --- Alternation (W07): Mondays from 4 January 2027, Easter week 29 March off ---
 
 ALTERNATION_START = date(2027, 1, 4)
@@ -649,7 +621,6 @@ def test_f3_r33_the_converted_marks_produce_the_same_candidate_digest_as_the_fou
         [(resource, timeslot, score, FIRST_WEEK) for resource, timeslot, score in new_teacher_rows],
         calendar,
         submitted={1: None},
-        extra_preferred=extra_preferred,
     )
     new_class_hard, new_class_soft, _ = _preference_unavailability(
         CLASS,

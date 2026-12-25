@@ -44,18 +44,6 @@ const PREVIEW = {
       teachers: [{ teacher_id: 5, score: 0 }],
     },
   ],
-  affected_constraints: [
-    {
-      constraint_id: 21,
-      current_timeslot_id: 12,
-      rule_type: 'CLASS_DAY_OFF',
-      rule_payload: { class_id: 1 },
-      proposed: null,
-      match: 'REMOVED',
-      ambiguous: false,
-      requires_decision: true,
-    },
-  ],
   lessons_without_closure: [],
   minutes_completed: 1000,
   minutes_protected: 300,
@@ -214,8 +202,6 @@ describe('SchoolConfig grid changes', () => {
 
     const availability = screen.getByText('Segunda 08:30-09:20').closest('fieldset')
     fireEvent.click(within(availability).getByLabelText('Copiar'))
-    const constraint = screen.getByText('Regra de dia sem aulas').closest('fieldset')
-    fireEvent.click(within(constraint).getByLabelText('Descartar'))
 
     await waitFor(() => expect(propose).toBeEnabled())
     fireEvent.click(propose)
@@ -228,7 +214,6 @@ describe('SchoolConfig grid changes', () => {
       fingerprint: PREVIEW.fingerprint,
       decisions: [
         { current_timeslot_id: 11, action: 'COPY' },
-        { current_timeslot_id: 12, action: 'DISCARD' },
       ],
     }))
 
@@ -244,7 +229,6 @@ describe('SchoolConfig grid changes', () => {
       if (url === '/school/grid-changes/preview') {
         return Promise.resolve({
           ...PREVIEW,
-          affected_constraints: [],
           affected_availabilities: [
             {
               current_timeslot_id: 11,
@@ -287,7 +271,6 @@ describe('SchoolConfig grid changes', () => {
         return Promise.resolve({
           ...PREVIEW,
           affected_availabilities: [],
-          affected_constraints: [],
           can_propose: false,
           blockers: ['Existem aulas passadas sem decisão final.'],
         })
@@ -328,10 +311,8 @@ describe('SchoolConfig grid changes', () => {
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
     await screen.findByText(/primeira data editável/i)
 
-    for (const legend of ['Segunda 08:30-09:20', 'Regra de dia sem aulas']) {
-      const target = screen.getByText(legend).closest('fieldset')
-      fireEvent.click(within(target).getByLabelText('Copiar'))
-    }
+    const target = screen.getByText('Segunda 08:30-09:20').closest('fieldset')
+    fireEvent.click(within(target).getByLabelText('Copiar'))
     const propose = screen.getByRole('button', { name: /propor alteração/i })
     expect(propose).toBeEnabled()
     fireEvent.click(propose)

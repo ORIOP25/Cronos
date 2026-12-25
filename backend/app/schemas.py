@@ -23,7 +23,6 @@ from .core.subject_blocks import BlockRuleError, block_error_code
 from .models import (
     CalendarEventSource,
     CalendarEventType,
-    ConstraintType,
     LessonLogStatus,
     LessonOccurrenceStatus,
     OrganizationFoundationStatus,
@@ -1250,124 +1249,7 @@ class TimeslotRead(TimeslotBase):
 # - Professor: Quem leciona? (ex: Prof. Silva) [VALIDADO: deve ter competência]
 
 
-# --- CONSTRAINT (REGRA) ---
-class SupportedConstraintType(StrEnum):
-    specific_room = "specific_room"
-    lock_time = "lock_time"
-    teacher_unavailable = "teacher_unavailable"
-    teacher_preferred = "teacher_preferred"
-
-
 StrictPositiveInt = Annotated[int, Field(strict=True, gt=0)]
-ConstraintDate = date
-
-
-class _ConstraintPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SpecificRoomPayload(_ConstraintPayload):
-    class_id: StrictPositiveInt
-    subject_id: StrictPositiveInt
-    room_id: StrictPositiveInt
-
-
-class LockTimePayload(_ConstraintPayload):
-    class_id: StrictPositiveInt
-    subject_id: StrictPositiveInt
-    timeslot_id: StrictPositiveInt
-
-
-class TeacherPreferredPayload(_ConstraintPayload):
-    teacher_id: StrictPositiveInt
-    timeslot_id: StrictPositiveInt
-
-
-class TeacherUnavailablePayload(_ConstraintPayload):
-    teacher_id: StrictPositiveInt
-    timeslot_id: StrictPositiveInt | None = None
-    day_of_week: Annotated[int, Field(strict=True, ge=0, le=6)] | None = None
-    date: ConstraintDate | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def validate_selector_shape(cls, value):
-        if not isinstance(value, dict):
-            return value
-        selector_keys = set(value) - {"teacher_id"}
-        if selector_keys not in (
-            {"timeslot_id"},
-            {"day_of_week"},
-            {"date"},
-            {"date", "timeslot_id"},
-        ):
-            raise ValueError("teacher_unavailable requires exactly one canonical selector form")
-        date_value = value.get("date")
-        if date_value is not None and (
-            not isinstance(date_value, (str, date))
-            or isinstance(date_value, datetime)
-            or (isinstance(date_value, str) and "T" in date_value)
-        ):
-            raise ValueError("date must be an ISO date, not a datetime")
-        return value
-
-
-class _ConstraintWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SpecificRoomConstraintCreate(_ConstraintWrite):
-    rule_type: Literal[SupportedConstraintType.specific_room]
-    rule_payload: SpecificRoomPayload
-
-
-class LockTimeConstraintCreate(_ConstraintWrite):
-    rule_type: Literal[SupportedConstraintType.lock_time]
-    rule_payload: LockTimePayload
-
-
-class TeacherUnavailableConstraintCreate(_ConstraintWrite):
-    rule_type: Literal[SupportedConstraintType.teacher_unavailable]
-    rule_payload: TeacherUnavailablePayload
-
-
-class TeacherPreferredConstraintCreate(_ConstraintWrite):
-    rule_type: Literal[SupportedConstraintType.teacher_preferred]
-    rule_payload: TeacherPreferredPayload
-
-
-ConstraintCreate = Annotated[
-    SpecificRoomConstraintCreate
-    | LockTimeConstraintCreate
-    | TeacherUnavailableConstraintCreate
-    | TeacherPreferredConstraintCreate,
-    Field(discriminator="rule_type"),
-]
-
-
-class ConstraintBase(BaseModel):
-    rule_type: ConstraintType
-    rule_payload: Any  # Flexível para aceitar JSON complexo
-
-
-class ConstraintRead(ConstraintBase):
-    id: int
-    organization_id: int
-    generation_compatible: bool = True
-    validation_errors: list[str] = Field(default_factory=list)
-    model_config = model_config
-
-    @model_validator(mode="after")
-    def derive_generation_compatibility(self):
-        from app.scheduler.domain.constraint_policy import SchoolConstraintPolicy
-
-        result = SchoolConstraintPolicy.parse(
-            [{"id": self.id, "rule_type": self.rule_type, "rule_payload": self.rule_payload}]
-        )
-        errors = [row.message for row in result.configuration_violations]
-        self.generation_compatible = not errors
-        self.validation_errors = errors
-        return self
 
 
 # --- Disponibilidade ---
@@ -2278,20 +2160,6 @@ class GridChangeAffectedAvailability(BaseModel):
     classes: list[dict] = Field(default_factory=list)
 
 
-class GridChangeAffectedConstraint(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    constraint_id: int
-    current_timeslot_id: int
-    rule_type: str
-    rule_payload: dict
-    proposed: GridChangeTimeslotRef | None = None
-    proposed_timeslot_id: int | None = None
-    match: Literal["EXACT", "MOVED", "REMOVED"]
-    ambiguous: bool = False
-    requires_decision: bool
-
-
 class GridChangePendingLesson(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2309,7 +2177,6 @@ class GridChangePreviewResponse(BaseModel):
     proposed_configuration: dict
     daily: list[GridChangeDailyDifference]
     affected_availabilities: list[GridChangeAffectedAvailability]
-    affected_constraints: list[GridChangeAffectedConstraint]
     lessons_without_closure: list[GridChangePendingLesson]
     minutes_completed: int
     minutes_protected: int

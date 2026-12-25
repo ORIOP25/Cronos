@@ -80,7 +80,7 @@ Saving changed priorities invalidates a pending proposal. Saving identical value
 - Foundation status is `NOT_STARTED`, `IN_PROGRESS`, or `COMPLETED`.
 - A `class_availability` row stores Aulas or Adicionais; see [Class Availability](#class-availability).
 - Saving class availability replaces the class grid in the version visible on `on_date`.
-- Grid regeneration and grid changes copy class rows by block signature, like teacher rows.
+- Grid regeneration and grid changes copy class rows by block signature, like teacher rows. A school rule keeps hours, not periods, so a grid change asks nothing about rules.
 
 ## States and Transitions
 

@@ -48,7 +48,7 @@ Coverage policy:
 
 - Whole-application backend coverage is at least `70%` in the full run.
 - `backend/tests/critical_manifest.json` owns the critical coverage sources and thresholds.
-- `app/scheduler/domain/constraint_policy.py` stays at `100%` and `app/scheduler/domain/candidate_validation.py` at `90%`.
+- `app/scheduler/domain/room_eligibility.py` stays at `100%` and `app/scheduler/domain/candidate_validation.py` at `90%`.
 - The suites must report zero skipped tests.
 
 ## Source Map

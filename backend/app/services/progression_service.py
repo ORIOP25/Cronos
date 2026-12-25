@@ -14,7 +14,6 @@ from app import models, schemas
 from app.scheduler.domain.calendar import grid_dates, normalize_period
 from app.scheduler.domain.candidate import UnavailableResource, building_of_class_on
 from app.scheduler.domain.class_curriculum import ClassModule
-from app.scheduler.domain.constraint_policy import SchoolConstraintPolicy
 from app.scheduler.domain.progression import (
     ClassInput,
     ClassProgress,
@@ -91,10 +90,6 @@ async def get_progression(
     )
     teacher_impossible = await blank_slots_by_resource(
         db, organization_id, resource="teacher", timeslot_ids=slot_ids
-    )
-    teacher_impossible = _merge_teacher_unavailability(
-        teacher_impossible,
-        await _teacher_unavailable_timeslots(db, organization_id),
     )
     teachers = await _load_teachers(db, organization_id)
     classes = await _load_classes(db, organization_id, year_start)
@@ -321,31 +316,6 @@ def _swapped_impossible(day_slots, day: date, source: date, weekly: frozenset[in
         for row in day_slots[day.weekday()]
         if marks.get((row.start_time, row.end_time), True)
     )
-
-
-async def _teacher_unavailable_timeslots(
-    db: AsyncSession, organization_id: int
-) -> frozenset[tuple[int, int]]:
-    """Read hard teacher unavailability without the generation configuration checks."""
-    rows = (
-        await db.scalars(
-            select(models.Constraint).where(models.Constraint.organization_id == organization_id)
-        )
-    ).all()
-    parsed = SchoolConstraintPolicy.parse(rows)
-    if not parsed.is_valid or parsed.policy is None:
-        return frozenset()
-    return parsed.policy.teacher_unavailable_timeslots
-
-
-def _merge_teacher_unavailability(
-    base: dict[int, frozenset[int]],
-    pairs,
-) -> dict[int, frozenset[int]]:
-    merged = {teacher_id: set(slots) for teacher_id, slots in base.items()}
-    for teacher_id, timeslot_id in pairs:
-        merged.setdefault(teacher_id, set()).add(timeslot_id)
-    return {teacher_id: frozenset(slots) for teacher_id, slots in merged.items()}
 
 
 async def _load_slots(

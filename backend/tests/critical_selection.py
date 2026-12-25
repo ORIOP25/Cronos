@@ -32,8 +32,6 @@ import sys
 # Critical unit tests. They run without a database and keep the loopback-only
 # socket policy. The guard test ships with the selection so CI enforces it.
 UNIT_PATHS: tuple[str, ...] = (
-    "tests/unit/test_scheduler_constraint_policy.py",
-    "tests/unit/test_constraint_schemas.py",
     "tests/unit/test_scheduler_room_eligibility.py",
     "tests/unit/test_scheduler_candidate_validation.py",
     "tests/unit/test_scheduler_partial_validation_v1.py",
@@ -105,7 +103,7 @@ CRITICAL_SOURCES: tuple[str, ...] = (
     "app/middleware/request_body_limit.py",
     "app/scheduler/domain/candidate.py",
     "app/scheduler/domain/candidate_validation.py",
-    "app/scheduler/domain/constraint_policy.py",
+    "app/scheduler/domain/room_eligibility.py",
     "app/scheduler/domain/debt.py",
     "app/scheduler/domain/demand.py",
     "app/scheduler/domain/lesson_time.py",
@@ -119,7 +117,7 @@ CRITICAL_COVERAGE_MIN = 80
 
 # Exact source policies that stay stricter than the critical aggregate.
 PROTECTED_INCLUDES: tuple[tuple[str, int], ...] = (
-    ("app/scheduler/domain/constraint_policy.py", 100),
+    ("app/scheduler/domain/room_eligibility.py", 100),
     ("app/scheduler/domain/candidate_validation.py", 90),
 )
 

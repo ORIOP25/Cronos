@@ -84,7 +84,7 @@ The implementation lives in `backend/app/scheduler/`.
 | :--- | :--- |
 | Composition | `composition.py`: `generate_schedule` and `repair_published_schedule` |
 | Application | `contracts.py`, `generation.py`, `recovery.py`, `publishing.py`: use cases, ports, and result contracts |
-| Domain input | `candidate.py`, `calendar.py`, `capacity.py`, `constraint_policy.py`, `grid_versions.py`, `lesson_time.py` |
+| Domain input | `candidate.py`, `calendar.py`, `capacity.py`, `grid_versions.py`, `lesson_time.py`, `room_eligibility.py` |
 | Domain accounting | `demand.py`, `debt.py`, `projection.py`: execution, debt, and modular projection |
 | Domain verification | `candidate_validation.py`, `diagnostics.py`, `oracle.py`: validation, capacity evidence, and tiny-instance test oracle |
 | Domain policy | `quality.py`, `recovery.py`, `eligibility.py`, `results.py`, `stop.py`, `timetable.py` |
@@ -276,7 +276,7 @@ A teacher whose presence rule dispenses the lunch break is exempt from the lunch
 
 ### Class home room eligibility
 
-The eligible rooms `K[a]` of an assignment are the rooms of the subject's type that seat the unit's students (the sum for a joint unit). A Normal subject also takes the home rooms of the unit's classes that seat the unit, whatever their type. A `specific_room` restriction then cuts the set. `assess_room_eligibility` in `constraint_policy.py` decides this for the snapshot, the preflight and the joint preflight.
+The eligible rooms `K[a]` of an assignment are the rooms of the subject's type that seat the unit's students (the sum for a joint unit). A Normal subject also takes the home rooms of the unit's classes that seat the unit, whatever their type. The room rules of the school then cut the set in `rule_translation.py`. `assess_room_eligibility` in `room_eligibility.py` decides this for the snapshot, the preflight and the joint preflight.
 
 - `PlanningSnapshot.home_rooms` lists `(class_id, room_id)` pairs only for home rooms that are active and seat their class. A class grown above its home room has no pair in the list.
 - `Assignment.needs_special_room` is true when the subject's type is not Normal.

@@ -35,7 +35,7 @@ test('a file that no rule knows runs everything and names the file', () => {
 })
 
 test('a scheduler engine change runs the backend and the runtime proof, not the browser', () => {
-  const plan = planFor({ changedPaths: ['backend/app/scheduler/domain/constraint_policy.py'] })
+  const plan = planFor({ changedPaths: ['backend/app/scheduler/domain/room_eligibility.py'] })
   assert.equal(plan.backend, true)
   assert.equal(plan.runtime, true)
   assert.equal(plan.frontend, false)

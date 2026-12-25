@@ -232,7 +232,6 @@ async def delete_room(
     await class_service.clear_home_room(
         db, organization_id, room_id, changed_by_membership_id=changed_by_membership_id
     )
-    await resource_removal.remove_room_configuration(db, organization_id, room_id)
     room.course_links = []
 
     if effect == "hard_delete":

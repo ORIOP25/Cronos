@@ -45,7 +45,7 @@ The fast required gate runs the critical selection, not the full corpus.
 
 The manifest declares two groups. The `unit` group runs with two workers and the loopback-only socket policy. The `db` group runs with four workers against the real PostgreSQL/Redis stack and the Alembic schema (CI provides the services). The manifest owns the file list and node IDs; do not copy counts into documents.
 
-The critical coverage gate requires 80 percent over the sources declared in the manifest; `constraint_policy.py` stays at 100 and `candidate_validation.py` at 90. The runner parser requires a non-empty, unique, in-scope selection and the exact 100 and 90 protected policies. Each group writes its own coverage file; the runner combines them and fails on any empty group, missing JUnit or skipped test.
+The critical coverage gate requires 80 percent over the sources declared in the manifest; `room_eligibility.py` stays at 100 and `candidate_validation.py` at 90. The runner parser requires a non-empty, unique, in-scope selection and the exact 100 and 90 protected policies. Each group writes its own coverage file; the runner combines them and fails on any empty group, missing JUnit or skipped test.
 
 The full corpus is deselected, never deleted. The optional full run keeps the whole-application coverage default of 70 percent and the structural suite table.
 
@@ -183,7 +183,7 @@ Automatic analysis does not import coverage reports. CI coverage gates remain au
 
 | Selection | Backend | Frontend | Coverage |
 | :--- | :--- | :--- | :--- |
-| Critical (required in CI) | the `unit` and `db` groups of `critical_manifest.json` | the files in `criticalSelection.js` (`vitest run --mode critical`) | declared backend sources at 80 percent, `constraint_policy.py` at 100 and `candidate_validation.py` at 90; frontend critical sources at 45/40/35/45 |
+| Critical (required in CI) | the `unit` and `db` groups of `critical_manifest.json` | the files in `criticalSelection.js` (`vitest run --mode critical`) | declared backend sources at 80 percent, `room_eligibility.py` at 100 and `candidate_validation.py` at 90; frontend critical sources at 45/40/35/45 |
 | Full (nightly `full-backend` and `full-frontend`) | whole unit, integration and contract corpus | `vitest run` | whole application: 70 percent backend, 45/40/35/45 frontend |
 
 The full corpus is deselected from the pull request gates, never deleted. The nightly run executes it; locally, use `node scripts/test.mjs all --scope all` or `npm run verify`.

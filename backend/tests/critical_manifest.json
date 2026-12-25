@@ -3,8 +3,6 @@
     {
       "name": "unit",
       "paths": [
-        "tests/unit/test_scheduler_constraint_policy.py",
-        "tests/unit/test_constraint_schemas.py",
         "tests/unit/test_scheduler_room_eligibility.py",
         "tests/unit/test_scheduler_candidate_validation.py",
         "tests/unit/test_scheduler_partial_validation_v1.py",
@@ -78,7 +76,7 @@
       "app/middleware/request_body_limit.py",
       "app/scheduler/domain/candidate.py",
       "app/scheduler/domain/candidate_validation.py",
-      "app/scheduler/domain/constraint_policy.py",
+      "app/scheduler/domain/room_eligibility.py",
       "app/scheduler/domain/debt.py",
       "app/scheduler/domain/demand.py",
       "app/scheduler/domain/lesson_time.py",
@@ -89,7 +87,7 @@
     ],
     "includes": [
       {
-        "path": "app/scheduler/domain/constraint_policy.py",
+        "path": "app/scheduler/domain/room_eligibility.py",
         "fail_under": 100
       },
       {

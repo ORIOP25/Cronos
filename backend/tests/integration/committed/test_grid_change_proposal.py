@@ -119,14 +119,19 @@ async def test_proposal_creates_pending_version_and_pinned_v1_job(db_session):
             score=2,
         )
     )
-    db_session.add(
-        models.Constraint(
-            organization_id=seed.organization.id,
-            rule_type=models.ConstraintType.teacher_preferred,
-            teacher_id=teacher.id,
-            timeslot_id=first_block.id,
-        )
+    rule = models.SchoolRule(
+        organization_id=seed.organization.id,
+        kind="UNAVAILABLE",
+        strength="HARD",
+        target_count=1,
+        targets=[
+            models.SchoolRuleTarget(
+                organization_id=seed.organization.id,
+                teacher_id=teacher.id,
+            )
+        ],
     )
+    db_session.add(rule)
     await db_session.flush()
 
     payload = _bulk(break_overrides=[{"after_slot": 2, "duration_minutes": 5}])
@@ -176,14 +181,19 @@ async def test_proposal_creates_pending_version_and_pinned_v1_job(db_session):
     ).all()
     # The copied Aulas mark stays on its block; uncopied new blocks get W25 Adicionais.
     assert sorted(row.score for row in copied_availability) == [0] * (len(blocks) - 1) + [2]
-    copied_constraint = await db_session.scalar(
-        select(models.Constraint).where(
-            models.Constraint.organization_id == seed.organization.id,
-            models.Constraint.timeslot_id.in_({block.id for block in blocks}),
-        )
+    unchanged_rule = await db_session.scalar(
+        select(models.SchoolRule).where(models.SchoolRule.id == rule.id)
     )
-    assert copied_constraint is not None
-    assert copied_constraint.rule_type == models.ConstraintType.teacher_preferred
+    assert unchanged_rule is not None
+    assert unchanged_rule.kind == "UNAVAILABLE"
+    assert (
+        await db_session.scalar(
+            select(models.SchoolRuleTarget.teacher_id).where(
+                models.SchoolRuleTarget.rule_id == rule.id
+            )
+        )
+        == teacher.id
+    )
 
 
 async def test_proposal_requires_decisions_for_moved_associations(db_session):
@@ -645,45 +655,6 @@ async def test_regeneration_of_a_published_timetable_returns_its_own_conflict_co
         "Não é possível regenerar a grelha enquanto existirem horários, rascunhos "
         "ou registos operacionais. Se pretende apagar esses dados, use “Período "
         "Letivo > Recomeçar Ano Letivo” e confirme a operação antes de tentar novamente."
-    )
-
-
-async def test_regeneration_blocked_by_slot_rules_returns_its_own_conflict_code(
-    async_client, db_session, clerk_admin_headers
-):
-    organization = await _seed_v1_configuration_for_admin_org(db_session)
-    slot = await db_session.scalar(
-        select(models.Timeslot).where(models.Timeslot.organization_id == organization.id)
-    )
-    class_ = await db_session.scalar(
-        select(models.Class).where(models.Class.organization_id == organization.id)
-    )
-    subject = await db_session.scalar(
-        select(models.Subject).where(models.Subject.organization_id == organization.id)
-    )
-    db_session.add(
-        models.Constraint(
-            organization_id=organization.id,
-            rule_type=models.ConstraintType.lock_time,
-            class_id=class_.id,
-            subject_id=subject.id,
-            timeslot_id=slot.id,
-        )
-    )
-    await db_session.commit()
-
-    response = await async_client.post(
-        f"{API}/school/grid-settings/regenerate",
-        json=REGENERATE_BODY,
-        headers=clerk_admin_headers,
-    )
-
-    assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert detail["code"] == "grid_slot_rules_blocked"
-    assert detail["message"] == (
-        "Existem regras associadas aos blocos horários atuais. Remova ou recrie "
-        "essas regras antes de substituir a grelha."
     )
 
 

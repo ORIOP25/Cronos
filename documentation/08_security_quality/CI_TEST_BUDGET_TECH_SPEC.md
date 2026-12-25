@@ -225,7 +225,7 @@ Os jobs reutilizam os passos de `ci.yml` (serviços, credenciais efémeras, stac
 | R02 | Seleção | `["frontend/src/pages/Timesheets.jsx"]` | `frontend == true`, `backend == false`, `browserSpecs` == specs de `operacoes` + `e2e/smoke/real-stack.spec.js` | `scripts/test-plan.test.mjs` |
 | R03 | Partilhado | `["frontend/src/apiClient.js"]` | `browserSpecs == "all"` e os quatro jobs `true` | `scripts/test-plan.test.mjs` |
 | R04 | Desconhecido | `["frontend/src/novapasta/x.jsx"]` | plano completo, `reason` nomeia o ficheiro | `scripts/test-plan.test.mjs` |
-| R05 | Motor | `["backend/app/scheduler/domain/constraint_policy.py"]` | `backend == true`, `runtime == true`, `browser == false` | `scripts/test-plan.test.mjs` |
+| R05 | Motor | `["backend/app/scheduler/domain/room_eligibility.py"]` | `backend == true`, `runtime == true`, `browser == false` | `scripts/test-plan.test.mjs` |
 | R06 | Várias áreas | `["frontend/src/pages/Dashboard.jsx", "backend/app/services/timesheet_service.py"]` | specs de `dashboard` e de `operacoes` + smoke, sem repetidos; `backend` e `frontend` `true` | `scripts/test-plan.test.mjs` |
 | R07 | Noturna vermelha | R01 com `nightlyGreen = false` | plano completo | `scripts/test-plan.test.mjs` |
 | R08 | Spec órfão | cada ficheiro de `frontend/e2e/**/*.spec.js` | pertence a uma área ou à lista "só à noite"; o teste nomeia os órfãos | `scripts/test-plan.test.mjs` |

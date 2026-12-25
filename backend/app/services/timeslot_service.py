@@ -172,17 +172,6 @@ async def _protected_dependency_counts(
             models.LessonOccurrence.planned_timeslot_id.in_(current_slot_ids),
         ),
     }
-    constraints = list(
-        await db.scalars(
-            select(models.Constraint).where(models.Constraint.organization_id == organization_id)
-        )
-    )
-    counts["slot_rules"] = sum(
-        1
-        for constraint in constraints
-        if isinstance(constraint.rule_payload, dict)
-        and constraint.rule_payload.get("timeslot_id") in current_slot_ids
-    )
     return {category: count for category, count in counts.items() if count}
 
 
@@ -301,12 +290,11 @@ async def preflight_grid_regeneration(
             actor_membership_id=changed_by_membership_id,
             blockers=blockers,
         )
-        code = (
-            "grid_slot_rules_blocked"
-            if set(blockers) == {"slot_rules"}
-            else "grid_regeneration_blocked"
+        raise AppError(
+            kind="conflict",
+            code="grid_regeneration_blocked",
+            detail="grid_regeneration_blocked",
         )
-        raise AppError(kind="conflict", code=code, detail=code)
     return plan
 
 
