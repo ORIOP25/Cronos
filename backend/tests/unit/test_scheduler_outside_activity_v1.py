@@ -532,7 +532,7 @@ def test_an_ordinary_lesson_in_a_venue_keeps_the_room_judgment() -> None:
 
 
 def test_the_validator_version_names_the_new_rules() -> None:
-    assert VALIDATOR_VERSION == "v22"
+    assert VALIDATOR_VERSION == "v23"
 
 
 # ------------------------------------------------------------------ constructors

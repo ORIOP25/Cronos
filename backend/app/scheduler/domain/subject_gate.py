@@ -24,6 +24,11 @@ def _period_key(period: Period) -> tuple:
     return (period.school_date, minute, -1, period.start_utc, period.end_utc)
 
 
+def given_on(limit: SimultaneousLimit, day: date) -> list[Period]:
+    """The group lesson times that already count in ``limit`` on ``day``: facts."""
+    return [period for period in limit.given if period.school_date == day]
+
+
 class SubjectGate:
     """Module holds and simultaneous limits of one snapshot."""
 
@@ -200,6 +205,10 @@ class SubjectGate:
                 for row in self._by_day.get((other_id, day), ()):
                     events[row.start_utc][0] += 1
                     events[row.end_utc][0] -= 1
+        for day in days:
+            for row in given_on(limit, day):
+                events[row.start_utc][0] += 1
+                events[row.end_utc][0] -= 1
         for row in new:
             events[row.start_utc][1] += 1
             events[row.end_utc][1] -= 1
