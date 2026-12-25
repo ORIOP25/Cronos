@@ -33,13 +33,14 @@ from app.scheduler.domain.priorities import DEFAULT_LEVELS, PriorityWeights
 from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.domain.results import OUTCOME_PARTIAL
-from app.scheduler.domain.rule_primitives import ClassHourRules, ModuleHold, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import ClassHourRules, ModuleHold, Pin, SchoolRuleSet
 from app.scheduler.infrastructure import search as search_module
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_repair import repair_class_days
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.placement_model import STATUS_PARTIAL, solve_placement
 from app.scheduler.infrastructure.search import search_complete_schedule
+from tests.unit.test_scheduler_buildings_construction_v1 import ORIGIN
 from tests.unit.test_scheduler_class_hours_construction_v1 import (
     MONDAY,
     OWN,
@@ -50,6 +51,8 @@ from tests.unit.test_scheduler_class_hours_construction_v1 import (
     _clock,
     _school,
 )
+from tests.unit.test_scheduler_groups_v1 import _calendar, _unit
+from tests.unit.test_scheduler_groups_v1 import _school as _school_of
 from tests.unit.test_scheduler_search_fallback_v1 import POLICY
 
 SHORT_RULES = ClassHourRules(short_day=SHORT)
@@ -1061,3 +1064,55 @@ def test_saving_an_hour_never_leaves_a_new_day_with_two_gap_hours() -> None:
     _assert_valid(snapshot, result)
     assert _class_day_gap(snapshot, result, 1, TUESDAY) <= 60
     assert [row.minutes for row in result.unplaced] == [60]
+
+
+_UNEVEN_HOURS = {
+    None: ((time(8), time(9)), (time(9), time(10)), (time(10), time(12)), (time(12), time(13)))
+}
+
+
+def _uneven_lessons(periods, rows) -> CandidateSchedule:
+    """``(unit, day offset, start hour, credit)`` rows."""
+    by_start = {(p.school_date - ORIGIN, p.start_local.hour): p for p in periods}
+    return CandidateSchedule(
+        tuple(
+            ScheduledLesson(
+                number, unit, by_start[timedelta(days=day), hour], 300 + unit, credit, ()
+            )
+            for number, (unit, day, hour, credit) in enumerate(rows, start=1)
+        )
+    )
+
+
+# In date order the two hour lesson takes all it can: the last lesson of the unit has
+# no hours left, so the candidate leaves it out.
+@pytest.mark.parametrize(
+    ("rows", "pinned_day"),
+    [
+        (((1, 0, 10, 60), (1, 1, 8, 60), (1, 2, 8, 60)), 2),
+        (
+            ((1, 0, 9, 60), (1, 0, 10, 60), (1, 3, 9, 60), (2, 1, 9, 60))
+            + ((2, 2, 9, 60), (2, 7, 12, 60), (2, 8, 9, 60), (2, 8, 10, 60)),
+            None,
+        ),
+    ],
+    ids=["a pinned lesson left over ends", "a day is judged as it is written"],
+)
+def test_a_shorter_credit_before_others_never_breaks_the_repair(rows, pinned_day) -> None:
+    periods = _calendar(weeks=2, hours=_UNEVEN_HOURS)
+    units = (_unit(1, 10, minutes=180), _unit(2, 10, minutes=300, subject_id=102))
+    candidate = _uneven_lessons(periods, rows)
+    pins = tuple(
+        Pin((1,), (row.period,), 1, None, "Aula marcada")
+        for row in candidate.lessons
+        if pinned_day is not None and row.period.school_date == ORIGIN + timedelta(days=pinned_day)
+    )
+    snapshot, _ = _school_of(
+        units[: len({row.assignment_id for row in candidate.lessons})],
+        periods=periods,
+        school_rules=SchoolRuleSet(class_hours=SHORT_RULES, pins=pins),
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, deadline=monotonic() + 10)
+
+    _assert_valid(snapshot, result)

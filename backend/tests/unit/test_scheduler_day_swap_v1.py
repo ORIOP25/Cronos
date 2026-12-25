@@ -24,7 +24,7 @@ from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.role_capacity import TeacherRole
-from app.scheduler.domain.rule_primitives import SchoolRuleSet, SimultaneousLimit
+from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet, SimultaneousLimit
 from app.scheduler.infrastructure.rule_translation import translate_rules
 from app.scheduler.infrastructure.snapshot import _reproject_baseline, recovery_policy
 from tests.unit.test_scheduler_school_rules_v1 import (
@@ -666,3 +666,20 @@ def test_an_unfinished_concentrated_class_does_not_hold_the_next_one() -> None:
     _, moves = relocate(built, published, sources=(THURSDAY,))
 
     assert places(moves) == {2: on(WEDNESDAY, NINE, 3)}
+
+
+def test_a_swap_keeps_off_the_protected_hour_of_a_student_group():
+    periods = (period(MONDAY), period(WEDNESDAY), period(WEDNESDAY, TEN_TEN))
+    target = snapshot(
+        periods,
+        [assignment(1)],
+        now_utc=BEFORE_ALL,
+        protected_dates=frozenset({day(WEDNESDAY)}),
+    )
+    published = [replace(lesson(1, 1, MONDAY), period=periods[0])]
+    swaps = [DaySwap(1, periods[0], day(WEDNESDAY))]
+    group = GroupLesson(1, 9, 9, periods[1], (1,))
+
+    moves = relocate_swapped_lessons(target, published, published, swaps, periods, (group,))
+
+    assert places(moves) == {1: on(WEDNESDAY, TEN_TEN)}

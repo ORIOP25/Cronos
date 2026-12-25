@@ -45,6 +45,7 @@ from app.scheduler.domain.class_day_shape import (
 from app.scheduler.domain.pins import booked_intervals, is_pinned
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import TeacherWeekLimit
+from app.scheduler.domain.subject_gate import given_on
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
 from app.scheduler.domain.travel import (
@@ -55,7 +56,7 @@ from app.scheduler.domain.travel import (
     travel_occupied_options,
 )
 
-VALIDATOR_VERSION = "v22"
+VALIDATOR_VERSION = "v23"
 
 
 class ValidationViolationCode(StrEnum):
@@ -985,6 +986,17 @@ def class_day_shape(
         else None,
         short_day=rules.short_day if rules else None,
         max_day=rules.max_day_minutes if rules else None,
+        # A set: parallel groups of one class at one time are one hour for a student.
+        group=tuple(
+            sorted(
+                {
+                    local_interval(period)
+                    for period in snapshot.school_rules.group_periods_on(class_id, day)
+                }
+            )
+        )
+        if snapshot.school_rules and snapshot.school_rules.group_lessons
+        else (),
     )
     slots = tuple(
         slot.local_minutes
@@ -1155,6 +1167,9 @@ def simultaneous_limit_violations(
                 column = 1 if fact else 0
                 events[lesson.period.start_utc][column] += 1
                 events[lesson.period.end_utc][column] -= 1
+            for period in given_on(limit, day):
+                events[period.start_utc][1] += 1
+                events[period.end_utc][1] -= 1
             editable = facts = 0
             for moment in sorted(events):
                 editable_delta, fact_delta = events[moment]
@@ -1254,6 +1269,18 @@ def _day_can_comply(
     if day in snapshot.protected_dates:
         return False
     shape, slots = class_day_shape(snapshot, class_id, day)
+    possible = usable_class_hours(snapshot, class_id, units, day, slots)
+    return compliant_day_possible(possible, slots, shape)
+
+
+def usable_class_hours(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    units: Sequence[Assignment],
+    day: date,
+    slots: Sequence[Interval],
+) -> list[Interval]:
+    """The grid hours of ``day`` in which the class can still have a lesson."""
     building = snapshot.grid_building_for_class_on(class_id, day)
     closed = snapshot.hard_unavailable_on(UnavailableResource.CLASS, class_id, day)
     possible = []
@@ -1274,7 +1301,7 @@ def _day_can_comply(
         ):
             continue
         possible.append((start, end))
-    return compliant_day_possible(possible, slots, shape)
+    return possible
 
 
 def last_compliant_day(snapshot: PlanningSnapshot, class_id: int) -> date:

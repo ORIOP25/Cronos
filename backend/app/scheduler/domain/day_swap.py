@@ -21,7 +21,9 @@ from .candidate_validation import (
     lesson_violations,
 )
 from .capacity import rooms_for
+from .group_slots import plan_groups
 from .role_capacity import iso_week_of
+from .rule_primitives import GroupLesson
 
 # Facts of a published lesson that moving it does not decide.
 _IGNORED = frozenset(
@@ -48,14 +50,17 @@ def relocate_swapped_lessons(
     staying: Sequence[ScheduledLesson],
     swaps: Iterable[DaySwap],
     periods: Sequence[Period],
+    group_lessons: Sequence[GroupLesson] = (),
 ) -> dict[int, ScheduledLesson]:
     """``lesson_id -> lesson on the new date``, for the lessons that have a place there.
 
     ``published`` holds the lessons that are still to be planned and ``staying``
     those the configuration keeps where they are. As many lessons as possible
     move, at their own start time when free. A move never breaks a rule that the
-    published timetable respected.
+    published timetable respected. A protected lesson of a student group keeps its
+    time: ``group_lessons`` are the published ones.
     """
+    snapshot = plan_groups(snapshot, (), tuple(periods), published=group_lessons)
     timetable = _Timetable(snapshot, published, staying, swaps, periods)
     # A unit waits for its predecessors, which a later swap may move: go again.
     moved = True

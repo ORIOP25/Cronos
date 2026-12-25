@@ -219,6 +219,8 @@ async def enqueue_generation(
         strategy=strategy,
         now_utc=now_utc,
         school_year_id=year.id,
+        # Nothing read here depends on the group hours: the worker chooses them.
+        group_lessons=(),
     )
     if expected_input_revision is not None and expected_input_revision != bundle.input_revision:
         raise GenerationUnavailable(
@@ -358,6 +360,8 @@ async def enqueue_grid_change(
         now_utc=now_utc,
         school_year_id=year.id,
         grid_version_id=version.id,
+        # Nothing read here depends on the group hours: the worker chooses them.
+        group_lessons=(),
     )
     job = SchedulerJobV1(
         organization_id=organization_id,
