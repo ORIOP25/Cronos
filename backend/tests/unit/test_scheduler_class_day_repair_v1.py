@@ -1076,7 +1076,9 @@ def _uneven_lessons(periods, rows) -> CandidateSchedule:
     by_start = {(p.school_date - ORIGIN, p.start_local.hour): p for p in periods}
     return CandidateSchedule(
         tuple(
-            ScheduledLesson(number, unit, by_start[timedelta(days=day), hour], 300 + unit, credit, ())
+            ScheduledLesson(
+                number, unit, by_start[timedelta(days=day), hour], 300 + unit, credit, ()
+            )
             for number, (unit, day, hour, credit) in enumerate(rows, start=1)
         )
     )
