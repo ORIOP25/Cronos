@@ -19,13 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.application.publishing import ProposalPayload, plan_recovery_allocations
-from app.scheduler.domain.group_slots import with_group_missing
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     SchedulingStrategy,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.diagnostics import unplaced_cause_map
+from app.scheduler.domain.group_slots import with_group_missing
 from app.scheduler.domain.projection import UnplacedModule
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,

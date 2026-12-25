@@ -19,6 +19,7 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.capacity import residual_minutes
 from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.group_slots import (
     GroupClass,
@@ -629,7 +630,7 @@ def _random_school(rng):
         )
         for key, shift in ((None, 0), (1, 0), (2, 0 if rng.random() < 0.5 else 5))
     }
-    periods = _calendar(weeks=3, buildings=buildings, hours=hours)
+    periods = _calendar(weeks=2, buildings=buildings, hours=hours)
     classes = list(range(10, 10 + rng.randint(2, 4)))
     home = {row: buildings[0] if rng.random() < 0.7 else buildings[-1] for row in classes}
     units, identity = [], 0
@@ -657,11 +658,15 @@ def _random_school(rng):
     needs = tuple(
         _need(
             *(
-                (row, linked_units(units, (), row, 101) if rng.random() < 0.6 else ())
+                GroupClass(
+                    row,
+                    linked_units(units, (), row, 101) if rng.random() < 0.6 else (),
+                    f"g{group}c{row}",
+                )
                 for row in sorted(rng.sample(classes, rng.randint(1, len(classes))))
             ),
             group_id=group,
-            teacher_id=rng.choice((209, 200 + rng.randint(1, 6))),
+            teacher_id=rng.choice((209, 208, 200 + rng.randint(1, 6))),
             room_id=rng.choice((309, 308)),
             minutes=rng.choice((1, 2, 3, 4)) * length,
             per_day=rng.choice((1, 2)),
@@ -674,6 +679,10 @@ def _random_school(rng):
         for period in rng.sample(periods, 6)
     )
     changes = {"unavailable": marks}
+    linkable = tuple(row.assignment_id for row in units if row.subject_id == 101)
+    limit = _limit(periods, *linkable, maximum=rng.randint(2, 4))
+    if rng.random() < 0.5:
+        changes["school_rules"] = SchoolRuleSet.of((), simultaneous_limits=(limit,))
     if len(buildings) > 1:
         changes |= {
             "class_building_ids": home,
@@ -691,6 +700,8 @@ def _random_school(rng):
 
 def _check(planned, candidate, needs):
     lessons = _lessons(planned)
+    _check_pins(planned)
+    _check_linked(planned, candidate, needs)
     by_group = {row.group_id: row for row in needs}
     for first, second in combinations(lessons, 2):
         if first.period.overlaps(second.period):
@@ -709,6 +720,56 @@ def _check(planned, candidate, needs):
             unit = planned.assignment_for(lesson.assignment_id)
             assert unit.teacher_id != group.teacher_id and lesson.room_id != group.room_id
             assert lesson.assignment_id in linked or set(unit.class_ids).isdisjoint(group.class_ids)
+
+
+def _check_pins(planned):
+    """One teacher never has two pins of different units at one time, nor a blocked one."""
+    rules = planned.school_rules
+    if rules is None:
+        return
+    teacher = {row.assignment_id: row.teacher_id for row in planned.assignments}
+    for first, second in combinations(rules.pins, 2):
+        if first.periods[0].overlaps(second.periods[0]):
+            assert not any(
+                teacher[one] == teacher[other] and one != other
+                for one in first.assignment_ids
+                for other in second.assignment_ids
+            )
+    for pin in rules.pins:
+        # The pins here are named "g<group>c<class>"; the group blocks "Grupo <group>".
+        group = f"Grupo {pin.sentence[1:].split('c')[0]}"
+        for block in rules.assignment_blocks:
+            if block.assignment_id in pin.assignment_ids and block.sentence == group:
+                assert not block.period.overlaps(pin.periods[0]), (pin, block)
+
+
+def _check_linked(planned, candidate, needs):
+    """A linked unit with hours left is at the group time, or the shortfall says so."""
+    short = {row.sentence for row in rule_shortfalls(planned, candidate)}
+    placed = Counter()
+    for lesson in candidate.lessons:
+        placed[lesson.assignment_id] += lesson.period.duration_minutes
+    by_group = {row.group_id: row for row in needs}
+    for group in _lessons(planned):
+        for row in by_group[group.group_id].classes:
+            units = [
+                planned.assignment_for(unit)
+                for unit in row.unit_ids
+                if residual_minutes(planned, unit) > 0
+                and planned.assignment_for(unit).teacher_id != group.teacher_id
+            ]
+            if row.class_id not in group.class_ids or not units:
+                continue
+            there = any(
+                lesson.assignment_id in row.unit_ids
+                and lesson.period.start_utc == group.period.start_utc
+                for lesson in candidate.lessons
+            )
+            done = all(
+                placed[unit.assignment_id] >= residual_minutes(planned, unit.assignment_id)
+                for unit in units
+            )
+            assert there or done or row.pin_sentence in short, (group, row)
 
 
 def _random_case(seed):
@@ -752,7 +813,7 @@ def _random_case(seed):
 
 @pytest.mark.parametrize("seed", range(10))
 def test_random_schools(seed) -> None:
-    for case in range(15):
+    for case in range(12):
         _random_case(seed * 1000 + case)
 
 

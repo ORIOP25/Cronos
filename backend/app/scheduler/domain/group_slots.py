@@ -203,6 +203,8 @@ class _Planner:
             week = iso_week_of(lesson.period.school_date)
             self.role_minutes[teacher, week] += lesson.period.duration_minutes
         self.possible: dict[tuple[int, date, frozenset], bool] = {}
+        # ``(class, day) -> (shape, grid hours, hours still usable)``: the group changes none.
+        self.class_days: dict[tuple[int, date], tuple] = {}
         # The chosen lessons, by date.
         self.taken: dict[date, list[tuple[StudentGroupNeed, _Slot]]] = defaultdict(list)
         self.missing: Counter[str] = Counter()
@@ -532,8 +534,11 @@ class _Planner:
         key = class_id, day, group
         if key not in self.possible:
             units = self.class_units.get(class_id)
-            shape, hours = class_day_shape(self.snapshot, class_id, day)
-            usable = usable_class_hours(self.snapshot, class_id, units or (), day, hours)
+            if (class_id, day) not in self.class_days:
+                shape, hours = class_day_shape(self.snapshot, class_id, day)
+                usable = usable_class_hours(self.snapshot, class_id, units or (), day, hours)
+                self.class_days[class_id, day] = shape, hours, usable
+            shape, hours, usable = self.class_days[class_id, day]
             outside = [
                 (start, end)
                 for start, end in usable
@@ -736,7 +741,9 @@ def with_group_missing(snapshot: PlanningSnapshot, source: PlanningSnapshot) -> 
         return snapshot
     return replace(
         snapshot,
-        school_rules=replace(snapshot.school_rules or SchoolRuleSet(), group_missing=rules.group_missing),
+        school_rules=replace(
+            snapshot.school_rules or SchoolRuleSet(), group_missing=rules.group_missing
+        ),
     )
 
 
@@ -756,18 +763,14 @@ def _need_of(lesson: GroupLesson) -> StudentGroupNeed:
     )
 
 
-def _fact_slot(
-    planner: _Planner,
-    need: StudentGroupNeed,
-    lesson: GroupLesson,
-    units_of: Mapping[int, tuple[int, ...]],
-) -> _Slot:
-    """A lesson that is already decided, as it is, with ``units_of`` as linked units."""
+def _fact_slot(planner: _Planner, need: StudentGroupNeed, lesson: GroupLesson) -> _Slot:
+    """A lesson that is already decided, as it is, with the linked units of today."""
     day = lesson.period.school_date
     time_ = lesson.period.start_local, lesson.period.end_local
     linked = {}
+    usable = planner.usable_units(need)
     for row in need.classes:
-        units = units_of[row.class_id]
+        units = usable[row.class_id]
         if units and row.class_id in lesson.class_ids:
             building = planner.snapshot.grid_building_for_class_on(row.class_id, day)
             own = planner.grid_on(building, day).get(time_, lesson.period)
@@ -789,7 +792,9 @@ def plan_groups(
     they are, whatever the clock says now, and nothing else is chosen or missing.
     """
     if chosen is None:
-        if not needs and not any(is_physically_protected(snapshot, row.period) for row in published):
+        if not needs and not any(
+            is_physically_protected(snapshot, row.period) for row in published
+        ):
             return snapshot
     elif not chosen:
         return snapshot
@@ -798,25 +803,19 @@ def plan_groups(
     movable: dict[int, list[GroupLesson]] = defaultdict(list)
     by_id = {row.group_id: row for row in needs}
 
-    def keep(lesson: GroupLesson, units_of) -> None:
+    def keep(lesson: GroupLesson) -> None:
         need = by_id.get(lesson.group_id) or _need_of(lesson)
         # As it was chosen, even if the group changed since.
         fact = replace(need, teacher_id=lesson.teacher_id, room_id=lesson.room_id)
-        planner.take(fact, _fact_slot(planner, fact, lesson, units_of(fact)))
-
-    def known_units(need: StudentGroupNeed) -> dict[int, tuple[int, ...]]:
-        return {
-            row.class_id: tuple(filter(snapshot.assignment_for, row.unit_ids))
-            for row in need.classes
-        }
+        planner.take(fact, _fact_slot(planner, fact, lesson))
 
     if chosen is not None:
         for lesson in chosen:
-            keep(lesson, planner.usable_units)
+            keep(lesson)
         return _with_facts(planner)
     for lesson in sorted(published, key=lambda row: (row.period.start_utc, row.group_id)):
         if is_physically_protected(snapshot, lesson.period):
-            keep(lesson, known_units)
+            keep(lesson)
         elif lesson.group_id in by_id:
             movable[lesson.group_id].append(lesson)
     days = {row.group_id: planner.days_of(row) for row in needs}
@@ -909,9 +908,7 @@ def _blocks_of(planner: _Planner, need: StudentGroupNeed, slot: _Slot) -> list[A
         elif shared:
             # Never during a group lesson that asks for this unit, such as the other of a pair.
             asked = [
-                row.period
-                for _, row in planner.taken[day]
-                if unit.assignment_id in row.linked_ids
+                row.period for _, row in planner.taken[day] if unit.assignment_id in row.linked_ids
             ]
             times = tuple(
                 margin
