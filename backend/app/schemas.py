@@ -2025,8 +2025,10 @@ class PublicWeekSlotRead(BaseModel):
     day_of_week: int
     start_time: str
     end_time: str
-    subject_id: int
+    subject_id: int | None
     subject_name: str
+    # True only for a lesson of a student group; left out of the other lessons.
+    group_lesson: bool = False
     room_name: str | None
     status: Literal["SCHEDULED", "CANCELLED"]
 
@@ -2740,7 +2742,7 @@ class SubstituteDiagnosticsRead(BaseModel):
 
 
 class WeekTimeslotInfo(BaseModel):
-    id: int
+    id: int | None
     day_of_week: int
     start_time: str
     end_time: str
@@ -2798,6 +2800,11 @@ class WeekModuleInfo(BaseModel):
     hours_total: float
 
 
+class WeekStudentGroupInfo(BaseModel):
+    id: int
+    name: str
+
+
 class WeekSliceRead(BaseModel):
     """Uma parcela curricular de uma aula: módulo, offset e minutos exatos."""
 
@@ -2813,7 +2820,7 @@ class WeekSlotRead(BaseModel):
     """Um bloco de aula numa semana: slot planeado + ocorrência real."""
 
     operational_block_id: int | None = None
-    block_source: Literal["planned", "active", "operational"] = "planned"
+    block_source: Literal["planned", "active", "operational", "group"] = "planned"
     date: str | None = None
     timeslot: WeekTimeslotInfo
     subject: WeekSubjectInfo | None = None
@@ -2822,6 +2829,8 @@ class WeekSlotRead(BaseModel):
     building: WeekBuildingInfo | None = None
     class_info: WeekClassInfo | None = None
     module: WeekModuleInfo | None = None
+    # A lesson of students of several classes: no subject, module, log or occurrence.
+    student_group: WeekStudentGroupInfo | None = None
     is_past: bool
     occurrence_status: str | None = None
     hours_given: float | None = None

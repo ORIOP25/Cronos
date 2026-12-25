@@ -46,6 +46,7 @@ async def get_public_timetable(
 @router.get(
     "/{token}/week",
     summary="Semana pública de uma turma: disciplina e sala",
+    response_model_exclude_unset=True,
     responses={404: {"description": f"{UNAVAILABLE_DETAIL} / {CLASS_NOT_FOUND_DETAIL}"}},
 )
 @limiter.limit(PUBLIC_TIMETABLE_RATE_LIMIT)

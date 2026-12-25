@@ -28,6 +28,7 @@ from app.scheduler.domain.demand import (
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.planned_credit import credits_that_fit
 from app.scheduler.domain.projection import ModuleRequirement
+from app.scheduler.infrastructure.group_lessons import StoredGroupLesson, read_group_lessons
 from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
     CurricularAssignment,
@@ -388,7 +389,16 @@ async def week_schedule(
     if class_id is not None:
         block_query = block_query.where(models.OperationalScheduleBlock.class_id == class_id)
     block_models = [] if is_preview else (await db.scalars(block_query)).all()
-    if not rows and not block_models:
+    group_rows = await read_group_lessons(
+        db,
+        organization_id,
+        year.id,
+        version_id,
+        dates=(week_start, week_end, zone),
+        class_id=class_id,
+        teacher_id=teacher_id,
+    )
+    if not rows and not block_models and not group_rows:
         return []
     all_block_rows: list = []
     if block_models:
@@ -605,6 +615,45 @@ async def week_schedule(
 
     slots: list[dict] = []
 
+    async def _group_week_slot(row: StoredGroupLesson) -> dict:
+        start, end = row.starts_at.astimezone(zone), row.ends_at.astimezone(zone)
+        school_date = start.date()
+        class_infos = [{"id": member_id, "name": name} for member_id, name in row.classes]
+        if class_id is not None:
+            timeslots = await _timeslots_for(class_id, school_date)
+        else:
+            timeslots = await grid_timeslot_ids(
+                db, organization_id, building_id=row.room_building_id, on_date=school_date
+            )
+        return {
+            "scheduler_lesson_id": None,
+            "operational_block_id": None,
+            "block_source": "group",
+            "date": school_date.isoformat(),
+            "timeslot": {
+                "id": timeslots.get((school_date.weekday(), start.time(), end.time())),
+                "day_of_week": school_date.weekday(),
+                "start_time": start.strftime("%H:%M"),
+                "end_time": end.strftime("%H:%M"),
+            },
+            "building": _building_payload(row.room_building_id),
+            "subject": None,
+            "teacher": {"id": row.teacher_id, "name": row.teacher_name},
+            "room": {"id": row.room_id, "name": row.room_name},
+            "class_info": next((item for item in class_infos if item["id"] == class_id), None),
+            "class_infos": class_infos,
+            "student_group": {"id": row.group_id, "name": row.group_name},
+            "module": None,
+            "slices": [],
+            "is_past": school_date < reference_today,
+            "occurrence_status": None,
+            "lesson_log_status": None,
+            "can_complete": False,
+            "can_create_occurrence": False,
+            "can_decide_occurrence": False,
+            "hours_given": None,
+        }
+
     async def _planned_week_slot(row):
         (lesson, _assignment, subject, teacher, class_model, room) = row
         start_local, end_local = local_times(lesson, zone)
@@ -815,6 +864,8 @@ async def week_schedule(
             }
 
         slots.extend([await _operational_week_slot(row) for row in block_rows])
+    slots.extend([await _group_week_slot(row) for row in group_rows])
+    if block_rows or group_rows:
         slots.sort(
             key=lambda row: (
                 row["date"],
