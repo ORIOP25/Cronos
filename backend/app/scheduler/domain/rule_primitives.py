@@ -20,6 +20,28 @@ from .calendar import Period, normalize_period
 from .class_day_shape import Interval, ShortDay
 
 
+def _period_row(period: Period) -> list:
+    return [
+        period.school_date.isoformat(),
+        period.start_local.strftime("%H:%M"),
+        period.end_local.strftime("%H:%M"),
+        period.timezone_name,
+        period.building_id,
+    ]
+
+
+def _period_of(
+    day: str, start: str, end: str, timezone_name: str, building_id: int | None
+) -> Period:
+    return normalize_period(
+        date.fromisoformat(day),
+        time.fromisoformat(start),
+        time.fromisoformat(end),
+        timezone_name,
+        building_id,
+    )
+
+
 @dataclass(frozen=True)
 class AssignmentBlock:
     """One assignment cannot have a lesson during ``period``, in any building.
@@ -69,6 +91,10 @@ class SimultaneousLimit:
     maximum: int
     rule_id: int | None = field(default=None, compare=False)
     sentence: str = field(default="", compare=False)
+    # The times of the group lessons that count in this limit, one entry per lesson (S21).
+    given: tuple[Period, ...] = ()
+    # Only the translation and the choice of group hours read it.
+    subject_ids: tuple[int, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "assignment_ids", tuple(sorted(set(self.assignment_ids))))
@@ -264,6 +290,27 @@ def _room_choice_key(choice: RoomChoice) -> tuple:
 
 
 @dataclass(frozen=True)
+class GroupLesson:
+    """One lesson of a student group: decided before the search, no module and no credit (W25).
+
+    ``class_ids`` are the classes with students in it that day.
+    """
+
+    group_id: int
+    teacher_id: int
+    room_id: int
+    period: Period
+    class_ids: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "class_ids", tuple(sorted(set(self.class_ids))))
+
+
+def _group_lesson_key(lesson: GroupLesson) -> tuple:
+    return (lesson.period.start_utc, lesson.period.end_utc, lesson.group_id)
+
+
+@dataclass(frozen=True)
 class Pin:
     """``lessons`` lessons asked at one of ``periods``, a request: never an invariant."""
 
@@ -304,10 +351,23 @@ class SchoolRuleSet:
     room_choices: tuple[RoomChoice, ...] = ()
     class_orders: tuple[ClassOrder, ...] = ()
     pins: tuple[Pin, ...] = ()
+    group_lessons: tuple[GroupLesson, ...] = ()
+    # What each group asked and has no hour for: ``(sentence, minutes)``, for the report only.
+    group_missing: tuple[tuple[str, int], ...] = field(default=(), compare=False)
     # Derived: some pin names a place. Read on every eligibility test.
     has_places: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "group_lessons", tuple(sorted(self.group_lessons, key=_group_lesson_key))
+        )
+        group_days: dict[tuple[int, date], list[Period]] = {}
+        for lesson in self.group_lessons:
+            for class_id in lesson.class_ids:
+                group_days.setdefault((class_id, lesson.period.school_date), []).append(
+                    lesson.period
+                )
+        object.__setattr__(self, "_group_days", group_days)
         pins: dict[tuple, Pin] = {}
         for pin in sorted(self.pins, key=lambda row: (_pin_key(row), row.rule_id or 0)):
             pins.setdefault(_pin_key(pin), pin)
@@ -389,6 +449,7 @@ class SchoolRuleSet:
         room_choices: Iterable[RoomChoice] = (),
         class_orders: Iterable[ClassOrder] = (),
         pins: Iterable[Pin] = (),
+        group_lessons: Iterable[GroupLesson] = (),
     ) -> SchoolRuleSet | None:
         """An empty set is ``None``, so a school without rules stays as before (F4-I06)."""
         blocks = tuple(blocks)
@@ -408,10 +469,15 @@ class SchoolRuleSet:
             choices,
             orders,
             pins,
+            tuple(group_lessons),
         )
         if not any(parts):
             return None
         return cls(*parts)
+
+    def group_periods_on(self, class_id: int, day: date) -> tuple[Period, ...]:
+        """The times of the group lessons that students of the class have on the day."""
+        return tuple(self._group_days.get((class_id, day), ()))
 
     def rooms_on(self, assignment_id: int, day: date) -> RoomChoice | None:
         choice = self._room_choices_by_day.get((assignment_id, day))
@@ -483,6 +549,7 @@ class SchoolRuleSet:
         if self.simultaneous_limits:
             data["simultaneous_limits"] = [
                 [list(row.assignment_ids), [day.isoformat() for day in row.days], row.maximum]
+                + ([[_period_row(period) for period in row.given]] if row.given else [])
                 for row in self.simultaneous_limits
             ]
         if self.room_choices:
@@ -525,6 +592,12 @@ class SchoolRuleSet:
                     *([list(row.room_ids)] if row.room_ids else []),
                 ]
                 for row in self.pins
+            ]
+        if self.group_lessons:
+            data["group_lessons"] = [
+                [row.group_id, row.teacher_id, row.room_id, list(row.class_ids)]
+                + _period_row(row.period)
+                for row in self.group_lessons
             ]
         return data
 
@@ -576,8 +649,9 @@ class SchoolRuleSet:
                 tuple(assignment_ids),
                 tuple(date.fromisoformat(day) for day in days),
                 maximum,
+                given=tuple(_period_of(*row) for row in given[0]) if given else (),
             )
-            for assignment_ids, days, maximum in data.get("simultaneous_limits", ())
+            for assignment_ids, days, maximum, *given in data.get("simultaneous_limits", ())
         )
         choices = (
             RoomChoice(
@@ -619,6 +693,10 @@ class SchoolRuleSet:
             )
             for assignment_ids, day, hours, timezone_name, lessons, *rooms in data.get("pins", ())
         )
+        group_lessons = (
+            GroupLesson(group_id, teacher_id, room_id, _period_of(*period), tuple(class_ids))
+            for group_id, teacher_id, room_id, class_ids, *period in data.get("group_lessons", ())
+        )
         return cls.of(
             blocks,
             ClassHourRules.from_dict(hours) if hours else None,
@@ -630,6 +708,7 @@ class SchoolRuleSet:
             choices,
             orders,
             pins,
+            group_lessons,
         )
 
     def cache_text(self) -> str:
@@ -659,4 +738,6 @@ class SchoolRuleSet:
             text += f"|{self.to_dict().get('class_orders')}"
         if self.pins:
             text += f"|{self.to_dict().get('pins')}"
+        if self.group_lessons:
+            text += f"|{self.to_dict().get('group_lessons')}"
         return hashlib.sha256(text.encode()).hexdigest()
