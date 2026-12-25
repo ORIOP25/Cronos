@@ -36,10 +36,15 @@ from app.scheduler.domain.rule_primitives import (
     SimultaneousLimit,
 )
 from app.scheduler.domain.rule_shortfalls import rule_shortfalls
-from app.scheduler.domain.school_rules import TargetKind
+from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.serialization import snapshot_from_dict, snapshot_to_dict
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
+from app.scheduler.infrastructure.rule_translation import (
+    LessonScope,
+    RuleScope,
+    subject_window_hours,
+)
 from app.scheduler.infrastructure.snapshot import _group_needs, _need_row
 from tests.unit.test_scheduler_buildings_construction_v1 import (
     ORIGIN,
@@ -853,3 +858,40 @@ def test_the_weekly_pattern_is_free_in_as_many_weeks_as_possible(seed) -> None:
     used = Counter(frozenset(rows) for rows in chosen.values() if len(rows) == lessons)
     if best:
         assert max(used.values()) == best
+
+
+@pytest.mark.parametrize(
+    ("classes", "lessons", "missing"),
+    [((10, 11), 6, {}), ((12,), 6, {}), ((11,), 0, {"Grupo 1": 360})],
+    ids=["reaches one class", "reaches none", "no free hour"],
+)
+def test_a_subject_window_holds_for_an_unlinked_group(classes, lessons, missing) -> None:
+    """The window of 10:00 to 11:00 is for the subject in classes 10 and 11."""
+    snapshot, periods = _school((_unit(1, 10, subject_id=102),))
+    scope = RuleScope(
+        timezone_name=periods[0].timezone_name,
+        dates=tuple(sorted({row.school_date for row in periods})),
+        assignments=(),
+        building_on=lambda class_id, day: None,
+        has_buildings=False,
+    )
+    start = time(20) if classes == (11,) else TEN
+    window = SchoolRule(
+        RuleKind.SUBJECT_WINDOW,
+        (RuleTarget(TargetKind.SUBJECT, 101),)
+        + tuple(RuleTarget(TargetKind.CLASS, row) for row in (10, 11)),
+        3,
+        id=1,
+        start_time=start,
+        end_time=time(start.hour + 1),
+    )
+    group = LessonScope(1, 209, 101, classes)
+    closed = subject_window_hours((window,), scope, (group,))
+    need = _need(*((row,) for row in classes), closed=closed.get(1, ()))
+
+    planned = plan_groups(snapshot, (need,), periods)
+
+    assert len(_lessons(planned)) == lessons
+    if 12 not in classes:
+        assert all(row.period.start_local == TEN for row in _lessons(planned))
+    assert dict(planned.school_rules.group_missing) == missing

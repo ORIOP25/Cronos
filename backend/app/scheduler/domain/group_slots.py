@@ -70,6 +70,8 @@ class StudentGroupNeed:
     ends_on: date | None
     subject_id: int | None
     classes: tuple[GroupClass, ...]
+    # The hours that the subject windows close to the group's lessons.
+    closed: tuple[Period, ...] = ()
 
     @property
     def class_ids(self) -> tuple[int, ...]:
@@ -301,6 +303,7 @@ class _Planner:
         ):
             days.open_dates.add(day)
         days.grid[day.weekday()] = sorted({*days.grid.get(day.weekday(), ()), *keys})
+        closed = [row for row in need.closed if row.school_date == day]
         for index, key in enumerate(keys):
             views = [grid[key] for grid in grids]
             views.append(replace(views[0], building_id=room_grid if views[0].building_id else None))
@@ -308,6 +311,8 @@ class _Planner:
             if is_physically_protected(snapshot, period):
                 continue
             lengths[period.duration_minutes] += 1
+            if any(row.overlaps(view) for row in closed for view in views):
+                continue
             slot = self.slot_at(need, period, views, present, units, grid_of)
             if slot is None:
                 continue
