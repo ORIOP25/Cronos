@@ -36,13 +36,15 @@ class DayShape:
     """The rules of one class day. ``turns`` replace ``lunch`` when present.
 
     ``lunch`` is ``(window_start, window_end, minimum_minutes)`` of the school
-    lunch rule, which only separates the shifts here.
+    lunch rule, which only separates the shifts here. ``group`` are the times of
+    the class's group lessons that day.
     """
 
     turns: tuple[Interval, ...] = ()
     lunch: tuple[int, int, int] | None = None
     short_day: ShortDay | None = None
     max_day: int | None = None
+    group: tuple[Interval, ...] = ()
 
 
 def _minutes(intervals: Sequence[Interval]) -> int:
@@ -105,16 +107,20 @@ def _skipped_slots(
     return sum(1 for start, end in slots if start >= gap_start and end <= gap_end)
 
 
+def _is_group_day(shape: DayShape) -> bool:
+    return bool(shape.group) and _minutes(shape.group) >= _GROUP_LESSON_MINUTES
+
+
 def day_reasons(
     intervals: Sequence[Interval],
     slots: Sequence[Interval],
     shape: DayShape,
-    group_minutes: int = 0,
 ) -> tuple[DayReason, ...]:
     """Why the lessons of one class day break the lunch turns or the short day.
 
-    ``group_minutes`` are the class's group lesson minutes that day; ``intervals``
-    hold the other lessons. The daily cap is checked by ``within_minutes``.
+    ``intervals`` are the class's lessons without the group lessons. On a day with
+    a long group lesson, those outside its times must reach ``ShortDay.with_group``
+    (R43). The daily cap is checked by ``within_minutes``.
     """
     if not intervals:
         return ()
@@ -131,9 +137,11 @@ def day_reasons(
     short = shape.short_day
     if short is None:
         return ()
+    if _is_group_day(shape):
+        others = [row for row in intervals if _free(shape.group, *row)]
+        if _minutes(others) < short.with_group:
+            return (DayReason.SHORT_DAY,)
     total = _minutes(intervals)
-    if group_minutes >= _GROUP_LESSON_MINUTES and total < short.with_group:
-        return (DayReason.SHORT_DAY,)
     if not splits:
         complies = total >= short.single
     else:
@@ -170,8 +178,8 @@ def compliant_day_possible(
 
     It tries, around each possible lunch, the fewest hours nearest to it on one
     side or on both. That settles a grid with hours of one length; with several
-    lengths the nearest hours may pass the cap where others fit, so it then
-    looks at every subset.
+    lengths the nearest hours may pass the cap where others fit, and a group day
+    asks for hours outside the group times, so it then looks at every subset.
     """
 
     hours = sorted(possible)
@@ -198,7 +206,7 @@ def compliant_day_possible(
         ]
         if any(attempt and day_complies(attempt, slots, shape) for attempt in attempts):
             return True
-    if len({end - start for start, end in hours}) < 2:
+    if not _is_group_day(shape) and len({end - start for start, end in hours}) < 2:
         return False
     return any(
         day_complies(subset, slots, shape)

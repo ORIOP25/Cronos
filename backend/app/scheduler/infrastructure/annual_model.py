@@ -18,6 +18,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import pairwise
 from time import monotonic
 from types import MappingProxyType
 from typing import Any
@@ -37,6 +38,7 @@ from app.scheduler.domain.class_order import ClassTurns
 from app.scheduler.domain.pins import open_pins
 from app.scheduler.domain.projection import residual_module_ranges
 from app.scheduler.domain.role_capacity import iso_week_of, union_minutes
+from app.scheduler.domain.subject_gate import given_on
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.infrastructure import diagnostics
 from app.scheduler.infrastructure.class_hour_model import (
@@ -774,16 +776,32 @@ def _add_simultaneous_limits(model, snapshot, demands, q) -> None:
             ]
             if not terms:
                 continue
-            minutes = union_minutes(
-                [
-                    (
-                        int(period.start_utc.timestamp()) // 60,
-                        int(period.end_utc.timestamp()) // 60,
-                    )
-                    for period in rows
-                ]
+            given = [
+                period
+                for day in {row.school_date for row in rows}
+                for period in given_on(limit, day)
+            ]
+            model.Add(
+                sum(terms)
+                <= _lesson_minutes(_utc_minutes(rows), _utc_minutes(given), limit.maximum)
             )
-            model.Add(sum(terms) <= limit.maximum * minutes)
+
+
+def _utc_minutes(periods) -> list[tuple[int, int]]:
+    return [
+        (int(period.start_utc.timestamp()) // 60, int(period.end_utc.timestamp()) // 60)
+        for period in periods
+    ]
+
+
+def _lesson_minutes(rows, given, maximum: int) -> int:
+    """The most lesson minutes ``maximum`` at a time fit in ``rows``, beside ``given``."""
+    edges = sorted({edge for interval in (*rows, *given) for edge in interval})
+    return sum(
+        (end - start) * max(0, maximum - sum(left <= start < right for left, right in given))
+        for start, end in pairwise(edges)
+        if any(left <= start < right for left, right in rows)
+    )
 
 
 def _add_teacher_minimum_load(model, snapshot, load_terms) -> None:
