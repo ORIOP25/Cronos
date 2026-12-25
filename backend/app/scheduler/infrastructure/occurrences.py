@@ -73,6 +73,7 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import teacher_day_lunch_complies, travel_violation_for_placements
+from app.scheduler.infrastructure.group_lessons import StoredGroupLesson, read_group_lessons
 from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
     CurricularAssignment,
@@ -1593,6 +1594,7 @@ class _SubstituteWeekContext:
     room_rules: tuple[SchoolRule, ...] = ()
     rule_names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
     occupied_rooms: frozenset[int] = frozenset()
+    group_lessons: tuple[StoredGroupLesson, ...] = ()
     shared_room_ids: frozenset[int] = frozenset()
     # The room type of the subject that the published lesson was planned for.
     planned_room_type_id: int | None = None
@@ -1970,7 +1972,14 @@ async def _substitute_week_context(
         if room_rules
         else {}
     )
+    group_lessons = await read_group_lessons(
+        db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
+    )
     occupied_rooms = frozenset(
+        row.room_id
+        for row in group_lessons
+        if row.starts_at < lesson.ends_at and row.ends_at > lesson.starts_at
+    ) | frozenset(
         (
             await db.scalars(
                 select(SchedulerLessonV1.room_id).where(
@@ -2192,7 +2201,24 @@ async def _substitute_week_context(
         )
         block_intervals_by_teacher[teacher_id].append((block_date, *interval))
         subject_intervals_by_day[(subject_id, block_date)].append((stable_key, *interval))
+    # A group lesson counts for its teacher and its subject like any other lesson.
+    for row in group_lessons:
+        start_local, end_local = row.starts_at.astimezone(zone), row.ends_at.astimezone(zone)
+        school_date = start_local.date()
+        interval = (
+            start_local.hour * 60 + start_local.minute,
+            end_local.hour * 60 + end_local.minute,
+        )
+        teaching_by_teacher[row.teacher_id].append(
+            (row.class_ids, school_date, interval[1] - interval[0], start_local.time())
+        )
+        published_intervals_by_teacher[row.teacher_id].append((school_date, *interval))
+        if row.subject_id is not None:
+            subject_intervals_by_day[(row.subject_id, school_date)].append(
+                (row.stable_key, *interval)
+            )
     return _SubstituteWeekContext(
+        group_lessons=tuple(group_lessons),
         teaching_by_teacher={key: tuple(rows) for key, rows in teaching_by_teacher.items()},
         subject_intervals_by_day={
             key: tuple(rows) for key, rows in subject_intervals_by_day.items()
@@ -2867,6 +2893,7 @@ async def _travel_exclusions(
     *,
     member_log_ids: Sequence[int],
     room_id: int | None = None,
+    group_lessons: Sequence[StoredGroupLesson] = (),
 ) -> list[dict]:
     """Exclude a substitute whose day with this lesson breaks the travel rule (F3-R20)."""
     year, version, _ = context
@@ -2910,6 +2937,10 @@ async def _travel_exclusions(
         start_local, end_local = local_times(existing, zone)
         period = normalize_period(school_date, start_local, end_local, year.timezone)
         placements.append((period, room_building_id))
+    for group_lesson in group_lessons:
+        start_local, end_local = local_times(group_lesson, zone)
+        period = normalize_period(school_date, start_local, end_local, year.timezone)
+        placements.append((period, group_lesson.room_building_id))
     class_building_cache: dict[int, int | None] = {}
     block_rows = (
         await db.execute(
@@ -3186,7 +3217,16 @@ async def _substitute_exclusions(
         )
         .limit(1)
     )
-    if schedule_conflict is not None:
+    own_group_lessons = tuple(
+        row
+        for row in week_context.group_lessons
+        if row.teacher_id == teacher_id
+        and row.starts_at.astimezone(zone).date() == lesson.school_date
+    )
+    if schedule_conflict is not None or any(
+        row.starts_at < lesson.ends_at and row.ends_at > lesson.starts_at
+        for row in own_group_lessons
+    ):
         exclusions.append(
             _substitution_exclusion(
                 "schedule_conflict",
@@ -3223,6 +3263,7 @@ async def _substitute_exclusions(
             zone,
             member_log_ids=member_log_ids,
             room_id=chosen_room,
+            group_lessons=own_group_lessons,
         )
     )
     wanted_room = lesson.room_id if chosen_room is None else chosen_room
