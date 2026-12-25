@@ -35,7 +35,7 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Falta** | Absence | Record of teacher absence for a scheduled lesson block. |
 | **Substituição** | Cover / Substitution | Arrangement assigning a replacement teacher or subject to an absence block. |
 | **Código do eSchooling** | External code | Optional code of a class, subject, room or class subject in the school's other system. A class or room code is unique in the school; the code of a class subject overrides the subject code for that class. |
-| **Bloco** | Schedule Block | A dated timeslot assigned to a class, subject, teacher, and room. |
+| **Bloco** | Schedule Block | A weekly timetable slot, or a dated slot assigned to a class, subject, teacher, and room. Under **Blocos de aulas**, a run of consecutive lessons of one subject with no grid period of that building between them. |
 | **Horário** | Schedule / Timetable | The weekly distribution of schedule blocks across classes and teachers. |
 | **Fundação (Foundation)** | Foundation | Required ten-step organization setup that validates the calendar and generates the initial timeslot grid. |
 | **Professor competente** | Competent teacher | Active teacher assigned to a subject with the required competency. |
@@ -58,12 +58,26 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Tipo de sala** | Room type | A room type owned by one school, managed by administrators in `/room-types`. Foundation creates the initial types, including a fixed Normal type. No two types of a school share a name, compared with case and accents folded, and archived types count: creating a type with the name of an archived one restores it instead of adding a duplicate. |
 | **Presença** | Presence | A teacher's morning or afternoon, split by the lunch break the engine chooses that day; without lunch the whole day is one presence. Each presence has zero hours or at least the teacher's minimum. |
 | **Tempo máximo sem aulas** | Maximum gap | Maximum hours without a lesson allowed inside one presence, set per teacher together with the minimum hours per presence. The technical field remains `max_gap_hours`. |
-| **Prioridade do horário** | Schedule priority | One of ten organization-level criteria that administrators can rank from Ignorar to Prioridade máxima; it guides constructive schedule generation and is measured in the proposal summary. If construction cannot follow the priorities, the proposal says so without claiming it used recommended values. Mandatory rules remain binding. |
+| **Prioridade do horário** | Schedule priority | One of the organization-level criteria that administrators can rank from Ignorar to Prioridade máxima; it guides constructive schedule generation and is measured in the proposal summary. If construction cannot follow the priorities, the proposal says so without claiming it used recommended values. Mandatory rules remain binding. |
 | **Progressão** | Progression | Read-only page and API report of hours, pace and risk per class, subject, module and teacher. Without an active schedule version it is an estimate. |
 | **Autorização de prazo** | Deadline authorization | Per-class authorization that lets a class finish after the preferred end date, up to the hard end date. Grant and revocation record who acted and when. |
 | **Acaba a tempo** | On track | Progressão risk label (`ON_TRACK`) when remaining hours fit by the preferred end date. |
 | **Precisa de mais dias** | Needs extension | Progressão risk label (`NEEDS_EXTENSION`) when remaining hours fit only by the hard end date. |
 | **Não cabe** | Does not fit | Progressão risk label (`DOES_NOT_FIT`) when a remaining module has no active teacher, the class has no school days, an authorized class has published unplaced minutes, or capacity until the hard end date is short. |
+| **Regra da escola** | School rule | A dated rule on the **Regras** page (`/school-rules`) that states what applies, to whom and when. See [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md#regras-da-escola). |
+| **Por confirmar** | To confirm | Status of a rule or group that is not applied until someone confirms it. A rule enters it when it loses a target; a group shows it when a class was removed or a resource archived. |
+| **Obrigatória / Preferência** | Required / Preference | Strength of a school rule. A **Preferência** (sala preferida, equilíbrio entre turmas, prioridade entre turmas) guides choices without forbidding lessons; every other kind is **Obrigatória**. |
+| **Disciplina tecnológica** | Technological subject | Subject marked under **Blocos de aulas** on the subject form. Marking it suggests recommended block limits, and room rules can count only technological subjects. |
+| **Exceção aos blocos** | Block exception | Rule type whose sentence starts **Exceção de blocos**. On its dates it changes the block limits of subjects that already have block rules. |
+| **Disciplina concentrada** | Concentrated subject | Subject setting **Concentrada**: the teacher finishes the subject in one class before starting it in the next. |
+| **Turno de almoço** | Lunch turn | One of up to two lunch intervals a building sets in **Horas das turmas** (`/config`). A class with lessons in both shifts keeps one of its building's turns free. |
+| **Dia curto** | Short day | A class day below the minimums of **Evitar dias curtos** in **Horas das turmas**. Unavoidable short days appear under **Exceções** as **Dia curto**. |
+| **Prioridade entre turmas** | Class priority | Preference rule where the **Turmas que passam à frente** come first for a teacher. It changes only the order of lessons and forbids none. |
+| **Grupo de alunos** | Student group | A group on the **Grupos** tab of **Regras** (`/school-rules?tab=grupos`): students from one or more classes, with a teacher, room and weekly hours. Only student counts are written, never names. |
+| **Aula de grupo** | Group lesson | A lesson of a student group, shown as **Aula de grupo** in timetables. It is not a module lesson: it has no credit, sumário, approval or debt. |
+| **Disciplina ligada** | Linked subject | The subject chosen for a student group. A linked class has that subject at the same hour and its group students leave to the group lesson. A class without the link is **fora da ligação**. |
+| **Atividade fora da escola** | Outside activity | Rule type that places a class, a teacher and optionally a subject at a place (**Local**) on chosen days and hours. The place is a building with rooms, and travel time applies. |
+| **Disciplina só em certas horas** | Subject window | Rule type that keeps a subject inside some hours on chosen weekdays and dates. Periods outside the window have no lessons of the subject. |
 
 ## Technical Terms and Abbreviations
 

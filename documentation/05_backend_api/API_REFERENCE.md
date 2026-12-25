@@ -112,7 +112,7 @@ Each subject in `GET /api/v1/classes/{class_id}/subjects` carries `modules`, ord
 
 A joint lesson group joins two or more classes of one subject for a set of modules. `POST /api/v1/joint-lesson-groups` creates it, `PUT` replaces its classes, modules and teacher, and `DELETE` undoes it. `GET /api/v1/subjects/{subject_id}/joint-candidates?class_id={id}` lists the classes that can join the given class; the optional `group_id` includes the current members of that group (and the source class) so the editor can show the current selection and started modules, while the default excludes the source class and every joined class. In create mode, `include_source=true` adds the source class to the result so its selected, started and teacher facts are available; the default still excludes it. A source class without a current link in the organization returns `404`. Configuration rules return `400` with a `JOINT_*` code, except `JOINT_MODULE_STARTED` and `JOINT_CLASS_STARTED`, which return `409`. A group, teacher or module of another organization returns `404 resource_not_found`. `teacher_id` is required and positive; repeated `class_ids` or `module_ids` return `400`. Each subject in `GET /api/v1/classes/{class_id}/subjects` carries `joint_group` (or `null`). Changing the teacher of a member link changes every member link in one transaction. Removing a joint module from the checklist returns `409 JOINT_MODULE_LOCKED`, and removing a member link, archiving a member class, removing a joint module or deleting a subject in a joint group returns `409 resource_in_use`.
 
-A subject takes `is_technological`, `block_min`, `block_max`, `block_day_max` (consecutive lesson periods, 1 to 12, `null` means no rule), `block_single_shift`, `is_concentrated` and `requires_computers`. Out of range returns `422 SUBJECT_BLOCK_RANGE`; a minimum above a maximum returns `422 SUBJECT_BLOCK_ORDER`, also when the stored values cause it. `PATCH /api/v1/subjects/block-settings` takes `subject_ids` and only the fields to change, and changes all the subjects or none (an unknown, archived or foreign id returns `404`). A room takes `computers` (default 0) and `course_ids`, the courses it prefers (empty means no preference; an unknown course returns `404`). No schedule generation reads these fields yet.
+A subject takes `is_technological`, `block_min`, `block_max`, `block_day_max` (consecutive lesson periods, 1 to 12, `null` means no rule), `block_single_shift`, `is_concentrated` and `requires_computers`. Out of range returns `422 SUBJECT_BLOCK_RANGE`; a minimum above a maximum returns `422 SUBJECT_BLOCK_ORDER`, also when the stored values cause it. `PATCH /api/v1/subjects/block-settings` takes `subject_ids` and only the fields to change, and changes all the subjects or none (an unknown, archived or foreign id returns `404`). A room takes `computers` (default 0) and `course_ids`, the courses it prefers (empty means no preference; an unknown course returns `404`). The [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors) reads these fields for block rules, concentration order and room choice.
 
 Classes, rooms and subjects accept and return an optional `external_code` (the eSchooling code, at most 50 characters). `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` accepts it too, as the code of that class subject, and each subject in `GET /api/v1/classes/{class_id}/subjects` carries `external_code` (own, or `null`) and `subject_external_code` (inherited). Blank text is stored as `null`. A class or room code that another non-archived class or room of the school already uses returns `409 external_code_in_use` with `context.resource` (`class` or `room`). Subject and class subject codes may repeat. Editing only a code is not a planning change.
 
@@ -189,7 +189,7 @@ Valid calendar replacements do not produce a constraint conflict. Invalid date c
 Schedule-priority settings return the 11 levels the school chooses and their recommended defaults. `finish_early` is fixed at the maximum and is not part of the contract. The update requires exactly those 11 criteria with integer levels from 0 to 4; a request with `finish_early` or a missing criterion returns `422 schedule_priorities_invalid`. A changed value invalidates a pending proposal. Saving the same resolved levels leaves the scheduler revision unchanged.
 Each `affected_availabilities` entry of `POST /school/grid-changes/preview` includes a `classes` list.
 The public timetable settings return `{enabled, token}`. Turning the link on the first time creates a 22-character token; turning it off keeps it, and `regenerate` replaces it. These writes are not scheduler state.
-The public routes resolve the token with `app_security.resolve_public_timetable_organization`, then read under that school's tenant context. An unknown, disabled or replaced token, or a deactivated school, returns `404 public_timetable_unavailable`; a class of another school or an archived class returns `404 public_class_not_found`. The week lists only the approved version, and each item carries only the date, the times, the subject, the room and `status` (`SCHEDULED` or `CANCELLED`). See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
+The public routes resolve the token with `app_security.resolve_public_timetable_organization`, then read under that school's tenant context. An unknown, disabled or replaced token, or a deactivated school, returns `404 public_timetable_unavailable`; a class of another school or an archived class returns `404 public_class_not_found`. The week lists only the approved version, and each item carries only the date, day of week, times, subject (id and name), room and `status` (`SCHEDULED` or `CANCELLED`); a group lesson also sets `group_lesson` true. See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
 
 ### Buildings, room types and roles
 
@@ -224,15 +224,15 @@ A building takes at most two lunch turns that do not overlap; turns that touch a
 
 | Method | Route | Access |
 | :--- | :--- | :--- |
-| `GET` / `POST` | `/api/v1/school-rules` | Admin; the list includes ended and switched off rules |
+| `GET` / `POST` | `/api/v1/school-rules` | Admin; the list includes ended and switched off rules; `POST` returns `201` |
 | `PUT` / `DELETE` | `/api/v1/school-rules/{rule_id}` | Admin; `PUT` replaces the whole rule |
 | `PATCH` | `/api/v1/school-rules/{rule_id}/status` | Admin; `ACTIVE`, `OFF` or `TO_CONFIRM` |
 | `POST` | `/api/v1/school-rules/preview` | Admin; writes nothing; optional `rule_id` of the rule being edited |
 
 The accepted kinds are the keys of `TRANSLATORS` in [rule_translation.py](../../backend/app/scheduler/infrastructure/rule_translation.py); an invalid rule returns `422` with a `SCHOOL_RULE_*` code. A `FIXED_LESSON` rule also needs an assignment of that teacher and class (`SCHOOL_RULE_ASSIGNMENT_REQUIRED`) and a grid slot inside its hours on one of the weekdays or dates of the rule (`SCHOOL_RULE_NO_SLOT`). It accepts one optional `building` target, the place where the lessons happen: the place needs a room (`SCHOOL_RULE_PLACE_WITHOUT_ROOM`), and a place with its own grid gives the slots. A rule with a place takes all its hours, so `params.lessons` is refused (`SCHOOL_RULE_PARAM_INVALID`). Switching a rule on runs the same checks.
 A target of another school, or a new target that is archived or inactive, returns `404`.
-A rule that lost a target reads as `TO_CONFIRM` and cannot be switched on until it is saved again; switching it off always works.
-Each rule carries one Portuguese `sentence`; the preview adds `affected_lessons` (future published lessons against the rule) and `conflicts`.
+A rule that lost a target reads as `TO_CONFIRM` and cannot be switched on until it is saved again (`422` `SCHOOL_RULE_TARGETS_MISSING`); switching it off always works.
+Each rule carries one Portuguese `sentence`; the preview adds `affected_lessons` (future published lessons against the rule), `conflicts`, and for a proportional teacher-hours rule `weeks` with the shorter weeks and their values.
 Saving a rule changes no lesson. `rule_conflicts` in [school_rules.py](../../backend/app/scheduler/domain/school_rules.py) finds the pairs that cannot both be met, for the preview and the preflight. A `SUBJECT_WINDOW` of a building reaches a `FIXED_LESSON` as in the translation: by the building of the class that day. The preflight reports `RULE_CONFLICT` and `RULE_TO_CONFIRM` as warnings, and `ROOM_RULE` when the room rules leave an assignment without a room.
 `affected_lessons` counts a joint lesson once. It does not include the lessons that the teacher gives as a substitute.
 The progression report uses one weekly grid per school, as before: rules limited to another building follow that grid's hours.
@@ -246,8 +246,8 @@ A substitution treats the teacher and the room of a group lesson as busy, and co
 
 | Method | Route | Access |
 | :--- | :--- | :--- |
-| `GET` / `POST` | `/api/v1/student-groups` | Admin |
-| `GET` / `PUT` / `DELETE` | `/api/v1/student-groups/{group_id}` | Admin; `PUT` replaces the whole group |
+| `GET` / `POST` | `/api/v1/student-groups` | Admin; `POST` returns `201` |
+| `GET` / `PUT` / `DELETE` | `/api/v1/student-groups/{group_id}` | Admin; `PUT` replaces the whole group; `DELETE` returns `204` |
 
 `StudentGroupWrite` in [schemas.py](../../backend/app/schemas.py) owns the fields and their limits; an invalid value returns `422`.
 A teacher, room, subject or class of another school, or a new one that is archived or inactive, returns `404`.
@@ -256,7 +256,7 @@ It returns `409` with `group_impossible` when the group needs one teacher in two
 Two classes in one joint lesson group of the subject count as one, whatever modules it covers.
 A repeated name, without regard to case, returns `409` with `group_name_exists`.
 `needs_confirmation` is true when a class of the group was deleted or a resource of it is archived; `confirmation_reasons` says which.
-A group with published group lessons cannot be deleted (`409` `resource_in_use`).
+A group with stored group lessons cannot be deleted (`409` `resource_in_use`).
 
 ### Scheduler and schedule operations
 

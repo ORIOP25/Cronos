@@ -12,7 +12,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from itertools import pairwise
@@ -83,6 +83,17 @@ class TransportSettings:
     travel_minutes: int | None
     lunch_min_duration_minutes: int | None
     pairs: int
+
+
+@dataclass(frozen=True)
+class Phase3Hooks:
+    """Optional phase 4 extensions; ``None`` keeps phase 3 exactly as it was."""
+
+    after_setup: Callable[[Any], Awaitable[dict[str, Any] | None]] | None = None
+    after_version: Callable[[Any, int, list[dict[str, Any]]], Awaitable[dict[str, Any]]] | None = (
+        None
+    )
+    skip_blank_mark: Callable[[Mapping[str, Any]], bool] | None = None
 
 
 def _optional_text(value: Any) -> str | None:
@@ -531,6 +542,15 @@ def check_blank_marks(
         if timeslot_id is None or (teacher_id, int(timeslot_id), week) not in marks:
             violations += 1
     return {"checked": checked, "violations": violations}
+
+
+def _blank_mark_records(
+    records: Sequence[Mapping[str, Any]],
+    skip_blank_mark: Callable[[Mapping[str, Any]], bool] | None,
+) -> list[Mapping[str, Any]]:
+    if skip_blank_mark is None:
+        return list(records)
+    return [record for record in records if not skip_blank_mark(record)]
 
 
 def check_alternation_weeks(
@@ -1720,8 +1740,11 @@ async def _generate_via_api(loaded: Any, *, idempotency_key: str) -> dict[str, A
 
 
 async def _check_version(
-    loaded: Any, *, version_id: int
-) -> tuple[dict[str, dict[str, int]], list[dict[str, Any]]]:
+    loaded: Any,
+    *,
+    version_id: int,
+    skip_blank_mark: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> tuple[dict[str, dict[str, int]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Count F3-I01 to F3-I06 on the lessons of one version with our own queries."""
     from sqlalchemy import and_, select
 
@@ -2022,7 +2045,7 @@ async def _check_version(
             alternation_starts=alternation,
         ),
         "F3-I04": check_blank_marks(
-            records,
+            _blank_mark_records(records, skip_blank_mark),
             submitted_teacher_ids=submitted,
             alternation_starts=alternation,
             marks=marks,
@@ -2032,7 +2055,7 @@ async def _check_version(
             records, protected_slots=protected_slots, meetings=meetings
         ),
     }
-    return violations, sample_building_trips(trip_lessons)
+    return violations, sample_building_trips(trip_lessons), records
 
 
 async def _hours_report(
@@ -2239,6 +2262,8 @@ async def _run_phase_3_checks(
     timings: dict[str, float],
     memory: dict[str, float],
     progress: dict[str, str],
+    *,
+    hooks: Phase3Hooks | None = None,
 ) -> dict[str, Any]:
     import scripts.school_acceptance as core
 
@@ -2310,6 +2335,12 @@ async def _run_phase_3_checks(
     metrics["protected_role"] = role_metrics["protected_role"]
     metrics["meeting"] = role_metrics["meeting"]
 
+    if hooks is not None and hooks.after_setup is not None:
+        progress["step"] = "phase_4_setup"
+        setup_metrics = await hooks.after_setup(loaded)
+        if setup_metrics is not None:
+            metrics["phase_4_setup"] = setup_metrics
+
     progress["step"] = "w01_metrics"
     metrics["w01"] = await _w01_metrics(loaded)
 
@@ -2343,10 +2374,17 @@ async def _run_phase_3_checks(
     active_version_id = approval_1["active_version_id"]
 
     progress["step"] = "round_1_violations"
-    round_1_violations, final_trip_samples = await _check_version(
-        loaded, version_id=active_version_id
+    round_1_violations, final_trip_samples, round_1_records = await _check_version(
+        loaded,
+        version_id=active_version_id,
+        skip_blank_mark=hooks.skip_blank_mark if hooks is not None else None,
     )
     round_1_metrics["violations"] = round_1_violations
+    if hooks is not None and hooks.after_version is not None:
+        progress["step"] = "phase_4_round_1"
+        metrics["phase_4_round_1"] = await hooks.after_version(
+            loaded, active_version_id, round_1_records
+        )
     progress["step"] = "round_1_hours_balance"
     round_1_metrics["hours_balance"] = await _hours_report(
         loaded, version_id=active_version_id, start=generation_start, to_hard_end=False
@@ -2389,10 +2427,17 @@ async def _run_phase_3_checks(
         active_version_id = approval_2["active_version_id"]
         metrics["round_2"] = round_2_metrics
         progress["step"] = "round_2_violations"
-        round_2_violations, final_trip_samples = await _check_version(
-            loaded, version_id=active_version_id
+        round_2_violations, final_trip_samples, round_2_records = await _check_version(
+            loaded,
+            version_id=active_version_id,
+            skip_blank_mark=hooks.skip_blank_mark if hooks is not None else None,
         )
         round_2_metrics["violations"] = round_2_violations
+        if hooks is not None and hooks.after_version is not None:
+            progress["step"] = "phase_4_round_2"
+            metrics["phase_4_round_2"] = await hooks.after_version(
+                loaded, active_version_id, round_2_records
+            )
         progress["step"] = "round_2_hours_balance"
         round_2_metrics["hours_balance"] = await _hours_report(
             loaded, version_id=active_version_id, start=generation_start, to_hard_end=True
