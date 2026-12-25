@@ -18,15 +18,26 @@ export const KIND_LABELS = Object.freeze({
   ROOM_RESERVED: 'Sala reservada',
   ROOM_FORBIDDEN: 'Sala proibida',
   ROOM_EXCEPTION: 'Exceção de sala',
+  FIXED_LESSON: 'Aula em hora marcada',
+  OUTSIDE_ACTIVITY: 'Atividade fora da escola',
 })
 
 export const ROOM_KINDS = new Set(['ROOM_REQUIRED', 'ROOM_PREFERRED', 'ROOM_RESERVED', 'ROOM_FORBIDDEN'])
+
+/** One kind on the server, two types on screen: an outside activity is a fixed lesson with a place. */
+export const FIXED_TYPES = new Set(['FIXED_LESSON', 'OUTSIDE_ACTIVITY'])
+
+export const ruleType = (rule) => (
+  rule.kind === 'FIXED_LESSON' && rule.targets.some((target) => target.kind === 'building')
+    ? 'OUTSIDE_ACTIVITY'
+    : rule.kind
+)
 
 /** The server only accepts these as preferences. */
 const PREFERENCE_KINDS = new Set(['ROOM_PREFERRED', 'BALANCE_CLASSES', 'PRIORITY_CLASSES'])
 
 /** Rules limited to hours of the day. Only a subject window requires them. */
-export const KINDS_WITH_TIMES = new Set(['UNAVAILABLE', 'NO_LESSONS', 'SUBJECT_WINDOW'])
+export const KINDS_WITH_TIMES = new Set(['UNAVAILABLE', 'NO_LESSONS', 'SUBJECT_WINDOW', ...FIXED_TYPES])
 
 export const HOURS_MODES = [
   ['exactly', 'Exatamente'],
@@ -72,6 +83,7 @@ export const emptyForm = () => ({
   blockMin: '',
   blockMax: '',
   blockDayMax: '',
+  lessons: '',
   bothShifts: false,
   technologicalOnly: false,
   otherRooms: false,
@@ -111,6 +123,7 @@ function limitsFromParams(params = {}) {
     blockMin: text(params.block_min),
     blockMax: text(params.block_max),
     blockDayMax: text(params.block_day_max),
+    lessons: text(params.lessons),
     bothShifts: params.block_single_shift === false,
     technologicalOnly: Boolean(params.technological_only),
     otherRooms: Boolean(params.other_rooms),
@@ -130,7 +143,7 @@ export function formFromRule(rule) {
   const orderedRooms = (rule.params?.room_order ?? []).filter((id) => rooms.includes(id))
   return {
     ...emptyForm(),
-    kind: rule.kind,
+    kind: ruleType(rule),
     who: classesAreWho ? 'class' : 'teacher',
     teacherIds,
     classScope: classesAreWho ? 'ALL' : scope,
@@ -201,7 +214,15 @@ function classTargets(form) {
 
 const teacherAndClassTargets = (form) => [...targetsOf('teacher', form.teacherIds), ...targetsOf('class', form.classIds)]
 
+const fixedTargets = (form) => [
+  ...teacherAndClassTargets(form),
+  ...targetsOf('subject', form.subjectIds),
+  ...targetsOf('building', form.buildingIds),
+]
+
 const KIND_TARGETS = {
+  FIXED_LESSON: fixedTargets,
+  OUTSIDE_ACTIVITY: fixedTargets,
   UNAVAILABLE: (form) => [
     ...(form.who === 'class'
       ? targetsOf('class', form.classIds)
@@ -258,6 +279,7 @@ function hourLimits(form) {
 }
 
 const KIND_PARAMS = {
+  FIXED_LESSON: (form) => (form.lessons === '' ? {} : { lessons: Number(form.lessons) }),
   SWAP_DAY: (form) => ({ from_date: form.fromDate, to_date: form.toDate }),
   MAX_SIMULTANEOUS: (form) => ({ max_teachers: Number(form.maxTeachers) }),
   TEACHER_HOURS: (form) => ({ ...hourLimits(form), proportional: form.proportional }),
@@ -328,7 +350,7 @@ function whenBody(form) {
 export function ruleBody(form, currentStatus = 'ACTIVE') {
   const resting = currentStatus === 'OFF' ? 'OFF' : 'ACTIVE'
   return {
-    kind: form.kind,
+    kind: form.kind === 'OUTSIDE_ACTIVITY' ? 'FIXED_LESSON' : form.kind,
     ...(PREFERENCE_KINDS.has(form.kind) ? { strength: 'PREFERENCE' } : {}),
     status: form.toConfirm ? 'TO_CONFIRM' : resting,
     ...whenBody(form),
@@ -350,6 +372,11 @@ const EXCLUDED_CLASSES_ROOM_ERROR = 'As turmas excluídas não bastam. Escolha t
 const EXCLUDED_CLASSES_EXCEPTION_ERROR = 'As turmas excluídas não bastam. Escolha também um professor ou uma disciplina.'
 
 function targetError(form, unknownWho) {
+  if (FIXED_TYPES.has(form.kind)) {
+    if (!form.classIds.length) return 'Escolha a turma.'
+    if (!form.teacherIds.length) return 'Escolha o professor.'
+    return form.kind === 'OUTSIDE_ACTIVITY' && !form.buildingIds.length ? 'Escolha o local.' : ''
+  }
   if (form.kind === 'BLOCK_EXCEPTION') {
     return form.teacherIds.length || form.classIds.length ? '' : 'Escolha pelo menos um professor ou uma turma.'
   }
@@ -434,7 +461,8 @@ function timeError(form) {
   if (form.kind === 'NO_LESSONS' && form.moduleId && (form.startTime || form.endTime)) {
     return 'Com um módulo, a regra não pode ter horas.'
   }
-  if (form.kind !== 'SUBJECT_WINDOW' && !form.startTime && !form.endTime) return ''
+  const required = form.kind === 'SUBJECT_WINDOW' || FIXED_TYPES.has(form.kind)
+  if (!required && !form.startTime && !form.endTime) return ''
   const start = normalizeTimeOfDay(form.startTime)
   const end = normalizeTimeOfDay(form.endTime)
   return start && end && start < end ? '' : 'Indique a hora de início e de fim, por esta ordem.'
@@ -444,6 +472,9 @@ const isWholeNumber = (value, minimum, maximum = Infinity) => value !== ''
   && Number.isInteger(Number(value)) && Number(value) >= minimum && Number(value) <= maximum
 
 const PARAM_ERRORS = {
+  FIXED_LESSON: (form) => (form.lessons === '' || isWholeNumber(form.lessons, 1, 12)
+    ? ''
+    : 'O número de aulas é um número inteiro entre 1 e 12, ou fica vazio.'),
   MAX_SIMULTANEOUS: (form) => (isWholeNumber(form.maxTeachers, 1, 50)
     ? ''
     : 'Indique um número inteiro de professores, entre 1 e 50.'),

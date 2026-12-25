@@ -1230,3 +1230,104 @@ describe('RuleForm class order preferences (Phase 4 S17)', () => {
     expect(api.writes[0]).toEqual(rule(kind, params, targets))
   })
 })
+
+describe('RuleForm fixed lessons and outside activities', () => {
+  const place = () => screen.getByLabelText('Local')
+  const fill = () => {
+    choose('Turma', '10')
+    choose('Professor', '1')
+    type('Hora de início', '14:00')
+    type('Hora de fim', '16:00')
+  }
+  const targets = [
+    { kind: 'teacher', id: 1, role: 'INCLUDE' },
+    { kind: 'class', id: 10, role: 'INCLUDE' },
+  ]
+  const fixed = {
+    ...BASE, kind: 'FIXED_LESSON', start_time: '14:00', end_time: '16:00', weekdays: [1], id: 7, target_count: 2,
+    targets, effective_status: 'ACTIVE', state: 'IN_FORCE', sentence: 'A turma 10.º A tem aula',
+  }
+
+  it('asks for the class, the teacher and the hours before saving', async () => {
+    const { writes } = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'FIXED_LESSON')
+    expect(screen.queryByLabelText('Local')).not.toBeInTheDocument()
+
+    save()
+    expect(screen.getByText('Escolha a turma.')).toBeInTheDocument()
+    expect(screen.getByText('Indique a hora de início e de fim, por esta ordem.')).toBeInTheDocument()
+
+    fill()
+    choose('Disciplina (opcional)', '20')
+    choose('Número de aulas', '13')
+    save()
+    expect(screen.getByText('O número de aulas é um número inteiro entre 1 e 12, ou fica vazio.')).toBeInTheDocument()
+
+    choose('Número de aulas', '2')
+    save()
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toMatchObject({
+      kind: 'FIXED_LESSON',
+      start_time: '14:00',
+      end_time: '16:00',
+      params: { lessons: 2 },
+      targets: [...targets, { kind: 'subject', id: 20, role: 'INCLUDE' }],
+    })
+  })
+
+  it('sends a place and never a number of lessons for an outside activity', async () => {
+    const { writes } = setupApi()
+    renderForm()
+    choose('Tipo de regra', 'OUTSIDE_ACTIVITY')
+    expect(screen.queryByLabelText('Número de aulas')).not.toBeInTheDocument()
+    fill()
+    save()
+    expect(screen.getByText('Escolha o local.')).toBeInTheDocument()
+
+    fireEvent.change(place(), { target: { value: '31' } })
+    save()
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toMatchObject({
+      kind: 'FIXED_LESSON',
+      params: {},
+      targets: [...targets, { kind: 'building', id: 31, role: 'INCLUDE' }],
+    })
+  })
+
+  it('says how to create the place when there is no other building', () => {
+    setupApi()
+    renderForm({ buildings: { data: [{ id: 30, name: 'Sede' }] } })
+    choose('Tipo de regra', 'OUTSIDE_ACTIVITY')
+
+    expect(screen.queryByLabelText('Local')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Grelha horária/ })).toHaveAttribute('href', '/config')
+  })
+
+  it('opens a stored rule in the form that matches its place', () => {
+    setupApi()
+    renderForm({ rule: { ...fixed, params: { lessons: 2 } } })
+    expect(screen.getByLabelText('Tipo de regra')).toHaveValue('FIXED_LESSON')
+    expect(screen.getByLabelText('Número de aulas')).toHaveValue(2)
+    cleanup()
+
+    const outside = [...targets, { kind: 'building', id: 31, role: 'INCLUDE' }]
+    renderForm({ rule: { ...fixed, targets: outside, target_count: 3 } })
+    expect(screen.getByLabelText('Tipo de regra')).toHaveValue('OUTSIDE_ACTIVITY')
+    expect(place()).toHaveValue('31')
+  })
+
+  it.each(['FIXED_LESSON', 'OUTSIDE_ACTIVITY'])('shows before saving the hours that close a %s', async (kind) => {
+    setupApi(() => HttpResponse.json({
+      ...PREVIEW,
+      weeks: [],
+      conflicts: [{ rule_id: null, sentence: 'A turma tem aula', other_rule_id: 3, other_sentence: 'Matemática só de manhã' }],
+    }))
+    renderForm()
+    choose('Tipo de regra', kind)
+    fill()
+    if (kind === 'OUTSIDE_ACTIVITY') fireEvent.change(place(), { target: { value: '31' } })
+
+    expect(await screen.findByText('«A turma tem aula» e «Matemática só de manhã»')).toBeInTheDocument()
+  })
+})

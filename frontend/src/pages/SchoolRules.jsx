@@ -13,7 +13,7 @@ import { useDeleteRule, useSchoolRules, useSetRuleStatus } from '../features/sch
 import { getRuleErrorMessage } from '../features/schoolRules/errors'
 import RuleForm from '../features/schoolRules/RuleForm'
 import RuleRow from '../features/schoolRules/RuleRow'
-import { KIND_LABELS } from '../features/schoolRules/ruleModel'
+import { KIND_LABELS, ruleType } from '../features/schoolRules/ruleModel'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { TXT } from '../utils/terminology'
 
@@ -66,7 +66,7 @@ const SchoolRules = () => {
   const inTab = all.filter((rule) => (rule.state === 'ENDED') === history)
   const visible = inTab
     .filter((rule) => !filter || FILTERS[filter][1](rule))
-    .filter((rule) => !kind || rule.kind === kind)
+    .filter((rule) => !kind || ruleType(rule) === kind)
     .filter((rule) => searchable(rule.sentence).includes(searchable(search.trim())))
     .sort(toConfirmFirst)
 
