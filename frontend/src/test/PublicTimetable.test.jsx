@@ -120,7 +120,7 @@ describe('PublicTimetable', () => {
   })
 
   it('shows a group lesson beside the subject of the same hour, without a conflict', async () => {
-    mockApi({ week: [200, [WEEK[1], { ...WEEK[1], subject_id: null, subject_name: 'Aula de grupo', room_name: 'Sala 9' }]] })
+    mockApi({ week: [200, [WEEK[1], { ...WEEK[1], subject_id: null, subject_name: 'Aula de grupo', group_lesson: true, room_name: 'Sala 9' }]] })
     renderPage()
     fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
 
