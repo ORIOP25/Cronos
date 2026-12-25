@@ -895,3 +895,33 @@ def test_a_subject_window_holds_for_an_unlinked_group(classes, lessons, missing)
     if 12 not in classes:
         assert all(row.period.start_local == TEN for row in _lessons(planned))
     assert dict(planned.school_rules.group_missing) == missing
+
+
+@pytest.mark.parametrize("first", [1, 2], ids=["the far group first", "the near group first"])
+def test_two_groups_that_share_a_joint_linked_lesson_leave_time_to_travel(first) -> None:
+    """Class 10 cannot have the joint lesson at 11:00 and the other group at 12:00 far away."""
+    units = (_unit(1, 10, ids=(10, 11), teacher=201, room=301, minutes=120),)
+    hours = ((ELEVEN, TWELVE), (TWELVE, time(13)))
+    periods = _calendar(weeks=1, buildings=(1, 2), hours={1: hours, 2: hours})
+    marks = tuple(
+        Unavailability.physical(UnavailableResource.TEACHER, teacher, row)
+        for teacher, start in ((209, TWELVE), (208, ELEVEN))
+        for row in periods
+        if (row.school_date, row.start_local) != (ORIGIN, start)
+    )
+    snapshot, _ = _school(
+        units,
+        periods=periods,
+        unavailable=marks,
+        class_building_ids={10: 1, 11: 1},
+        room_building={301: 1, 308: 1, 309: 2},
+        building_grid={1: 1, 2: 2},
+        travel_minutes=30,
+    )
+    far = _need((10, (1,)), group_id=first, minutes=60)
+    near = _need((11, (1,)), group_id=3 - first, teacher_id=208, room_id=308, minutes=60)
+
+    planned = plan_groups(snapshot, (far, near), periods)
+
+    assert len(_lessons(planned)) == 1
+    assert sum(minutes for _, minutes in planned.school_rules.group_missing) == 60

@@ -151,6 +151,10 @@ def _minutes_of(value: time) -> int:
     return value.hour * 60 + value.minute
 
 
+def _same_time(first: Period, second: Period) -> bool:
+    return (first.start_utc, first.end_utc) == (second.start_utc, second.end_utc)
+
+
 def _widened(period: Period, minutes: int) -> Period:
     """The period plus ``minutes`` on each side, inside its day."""
     if not minutes:
@@ -437,16 +441,31 @@ class _Planner:
 
     def clash_travel(self, need, slot: _Slot, other, chosen: _Slot) -> int | None:
         """The travel needed between the two lessons; None when they share nobody."""
+        together = _same_time(slot.period, chosen.period)
         trips = [
             self.travel_between(here, there)
             for teacher, unit, here in self.busy_people(need, slot)
             for someone, same, there in self.busy_people(other, chosen)
-            # One joint lesson can serve both groups.
-            if teacher == someone and (unit is None or unit != same)
+            # One joint lesson can serve both groups, at one time.
+            if teacher == someone and (unit is None or unit != same or not together)
         ]
+        trips += self.split_trips(slot, chosen)
+        trips += self.split_trips(chosen, slot)
         if not set(chosen.class_ids).isdisjoint(slot.class_ids):
             trips.append(self.travel_between(slot.period.building_id, chosen.period.building_id))
         return max(trips, default=None)
+
+    def split_trips(self, asking: _Slot, other: _Slot) -> Iterable[int]:
+        """The travel of the classes of ``other`` from a linked lesson that ``asking`` needs."""
+        day = asking.period.school_date
+        together = _same_time(asking.period, other.period)
+        for unit_id in asking.linked_ids:
+            if together and unit_id in other.linked_ids:
+                continue
+            for class_id in self.snapshot.assignment_for(unit_id).class_ids:
+                if class_id in other.class_ids:
+                    building = self.snapshot.class_building_on(class_id, day)
+                    yield self.travel_between(building, other.period.building_id)
 
     def fits(self, need: StudentGroupNeed, slot: _Slot) -> bool:
         period = slot.period
@@ -911,9 +930,11 @@ def _blocks_of(planner: _Planner, need: StudentGroupNeed, slot: _Slot) -> list[A
         if shared and unit.assignment_id not in slot.linked_ids:
             times = (_widened(period, travel(shared)),)
         elif shared:
-            # Never during a group lesson that asks for this unit, such as the other of a pair.
+            # Never during a lesson of this group that asks for this unit, as the other of a pair.
             asked = [
-                row.period for _, row in planner.taken[day] if unit.assignment_id in row.linked_ids
+                row.period
+                for other, row in planner.taken[day]
+                if other.group_id == need.group_id and unit.assignment_id in row.linked_ids
             ]
             times = tuple(
                 margin
