@@ -26,6 +26,8 @@ from app.scheduler.domain.candidate import (
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.diagnostics import unplaced_cause_map
 from app.scheduler.domain.projection import UnplacedModule
+from app.scheduler.domain.rule_primitives import GroupLesson
+from app.scheduler.infrastructure.group_lessons import add_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -508,6 +510,7 @@ async def persist_proposal(
                 minutes=allocation.minutes,
             )
         )
+    add_group_lessons(db, organization_id, state.school_year_id, version.id, _group_lessons(bundle))
     _persist_unplaced(
         db,
         organization_id=organization_id,
@@ -634,6 +637,11 @@ def _unit_context(bundle: SnapshotBundle) -> dict:
         "accounting_classes": bundle.accounting_classes,
         "units": {row.assignment_id: row for row in bundle.snapshot.assignments},
     }
+
+
+def _group_lessons(bundle: SnapshotBundle) -> tuple[GroupLesson, ...]:
+    rules = bundle.snapshot.school_rules
+    return rules.group_lessons if rules else ()
 
 
 async def _validate_approval_candidate(
