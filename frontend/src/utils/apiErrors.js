@@ -135,6 +135,16 @@ function formatTeacherPresenceIssues(errorContext) {
   return lines.length ? `${lines.join('\n')}\nReveja as regras e a disponibilidade na Equipa.` : null
 }
 
+// A student group blocks the removal of what it uses, and its own lessons block its removal.
+function formatGroupUse(context) {
+  if (context?.resource === 'student_group') return 'Este grupo tem aulas no horário e não pode ser removido.'
+  const groups = namesOf(context?.groups)
+  if (groups.length === 0) return null
+  return groups.length === 1
+    ? `Este item é usado pelo grupo ${groups[0]}. Mude ou remova o grupo primeiro.`
+    : `Este item é usado pelos grupos ${joinNames(groups)}. Mude ou remova esses grupos primeiro.`
+}
+
 export function getApiErrorPresentation(error, context = 'generic') {
   const detail = detailOf(error)
   const detailObject = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : {}
@@ -149,6 +159,7 @@ export function getApiErrorPresentation(error, context = 'generic') {
   const copy = PRESENTATIONS[knownCode]
   const roomMessage = knownCode === 'NO_ELIGIBLE_ROOM' ? formatRoomIssues(detailObject.context) : null
   const presenceMessage = knownCode === 'TEACHER_PRESENCE_IMPOSSIBLE' ? formatTeacherPresenceIssues(detailObject.context) : null
+  const groupsMessage = knownCode === 'resource_in_use' ? formatGroupUse(detailObject.context) : null
   const contextReason = detailObject.context?.reason
   // Only own keys count: inherited names such as __proto__ or toString must fall back.
   const reasonMessage = knownCode === 'bad_request' && Object.hasOwn(CONTEXT_REASON_MESSAGES, contextReason)
@@ -159,7 +170,7 @@ export function getApiErrorPresentation(error, context = 'generic') {
     title: isNetworkError(error) ? 'Ligação indisponível' : copy.title,
     message: isNetworkError(error)
       ? 'Não foi possível ligar. Verifique a ligação e tente novamente.'
-      : humanizeOperationalDetail(roomMessage || presenceMessage || reasonMessage || copy.message),
+      : humanizeOperationalDetail(roomMessage || presenceMessage || reasonMessage || groupsMessage || copy.message),
     reference: typeof detailObject.reference === 'string' ? detailObject.reference : responseRequestId(error),
     retryable: detailObject.retryable ?? copy.retryable ?? false,
     supportRequired: detailObject.support_required ?? copy.supportRequired ?? false,
@@ -239,6 +250,28 @@ export function getClassModuleErrorMessage(error, fallbackMessage) {
   if (code === 'teacher_inactive') return 'O professor já não leciona na escola.'
   if (code === 'module_order_invalid') {
     return 'Indique a ordem de todos os módulos, sem repetir posições, ou de nenhum.'
+  }
+  return getApiErrorMessage(error, fallbackMessage)
+}
+
+// Refusals when saving a student group, naming what the server says is wrong.
+export function getStudentGroupErrorMessage(error, fallbackMessage) {
+  const code = getApiErrorCode(error)
+  const context = detailOf(error)?.context ?? {}
+  const classNames = (rows) => joinNames(namesOf(rows?.map((row) => row.name)))
+  if (code === 'group_name_exists') return 'Já existe um grupo com este nome.'
+  if (code === 'group_room_too_small') {
+    return `A sala tem ${context.room_capacity} lugares e o grupo tem ${context.student_total} alunos.`
+  }
+  if (code === 'group_too_many_students') {
+    return `Há mais alunos no grupo do que na turma: ${classNames(context.classes)}.`
+  }
+  if (code === 'group_subject_missing') {
+    return `Estas turmas não têm a disciplina ligada: ${classNames(context.classes)}. Tire-as da ligação ou escolha outra disciplina.`
+  }
+  if (code === 'group_impossible') {
+    const teachers = (context.teachers ?? []).map((teacher) => `${teacher.name} teria de estar em dois sítios ao mesmo tempo (${classNames(teacher.classes)})`)
+    return `Grupo impossível: ${teachers.join('; ')}.`
   }
   return getApiErrorMessage(error, fallbackMessage)
 }

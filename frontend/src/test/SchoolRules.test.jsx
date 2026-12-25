@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 import { server } from './msw.setup'
 import SchoolRules from '../pages/SchoolRules'
 
@@ -78,7 +78,7 @@ beforeEach(() => {
 describe('SchoolRules page', () => {
   it('keeps ended rules in the history and puts rules to confirm first with a notice', async () => {
     setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     await screen.findByText('Regra em vigor')
     expect(screen.queryByText('Regra acabada')).not.toBeInTheDocument()
     expect(screen.getByText('Há 2 regras por confirmar. Não se aplicam até as confirmar.')).toBeInTheDocument()
@@ -96,7 +96,7 @@ describe('SchoolRules page', () => {
 
   it('filters by text and kind', async () => {
     setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     await screen.findByText('Regra em vigor')
     fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'vigor' } })
     expect(rows()).toHaveLength(1)
@@ -129,7 +129,7 @@ describe('SchoolRules page', () => {
         ],
       }),
     ] })
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     await screen.findByText(/As aulas de Matemática/)
     fireEvent.change(screen.getByLabelText('Procurar'), { target: { value: 'Sala 2' } })
     expect(rows()).toHaveLength(1)
@@ -145,14 +145,14 @@ describe('SchoolRules page', () => {
 
   it('turns a rule off', async () => {
     const writes = setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Desligar: Regra em vigor' }))
     await waitFor(() => expect(writes).toEqual([{ id: 1, status: 'OFF' }]))
   })
 
   it('copies a rule into a new one with the same data and no id', async () => {
     const writes = setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Copiar: Regra em vigor' }))
     expect(await screen.findByLabelText('Desde')).toHaveValue('09/09/2030')
     await screen.findByRole('checkbox', { name: 'Ana Silva' })
@@ -176,7 +176,7 @@ describe('SchoolRules page', () => {
 
   it('names the current tab and shows the time state only where it makes sense', async () => {
     setupApi({ rules: [rule(), rule({ id: 2, sentence: 'Regra desligada', status: 'OFF', effective_status: 'OFF' })] })
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     await screen.findByText('Regra em vigor')
     expect(screen.getByRole('tab', { name: 'Atuais' })).toHaveAttribute('aria-selected', 'true')
     expect(rows()[0]).toHaveTextContent('Em vigor')
@@ -185,7 +185,7 @@ describe('SchoolRules page', () => {
 
   it('removes a rule only after confirmation, in a named dialog', async () => {
     const writes = setupApi({ rules: [rule()] })
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Remover: Regra em vigor' }))
     expect(writes).toEqual([])
     const dialog = await screen.findByRole('dialog', { name: 'Remover regra' })
@@ -195,14 +195,14 @@ describe('SchoolRules page', () => {
 
   it('gives the editor dialog an accessible name', async () => {
     setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }))
     expect(await screen.findByRole('dialog', { name: 'Nova regra' })).toBeInTheDocument()
   })
 
   it('does not offer people who no longer teach', async () => {
     setupApi()
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }))
     fireEvent.change(await screen.findByLabelText('Tipo de regra'), { target: { value: 'UNAVAILABLE' } })
     await screen.findByRole('checkbox', { name: 'Ana Silva' })
@@ -211,13 +211,13 @@ describe('SchoolRules page', () => {
 
   it('says in the empty state what rules are for', async () => {
     setupApi({ rules: [] })
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     expect(await screen.findByText('Crie uma regra para férias, trocas de dia, disciplinas sem aulas, limites de professores ou exceções aos blocos.')).toBeInTheDocument()
   })
 
   it('shows the error state with a retry', async () => {
     setupApi({ fail: true })
-    renderWithProviders(<SchoolRules />)
+    renderWithRouter(<SchoolRules />)
     expect(await screen.findByRole('button', { name: 'Tentar novamente' })).toBeInTheDocument()
   })
 })
