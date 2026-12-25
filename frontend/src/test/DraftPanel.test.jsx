@@ -173,6 +173,28 @@ describe('DraftPanel', () => {
     )
   })
 
+  it('lists the changes of group lessons, also when nothing else changed', () => {
+    useScheduleDiff.mockImplementation(() => ({
+      data: {
+        ...diff,
+        physical: [],
+        groups: [
+          { change_type: 'MOVED', group_id: 3, group_name: 'Alemão', before: { date: '2025-09-23' }, after: { date: '2025-09-24' } },
+          { change_type: 'REMOVED', group_id: 4, group_name: null, before: { date: '2025-09-25' }, after: null },
+        ],
+        counts: { added: 0, moved: 0, removed: 0, room_changed: 0, modular_updates: 0, group_changes: 2 },
+      },
+      isLoading: false,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    expect(screen.getByText('Aulas de grupo: 2')).toBeInTheDocument()
+    expect(screen.getByText('Movido').parentElement).toHaveTextContent('Movido · Aula de grupo Alemão · 2025-09-23 → 2025-09-24')
+    expect(screen.getByText('Removido').parentElement).toHaveTextContent('Removido · Aula de grupo')
+  })
+
   it('marks a joint lesson in the proposal diff', () => {
     useScheduleDiff.mockImplementation(() => ({
       data: {
