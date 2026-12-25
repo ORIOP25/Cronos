@@ -239,7 +239,10 @@ The progression report uses one weekly grid per school, as before: rules limited
 
 ### Student groups
 
-The engine chooses the hours of the groups that need no confirmation (see [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors)). Proposals do not store or show the group lessons yet.
+The engine chooses the hours of the groups that need no confirmation (see [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors)). Each proposal stores them in `scheduler_group_lesson_v1`; they are never lessons of a module, so they have no credit, sumário, approval or debt.
+`GET /schedule/week` returns them with `block_source` `group` and `student_group`, with no `subject` or `module`; `class_info` is `null` in the teacher view and `class_infos` lists the classes of the group.
+The public week shows only the time, the room and `subject_name` `Aula de grupo`, with `subject_id` `null` and `group_lesson` `true`.
+A substitution treats the teacher and the room of a group lesson as busy, and counts the lesson in the teacher's limits.
 
 | Method | Route | Access |
 | :--- | :--- | :--- |
@@ -281,6 +284,9 @@ Only an admin may pass `proposal_id`. A teacher who passes it receives `403` wit
 The proposal must be `PENDING` and belong to the active school year, or the route returns `404` with `proposal_not_found`.
 Preview slots set `can_complete` and `can_create_occurrence` to `false` and `blocked_reason` to `proposal_preview`.
 A preview omits operational substitution blocks and works before any version is active.
+`GET /scheduler/drafts/{proposal_id}/diff` lists the changes of student group lessons in `groups`, and their number in `counts.group_changes`.
+Each row has `change_type` (`ADDED`, `REMOVED`, `MOVED`, or `ROOM_CHANGED`), `group_id`, `group_name`, and `before` and `after` (`date`, `start`, `end`, `room_id`, or `null`).
+Past and protected lessons are not listed. A change of teacher alone is not listed.
 There is no separate proposal-lesson listing route.
 The API has no observability summary routes, no `POST /api/v1/occurrences/` create route, and no `GET /api/v1/scheduler/drafts/{id}/lessons` route.
 `POST /api/v1/schedule/constraints/` remains because the E2E adaptive repair test triggers it.

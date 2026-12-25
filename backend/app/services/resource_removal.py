@@ -112,6 +112,21 @@ async def room_in_use(db: AsyncSession, organization_id: int, room_id: int) -> b
             _published_lessons(organization_id).where(
                 scheduler_models.SchedulerLessonV1.room_id == room_id
             ),
+            # A group that moved room still has its published lessons in the old one.
+            select(scheduler_models.SchedulerGroupLessonV1.id)
+            .join(
+                scheduler_models.SchedulerVersionV1,
+                (
+                    scheduler_models.SchedulerVersionV1.id
+                    == scheduler_models.SchedulerGroupLessonV1.version_id
+                )
+                & (scheduler_models.SchedulerVersionV1.organization_id == organization_id),
+            )
+            .where(
+                scheduler_models.SchedulerGroupLessonV1.organization_id == organization_id,
+                scheduler_models.SchedulerGroupLessonV1.room_id == room_id,
+                scheduler_models.SchedulerVersionV1.status == "ACTIVE",
+            ),
             select(models.OperationalScheduleBlock.id).where(
                 models.OperationalScheduleBlock.organization_id == organization_id,
                 models.OperationalScheduleBlock.room_id == room_id,

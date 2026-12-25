@@ -657,4 +657,19 @@ async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int
     )
     if proposal is None:
         return None
-    return dict(proposal.diff_json or {})
+    diff = dict(proposal.diff_json or {})
+    # A diff stored before student groups has neither key.
+    groups = diff.get("groups", [])
+    names = {}
+    if groups:
+        group = models.StudentGroup
+        rows = await db.execute(
+            select(group.id, group.name).where(
+                group.organization_id == organization_id,
+                group.id.in_({row["group_id"] for row in groups}),
+            )
+        )
+        names = dict(rows.all())
+    diff["groups"] = [{**row, "group_name": names.get(row["group_id"])} for row in groups]
+    diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
+    return diff

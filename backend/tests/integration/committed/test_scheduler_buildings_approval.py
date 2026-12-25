@@ -232,6 +232,7 @@ async def test_two_building_generation_approves_and_next_baseline_keeps_unchange
         "moved": 0,
         "room_changed": 0,
         "modular_updates": 0,
+        "group_changes": 0,
     }
 
     second_approval = await _approve(db_session, seed, second_proposal.id)

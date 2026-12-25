@@ -103,6 +103,7 @@ from app.scheduler.domain.teaching_units import (
     TeachingUnitPlan,
     build_teaching_units,
 )
+from app.scheduler.infrastructure.group_lessons import load_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularRequirement,
@@ -180,6 +181,8 @@ class SnapshotBundle:
     # real per-class assignment FKs through ``unit_accounting`` (WBS 3.2.1/3.8.1).
     unit_keys: Mapping[str, int] = field(default_factory=dict)
     unit_accounting: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    # The group lessons of the active version, for the diff. Outside the snapshot and digest.
+    published_groups: tuple[GroupLesson, ...] = ()
     # Accounting (per-class) assignment id -> class id, and per logical lesson
     # the database row id of each class sibling. Persistence maps every written
     # row back to a real assignment FK and links each sister to its own source.
@@ -326,6 +329,13 @@ async def load_snapshot(
             "ACTIVE_VERSION_PUBLISHED",
             "Já existe um horário publicado. A primeira geração não o pode substituir.",
         )
+    published_groups = await load_group_lessons(
+        db,
+        organization_id,
+        year.id,
+        active_version.id if active_version is not None else None,
+        year.timezone,
+    )
     operational_unavailable, operational_demand = await _load_operational_reservations(
         db, organization_id, year.id, year.timezone
     )
@@ -552,7 +562,7 @@ async def load_snapshot(
         school_rules=rule_effects.school_rules,
         draft=draft,
         swaps=rule_effects.swaps,
-        published_groups=(),  # no stored group lessons yet
+        published_groups=published_groups,
     )
     try:
         snapshot = draft(
@@ -586,7 +596,9 @@ async def load_snapshot(
         unit_plan.precedences,
         closed=group_windows,
     )
-    snapshot = plan_groups(snapshot, needs, calendar.periods, chosen=group_lessons)
+    snapshot = plan_groups(
+        snapshot, needs, calendar.periods, published=published_groups, chosen=group_lessons
+    )
     unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
@@ -617,6 +629,7 @@ async def load_snapshot(
     return SnapshotBundle(
         snapshot=snapshot,
         periods=calendar.periods,
+        published_groups=published_groups,
         base_version_id=active_version.id if active_version is not None else None,
         base_lesson_ids=base_lesson_ids,
         input_revision=state.input_revision,
