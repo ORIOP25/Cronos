@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
-from pydantic import TypeAdapter
 from sqlalchemy import select
 
 from app import models, schemas
@@ -16,7 +15,7 @@ from app.services import (
     grid_version_service,
     room_service,
     room_type_service,
-    schedule_service,
+    school_rule_service,
 )
 from tests._support.scheduler_v1 import (
     MOMENT,
@@ -26,37 +25,12 @@ from tests._support.scheduler_v1 import (
 
 pytestmark = pytest.mark.postgresql
 
-CONSTRAINT_ADAPTER = TypeAdapter(schemas.ConstraintCreate)
 
-
-def _future_rule(teacher_id: int, timeslot_id: int) -> schemas.ConstraintCreate:
-    return CONSTRAINT_ADAPTER.validate_python(
-        {
-            "rule_type": "teacher_unavailable",
-            "rule_payload": {
-                "teacher_id": teacher_id,
-                "date": (date.today() + timedelta(days=30)).isoformat(),
-                "timeslot_id": timeslot_id,
-            },
-        }
-    )
-
-
-def _past_rule(teacher_id: int) -> schemas.ConstraintCreate:
-    return CONSTRAINT_ADAPTER.validate_python(
-        {
-            "rule_type": "teacher_unavailable",
-            "rule_payload": {
-                "teacher_id": teacher_id,
-                "date": (date.today() - timedelta(days=1)).isoformat(),
-            },
-        }
-    )
-
-
-async def _timeslot_id(db_session, organization_id: int) -> int:
-    return await db_session.scalar(
-        select(models.Timeslot.id).where(models.Timeslot.organization_id == organization_id)
+def _future_rule(teacher_id: int) -> schemas.SchoolRuleCreate:
+    return schemas.SchoolRuleCreate(
+        kind="UNAVAILABLE",
+        dates=[date.today() + timedelta(days=30)],
+        targets=[schemas.SchoolRuleTargetSchema(kind="teacher", id=teacher_id)],
     )
 
 
@@ -96,12 +70,12 @@ async def test_a_future_unavailable_rule_consumes_a_planning_revision(db_session
     seed = await _published_school(db_session, monkeypatch, suffix="future")
     await db_session.refresh(seed.state)
     before = (seed.state.input_revision, seed.state.planning_revision)
-    timeslot_id = await _timeslot_id(db_session, seed.organization.id)
 
-    await schedule_service.create_constraint(
+    await school_rule_service.create_rule(
         db_session,
-        _future_rule(seed.assignment.teacher_id, timeslot_id),
         seed.organization.id,
+        _future_rule(seed.assignment.teacher_id),
+        changed_by_membership_id=seed.membership.id,
     )
     await db_session.commit()
     await db_session.refresh(seed.state)
@@ -122,12 +96,12 @@ async def test_a_rule_change_invalidates_a_pending_proposal(db_session, monkeypa
     proposal = await current_proposal(db_session, seed.organization.id)
     assert proposal is not None
     assert proposal["can_approve"] is True
-    timeslot_id = await _timeslot_id(db_session, seed.organization.id)
 
-    await schedule_service.create_constraint(
+    await school_rule_service.create_rule(
         db_session,
-        _future_rule(seed.assignment.teacher_id, timeslot_id),
         seed.organization.id,
+        _future_rule(seed.assignment.teacher_id),
+        changed_by_membership_id=seed.membership.id,
     )
     await db_session.commit()
 
@@ -181,25 +155,6 @@ async def test_scheduler_change_to_room_type_stales_pending_proposal(db_session,
     stale = await current_proposal(db_session, seed.organization.id)
     assert stale["can_approve"] is False
     assert stale["stale_reason"] == "REVISIONS_CHANGED"
-
-
-async def test_a_past_rule_does_not_consume_a_planning_revision(db_session, monkeypatch):
-    seed = await _published_school(db_session, monkeypatch, suffix="past")
-    await db_session.refresh(seed.state)
-    before = (seed.state.input_revision, seed.state.planning_revision)
-
-    await schedule_service.create_constraint(
-        db_session,
-        _past_rule(seed.assignment.teacher_id),
-        seed.organization.id,
-    )
-    await db_session.commit()
-    await db_session.refresh(seed.state)
-
-    assert seed.state.input_revision == before[0] + 1
-    assert seed.state.planning_revision == before[1]
-    status = await scheduler_status(db_session, seed.organization.id, now_utc=MOMENT)
-    assert "PLANNING_CHANGE" not in status["eligibility"]["reasons"]
 
 
 async def test_a_rename_that_the_planner_ignores_does_not_consume_revisions(

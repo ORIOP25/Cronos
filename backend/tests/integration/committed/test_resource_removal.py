@@ -21,10 +21,13 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app import models
 from app.config import settings
+from app.scheduler.domain.school_rules import RuleStatus, effective_status
 from app.scheduler.infrastructure.models import CurricularAssignment
+from app.scheduler.infrastructure.rule_translation import school_rule_from_row
 from app.services import class_service, room_service, subject_service
 from tests._support.db_fixtures import create_teacher_profile, get_school_room_type_id
 from tests._support.scheduler_v1 import (
@@ -155,20 +158,33 @@ async def _add_progress_history(db_session: AsyncSession, ctx: dict) -> None:
 
 
 class TestRoomRemoval:
-    async def test_room_referenced_only_by_constraint_is_hard_deleted(
+    async def test_room_referenced_only_by_school_rule_is_hard_deleted(
         self, async_client: AsyncClient, db_session: AsyncSession, clerk_admin_headers: dict
     ):
         ctx = await _seed_scheduler(db_session)
-        constraint = models.Constraint(
+        rule = models.SchoolRule(
             organization_id=ctx["org_id"],
-            rule_type=models.ConstraintType.specific_room,
-            class_id=ctx["class"].id,
-            subject_id=ctx["subject"].id,
-            room_id=ctx["room"].id,
+            kind="ROOM_REQUIRED",
+            strength="HARD",
+            target_count=3,
+            targets=[
+                models.SchoolRuleTarget(
+                    organization_id=ctx["org_id"],
+                    class_id=ctx["class"].id,
+                ),
+                models.SchoolRuleTarget(
+                    organization_id=ctx["org_id"],
+                    subject_id=ctx["subject"].id,
+                ),
+                models.SchoolRuleTarget(
+                    organization_id=ctx["org_id"],
+                    room_id=ctx["room"].id,
+                ),
+            ],
         )
-        db_session.add(constraint)
+        db_session.add(rule)
         await db_session.commit()
-        constraint_id = constraint.id
+        rule_id = rule.id
 
         response = await async_client.delete(
             f"{API}/rooms/{ctx['room'].id}", headers=clerk_admin_headers
@@ -179,11 +195,15 @@ class TestRoomRemoval:
         assert (
             await db_session.scalar(select(models.Room.id).where(models.Room.id == ctx["room"].id))
         ) is None
-        assert (
-            await db_session.scalar(
-                select(models.Constraint.id).where(models.Constraint.id == constraint_id)
-            )
-        ) is None
+        surviving = await db_session.scalar(
+            select(models.SchoolRule)
+            .options(selectinload(models.SchoolRule.targets))
+            .where(models.SchoolRule.id == rule_id)
+            .execution_options(populate_existing=True)
+        )
+        assert surviving is not None
+        assert len(surviving.targets) == 2
+        assert effective_status(school_rule_from_row(surviving)) is RuleStatus.TO_CONFIRM
 
     async def test_room_in_active_schedule_is_blocked(
         self, async_client: AsyncClient, db_session: AsyncSession, clerk_admin_headers: dict

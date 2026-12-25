@@ -749,7 +749,7 @@ async def test_occurrence_role_cap_counts_an_active_substitute_block(db_session)
     assert "role" in {row["code"] for row in candidate["exclusions"]}
 
 
-async def test_occurrence_role_cap_counts_hard_teacher_constraints(db_session):
+async def test_occurrence_role_cap_counts_hard_teacher_unavailable_rules(db_session):
     seed, _version, lesson, teacher, _assignment = await _occurrence_school(
         db_session, suffix="_constraint"
     )
@@ -777,18 +777,27 @@ async def test_occurrence_role_cap_counts_hard_teacher_constraints(db_session):
     )
     assert slot is not None
     db_session.add(
-        models.Constraint(
+        models.SchoolRule(
             organization_id=organization_id,
-            rule_type=models.ConstraintType.teacher_unavailable,
-            teacher_id=teacher.id,
-            timeslot_id=slot.id,
+            kind="UNAVAILABLE",
+            strength="HARD",
+            target_count=1,
+            weekdays=[slot.day_of_week],
+            start_time=slot.start_time,
+            end_time=slot.end_time,
+            targets=[
+                models.SchoolRuleTarget(
+                    organization_id=organization_id,
+                    teacher_id=teacher.id,
+                )
+            ],
         )
     )
     await db_session.commit()
 
     _diagnostics, candidate = await _candidate_diagnostics(db_session, seed, lesson_db_id=lesson.id)
 
-    # The constraint blocks the 50-minute slot: available 50 - reserve 20 = cap 30,
+    # The rule blocks the 50-minute slot: available 50 - reserve 20 = cap 30,
     # so the 50-minute proposal cannot fit.
     assert candidate["eligible"] is False
     assert "role" in {row["code"] for row in candidate["exclusions"]}

@@ -543,7 +543,7 @@ class TestProgressionEndpoint:
         assert response.status_code == 422
         assert "INVALID_CALENDAR_EVENT" in response.text
 
-    async def test_lock_time_constraint_does_not_block_progression(
+    async def test_fixed_lesson_rule_does_not_block_progression(
         self,
         async_client,
         db_session,
@@ -562,12 +562,28 @@ class TestProgressionEndpoint:
         db_session.add(timeslot)
         await db_session.flush()
         db_session.add(
-            models.Constraint(
+            models.SchoolRule(
                 organization_id=seed.organization.id,
-                rule_type=models.ConstraintType.lock_time,
-                class_id=seed.class_.id,
-                subject_id=seed.subject.id,
-                timeslot_id=timeslot.id,
+                kind="FIXED_LESSON",
+                strength="HARD",
+                target_count=3,
+                weekdays=[0],
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                targets=[
+                    models.SchoolRuleTarget(
+                        organization_id=seed.organization.id,
+                        teacher_id=seed.assignment.teacher_id,
+                    ),
+                    models.SchoolRuleTarget(
+                        organization_id=seed.organization.id,
+                        class_id=seed.class_.id,
+                    ),
+                    models.SchoolRuleTarget(
+                        organization_id=seed.organization.id,
+                        subject_id=seed.subject.id,
+                    ),
+                ],
             )
         )
         await db_session.commit()

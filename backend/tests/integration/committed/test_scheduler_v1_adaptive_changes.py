@@ -9,7 +9,7 @@ from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerLessonV1
 from app.scheduler.infrastructure.operations import adjust_class_progress
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
-from app.services import room_service, schedule_service, settings_service
+from app.services import room_service, school_rule_service, settings_service
 from tests._support.scheduler_v1 import (
     MOMENT,
     run_generation,
@@ -95,35 +95,38 @@ async def test_published_schedule_can_be_regenerated_after_configuration_changes
             seed.organization.id,
         )
     elif change == "teacher":
-        await schedule_service.create_constraint(
+        await school_rule_service.create_rule(
             db_session,
-            schemas.TeacherUnavailableConstraintCreate(
-                rule_type=schemas.SupportedConstraintType.teacher_unavailable,
-                rule_payload=schemas.TeacherUnavailablePayload(
-                    teacher_id=seed.assignment.teacher_id,
-                    day_of_week=changed_date.weekday(),
-                ),
-            ),
             seed.organization.id,
+            schemas.SchoolRuleCreate(
+                kind="UNAVAILABLE",
+                weekdays=[changed_date.weekday()],
+                targets=[
+                    schemas.SchoolRuleTargetSchema(kind="teacher", id=seed.assignment.teacher_id)
+                ],
+            ),
+            changed_by_membership_id=seed.membership.id,
         )
     elif change == "preference":
-        slot = await db_session.scalar(
-            select(models.Timeslot).where(
-                models.Timeslot.organization_id == seed.organization.id,
-                models.Timeslot.day_of_week == 1,
+        teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+        teacher.availability_submitted = True
+        slots = (
+            await db_session.scalars(
+                select(models.Timeslot)
+                .where(models.Timeslot.organization_id == seed.organization.id)
+                .order_by(models.Timeslot.id)
             )
-        )
-        await schedule_service.create_constraint(
-            db_session,
-            schemas.TeacherPreferredConstraintCreate(
-                rule_type=schemas.SupportedConstraintType.teacher_preferred,
-                rule_payload=schemas.TeacherPreferredPayload(
-                    teacher_id=seed.assignment.teacher_id,
+        ).all()
+        for index, slot in enumerate(slots):
+            db_session.add(
+                models.Availability(
+                    organization_id=seed.organization.id,
+                    teacher_id=teacher.id,
                     timeslot_id=slot.id,
-                ),
-            ),
-            seed.organization.id,
-        )
+                    week=1,
+                    score=0 if index == 0 else 2,
+                )
+            )
     else:
         assert await adjust_class_progress(
             db_session,
@@ -294,16 +297,15 @@ async def test_teacher_unavailable_on_a_day_inside_the_14_day_window_removes_tha
     previous = await active_lessons(db_session, seed)
     closed = previous[0].school_date
     window = await protected_window(db_session, seed)
-    await schedule_service.create_constraint(
+    await school_rule_service.create_rule(
         db_session,
-        schemas.TeacherUnavailableConstraintCreate(
-            rule_type=schemas.SupportedConstraintType.teacher_unavailable,
-            rule_payload=schemas.TeacherUnavailablePayload(
-                teacher_id=seed.assignment.teacher_id,
-                date=closed,
-            ),
-        ),
         seed.organization.id,
+        schemas.SchoolRuleCreate(
+            kind="UNAVAILABLE",
+            dates=[closed],
+            targets=[schemas.SchoolRuleTargetSchema(kind="teacher", id=seed.assignment.teacher_id)],
+        ),
+        changed_by_membership_id=seed.membership.id,
     )
     await db_session.commit()
 

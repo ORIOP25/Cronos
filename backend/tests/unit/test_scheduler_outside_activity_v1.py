@@ -516,7 +516,6 @@ def test_an_ordinary_lesson_in_a_venue_keeps_the_room_judgment() -> None:
         1,
         class_sizes={10: 5},
         class_courses={},
-        specific_rooms={},
         room_courses={},
         rule_names={},
         timezone_name=TZ,
