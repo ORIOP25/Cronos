@@ -9,6 +9,8 @@ import { getCurrentWeekMonday, toWeekMonday } from '../utils/formatUtils'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 
 const CANCELLED_LABEL = 'Sem aula'
+// The public answer names a group lesson only by this subject text.
+const GROUP_LESSON_SUBJECT = 'Aula de grupo'
 const WIDE_SCREEN_QUERY = '(min-width: 768px)'
 
 function todayDayOfWeek() {
@@ -23,10 +25,12 @@ function clampWeek(weekStart, minWeek, maxWeek) {
 
 function toGridSlot(slot) {
   const cancelled = slot.status === 'CANCELLED'
+  const isGroup = slot.subject_name === GROUP_LESSON_SUBJECT
   return {
+    block_source: isGroup ? 'group' : undefined,
     date: slot.date,
     timeslot: { day_of_week: slot.day_of_week, start_time: slot.start_time, end_time: slot.end_time },
-    subject: { id: slot.subject_id, name: slot.subject_name },
+    subject: isGroup ? null : { id: slot.subject_id, name: slot.subject_name },
     room: slot.room_name ? { name: slot.room_name } : null,
     is_past: false,
     is_cancelled: cancelled,

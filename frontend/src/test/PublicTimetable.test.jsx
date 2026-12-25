@@ -119,6 +119,16 @@ describe('PublicTimetable', () => {
     expect(await screen.findByRole('gridcell', { name: /Física/ })).toBeInTheDocument()
   })
 
+  it('shows a group lesson beside the subject of the same hour, without a conflict', async () => {
+    mockApi({ week: [200, [WEEK[1], { ...WEEK[1], subject_id: null, subject_name: 'Aula de grupo', room_name: 'Sala 9' }]] })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    const cell = await screen.findByRole('gridcell', { name: /Português.*Aula de grupo, Sala 9/ })
+    expect(within(cell).getByText('Sala 9')).toBeInTheDocument()
+    expect(screen.queryByText(/conflito/i)).not.toBeInTheDocument()
+  })
+
   it('keeps the week inside the school year', async () => {
     mockApi()
     renderPage()
