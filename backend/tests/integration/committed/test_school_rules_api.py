@@ -1544,3 +1544,57 @@ async def test_a_fixed_time_lesson_takes_a_place_outside_the_school(async_client
 
     updated = await load(SchedulingStrategy.ADAPTIVE_RECOVERY)
     assert updated.shared_room_ids == {room.id}
+
+
+async def test_hours_that_close_every_subject_of_a_fixed_lesson_are_warned_without_one(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "fixed_any")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    subject = ("subject", seed.subject.id)
+    await _create(
+        async_client,
+        headers,
+        subject,
+        kind="SUBJECT_WINDOW",
+        start_time="11:00:00",
+        end_time="12:00:00",
+    )
+    body = _payload(
+        teacher,
+        ("class", seed.class_.id),
+        kind="FIXED_LESSON",
+        start_time="09:00:00",
+        end_time="10:00:00",
+    )
+
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+
+    assert preview.status_code == 200, preview.text
+    assert len(preview.json()["conflicts"]) == 1
+
+
+async def test_a_fixed_lesson_that_lost_its_class_does_not_break_preview_or_preflight(
+    async_client, db_session
+):
+    seed, headers = await _school(db_session, "fixed_lost")
+    teacher = ("teacher", seed.assignment.teacher_id)
+    await _create(
+        async_client,
+        headers,
+        teacher,
+        ("class", seed.class_.id),
+        kind="FIXED_LESSON",
+        start_time="09:00:00",
+        end_time="10:00:00",
+    )
+    # What deleting the class does to the rule: its target row goes with it.
+    target = models.SchoolRuleTarget
+    await db_session.execute(delete(target).where(target.class_id == seed.class_.id))
+    await db_session.commit()
+
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=_payload(teacher))
+    _report, issues = await _rule_issues(db_session, seed)
+
+    assert preview.status_code == 200, preview.text
+    assert [issue.code for issue in issues] == ["RULE_TO_CONFIRM"]

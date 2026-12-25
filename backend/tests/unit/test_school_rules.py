@@ -16,6 +16,7 @@ from app.scheduler.domain.school_rules import (
     SchoolRuleError,
     TargetKind,
     TargetRole,
+    TaughtLesson,
     TeachingDay,
     effective_status,
     in_force_on,
@@ -1039,3 +1040,61 @@ def test_a_balance_without_difference_says_so():
     assert rule_sentence(balance, names) == (
         "Ana Exemplo reparte as horas entre as turmas B e C: sem diferença de horas por semana"
     )
+
+
+TAUGHT_3 = TaughtLesson(1, 3, frozenset({1}))
+TAUGHT_9 = TaughtLesson(1, 9, frozenset({1}))
+JOINT_3 = TaughtLesson(1, 3, frozenset({1, 2}))
+OF_9 = RuleTarget(TargetKind.SUBJECT, 9)
+NO_SUBJECT = (TEACHER_A, CLASS_A)
+
+
+def _window_of_9(start: int, end: int) -> SchoolRule:
+    return _rule(RuleKind.SUBJECT_WINDOW, (OF_9,), start_time=time(start), end_time=time(end))
+
+
+@pytest.mark.parametrize(
+    ("fixed", "windows", "taught", "home", "conflicts"),
+    [
+        (_fixed(*NO_SUBJECT), [_window(9, 13)], [TAUGHT_3], None, True),
+        (_fixed(*NO_SUBJECT), [_window(9, 13)], [TAUGHT_3, TAUGHT_9], None, False),
+        (
+            _fixed(*NO_SUBJECT),
+            [_window(9, 13), _window_of_9(9, 13)],
+            [TAUGHT_3, TAUGHT_9],
+            None,
+            True,
+        ),
+        (_fixed(*NO_SUBJECT), [_window(9, 13)], [TaughtLesson(3, 3, frozenset({1}))], None, False),
+        (_fixed(*NO_SUBJECT, BUILDING_1), [_window(9, 13)], [TAUGHT_3], None, True),
+        (_fixed(), [_window(9, 13)], [TAUGHT_3, TAUGHT_9], None, True),
+        (_fixed(), [_window(9, 13, CLASS_B)], [JOINT_3], None, True),
+        (_fixed(), [_window(9, 13, BUILDING_1)], [TAUGHT_3], 1, True),
+        (_fixed(*NO_SUBJECT), [_window(9, 13, BUILDING_1)], [TAUGHT_3, TAUGHT_9], 1, False),
+    ],
+    ids=[
+        "no-subject-closed",
+        "one-of-two-subjects-open",
+        "both-subjects-closed",
+        "another-teacher",
+        "outside-activity-without-subject",
+        "only-the-named-subject-counts",
+        "other-class-of-a-joint-lesson",
+        "window-of-a-building",
+        "building-window-leaves-the-other-subject",
+    ],
+)
+def test_fixed_lesson_against_what_the_teacher_gives_the_class(
+    fixed, windows, taught, home, conflicts
+):
+    building_on = None if home is None else lambda class_id, day: home
+
+    found = rule_conflicts([fixed, *windows], _weekdays(1), building_on=building_on, taught=taught)
+
+    assert bool(found) is conflicts
+
+
+def test_a_fixed_lesson_that_lost_its_class_closes_nothing():
+    fixed = _fixed(TEACHER_A, SUBJECT, target_count=3)
+
+    assert rule_conflicts([fixed, _window(9, 13)], _weekdays(1)) == ()

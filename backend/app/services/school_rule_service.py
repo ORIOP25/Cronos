@@ -35,6 +35,7 @@ from app.scheduler.domain.school_rules import (
     SchoolRule,
     SchoolRuleError,
     TargetKind,
+    TaughtLesson,
     TeachingDay,
     effective_status,
     rule_conflicts,
@@ -68,6 +69,7 @@ from app.scheduler.infrastructure.snapshot import (
 )
 from app.services.grid_version_service import school_today
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
+from app.services.school_plan_service import load_joint_groups
 
 RULES_ROUTE = "/school-rules"
 
@@ -693,6 +695,39 @@ async def _window_building_on(
     return None
 
 
+async def _window_taught(
+    db: AsyncSession, organization_id: int, rules: Sequence[SchoolRule]
+) -> tuple[TaughtLesson, ...]:
+    """What each teacher gives each class; loaded only when a window may close a fixed lesson."""
+    kinds = {rule.kind for rule in rules}
+    if not {RuleKind.FIXED_LESSON, RuleKind.SUBJECT_WINDOW} <= kinds:
+        return ()
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        return ()
+    rows = await db.execute(
+        select(
+            CurricularAssignment.teacher_id,
+            CurricularAssignment.subject_id,
+            CurricularAssignment.class_id,
+        ).where(
+            CurricularAssignment.organization_id == organization_id,
+            CurricularAssignment.school_year_id == year.id,
+        )
+    )
+    # ponytail: a subject joined in some modules counts as joined in all of them, so a
+    # window of the other class may warn although a separate module could take the hour.
+    joint = {
+        (class_id, group.subject_id): group.class_ids
+        for group in await load_joint_groups(db, organization_id)
+        for class_id in group.class_ids
+    }
+    return tuple(
+        TaughtLesson(teacher, subject, joint.get((class_id, subject), frozenset({class_id})))
+        for teacher, subject, class_id in rows
+    )
+
+
 async def _affected_lessons(db: AsyncSession, organization_id: int, rule: SchoolRule) -> int:
     """Future published lessons against one rule, decided by the engine translation."""
     now_utc = datetime.now(UTC)
@@ -917,6 +952,7 @@ async def preview_rule(
             days,
             since=today,
             building_on=await _window_building_on(db, organization_id, [*others, active]),
+            taught=await _window_taught(db, organization_id, [*others, active]),
         )
         if first is active or second is active
     ]
@@ -955,6 +991,7 @@ async def preflight_warnings(
     if any(rule.kind in conflicting for rule in rules):
         days = _teaching_days(await _rule_calendar(db, organization_id, today), today)
         building_on = await _window_building_on(db, organization_id, rules)
+        taught = await _window_taught(db, organization_id, rules)
         issues = [
             _warning(
                 "RULE_CONFLICT",
@@ -963,7 +1000,9 @@ async def preflight_warnings(
                 rule_id=first.id,
                 other_rule_id=second.id,
             )
-            for first, second in rule_conflicts(rules, days, since=today, building_on=building_on)
+            for first, second in rule_conflicts(
+                rules, days, since=today, building_on=building_on, taught=taught
+            )
         ]
     for rule in rules:
         if state_on(rule, today) is RuleState.ENDED:
