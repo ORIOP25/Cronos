@@ -19,15 +19,18 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
+from app.scheduler.domain.class_day_shape import ShortDay
 from app.scheduler.domain.group_slots import (
     GroupClass,
     StudentGroupNeed,
     linked_units,
     plan_groups,
+    with_group_missing,
 )
 from app.scheduler.domain.role_capacity import iso_week_of
 from app.scheduler.domain.rule_primitives import (
     AssignmentBlock,
+    ClassHourRules,
     SchoolRuleSet,
     SimultaneousLimit,
 )
@@ -476,6 +479,138 @@ def test_the_new_facts_survive_serialization() -> None:
 
     assert snapshot_to_dict(restored) == snapshot_to_dict(planned)
     assert restored.school_rules.group_lessons == planned.school_rules.group_lessons
+
+
+# ------------------------------------------------------------------ what was chosen stays
+
+
+def test_the_chosen_lessons_keep_a_proposal_valid_when_the_clock_advances() -> None:
+    snapshot, periods = _school((_unit(1, 10), _unit(2, 11, subject_id=102, minutes=600)))
+    needs = (_need((10, (1,)), (11, ())),)
+    early = _period(ORIGIN, time(7), time(8)).start_utc
+    planned = plan_groups(replace(snapshot, now_utc=early), needs, periods)
+    candidate = _generate(planned, periods)
+
+    later = replace(snapshot, now_utc=_period(ORIGIN, TEN, ELEVEN).start_utc)
+    again = plan_groups(later, needs, periods, chosen=_lessons(planned))
+
+    assert _lessons(again) == _lessons(planned)
+    assert again.school_rules.group_missing == ()
+    _valid(replace(again, now_utc=early), candidate)
+
+
+def test_the_missing_hours_of_the_generation_stay_with_its_chosen_lessons() -> None:
+    snapshot, periods = _two_buildings()
+    needs = (_need((10, (1,)), (11, (2,))),)
+    generated = plan_groups(snapshot, needs, periods)
+    fresh = plan_groups(snapshot, needs, periods, chosen=_lessons(generated))
+
+    kept = with_group_missing(fresh, generated)
+
+    assert kept.school_rules.group_missing == (("Grupo 1", 360),)
+
+
+def _overlap_between_groups(planned):
+    rows = _lessons(planned)
+    return [
+        (first, second)
+        for first, second in combinations(rows, 2)
+        if first.period.overlaps(second.period)
+    ]
+
+
+@pytest.mark.parametrize("group_teacher", [208, 201], ids=["linked units", "group teacher"])
+def test_two_groups_never_ask_one_teacher_for_two_lessons(group_teacher) -> None:
+    other = 201 if group_teacher == 208 else 202
+    units = (_unit(1, 10, teacher=201), _unit(2, 11, teacher=other))
+    needs = (
+        _need((10, (1,))),
+        _need((11, (2,)), group_id=2, teacher_id=group_teacher, room_id=308),
+    )
+    snapshot, periods = _school(units)
+
+    planned = plan_groups(snapshot, needs, periods)
+
+    assert len(_lessons(planned)) == 12
+    assert _overlap_between_groups(planned) == []
+    assert rule_shortfalls(planned, _generate(planned, periods)) == ()
+
+
+def test_one_joint_lesson_serves_two_groups_at_one_time() -> None:
+    needs = (_need((10, (1,))), _need((11, (1,)), group_id=2, teacher_id=208, room_id=308))
+    snapshot, periods = _school((_unit(1, 10, ids=(10, 11)),))
+
+    planned = plan_groups(snapshot, needs, periods)
+
+    assert len(_overlap_between_groups(planned)) == 6
+
+
+def test_one_group_cannot_link_two_lessons_of_one_teacher() -> None:
+    units = (_unit(1, 10, teacher=201), _unit(2, 11, teacher=201))
+    snapshot, periods = _school(units)
+
+    planned = plan_groups(snapshot, (_need((10, (1,)), (11, (2,))),), periods)
+
+    assert _lessons(planned) == ()
+    assert planned.school_rules.group_missing == (("Grupo 1", 360),)
+
+
+def test_the_travel_time_never_blocks_the_linked_unit_in_the_other_hour_of_a_pair() -> None:
+    snapshot, periods = _school(
+        (_unit(1, 10),),
+        periods=_calendar(buildings=(1, 2)),
+        class_building_ids={10: 1},
+        room_building={301: 1, 309: 2},
+        building_grid={1: 1, 2: 2},
+        travel_minutes=30,
+    )
+
+    planned = plan_groups(snapshot, (_need((10, (1,)), per_day=2),), periods)
+    candidate = _generate(planned, periods)
+
+    assert len(_lessons(planned)) == 6
+    assert {(row.period.start_utc, row.period.end_utc) for row in _lessons(planned)} <= _times(
+        candidate, 1
+    )
+    assert rule_shortfalls(planned, candidate) == ()
+
+
+def test_the_simultaneous_limit_counts_the_linked_lessons_of_the_other_groups() -> None:
+    units = (_unit(1, 10), _unit(2, 11))
+    periods = _calendar()
+    needs = (_need((10, (1,))), _need((11, (2,)), group_id=2, teacher_id=208, room_id=308))
+    snapshot, _ = _school(
+        units,
+        school_rules=SchoolRuleSet.of((), simultaneous_limits=(_limit(periods, 1, 2, maximum=3),)),
+    )
+
+    planned = plan_groups(snapshot, needs, periods)
+
+    assert len(_lessons(planned)) == 12
+    assert _overlap_between_groups(planned) == []
+    _generate(planned, periods)
+
+
+@pytest.mark.parametrize("per_day", [1, 2])
+def test_the_group_avoids_a_day_on_which_the_class_cannot_keep_the_short_day(per_day) -> None:
+    hours = {None: tuple((time(row), time(row + 1)) for row in range(8, 14))}
+    periods = _calendar(hours=hours)
+    closed = tuple(
+        Unavailability(UnavailableResource.CLASS, 10, row)
+        for row in periods
+        if row.school_date.weekday() == 0 and row.start_local >= ELEVEN
+    )
+    snapshot, _ = _school(
+        (_unit(1, 10),),
+        periods=periods,
+        unavailable=closed,
+        school_rules=SchoolRuleSet.of((), class_hours=ClassHourRules(short_day=ShortDay())),
+    )
+
+    planned = plan_groups(snapshot, (_need((10, ()), per_day=per_day),), periods)
+
+    assert len(_lessons(planned)) == 6
+    assert 0 not in {row.period.school_date.weekday() for row in _lessons(planned)}
 
 
 # ------------------------------------------------------------------ random checks

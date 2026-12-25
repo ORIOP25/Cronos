@@ -92,7 +92,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherRole,
     iso_week_of,
 )
-from app.scheduler.domain.rule_primitives import SchoolRuleSet
+from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, TargetKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_limits import remaining_limits
@@ -214,11 +214,13 @@ async def load_snapshot(
     now_utc: datetime,
     school_year_id: int | None = None,
     grid_version_id: int | None = None,
+    group_lessons: Sequence[GroupLesson] | None = None,
 ) -> SnapshotBundle:
     """Read the current school state into a planning snapshot.
 
     ``grid_version_id`` pins a pending grid version (grid-change proposals);
     without it the active version for the current school date applies.
+    ``group_lessons`` are the ones a generation chose; without them they are chosen now.
     """
     if type(strategy) is not SchedulingStrategy:
         raise SnapshotConfigurationError("INVALID_STRATEGY", "Estratégia de geração inválida.")
@@ -537,6 +539,7 @@ async def load_snapshot(
         school_rules=rule_effects.school_rules,
         draft=draft,
         swaps=rule_effects.swaps,
+        published_groups=(),  # no stored group lessons yet
     )
     try:
         snapshot = draft(
@@ -564,7 +567,7 @@ async def load_snapshot(
     # The digest reads what the school asks, not the hours chosen: they depend on the clock.
     digest_payload = snapshot_to_dict(snapshot)
     needs = _group_needs(student_groups, group_directory, domain_assignments, unit_plan.precedences)
-    snapshot = plan_groups(snapshot, needs, calendar.periods)
+    snapshot = plan_groups(snapshot, needs, calendar.periods, chosen=group_lessons)
     unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
@@ -2611,6 +2614,7 @@ async def _load_baseline(
     school_rules: SchoolRuleSet | None,
     draft: Callable[..., PlanningSnapshot] | None = None,
     swaps: tuple[DaySwap, ...] = (),
+    published_groups: Sequence[GroupLesson] = (),
 ) -> tuple[
     tuple[ScheduledLesson, ...],
     tuple[ScheduledLesson, ...],
@@ -2765,6 +2769,7 @@ async def _load_baseline(
                 keep(baseline),
                 swaps,
                 calendar.periods,
+                published_groups,
             )
             relocated_from = {row.lesson_id: row for row in baseline if row.lesson_id in moves}
             baseline = tuple(moves.get(row.lesson_id, row) for row in baseline)

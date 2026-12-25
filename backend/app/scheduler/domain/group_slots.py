@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, time, timedelta
-from itertools import pairwise
+from itertools import combinations, pairwise
 from typing import NamedTuple
 
 from app.scheduler.domain.calendar import Period, normalize_period
@@ -24,12 +24,18 @@ from app.scheduler.domain.candidate import (
     UnavailableResource,
     is_physically_protected,
 )
+from app.scheduler.domain.candidate_validation import (
+    class_day_shape,
+    local_interval,
+    usable_class_hours,
+)
 from app.scheduler.domain.capacity import (
     eligible_periods,
     residual_minutes,
     room_free,
     rooms_for,
 )
+from app.scheduler.domain.class_day_shape import compliant_day_possible
 from app.scheduler.domain.pins import open_pins
 from app.scheduler.domain.role_capacity import TeacherMeeting, iso_week_of
 from app.scheduler.domain.rule_primitives import (
@@ -102,7 +108,7 @@ class _Slot:
     linked: tuple[tuple[tuple[int, ...], Period, str], ...]
     marks: int = 0
     position: int = 2  # 0 first hour of the day, 1 last, 2 any other
-    at_lunch: bool = False
+    at_lunch: bool = False  # one of the two reasons for a last resort
 
     @property
     def key(self) -> _Key:
@@ -185,6 +191,18 @@ class _Planner:
         self.weeks.add_lessons(
             snapshot.protected_lessons, {row.assignment_id: row for row in snapshot.assignments}
         )
+        self.class_units: dict[int, list[Assignment]] = defaultdict(list)
+        for unit in snapshot.assignments:
+            for class_id in unit.class_ids:
+                self.class_units[class_id].append(unit)
+        # ``(teacher, week) -> minutes`` of the lessons that stay and of the groups chosen.
+        self.role_minutes: Counter[tuple[int, _Week]] = Counter()
+        for lesson in snapshot.protected_lessons:
+            owner = snapshot.assignment_for(lesson.assignment_id)
+            teacher = lesson.teacher_id or owner.teacher_id
+            week = iso_week_of(lesson.period.school_date)
+            self.role_minutes[teacher, week] += lesson.period.duration_minutes
+        self.possible: dict[tuple[int, date, frozenset], bool] = {}
         # The chosen lessons, by date.
         self.taken: dict[date, list[tuple[StudentGroupNeed, _Slot]]] = defaultdict(list)
         self.missing: Counter[str] = Counter()
@@ -240,8 +258,11 @@ class _Planner:
             for room in rooms_for(self.snapshot, unit, period)
         )
 
+    def teacher_of(self, unit_id: int) -> int:
+        return self.snapshot.assignment_for(unit_id).teacher_id
+
     def unit_teachers(self, unit_ids: Iterable[int]) -> set[int]:
-        return {self.snapshot.assignment_for(row).teacher_id for row in unit_ids}
+        return {self.teacher_of(row) for row in unit_ids}
 
     def days_of(self, need: StudentGroupNeed) -> _Days:
         snapshot = self.snapshot
@@ -354,13 +375,22 @@ class _Planner:
             )
             for one in teachers
         )
+        # One teacher cannot give two different linked lessons at one time.
+        entries = [{(self.teacher_of(unit), unit) for unit in units} for units in linked]
+        if any(
+            one == other and first_unit != second_unit
+            for first, second in combinations(entries, 2)
+            for one, first_unit in first
+            for other, second_unit in second
+        ):
+            return None
         rows = tuple((key, own, sentence) for key, (own, sentence) in linked.items())
         return _Slot(period, present, rows, marks)
 
     def class_closed(self, class_id: int, period: Period) -> bool:
         """School rules forbid every lesson of the class at this time."""
         rules = self.snapshot.school_rules
-        own = [row for row in self.snapshot.assignments if class_id in row.class_ids]
+        own = self.class_units.get(class_id, ())
         return bool(rules and own) and all(rules.blocks(row.assignment_id, period) for row in own)
 
     def meets_protected(self, need, period, present) -> bool:
@@ -391,19 +421,37 @@ class _Planner:
 
     # ------------------------------------------------------------------ against the others
 
+    def busy_people(self, need: StudentGroupNeed, slot: _Slot):
+        """``(teacher, linked unit or None, building)`` of everybody who teaches then."""
+        yield need.teacher_id, None, slot.period.building_id
+        for units, own, _ in slot.linked:
+            for unit in units:
+                yield self.teacher_of(unit), unit, own.building_id
+
+    def clash_travel(self, need, slot: _Slot, other, chosen: _Slot) -> int | None:
+        """The travel needed between the two lessons; None when they share nobody."""
+        trips = [
+            self.travel_between(here, there)
+            for teacher, unit, here in self.busy_people(need, slot)
+            for someone, same, there in self.busy_people(other, chosen)
+            # One joint lesson can serve both groups.
+            if teacher == someone and (unit is None or unit != same)
+        ]
+        if not set(chosen.class_ids).isdisjoint(slot.class_ids):
+            trips.append(self.travel_between(slot.period.building_id, chosen.period.building_id))
+        return max(trips, default=None)
+
     def fits(self, need: StudentGroupNeed, slot: _Slot) -> bool:
         period = slot.period
         day = period.school_date
         for other, chosen in self.taken.get(day, ()):
-            shared = other.teacher_id == need.teacher_id or not set(chosen.class_ids).isdisjoint(
-                slot.class_ids
-            )
-            travel = (
-                self.travel_between(period.building_id, chosen.period.building_id) if shared else 0
-            )
-            if (shared or other.room_id == need.room_id) and _widened(period, travel).overlaps(
-                chosen.period
-            ):
+            travel = self.clash_travel(need, slot, other, chosen)
+            # The lessons of one group are all in its room: no trip between them.
+            if other.group_id == need.group_id and travel is not None:
+                travel = 0
+            if (travel is not None or other.room_id == need.room_id) and _widened(
+                period, travel or 0
+            ).overlaps(chosen.period):
                 return False
         if self.weeks.refusing(need.teacher_id, slot.class_ids, day, period.duration_minutes):
             return False
@@ -413,19 +461,7 @@ class _Planner:
         cap = self.snapshot.teaching_cap_for_period(need.teacher_id, period)
         if cap is None:
             return True
-        week = iso_week_of(period.school_date)
-        used = sum(
-            lesson.period.duration_minutes
-            for lesson in self.snapshot.protected_lessons
-            if iso_week_of(lesson.period.school_date) == week
-            and (lesson.teacher_id or self.snapshot.assignment_for(lesson.assignment_id).teacher_id)
-            == need.teacher_id
-        ) + sum(
-            chosen.period.duration_minutes
-            for rows in self.taken.values()
-            for other, chosen in rows
-            if other.teacher_id == need.teacher_id and chosen.week == week
-        )
+        used = self.role_minutes[need.teacher_id, iso_week_of(period.school_date)]
         return used + period.duration_minutes <= cap
 
     def within_simultaneous(self, need: StudentGroupNeed, slot: _Slot) -> bool:
@@ -433,30 +469,35 @@ class _Planner:
         for limit in self.rules.simultaneous_limits:
             if need.subject_id not in limit.subject_ids or day not in limit.days:
                 continue
-            busy = [*limit.given]
-            busy += [
-                chosen.period
+            groups = [
+                chosen
                 for other, chosen in self.taken.get(day, ())
-                if other.subject_id in limit.subject_ids
+                if other.subject_id in limit.subject_ids and chosen.period.overlaps(slot.period)
             ]
+            linked = {units for row in (slot, *groups) for units, _, _ in row.linked}
+            counted = {unit for units in linked for unit in units}
+            busy = [*limit.given]
             busy += [
                 lesson.period
                 for lesson in self.snapshot.protected_on(day)
                 if lesson.assignment_id in limit.assignment_ids
+                and lesson.assignment_id not in counted
             ]
-            others = sum(row.overlaps(slot.period) for row in busy)
-            if others + len(slot.linked) + 1 > limit.maximum:
+            others = sum(row.overlaps(slot.period) for row in busy) + len(groups)
+            if others + len(linked) + 1 > limit.maximum:
                 return False
         return True
 
     def take(self, need: StudentGroupNeed, slot: _Slot) -> None:
         day = slot.period.school_date
         self.taken[day].append((need, slot))
+        self.role_minutes[need.teacher_id, slot.week] += slot.period.duration_minutes
         self.weeks.add(need.teacher_id, slot.class_ids, day, slot.period.duration_minutes)
 
     def release(self, need: StudentGroupNeed, slot: _Slot) -> None:
         day = slot.period.school_date
         self.taken[day].remove((need, slot))
+        self.role_minutes[need.teacher_id, slot.week] -= slot.period.duration_minutes
         self.weeks.add(need.teacher_id, slot.class_ids, day, slot.period.duration_minutes, -1)
 
     def take_all(self, need: StudentGroupNeed, slots: Sequence[_Slot]) -> bool:
@@ -472,6 +513,37 @@ class _Planner:
 
     # ------------------------------------------------------------------ the choice
 
+    def last_resort(self, slots: Sequence[_Slot]) -> bool:
+        """Lunch hours, or a day on which a class could no longer keep the short day."""
+        if any(slot.at_lunch for slot in slots):
+            return True
+        if not (self.rules.class_hours and self.rules.class_hours.short_day):
+            return False
+        day = slots[0].period.school_date
+        for class_id in slots[0].class_ids:
+            chosen = [row for _, row in self.taken.get(day, ()) if class_id in row.class_ids]
+            group = frozenset(local_interval(row.period) for row in (*slots, *chosen))
+            if not self.day_possible(class_id, day, group):
+                return True
+        return False
+
+    def day_possible(self, class_id: int, day: date, group: frozenset) -> bool:
+        """The hours outside the group times still make a compliant day of the class."""
+        key = class_id, day, group
+        if key not in self.possible:
+            units = self.class_units.get(class_id)
+            shape, hours = class_day_shape(self.snapshot, class_id, day)
+            usable = usable_class_hours(self.snapshot, class_id, units or (), day, hours)
+            outside = [
+                (start, end)
+                for start, end in usable
+                if all(end <= left or start >= right for left, right in group)
+            ]
+            shape = replace(shape, group=tuple(sorted(group)))
+            # A class without lessons of its own has no day to keep.
+            self.possible[key] = not units or compliant_day_possible(outside, hours, shape)
+        return self.possible[key]
+
     def free_slots(self, need: StudentGroupNeed, days: _Days) -> int:
         return sum(self.fits(need, slot) for rows in days.slots.values() for slot in rows.values())
 
@@ -484,14 +556,15 @@ class _Planner:
         by_week: dict[_Week, list[date]] = defaultdict(list)
         for day in sorted(days.open_dates):
             by_week[iso_week_of(day)].append(day)
-        pattern = _pattern(self, need, days, by_week, per_week)
+        pattern, resort = _pattern(self, need, days, by_week, per_week)
         kept: dict[_Week, list[GroupLesson]] = defaultdict(list)
         for lesson in published:
             kept[iso_week_of(lesson.period.school_date)].append(lesson)
         for week, dates in sorted(by_week.items()):
-            self.plan_week(need, days, week, dates, per_week, pattern, kept.get(week, ()))
+            rows = kept.get(week, ())
+            self.plan_week(need, days, week, dates, per_week, pattern, resort, rows)
 
-    def plan_week(self, need, days, week, dates, per_week, pattern, published) -> None:
+    def plan_week(self, need, days, week, dates, per_week, pattern, resort, published) -> None:
         used: dict[date, list[_Key]] = defaultdict(list)
         for day, rows in self.taken.items():
             if iso_week_of(day) == week:
@@ -515,7 +588,10 @@ class _Planner:
         for block in pattern:
             day = dates_by_weekday.get(block.weekday)
             if day is not None and not used.get(day):
-                place([days.slots.get(day, {}).get(key) for key in block.keys])
+                slots = [days.slots.get(day, {}).get(key) for key in block.keys]
+                # A week in which the usual time is a last resort looks for a better one.
+                if all(slots) and (resort or not self.last_resort(slots)):
+                    place(slots)
         size = need.lessons_per_day
         while left > 0:
             before = left
@@ -525,7 +601,10 @@ class _Planner:
                 if not used.get(day)
                 for block in _blocks(days, day.weekday(), min(size, left))
             ]
-            for slots in sorted((row for row in options if all(row)), key=_cost):
+            for slots in sorted(
+                (row for row in options if all(row)),
+                key=lambda row: (self.last_resort(row), *_cost(row)),
+            ):
                 place(slots)
                 if left < before:
                     break
@@ -556,10 +635,9 @@ def _blocks(days: _Days, weekday: int, size: int) -> list[_Block]:
     ]
 
 
-def _cost(slots: Sequence[_Slot]) -> tuple[bool, int, int, date, _Key]:
+def _cost(slots: Sequence[_Slot]) -> tuple[int, int, date, _Key]:
     positions = [slot.position for slot in slots]
     return (
-        any(slot.at_lunch for slot in slots),
         sum(slot.marks for slot in slots),
         min(positions),
         slots[0].period.school_date,
@@ -573,10 +651,11 @@ def _pattern(
     days: _Days,
     by_week: Mapping[_Week, Sequence[date]],
     per_week: int,
-) -> tuple[_Block, ...]:
+) -> tuple[tuple[_Block, ...], bool]:
     """The weekly pattern that is free in the most weeks, then with the lowest cost.
 
-    A pattern outside the lunch hours always comes before one that uses them.
+    A pattern without a last resort always comes before one that uses them; the flag
+    says which of the two it is.
     """
     free: dict[tuple[int, _Key], dict[_Week, _Slot]] = defaultdict(dict)
     for rows in days.slots.values():
@@ -585,19 +664,18 @@ def _pattern(
                 free[(slot.weekday, key)][slot.week] = slot
     bits = {week: 1 << index for index, week in enumerate(sorted(by_week))}
 
-    def candidates(size: int, lunch: bool) -> list[tuple[_Block, int, tuple[int, int]]]:
+    def candidates(size: int, resort: bool) -> list[tuple[_Block, int, tuple[int, int]]]:
         found = []
         for weekday in sorted(days.grid):
             for block in _blocks(days, weekday, size):
-                rows = [
-                    {
-                        week: slot
-                        for week, slot in free.get((weekday, key), {}).items()
-                        if lunch or not slot.at_lunch
-                    }
-                    for key in block.keys
-                ]
+                rows = [free.get((weekday, key), {}) for key in block.keys]
                 weeks = set(rows[0]).intersection(*rows)
+                if not resort:
+                    weeks = {
+                        week
+                        for week in weeks
+                        if not planner.last_resort([row[week] for row in rows])
+                    }
                 if weeks:
                     marks = sum(row[week].marks for row in rows for week in weeks)
                     position = min(row[week].position for row in rows for week in weeks)
@@ -605,19 +683,19 @@ def _pattern(
                     found.append((block, mask, (marks, position)))
         return found
 
-    choices = [{size: candidates(size, lunch) for size in (1, 2)} for lunch in (False, True)]
+    choices = [{size: candidates(size, resort) for size in (1, 2)} for resort in (False, True)]
     options = choices[-1]
     pairs = per_week // 2 if need.lessons_per_day == 2 and options[2] else 0
     sizes = [2] * pairs + [1] * (per_week - 2 * pairs)
     weekdays = {block.weekday for block, _, _ in options[1]}
     sizes = sizes[: len(weekdays)]
     while sizes:
-        for options in choices:
+        for resort, options in enumerate(choices):
             best = _best_blocks(options, sizes, sum(bits.values()))
             if best:
-                return best
+                return best, bool(resort)
         sizes.pop()
-    return ()
+    return (), False
 
 
 def _best_blocks(options, sizes: Sequence[int], every_week: int) -> tuple[_Block, ...]:
@@ -651,6 +729,17 @@ def _best_blocks(options, sizes: Sequence[int], every_week: int) -> tuple[_Block
     return best[2]
 
 
+def with_group_missing(snapshot: PlanningSnapshot, source: PlanningSnapshot) -> PlanningSnapshot:
+    """What the generation in ``source`` could not place, on a snapshot of its chosen lessons."""
+    rules = source.school_rules
+    if rules is None or not rules.group_missing:
+        return snapshot
+    return replace(
+        snapshot,
+        school_rules=replace(snapshot.school_rules or SchoolRuleSet(), group_missing=rules.group_missing),
+    )
+
+
 def _need_of(lesson: GroupLesson) -> StudentGroupNeed:
     """A group that is not planned any more: its lessons already given stay as facts."""
     return StudentGroupNeed(
@@ -667,17 +756,22 @@ def _need_of(lesson: GroupLesson) -> StudentGroupNeed:
     )
 
 
-def _fact_slot(planner: _Planner, need: StudentGroupNeed, lesson: GroupLesson) -> _Slot:
-    """A published lesson that can no longer change, as it is."""
+def _fact_slot(
+    planner: _Planner,
+    need: StudentGroupNeed,
+    lesson: GroupLesson,
+    units_of: Mapping[int, tuple[int, ...]],
+) -> _Slot:
+    """A lesson that is already decided, as it is, with ``units_of`` as linked units."""
     day = lesson.period.school_date
     time_ = lesson.period.start_local, lesson.period.end_local
     linked = {}
     for row in need.classes:
-        units = tuple(filter(planner.snapshot.assignment_for, row.unit_ids))
+        units = units_of[row.class_id]
         if units and row.class_id in lesson.class_ids:
             building = planner.snapshot.grid_building_for_class_on(row.class_id, day)
             own = planner.grid_on(building, day).get(time_, lesson.period)
-            linked[units] = (own, row.pin_sentence or need.sentence)
+            linked.setdefault(units, (own, row.pin_sentence or need.sentence))
     rows = tuple((key, own, sentence) for key, (own, sentence) in linked.items())
     return _Slot(lesson.period, lesson.class_ids, rows)
 
@@ -687,23 +781,44 @@ def plan_groups(
     needs: Sequence[StudentGroupNeed],
     periods: tuple[Period, ...],
     published: Sequence[GroupLesson] = (),
+    chosen: Sequence[GroupLesson] | None = None,
 ) -> PlanningSnapshot:
-    """Choose the group lessons; a school without groups keeps the same snapshot."""
-    if not needs and not any(is_physically_protected(snapshot, row.period) for row in published):
+    """Choose the group lessons; a school without groups keeps the same snapshot.
+
+    ``chosen`` are lessons already chosen, by a generation: they become the facts as
+    they are, whatever the clock says now, and nothing else is chosen or missing.
+    """
+    if chosen is None:
+        if not needs and not any(is_physically_protected(snapshot, row.period) for row in published):
+            return snapshot
+    elif not chosen:
         return snapshot
     planner = _Planner(snapshot, periods)
     needs = sorted(needs, key=lambda row: row.group_id)
     movable: dict[int, list[GroupLesson]] = defaultdict(list)
     by_id = {row.group_id: row for row in needs}
+
+    def keep(lesson: GroupLesson, units_of) -> None:
+        need = by_id.get(lesson.group_id) or _need_of(lesson)
+        # As it was chosen, even if the group changed since.
+        fact = replace(need, teacher_id=lesson.teacher_id, room_id=lesson.room_id)
+        planner.take(fact, _fact_slot(planner, fact, lesson, units_of(fact)))
+
+    def known_units(need: StudentGroupNeed) -> dict[int, tuple[int, ...]]:
+        return {
+            row.class_id: tuple(filter(snapshot.assignment_for, row.unit_ids))
+            for row in need.classes
+        }
+
+    if chosen is not None:
+        for lesson in chosen:
+            keep(lesson, planner.usable_units)
+        return _with_facts(planner)
     for lesson in sorted(published, key=lambda row: (row.period.start_utc, row.group_id)):
-        need = by_id.get(lesson.group_id)
         if is_physically_protected(snapshot, lesson.period):
-            need = need or _need_of(lesson)
-            # As it was published, even if the group changed since.
-            fact = replace(need, teacher_id=lesson.teacher_id, room_id=lesson.room_id)
-            planner.take(fact, _fact_slot(planner, fact, lesson))
-        elif need is not None:
-            movable[need.group_id].append(lesson)
+            keep(lesson, known_units)
+        elif lesson.group_id in by_id:
+            movable[lesson.group_id].append(lesson)
     days = {row.group_id: planner.days_of(row) for row in needs}
     free = {row.group_id: planner.free_slots(row, days[row.group_id]) for row in needs}
     for need in sorted(needs, key=lambda row: (free[row.group_id], row.group_id)):
@@ -792,7 +907,17 @@ def _blocks_of(planner: _Planner, need: StudentGroupNeed, slot: _Slot) -> list[A
         if shared and unit.assignment_id not in slot.linked_ids:
             times = (_widened(period, travel(shared)),)
         elif shared:
-            times = _margins(period, travel(shared))
+            # Never during a group lesson that asks for this unit, such as the other of a pair.
+            asked = [
+                row.period
+                for _, row in planner.taken[day]
+                if unit.assignment_id in row.linked_ids
+            ]
+            times = tuple(
+                margin
+                for margin in _margins(period, travel(shared))
+                if not any(margin.overlaps(other) for other in asked)
+            )
         elif unit.teacher_id == need.teacher_id:
             times = _margins(period, travel(unit.class_ids))
         # A published lesson that cannot move is a fact too: no block denies it.

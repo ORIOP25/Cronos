@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.application.publishing import ProposalPayload, plan_recovery_allocations
+from app.scheduler.domain.group_slots import with_group_missing
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     SchedulingStrategy,
@@ -125,6 +126,10 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
             now_utc=now_utc,
             school_year_id=job.school_year_id,
             grid_version_id=job.grid_version_id,
+            # Choosing again with a later clock would judge the candidate against other hours.
+            group_lessons=(
+                bundle.snapshot.school_rules.group_lessons if bundle.snapshot.school_rules else ()
+            ),
         )
     except SnapshotConfigurationError:
         fresh = None
@@ -168,7 +173,7 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
         await _reject_pending_grid_version(db, organization_id, job)
         await db.commit()
         return PersistOutcome(None, "STALE")
-    return fresh
+    return replace(fresh, snapshot=with_group_missing(fresh.snapshot, bundle.snapshot))
 
 
 async def _assignment_teachers(
@@ -636,6 +641,11 @@ def _unit_context(bundle: SnapshotBundle) -> dict:
     }
 
 
+async def _proposal_group_lessons(db, organization_id, version_id):
+    """The group lessons stored with a proposal; None while none are stored (S22)."""
+    return None
+
+
 async def _validate_approval_candidate(
     db, organization_id, proposal, job, version, now_utc, current_active
 ):
@@ -647,6 +657,7 @@ async def _validate_approval_candidate(
             now_utc=now_utc,
             school_year_id=proposal.school_year_id,
             grid_version_id=job.grid_version_id,
+            group_lessons=await _proposal_group_lessons(db, organization_id, version.id),
         )
     except SnapshotConfigurationError as exc:
         await _mark_stale(db, organization_id, proposal, reason=exc.code, now_utc=now_utc, job=job)
