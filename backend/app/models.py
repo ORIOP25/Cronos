@@ -225,16 +225,6 @@ class OrganizationFoundationStatus(enum.StrEnum):
     COMPLETED = "COMPLETED"
 
 
-class ConstraintType(enum.StrEnum):
-    # Regras de Sala/Tempo
-    specific_room = "specific_room"
-    lock_time = "lock_time"
-
-    # Regras de Professor
-    teacher_unavailable = "teacher_unavailable"
-    teacher_preferred = "teacher_preferred"
-
-
 class PreferenceLevel(int, enum.Enum):
     PREFERRED = 2  # Verde: "Preferencial" (Bónus no score)
     NEUTRAL = 1  # Amarelo: "Neutro" (Padrão)
@@ -1960,65 +1950,6 @@ class Timeslot(Base):
 
     def __repr__(self) -> str:
         return f"<Timeslot(id={self.id}, day={self.day_of_week}, start='{self.start_time}')>"
-
-
-class Constraint(Base):
-    __tablename__ = "constraint"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    organization_id: Mapped[int] = mapped_column(
-        ForeignKey(FK_ORG_ID, ondelete="CASCADE"), index=True
-    )
-    rule_type: Mapped[ConstraintType] = mapped_column(SAEnum(ConstraintType), nullable=False)
-    class_id: Mapped[int | None] = mapped_column(ForeignKey(FK_CLASS_ID), nullable=True)
-    subject_id: Mapped[int | None] = mapped_column(ForeignKey(FK_SUBJECT_ID), nullable=True)
-    teacher_id: Mapped[int | None] = mapped_column(ForeignKey(FK_TEACHER_ID), nullable=True)
-    room_id: Mapped[int | None] = mapped_column(ForeignKey(FK_ROOM_ID), nullable=True)
-    timeslot_id: Mapped[int | None] = mapped_column(ForeignKey(FK_TIMESLOT_ID), nullable=True)
-    constraint_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
-    day_of_week: Mapped[int | None] = mapped_column(Integer, nullable=True)
-
-    organization: Mapped["Organization"] = relationship()
-
-    @property
-    def rule_payload(self) -> dict:
-        values = {
-            "class_id": self.class_id,
-            "subject_id": self.subject_id,
-            "teacher_id": self.teacher_id,
-            "room_id": self.room_id,
-            "timeslot_id": self.timeslot_id,
-            "date": self.constraint_date,
-            "day_of_week": self.day_of_week,
-        }
-        return {key: value for key, value in values.items() if value is not None}
-
-    __table_args__ = (
-        CheckConstraint(
-            "day_of_week IS NULL OR day_of_week BETWEEN 0 AND 6", name="ck_constraint_day"
-        ),
-        CheckConstraint(
-            "(rule_type = 'specific_room' AND class_id IS NOT NULL AND subject_id IS NOT NULL "
-            "AND room_id IS NOT NULL AND teacher_id IS NULL AND timeslot_id IS NULL "
-            "AND constraint_date IS NULL AND day_of_week IS NULL) OR "
-            "(rule_type = 'lock_time' AND class_id IS NOT NULL AND subject_id IS NOT NULL "
-            "AND timeslot_id IS NOT NULL AND teacher_id IS NULL AND room_id IS NULL "
-            "AND constraint_date IS NULL AND day_of_week IS NULL) OR "
-            "(rule_type = 'teacher_preferred' AND teacher_id IS NOT NULL AND timeslot_id IS NOT NULL "
-            "AND class_id IS NULL AND subject_id IS NULL AND room_id IS NULL "
-            "AND constraint_date IS NULL AND day_of_week IS NULL) OR "
-            "(rule_type = 'teacher_unavailable' AND teacher_id IS NOT NULL "
-            "AND class_id IS NULL AND subject_id IS NULL AND room_id IS NULL "
-            "AND ((timeslot_id IS NOT NULL AND constraint_date IS NULL AND day_of_week IS NULL) OR "
-            "(timeslot_id IS NULL AND constraint_date IS NOT NULL AND day_of_week IS NULL) OR "
-            "(timeslot_id IS NULL AND constraint_date IS NULL AND day_of_week IS NOT NULL) OR "
-            "(timeslot_id IS NOT NULL AND constraint_date IS NOT NULL AND day_of_week IS NULL)))",
-            name="ck_constraint_typed_shape",
-        ),
-    )
-
-    def __repr__(self) -> str:
-        return f"<Constraint(id={self.id}, type='{self.rule_type}')>"
 
 
 class OrganizationSettings(Base):

@@ -1,12 +1,14 @@
 """Contract for migration 0024_convert_constraints (S24a, F4-R41).
 
 The old ``constraint`` table becomes dated school rules and teacher marks, and is left
-empty. Each test returns the schema to ``head`` in a ``finally`` block.
+empty. Tests start at 0024 because 0025 drops the empty table, and each test returns
+the schema to ``head`` in a ``finally`` block.
 """
 
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
@@ -30,6 +32,7 @@ from tests._support.scheduler_v1 import add_class_sharing_subject, seed_generata
 pytestmark = pytest.mark.postgresql
 
 PREVIOUS_REVISION = "0023_student_groups"
+CONVERSION_REVISION = "0024_convert_constraints"
 NOW = datetime(2026, 9, 1, 8, 0, tzinfo=UTC)
 TARGET_COLUMNS = {
     "teacher_id": "teacher",
@@ -37,6 +40,28 @@ TARGET_COLUMNS = {
     "subject_id": "subject",
     "room_id": "room",
 }
+CONSTRAINT_TABLE = sa.table(
+    "constraint",
+    sa.column("id", sa.Integer),
+    sa.column("organization_id", sa.Integer),
+    sa.column(
+        "rule_type",
+        sa.Enum(
+            "specific_room",
+            "lock_time",
+            "teacher_unavailable",
+            "teacher_preferred",
+            name="constrainttype",
+        ),
+    ),
+    sa.column("class_id", sa.Integer),
+    sa.column("subject_id", sa.Integer),
+    sa.column("teacher_id", sa.Integer),
+    sa.column("room_id", sa.Integer),
+    sa.column("timeslot_id", sa.Integer),
+    sa.column("constraint_date", sa.Date),
+    sa.column("day_of_week", sa.Integer),
+)
 
 
 def _weekly(start: date, end: date) -> tuple[date, ...]:
@@ -54,10 +79,17 @@ EXPECTED_SNAPSHOT_STARTS = {
 EXPECTED_SNAPSHOT_DIGEST = "78ea832bc18d382ca961c8be3e9b470bc06a62819f02f02c4faebba41ac756ee"
 
 
+@pytest.fixture(autouse=True)
+def _schema_at_conversion_revision(clean_database):
+    command.downgrade(_alembic_config(), CONVERSION_REVISION)
+    yield
+    command.upgrade(_alembic_config(), "head")
+
+
 def _run_conversion() -> None:
     config = _alembic_config()
     command.downgrade(config, PREVIOUS_REVISION)
-    command.upgrade(config, "head")
+    command.upgrade(config, CONVERSION_REVISION)
 
 
 async def _convert(db_session) -> None:
@@ -98,12 +130,12 @@ async def _slot(
 
 
 async def _constraint(db_session, organization_id: int, rule_type: str, **fields):
-    row = models.Constraint(
-        organization_id=organization_id, rule_type=models.ConstraintType(rule_type), **fields
+    result = await db_session.execute(
+        CONSTRAINT_TABLE.insert()
+        .values(organization_id=organization_id, rule_type=rule_type, **fields)
+        .returning(CONSTRAINT_TABLE.c.id)
     )
-    db_session.add(row)
-    await db_session.flush()
-    return row
+    return result.scalar_one()
 
 
 async def _rules(db_session, organization_id: int) -> list[models.SchoolRule]:
@@ -252,7 +284,7 @@ async def test_f4_r41_r1_each_selector_becomes_its_rule_and_the_table_empties(db
     try:
         await _convert(db_session)
         rules = await _rules(db_session, org)
-        assert await _count(db_session, models.Constraint) == 0
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
         teacher_target = {("INCLUDE", "teacher", teacher)}
         assert [_signature(rule) for rule in rules] == [
             ("UNAVAILABLE", [2], None, None, None, 1, teacher_target),
@@ -373,7 +405,7 @@ async def test_f4_r41_r2_teacher_preferred_becomes_equivalent_marks(db_session):
         await _convert(db_session)
         after = await _load(db_session, seed)
         flags = await _flags(db_session, org)
-        assert await _count(db_session, models.Constraint) == 0
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
         assert flags[first_teacher] is True and flags[submitted_teacher.id] is True
         assert await _marks(db_session, org, first_teacher) == sorted(
             [(monday.id, 1, 2), (tuesday.id, 1, 0)]
@@ -445,7 +477,7 @@ async def test_f4_r41_r3_snapshot_parity_for_unavailable_and_specific_room(db_se
         after = await _load(db_session, seed)
         assignment_id_after, starts_after, rooms_after = _eligible_summary(after)
         candidate = construct_schedule(after.snapshot, after.periods)
-        assert await _count(db_session, models.Constraint) == 0
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
         assert assignment_id_after == assignment_id
         assert starts_after == EXPECTED_SNAPSHOT_STARTS
         assert rooms_after == {frozenset({seed.room.id})}
@@ -616,7 +648,7 @@ async def test_f4_r41_r5_duplicates_merge_and_dead_timeslots_turn_off(db_session
         ]
         for rule in rules:
             validate_rule(school_rule_from_row(rule))
-        assert await _count(db_session, models.Constraint) == 0
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
     finally:
         await _restore_head(db_session)
 
@@ -628,7 +660,7 @@ async def test_f4_r41_r6_empty_table_converts_nothing(db_session):
         await _convert(db_session)
         assert await _count(db_session, models.SchoolRule) == 0
         assert await _count(db_session, models.SchoolRuleTarget) == 0
-        assert await _count(db_session, models.Constraint) == 0
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
         assert await _count(db_session, models.Availability) == 0
         teacher = await db_session.scalar(
             select(models.Teacher)

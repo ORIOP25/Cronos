@@ -95,7 +95,6 @@ PRIVACY_TABLES = {
     "joint_lesson_group": "delete",
     "joint_lesson_group_member": "delete",
     "joint_lesson_group_module": "delete",
-    "constraint": "delete",
     "school_import": "delete",
     "lesson_occurrence": "delete",
     "progress_ledger_entry": "delete",
