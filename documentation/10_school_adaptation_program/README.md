@@ -188,6 +188,8 @@ Medição do grupo 4 da fase 3, a 21 de dezembro de 2026: 57 minutos e 77 respos
 
 Medição do grupo 5 da fase 3, a 22 de dezembro de 2026: a aceitação com dados reais, corrida logo na primeira versão, encontrou cinco defeitos que os testes e as revisões anteriores não viram. Um slice que muda uma dimensão do domínio (dia, semana, edifício) precisa de testes em que essa dimensão varia.
 
+Medição do grupo 5 da fase 4, a 24 de dezembro de 2026: 33,9 milhões de tokens ponderados e 5 h 20 até produção. As correções e as revisões gastaram 58% dos tokens dos agentes. Três quartos do texto que entrou na conversa principal eram código e diffs. Uma verificação aleatória encontrou, numa correção do motor, um erro que duas revisões por leitura não viram.
+
 As regras estão só em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
 
 ## Data or Request Flow
