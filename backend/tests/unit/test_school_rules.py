@@ -733,6 +733,74 @@ def test_f4_r36_each_building_has_its_own_hours(block, buildings, minimum, confl
     assert rule_conflicts([hours, away], days) == (((hours, away),) if conflicts else ())
 
 
+CLASS_A = RuleTarget(TargetKind.CLASS, 1)
+
+
+def _window(start: int, end: int, *targets: RuleTarget, **fields) -> SchoolRule:
+    return _rule(
+        RuleKind.SUBJECT_WINDOW,
+        (SUBJECT, *targets),
+        start_time=time(start),
+        end_time=time(end),
+        **fields,
+    )
+
+
+def _fixed(*targets: RuleTarget, lessons: int | None = None, **fields) -> SchoolRule:
+    fields.setdefault("start_time", time(14))
+    fields.setdefault("end_time", time(16))
+    targets = targets or (TEACHER_A, CLASS_A, SUBJECT)
+    params = {} if lessons is None else {"lessons": lessons}
+    return _rule(RuleKind.FIXED_LESSON, targets, params=params, **fields)
+
+
+@pytest.mark.parametrize(
+    ("fixed", "windows", "conflicts"),
+    [
+        (_fixed(), [_window(9, 13)], True),
+        (_fixed(), [_window(9, 13), _window(13, 17)], False),
+        (_fixed(start_time=time(12), end_time=time(14)), [_window(9, 13), _window(13, 17)], False),
+        (_fixed(), [_window(9, 17, weekdays=(0,))], True),
+        (_fixed(weekdays=(0,)), [_window(9, 17, weekdays=(0,))], False),
+        (_fixed(TEACHER_A, CLASS_A), [_window(9, 13)], False),
+        (_fixed(TEACHER_A, CLASS_A, SUBJECT_9), [_window(9, 13)], False),
+        (_fixed(), [_window(9, 13, CLASS_B)], False),
+        (_fixed(), [_window(9, 13, RuleTarget(TargetKind.CLASS, 1, TargetRole.EXCEPT))], False),
+        (_fixed(), [_window(9, 13, starts_on=_day(30))], False),
+        (_fixed(), [_window(9, 13, status=RuleStatus.OFF)], False),
+        # The domain does not know where the class is: a window of a building says nothing.
+        (_fixed(), [_window(9, 13, BUILDING_1)], False),
+        (_fixed(), [_window(9, 13), _window(13, 17, BUILDING_1)], False),
+        (_fixed(lessons=2, start_time=time(11)), [_window(9, 13)], False),
+        (_fixed(lessons=3, start_time=time(11)), [_window(9, 13)], True),
+        (_fixed(TEACHER_A, CLASS_A, SUBJECT, BUILDING_1), [_window(9, 13)], True),
+    ],
+    ids=[
+        "hours-closed",
+        "second-window-opens-them",
+        "across-two-windows",
+        "other-weekdays-closed",
+        "same-weekday",
+        "no-subject",
+        "other-subject",
+        "other-class",
+        "class-excepted",
+        "window-not-yet",
+        "window-off",
+        "window-of-a-building",
+        "building-window-may-open",
+        "enough-open-lessons",
+        "too-few-open-lessons",
+        "outside-activity",
+    ],
+)
+def test_fixed_lesson_against_the_hours_of_its_subject(fixed, windows, conflicts):
+    found = rule_conflicts([fixed, *windows], _weekdays(1))
+
+    assert bool(found) is conflicts
+    assert all(pair[0] is fixed and pair[1] in windows for pair in found)
+
+
 @pytest.mark.parametrize(("minimum", "conflicts"), [(60, False), (61, True)])
 def test_f4_r29_overlap_is_by_real_half_open_clock_time(minimum, conflicts):
     day = TeachingDay(

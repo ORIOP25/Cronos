@@ -928,7 +928,8 @@ async def preflight_warnings(
     today = await school_today(db, organization_id)
     directory = await load_target_directory(db, organization_id, rules)
     issues = []
-    if any(rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.SWAP_DAY) for rule in rules):
+    conflicting = (RuleKind.TEACHER_HOURS, RuleKind.SWAP_DAY, RuleKind.FIXED_LESSON)
+    if any(rule.kind in conflicting for rule in rules):
         days = _teaching_days(await _rule_calendar(db, organization_id, today), today)
         issues = [
             _warning(

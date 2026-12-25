@@ -90,11 +90,16 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     },
     "SCHOOL_RULE_ASSIGNMENT_REQUIRED": {
         "message": (
-            "O professor não dá estas aulas. Confirme o professor, a disciplina e as turmas."
+            "O professor não dá estas aulas. Confirme o professor, a disciplina e as turmas, "
+            "ou atribua-lhe primeiro a disciplina na turma."
         ),
     },
-    "SCHOOL_RULE_NO_SLOT": {"message": "Nenhum tempo da grelha cabe entre estas horas."},
-    "SCHOOL_RULE_PLACE_WITHOUT_ROOM": {"message": "Este local ainda não tem nenhuma sala."},
+    "SCHOOL_RULE_NO_SLOT": {
+        "message": "Nenhum tempo da grelha cabe entre estas horas. Ajuste as horas ou os dias."
+    },
+    "SCHOOL_RULE_PLACE_WITHOUT_ROOM": {
+        "message": "Este local ainda não tem nenhuma sala. Crie uma sala neste local em Salas."
+    },
     "SCHOOL_RULE_TARGETS_MISSING": {
         "message": "Falta um destinatário da regra. Edite-a e guarde antes de a ligar.",
     },

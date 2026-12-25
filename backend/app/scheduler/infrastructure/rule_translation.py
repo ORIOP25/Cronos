@@ -47,8 +47,11 @@ from app.scheduler.domain.school_rules import (
     TargetRole,
     effective_status,
     in_force_on,
+    merged_hours,
     proportional_minutes,
+    reached_classes,
     rule_sentence,
+    window_covers,
 )
 from app.scheduler.infrastructure.pin_resolution import resolve_pins
 
@@ -319,16 +322,6 @@ def _rule_period(rule: SchoolRule, day: date, timezone_name: str) -> Period:
 # ------------------------------------------------------------------ translators
 
 
-def _reached_classes(rule: SchoolRule, class_ids: Iterable[int]) -> list[int]:
-    included = rule.ids(TargetKind.CLASS)
-    excepted = rule.ids(TargetKind.CLASS, TargetRole.EXCEPT)
-    return [
-        class_id
-        for class_id in class_ids
-        if (not included or class_id in included) and class_id not in excepted
-    ]
-
-
 def _block_assignments(
     rule: SchoolRule,
     scope: RuleScope,
@@ -342,7 +335,7 @@ def _block_assignments(
     periods = [(day, _rule_period(rule, day, scope.timezone_name)) for day in days]
     sentence = _sentence_of(rule, scope)
     for assignment in assignments:
-        class_ids = _reached_classes(rule, assignment.class_ids)
+        class_ids = reached_classes(rule, assignment.class_ids)
         if not class_ids:
             continue
         sink.blocks.extend(
@@ -422,7 +415,7 @@ def _translate_no_lessons(
                 continue
             if teachers and assignment.teacher_id not in teachers:
                 continue
-            class_ids = _reached_classes(rule, assignment.class_ids)
+            class_ids = reached_classes(rule, assignment.class_ids)
             if not class_ids:
                 continue
             hold_days = tuple(
@@ -451,14 +444,6 @@ def _translate_no_lessons(
     )
 
 
-def _window_covers(rule: SchoolRule, day: date) -> bool:
-    if effective_status(rule) is not RuleStatus.ACTIVE:
-        return False
-    if rule.starts_on and day < rule.starts_on:
-        return False
-    return not (rule.ends_on and day > rule.ends_on)
-
-
 def _clock_period(day: date, start: time, end: time, timezone_name: str) -> Period:
     zone = ZoneInfo(timezone_name)
     return normalize_period(
@@ -467,16 +452,6 @@ def _clock_period(day: date, start: time, end: time, timezone_name: str) -> Peri
         _existing_time(day, end, zone, 1),
         timezone_name,
     )
-
-
-def _merged_hours(rules: Sequence[SchoolRule]) -> list[tuple[time, time]]:
-    merged: list[tuple[time, time]] = []
-    for start, end in sorted((rule.start_time, rule.end_time) for rule in rules):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
 
 
 def _day_gaps(hours: Sequence[tuple[time, time]]) -> list[tuple[time, time]]:
@@ -510,7 +485,7 @@ def _resolve_subject_windows(scope: RuleScope, sink: _Sink) -> None:
             for rule in window_rules:
                 if assignment.subject_id not in rule.ids(TargetKind.SUBJECT):
                     continue
-                class_ids = _reached_classes(rule, assignment.class_ids)
+                class_ids = reached_classes(rule, assignment.class_ids)
                 if not class_ids:
                     continue
                 buildings = rule.ids(TargetKind.BUILDING) if scope.has_buildings else frozenset()
@@ -518,11 +493,11 @@ def _resolve_subject_windows(scope: RuleScope, sink: _Sink) -> None:
                     scope.building_on(class_id, day) in buildings for class_id in class_ids
                 ):
                     continue
-                if _window_covers(rule, day):
+                if window_covers(rule, day):
                     reaching.append(rule)
             if not reaching:
                 continue
-            allowed = _merged_hours(
+            allowed = merged_hours(
                 [
                     rule
                     for rule in reaching

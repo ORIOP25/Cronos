@@ -8,7 +8,7 @@ timeslots and availability marks do.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from enum import StrEnum
@@ -577,6 +577,35 @@ def validate_rule(rule: SchoolRule) -> None:
     spec.check(rule)
 
 
+def reached_classes(rule: SchoolRule, class_ids: Iterable[int]) -> list[int]:
+    included = rule.ids(TargetKind.CLASS)
+    excepted = rule.ids(TargetKind.CLASS, TargetRole.EXCEPT)
+    return [
+        class_id
+        for class_id in class_ids
+        if (not included or class_id in included) and class_id not in excepted
+    ]
+
+
+def window_covers(rule: SchoolRule, day: date) -> bool:
+    """A subject window closes every day of its period, also off its weekdays."""
+    if effective_status(rule) is not RuleStatus.ACTIVE:
+        return False
+    if rule.starts_on and day < rule.starts_on:
+        return False
+    return not (rule.ends_on and day > rule.ends_on)
+
+
+def merged_hours(rules: Sequence[SchoolRule]) -> list[tuple[time, time]]:
+    merged: list[tuple[time, time]] = []
+    for start, end in sorted((rule.start_time, rule.end_time) for rule in rules):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 # ------------------------------------------------------------------ conflicts
 
 
@@ -726,6 +755,44 @@ def _swap_chain_conflicts(
     ]
 
 
+def _windows_closing(
+    fixed: SchoolRule, windows: Sequence[SchoolRule], days: Sequence[TeachingDay]
+) -> list[SchoolRule]:
+    """Subject windows that leave a fixed lesson too few slots on some day.
+
+    ponytail: the building of the class on a day is not known here, so a window of a
+    building may open hours but is never reported; pass the building to report it.
+    """
+    (class_id,) = fixed.ids(TargetKind.CLASS)
+    reaching = [
+        rule
+        for rule in windows
+        if fixed.ids(TargetKind.SUBJECT) & rule.ids(TargetKind.SUBJECT)
+        and reached_classes(rule, [class_id])
+    ]
+    closing: list[SchoolRule] = []
+    for teaching_day in (item for item in days if in_force_on(fixed, item.day)):
+        covering = [rule for rule in reaching if window_covers(rule, teaching_day.day)]
+        causes = [rule for rule in covering if not rule.ids(TargetKind.BUILDING)]
+        if not causes:
+            continue
+        allowed = merged_hours([rule for rule in covering if in_force_on(rule, teaching_day.day)])
+        # One entry per building grid that has slots in these hours: does it fall short?
+        short = []
+        for intervals in teaching_day.intervals.values():
+            slots = [
+                (start, end)
+                for start, end in intervals
+                if fixed.start_time <= start and end <= fixed.end_time
+            ]
+            left = sum(any(a <= start and end <= b for a, b in allowed) for start, end in slots)
+            if slots:
+                short.append(left < (fixed.params.get("lessons") or len(slots)))
+        if short and all(short):
+            closing += causes
+    return closing
+
+
 def rule_conflicts(
     rules: Sequence[SchoolRule], days: Sequence[TeachingDay], *, since: date = date.min
 ) -> tuple[tuple[SchoolRule, SchoolRule], ...]:
@@ -759,6 +826,10 @@ def rule_conflicts(
     swaps = [rule for rule in hard if rule.kind is RuleKind.SWAP_DAY]
     for first, second in _swap_chain_conflicts(swaps, upcoming):
         pairs.setdefault((id(first), id(second)), (first, second))
+    windows = [rule for rule in hard if rule.kind is RuleKind.SUBJECT_WINDOW]
+    for fixed in (rule for rule in hard if rule.kind is RuleKind.FIXED_LESSON):
+        for window in _windows_closing(fixed, windows, upcoming):
+            pairs.setdefault((id(fixed), id(window)), (fixed, window))
     return tuple(pairs.values())
 
 
