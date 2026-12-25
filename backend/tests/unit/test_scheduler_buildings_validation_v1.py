@@ -32,6 +32,7 @@ from app.scheduler.domain.capacity import canonical_periods, eligible_periods, r
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.results import OUTCOME_INFEASIBLE
 from app.scheduler.domain.role_capacity import TeacherRole
+from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.serialization import (
     payload_digest,
     period_from_dict,
@@ -888,8 +889,8 @@ def test_availability_capacity_keeps_the_neutral_building_at_a_shared_hour() -> 
     assert ledger.neutral_capacity((TEACHER, 201), polo) == 60
 
 
-def test_substitute_capacity_counts_a_teacher_constraint_in_every_building() -> None:
-    """The constraint names a building 1 timeslot; building 2 overlaps it with other hours."""
+def test_substitute_capacity_counts_an_unavailable_rule_in_every_building() -> None:
+    """The rule names the hours of building 1; building 2 overlaps them with other hours."""
     tuesday = MONDAY + timedelta(days=1)
     week = _SubstituteWeekContext(
         monday=MONDAY,
@@ -912,13 +913,18 @@ def test_substitute_capacity_counts_a_teacher_constraint_in_every_building() -> 
         slot_templates_by_teacher={},
         availability_by_teacher={},
         lunch_preferences_by_teacher={},
-        constraint_days={},
-        constraint_dates={},
-        constraint_timeslots={201: frozenset({1})},
-        constraint_date_timeslots={},
         published_intervals_by_teacher={},
         block_intervals_by_teacher={},
-        school_rules=(),
+        school_rules=(
+            SchoolRule(
+                kind=RuleKind.UNAVAILABLE,
+                targets=(RuleTarget(TargetKind.TEACHER, 201),),
+                target_count=1,
+                weekdays=(0,),
+                start_time=time(9),
+                end_time=time(10),
+            ),
+        ),
         has_buildings=True,
         class_building_ids={},
         class_building_days=(),
