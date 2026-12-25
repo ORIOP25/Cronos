@@ -1239,6 +1239,15 @@ def _longest_free(intervals: Sequence[tuple[int, int]], window_start: int, windo
     return max(longest, window_end - cursor)
 
 
+def _busy_minutes(intervals: Sequence[tuple[int, int]]) -> int:
+    """Minutes covered by the intervals; the minutes that two of them share count once."""
+    busy = covered = 0
+    for start, end in sorted(intervals):
+        busy += max(0, end - max(start, covered))
+        covered = max(covered, end)
+    return busy
+
+
 def _has_free_lunch(intervals, choices: SchoolChoices, building) -> bool:
     turns = _building_turns(choices, building)
     if turns is not None:
@@ -1272,7 +1281,8 @@ def check_class_hours(
     """Per class: day and week minute limits and a free lunch on every class day.
 
     The rules count the lessons of the class, as the generator does. The days that break
-    them only with the hours of a group are counted apart: they reach some students.
+    them only with the hours of a group are counted apart: they reach some students, who
+    leave the class lesson when the group meets at the same time.
     """
     by_class = defaultdict(lambda: defaultdict(list))
     buildings: dict[tuple[str, date], str] = {}
@@ -1296,7 +1306,7 @@ def check_class_hours(
             minutes = sum(end - start for start, end in intervals)
             week_minutes[_iso_week(day)] += minutes
             group = extra.get((cls, day), [])
-            with_group = minutes + sum(end - start for start, end in group)
+            with_group = _busy_minutes([*intervals, *group])
             group_day_over += minutes <= choices.max_day_minutes < with_group
             if minutes > choices.max_day_minutes:
                 day_over += 1

@@ -1466,6 +1466,21 @@ def test_class_gap_hours_lunch_side_uses_lessons_and_group_hours_union():
     assert result == {"hours": 0, "days_with_two_or_more": 0}
 
 
+def test_check_class_hours_counts_a_group_hour_during_a_class_lesson_once():
+    group = GroupFact("G1", "P1", "Sala 1", "PLNM", 60, (("10A", True),))
+    lessons = [_class_lesson("10A", MON, 480, 900)]
+
+    def over(start: int, end: int) -> int:
+        hour = GroupHour("G1", "P1", "Sala 1", MON, start, end)
+        return check_class_hours(lessons, SchoolChoices(max_day_minutes=420), [group], [hour])[
+            "group_day_over"
+        ]
+
+    assert over(480, 540) == 0
+    assert over(870, 930) == 1
+    assert over(900, 960) == 1
+
+
 def test_check_class_hours_group_hours_apply_only_to_member_classes():
     choices = SchoolChoices(max_day_minutes=120, max_week_minutes=10000)
     lessons = [
