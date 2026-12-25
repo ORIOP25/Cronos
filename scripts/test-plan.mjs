@@ -79,7 +79,7 @@ export const AREAS = {
     code: [
       `${PAGES}Courses.jsx`, `${PAGES}CourseDetails.jsx`, `${PAGES}ClassDetails.jsx`, `${PAGES}ClassSubjects.jsx`,
       `${PAGES}Subjects.jsx`, `${PAGES}Rooms.jsx`, `${PAGES}SchoolConfig.jsx`, `${PAGES}BulkImport.jsx`,
-      `${PAGES}MyAvailability.jsx`, `${PAGES}SchoolRules.jsx`, `${FEATURES}catalog/`, `${FEATURES}schoolConfig/`, `${FEATURES}roles/`,
+      `${PAGES}MyAvailability.jsx`, `${PAGES}SchoolRules.jsx`, `${FEATURES}catalog/`, `${FEATURES}schoolConfig/`, `${FEATURES}studentGroups/`, `${FEATURES}roles/`,
       `${FEATURES}schoolRules/`, `${FEATURES}imports/`,
       `${COMPONENTS}Forms/`, `${COMPONENTS}ClassAvailability`, `${COMPONENTS}Availability`,
       `${COMPONENTS}TeacherAvailabilityModal.jsx`, `${COMPONENTS}TeacherPresenceSection.jsx`,

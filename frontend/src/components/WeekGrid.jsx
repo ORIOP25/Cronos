@@ -67,6 +67,10 @@ function RoleEntries({ entries }) {
   )
 }
 
+// Some students of several classes: no module, no sumário, no absence report.
+const GROUP_LESSON_LABEL = 'Aula de grupo'
+const isGroupLesson = (slot) => slot?.block_source === 'group'
+
 // ---------------------------------------------------------------------------
 // Pure helpers — outside component (SonarQube S7721)
 // ---------------------------------------------------------------------------
@@ -102,13 +106,68 @@ function buildTooltipLines(slot, showBuilding = false) {
   ].filter(Boolean)
 }
 
+function groupLessonName(slot) {
+  const name = slot.student_group?.name
+  return name ? `${GROUP_LESSON_LABEL} ${name}` : GROUP_LESSON_LABEL
+}
+
+const groupCounterpart = (slot, perspective) => (
+  perspective === 'teacher' ? slotClassNames(slot) : slot.teacher?.name
+)
+
+function groupAriaLabel(slot, perspective, showBuilding) {
+  return [
+    groupLessonName(slot),
+    showBuilding && slot.building ? `Edifício ${slot.building.name}` : '',
+    groupCounterpart(slot, perspective),
+    slot.room?.name,
+    slot.status_label,
+  ].filter(Boolean).join(', ')
+}
+
+function BuildingBadge({ building }) {
+  return (
+    <span className="badge text-bg-light week-grid__building-badge" title={building.name}>
+      {building.code || building.name}
+    </span>
+  )
+}
+
+// Never a button: a group lesson has nothing to record.
+function GroupEntries({ entries, perspective, showBuilding }) {
+  if (!entries.length) return null
+  return (
+    <div className="week-grid__groups">
+      {entries.map((slot, index) => (
+        <div
+          key={`${slot.student_group?.id ?? 'group'}-${index}`}
+          className={`week-grid__card week-grid__card--group${slot.is_draft ? ' is-draft' : ''}${slot.is_cancelled ? ' is-muted' : ''}`}
+        >
+          <div className="week-grid__subject">{slot.student_group?.name ?? GROUP_LESSON_LABEL}</div>
+          {slot.student_group ? <div className="week-grid__secondary">{GROUP_LESSON_LABEL}</div> : null}
+          <div className="week-grid__details">
+            <span className="week-grid__secondary">
+              {[groupCounterpart(slot, perspective), slot.room?.name].filter(Boolean).join(' · ')}
+            </span>
+            {showBuilding && slot.building ? <BuildingBadge building={slot.building} /> : null}
+            {slot.status_label ? <span className="week-grid__action">{slot.status_label}</span> : null}
+          </div>
+          {slot.is_draft ? <div className="badge text-bg-secondary mt-1">Rascunho</div> : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function buildCellTitle(slotEntries, showBuilding = false) {
   if (slotEntries.length <= 1) {
     return buildTooltipLines(slotEntries[0], showBuilding).join('\n')
   }
 
   const sections = slotEntries.map((entry, idx) => {
-    const lessonLabel = entry.subject?.name ?? `Aula ${idx + 1}`
+    const lessonLabel = isGroupLesson(entry)
+      ? groupLessonName(entry)
+      : entry.subject?.name ?? `Aula ${idx + 1}`
     const details = buildTooltipLines(entry, showBuilding)
     return [`[${idx + 1}] ${lessonLabel}`, ...details].join('\n')
   })
@@ -215,8 +274,28 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
     )
   }
 
-  const slot = slotEntries[0]
-  const hasCollision = slotEntries.length > 1
+  // A group lesson runs beside the subject of a linked class: that is not a conflict.
+  const lessonEntries = slotEntries.filter((entry) => !isGroupLesson(entry))
+  const groupEntries = slotEntries.filter(isGroupLesson)
+  const groupAria = groupEntries.map((entry) => groupAriaLabel(entry, perspective, showBuilding)).join(', ')
+  const groupCards = <GroupEntries entries={groupEntries} perspective={perspective} showBuilding={showBuilding} />
+
+  if (lessonEntries.length === 0) {
+    return (
+      <td
+        title={buildCellTitle(slotEntries, showBuilding)}
+        className="week-grid__cell week-grid__cell--groups"
+        role="gridcell"
+        aria-label={[groupAria, roleAriaLabel].filter(Boolean).join(', ')}
+      >
+        {groupCards}
+        <RoleEntries entries={roleEntries} />
+      </td>
+    )
+  }
+
+  const slot = lessonEntries[0]
+  const hasCollision = lessonEntries.length > 1
   const canCreateOccurrence = slot.can_create_occurrence !== false
   const canDecideOccurrence = Boolean(slot.can_decide_occurrence)
 
@@ -297,14 +376,7 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
         <span className="week-grid__secondary">
           {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
         </span>
-        {showBuilding && slot.building ? (
-          <span
-            className="badge text-bg-light week-grid__building-badge"
-            title={slot.building.name}
-          >
-            {slot.building.code || slot.building.name}
-          </span>
-        ) : null}
+        {showBuilding && slot.building ? <BuildingBadge building={slot.building} /> : null}
         {statusLabel ? (
           <span className={`week-grid__action${slot.lesson_log_status === 'COMPLETED' ? ' week-grid__action--completed' : ''}`}>
             {statusLabel}
@@ -317,7 +389,7 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
       </div>
       {hasCollision ? (
         <div className="badge text-bg-danger mt-1">
-          Conflito x{slotEntries.length}
+          Conflito x{lessonEntries.length}
         </div>
       ) : null}
       {isDraft ? (
@@ -340,14 +412,12 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
   const jointClassNames = jointOtherClassNames(slot)
   const ariaClassNames = showsClass ? '' : multiClassNames
   const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}, ` : ''
-  const ariaLabel = slot
-    ? `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}${roleAriaLabel ? `, ${roleAriaLabel}` : ''}`
-    : 'Célula vazia'
+  const ariaLabel = `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}${groupAria ? `, ${groupAria}` : ''}${roleAriaLabel ? `, ${roleAriaLabel}` : ''}`
 
   return (
     <td
       title={titleText}
-      className="week-grid__cell"
+      className={`week-grid__cell${groupEntries.length ? ' week-grid__cell--groups' : ''}`}
       role="gridcell"
       aria-label={ariaLabel}
     >
@@ -360,6 +430,7 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
       >
         {cardContent}
       </button>
+      {groupCards}
       <RoleEntries entries={roleEntries} />
     </td>
   )

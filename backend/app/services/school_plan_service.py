@@ -121,7 +121,7 @@ async def load_state(
         teachers,
         subjects,
         state_classes,
-        await _load_joint_groups(db, organization_id),
+        await load_joint_groups(db, organization_id),
         {},
         {},
     )
@@ -186,7 +186,7 @@ async def _load_subjects(db: AsyncSession, organization_id: int) -> tuple[diff.S
     )
 
 
-async def _load_joint_groups(
+async def load_joint_groups(
     db: AsyncSession, organization_id: int
 ) -> tuple[diff.StateJointGroup, ...]:
     group = models.JointLessonGroup

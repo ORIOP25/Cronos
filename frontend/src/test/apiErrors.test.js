@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation, getClassModuleErrorMessage, getRoomTypeErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
+import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation, getClassModuleErrorMessage, getRoomTypeErrorMessage, getStudentGroupErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 
 describe('api error contract', () => {
   it('names teachers with impossible presence using only validated business context', () => {
@@ -283,5 +283,36 @@ describe('class module error messages', () => {
 
   it('falls back to the generic message', () => {
     expect(getClassModuleErrorMessage(moduleError({ code: 'resource_not_found' }))).toBe(getApiErrorMessage(moduleError({ code: 'resource_not_found' })))
+  })
+})
+
+describe('student group errors', () => {
+  const refusal = (code, context) => ({ response: { status: 409, data: { detail: { code, context } } } })
+
+  it('words each refusal with its context', () => {
+    const classes = [{ id: 1, name: '10.º A' }, { id: 2, name: '10.º B' }]
+    expect(getStudentGroupErrorMessage(refusal('group_room_too_small', { room_capacity: 20, student_total: 22 })))
+      .toBe('A sala tem 20 lugares e o grupo tem 22 alunos.')
+    expect(getStudentGroupErrorMessage(refusal('group_too_many_students', { classes })))
+      .toBe('Há mais alunos no grupo do que na turma: 10.º A e 10.º B.')
+    expect(getStudentGroupErrorMessage(refusal('group_subject_missing', { classes })))
+      .toBe('Estas turmas não têm a disciplina ligada: 10.º A e 10.º B. Tire-as da ligação ou escolha outra disciplina.')
+    expect(getStudentGroupErrorMessage(refusal('group_name_exists'))).toBe('Já existe um grupo com este nome.')
+    expect(getStudentGroupErrorMessage(refusal('group_impossible', { teachers: [{ id: 1, name: 'Ana Silva', classes }] })))
+      .toBe('Grupo impossível: Ana Silva teria de estar em dois sítios ao mesmo tempo (10.º A e 10.º B).')
+  })
+
+  it('gives the way out when a group already has lessons', () => {
+    expect(getStudentGroupErrorMessage(refusal('resource_in_use', { resource: 'student_group' })))
+      .toBe('Este grupo tem aulas no horário e não pode ser removido. Para acabar com o grupo, escreva a data de fim e atualize o horário.')
+  })
+
+  it('names the groups that use a resource', () => {
+    expect(getApiErrorMessage(refusal('resource_in_use', { resource: 'room', groups: ['Alemão', 'Francês'] })))
+      .toBe('Este item é usado pelos grupos Alemão e Francês. Mude ou remova esses grupos primeiro.')
+    expect(getApiErrorMessage(refusal('resource_in_use', { resource: 'room', groups: ['Alemão'] })))
+      .toBe('Este item é usado pelo grupo Alemão. Mude ou remova o grupo primeiro.')
+    expect(getApiErrorMessage(refusal('resource_in_use', { resource: 'student_group' })))
+      .toBe('Este grupo tem aulas no horário e não pode ser removido.')
   })
 })

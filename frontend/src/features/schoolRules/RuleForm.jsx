@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { CButton, CCol, CFormCheck, CFormSelect, CRow, CSpinner } from '@coreui/react'
+import { Link } from 'react-router-dom'
 import CheckList from '../../components/CheckList'
 import FeedbackBanner from '../../components/FeedbackBanner'
 import { listState } from '../../components/listState'
@@ -12,6 +13,7 @@ import { useRulePreview, useSaveRule } from './data'
 import { getRuleErrorMessage } from './errors'
 import {
   emptyForm,
+  FIXED_TYPES,
   formForCopy,
   formFromRule,
   KIND_LABELS,
@@ -275,22 +277,43 @@ export default function RuleForm({
       {form.classScope !== 'ALL' && list('classIds', 'Turmas', classes, 'class')}
     </>
   )
+  const singleSelect = (field, label, records, kind, placeholder) => listState(records) ?? (
+    <CFormSelect
+      id={`${id}-${kind}`}
+      label={label}
+      value={form[field][0] ?? ''}
+      disabled={busy}
+      onChange={(event) => set(field)(event.target.value ? [Number(event.target.value)] : [])}
+    >
+      <option value="">{placeholder}</option>
+      {options(records, editing, kind).map((record) => <option key={record.id} value={record.id}>{record.name}</option>)}
+    </CFormSelect>
+  )
   const teacherSelect = (
     <CRow className="mt-3">
-      <CCol md={6}>
-        {listState(teachers) ?? (
-          <CFormSelect
-            id={`${id}-teacher`}
-            label="Professor"
-            value={form.teacherIds[0] ?? ''}
-            disabled={busy}
-            onChange={(event) => set('teacherIds')(event.target.value ? [Number(event.target.value)] : [])}
-          >
-            <option value="">Escolha o professor</option>
-            {options(teachers, editing, 'teacher').map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
-          </CFormSelect>
-        )}
-      </CCol>
+      <CCol md={6}>{singleSelect('teacherIds', 'Professor', teachers, 'teacher', 'Escolha o professor')}</CCol>
+    </CRow>
+  )
+  // A place is another building of the school: with only one there is none to choose.
+  const placeMissing = buildings.data && buildings.data.length < 2 && !form.buildingIds.length
+  const fixedFields = (
+    <CRow className="g-3 mt-0">
+      <CCol md={6}>{singleSelect('classIds', 'Turma', classes, 'class', 'Escolha a turma')}</CCol>
+      <CCol md={6}>{singleSelect('teacherIds', 'Professor', teachers, 'teacher', 'Escolha o professor')}</CCol>
+      <CCol md={6}>{singleSelect('subjectIds', 'Disciplina (opcional)', subjects, 'subject', 'Qualquer disciplina do professor')}</CCol>
+      {form.kind === 'OUTSIDE_ACTIVITY' && (
+        <CCol md={6}>
+          {placeMissing ? (
+            <p className="small mb-0">
+              Ainda não há um local para escolher. Crie-o com «Criar edifício» e dê-lhe pelo menos uma sala.{' '}
+              {/* A new tab, so that what was typed in this form is not lost. */}
+              <Link to="/config" target="_blank" rel="noopener">
+                Abrir Configuração, «Grelha horária» (abre num novo separador)
+              </Link>
+            </p>
+          ) : singleSelect('buildingIds', 'Local', buildings, 'building', 'Escolha o local')}
+        </CCol>
+      )}
     </CRow>
   )
   // A rule that has a building always shows it, so it can be seen and unticked.
@@ -320,7 +343,7 @@ export default function RuleForm({
         <div className="mt-3">
           <FeedbackBanner tone="warning">
             {lostTarget(rule)
-              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Se só valia para uma turma, disciplina ou edifício, pode ter perdido esse limite. Reveja a quem se aplica antes de guardar.`
+              ? `Esta regra perdeu um ou mais destinatários: «${rule.sentence}». Se só valia para uma turma, disciplina ou edifício, pode ter perdido esse limite. Reveja a quem se aplica antes de guardar.${rule.kind === 'FIXED_LESSON' ? ' Se a regra tinha um local, o local pode ter sido apagado; nesse caso, apague a regra e crie-a de novo.' : ''}`
               : `A cópia deixa de fora destinatários arquivados: «${rule.sentence}». Reveja a quem se aplica antes de guardar.`}
           </FeedbackBanner>
           <CFormCheck
@@ -511,6 +534,7 @@ export default function RuleForm({
           {list('subjectIds', 'Disciplinas (nenhuma marcada: todas)', subjects, 'subject')}
         </>
       )}
+      {FIXED_TYPES.has(form.kind) && fixedFields}
       <FieldError message={shown.targets} />
       <LimitFields form={form} set={set} disabled={busy} />
       <FieldError message={shown.params} />
@@ -598,7 +622,7 @@ export default function RuleForm({
                 <TimeField id={`${id}-end`} label="Hora de fim" value={form.endTime} disabled={busy} onChange={set('endTime')} />
               </CCol>
             </CRow>
-            <p className="small text-body-secondary mb-0">Sem horas, a regra vale o dia todo.</p>
+            {!FIXED_TYPES.has(form.kind) && <p className="small text-body-secondary mb-0">Sem horas, a regra vale o dia todo.</p>}
             <FieldError message={shown.time} />
             </>
           )}

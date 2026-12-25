@@ -23,10 +23,12 @@ function clampWeek(weekStart, minWeek, maxWeek) {
 
 function toGridSlot(slot) {
   const cancelled = slot.status === 'CANCELLED'
+  const isGroup = Boolean(slot.group_lesson)
   return {
+    block_source: isGroup ? 'group' : undefined,
     date: slot.date,
     timeslot: { day_of_week: slot.day_of_week, start_time: slot.start_time, end_time: slot.end_time },
-    subject: { id: slot.subject_id, name: slot.subject_name },
+    subject: isGroup ? null : { id: slot.subject_id, name: slot.subject_name },
     room: slot.room_name ? { name: slot.room_name } : null,
     is_past: false,
     is_cancelled: cancelled,

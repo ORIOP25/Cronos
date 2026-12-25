@@ -54,6 +54,17 @@ export default function LimitFields({ form, set, disabled }) {
     />
   )
 
+  if (form.kind === 'FIXED_LESSON') {
+    return (
+      <>
+        <CRow className="g-3 mt-0">{number('lessons', 'Número de aulas', { max: '12' })}</CRow>
+        <Note>Vazio: a turma tem aula em todos os tempos entre as duas horas.</Note>
+      </>
+    )
+  }
+  if (form.kind === 'OUTSIDE_ACTIVITY') {
+    return <Note>A atividade ocupa todos os tempos entre as duas horas, no local escolhido.</Note>
+  }
   if (form.kind === 'TEACHER_HOURS') {
     const between = form.hoursMode === 'between'
     return (

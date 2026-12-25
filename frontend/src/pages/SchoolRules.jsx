@@ -1,4 +1,5 @@
 import { useId, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import { CButton, CCol, CFormInput, CFormSelect, CModal, CModalBody, CModalHeader, CModalTitle, CNav, CNavItem, CNavLink, CRow } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
@@ -13,7 +14,8 @@ import { useDeleteRule, useSchoolRules, useSetRuleStatus } from '../features/sch
 import { getRuleErrorMessage } from '../features/schoolRules/errors'
 import RuleForm from '../features/schoolRules/RuleForm'
 import RuleRow from '../features/schoolRules/RuleRow'
-import { KIND_LABELS } from '../features/schoolRules/ruleModel'
+import { KIND_LABELS, ruleType } from '../features/schoolRules/ruleModel'
+import StudentGroups from '../features/studentGroups/StudentGroups'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { TXT } from '../utils/terminology'
 
@@ -48,6 +50,14 @@ const SchoolRules = () => {
   const remove = useDeleteRule()
   const attemptScope = useAttemptScope()
   const editorTitleId = useId()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const showGroups = searchParams.get('tab') === 'grupos'
+  const showTab = (groups) => setSearchParams((previous) => {
+    const next = new URLSearchParams(previous)
+    if (groups) next.set('tab', 'grupos')
+    else next.delete('tab')
+    return next
+  })
 
   const [history, setHistory] = useState(false)
   const [filter, setFilter] = useState('')
@@ -66,7 +76,7 @@ const SchoolRules = () => {
   const inTab = all.filter((rule) => (rule.state === 'ENDED') === history)
   const visible = inTab
     .filter((rule) => !filter || FILTERS[filter][1](rule))
-    .filter((rule) => !kind || rule.kind === kind)
+    .filter((rule) => !kind || ruleType(rule) === kind)
     .filter((rule) => searchable(rule.sentence).includes(searchable(search.trim())))
     .sort(toConfirmFirst)
 
@@ -138,43 +148,59 @@ const SchoolRules = () => {
   return (
     <div className="p-4">
       <PageHeader title="Regras">
-        <CButton color="primary" className="d-flex align-items-center gap-2" onClick={() => setEditor({})}>
-          <CIcon icon={cilPlus} />
-          Nova regra
-        </CButton>
+        {!showGroups && (
+          <CButton color="primary" className="d-flex align-items-center gap-2" onClick={() => setEditor({})}>
+            <CIcon icon={cilPlus} />
+            Nova regra
+          </CButton>
+        )}
       </PageHeader>
 
-      {toConfirm > 0 && <div className="mb-3"><FeedbackBanner tone="warning">{noticeText(toConfirm)}</FeedbackBanner></div>}
-
-      <CNav variant="underline" role="tablist" className="mb-3">
-        {[[false, 'Atuais'], [true, 'Histórico']].map(([value, label]) => (
+      <CNav variant="tabs" role="tablist" className="mb-3">
+        {[[false, 'Regras'], [true, 'Grupos']].map(([value, label]) => (
           <CNavItem key={label}>
-            <CNavLink as="button" type="button" role="tab" aria-selected={history === value} active={history === value} onClick={() => setHistory(value)}>
+            <CNavLink as="button" type="button" role="tab" aria-selected={showGroups === value} active={showGroups === value} onClick={() => showTab(value)}>
               {label}
             </CNavLink>
           </CNavItem>
         ))}
       </CNav>
 
-      <CRow className="g-3 mb-3">
-        <CCol md={5}>
-          <CFormInput id="rules-search" type="search" label="Procurar" value={search} onChange={(event) => setSearch(event.target.value)} />
-        </CCol>
-        <CCol sm={6} md={3}>
-          <CFormSelect id="rules-state" label="Estado" value={filter} onChange={(event) => setFilter(event.target.value)}>
-            <option value="">Todos</option>
-            {Object.entries(FILTERS).map(([value, [label]]) => <option key={value} value={value}>{label}</option>)}
-          </CFormSelect>
-        </CCol>
-        <CCol sm={6} md={4}>
-          <CFormSelect id="rules-kind" label="Tipo" value={kind} onChange={(event) => setKind(event.target.value)}>
-            <option value="">Todos</option>
-            {Object.entries(KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </CFormSelect>
-        </CCol>
-      </CRow>
+      {showGroups ? <StudentGroups teachers={teaching} rooms={rooms} subjects={subjects} classes={classes} /> : (
+        <>
+          {toConfirm > 0 && <div className="mb-3"><FeedbackBanner tone="warning">{noticeText(toConfirm)}</FeedbackBanner></div>}
 
-      {content}
+          <CNav variant="underline" role="tablist" className="mb-3">
+            {[[false, 'Atuais'], [true, 'Histórico']].map(([value, label]) => (
+              <CNavItem key={label}>
+                <CNavLink as="button" type="button" role="tab" aria-selected={history === value} active={history === value} onClick={() => setHistory(value)}>
+                  {label}
+                </CNavLink>
+              </CNavItem>
+            ))}
+          </CNav>
+
+          <CRow className="g-3 mb-3">
+            <CCol md={5}>
+              <CFormInput id="rules-search" type="search" label="Procurar" value={search} onChange={(event) => setSearch(event.target.value)} />
+            </CCol>
+            <CCol sm={6} md={3}>
+              <CFormSelect id="rules-state" label="Estado" value={filter} onChange={(event) => setFilter(event.target.value)}>
+                <option value="">Todos</option>
+                {Object.entries(FILTERS).map(([value, [label]]) => <option key={value} value={value}>{label}</option>)}
+              </CFormSelect>
+            </CCol>
+            <CCol sm={6} md={4}>
+              <CFormSelect id="rules-kind" label="Tipo" value={kind} onChange={(event) => setKind(event.target.value)}>
+                <option value="">Todos</option>
+                {Object.entries(KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </CFormSelect>
+            </CCol>
+          </CRow>
+
+          {content}
+        </>
+      )}
 
       <CModal aria-labelledby={editorTitleId} visible={editor !== null} onClose={() => setEditor(null)} size="lg" backdrop="static" scrollable>
         <CModalHeader>

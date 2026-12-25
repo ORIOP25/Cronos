@@ -365,10 +365,24 @@ function changeSummary(diff) {
     ['removed', 'Removido'],
     ['room_changed', 'Sala alterada'],
   ]
-  return rows
+  return [...rows, ['group_changes', 'Aulas de grupo']]
     .filter(([key]) => Number(counts[key] || 0) > 0)
     .map(([key, label]) => `${label}: ${counts[key]}`)
 }
+
+/** Lesson rows of the diff; a group lesson is named by its group, not by class and subject. */
+const lessonChanges = (diff) => [
+  ...(diff?.physical || []).map((row) => ({
+    ...row,
+    key: `physical-${row.lesson_id}-${row.change_type}`,
+    name: `Turma ${row.class_id} · Disciplina ${row.subject_id}`,
+  })),
+  ...(diff?.groups || []).map((row, index) => ({
+    ...row,
+    key: `group-${row.group_id}-${index}`,
+    name: ['Aula de grupo', row.group_name].filter(Boolean).join(' '),
+  })),
+]
 
 function formatPriorityMeasure(key, value) {
   if (value == null) return '—'
@@ -633,10 +647,10 @@ const DraftPanel = ({
                     )}
                   </div>
                   <div className="d-flex flex-column gap-2">
-                    {(diff?.physical || []).map(row => (
-                      <div key={`physical-${row.lesson_id}-${row.change_type}`} className="small border-top pt-2">
+                    {lessonChanges(diff).map(row => (
+                      <div key={row.key} className="small border-top pt-2">
                         <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
-                        {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
+                        {' · '}{row.name}
                         {row.before?.date && row.after?.date && row.before.date !== row.after.date
                           ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
                           : null}

@@ -721,3 +721,43 @@ describe('WeekGrid role query empty states', () => {
     expect(screen.getByText('Não foi possível carregar os cargos e reuniões')).toBeInTheDocument()
   })
 })
+
+describe('WeekGrid group lessons', () => {
+  const groupSlot = {
+    scheduler_lesson_id: null,
+    operational_block_id: null,
+    block_source: 'group',
+    date: '2026-04-20',
+    timeslot: baseSlot.timeslot,
+    subject: null,
+    teacher: { id: 8, name: 'Prof. Rui' },
+    room: { id: 4, name: 'Sala 2' },
+    class_info: null,
+    class_infos: [{ id: 11, name: '10TGPSI' }, { id: 12, name: '10MKT' }],
+    student_group: { id: 3, name: 'Grupo 1' },
+    module: null,
+    can_create_occurrence: false,
+    is_past: false,
+  }
+
+  it('shows the linked subject and the group lesson at the same hour, without a conflict', () => {
+    const onOpen = vi.fn()
+    render(<WeekGrid slots={[groupSlot, baseSlot]} isLoading={false} isOperationalEnabled onOpenOperationalAction={onOpen} />)
+
+    expect(screen.queryByText(/conflito/i)).not.toBeInTheDocument()
+    const cell = screen.getByRole('gridcell', { name: /Programação.*Aula de grupo Grupo 1, Prof\. Rui, Sala 2/ })
+    expect(within(cell).getByText('Grupo 1')).toBeInTheDocument()
+    expect(within(cell).getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(within(cell).getByRole('button', { name: 'Abrir registo de Programação' }))
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ scheduler_lesson_id: 501 }))
+  })
+
+  it('names the classes in the teacher view and offers no lesson record', () => {
+    render(<WeekGrid slots={[groupSlot]} isLoading={false} perspective="teacher" isOperationalEnabled onOpenOperationalAction={vi.fn()} />)
+
+    const cell = screen.getByRole('gridcell', { name: 'Aula de grupo Grupo 1, 10TGPSI + 10MKT, Sala 2' })
+    expect(within(cell).getByText('10TGPSI + 10MKT · Sala 2')).toBeInTheDocument()
+    expect(within(cell).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(cell).queryByText(/registad|Registar/i)).not.toBeInTheDocument()
+  })
+})
