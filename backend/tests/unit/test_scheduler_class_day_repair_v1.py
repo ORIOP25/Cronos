@@ -977,3 +977,49 @@ def test_the_next_lesson_is_tried_when_the_first_would_lose_minutes() -> None:
     _assert_valid(snapshot, result)
     assert not result.unplaced
     assert (3, free) in _positions(result)
+
+
+def test_a_gap_that_a_later_move_closes_costs_no_hour() -> None:
+    """Every lesson fits only through a step that leaves two gap hours for a moment."""
+    hours = (9, 10, 11, 12, 13)
+    periods = _repair_periods(hours)
+    open_hours = {
+        1: {(MONDAY, 10), (MONDAY, 13), (TUESDAY, 9), (TUESDAY, 13)},
+        2: {(TUESDAY, 9)},
+        3: {(MONDAY, 9), (MONDAY, 12), (TUESDAY, 11)},
+        4: {(MONDAY, 10), (MONDAY, 13), (TUESDAY, 9), (TUESDAY, 11)},
+        5: {(MONDAY, 9), (MONDAY, 10)},
+        6: {(MONDAY, 9), (MONDAY, 11), (TUESDAY, 10), (TUESDAY, 12)},
+    }
+    snapshot = _repair_snapshot(
+        tuple(_repair_assignment(row, 1, row, 100 + row) for row in open_hours),
+        ClassHourRules(lunch_turns=((None, ((600, 660),)),)),
+        tuple(
+            mark
+            for row, allowed in open_hours.items()
+            for mark in _closed(
+                row,
+                periods,
+                {p for p in periods if (p.school_date, p.start_local.hour) in allowed},
+            )
+        ),
+        hours=hours,
+    )
+    start = {
+        1: (MONDAY, 10),
+        2: (TUESDAY, 9),
+        3: (MONDAY, 12),
+        4: (TUESDAY, 11),
+        5: (MONDAY, 9),
+        6: (TUESDAY, 12),
+    }
+    candidate = CandidateSchedule(
+        tuple(_repair_lesson(row, row, *start[row], 100 + row) for row in start)
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert _class_day_gap(snapshot, result, 1, MONDAY) <= 60
+    assert _class_day_gap(snapshot, result, 1, TUESDAY) <= 60

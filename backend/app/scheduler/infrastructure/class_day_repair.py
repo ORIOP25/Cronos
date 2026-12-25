@@ -71,7 +71,7 @@ def repair_class_days(
 
     shapes = _Shapes(snapshot)
 
-    def repair(candidate: CandidateSchedule) -> _Repair:
+    def repair(candidate: CandidateSchedule, *, gap_on_the_way: bool = False) -> _Repair:
         return _Repair(
             shapes,
             periods,
@@ -81,7 +81,16 @@ def repair_class_days(
             strict=strict,
             fill=fill,
             may_leave_unplaced=may_leave_unplaced,
+            gap_on_the_way=gap_on_the_way,
         )
+
+    # The unweighted route keeps its own gap rules.
+    def opened_days(plan: CandidateSchedule) -> list[tuple]:
+        return _opened_days(snapshot, plan) if weights is not None else []
+
+    def closed(plan: CandidateSchedule) -> CandidateSchedule:
+        opened = opened_days(plan)
+        return repair(plan).close_gaps(plan, opened) if opened else plan
 
     rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
     if (
@@ -89,10 +98,16 @@ def repair_class_days(
         and (rules.short_day is not None or rules.lunch_turns)
         and _has_broken_day(shapes, snapshot, candidate)
     ):
-        candidate = repair(candidate).run()
-    # The unweighted route keeps its own gap rules.
-    opened = _opened_days(snapshot, candidate) if weights is not None else []
-    return repair(candidate).close_gaps(candidate, opened) if opened else candidate
+        result = closed(repair(candidate).run())
+        if weights is None or _unplaced_minutes(result) <= _unplaced_minutes(candidate):
+            return result
+        # Refusing every second gap hour on the way can cost hours that a later move saves.
+        other = closed(repair(candidate, gap_on_the_way=True).run())
+        fewer_hours_out = _unplaced_minutes(other) < _unplaced_minutes(result)
+        if fewer_hours_out and len(opened_days(other)) <= len(opened_days(result)):
+            return other
+        return result
+    return closed(candidate)
 
 
 class _Shapes:
@@ -249,6 +264,7 @@ class _Repair:
         strict: bool,
         fill: bool,
         may_leave_unplaced: bool = False,
+        gap_on_the_way: bool = False,
     ) -> None:
         # Imported here: the recovery pass itself calls the repair.
         from app.scheduler.infrastructure.recovery_construction import _RecoveryPass
@@ -288,6 +304,8 @@ class _Repair:
         self.moved: set[tuple[int, object]] = set()
         #: The lesson that ``absorb`` is placing: no day may borrow it.
         self.pinned = None
+        #: A move inside a day may open a second gap hour that a later move closes.
+        self.gap_on_the_way = gap_on_the_way
         for row in snapshot.protected_lessons:
             for class_id in self.plan.assignments[row.assignment_id].class_ids:
                 self.class_days[class_id].add(row.period.school_date)
@@ -416,7 +434,8 @@ class _Repair:
         ):
             moved = self.place(booking.assignment, period)
         if (
-            moved is not None
+            not self.gap_on_the_way
+            and moved is not None
             and period.school_date == source
             and not self.source_gaps_kept(booking, moved)
         ):
