@@ -293,7 +293,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 **Riscos abertos:**
 
-- As horas do grupo não contam para o máximo diário da turma: os alunos de um grupo passam das 7 horas em 62 dias de turma do ano medido. É uma pergunta para o responsável.
+- As horas do grupo não contam para o máximo diário da turma, por isso o gerador não impede que um aluno do grupo passe das 7 horas. No ano medido não aconteceu em nenhum dia.
 - Um grupo sem data de fim continua até ao fim do ano, também em dias sem outras aulas da turma.
 - Uma turma com parte da disciplina concentrada em aula conjunta tem duas unidades: uma pode começar muito antes da outra (7 casos).
 - Uma troca de dia pode abrir um furo num dia publicado. Fica para a substituição (fase 5).
