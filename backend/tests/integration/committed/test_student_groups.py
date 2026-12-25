@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
 
 import pytest
@@ -559,6 +559,43 @@ async def test_the_engine_snapshot_holds_the_group_lessons(async_client, db_sess
     unchosen = await bundle(group_lessons=())
     assert unchosen.digest == planned.digest
     assert not unchosen.snapshot.school_rules
+
+
+async def test_a_subject_window_reaches_the_hours_of_an_unlinked_group(async_client, db_session):
+    school = await _school(db_session, "window")
+    await _create(async_client, school, weekly_minutes=50)
+
+    async def group_weekdays():
+        bundle = await load_snapshot(
+            db_session,
+            school.org_id,
+            strategy=SchedulingStrategy.COMPLETE_GENERATION,
+            now_utc=datetime(2026, 1, 1, tzinfo=UTC),
+            school_year_id=school.seed.year.id,
+        )
+        lessons = bundle.snapshot.school_rules.group_lessons
+        weekdays = {row.school_date.weekday() for row in bundle.periods}
+        return {row.period.school_date.weekday() for row in lessons}, weekdays
+
+    chosen, weekdays = await group_weekdays()
+    other = max(weekdays - chosen)
+    db_session.add(
+        models.SchoolRule(
+            organization_id=school.org_id,
+            kind="SUBJECT_WINDOW",
+            strength="HARD",
+            weekdays=[other],
+            start_time=time(8),
+            end_time=time(20),
+            target_count=1,
+            targets=[
+                models.SchoolRuleTarget(organization_id=school.org_id, subject_id=school.subject_id)
+            ],
+        )
+    )
+    await db_session.commit()
+
+    assert chosen and (await group_weekdays())[0] == {other}
 
 
 async def test_changes_move_the_state_version_and_the_fingerprint(async_client, db_session):
