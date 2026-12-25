@@ -31,7 +31,6 @@ const PREVIEW = {
   proposed_configuration: { ...STORED_CONFIGURATION, closing_time: '19:00' },
   daily: [],
   affected_availabilities: [],
-  affected_constraints: [],
   lessons_without_closure: [],
   minutes_completed: 1000,
   minutes_protected: 300,

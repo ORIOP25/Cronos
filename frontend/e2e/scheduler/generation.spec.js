@@ -637,13 +637,13 @@ test('fresh founder completes Complete Generation and custom-rule Adaptive Repai
     ), { timeout: OPERATION_TIMEOUT_MS })
 
     const repairJob = await test.step('reparação adaptativa', async () => {
-      await apiRequest(page, 'POST', '/schedule/constraints/', {
-        rule_type: 'teacher_unavailable',
-        rule_payload: {
-          teacher_id: teacherId,
-          date: forbidden.date,
-          timeslot_id: forbidden.timeslot.id,
-        },
+      await apiRequest(page, 'POST', '/school-rules', {
+        kind: 'UNAVAILABLE',
+        status: 'ACTIVE',
+        targets: [{ kind: 'teacher', id: teacherId }],
+        dates: [forbidden.date],
+        start_time: forbidden.timeslot.start_time,
+        end_time: forbidden.timeslot.end_time,
       })
       await expect.poll(
         async () => (await apiRequest(page, 'GET', '/scheduler/status')).eligibility.reasons.includes('PLANNING_CHANGE'),

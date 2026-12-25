@@ -1164,10 +1164,6 @@ export const GridSection = () => {
   )
 }
 
-const RULE_TYPE_LABELS = {
-  CLASS_DAY_OFF: 'Regra de dia sem aulas',
-}
-
 const PendingProposalBanner = ({ proposal }) => {
   if (!proposal?.grid_version_id) return null
   const statusLabel = GENERATION_STATUS_LABELS[proposal.job_status] ?? 'Em processamento'
@@ -1196,7 +1192,7 @@ const availabilityCountLabel = (target) => {
 const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isProposing }) => {
   const decisionTargets = []
   const seen = new Set()
-  for (const entry of [...preview.affected_availabilities, ...preview.affected_constraints]) {
+  for (const entry of preview.affected_availabilities) {
     if (!entry.requires_decision || seen.has(entry.current_timeslot_id)) continue
     seen.add(entry.current_timeslot_id)
     decisionTargets.push(entry)
@@ -1256,47 +1252,40 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
 
         {decisionTargets.length > 0 && (
           <>
-            <h6 className="fw-bold text-secondary mb-2">Aulas, disponibilidades e regras afetadas</h6>
+            <h6 className="fw-bold text-secondary mb-2">Disponibilidades afetadas</h6>
             <p className="text-muted small mb-3">
               Escolha se cada bloco afetado é copiado para a nova grelha ou descartado.
             </p>
-            {decisionTargets.map((target) => {
-              const isAvailability = Array.isArray(target.teachers) || Array.isArray(target.classes)
-              return (
-                <fieldset key={target.current_timeslot_id} className="compact-row mb-3">
-                  <legend className="fs-6 fw-semibold">
-                    {isAvailability
-                      ? `${DAY_LABELS[target.current.day_of_week]} ${normalizeTimeLabel(target.current.start_time)}-${normalizeTimeLabel(target.current.end_time)}`
-                      : RULE_TYPE_LABELS[target.rule_type] || 'Regra'}
-                  </legend>
-                  <div className="text-muted small mb-2">
-                    {isAvailability
-                      ? availabilityCountLabel(target)
-                      : 'Regra aplicada a este bloco horário.'}
-                    {' '}
-                    {target.proposed
-                      ? `Novo bloco: ${DAY_LABELS[target.proposed.day_of_week]} ${normalizeTimeLabel(target.proposed.start_time)}-${normalizeTimeLabel(target.proposed.end_time)}.`
-                      : 'Sem bloco de destino.'}
-                  </div>
-                  <CFormCheck
-                    type="radio"
-                    name={`grid-change-decision-${target.current_timeslot_id}`}
-                    id={`grid-change-decision-${target.current_timeslot_id}-copy`}
-                    label="Copiar"
-                    checked={decisions[target.current_timeslot_id] === 'COPY'}
-                    onChange={() => onDecision(target.current_timeslot_id, 'COPY')}
-                  />
-                  <CFormCheck
-                    type="radio"
-                    name={`grid-change-decision-${target.current_timeslot_id}`}
-                    id={`grid-change-decision-${target.current_timeslot_id}-discard`}
-                    label="Descartar"
-                    checked={decisions[target.current_timeslot_id] === 'DISCARD'}
-                    onChange={() => onDecision(target.current_timeslot_id, 'DISCARD')}
-                  />
-                </fieldset>
-              )
-            })}
+            {decisionTargets.map((target) => (
+              <fieldset key={target.current_timeslot_id} className="compact-row mb-3">
+                <legend className="fs-6 fw-semibold">
+                  {`${DAY_LABELS[target.current.day_of_week]} ${normalizeTimeLabel(target.current.start_time)}-${normalizeTimeLabel(target.current.end_time)}`}
+                </legend>
+                <div className="text-muted small mb-2">
+                  {availabilityCountLabel(target)}
+                  {' '}
+                  {target.proposed
+                    ? `Novo bloco: ${DAY_LABELS[target.proposed.day_of_week]} ${normalizeTimeLabel(target.proposed.start_time)}-${normalizeTimeLabel(target.proposed.end_time)}.`
+                    : 'Sem bloco de destino.'}
+                </div>
+                <CFormCheck
+                  type="radio"
+                  name={`grid-change-decision-${target.current_timeslot_id}`}
+                  id={`grid-change-decision-${target.current_timeslot_id}-copy`}
+                  label="Copiar"
+                  checked={decisions[target.current_timeslot_id] === 'COPY'}
+                  onChange={() => onDecision(target.current_timeslot_id, 'COPY')}
+                />
+                <CFormCheck
+                  type="radio"
+                  name={`grid-change-decision-${target.current_timeslot_id}`}
+                  id={`grid-change-decision-${target.current_timeslot_id}-discard`}
+                  label="Descartar"
+                  checked={decisions[target.current_timeslot_id] === 'DISCARD'}
+                  onChange={() => onDecision(target.current_timeslot_id, 'DISCARD')}
+                />
+              </fieldset>
+            ))}
           </>
         )}
 
