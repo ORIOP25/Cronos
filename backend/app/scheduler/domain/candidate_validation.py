@@ -1269,6 +1269,18 @@ def _day_can_comply(
     if day in snapshot.protected_dates:
         return False
     shape, slots = class_day_shape(snapshot, class_id, day)
+    possible = usable_class_hours(snapshot, class_id, units, day, slots)
+    return compliant_day_possible(possible, slots, shape)
+
+
+def usable_class_hours(
+    snapshot: PlanningSnapshot,
+    class_id: int,
+    units: Sequence[Assignment],
+    day: date,
+    slots: Sequence[Interval],
+) -> list[Interval]:
+    """The grid hours of ``day`` in which the class can still have a lesson."""
     building = snapshot.grid_building_for_class_on(class_id, day)
     closed = snapshot.hard_unavailable_on(UnavailableResource.CLASS, class_id, day)
     possible = []
@@ -1289,7 +1301,7 @@ def _day_can_comply(
         ):
             continue
         possible.append((start, end))
-    return compliant_day_possible(possible, slots, shape)
+    return possible
 
 
 def last_compliant_day(snapshot: PlanningSnapshot, class_id: int) -> date:

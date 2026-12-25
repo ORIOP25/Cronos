@@ -1,6 +1,6 @@
 """Student groups (S18): reading, the checks on save and the scheduler change.
 
-The engine does not use groups yet. What makes a group impossible is decided in
+What makes a group impossible is decided in
 :mod:`student_group_policy`. Every tenant query filters by ``organization_id``.
 """
 
@@ -21,7 +21,12 @@ from app.scheduler.infrastructure.class_modules import load_class_modules
 from app.scheduler.infrastructure.rule_translation import Directory, load_target_directory
 from app.services import resource_removal
 from app.services.scheduler_state_service import SchedulerStateService, record_scheduler_change
-from app.services.student_group_policy import group_input, impossible_classes
+from app.services.student_group_policy import (
+    confirmation_reasons,
+    group_input,
+    group_targets,
+    impossible_classes,
+)
 
 ENTITY_TYPE = "student_group"
 _NAME_INDEX = "uq_student_group_org_name"
@@ -77,14 +82,6 @@ async def _row(
     return rows[0]
 
 
-def _resources(group) -> list[tuple[TargetKind, int]]:
-    """Every teacher, room, subject and class that a saved or new group names."""
-    keys = [(TargetKind.TEACHER, group.teacher_id), (TargetKind.ROOM, group.room_id)]
-    if group.subject_id is not None:
-        keys.append((TargetKind.SUBJECT, group.subject_id))
-    return keys + [(TargetKind.CLASS, row.class_id) for row in group.classes]
-
-
 async def _directory(
     db: AsyncSession, organization_id: int, keys: Collection[tuple[TargetKind, int]]
 ) -> Directory:
@@ -99,7 +96,7 @@ async def _reads(
     if not rows:
         return []
     directory = await _directory(
-        db, organization_id, [key for row in rows for key in _resources(row)]
+        db, organization_id, [key for row in rows for key in group_targets(row)]
     )
     membership = models.OrganizationMembership
     authors = dict(
@@ -119,13 +116,7 @@ async def _reads(
 
     reads = []
     for row in rows:
-        archived = {kind for kind, key in _resources(row) if directory[(kind, key)].archived}
-        reasons = ["class_missing"] if len(row.classes) < row.class_count else []
-        reasons += [
-            f"{kind.value}_archived"
-            for kind in (TargetKind.TEACHER, TargetKind.ROOM, TargetKind.SUBJECT, TargetKind.CLASS)
-            if kind in archived
-        ]
+        reasons = confirmation_reasons(row, directory)
         reads.append(
             schemas.StudentGroupRead(
                 id=row.id,
@@ -329,9 +320,9 @@ async def _check(
     data: schemas.StudentGroupWrite,
     existing: models.StudentGroup | None = None,
 ) -> None:
-    keys = _resources(data)
+    keys = group_targets(data)
     directory = await _directory(db, organization_id, keys)
-    kept = set(_resources(existing)) if existing else set()
+    kept = set(group_targets(existing)) if existing else set()
     for key in keys:
         # Unknown and of another school look the same (R27).
         if key not in directory or (directory[key].archived and key not in kept):

@@ -25,9 +25,10 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.diagnostics import unplaced_cause_map
+from app.scheduler.domain.group_slots import with_group_missing
 from app.scheduler.domain.projection import UnplacedModule
 from app.scheduler.domain.rule_primitives import GroupLesson
-from app.scheduler.infrastructure.group_lessons import add_group_lessons
+from app.scheduler.infrastructure.group_lessons import add_group_lessons, load_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     CurricularDebt,
@@ -127,6 +128,8 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
             now_utc=now_utc,
             school_year_id=job.school_year_id,
             grid_version_id=job.grid_version_id,
+            # Choosing again with a later clock would judge the candidate against other hours.
+            group_lessons=_group_lessons(bundle),
         )
     except SnapshotConfigurationError:
         fresh = None
@@ -170,7 +173,7 @@ async def _fresh_proposal_snapshot(db, organization_id, job, state, bundle, cand
         await _reject_pending_grid_version(db, organization_id, job)
         await db.commit()
         return PersistOutcome(None, "STALE")
-    return fresh
+    return replace(fresh, snapshot=with_group_missing(fresh.snapshot, bundle.snapshot))
 
 
 async def _assignment_teachers(
@@ -645,7 +648,7 @@ def _group_lessons(bundle: SnapshotBundle) -> tuple[GroupLesson, ...]:
 
 
 async def _validate_approval_candidate(
-    db, organization_id, proposal, job, version, now_utc, current_active
+    db, organization_id, proposal, job, version, now_utc, current_active, timezone_name
 ):
     try:
         bundle = await load_snapshot(
@@ -655,6 +658,10 @@ async def _validate_approval_candidate(
             now_utc=now_utc,
             school_year_id=proposal.school_year_id,
             grid_version_id=job.grid_version_id,
+            # The stored hours: choosing again with a later clock could move them.
+            group_lessons=await load_group_lessons(
+                db, organization_id, proposal.school_year_id, version.id, timezone_name
+            ),
         )
     except SnapshotConfigurationError as exc:
         await _mark_stale(db, organization_id, proposal, reason=exc.code, now_utc=now_utc, job=job)
@@ -834,10 +841,11 @@ async def approve_proposal(
             models.SchedulerSchoolYear.organization_id == organization_id,
         )
     )
-    if year is not None:
-        await settle_past_lessons(db, organization_id, year, now_utc)
+    if year is None:
+        raise LookupError("School year was not found.")
+    await settle_past_lessons(db, organization_id, year, now_utc)
     await _validate_approval_candidate(
-        db, organization_id, proposal, job, version, now_utc, current_active
+        db, organization_id, proposal, job, version, now_utc, current_active, year.timezone
     )
     await _repoint_lesson_logs(
         db,
