@@ -273,5 +273,8 @@ export function getStudentGroupErrorMessage(error, fallbackMessage) {
     const teachers = (context.teachers ?? []).map((teacher) => `${teacher.name} teria de estar em dois sítios ao mesmo tempo (${classNames(teacher.classes)})`)
     return `Grupo impossível: ${teachers.join('; ')}.`
   }
+  if (code === 'resource_in_use' && context.resource === 'student_group') {
+    return `${getApiErrorMessage(error)} Para acabar com o grupo, escreva a data de fim e atualize o horário.`
+  }
   return getApiErrorMessage(error, fallbackMessage)
 }

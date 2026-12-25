@@ -321,7 +321,7 @@ function handleBasicRoutes(context) {
     })
     return read({ days, transition_date: null })
   }
-  const collections = { '/buildings': [], '/school-rules': [], '/subjects': snapshot.subjects, '/rooms': snapshot.rooms, '/room-types': snapshot.roomTypes, '/courses': snapshot.courses, '/classes': snapshot.classes, '/teachers': snapshot.teachers, '/timeslots': snapshot.timeslots }
+  const collections = { '/buildings': [], '/school-rules': [], '/student-groups': [], '/subjects': snapshot.subjects, '/rooms': snapshot.rooms, '/room-types': snapshot.roomTypes, '/courses': snapshot.courses, '/classes': snapshot.classes, '/teachers': snapshot.teachers, '/timeslots': snapshot.timeslots }
   if (Object.hasOwn(collections, path)) return method === 'get' ? read(collections[path]) : methodNotAllowed(context)
   return null
 }

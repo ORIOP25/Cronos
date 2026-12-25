@@ -179,6 +179,11 @@ describe('tutorial v3 local API adapter', () => {
     expect((await runtime.request('/teachers/me/availability')).data).toEqual(expected)
   })
 
+  it('serves no student groups', async () => {
+    const runtime = makeRuntime('class_plan')
+    expect((await runtime.request('/student-groups')).data).toEqual([])
+  })
+
   it('serves a safe default presence rule for the teacher page', async () => {
     const runtime = makeRuntime('availability')
     const response = await runtime.request('/teachers/me/presence')

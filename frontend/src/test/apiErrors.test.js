@@ -302,6 +302,11 @@ describe('student group errors', () => {
       .toBe('Grupo impossível: Ana Silva teria de estar em dois sítios ao mesmo tempo (10.º A e 10.º B).')
   })
 
+  it('gives the way out when a group already has lessons', () => {
+    expect(getStudentGroupErrorMessage(refusal('resource_in_use', { resource: 'student_group' })))
+      .toBe('Este grupo tem aulas no horário e não pode ser removido. Para acabar com o grupo, escreva a data de fim e atualize o horário.')
+  })
+
   it('names the groups that use a resource', () => {
     expect(getApiErrorMessage(refusal('resource_in_use', { resource: 'room', groups: ['Alemão', 'Francês'] })))
       .toBe('Este item é usado pelos grupos Alemão e Francês. Mude ou remova esses grupos primeiro.')
