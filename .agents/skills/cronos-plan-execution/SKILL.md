@@ -40,6 +40,7 @@ A lane is a chain of slices that run one after the other. Each slice gets a new 
 For each slice, in lane order:
 
 1. Write the slice's risk scenarios (`R..`) with the exact expected result from the spec. Run them and see them fail for the expected reason. For a pure search, matching, or allocation function, include a seeded brute-force comparison on small random cases; the reviewer runs it again with other seeds.
+   A change to a construction, repair, or compaction pass also needs a seeded random check of its invariants before the first review: the plan is valid, no more minutes stay unplaced, protected and published lessons stay where they must, and two runs give the same result. Vary the lesson lengths, joint classes, and buildings.
 2. Implement the smallest change that passes.
 3. Run only the slice proof: one test file, a `-k` filter, or one E2E scenario. When a slice removes or renames a schema, database constraint, or UI label, grep `backend/tests/`, `frontend/src/test/`, and `frontend/e2e/` in the same slice to update stale fixtures and specs without weakening assertions.
 4. Commit with the slice id, for example `feat(classes): accept module_ids (S2)`.
@@ -122,6 +123,8 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - The coordinator does not read whole source files. Give each wide question to a read-only agent on a cheap model, for example Helium (or the `flash` / `research` tier).
   Ask for file paths, line ranges, signatures, and each reader and writer, in at most 60 lines. One question per agent. Run pre-research in parallel with an active implementer or CI (zero wall-clock cost), not serially before the first slice when the WBS already names a small write set.
 - A map from a cheap agent is a lead, not proof. Open the exact lines before a decision, a write set, or a finding depends on them.
+- Print at most about 8,000 characters per command. Read a diff one file at a time, with `-U1`, and only the hunks listed in [Parallel agents](#5-parallel-agents). Never print a file twice.
+- In Claude Code, use the agent type `cronos-worker` for implementers and reviewers when the session offers it (`~/.claude/agents/cronos-worker.md`). It has only the file and shell tools. A `general-purpose` agent starts at about 50k tokens, mostly tools that it does not use.
 - Filter command output at the source: failing tests and the last lines, not the full log. Pass `--compact` to `node scripts/test.mjs` locally; the full logs stay under `.test-artifacts/`.
 - Cap every subagent at **40–50 turns**. Split Backend, Frontend, E2E, and Docs into one subagent per layer, and batch independent reads and edits in one turn.
 - Never poll. Put everything that must finish before your next decision into one background command that prints only its result, then end the turn. After a notification, act or end the turn; do not check again. Phase 3 group 4 spent 16 of 77 coordinator answers on waking up to wait again.
@@ -136,6 +139,7 @@ Every answer reads the whole conversation again, so a long conversation costs mo
 - For migration or schema slices, include a producer-to-consumer cardinality check in the review checklist (confirming the exact rows emitted by downstream consumers against every `UNIQUE` and `FK` constraint) so schema mismatches are caught before the first push.
 - When a multi-layer slice is reviewed in two passes (for example Frontend first, then E2E), the second independent review focuses on the fix diff plus the new layer diff while still verifying cross-layer boundaries referenced by the new layer, rather than re-reading unrelated already-reviewed files.
 - Use two reviewers at the same time for an engine slice or a diff above about 2 500 lines. Give both the whole diff stat and the whole risk table, split the `R..` rows and files between them, and name one owner for the invariants that cross files (snapshot, fingerprint, validator, model). A reviewer that times out is resumed; an empty reply is never "no findings".
+- For an engine slice, one of the two reviewers reads the diff and the other writes and runs a random check of the invariants on a copy in its scratchpad. In phase 4 group 5, reading alone needed up to five review rounds.
 - Fix every confirmed finding with a failing test first. Make the fix in the branch of its slice, then rebase the next slice onto it.
 
 ## 7. Delivery
