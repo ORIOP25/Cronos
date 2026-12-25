@@ -24,7 +24,8 @@ Apply these rules to each resource:
    Keep the row, the modules, and the progress ledger.
 3. Delete the row physically when no reference exists.
 4. Remove configuration associations in the same transaction. This includes
-   constraints and class or course links.
+   class and course links. A school rule keeps its row and loses the target, so
+   it counts as to confirm.
 5. Keep the course rule. Remove current classes first. Archive a course whose
    classes are archived.
 6. Block a resource used by a joint lesson. A class/subject link in a

@@ -5,7 +5,7 @@ hours, or, for ``teacher_preferred``, the equivalent week-1 availability marks.
 Rules that duplicate the same meaning (copies a grid change made for the ACTIVE
 and PENDING grids with the same weekday and hours) merge into one rule, ordered
 by old id. A row whose timeslot cannot act today becomes an OFF rule instead of
-starting to act. The ``constraint`` table stays and is emptied.
+starting to act; one of a grid that waits for approval becomes a rule to confirm. The ``constraint`` table stays and is emptied.
 
 No table is created here: the forced RLS policies and grants of ``school_rule``,
 ``school_rule_target`` and ``availability`` (0017, 0020) stay as they are.
@@ -21,19 +21,21 @@ down_revision = "0023_student_groups"
 branch_labels = None
 depends_on = None
 
-# A timeslot can act only while its grid version is ACTIVE or PENDING (a pending
-# grid is resolved by grid-change jobs). Unversioned rows keep the legacy fallback
-# and act only when no ACTIVE grid version has timeslots.
-LIVE_TIMESLOT_SQL = """
-CREATE TEMP TABLE _s24_live_timeslot ON COMMIT DROP AS
+# The status a rule gets from its timeslot. Only the ACTIVE grid acts today. A rule
+# keeps hours and not a grid, so the hours of a PENDING grid would act too early:
+# the school confirms them. Unversioned rows keep the legacy fallback and act only
+# when no ACTIVE grid version has timeslots.
+TIMESLOT_STATUS_SQL = """
+CREATE TEMP TABLE _s24_timeslot ON COMMIT DROP AS
 SELECT t.organization_id,
        t.id AS timeslot_id,
        t.day_of_week,
        t.start_time,
        t.end_time,
        CASE
-           WHEN t.grid_version_id IS NOT NULL THEN g.state IN ('ACTIVE', 'PENDING')
-           ELSE NOT EXISTS (
+           WHEN g.state = 'ACTIVE' THEN 'ACTIVE'
+           WHEN g.state = 'PENDING' THEN 'TO_CONFIRM'
+           WHEN t.grid_version_id IS NULL AND NOT EXISTS (
                SELECT 1
                FROM public.grid_version active_grid
                JOIN public.timeslot active_slot
@@ -41,8 +43,9 @@ SELECT t.organization_id,
                 AND active_slot.grid_version_id = active_grid.id
                WHERE active_grid.organization_id = t.organization_id
                  AND active_grid.state = 'ACTIVE'
-           )
-       END AS is_live
+           ) THEN 'ACTIVE'
+           ELSE 'OFF'
+       END AS status
 FROM public.timeslot t
 LEFT JOIN public.grid_version g
   ON g.organization_id = t.organization_id AND g.id = t.grid_version_id
@@ -59,7 +62,8 @@ WHERE c.rule_type = 'teacher_preferred'
 """
 
 # Preferred blocks are free (Aulas, score 2); every other block is Adicionais
-# (score 0). A submitted teacher keeps its marks: a preferred row has no effect.
+# (score 0). Every timeslot gets a mark: a submitted teacher without one is blocked.
+# A teacher who already submitted keeps its marks: a preferred row has no effect.
 PREFERRED_MARKS_SQL = """
 INSERT INTO public.availability (organization_id, teacher_id, timeslot_id, week, score)
 SELECT p.organization_id,
@@ -75,8 +79,7 @@ SELECT p.organization_id,
              AND c.timeslot_id = t.timeslot_id
        ) THEN 2 ELSE 0 END
 FROM _s24_preferred_teacher p
-JOIN _s24_live_timeslot t
-  ON t.organization_id = p.organization_id AND t.is_live
+JOIN _s24_timeslot t ON t.organization_id = p.organization_id
 ORDER BY p.organization_id, p.teacher_id, t.timeslot_id
 """
 
@@ -88,11 +91,9 @@ WITH candidates AS (
            'UNAVAILABLE'::text AS kind,
            CASE
                WHEN c.timeslot_id IS NULL THEN 'ACTIVE'
-               WHEN t.is_live
-                AND (c.constraint_date IS NULL
-                     OR (EXTRACT(ISODOW FROM c.constraint_date)::int - 1) = t.day_of_week)
-               THEN 'ACTIVE'
-               ELSE 'OFF'
+               WHEN (EXTRACT(ISODOW FROM c.constraint_date)::int - 1) <> t.day_of_week
+               THEN 'OFF'
+               ELSE t.status
            END AS status,
            CASE
                WHEN c.timeslot_id IS NULL AND c.day_of_week IS NOT NULL
@@ -113,7 +114,7 @@ WITH candidates AS (
            NULL::int AS subject_id,
            NULL::int AS room_id
     FROM public."constraint" c
-    LEFT JOIN _s24_live_timeslot t
+    LEFT JOIN _s24_timeslot t
       ON t.organization_id = c.organization_id AND t.timeslot_id = c.timeslot_id
     WHERE c.rule_type = 'teacher_unavailable'
     UNION ALL
@@ -136,7 +137,7 @@ WITH candidates AS (
     SELECT c.id,
            c.organization_id,
            'FIXED_LESSON',
-           CASE WHEN t.is_live THEN 'ACTIVE' ELSE 'OFF' END,
+           t.status,
            ARRAY[t.day_of_week::smallint],
            NULL::date[],
            t.start_time,
@@ -147,7 +148,7 @@ WITH candidates AS (
            c.subject_id,
            NULL::int
     FROM public."constraint" c
-    JOIN _s24_live_timeslot t
+    JOIN _s24_timeslot t
       ON t.organization_id = c.organization_id AND t.timeslot_id = c.timeslot_id
     LEFT JOIN LATERAL (
         SELECT csl.teacher_id
@@ -165,7 +166,11 @@ grouped AS (
     SELECT MIN(source_id) AS source_id,
            organization_id,
            kind,
-           CASE WHEN bool_or(status = 'ACTIVE') THEN 'ACTIVE' ELSE 'OFF' END AS status,
+           CASE
+               WHEN bool_or(status = 'ACTIVE') THEN 'ACTIVE'
+               WHEN bool_or(status = 'TO_CONFIRM') THEN 'TO_CONFIRM'
+               ELSE 'OFF'
+           END AS status,
            weekdays,
            dates,
            start_time,
@@ -302,7 +307,7 @@ def _convert_rules() -> None:
 
 
 def upgrade() -> None:
-    op.execute(LIVE_TIMESLOT_SQL)
+    op.execute(TIMESLOT_STATUS_SQL)
     _convert_preferred_teachers()
     _convert_rules()
     op.execute('DELETE FROM public."constraint"')

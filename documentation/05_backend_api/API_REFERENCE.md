@@ -270,7 +270,6 @@ A group with published group lessons cannot be deleted (`409` `resource_in_use`)
 | `GET` | `/api/v1/scheduler/drafts/{proposal_id}/diff` | Active |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/approve` | Admin |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/reject` | Admin |
-| `POST` | `/api/v1/schedule/constraints/` | Admin |
 | `GET` | `/api/v1/schedule/week` | Active; teacher scope is restricted; `proposal_id` admin only; rate limit `60/minute;600/hour` |
 | `GET` | `/api/v1/schedule/me/horizon` | Teacher; rate limit `300/hour` |
 | `PUT` | `/api/v1/schedule/operational-blocks/{id}/log` | Active; assigned teacher or admin |
@@ -289,7 +288,6 @@ Each row has `change_type` (`ADDED`, `REMOVED`, `MOVED`, or `ROOM_CHANGED`), `gr
 Past and protected lessons are not listed. A change of teacher alone is not listed.
 There is no separate proposal-lesson listing route.
 The API has no observability summary routes, no `POST /api/v1/occurrences/` create route, and no `GET /api/v1/scheduler/drafts/{id}/lessons` route.
-`POST /api/v1/schedule/constraints/` remains because the E2E adaptive repair test triggers it.
 
 ### Progression
 

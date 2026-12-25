@@ -559,7 +559,10 @@ async def test_f4_r41_r5_duplicates_merge_and_dead_timeslots_turn_off(db_session
     rejected_slot = await _slot(
         db_session, org, 4, time(8), time(8, 50), grid_version_id=rejected_grid.id
     )
-    for slot in (active_slot, pending_slot, rejected_slot):
+    pending_only_slot = await _slot(
+        db_session, org, 2, time(10), time(10, 50), grid_version_id=pending_grid.id
+    )
+    for slot in (active_slot, pending_slot, rejected_slot, pending_only_slot):
         await _constraint(
             db_session, org, "teacher_unavailable", teacher_id=teacher_id, timeslot_id=slot.id
         )
@@ -588,6 +591,7 @@ async def test_f4_r41_r5_duplicates_merge_and_dead_timeslots_turn_off(db_session
         assert [_signature(rule) for rule in rules] == [
             ("UNAVAILABLE", [0], None, time(9), time(9, 50), 1, teacher_target),
             ("UNAVAILABLE", [4], None, time(8), time(8, 50), 1, teacher_target),
+            ("UNAVAILABLE", [2], None, time(10), time(10, 50), 1, teacher_target),
             ("UNAVAILABLE", None, [date(2026, 9, 15)], time(9), time(9, 50), 1, teacher_target),
             (
                 "FIXED_LESSON",
@@ -603,7 +607,13 @@ async def test_f4_r41_r5_duplicates_merge_and_dead_timeslots_turn_off(db_session
                 },
             ),
         ]
-        assert [rule.status for rule in rules] == ["ACTIVE", "OFF", "OFF", "ACTIVE"]
+        assert [rule.status for rule in rules] == [
+            "ACTIVE",
+            "OFF",
+            "TO_CONFIRM",
+            "OFF",
+            "ACTIVE",
+        ]
         for rule in rules:
             validate_rule(school_rule_from_row(rule))
         assert await _count(db_session, models.Constraint) == 0
