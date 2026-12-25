@@ -233,6 +233,10 @@ def _unplaced_minutes(candidate: CandidateSchedule) -> int:
     return sum(row.minutes for row in candidate.unplaced)
 
 
+def _any_booking(_booking) -> bool:
+    return True
+
+
 class _Repair:
     def __init__(
         self,
@@ -562,14 +566,16 @@ class _Repair:
             self.take_back(new, old)
         return False
 
-    def serve(self, class_id: int, period: Period, *, spare_published: bool = False):
-        """An unplaced hour of the class at ``period``, or else a lesson moved to it."""
+    def serve(self, class_id: int, period: Period, *, accept=_any_booking, spare_published=False):
+        """The first accepted booking at ``period``: an unplaced hour, or else a moved lesson."""
         for assignment in self.units[class_id]:
             if self.plan.remaining[assignment.assignment_id] > 0:
                 new = self.place(assignment, period)
-                if new is not None:
+                if new is not None and accept(new):
                     return new, None
-        return self.bring(class_id, period, spare_published=spare_published)
+                if new is not None:
+                    self.remove(new)
+        return self.bring(class_id, period, accept=accept, spare_published=spare_published)
 
     def take_back(self, new, old) -> None:
         """Undo a booking and restore the one it replaced, if any."""
@@ -577,7 +583,7 @@ class _Repair:
         if old is not None:
             self.restore(old)
 
-    def bring(self, class_id: int, period: Period, *, spare_published: bool = False):
+    def bring(self, class_id: int, period: Period, *, accept=_any_booking, spare_published=False):
         """``(new booking, donor)`` of a lesson moved to ``period``, or ``(None, None)``."""
         day = period.school_date
         others = self.class_days[class_id] - {day}
@@ -605,9 +611,10 @@ class _Repair:
             if new is None:
                 continue
             source = donor.period.school_date
-            if source == day or all(
-                self.ok(member, source) for member in donor.assignment.class_ids
-            ):
+            if (
+                source == day
+                or all(self.ok(member, source) for member in donor.assignment.class_ids)
+            ) and accept(new):
                 return new, donor
             self.remove(new)
             self.restore(donor)
@@ -651,17 +658,20 @@ class _Repair:
     def fill_gap(self, class_id: int, day: date, *, spare_published: bool) -> bool:
         """Teach the class in an empty hour between its lessons."""
         before = self.gap_state(class_id, day)
+
+        def accept(new) -> bool:
+            return self.closes(new, class_id, day, before)
+
         for period in self.plan.periods_by_date[day]:
             intervals = self.intervals(class_id, day)
             start, end = _local_interval(period)
             if start < min(intervals)[1] or max(intervals)[0] < end:
                 continue
-            new, donor = self.serve(class_id, period, spare_published=spare_published)
-            if new is None:
-                continue
-            if self.closes(new, class_id, day, before):
+            new, _donor = self.serve(
+                class_id, period, accept=accept, spare_published=spare_published
+            )
+            if new is not None:
                 return True
-            self.take_back(new, donor)
         return False
 
     def move_edge(self, class_id: int, day: date, *, spare_published: bool) -> bool:

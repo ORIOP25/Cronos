@@ -921,3 +921,59 @@ def test_no_minute_is_lost_in_a_shorter_hour_to_close_a_gap() -> None:
 
     _assert_valid(snapshot, result)
     assert not result.unplaced
+
+
+def test_the_next_lesson_is_tried_when_the_first_would_lose_minutes() -> None:
+    """Monday 10:00 is a 45-minute hour: the 60-minute lesson of Tuesday does not fit it."""
+
+    def slot(day, hour, minutes):
+        return normalize_period(day, time(hour), _clock(hour * 60 + minutes), _TZ)
+
+    free = slot(MONDAY, 10, 45)
+    places = {
+        1: slot(MONDAY, 9, 60),
+        2: slot(MONDAY, 12, 60),
+        3: slot(TUESDAY, 9, 45),
+        4: slot(TUESDAY, 10, 60),
+    }
+    periods = (places[1], free, slot(MONDAY, 11, 45), places[2], places[3], places[4])
+    snapshot = replace(
+        _repair_snapshot(
+            tuple(
+                replace(
+                    _repair_assignment(row, 1, row, 100 + row),
+                    modules=(ModuleRequirement(row * 10, 1, place.duration_minutes),),
+                )
+                for row, place in places.items()
+            ),
+            None,
+            tuple(
+                mark
+                for row, place in places.items()
+                for mark in _closed(row, periods, {place, free} if row > 2 else {place})
+            ),
+            hours=(9, 10, 11, 12),
+        ),
+        grid_slots=tuple(
+            GridSlot(row.school_date.weekday(), row.start_local, row.end_local) for row in periods
+        ),
+    )
+    candidate = CandidateSchedule(
+        tuple(
+            ScheduledLesson(
+                row,
+                row,
+                place,
+                100 + row,
+                place.duration_minutes,
+                (ModuleSlice(row, row * 10, 0, place.duration_minutes),),
+            )
+            for row, place in places.items()
+        )
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert not result.unplaced
+    assert (3, free) in _positions(result)
