@@ -562,14 +562,14 @@ class _Repair:
             self.take_back(new, old)
         return False
 
-    def serve(self, class_id: int, period: Period):
+    def serve(self, class_id: int, period: Period, *, spare_published: bool = False):
         """An unplaced hour of the class at ``period``, or else a lesson moved to it."""
         for assignment in self.units[class_id]:
             if self.plan.remaining[assignment.assignment_id] > 0:
                 new = self.place(assignment, period)
                 if new is not None:
                     return new, None
-        return self.bring(class_id, period)
+        return self.bring(class_id, period, spare_published=spare_published)
 
     def take_back(self, new, old) -> None:
         """Undo a booking and restore the one it replaced, if any."""
@@ -577,7 +577,7 @@ class _Repair:
         if old is not None:
             self.restore(old)
 
-    def bring(self, class_id: int, period: Period):
+    def bring(self, class_id: int, period: Period, *, spare_published: bool = False):
         """``(new booking, donor)`` of a lesson moved to ``period``, or ``(None, None)``."""
         day = period.school_date
         others = self.class_days[class_id] - {day}
@@ -589,7 +589,7 @@ class _Repair:
             row
             for source in sources
             for row in self.latest_first(class_id, source)
-            if row is not self.pinned
+            if row is not self.pinned and not (spare_published and self.was_published(row))
         ]
         # Unpublished lessons first: an update changes as few published ones as it can.
         # Among equals, one whose move leaves no more short blocks.
@@ -614,19 +614,32 @@ class _Repair:
         return None, None
 
     def close_day(self, class_id: int, day: date, keep: int) -> bool:
-        """Bring the excess gap of the day down to ``keep``; true when anything moved."""
+        """Bring the excess gap of the day down to ``keep``; true when anything moved.
+
+        A published lesson moves only when no other change closes the gap.
+        """
         changed = False
         while self.excess(class_id, day) > keep and not self.out_of_time():
-            if not (self.fill_gap(class_id, day) or self.move_edge(class_id, day)):
+            if not any(
+                step(class_id, day, spare_published=spare_published)
+                for spare_published in (True, False)
+                for step in (self.fill_gap, self.move_edge)
+            ):
                 break
             changed = True
         return changed
 
-    def closes(self, new, class_id: int, day: date, before: int) -> bool:
-        """Less excess gap, no broken hold, and an accepted shape on every day it touched."""
+    def gap_state(self, class_id: int, day: date) -> tuple[int, int]:
+        """The excess gap of the day, and the unplaced minutes of the plan."""
+        return self.excess(class_id, day), sum(self.plan.remaining.values())
+
+    def closes(self, new, class_id: int, day: date, before: tuple[int, int]) -> bool:
+        """Less excess gap and nothing more unplaced, with the holds and day shapes kept."""
         gate = self.plan.subject_gate
+        excess, unplaced = self.gap_state(class_id, day)
         return (
-            self.excess(class_id, day) < before
+            excess < before[0]
+            and unplaced <= before[1]
             and (gate is None or gate.first_hold_breach_period(new.assignment) is None)
             and all(
                 self.ok(member, touched)
@@ -635,15 +648,15 @@ class _Repair:
             )
         )
 
-    def fill_gap(self, class_id: int, day: date) -> bool:
+    def fill_gap(self, class_id: int, day: date, *, spare_published: bool) -> bool:
         """Teach the class in an empty hour between its lessons."""
-        before = self.excess(class_id, day)
+        before = self.gap_state(class_id, day)
         for period in self.plan.periods_by_date[day]:
             intervals = self.intervals(class_id, day)
             start, end = _local_interval(period)
             if start < min(intervals)[1] or max(intervals)[0] < end:
                 continue
-            new, donor = self.serve(class_id, period)
+            new, donor = self.serve(class_id, period, spare_published=spare_published)
             if new is None:
                 continue
             if self.closes(new, class_id, day, before):
@@ -651,7 +664,7 @@ class _Repair:
             self.take_back(new, donor)
         return False
 
-    def move_edge(self, class_id: int, day: date) -> bool:
+    def move_edge(self, class_id: int, day: date, *, spare_published: bool) -> bool:
         """Move the last or the first lessons of the day to other days, as few as possible.
 
         One lesson may not do: the rest of its shift could be too short to stay alone.
@@ -665,11 +678,12 @@ class _Repair:
                 (bookings[:count], bookings[::-1][:count]),
                 key=lambda side: sum(self.was_published(row) for row in side),
             )
+            if not (spare_published and any(self.was_published(row) for row in side))
         )
 
     def move_away(self, class_id: int, day: date, bookings: list) -> bool:
         """Move the lessons to other days when that closes a gap; all or nothing."""
-        before = self.excess(class_id, day)
+        before = self.gap_state(class_id, day)
         others = self.other_days(class_id, day)
         moved: list[tuple] = []
         for booking in bookings:
