@@ -9,12 +9,17 @@ Every move goes through the recovery pass, so every hard rule and gate applies.
 A release also releases the lessons that only hold because of the released one
 (teacher presence, precedence). Past the deadline it only releases, so the result
 is valid either way.
+
+Last, a weighted pass closes the class days it left with a second gap hour (owner
+rule, 23 Oct 2026): a released or moved lesson can open one that no single placement
+sees. A gap that was published, or that an absence opened, is not touched,
+and no lesson is left out to close a gap.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from math import inf
 from time import monotonic
@@ -22,7 +27,11 @@ from time import monotonic
 from app.scheduler.domain.availability_priority import is_avoided
 from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import CandidateSchedule, PlanningSnapshot, PriorityWeights
-from app.scheduler.domain.candidate_validation import accepted_short_days, last_compliant_day
+from app.scheduler.domain.candidate_validation import (
+    accepted_short_days,
+    last_compliant_day,
+    validate_candidate,
+)
 from app.scheduler.domain.capacity import eligible_periods
 from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import DayReason, Interval, day_reasons
@@ -51,31 +60,56 @@ def repair_class_days(
     fill: bool = False,
     may_leave_unplaced: bool = False,
 ) -> CandidateSchedule:
-    """The candidate itself when every class day already has an accepted shape.
+    """The candidate itself when every class day already has an accepted shape and gaps.
 
     ``weights``, ``strict``, ``fill`` and ``may_leave_unplaced`` are those of the
     calling pass: the repair places no lesson that the pass itself would have refused.
     """
-    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
-    if rules is None or (rules.short_day is None and not rules.lunch_turns):
-        return candidate
-    shapes = _Shapes(snapshot)
-    if not _has_broken_day(shapes, snapshot, candidate):
-        return candidate
 
     def out_of_time() -> bool:
         return monotonic() >= deadline or (should_cancel is not None and should_cancel())
 
-    return _Repair(
-        shapes,
-        periods,
-        candidate,
-        out_of_time,
-        weights=weights,
-        strict=strict,
-        fill=fill,
-        may_leave_unplaced=may_leave_unplaced,
-    ).run()
+    shapes = _Shapes(snapshot)
+
+    def repair(candidate: CandidateSchedule, *, refuses_gaps: bool = False) -> _Repair:
+        return _Repair(
+            shapes,
+            periods,
+            candidate,
+            out_of_time,
+            weights=weights,
+            strict=strict,
+            fill=fill,
+            may_leave_unplaced=may_leave_unplaced,
+            refuses_gaps=refuses_gaps,
+        )
+
+    # The unweighted route keeps its own gap rules.
+    def opened_days(plan: CandidateSchedule) -> list[tuple]:
+        return _opened_days(snapshot, plan) if weights is not None else []
+
+    def closed(plan: CandidateSchedule) -> CandidateSchedule:
+        opened = opened_days(plan)
+        return repair(plan, refuses_gaps=True).close_gaps(plan, opened) if opened else plan
+
+    rules = snapshot.school_rules.class_hours if snapshot.school_rules else None
+    if (
+        rules is not None
+        and (rules.short_day is not None or rules.lunch_turns)
+        and _has_broken_day(shapes, snapshot, candidate)
+    ):
+        first = repair(candidate)
+        result = closed(first.run())
+        if not (first.opened_gap and opened_days(result)):
+            return result
+        # A gap that a move opened did not close: repair again without such moves.
+        other = closed(repair(candidate, refuses_gaps=True).run())
+        if out_of_time():
+            return result
+        return min(
+            (result, other), key=lambda plan: (len(opened_days(plan)), _unplaced_minutes(plan))
+        )
+    return closed(candidate)
 
 
 class _Shapes:
@@ -83,11 +117,11 @@ class _Shapes:
 
     def __init__(self, snapshot: PlanningSnapshot) -> None:
         self.snapshot = snapshot
-        self.gate = ClassHourGate(snapshot)
+        self.gate = ClassHourGate.of(snapshot)
         self._last_possible: dict[int, date] = {}
 
     def reasons(self, class_id: int, day: date, intervals: list[Interval]) -> tuple[DayReason, ...]:
-        if not intervals:
+        if not intervals or self.gate is None:
             return ()
         shape, slots = self.gate.shape(class_id, day)
         return day_reasons(intervals, slots, shape)
@@ -156,12 +190,68 @@ def _has_broken_day(
     return False
 
 
+def _excess_gap(snapshot: PlanningSnapshot, day: date, intervals: Iterable[Interval]) -> int:
+    """Gap minutes of a class day above the tolerated hour."""
+    slots = snapshot.day_grid(day.weekday())
+    return class_day_excess_minutes(_gap_minutes(intervals, slots, snapshot.lunch_rule))
+
+
+def _opened_days(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> list[tuple]:
+    """``(class, date, excess to keep)`` of the days with more excess gap than they had.
+
+    They had the gaps of their published lessons that can still be taught. So a gap that
+    was published, or that an absence opens, stays for a substitution.
+    """
+
+    def class_days(lessons) -> dict[tuple[int, date], list]:
+        days = defaultdict(list)
+        for lesson in lessons:
+            for class_id in snapshot.assignment_for(lesson.assignment_id).class_ids:
+                days[(class_id, lesson.period.school_date)].append(lesson)
+        return days
+
+    def excess(day: date, lessons) -> int:
+        return _excess_gap(snapshot, day, {_local_interval(row.period) for row in lessons})
+
+    gaps = {
+        key: minutes
+        for key, lessons in class_days(candidate.lessons).items()
+        if (minutes := excess(key[1], lessons)) > 0
+    }
+    if not gaps:
+        return []
+    protected = {row.lesson_id for row in snapshot.protected_lessons}
+
+    def taught(lesson) -> bool:
+        assignment = snapshot.assignment_for(lesson.assignment_id)
+        return lesson.lesson_id in protected or (
+            not snapshot.teacher_is_inactive(assignment.teacher_id)
+            and bool(eligible_periods(snapshot, assignment, (lesson.period,)))
+        )
+
+    published = class_days(
+        row
+        for row in (*snapshot.protected_lessons, *snapshot.baseline_lessons)
+        if snapshot.assignment_for(row.assignment_id) is not None
+    )
+    kept = {key: excess(key[1], filter(taught, published.get(key, ()))) for key in gaps}
+    return [
+        (class_id, day, kept[(class_id, day)])
+        for class_id, day in sorted(gaps, key=lambda key: (key[1], key[0]))
+        if gaps[(class_id, day)] > kept[(class_id, day)]
+    ]
+
+
 def _minutes_from(minutes: Mapping[date, int], day: date) -> int:
     return sum(value for other, value in minutes.items() if other >= day)
 
 
 def _unplaced_minutes(candidate: CandidateSchedule) -> int:
     return sum(row.minutes for row in candidate.unplaced)
+
+
+def _any_booking(_booking) -> bool:
+    return True
 
 
 class _Repair:
@@ -176,6 +266,7 @@ class _Repair:
         strict: bool,
         fill: bool,
         may_leave_unplaced: bool = False,
+        refuses_gaps: bool = False,
     ) -> None:
         # Imported here: the recovery pass itself calls the repair.
         from app.scheduler.infrastructure.recovery_construction import _RecoveryPass
@@ -215,6 +306,9 @@ class _Repair:
         self.moved: set[tuple[int, object]] = set()
         #: The lesson that ``absorb`` is placing: no day may borrow it.
         self.pinned = None
+        #: Without it, a move inside a day may open a second gap hour that a later one closes.
+        self.refuses_gaps = refuses_gaps
+        self.opened_gap = False
         for row in snapshot.protected_lessons:
             for class_id in self.plan.assignments[row.assignment_id].class_ids:
                 self.class_days[class_id].add(row.period.school_date)
@@ -259,6 +353,9 @@ class _Repair:
     def movable(self, class_id: int, day: date) -> list:
         """The bookings the repair may choose to move: no pin needs them."""
         return [row for row in self.booked[(class_id, day)] if not self.is_pinned(row)]
+
+    def was_published(self, booking) -> bool:
+        return (booking.assignment.assignment_id, booking.period.start_utc) in self.published
 
     def restore(self, booking) -> None:
         self.add(booking.assignment, booking.period, booking.room)
@@ -309,18 +406,22 @@ class _Repair:
             for left, right in self.intervals(class_id, period.school_date)
         )
 
-    def source_gaps_kept(self, booking) -> bool:
-        """True when removing the booking adds no excess gap minutes to its source day."""
+    def excess(self, class_id: int, day: date) -> int:
+        return _excess_gap(self.snapshot, day, self.intervals(class_id, day))
+
+    def source_gaps_kept(self, booking, moved=None) -> bool:
+        """True when its source day has no more excess gap without the booking.
+
+        ``moved`` is the booking that replaced it on the same date, if any.
+        """
         if not self.plan.enforces_class_days:
             return True
         source = booking.period.school_date
-        slots = self.plan.slots_by_day.get(source.weekday(), ())
         for class_id in booking.assignment.class_ids:
-            after = self.intervals(class_id, source)
-            before = [*after, _local_interval(booking.period)]
-            if class_day_excess_minutes(
-                _gap_minutes(after, slots, self.snapshot.lunch_rule)
-            ) > class_day_excess_minutes(_gap_minutes(before, slots, self.snapshot.lunch_rule)):
+            before = [*self.intervals(class_id, source), _local_interval(booking.period)]
+            if moved is not None:
+                before.remove(_local_interval(moved.period))
+            if self.excess(class_id, source) > _excess_gap(self.snapshot, source, before):
                 return False
         return True
 
@@ -335,6 +436,16 @@ class _Repair:
             period.school_date == source or self.source_gaps_kept(booking)
         ):
             moved = self.place(booking.assignment, period)
+        if (
+            moved is not None
+            and period.school_date == source
+            and not self.source_gaps_kept(booking, moved)
+        ):
+            if self.refuses_gaps:
+                self.remove(moved)
+                moved = None
+            else:
+                self.opened_gap = True
         if moved is None:
             self.restore(booking)
         return moved
@@ -470,26 +581,33 @@ class _Repair:
         for period in self.plan.periods_by_date[day]:
             if self.ok(class_id, day):
                 break
-            new = None
-            for assignment in self.units[class_id]:
-                if self.plan.remaining[assignment.assignment_id] > 0:
-                    new = self.place(assignment, period)
-                    if new is not None:
-                        added.append((new, None))
-                        break
-            if new is None:
-                new, donor = self.bring(class_id, period)
-                if new is not None:
-                    added.append((new, donor))
+            new, donor = self.serve(class_id, period)
+            if new is not None:
+                added.append((new, donor))
         if self.ok(class_id, day):
             return True
         for new, old in reversed(added):
-            self.remove(new)
-            if old is not None:
-                self.restore(old)
+            self.take_back(new, old)
         return False
 
-    def bring(self, class_id: int, period: Period):
+    def serve(self, class_id: int, period: Period, *, accept=_any_booking, spare_published=False):
+        """The first accepted booking at ``period``: an unplaced hour, or else a moved lesson."""
+        for assignment in self.units[class_id]:
+            if self.plan.remaining[assignment.assignment_id] > 0:
+                new = self.place(assignment, period)
+                if new is not None and accept(new):
+                    return new, None
+                if new is not None:
+                    self.remove(new)
+        return self.bring(class_id, period, accept=accept, spare_published=spare_published)
+
+    def take_back(self, new, old) -> None:
+        """Undo a booking and restore the one it replaced, if any."""
+        self.remove(new)
+        if old is not None:
+            self.restore(old)
+
+    def bring(self, class_id: int, period: Period, *, accept=_any_booking, spare_published=False):
         """``(new booking, donor)`` of a lesson moved to ``period``, or ``(None, None)``."""
         day = period.school_date
         others = self.class_days[class_id] - {day}
@@ -501,14 +619,14 @@ class _Repair:
             row
             for source in sources
             for row in self.latest_first(class_id, source)
-            if row is not self.pinned
+            if row is not self.pinned and not (spare_published and self.was_published(row))
         ]
         # Unpublished lessons first: an update changes as few published ones as it can.
         # Among equals, one whose move leaves no more short blocks.
         gate = self.plan.block_gate
         donors.sort(
             key=lambda row: (
-                (row.assignment.assignment_id, row.period.start_utc) in self.published,
+                self.was_published(row),
                 0 if gate is None else gate.added_short_lessons(row.assignment, row.period, period),
             )
         )
@@ -517,13 +635,103 @@ class _Repair:
             if new is None:
                 continue
             source = donor.period.school_date
-            if source == day or all(
-                self.ok(member, source) for member in donor.assignment.class_ids
-            ):
+            if (
+                source == day
+                or all(self.ok(member, source) for member in donor.assignment.class_ids)
+            ) and accept(new):
                 return new, donor
             self.remove(new)
             self.restore(donor)
         return None, None
+
+    def close_day(self, class_id: int, day: date, keep: int) -> bool:
+        """Bring the excess gap of the day down to ``keep``; true when anything moved.
+
+        A published lesson moves only when no other change closes the gap.
+        """
+        changed = False
+        while self.excess(class_id, day) > keep and not self.out_of_time():
+            if not any(
+                step(class_id, day, spare_published=spare_published)
+                for spare_published in (True, False)
+                for step in (self.fill_gap, self.move_edge)
+            ):
+                break
+            changed = True
+        return changed
+
+    def gap_state(self, class_id: int, day: date) -> tuple[int, int]:
+        """The excess gap of the day, and the unplaced minutes of the plan."""
+        return self.excess(class_id, day), sum(self.plan.remaining.values())
+
+    def closes(self, new, class_id: int, day: date, before: tuple[int, int]) -> bool:
+        """Less excess gap and nothing more unplaced, with the holds and day shapes kept."""
+        gate = self.plan.subject_gate
+        excess, unplaced = self.gap_state(class_id, day)
+        return (
+            excess < before[0]
+            and unplaced <= before[1]
+            and (gate is None or gate.first_hold_breach_period(new.assignment) is None)
+            and all(
+                self.ok(member, touched)
+                for touched in {day, new.period.school_date}
+                for member in new.assignment.class_ids
+            )
+        )
+
+    def fill_gap(self, class_id: int, day: date, *, spare_published: bool) -> bool:
+        """Teach the class in an empty hour between its lessons."""
+        before = self.gap_state(class_id, day)
+
+        def accept(new) -> bool:
+            return self.closes(new, class_id, day, before)
+
+        for period in self.plan.periods_by_date[day]:
+            intervals = self.intervals(class_id, day)
+            start, end = _local_interval(period)
+            if start < min(intervals)[1] or max(intervals)[0] < end:
+                continue
+            new, _donor = self.serve(
+                class_id, period, accept=accept, spare_published=spare_published
+            )
+            if new is not None:
+                return True
+        return False
+
+    def move_edge(self, class_id: int, day: date, *, spare_published: bool) -> bool:
+        """Move the last or the first lessons of the day to other days, as few as possible.
+
+        One lesson may not do: the rest of its shift could be too short to stay alone.
+        The side with fewer published lessons goes first.
+        """
+        bookings = self.latest_first(class_id, day)
+        return any(
+            self.move_away(class_id, day, side)
+            for count in range(1, len(bookings) + 1)
+            for side in sorted(
+                (bookings[:count], bookings[::-1][:count]),
+                key=lambda side: sum(self.was_published(row) for row in side),
+            )
+            if not (spare_published and any(self.was_published(row) for row in side))
+        )
+
+    def move_away(self, class_id: int, day: date, bookings: list) -> bool:
+        """Move the lessons to other days when that closes a gap; all or nothing."""
+        before = self.gap_state(class_id, day)
+        others = self.other_days(class_id, day)
+        moved: list[tuple] = []
+        for booking in bookings:
+            new = self.relocate(class_id, booking, others)
+            if new is None:
+                break
+            moved.append((new, booking))
+        if len(moved) == len(bookings) and all(
+            self.closes(new, class_id, day, before) for new, _old in moved
+        ):
+            return True
+        for new, old in reversed(moved):
+            self.take_back(new, old)
+        return False
 
     def _release_hold_breaches(self, assignment_id: int) -> None:
         """Release the first lesson that breaks a hold, until the assignment is clean."""
@@ -621,6 +829,19 @@ class _Repair:
         result = _build_partial_candidate(self.snapshot, self.plan.selections)
         self.plan.selections = selections
         return result
+
+    def close_gaps(self, source: CandidateSchedule, opened: list[tuple]) -> CandidateSchedule:
+        """The plan with fewer opened gaps, or ``source`` when none can close."""
+        # A pass that may give a second gap hour to place every lesson keeps it.
+        if not self.plan.enforces_class_days:
+            return source
+        changed = False
+        for class_id, day, keep in opened:
+            changed = self.close_day(class_id, day, keep) or changed
+        if not changed:
+            return source
+        result = self.candidate()
+        return result if validate_candidate(self.snapshot, result).valid else source
 
     def fix(self) -> None:
         for _round in range(_FIXING_ROUNDS):
