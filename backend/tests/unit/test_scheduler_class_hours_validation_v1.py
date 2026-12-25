@@ -234,7 +234,7 @@ SHORT_RULES = ClassHourRules(short_day=SHORT, lunch_turns=TURNS_IN_FIRST)
 
 
 def test_validator_version_names_the_class_hour_rules() -> None:
-    assert VALIDATOR_VERSION == "v22"
+    assert VALIDATOR_VERSION == "v23"
 
 
 @pytest.mark.parametrize(("hours", "expected"), [(36, ["CLASS_HOUR_LIMIT"]), (35, [])])
@@ -322,9 +322,9 @@ def test_r31_turns_replace_the_school_window_only_in_their_building() -> None:
 
 @pytest.mark.parametrize(("hours", "expected"), [(2, (DayReason.SHORT_DAY,)), (3, ())])
 def test_r43_a_group_day_needs_three_other_hours(hours: int, expected) -> None:
-    shape = DayShape(short_day=SHORT)
+    shape = DayShape(short_day=SHORT, group=((0, 60), (60, 120)))
 
-    assert day_reasons(list(FIRST_GRID[:hours]), FIRST_GRID, shape, group_minutes=120) == expected
+    assert day_reasons(list(FIRST_GRID[:hours]), FIRST_GRID, shape) == expected
 
 
 def test_r42_a_school_with_only_blocks_keeps_its_serialized_and_cache_forms() -> None:

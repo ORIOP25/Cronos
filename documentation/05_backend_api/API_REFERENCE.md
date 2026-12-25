@@ -239,7 +239,7 @@ The progression report uses one weekly grid per school, as before: rules limited
 
 ### Student groups
 
-The engine does not use student groups yet: only this API exists.
+The engine chooses the hours of the groups that need no confirmation (see [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors)). Proposals do not store or show the group lessons yet.
 
 | Method | Route | Access |
 | :--- | :--- | :--- |

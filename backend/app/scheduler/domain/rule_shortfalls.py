@@ -47,6 +47,8 @@ def rule_shortfalls(
     for pin, minutes in pin_shortfalls(snapshot, candidate):
         missing[(pin.rule_id, pin.sentence)] += minutes
     _add_unmatched_pins(snapshot, missing)
+    for sentence, minutes in snapshot.school_rules.group_missing if snapshot.school_rules else ():
+        missing[(None, sentence)] += minutes
     return tuple(
         RuleShortfall(rule_id, sentence, minutes)
         for (rule_id, sentence), minutes in sorted(

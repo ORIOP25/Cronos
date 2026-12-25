@@ -32,7 +32,7 @@ from app.scheduler.domain.candidate_validation import (
     last_compliant_day,
     validate_candidate,
 )
-from app.scheduler.domain.capacity import eligible_periods
+from app.scheduler.domain.capacity import eligible_periods, residual_minutes
 from app.scheduler.domain.class_day_gaps import class_day_excess_minutes
 from app.scheduler.domain.class_day_shape import DayReason, Interval, day_reasons
 from app.scheduler.domain.pins import booked_intervals, is_pinned, pin_wants
@@ -898,10 +898,13 @@ class _Repair:
     def settle(self) -> CandidateSchedule:
         """Release what still breaks a day, until the validator accepts every day."""
         while True:
+            self.drop_surplus()
             # Every trim releases or moves a lesson of a broken day, so this ends.
             while broken := self.broken():
                 for class_id, day in broken:
                     self.trim(class_id, day)
+            if self.drop_surplus():
+                continue
             result = self.candidate()
             # The validator is the check: what it still rejects loses a lesson.
             accepted = {
@@ -912,8 +915,45 @@ class _Repair:
                 for key, reasons in self.shaped.items()
                 if DayReason.SHORT_DAY in reasons and key not in accepted
             ]
-            if not missed:
-                return result
+            released = False
             for class_id, day in missed:
                 if self.movable(class_id, day):
                     self.release(self._trim_booking(class_id, day))
+                    released = True
+            # A round that releases nothing would repeat for ever.
+            if not released:
+                return result
+
+    def drop_surplus(self) -> bool:
+        """Unbook what ``candidate`` would leave out, so every day is judged as written.
+
+        A lesson with less credit than its length, moved before others of its unit,
+        takes its whole length in date order: the last ones then have no hours left.
+        """
+        dropped = False
+        for assignment in self.snapshot.assignments:
+            rows = sorted(
+                self.by_assignment.get(assignment.assignment_id, ()),
+                key=lambda row: row.period.start_utc,
+            )
+            left = residual_minutes(self.snapshot, assignment.assignment_id)
+            kept = 0
+            while kept < len(rows) and left > 0:
+                left -= rows[kept].period.duration_minutes
+                kept += 1
+            if kept == len(rows):
+                continue
+            held = [
+                row.period.school_date
+                for row in rows[kept:]
+                if self.presence_kept(assignment.teacher_id, row.period.school_date)
+            ]
+            # Booked again in date order, the credits are those of ``candidate``.
+            for booking in rows:
+                self.remove(booking)
+            for booking in rows[:kept]:
+                self.restore(booking)
+            for day in held:
+                self.restore_presence(assignment.teacher_id, day)
+            dropped = True
+        return dropped

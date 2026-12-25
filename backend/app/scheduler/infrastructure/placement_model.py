@@ -69,6 +69,7 @@ from app.scheduler.domain.role_capacity import (
     iso_week_of,
 )
 from app.scheduler.domain.rule_primitives import ModuleHold
+from app.scheduler.domain.subject_gate import given_on
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.teacher_presence import break_minutes_in, lunch_options
 from app.scheduler.domain.travel import (
@@ -1178,6 +1179,7 @@ def _add_simultaneous_limits(state: _ScopeState) -> None:
             for period in protected_by_assignment.get(assignment_id, ())
             if period.school_date in days
         ]
+        facts += [period for day in days for period in given_on(limit, day)]
         starts: dict[date, set[datetime]] = defaultdict(set)
         for period in [*(period for period, _variable in variables), *facts]:
             starts[period.school_date].add(period.start_utc)

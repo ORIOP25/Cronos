@@ -556,6 +556,7 @@ def _translate_max_simultaneous(
             rule.params["max_teachers"],
             rule.id,
             _sentence_of(rule, scope),
+            subject_ids=tuple(sorted(subjects)),
         )
     )
 
@@ -1034,6 +1035,20 @@ TRANSLATORS: dict[RuleKind, Callable[[SchoolRule, RuleScope, Sequence[date], _Si
     RuleKind.ROOM_EXCEPTION: _translate_room_rule,
     RuleKind.FIXED_LESSON: _translate_fixed_lesson,
 }
+
+
+def subject_window_hours(
+    rules: Iterable[SchoolRule], scope: RuleScope, lessons: Sequence[LessonScope]
+) -> dict[int, tuple[Period, ...]]:
+    """The hours the subject windows close to each hypothetical lesson, by its identity."""
+    windows = [rule for rule in rules if rule.kind is RuleKind.SUBJECT_WINDOW]
+    if not windows or not lessons:
+        return {}
+    found = translate_rules(windows, replace(scope, assignments=lessons)).school_rules
+    closed: defaultdict[int, list[Period]] = defaultdict(list)
+    for block in found.assignment_blocks if found else ():
+        closed[block.assignment_id].append(block.period)
+    return {identity: tuple(periods) for identity, periods in closed.items()}
 
 
 def translate_rules(rules: Iterable[SchoolRule], scope: RuleScope) -> RuleEffects:
