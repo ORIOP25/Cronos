@@ -755,13 +755,20 @@ def _swap_chain_conflicts(
     ]
 
 
+BuildingOn = Callable[[int, date], int | None]
+
+
 def _windows_closing(
-    fixed: SchoolRule, windows: Sequence[SchoolRule], days: Sequence[TeachingDay]
+    fixed: SchoolRule,
+    windows: Sequence[SchoolRule],
+    days: Sequence[TeachingDay],
+    building_on: BuildingOn | None,
 ) -> list[SchoolRule]:
     """Subject windows that leave a fixed lesson too few slots on some day.
 
-    ponytail: the building of the class on a day is not known here, so a window of a
-    building may open hours but is never reported; pass the building to report it.
+    As in the translation, a window of a building reaches the class on the days it is
+    there, wherever the lesson is. Without ``building_on`` such a window may open hours
+    but is never reported.
     """
     (class_id,) = fixed.ids(TargetKind.CLASS)
     reaching = [
@@ -772,14 +779,29 @@ def _windows_closing(
     ]
     closing: list[SchoolRule] = []
     for teaching_day in (item for item in days if in_force_on(fixed, item.day)):
-        covering = [rule for rule in reaching if window_covers(rule, teaching_day.day)]
-        causes = [rule for rule in covering if not rule.ids(TargetKind.BUILDING)]
+        day = teaching_day.day
+        home = building_on(class_id, day) if building_on else None
+        covering = [
+            rule
+            for rule in reaching
+            if window_covers(rule, day)
+            and (
+                building_on is None
+                or not rule.ids(TargetKind.BUILDING)
+                or home in rule.ids(TargetKind.BUILDING)
+            )
+        ]
+        causes = [rule for rule in covering if building_on or not rule.ids(TargetKind.BUILDING)]
         if not causes:
             continue
-        allowed = merged_hours([rule for rule in covering if in_force_on(rule, teaching_day.day)])
-        # One entry per building grid that has slots in these hours: does it fall short?
+        allowed = merged_hours([rule for rule in covering if in_force_on(rule, day)])
+        # The grid of the place, else of the class; if neither is known, every grid.
+        keys = (*fixed.ids(TargetKind.BUILDING), home) if building_on else ()
+        known = [teaching_day.intervals[key] for key in keys if key in teaching_day.intervals]
+        grids = known[:1] or teaching_day.intervals.values()
+        # One entry per grid with slots in these hours: does it fall short?
         short = []
-        for intervals in teaching_day.intervals.values():
+        for intervals in grids:
             slots = [
                 (start, end)
                 for start, end in intervals
@@ -794,7 +816,11 @@ def _windows_closing(
 
 
 def rule_conflicts(
-    rules: Sequence[SchoolRule], days: Sequence[TeachingDay], *, since: date = date.min
+    rules: Sequence[SchoolRule],
+    days: Sequence[TeachingDay],
+    *,
+    since: date = date.min,
+    building_on: BuildingOn | None = None,
 ) -> tuple[tuple[SchoolRule, SchoolRule], ...]:
     """Pairs of hard rules that cannot both be met on these teaching days.
 
@@ -828,7 +854,7 @@ def rule_conflicts(
         pairs.setdefault((id(first), id(second)), (first, second))
     windows = [rule for rule in hard if rule.kind is RuleKind.SUBJECT_WINDOW]
     for fixed in (rule for rule in hard if rule.kind is RuleKind.FIXED_LESSON):
-        for window in _windows_closing(fixed, windows, upcoming):
+        for window in _windows_closing(fixed, windows, upcoming, building_on):
             pairs.setdefault((id(fixed), id(window)), (fixed, window))
     return tuple(pairs.values())
 

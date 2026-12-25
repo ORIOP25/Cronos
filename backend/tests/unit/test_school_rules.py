@@ -801,6 +801,52 @@ def test_fixed_lesson_against_the_hours_of_its_subject(fixed, windows, conflicts
     assert all(pair[0] is fixed and pair[1] in windows for pair in found)
 
 
+# Building 1 starts at 09:00 and 10:10, building 2 at 08:30 and 09:40.
+TWO_GRIDS = {
+    1: (_hour("09:00", "10:00"), _hour("10:10", "11:10")),
+    2: (_hour("08:30", "09:30"), _hour("09:40", "10:40")),
+}
+LATE_IN_1 = {"start_time": time(10), "end_time": time(12)}
+IN_1 = (TEACHER_A, CLASS_A, SUBJECT, BUILDING_1)
+
+
+def _early(*targets: RuleTarget) -> SchoolRule:
+    return _window(9, 10, *(targets or (BUILDING_1,)))
+
+
+@pytest.mark.parametrize(
+    ("fixed", "windows", "home", "conflicts"),
+    [
+        (_fixed(**LATE_IN_1), [_early()], 1, True),
+        (_fixed(**LATE_IN_1), [_early()], 2, False),
+        (_fixed(*IN_1, **LATE_IN_1), [_early()], 1, True),
+        # Like the translation, the window follows the class, not the place.
+        (_fixed(*IN_1, **LATE_IN_1), [_early()], 2, False),
+        (_fixed(**LATE_IN_1), [_early(), _window(10, 12, BUILDING_1)], 1, False),
+        (_fixed(**LATE_IN_1), [_early(), _window(10, 12)], 1, False),
+        (_fixed(**LATE_IN_1), [_early(), _window(10, 12, BUILDING_2)], 1, True),
+        # 09:40 of building 2 is a slot of this window; building 1 has none before 10:10.
+        (_fixed(start_time=time(9, 30), end_time=time(11)), [_early(BUILDING_2)], 2, True),
+    ],
+    ids=[
+        "class-in-the-building",
+        "class-elsewhere",
+        "outside-activity",
+        "place-only",
+        "opened-by-the-building",
+        "opened-by-the-school",
+        "opened-only-elsewhere",
+        "grid-of-the-building",
+    ],
+)
+def test_fixed_lesson_against_the_subject_hours_of_a_building(fixed, windows, home, conflicts):
+    days = _weekdays(1, TWO_GRIDS)
+
+    found = rule_conflicts([fixed, *windows], days, building_on=lambda class_id, day: home)
+
+    assert bool(found) is conflicts
+
+
 @pytest.mark.parametrize(("minimum", "conflicts"), [(60, False), (61, True)])
 def test_f4_r29_overlap_is_by_real_half_open_clock_time(minimum, conflicts):
     day = TeachingDay(

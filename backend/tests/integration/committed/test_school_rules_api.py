@@ -1024,6 +1024,38 @@ async def test_affected_lessons_follow_the_real_hours_of_each_building(async_cli
     assert await affected(teacher, kind="SWAP_DAY", params=swap) == 1 + 3
 
 
+async def test_the_preview_warns_that_the_hours_of_a_building_close_a_fixed_lesson(
+    async_client, db_session
+):
+    seed, headers, first = await _two_buildings(db_session, "fixed_window")
+    seed.class_.building_id = first.id
+    await db_session.commit()
+    building = ("building", first.id)
+    await _create(
+        async_client,
+        headers,
+        ("subject", seed.subject.id),
+        building,
+        kind="SUBJECT_WINDOW",
+        start_time="09:00:00",
+        end_time="10:00:00",
+    )
+    body = _payload(
+        ("teacher", seed.assignment.teacher_id),
+        ("class", seed.class_.id),
+        ("subject", seed.subject.id),
+        building,
+        kind="FIXED_LESSON",
+        start_time="10:00:00",
+        end_time="12:00:00",
+    )
+
+    preview = await async_client.post(f"{API}/preview", headers=headers, json=body)
+
+    assert preview.status_code == 200, preview.text
+    assert len(preview.json()["conflicts"]) == 1
+
+
 async def test_progression_capacity_takes_the_rules_into_account(async_client, db_session):
     seed, headers = await _school(db_session, "progression")
     today = date(2026, 12, 22)
