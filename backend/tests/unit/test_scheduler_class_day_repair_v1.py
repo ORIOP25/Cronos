@@ -1023,3 +1023,41 @@ def test_a_gap_that_a_later_move_closes_costs_no_hour() -> None:
     assert not result.unplaced
     assert _class_day_gap(snapshot, result, 1, MONDAY) <= 60
     assert _class_day_gap(snapshot, result, 1, TUESDAY) <= 60
+
+
+def test_saving_an_hour_never_leaves_a_new_day_with_two_gap_hours() -> None:
+    """All three lessons fit only at 10:00, 11:00 and 14:00: one waits instead."""
+    hours = (9, 10, 11, 12, 13, 14)
+    periods = _repair_periods(hours)
+    open_hours = {
+        1: {(MONDAY, 12), (TUESDAY, 10), (TUESDAY, 12)},
+        2: {(TUESDAY, 11)},
+        3: {(TUESDAY, 14)},
+    }
+    snapshot = _repair_snapshot(
+        tuple(_repair_assignment(row, 1, row, 100 + row) for row in open_hours),
+        ClassHourRules(lunch_turns=((None, ((720, 780),)),)),
+        tuple(
+            mark
+            for row, allowed in open_hours.items()
+            for mark in _closed(
+                row,
+                periods,
+                {p for p in periods if (p.school_date, p.start_local.hour) in allowed},
+            )
+        ),
+        hours=hours,
+    )
+    candidate = CandidateSchedule(
+        (
+            _repair_lesson(1, 1, TUESDAY, 12, 101),
+            _repair_lesson(2, 2, TUESDAY, 11, 102),
+            _repair_lesson(3, 3, TUESDAY, 14, 103),
+        )
+    )
+
+    result = repair_class_days(snapshot, periods, candidate, weights=_WEIGHTS)
+
+    _assert_valid(snapshot, result)
+    assert _class_day_gap(snapshot, result, 1, TUESDAY) <= 60
+    assert [row.minutes for row in result.unplaced] == [60]

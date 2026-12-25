@@ -98,13 +98,18 @@ def repair_class_days(
         and (rules.short_day is not None or rules.lunch_turns)
         and _has_broken_day(shapes, snapshot, candidate)
     ):
-        result = closed(repair(candidate).run())
-        if weights is None or _unplaced_minutes(result) <= _unplaced_minutes(candidate):
+        first = repair(candidate)
+        result = closed(first.run())
+        if (
+            not first.refused_gap
+            or _unplaced_minutes(result) <= _unplaced_minutes(candidate)
+            or out_of_time()
+        ):
             return result
         # Refusing every second gap hour on the way can cost hours that a later move saves.
         other = closed(repair(candidate, gap_on_the_way=True).run())
         fewer_hours_out = _unplaced_minutes(other) < _unplaced_minutes(result)
-        if fewer_hours_out and len(opened_days(other)) <= len(opened_days(result)):
+        if fewer_hours_out and set(opened_days(other)) <= set(opened_days(result)):
             return other
         return result
     return closed(candidate)
@@ -306,6 +311,7 @@ class _Repair:
         self.pinned = None
         #: A move inside a day may open a second gap hour that a later move closes.
         self.gap_on_the_way = gap_on_the_way
+        self.refused_gap = False
         for row in snapshot.protected_lessons:
             for class_id in self.plan.assignments[row.assignment_id].class_ids:
                 self.class_days[class_id].add(row.period.school_date)
@@ -441,6 +447,7 @@ class _Repair:
         ):
             self.remove(moved)
             moved = None
+            self.refused_gap = True
         if moved is None:
             self.restore(booking)
         return moved
