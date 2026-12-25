@@ -14,7 +14,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerGroupLessonV1,
     SchedulerProposalV1,
 )
-from app.scheduler.infrastructure.queries import current_proposal
+from app.scheduler.infrastructure.queries import current_proposal, proposal_diff
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import MOMENT, V1Seed, run_job, seed_generatable_school
@@ -176,6 +176,16 @@ async def test_an_update_keeps_what_was_given_of_a_group(db_session, monkeypatch
     await db_session.commit()
 
     proposal = await _generate(db_session, monkeypatch, seed, key="update", now=UPDATE_AT)
+    diff = await proposal_diff(db_session, seed.organization.id, proposal["proposal_id"])
+    assert diff["counts"]["group_changes"] == len(diff["groups"])
+    changes = {(row["change_type"], row["group_id"], row["group_name"]) for row in diff["groups"]}
+    if change == "archived_room":
+        assert changes == {("REMOVED", row.id, row.name) for row in groups.values()}
+    else:
+        # The list compares times and rooms: another teacher alone is not in it.
+        kinds = {"room": "ROOM_CHANGED", "teacher": None, "ended": "REMOVED"}
+        kind = kinds[change]
+        assert changes == ({(kind, group_id, "own")} if kind else set())
     generated = await _rows(db_session, seed, proposal["version_id"])
     new_version = await _approve(
         db_session, seed, proposal["proposal_id"], UPDATE_AT + timedelta(hours=5)

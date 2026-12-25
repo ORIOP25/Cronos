@@ -8,7 +8,7 @@ database, the solver or the clock.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -36,6 +36,7 @@ from app.scheduler.domain.priority_metrics import measure_priority_metrics
 from app.scheduler.domain.quality import InitialQualityMetrics, SearchEvidence
 from app.scheduler.domain.recovery import RecoveryQualityMetrics
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
+from app.scheduler.domain.rule_primitives import GroupLesson
 from app.scheduler.domain.rule_shortfalls import rule_shortfalls, schedule_exceptions
 
 WARNING_AFTER_PREFERENCE = "COMPLETION_AFTER_PREFERENCE"
@@ -107,7 +108,74 @@ def _published(snapshot: PlanningSnapshot) -> tuple[ScheduledLesson, ...]:
     )
 
 
-def build_diff(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> dict[str, Any]:
+def _group_row(change: str, before: GroupLesson | None, after: GroupLesson | None) -> dict:
+    def summary(lesson: GroupLesson | None) -> dict[str, Any] | None:
+        if lesson is None:
+            return None
+        return {
+            "date": lesson.period.school_date.isoformat(),
+            "start": lesson.period.start_local.strftime("%H:%M"),
+            "end": lesson.period.end_local.strftime("%H:%M"),
+            "room_id": lesson.room_id,
+        }
+
+    return {
+        "change_type": change,
+        "group_id": (after or before).group_id,
+        "group_name": None,  # the read layer names it: a plan carries no names
+        "before": summary(before),
+        "after": summary(after),
+    }
+
+
+def diff_group_lessons(
+    snapshot: PlanningSnapshot, published: Sequence[GroupLesson]
+) -> list[dict[str, Any]]:
+    """What changes in the group lessons that are still open, by group and time."""
+    rules = snapshot.school_rules
+
+    def still_open(lessons: Iterable[GroupLesson]) -> list[GroupLesson]:
+        return sorted(
+            (row for row in lessons if not is_physically_protected(snapshot, row.period)),
+            key=lambda row: (row.group_id, row.period.start_utc),
+        )
+
+    def same_time(row: GroupLesson) -> tuple:
+        return row.group_id, row.period.start_utc, row.period.end_utc
+
+    def same_week(row: GroupLesson) -> tuple:
+        return row.group_id, *row.period.school_date.isocalendar()[:2]
+
+    old = {same_time(row): row for row in still_open(published)}
+    rows = []
+    new = []
+    for lesson in still_open(rules.group_lessons if rules else ()):
+        before = old.pop(same_time(lesson), None)
+        if before is None:
+            new.append(lesson)
+        elif before.room_id != lesson.room_id:
+            rows.append(_group_row("ROOM_CHANGED", before, lesson))
+    left: dict[tuple, list[GroupLesson]] = {}
+    for lesson in old.values():
+        left.setdefault(same_week(lesson), []).append(lesson)
+    for lesson in new:
+        waiting = left.get(same_week(lesson))
+        before = waiting.pop(0) if waiting else None
+        rows.append(_group_row("MOVED" if before else "ADDED", before, lesson))
+    rows += [_group_row("REMOVED", row, None) for waiting in left.values() for row in waiting]
+
+    def order(row: dict) -> tuple:
+        place = row["after"] or row["before"]
+        return row["group_id"], place["date"], place["start"]
+
+    return sorted(rows, key=order)
+
+
+def build_diff(
+    snapshot: PlanningSnapshot,
+    candidate: CandidateSchedule,
+    published_groups: Sequence[GroupLesson] = (),
+) -> dict[str, Any]:
     """Physical changes and modular projection updates against the baseline."""
     assignments = {row.assignment_id: row for row in snapshot.assignments}
     protected = {lesson.lesson_id for lesson in snapshot.protected_lessons}
@@ -214,7 +282,10 @@ def build_diff(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> dict
             )
     physical.sort(key=lambda row: (row["class_id"], row["subject_id"], row["lesson_id"]))
     modular.sort(key=lambda row: (row["class_id"], row["subject_id"], row["lesson_id"]))
+    groups = diff_group_lessons(snapshot, published_groups)
+    counts["group_changes"] = len(groups)
     return {
+        "groups": groups,
         "is_first_generation": not snapshot.baseline_lessons,
         "physical": physical,
         "modular": modular,
@@ -558,6 +629,7 @@ def initial_proposal_payload(
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
     explanation: UnplacedExplanation | None = None,
+    published_groups: Sequence[GroupLesson] = (),
 ) -> ProposalPayload:
     metrics = _base_metrics(
         snapshot,
@@ -579,7 +651,7 @@ def initial_proposal_payload(
     }
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
     metrics["warnings"] = _warnings(metrics)
-    return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate))
+    return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate, published_groups))
 
 
 def recovery_proposal_payload(
@@ -594,6 +666,7 @@ def recovery_proposal_payload(
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
     explanation: UnplacedExplanation | None = None,
+    published_groups: Sequence[GroupLesson] = (),
 ) -> ProposalPayload:
     # The search sees a moved lesson as already in place; the approver does not.
     changed = {row.source_lesson_id for row in quality.disruption.changes}
@@ -622,4 +695,4 @@ def recovery_proposal_payload(
     )
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
     metrics["warnings"] = [*_warnings(metrics), *warnings]
-    return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate))
+    return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate, published_groups))

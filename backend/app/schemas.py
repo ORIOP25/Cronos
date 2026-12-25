@@ -3270,10 +3270,19 @@ class SchedulerV1ModularChangeRead(BaseModel):
     after: list[dict] = Field(default_factory=list)
 
 
+class SchedulerV1GroupChangeRead(BaseModel):
+    change_type: str
+    group_id: int
+    group_name: str | None = None
+    before: dict | None = None
+    after: dict | None = None
+
+
 class SchedulerV1ProposalDiffRead(BaseModel):
     is_first_generation: bool
     physical: list[SchedulerV1PhysicalChangeRead] = Field(default_factory=list)
     modular: list[SchedulerV1ModularChangeRead] = Field(default_factory=list)
+    groups: list[SchedulerV1GroupChangeRead] = Field(default_factory=list)
     counts: dict = Field(default_factory=dict)
 
 

@@ -1,7 +1,7 @@
 """W09.3/R89: the proposal diff separates changes and recurs debt planning."""
 
 from dataclasses import replace
-from datetime import date, time
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
@@ -31,6 +31,7 @@ from app.scheduler.domain.priority_metrics import measure_priority_metrics, prio
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.quality import InitialQualityMetrics
 from app.scheduler.domain.recovery import DisruptionMetrics, RecoveryQualityMetrics
+from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
 
 GRID = (GridSlot(0, time(9, 0), time(9, 50)), GridSlot(1, time(9, 0), time(9, 50)))
 ASSIGNMENT = Assignment(
@@ -85,7 +86,9 @@ def test_a_moved_lesson_is_physical_and_an_insertion_is_counted():
         "moved": 1,
         "room_changed": 0,
         "modular_updates": 0,
+        "group_changes": 0,
     }
+    assert diff["groups"] == []
     moved = next(row for row in diff["physical"] if row["change_type"] == "MOVED")
     assert moved["lesson_id"] == 1
     assert moved["before"]["date"] == "2026-09-07"
@@ -446,3 +449,69 @@ def test_nothing_is_unreservable_without_a_published_version_or_open_debt():
 
     assert unreservable_debt_assignments(no_version) == ()
     assert unreservable_debt_assignments(_snapshot(())) == ()
+
+
+def _group(day, hour=9, room=1, group_id=7):
+    period = normalize_period(day, time(hour), time(hour, 50), "Europe/Lisbon")
+    return GroupLesson(group_id, 2, room, period, (1,))
+
+
+def _group_diff(published, planned, **fields):
+    rules = SchoolRuleSet.of((), group_lessons=planned)
+    snapshot = replace(_snapshot(()), school_rules=rules, **fields)
+    return build_diff(snapshot, CandidateSchedule(()), published)
+
+
+def _changes(diff):
+    return [
+        (
+            row["change_type"],
+            row["group_id"],
+            row["before"] and (row["before"]["date"], row["before"]["start"]),
+            row["after"] and (row["after"]["date"], row["after"]["start"]),
+        )
+        for row in diff["groups"]
+    ]
+
+
+def test_group_lessons_are_compared_week_by_week():
+    first, second, third = date(2026, 9, 7), date(2026, 9, 14), date(2026, 9, 21)
+    published = (_group(first), _group(second), _group(third), _group(first, group_id=8))
+    planned = (
+        _group(first),  # unchanged
+        _group(second + timedelta(days=1), room=3),  # moved, with another room
+        _group(third, room=3),
+        _group(third, hour=10),  # one more
+    )
+
+    diff = _group_diff(published, planned)
+
+    assert _changes(diff) == [
+        ("MOVED", 7, ("2026-09-14", "09:00"), ("2026-09-15", "09:00")),
+        ("ROOM_CHANGED", 7, ("2026-09-21", "09:00"), ("2026-09-21", "09:00")),
+        ("ADDED", 7, None, ("2026-09-21", "10:00")),
+        ("REMOVED", 8, ("2026-09-07", "09:00"), None),
+    ]
+    assert diff["counts"]["group_changes"] == 4
+    assert diff["counts"]["moved"] == diff["counts"]["removed"] == 0
+    assert diff["groups"][0]["group_name"] is None
+    assert diff["groups"][0]["after"] == {
+        "date": "2026-09-15",
+        "start": "09:00",
+        "end": "09:50",
+        "room_id": 3,
+    }
+
+
+def test_a_school_left_without_groups_shows_the_open_lessons_as_removed():
+    given, frozen, open_ = date(2026, 9, 7), date(2026, 9, 14), date(2026, 9, 21)
+    published = (_group(given), _group(frozen), _group(open_))
+
+    diff = _group_diff(
+        published,
+        (),
+        now_utc=datetime(2026, 9, 8, tzinfo=UTC),
+        protected_dates=frozenset({frozen}),
+    )
+
+    assert _changes(diff) == [("REMOVED", 7, ("2026-09-21", "09:00"), None)]

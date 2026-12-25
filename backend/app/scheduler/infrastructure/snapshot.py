@@ -179,6 +179,8 @@ class SnapshotBundle:
     # real per-class assignment FKs through ``unit_accounting`` (WBS 3.2.1/3.8.1).
     unit_keys: Mapping[str, int] = field(default_factory=dict)
     unit_accounting: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    # The group lessons of the active version, for the diff. Outside the snapshot and digest.
+    published_groups: tuple[GroupLesson, ...] = ()
     # Accounting (per-class) assignment id -> class id, and per logical lesson
     # the database row id of each class sibling. Persistence maps every written
     # row back to a real assignment FK and links each sister to its own source.
@@ -608,6 +610,7 @@ async def load_snapshot(
     return SnapshotBundle(
         snapshot=snapshot,
         periods=calendar.periods,
+        published_groups=published_groups,
         base_version_id=active_version.id if active_version is not None else None,
         base_lesson_ids=base_lesson_ids,
         input_revision=state.input_revision,
