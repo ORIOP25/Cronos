@@ -14,12 +14,13 @@ from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from functools import partial
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import Row, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app import models
 from app.core.task_keys import DEFAULT_REPAIR_WINDOW_DAYS, resolve_repair_window_days
@@ -69,6 +70,12 @@ from app.scheduler.domain.grid_versions import (
     GridVersionRef,
     select_effective_grid_version,
 )
+from app.scheduler.domain.group_slots import (
+    GroupClass,
+    StudentGroupNeed,
+    linked_units,
+    plan_groups,
+)
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -86,7 +93,7 @@ from app.scheduler.domain.role_capacity import (
     iso_week_of,
 )
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
-from app.scheduler.domain.school_rules import RuleKind
+from app.scheduler.domain.school_rules import RuleKind, TargetKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.domain.teacher_presence import teacher_lunch_blocks
@@ -108,6 +115,7 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
 from app.scheduler.infrastructure.rule_translation import (
+    Directory,
     RuleScope,
     SwappedDays,
     load_class_hour_rules,
@@ -115,6 +123,7 @@ from app.scheduler.infrastructure.rule_translation import (
     load_target_directory,
     translate_rules,
 )
+from app.services.student_group_policy import confirmation_reasons, group_targets
 
 
 class SnapshotConfigurationError(ValueError):
@@ -276,8 +285,13 @@ async def load_snapshot(
     )
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
     building_days = () if legacy_buildings else await load_class_building_days(db, organization_id)
+    student_groups, group_directory = await _load_student_groups(db, organization_id)
     class_building_ids, room_building = await _load_building_maps(
-        db, organization_id, {row.class_id for row in assignments}, legacy_buildings
+        db,
+        organization_id,
+        {row.class_id for row in assignments}
+        | {row.class_id for group in student_groups for row in group.classes},
+        legacy_buildings,
     )
     building_grid = (
         {}
@@ -404,8 +418,10 @@ async def load_snapshot(
         calendar=calendar,
         lunch_rule=lunch_rule,
         timezone_name=year.timezone,
-        teacher_ids=frozenset(row.teacher_id for row in domain_assignments),
-        class_ids=frozenset(class_id for row in domain_assignments for class_id in row.class_ids),
+        teacher_ids=frozenset(row.teacher_id for row in domain_assignments)
+        | {group.teacher_id for group in student_groups},
+        class_ids=frozenset(class_id for row in domain_assignments for class_id in row.class_ids)
+        | {row.class_id for group in student_groups for row in group.classes},
         meeting_start=year.start_date - timedelta(days=year.start_date.weekday()),
         meeting_end=year.hard_end_date + timedelta(days=6 - year.hard_end_date.weekday()),
     )
@@ -545,6 +561,10 @@ async def load_snapshot(
             "INVALID_PROTECTED_STATE",
             "O horário publicado é inconsistente com o progresso registado.",
         ) from exc
+    # The digest reads what the school asks, not the hours chosen: they depend on the clock.
+    digest_payload = snapshot_to_dict(snapshot)
+    needs = _group_needs(student_groups, group_directory, domain_assignments, unit_plan.precedences)
+    snapshot = plan_groups(snapshot, needs, calendar.periods)
     unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
@@ -557,12 +577,13 @@ async def load_snapshot(
                 )
             },
         )
-    digest_payload = snapshot_to_dict(snapshot)
     # The clock and the derived windows are search parameters, not data: the
     # digest must stay stable between queueing and claiming the same revisions.
     digest_payload.pop("now_utc", None)
     digest_payload.pop("protected_dates", None)
     digest_payload.pop("protected_lessons", None)
+    if needs:
+        digest_payload["student_groups"] = [_need_row(need) for need in needs]
     digest = payload_digest(
         {
             "snapshot": digest_payload,
@@ -591,6 +612,91 @@ async def load_snapshot(
         ),
         warnings=(WARNING_PAST_LESSON_WITHOUT_CREDIT,) * uncredited_count,
     )
+
+
+async def _load_student_groups(
+    db: AsyncSession, organization_id: int
+) -> tuple[list[models.StudentGroup], Directory]:
+    """The student groups that the engine plans: those that need no confirmation."""
+    group = models.StudentGroup
+    rows = list(
+        await db.scalars(
+            select(group)
+            .options(selectinload(group.classes))
+            .where(group.organization_id == organization_id)
+            .order_by(group.id)
+        )
+    )
+    if not rows:
+        return [], {}
+    named = [
+        SimpleNamespace(
+            targets=[
+                SimpleNamespace(kind=kind, id=key)
+                for row in rows
+                for kind, key in group_targets(row)
+            ]
+        )
+    ]
+    directory = await load_target_directory(db, organization_id, named)
+    return [row for row in rows if not confirmation_reasons(row, directory)], directory
+
+
+def _group_needs(
+    groups: Sequence[models.StudentGroup],
+    directory: Directory,
+    assignments: Sequence[Assignment],
+    precedences: Sequence[tuple[int, int]],
+) -> tuple[StudentGroupNeed, ...]:
+    needs = []
+    for group in groups:
+        hours = f"{round(group.weekly_minutes / 60, 2):g}".replace(".", ",")
+        unit = "hora" if group.weekly_minutes == 60 else "horas"
+        sentence = f"Grupo «{group.name}»: {hours} {unit} por semana"
+        classes = []
+        for row in sorted(group.classes, key=lambda item: item.class_id):
+            if not row.linked or group.subject_id is None:
+                classes.append(GroupClass(row.class_id))
+                continue
+            subject = directory[(TargetKind.SUBJECT, group.subject_id)].name
+            name = directory[(TargetKind.CLASS, row.class_id)].name
+            classes.append(
+                GroupClass(
+                    row.class_id,
+                    linked_units(assignments, precedences, row.class_id, group.subject_id),
+                    f"{sentence}, {subject} ao mesmo tempo na turma {name}",
+                )
+            )
+        needs.append(
+            StudentGroupNeed(
+                group_id=group.id,
+                teacher_id=group.teacher_id,
+                room_id=group.room_id,
+                sentence=sentence,
+                weekly_minutes=group.weekly_minutes,
+                lessons_per_day=group.lessons_per_day,
+                starts_on=group.starts_on,
+                ends_on=group.ends_on,
+                subject_id=group.subject_id,
+                classes=tuple(classes),
+            )
+        )
+    return tuple(needs)
+
+
+def _need_row(need: StudentGroupNeed) -> list:
+    """What the group asks, without names: a rename changes nothing."""
+    return [
+        need.group_id,
+        need.teacher_id,
+        need.room_id,
+        need.subject_id,
+        need.weekly_minutes,
+        need.lessons_per_day,
+        need.starts_on and need.starts_on.isoformat(),
+        need.ends_on and need.ends_on.isoformat(),
+        [[row.class_id, list(row.unit_ids)] for row in need.classes],
+    ]
 
 
 def lesson_not_taught(organization_id: int):

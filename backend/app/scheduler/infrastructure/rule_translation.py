@@ -556,6 +556,7 @@ def _translate_max_simultaneous(
             rule.params["max_teachers"],
             rule.id,
             _sentence_of(rule, scope),
+            subject_ids=tuple(sorted(subjects)),
         )
     )
 
