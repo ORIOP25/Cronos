@@ -33,10 +33,6 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     building_of_class_on,
 )
-from app.scheduler.domain.constraint_policy import (
-    SchoolConstraintPolicy,
-    assess_room_eligibility,
-)
 from app.scheduler.domain.debt import (
     DebtOrigin,
     debt_to_annul_for_retired_modules,
@@ -70,6 +66,7 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
+from app.scheduler.domain.room_eligibility import assess_room_eligibility
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import teacher_day_lunch_complies, travel_violation_for_placements
@@ -1101,20 +1098,10 @@ def _substitute_room(
     if any(class_id not in week_context.class_sizes for class_id in class_ids):
         return lesson.room_id, ""
     active_rooms = tuple(room for room in week_context.rooms if not room.archived)
-    specific = week_context.specific_rooms
-    restricted = [
-        specific[(class_id, subject.id)]
-        for class_id in class_ids
-        if (class_id, subject.id) in specific
-    ]
-    allowed_specific = (
-        frozenset.intersection(*(frozenset(value) for value in restricted)) if restricted else None
-    )
     eligibility = assess_room_eligibility(
         [(room.id, room.room_type_id, room.capacity) for room in active_rooms],
         required_room_type=subject.room_type_id,
         required_capacity=sum(week_context.class_sizes[class_id] for class_id in class_ids),
-        allowed_room_ids=allowed_specific,
         home_room_ids=[
             week_context.class_home_rooms[class_id]
             for class_id in class_ids
@@ -1566,10 +1553,6 @@ class _SubstituteWeekContext:
     slot_templates_by_teacher: Mapping[int, tuple[tuple[int, int, time, time], ...]]
     availability_by_teacher: Mapping[int, frozenset[tuple[int, int]]]
     lunch_preferences_by_teacher: Mapping[int, Mapping[tuple[int, int], time]]
-    constraint_days: Mapping[int, frozenset[int]]
-    constraint_dates: Mapping[int, frozenset[date]]
-    constraint_timeslots: Mapping[int, frozenset[int]]
-    constraint_date_timeslots: Mapping[int, frozenset[tuple[date, int]]]
     published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     school_rules: tuple[SchoolRule, ...]
@@ -1589,7 +1572,6 @@ class _SubstituteWeekContext:
     class_sizes: Mapping[int, int] = field(default_factory=dict)
     class_courses: Mapping[int, int] = field(default_factory=dict)
     class_home_rooms: Mapping[int, int] = field(default_factory=dict)
-    specific_rooms: Mapping[tuple[int, int], frozenset[int]] = field(default_factory=dict)
     normal_room_types: frozenset[int] = frozenset()
     room_rules: tuple[SchoolRule, ...] = ()
     rule_names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
@@ -1876,27 +1858,6 @@ async def _substitute_week_context(
     lunch_preferences_by_teacher: dict[int, dict[tuple[int, int], time]] = defaultdict(dict)
     for teacher_id, weekday, week, start_time in lunch_rows:
         lunch_preferences_by_teacher[teacher_id][(weekday, week)] = start_time
-    constraint_days: dict[int, set[int]] = defaultdict(set)
-    constraint_dates: dict[int, set[date]] = defaultdict(set)
-    constraint_timeslots: dict[int, set[int]] = defaultdict(set)
-    constraint_date_timeslots: dict[int, set[tuple[date, int]]] = defaultdict(set)
-    constraint_rows = (
-        await db.scalars(
-            select(models.Constraint).where(models.Constraint.organization_id == organization_id)
-        )
-    ).all()
-    parsed_constraints = SchoolConstraintPolicy.parse(constraint_rows)
-    policy = parsed_constraints.policy
-    specific_rooms = {} if policy is None else dict(policy.specific_rooms)
-    if policy is not None:
-        for teacher_id, weekday in policy.teacher_unavailable_days:
-            constraint_days[teacher_id].add(weekday)
-        for teacher_id, blocked_date in policy.teacher_unavailable_dates:
-            constraint_dates[teacher_id].add(blocked_date)
-        for teacher_id, timeslot_id in policy.teacher_unavailable_timeslots:
-            constraint_timeslots[teacher_id].add(timeslot_id)
-        for teacher_id, blocked_date, timeslot_id in policy.teacher_unavailable_date_slots:
-            constraint_date_timeslots[teacher_id].add((blocked_date, timeslot_id))
     class_rows = (
         await db.execute(
             select(
@@ -2249,12 +2210,6 @@ async def _substitute_week_context(
         lunch_preferences_by_teacher={
             teacher_id: dict(rows) for teacher_id, rows in lunch_preferences_by_teacher.items()
         },
-        constraint_days={key: frozenset(rows) for key, rows in constraint_days.items()},
-        constraint_dates={key: frozenset(rows) for key, rows in constraint_dates.items()},
-        constraint_timeslots={key: frozenset(rows) for key, rows in constraint_timeslots.items()},
-        constraint_date_timeslots={
-            key: frozenset(rows) for key, rows in constraint_date_timeslots.items()
-        },
         published_intervals_by_teacher={
             key: tuple(rows) for key, rows in published_intervals_by_teacher.items()
         },
@@ -2270,7 +2225,6 @@ async def _substitute_week_context(
         class_sizes=class_sizes,
         class_courses=class_courses,
         class_home_rooms=class_home_rooms,
-        specific_rooms=specific_rooms,
         normal_room_types=normal_room_types,
         room_rules=room_rules,
         rule_names=rule_names,
@@ -2719,10 +2673,6 @@ def _role_meeting_exclusions(
         )
     availability_marks = week_context.availability_by_teacher.get(teacher.id, frozenset())
     lunch_preferences = week_context.lunch_preferences_by_teacher.get(teacher.id, {})
-    blocked_days = week_context.constraint_days.get(teacher.id, frozenset())
-    constraint_blocked_dates = week_context.constraint_dates.get(teacher.id, frozenset())
-    blocked_timeslots = week_context.constraint_timeslots.get(teacher.id, frozenset())
-    blocked_date_timeslots = week_context.constraint_date_timeslots.get(teacher.id, frozenset())
     forbidden_by_day: dict[date, tuple[tuple[int, int, int | None], ...]] = {}
     effects = week_context.rule_effects(
         week_context.school_rules,
@@ -2767,19 +2717,6 @@ def _role_meeting_exclusions(
             for row in effects.unavailable
             if row.period.school_date == day
         )
-        if day.weekday() in blocked_days or day in constraint_blocked_dates:
-            intervals.append((0, 24 * 60, None))
-        for block in blocks:
-            if (
-                block.timeslot_id in blocked_timeslots
-                or (
-                    day,
-                    block.timeslot_id,
-                )
-                in blocked_date_timeslots
-            ):
-                # A constraint is a physical fact: it counts in every building.
-                intervals.append((block.start_minute, block.end_minute, None))
         forbidden_by_day[day] = tuple(intervals)
     available = role_available_minutes(
         week_context.iso_year,

@@ -287,7 +287,7 @@ test('the critical manifest accepts explicit test paths and fails closed on inva
       {
         name: 'unit',
         paths: [
-          'tests/unit/test_scheduler_constraint_policy.py',
+          'tests/unit/test_scheduler_room_eligibility.py',
           'tests/unit/test_scheduler_typology_v1.py::test_forty_eight_classes_generate_a_complete_valid_schedule',
         ],
         args: ['--disable-socket'],
@@ -296,10 +296,10 @@ test('the critical manifest accepts explicit test paths and fails closed on inva
       { name: 'db', paths: ['tests/integration/committed/test_worker_process_recovery.py'], workers: 1 },
     ],
     coverage: {
-      sources: ['app/scheduler/domain/constraint_policy.py', 'app/scheduler/domain/candidate_validation.py'],
+      sources: ['app/scheduler/domain/room_eligibility.py', 'app/scheduler/domain/candidate_validation.py'],
       fail_under: 80,
       includes: [
-        { path: 'app/scheduler/domain/constraint_policy.py', fail_under: 100 },
+        { path: 'app/scheduler/domain/room_eligibility.py', fail_under: 100 },
         { path: 'app/scheduler/domain/candidate_validation.py', fail_under: 90 },
       ],
     },
@@ -312,7 +312,7 @@ test('the critical manifest accepts explicit test paths and fails closed on inva
   assert.equal(manifest.groups[1].workers, 1)
   assert.equal(manifest.coverage.fail_under, 80)
   assert.deepEqual(manifest.coverage.sources, [
-    'app/scheduler/domain/constraint_policy.py',
+    'app/scheduler/domain/room_eligibility.py',
     'app/scheduler/domain/candidate_validation.py',
   ])
 
@@ -321,7 +321,7 @@ test('the critical manifest accepts explicit test paths and fails closed on inva
   assert.throws(() => parseCriticalManifest({ ...valid(), coverage: { ...valid().coverage, sources: [] } }), /coverage.sources/)
   assert.throws(() => parseCriticalManifest({ ...valid(), coverage: { ...valid().coverage, sources: ['app/a.py', 'app/a.py'] } }), /duplicated/)
   assert.throws(
-    () => parseCriticalManifest({ ...valid(), coverage: { sources: ['app/a.py'], includes: [{ path: 'app/scheduler/domain/constraint_policy.py', fail_under: 100 }] } }),
+    () => parseCriticalManifest({ ...valid(), coverage: { sources: ['app/a.py'], includes: [{ path: 'app/scheduler/domain/room_eligibility.py', fail_under: 100 }] } }),
     /protected coverage gate/,
   )
   {
@@ -332,7 +332,7 @@ test('the critical manifest accepts explicit test paths and fails closed on inva
   {
     const wrong = valid()
     wrong.coverage.includes = wrong.coverage.includes.map((entry) => (
-      entry.path.endsWith('constraint_policy.py') ? { ...entry, fail_under: 99 } : entry
+      entry.path.endsWith('room_eligibility.py') ? { ...entry, fail_under: 99 } : entry
     ))
     assert.throws(() => parseCriticalManifest(wrong), /protected coverage gate/)
   }

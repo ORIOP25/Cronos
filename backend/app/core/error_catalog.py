@@ -58,12 +58,6 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
             "Letivo > Recomeçar Ano Letivo” e confirme a operação antes de tentar novamente."
         ),
     },
-    "grid_slot_rules_blocked": {
-        "message": (
-            "Existem regras associadas aos blocos horários atuais. Remova ou recrie "
-            "essas regras antes de substituir a grelha."
-        ),
-    },
     "external_code_in_use": {
         "message": "Este código do eSchooling já está a ser usado por outra turma ou sala.",
     },

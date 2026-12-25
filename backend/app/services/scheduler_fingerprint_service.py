@@ -19,11 +19,7 @@ from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_WEEKS_PER_YEAR,
 )
 from app.scheduler.domain.school_rules import SchoolRule
-from app.scheduler.domain.serialization import (
-    canonical_json,
-    canonical_json_value,
-    payload_digest,
-)
+from app.scheduler.domain.serialization import canonical_json_value, payload_digest
 from app.scheduler.infrastructure.models import SchedulerClassDeadlineAuthorization
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.services import grid_version_service
@@ -57,19 +53,6 @@ def _own_block_values(row) -> dict[str, int | bool]:
 
 class SchedulerFingerprintError(RuntimeError):
     pass
-
-
-def _constraint_payload(row) -> dict:
-    values = {
-        "class_id": row.class_id,
-        "subject_id": row.subject_id,
-        "teacher_id": row.teacher_id,
-        "room_id": row.room_id,
-        "timeslot_id": row.timeslot_id,
-        "date": row.constraint_date,
-        "day_of_week": row.day_of_week,
-    }
-    return {key: value for key, value in values.items() if value is not None}
 
 
 def _rule_input(rule: SchoolRule) -> dict:
@@ -820,21 +803,6 @@ class SchedulerFingerprintService:
         class_ids_by_event: dict[int, list[int]] = {}
         for link in event_class_rows:
             class_ids_by_event.setdefault(link.calendar_event_id, []).append(link.class_id)
-        constraint_rows = (
-            await self._db.execute(
-                select(
-                    models.Constraint.id,
-                    models.Constraint.rule_type,
-                    models.Constraint.class_id,
-                    models.Constraint.subject_id,
-                    models.Constraint.teacher_id,
-                    models.Constraint.room_id,
-                    models.Constraint.timeslot_id,
-                    models.Constraint.constraint_date,
-                    models.Constraint.day_of_week,
-                ).where(models.Constraint.organization_id == organization_id)
-            )
-        ).all()
         grid_settings = await self._db.scalar(
             select(models.OrganizationGridSettings).where(
                 models.OrganizationGridSettings.organization_id == organization_id
@@ -1027,19 +995,8 @@ class SchedulerFingerprintService:
                     ),
                 )
             ],
-            "constraints": [
-                {
-                    "rule_type": row.rule_type,
-                    "rule_payload": _constraint_payload(row),
-                }
-                for row in sorted(
-                    constraint_rows,
-                    key=lambda row: (
-                        row.rule_type.value,
-                        canonical_json(_constraint_payload(row)),
-                    ),
-                )
-            ],
+            # The legacy constraint table is empty; the key stays so stored digests keep their value.
+            "constraints": [],
             "lunch_rules": None
             if grid_settings is None
             else {

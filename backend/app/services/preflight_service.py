@@ -18,13 +18,12 @@ from app.scheduler.domain.candidate import (
     TeacherPresenceRule,
     building_of_class_on,
 )
-from app.scheduler.domain.constraint_policy import (
-    RoomEligibilityReason,
-    SchoolConstraintPolicy,
-    assess_room_eligibility,
-)
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.role_capacity import union_minutes
+from app.scheduler.domain.room_eligibility import (
+    RoomEligibilityReason,
+    assess_room_eligibility,
+)
 from app.scheduler.domain.school_rules import RuleKind
 from app.scheduler.domain.teacher_presence import (
     PresenceSlot,
@@ -857,7 +856,6 @@ async def _room_warning_issues(
     room_rows: Sequence[models.Room],
     buildings: tuple[models.SchoolBuilding, ...],
     building_days: tuple[models.ClassBuildingDay, ...],
-    specific_rooms: Mapping[tuple[int, int], frozenset[int]],
     *,
     today: date | None,
     school_hard_end_date: date | None,
@@ -880,7 +878,6 @@ async def _room_warning_issues(
             rooms,
             required_room_type=row.required_room_type_id,
             required_capacity=row.class_size,
-            allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
             home_room_ids=_home_room_ids([row]),
             subject_is_normal=row.required_room_type_is_normal,
         )
@@ -1074,13 +1071,6 @@ async def _validate_room_requirements(
     if multi_building and building_days is None:
         building_days = await _load_preflight_building_days(db, organization_id)
     days = tuple(building_days or ())
-    constraint_rows = (
-        await db.scalars(
-            sa_select(models.Constraint).where(models.Constraint.organization_id == organization_id)
-        )
-    ).all()
-    parsed = SchoolConstraintPolicy.parse(constraint_rows)
-    specific_rooms = parsed.policy.specific_rooms if parsed.policy is not None else {}
 
     rows = (
         await db.execute(
@@ -1139,7 +1129,6 @@ async def _validate_room_requirements(
                 rooms,
                 required_room_type=row.required_room_type_id,
                 required_capacity=row.class_size,
-                allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
                 home_room_ids=_home_room_ids([row]),
                 subject_is_normal=row.required_room_type_is_normal,
             )
@@ -1164,7 +1153,7 @@ async def _validate_room_requirements(
                     context=context,
                 )
             )
-        issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
+        issues.extend(_joint_requirements_from_rows(rows, rooms))
         issues.extend(
             await _room_warning_issues(
                 db,
@@ -1173,7 +1162,6 @@ async def _validate_room_requirements(
                 room_rows,
                 buildings,
                 days,
-                specific_rooms,
                 today=today,
                 school_hard_end_date=school_hard_end_date,
                 school_year_id=school_year_id,
@@ -1205,7 +1193,6 @@ async def _validate_room_requirements(
                 building_rooms,
                 required_room_type=row.required_room_type_id,
                 required_capacity=row.class_size,
-                allowed_room_ids=specific_rooms.get((row.class_id, row.subject_id)),
                 home_room_ids=_home_room_ids([row]),
                 subject_is_normal=row.required_room_type_is_normal,
             )
@@ -1244,7 +1231,7 @@ async def _validate_room_requirements(
                     context=context,
                 )
             )
-    issues.extend(_joint_requirements_from_rows(rows, rooms, specific_rooms))
+    issues.extend(_joint_requirements_from_rows(rows, rooms))
     issues.extend(
         await _room_warning_issues(
             db,
@@ -1253,7 +1240,6 @@ async def _validate_room_requirements(
             room_rows,
             buildings,
             days,
-            specific_rooms,
             today=today,
             school_hard_end_date=school_hard_end_date,
             school_year_id=school_year_id,
@@ -1280,7 +1266,6 @@ def _joint_room_message(subject_name, class_names, room_type_name, required_capa
 def _joint_requirements_from_rows(
     rows,
     rooms: list[tuple[int, int | None, int]],
-    specific_rooms: dict,
 ) -> list[schemas.PreflightIssue]:
     """Joint group diagnosis reusing the class/subject rows already loaded."""
     groups: dict[int, list] = {}
@@ -1308,23 +1293,10 @@ def _joint_requirements_from_rows(
             )
             continue
         required_capacity = sum(member.class_size for member in active)
-        subject_id = first.subject_id
-        restricted = [
-            specific_rooms[(member.class_id, subject_id)]
-            for member in active
-            if (member.class_id, subject_id) in specific_rooms
-        ]
-        allowed_room_ids = None
-        if restricted:
-            allowed = set(restricted[0])
-            for room_ids in restricted[1:]:
-                allowed &= set(room_ids)
-            allowed_room_ids = allowed
         eligibility = assess_room_eligibility(
             rooms,
             required_room_type=first.required_room_type_id,
             required_capacity=required_capacity,
-            allowed_room_ids=allowed_room_ids,
             home_room_ids=_home_room_ids(active),
             subject_is_normal=first.required_room_type_is_normal,
         )

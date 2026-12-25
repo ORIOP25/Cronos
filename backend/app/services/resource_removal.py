@@ -519,15 +519,6 @@ async def class_has_history(db: AsyncSession, organization_id: int, class_id: in
 
 
 # --- CONFIGURATION CLEANUP ---
-async def remove_room_configuration(db: AsyncSession, organization_id: int, room_id: int) -> None:
-    await db.execute(
-        delete(models.Constraint).where(
-            models.Constraint.organization_id == organization_id,
-            models.Constraint.room_id == room_id,
-        )
-    )
-
-
 async def remove_subject_configuration(
     db: AsyncSession, organization_id: int, subject_id: int
 ) -> None:
@@ -544,12 +535,6 @@ async def remove_subject_configuration(
         )
     )
     await db.execute(
-        delete(models.Constraint).where(
-            models.Constraint.organization_id == organization_id,
-            models.Constraint.subject_id == subject_id,
-        )
-    )
-    await db.execute(
         delete(models.teacher_subject_link).where(
             models.teacher_subject_link.c.organization_id == organization_id,
             models.teacher_subject_link.c.subject_id == subject_id,
@@ -562,12 +547,6 @@ async def remove_class_configuration(db: AsyncSession, organization_id: int, cla
         delete(models.ClassSubjectLink).where(
             models.ClassSubjectLink.organization_id == organization_id,
             models.ClassSubjectLink.class_id == class_id,
-        )
-    )
-    await db.execute(
-        delete(models.Constraint).where(
-            models.Constraint.organization_id == organization_id,
-            models.Constraint.class_id == class_id,
         )
     )
 

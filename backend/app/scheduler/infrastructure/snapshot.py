@@ -60,10 +60,6 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import local_interval
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
-from app.scheduler.domain.constraint_policy import (
-    SchoolConstraintPolicy,
-    assess_room_eligibility,
-)
 from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.grid_versions import (
@@ -92,6 +88,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherRole,
     iso_week_of,
 )
+from app.scheduler.domain.room_eligibility import assess_room_eligibility
 from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, TargetKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
@@ -308,7 +305,6 @@ async def load_snapshot(
     venue_room_ids = (
         frozenset() if legacy_buildings else await load_shared_room_ids(db, organization_id)
     )
-    constraints = await _load_constraint_policy(db, organization_id)
     active_version = await db.scalar(
         select(SchedulerVersionV1).where(
             SchedulerVersionV1.organization_id == organization_id,
@@ -354,7 +350,6 @@ async def load_snapshot(
         executed,
         groups,
         published_unit_keys,
-        constraints=constraints,
     )
     room_facts = await _load_room_facts(db, organization_id, domain_assignments)
     unit_accounting = {
@@ -439,7 +434,6 @@ async def load_snapshot(
         db,
         organization_id,
         swapped_days=rule_effects.swapped_days,
-        constraints=constraints,
         calendar=calendar,
         lunch_rule=lunch_rule,
         timezone_name=year.timezone,
@@ -1862,8 +1856,6 @@ async def _build_assignments(
     executed: Mapping[int, Mapping[int, int]],
     groups: Sequence[JointGroupPlan],
     published_unit_keys: Set[str],
-    *,
-    constraints: SchoolConstraintPolicy,
 ) -> tuple[
     tuple[Assignment, ...], TeachingUnitPlan, dict[int, dict[int, int]], tuple[HomeRoom, ...]
 ]:
@@ -1996,21 +1988,10 @@ async def _build_assignments(
             )
         names = [class_sizes[class_id][1] for class_id in unit.class_ids]
         required_capacity = sum(class_sizes[class_id][0] for class_id in unit.class_ids)
-        restricted = [
-            constraints.specific_rooms[(class_id, unit.subject_id)]
-            for class_id in unit.class_ids
-            if (class_id, unit.subject_id) in constraints.specific_rooms
-        ]
-        allowed = (
-            frozenset.intersection(*(frozenset(value) for value in restricted))
-            if restricted
-            else None
-        )
         eligibility = assess_room_eligibility(
             rooms,
             required_room_type=required_type_id,
             required_capacity=required_capacity,
-            allowed_room_ids=allowed,
             home_room_ids=[
                 home_room_by_class[class_id]
                 for class_id in unit.class_ids
@@ -2169,35 +2150,6 @@ def _valid_home_rooms(
     )
 
 
-async def _load_constraint_policy(db: AsyncSession, organization_id: int) -> SchoolConstraintPolicy:
-    rows = (
-        await db.scalars(
-            select(models.Constraint).where(models.Constraint.organization_id == organization_id)
-        )
-    ).all()
-    if any(str(getattr(row, "rule_type", "")) == "lock_time" for row in rows):
-        raise SnapshotConfigurationError(
-            "LOCKED_TIMESLOT_UNSUPPORTED",
-            "Existem regras de horário fixo que a nova geração ainda não suporta. "
-            "Remova-as e volte a tentar.",
-        )
-    parsed = SchoolConstraintPolicy.parse(rows)
-    if not parsed.is_valid:
-        message = (
-            parsed.configuration_violations[0].message if parsed.configuration_violations else ""
-        )
-        raise SnapshotConfigurationError(
-            "INVALID_CONSTRAINTS",
-            f"Existem regras de horário inválidas para a nova geração. {message}".strip(),
-        )
-    policy = parsed.policy
-    if policy is None:
-        raise SnapshotConfigurationError(
-            "INVALID_CONSTRAINTS", "Existem regras de horário inválidas para a nova geração."
-        )
-    return policy
-
-
 # Heavier marks win when two timeslots of one signature disagree.
 _MARK_WEIGHT = {
     AvailabilityMark.AULAS: 0,
@@ -2221,7 +2173,6 @@ async def _load_unavailability(
     db: AsyncSession,
     organization_id: int,
     *,
-    constraints: SchoolConstraintPolicy,
     calendar: _CalendarData,
     lunch_rule: LunchRule | None,
     timezone_name: str,
@@ -2231,7 +2182,7 @@ async def _load_unavailability(
     meeting_end: date | None = None,
     swapped_days: SwappedDays | None = None,
 ) -> _LoadedUnavailability:
-    """Marks, constraints and own lunches as unavailability, for the planned resources only."""
+    """Marks and own lunches as unavailability, for the planned resources only."""
     teachers = (
         await db.execute(
             select(
@@ -2295,7 +2246,6 @@ async def _load_unavailability(
         ((row.teacher_id, row.timeslot_id, row.score, row.week) for row in availability_rows),
         calendar,
         submitted=submitted_teachers,
-        extra_preferred=constraints.teacher_preferred_timeslots,
         swapped_days=swapped_days or {},
     )
     class_hard, class_soft, class_roles = _preference_unavailability(
@@ -2317,32 +2267,6 @@ async def _load_unavailability(
     )
     hard: list[Unavailability] = [*teacher_hard, *class_hard, *lunch_blocks]
     soft: list[Unavailability] = [*teacher_soft, *class_soft]
-    for teacher_id, timeslot_id in constraints.teacher_unavailable_timeslots:
-        signature = calendar.signature_by_timeslot.get(timeslot_id)
-        if signature is not None:
-            hard.extend(_teacher_busy(teacher_id, calendar.periods_by_signature.get(signature, ())))
-    for teacher_id, weekday in constraints.teacher_unavailable_days:
-        hard.extend(
-            _teacher_busy(
-                teacher_id,
-                (row for row in calendar.periods if row.school_date.weekday() == weekday),
-            )
-        )
-    for teacher_id, blocked_date in constraints.teacher_unavailable_dates:
-        hard.extend(_teacher_busy(teacher_id, calendar.periods_by_date.get(blocked_date, ())))
-    for teacher_id, blocked_date, timeslot_id in constraints.teacher_unavailable_date_slots:
-        signature = calendar.signature_by_timeslot.get(timeslot_id)
-        if signature is not None:
-            hard.extend(
-                _teacher_busy(
-                    teacher_id,
-                    (
-                        row
-                        for row in calendar.periods_by_signature.get(signature, ())
-                        if row.school_date == blocked_date
-                    ),
-                )
-            )
     (
         role_rows,
         role_slots,
@@ -2565,7 +2489,6 @@ def _preference_unavailability(
     calendar: _CalendarData,
     *,
     submitted: Mapping[int, date | None],
-    extra_preferred: Iterable[tuple[int, int]] = (),
     swapped_days: SwappedDays = MappingProxyType({}),
 ) -> tuple[list[Unavailability], list[Unavailability], list[Unavailability]]:
     """School availability marks become hard and soft unavailability (W06, W07).
@@ -2575,8 +2498,7 @@ def _preference_unavailability(
     for no alternation). In a submitted resource a period without a row in the week
     of its date is blank, hence hard; Adicionais and Cargos are always soft; Aulas
     weighs nothing (Aulas is the preferred coverage). A resource that did not submit
-    is free at every hour, except that ``extra_preferred`` (constraint-derived
-    ``(resource_id, timeslot_id)`` preferred blocks) makes every other period soft.
+    is free at every hour.
     """
     weighs: dict[tuple[int, int], dict[tuple, AvailabilityMark]] = defaultdict(dict)
     for resource_id, timeslot_id, score, week in scores:
@@ -2586,10 +2508,6 @@ def _preference_unavailability(
             continue
         cells = weighs[(resource_id, week)]
         cells[signature] = max(cells.get(signature, mark), mark, key=_MARK_WEIGHT.__getitem__)
-    preferred: dict[int, set[int]] = defaultdict(set)
-    for resource_id, timeslot_id in extra_preferred:
-        if resource_id not in submitted:
-            preferred[resource_id].add(timeslot_id)
     hard: list[Unavailability] = []
     soft: list[Unavailability] = []
     roles: list[Unavailability] = []
@@ -2614,17 +2532,6 @@ def _preference_unavailability(
                 soft.append(Unavailability(resource_type, resource_id, period))
                 if weighing is AvailabilityMark.CARGOS:
                     roles.append(Unavailability(resource_type, resource_id, period))
-    for resource_id, timeslot_ids in sorted(preferred.items()):
-        for period in calendar.periods:
-            signature = (
-                period.building_id,
-                period.school_date.weekday(),
-                period.start_local,
-                period.end_local,
-            )
-            matching = calendar.timeslots_by_signature.get(signature)
-            if matching and matching.isdisjoint(timeslot_ids):
-                soft.append(Unavailability(resource_type, resource_id, period))
     return hard, soft, roles
 
 

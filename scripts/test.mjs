@@ -735,7 +735,7 @@ export function frontendJunitEnv(kind, reportPath) {
 // These per-file gates are protected by policy: the critical manifest must
 // declare them exactly, so a selection change can never silently drop them.
 const CRITICAL_PROTECTED_GATES = Object.freeze([
-  Object.freeze({ path: 'app/scheduler/domain/constraint_policy.py', fail_under: 100 }),
+  Object.freeze({ path: 'app/scheduler/domain/room_eligibility.py', fail_under: 100 }),
   Object.freeze({ path: 'app/scheduler/domain/candidate_validation.py', fail_under: 90 }),
 ])
 
@@ -1803,7 +1803,7 @@ async function runAllBackend(context) {
   })
   await runChecked(backendPythonSpec([
     '-m', 'coverage', 'report',
-    '--include=app/scheduler/domain/constraint_policy.py',
+    '--include=app/scheduler/domain/room_eligibility.py',
     '--fail-under=100',
   ], baseTestEnvironment(), context), {
     cwd: BACKEND, env: baseTestEnvironment(), ...compactRunOptions(context, 'scheduler-coverage'), label: 'scheduler coverage gate',

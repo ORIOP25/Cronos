@@ -79,12 +79,12 @@ def test_critical_sources_are_real_and_keep_the_protected_policies():
     for source in critical_selection.CRITICAL_SOURCES:
         assert SOURCES.fullmatch(source), source
         assert (BACKEND / source).is_file(), source
-    assert "app/scheduler/domain/constraint_policy.py" in critical_selection.CRITICAL_SOURCES
+    assert "app/scheduler/domain/room_eligibility.py" in critical_selection.CRITICAL_SOURCES
     assert "app/scheduler/domain/candidate_validation.py" in critical_selection.CRITICAL_SOURCES
     assert "app/core/client_ip.py" in critical_selection.CRITICAL_SOURCES
     assert "app/api/v1/endpoints/webhooks.py" in critical_selection.CRITICAL_SOURCES
     assert dict(critical_selection.PROTECTED_INCLUDES) == {
-        "app/scheduler/domain/constraint_policy.py": 100,
+        "app/scheduler/domain/room_eligibility.py": 100,
         "app/scheduler/domain/candidate_validation.py": 90,
     }
 

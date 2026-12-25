@@ -30,23 +30,6 @@ def _raise_schedule_error(status_code: int, code: str, detail: str) -> None:
     raise AppError(kind=kind, code=code, detail=detail)
 
 
-@router.post("/constraints/", response_model=schemas.ConstraintRead)
-async def create_constraint(
-    item: schemas.ConstraintCreate,
-    db: deps.DbSession,
-    current_user: deps.AdminActor,
-):
-    try:
-        return await schedule_service.create_constraint(
-            db,
-            item,
-            current_user.organization_id,
-            changed_by_membership_id=current_user.membership_id,
-        )
-    except schedule_service.ConstraintSemanticValidationError as exc:
-        raise AppError(kind="validation", code="constraint_invalid", detail=str(exc)) from exc
-
-
 WEEK_FILTER_REQUIRED_MSG = "Indique class_id ou teacher_id para filtrar o horário."
 WEEK_SCHEDULE_RATE_LIMIT = "60/minute;600/hour"
 

@@ -49,7 +49,6 @@ class GridChangeAnalysis:
     proposed_configuration: dict
     daily: tuple[dict, ...]
     affected_availabilities: tuple[dict, ...]
-    affected_constraints: tuple[dict, ...]
     lessons_without_closure: tuple[dict, ...]
     minutes_completed: int
     minutes_protected: int
@@ -67,7 +66,6 @@ class GridChangeAnalysis:
             proposed_configuration=self.proposed_configuration,
             daily=list(self.daily),
             affected_availabilities=list(self.affected_availabilities),
-            affected_constraints=list(self.affected_constraints),
             lessons_without_closure=list(self.lessons_without_closure),
             minutes_completed=self.minutes_completed,
             minutes_protected=self.minutes_protected,
@@ -401,46 +399,6 @@ async def _analyze_grid_change(
             {"class_id": row.class_id, "score": row.score}
         )
 
-    constraint_rows = (
-        (
-            await db.execute(
-                select(models.Constraint).where(
-                    models.Constraint.organization_id == organization_id,
-                    models.Constraint.timeslot_id.in_(current_by_id.keys()),
-                )
-            )
-        )
-        .scalars()
-        .all()
-        if current_by_id
-        else []
-    )
-    affected_constraints: list[dict] = []
-    for constraint in constraint_rows:
-        block = current_by_id.get(constraint.timeslot_id)
-        if block is None:
-            continue
-        match, proposed, ambiguous = _classify(block, proposed_by_signature)
-        affected_constraints.append(
-            {
-                "constraint_id": constraint.id,
-                "current_timeslot_id": block.id,
-                "rule_type": constraint.rule_type.value,
-                "rule_payload": constraint.rule_payload,
-                "proposed": None
-                if proposed is None
-                else {
-                    "day_of_week": proposed[0],
-                    "start_time": proposed[1],
-                    "end_time": proposed[2],
-                },
-                "proposed_timeslot_id": None,
-                "match": match,
-                "ambiguous": ambiguous,
-                "requires_decision": match != "EXACT",
-            }
-        )
-
     # With the lesson logs off nobody records past lessons, so none is waiting (F1-R42).
     logs_enabled, _approval_enabled = await operations.lesson_switches(db, organization_id)
     pending_lessons = (
@@ -508,14 +466,6 @@ async def _analyze_grid_change(
                 )
                 for row in class_availability_rows
             ),
-            "constraints": sorted(
-                (
-                    constraint.id,
-                    constraint.rule_type.value,
-                    canonical_json_value(constraint.rule_payload),
-                )
-                for constraint in constraint_rows
-            ),
             "minutes_completed": minutes_completed,
             "minutes_protected": minutes_protected,
             "minutes_planned_after_boundary": minutes_after,
@@ -531,7 +481,6 @@ async def _analyze_grid_change(
         proposed_configuration=proposed_configuration,
         daily=tuple(daily),
         affected_availabilities=tuple(affected_availabilities.values()),
-        affected_constraints=tuple(affected_constraints),
         lessons_without_closure=tuple(
             {
                 "occurrence_id": row.id,
@@ -678,10 +627,7 @@ async def propose_grid_change(
     availability_entries = {
         entry["current_timeslot_id"]: entry for entry in analysis.affected_availabilities
     }
-    constraint_entries = list(analysis.affected_constraints)
-    affected_ids = set(availability_entries) | {
-        entry["current_timeslot_id"] for entry in constraint_entries
-    }
+    affected_ids = set(availability_entries)
     decisions: dict[int, str] = {}
     for decision in payload.decisions:
         if decision.current_timeslot_id in decisions:
@@ -695,7 +641,7 @@ async def propose_grid_change(
         entry["current_timeslot_id"]
         for entry in availability_entries.values()
         if entry["requires_decision"]
-    } | {entry["current_timeslot_id"] for entry in constraint_entries if entry["requires_decision"]}
+    }
     missing = sorted(required_ids - set(decisions))
     if missing:
         raise GridChangeError(
@@ -770,31 +716,6 @@ async def propose_grid_change(
     await _add_w25_marks_for_uncopied_blocks(
         db, organization_id, availability_entries, copied_target_ids, version.id
     )
-
-    for entry in constraint_entries:
-        timeslot_id = entry["current_timeslot_id"]
-        if entry["match"] != "EXACT" and decisions.get(timeslot_id) != "COPY":
-            continue
-        target_id = _copy_target(entry, signature_to_id)
-        if target_id is None:
-            raise GridChangeError(
-                "GRID_CHANGE_DECISION_INVALID",
-                f"A regra {entry['constraint_id']} não tem destino na grelha proposta.",
-            )
-        rule = entry["rule_payload"]
-        db.add(
-            models.Constraint(
-                organization_id=organization_id,
-                rule_type=models.ConstraintType(entry["rule_type"]),
-                class_id=rule.get("class_id"),
-                subject_id=rule.get("subject_id"),
-                teacher_id=rule.get("teacher_id"),
-                room_id=rule.get("room_id"),
-                timeslot_id=target_id,
-                constraint_date=None,
-                day_of_week=None,
-            )
-        )
     await db.flush()
 
     idempotency_key = payload.idempotency_key or f"grid-change:{version.id}"
