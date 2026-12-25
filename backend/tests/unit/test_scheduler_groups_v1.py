@@ -925,3 +925,13 @@ def test_two_groups_that_share_a_joint_linked_lesson_leave_time_to_travel(first)
 
     assert len(_lessons(planned)) == 1
     assert sum(minutes for _, minutes in planned.school_rules.group_missing) == 60
+
+
+def test_a_joint_lesson_shared_with_an_unlinked_class_is_reported_as_not_met() -> None:
+    snapshot, periods = _school((_unit(1, 10, ids=(10, 11)),))
+    need = _need(GroupClass(10, (1,), "Grupo 1 na turma A"), GroupClass(11))
+
+    planned = plan_groups(snapshot, (need,), periods)
+
+    assert len(_lessons(planned)) == 6
+    assert dict(planned.school_rules.group_missing) == {"Grupo 1 na turma A": 360}

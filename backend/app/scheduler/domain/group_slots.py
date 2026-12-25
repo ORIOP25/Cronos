@@ -248,6 +248,26 @@ class _Planner:
 
         return {key: tuple(filter(usable, units)) for key, units in linked.items()}
 
+    def report_split_lessons(self, need: StudentGroupNeed) -> None:
+        """A linked class cannot be met when its lesson is joint with an unlinked one."""
+        linked = {row.class_id: row.unit_ids for row in need.classes}
+        usable = self.usable_units(need)
+        minutes = sum(
+            slot.period.duration_minutes
+            for rows in self.taken.values()
+            for other, slot in rows
+            if other is need
+        )
+        for row in need.classes:
+            split = any(
+                unit_id not in linked.get(class_id, (unit_id,))
+                for unit_id in row.unit_ids
+                if (unit := self.snapshot.assignment_for(unit_id)) is not None
+                for class_id in unit.class_ids
+            )
+            if minutes and split and not usable[row.class_id]:
+                self.missing[row.pin_sentence or need.sentence] += minutes
+
     def unit_can(self, need: StudentGroupNeed, unit_id: int, period: Period) -> bool:
         if unit_id not in self.eligible:
             self.eligible[unit_id] = frozenset(
@@ -846,6 +866,7 @@ def plan_groups(
     free = {row.group_id: planner.free_slots(row, days[row.group_id]) for row in needs}
     for need in sorted(needs, key=lambda row: (free[row.group_id], row.group_id)):
         planner.choose(need, days[need.group_id], movable[need.group_id])
+        planner.report_split_lessons(need)
     return _with_facts(planner)
 
 
