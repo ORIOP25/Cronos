@@ -211,6 +211,8 @@ class _Planner:
         self.possible: dict[tuple[int, date, frozenset], bool] = {}
         # ``(class, day) -> (shape, grid hours, hours still usable)``: the group changes none.
         self.class_days: dict[tuple[int, date], tuple] = {}
+        # Most classes share their hours: ``(free, grid, shape) -> a day can comply``.
+        self.compliant: dict[tuple, bool] = {}
         # The chosen lessons, by date.
         self.taken: dict[date, list[tuple[StudentGroupNeed, _Slot]]] = defaultdict(list)
         self.missing: Counter[str] = Counter()
@@ -490,7 +492,14 @@ class _Planner:
     def fits(self, need: StudentGroupNeed, slot: _Slot) -> bool:
         period = slot.period
         day = period.school_date
+        reach = timedelta(minutes=self.snapshot.travel_minutes)
         for other, chosen in self.taken.get(day, ()):
+            # Too far apart to clash, whoever is in them.
+            if (
+                chosen.period.start_utc >= period.end_utc + reach
+                or period.start_utc >= chosen.period.end_utc + reach
+            ):
+                continue
             travel = self.clash_travel(need, slot, other, chosen)
             # The lessons of one group are all in its room: no trip between them.
             if other.group_id == need.group_id and travel is not None:
@@ -589,8 +598,11 @@ class _Planner:
                 if all(end <= left or start >= right for left, right in group)
             ]
             shape = replace(shape, group=tuple(sorted(group)))
+            same = tuple(outside), hours, shape
+            if same not in self.compliant:
+                self.compliant[same] = compliant_day_possible(outside, hours, shape)
             # A class without lessons of its own has no day to keep.
-            self.possible[key] = not units or compliant_day_possible(outside, hours, shape)
+            self.possible[key] = not units or self.compliant[same]
         return self.possible[key]
 
     def free_slots(self, need: StudentGroupNeed, days: _Days) -> int:

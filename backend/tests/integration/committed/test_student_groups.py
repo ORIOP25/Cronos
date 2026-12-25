@@ -527,13 +527,14 @@ async def _state(db_session, school) -> tuple[int, dict]:
 async def test_the_engine_snapshot_holds_the_group_lessons(async_client, db_session):
     school = await _school(db_session, "engine")
 
-    async def bundle():
+    async def bundle(**chosen):
         return await load_snapshot(
             db_session,
             school.org_id,
             strategy=SchedulingStrategy.COMPLETE_GENERATION,
             now_utc=datetime(2026, 1, 1, tzinfo=UTC),
             school_year_id=school.seed.year.id,
+            **chosen,
         )
 
     # The linked lesson keeps its room, so the group needs another one.
@@ -554,6 +555,10 @@ async def test_the_engine_snapshot_holds_the_group_lessons(async_client, db_sess
     assert {lesson.teacher_id for lesson in rules.group_lessons} == {school.teacher_id}
     assert rules.pins
     assert planned.digest != without.digest
+    # The API reads only the digest: it skips the choice of the group hours.
+    unchosen = await bundle(group_lessons=())
+    assert unchosen.digest == planned.digest
+    assert not unchosen.snapshot.school_rules
 
 
 async def test_changes_move_the_state_version_and_the_fingerprint(async_client, db_session):
