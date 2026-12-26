@@ -180,6 +180,7 @@ async def _log_rows(
     class_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    occurrence_id: int | None = None,
 ):
     year, version, _ = context
     query = (
@@ -261,6 +262,8 @@ async def _log_rows(
             SchedulerLessonLogV1.id,
         )
     )
+    if occurrence_id is not None:
+        query = query.where(SchedulerLessonLogV1.id == occurrence_id)
     if class_id is not None:
         query = query.where(CurricularAssignment.class_id == class_id)
     if date_from is not None:
@@ -538,12 +541,19 @@ async def _items(
     class_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    occurrence_id: int | None = None,
     now_utc: datetime | None = None,
 ) -> list[dict]:
     _, _, zone = context
     moment = now_utc or datetime.now(UTC)
     rows = await _log_rows(
-        db, organization_id, context, class_id=class_id, date_from=date_from, date_to=date_to
+        db,
+        organization_id,
+        context,
+        class_id=class_id,
+        date_from=date_from,
+        date_to=date_to,
+        occurrence_id=occurrence_id,
     )
     if not rows:
         return []
@@ -781,10 +791,10 @@ async def _find_item(
     context = await _active_context(db, organization_id)
     if context is None:
         return None
-    items = await _items(db, organization_id, context, now_utc=now_utc)
-    match = next((item for item in items if item["id"] == occurrence_id), None)
-    if match is None:
+    items = await _items(db, organization_id, context, occurrence_id=occurrence_id, now_utc=now_utc)
+    if not items:
         return None
+    match = items[0]
     match.pop("_group_key", None)
     return match, context[0], context[1]
 

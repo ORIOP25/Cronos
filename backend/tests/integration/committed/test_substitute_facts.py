@@ -262,6 +262,49 @@ async def test_f5_r23_substitute_diagnostics_uses_the_same_number_of_statements(
     assert counts[7] == counts[14]
 
 
+async def test_reading_one_absence_does_not_read_the_others(db_session):
+    """The statements of one absence stay the same when the school has more of them."""
+    seed, _lesson, item, _candidates = await _school_with_candidates(
+        db_session, "others", 1, rich=False
+    )
+
+    async def statements_for_one() -> int:
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, *_rest) -> None:
+            statements.append(statement)
+
+        async with TestingSessionLocal() as session:
+            engine = session.get_bind()
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                found = await occurrences_v1.get_occurrence(
+                    session, seed.organization.id, item["id"]
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+        assert found["id"] == item["id"]
+        return len(statements)
+
+    before = await statements_for_one()
+    for lesson in (await _lessons(db_session, seed))[1:]:
+        await record_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            summary=None,
+            notes=None,
+            now_utc=MOMENT,
+        )
+    await db_session.commit()
+    listed = await occurrences_v1.list_occurrences(db_session, seed.organization.id)
+    assert listed["total"] == 2
+
+    assert await statements_for_one() == before
+
+
 async def test_substitute_facts_refresh_after_a_substitution_in_another_class(db_session):
     seed = await seed_generatable_school(
         db_session,
