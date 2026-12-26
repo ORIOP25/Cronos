@@ -50,8 +50,13 @@ const RowActions = ({
             </button>}
           </>
         )}
-        {isClickable && !actions && (
-          <CIcon icon={cilChevronRight} size="sm" className="text-muted zen-table-action-trigger" />
+        {isClickable && (
+          <CIcon
+            icon={cilChevronRight}
+            size="sm"
+            className="text-muted zen-table-action-trigger zen-table-row-chevron"
+            aria-hidden="true"
+          />
         )}
       </div>
     </td>
@@ -72,6 +77,7 @@ const SmartTable = ({
   getRowLabel,
   emptyAction,
   emptyTitle = TXT.EMPTY_TABLE,
+  emptyDescription,
   emptyHint = TXT.EMPTY_TABLE_HINT,
   bulkActions,
   deleteMessage,
@@ -136,7 +142,7 @@ const SmartTable = ({
   }
 
   if (!data || data.length === 0) {
-    return <StatePanel state="empty" title={emptyTitle} description={emptyHint} action={emptyAction} />
+    return <StatePanel state="empty" title={emptyTitle} description={emptyDescription ?? emptyHint} action={emptyAction} />
   }
 
   return (
@@ -144,7 +150,7 @@ const SmartTable = ({
       {bulkEnabled && <BulkRemovalActions bulk={bulk} message={bulkDeleteMessage}>
         {bulkActions?.(bulk.available, bulk.clearSelection)}
       </BulkRemovalActions>}
-      <CCard className="border-0 shadow-sm"><CCardBody className="p-0 zen-reveal">
+      <CCard className="border-0 shadow-sm"><CCardBody className="p-0">
         <table className={`zen-table${bulkEnabled ? ' zen-table--selectable' : ''}`}>
           <thead>
             <tr>

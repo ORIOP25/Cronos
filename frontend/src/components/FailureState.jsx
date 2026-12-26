@@ -23,24 +23,23 @@ export default function FailureState({
 
   return (
     <section className={`failure-state failure-state--${variant}`} role="alert">
-      <div className="failure-state__icon" aria-hidden="true">!</div>
       <h1>{presentation?.title || 'Algo correu mal'}</h1>
       <p>{presentation?.message || 'Ocorreu um erro inesperado. Tente novamente.'}</p>
       <div className="failure-state__actions">
         {onRetry && (
-          <button type="button" className="btn-zen btn-zen-primary" onClick={onRetry}>
+          <button type="button" className="btn btn-primary" onClick={onRetry}>
             {retryLabel}
           </button>
         )}
         {navigationTo && (
-          <a href={navigationTo} className="btn-zen btn-zen-outline">{navigationLabel}</a>
+          <a href={navigationTo} className="btn btn-outline-secondary">{navigationLabel}</a>
         )}
         {secondaryAction}
       </div>
       {reference && (
         <div className="failure-state__reference">
           <span>Referência para apoio: <code>{reference}</code></span>
-          <button type="button" className="btn-zen-ghost" onClick={() => void copyReference()}>
+          <button type="button" className="btn btn-link" onClick={() => void copyReference()}>
             {copied ? 'Copiada' : 'Copiar referência'}
           </button>
         </div>

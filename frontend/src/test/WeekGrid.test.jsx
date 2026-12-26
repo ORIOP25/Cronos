@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import WeekGrid from '../components/WeekGrid'
 import { buildWeekGridModel } from '../utils/weekGridModel'
+import { getLessonLogStatus } from '../utils/presentation'
 
 const baseSlot = {
   scheduler_lesson_id: 501,
@@ -759,5 +760,49 @@ describe('WeekGrid group lessons', () => {
     expect(within(cell).getByText('10TGPSI + 10MKT · Sala 2')).toBeInTheDocument()
     expect(within(cell).queryByRole('button')).not.toBeInTheDocument()
     expect(within(cell).queryByText(/registad|Registar/i)).not.toBeInTheDocument()
+  })
+})
+
+describe('WeekGrid clean copy and labels (S4)', () => {
+  it.each([
+    ['GIVEN', 'Dada'],
+    ['GAP', 'Falta'],
+    ['SUBSTITUTED', 'Substituída'],
+  ])('renders decided occurrence status %s as plain "%s" without decorative glyphs', (status, expectedLabel) => {
+    render(
+      <WeekGrid
+        slots={[{
+          ...baseSlot,
+          is_past: true,
+          occurrence_status: status,
+          occurrence_decided_at: '2026-04-20T12:00:00Z',
+        }]}
+        isLoading={false}
+        baseTimeslots={[baseSlot.timeslot]}
+        weekStart="2026-04-20"
+      />,
+    )
+
+    expect(screen.getByText(expectedLabel)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/[✓✗↔]/)
+  })
+
+  it('keeps presentation COMPLETED label free of decorative glyphs', () => {
+    expect(getLessonLogStatus('COMPLETED').label).toBe('Concluída')
+  })
+
+  it('uses accented Módulo in the cell tooltip and omits filler loading copy', () => {
+    const { rerender } = render(
+      <WeekGrid slots={[]} isLoading baseTimeslots={[baseSlot.timeslot]} weekStart="2026-04-20" />,
+    )
+    expect(screen.getByText('A carregar o horário')).toBeInTheDocument()
+    expect(screen.queryByText('Estamos a preparar os blocos desta semana.')).not.toBeInTheDocument()
+
+    rerender(
+      <WeekGrid slots={[baseSlot]} isLoading={false} baseTimeslots={[baseSlot.timeslot]} weekStart="2026-04-20" />,
+    )
+    const cell = screen.getByRole('gridcell', { name: /Programação/ })
+    expect(cell).toHaveAttribute('title', expect.stringContaining('Módulo: M1 (25h)'))
+    expect(cell.getAttribute('title')).not.toContain('Modulo:')
   })
 })

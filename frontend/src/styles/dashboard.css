@@ -23,7 +23,7 @@
 .availability-heatmap__legend .is-critical { background: var(--rs-heat-critical-bg); border: 1px solid var(--rs-heat-critical-border); }
 .availability-heatmap__days { display: flex; gap: 8px; max-width: 100%; overflow-x: auto; }
 .availability-heatmap__day { min-width: 96px; flex: 1; }
-.availability-heatmap__day-label { margin-bottom: 6px; color: var(--cronos-ink-muted); font-size: .72rem; font-weight: 700; text-transform: uppercase; }
+.availability-heatmap__day-label { margin-bottom: 6px; color: var(--cronos-ink-muted); font-size: .78rem; font-weight: 700; }
 .availability-heatmap__slot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; padding: 7px 8px; border: 1px solid; border-radius: 4px; font-size: .72rem; }
 @media (max-width: 600px) { .attention-panel__items { grid-template-columns: 1fr; } }
 
@@ -37,9 +37,9 @@
 .dashboard-stack { display: grid; gap: 24px; }
 
 .attention-panel__items { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.attention-item { grid-template-columns: auto 1fr; gap: 4px 12px; padding: 12px 14px; border: 1px solid var(--cronos-border); border-left: 4px solid var(--cronos-border-strong); border-radius: 0; background: var(--cronos-bg); }
-.attention-item[data-tone='danger'] { border-left-color: var(--cronos-danger); }
-.attention-item[data-tone='warning'] { border-left-color: var(--cronos-warning); }
+.attention-item { grid-template-columns: auto 1fr; gap: 4px 12px; padding: 12px 14px; border: 1px solid var(--cronos-border); border-radius: var(--cronos-radius-control); background: var(--cronos-bg); }
+.attention-item[data-tone='danger'] { border-color: color-mix(in srgb, var(--cronos-danger) 40%, transparent); background: color-mix(in srgb, var(--cronos-danger) 6%, var(--cronos-surface)); }
+.attention-item[data-tone='warning'] { border-color: color-mix(in srgb, var(--cronos-warning) 45%, transparent); background: color-mix(in srgb, var(--cronos-warning) 8%, var(--cronos-surface)); }
 .attention-item:hover, .attention-item:focus-visible { border-color: var(--cronos-accent); background: var(--cronos-surface-muted); }
 .attention-item strong { grid-row: span 2; color: var(--cronos-ink); font-size: 1.75rem; line-height: 1; }
 .attention-item[data-tone='danger'] strong { color: var(--cronos-danger); }
@@ -93,7 +93,7 @@
 
 .school-overview__counts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; text-align: center; }
 .school-overview__counts div { display: flex; flex-direction: column; }
-.school-overview__counts dt { order: 2; color: var(--cronos-ink-muted); font-size: .75rem; font-weight: 400; text-transform: uppercase; letter-spacing: .04em; }
+.school-overview__counts dt { order: 2; color: var(--cronos-ink-muted); font-size: .78rem; font-weight: 400; }
 .school-overview__counts dd { order: 1; margin: 0; color: var(--cronos-ink); font: 700 1.6rem/1.2 var(--cronos-font-body); }
 .school-overview__schedule { margin: 12px 0 0; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 .school-overview__warning { margin: 12px 0 0; color: var(--cronos-danger); font-size: var(--cronos-text-small); font-weight: 600; }

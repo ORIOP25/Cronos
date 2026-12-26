@@ -62,9 +62,9 @@ describe('ConfirmationModal', () => {
     expect(screen.getByText('A processar…')).toBeInTheDocument()
   })
 
-  it('anuncia que o pedido continua em processamento após cinco segundos', () => {
+  it('anuncia que o pedido continua em processamento após cinco segundos sem texto redundante imediato', () => {
     render(<ConfirmationModal {...defaultProps} isLoading={true} />)
-    expect(screen.getByText('Aguarde, por favor…')).toBeInTheDocument()
+    expect(screen.queryByText('Aguarde, por favor…')).not.toBeInTheDocument()
 
     act(() => {
       vi.advanceTimersByTime(5000)
@@ -79,5 +79,16 @@ describe('ConfirmationModal', () => {
     render(<ConfirmationModal {...defaultProps} variant="warning" />)
     const confirmButton = screen.getByText('Confirmar')
     expect(confirmButton).toBeInTheDocument()
+  })
+
+  it('mostra o ícone de aviso apenas nas variantes danger e warning', () => {
+    const { rerender } = render(<ConfirmationModal {...defaultProps} variant="danger" />)
+    expect(document.querySelector('.modal-title .text-warning')).toBeInTheDocument()
+
+    rerender(<ConfirmationModal {...defaultProps} variant="warning" />)
+    expect(document.querySelector('.modal-title .text-warning')).toBeInTheDocument()
+
+    rerender(<ConfirmationModal {...defaultProps} variant="primary" />)
+    expect(document.querySelector('.modal-title .text-warning')).not.toBeInTheDocument()
   })
 })

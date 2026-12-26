@@ -6,6 +6,7 @@ describe('WeekNavigator', () => {
   it('shows the week and moves backward, forward, and to today', () => {
     const onChange = vi.fn()
     render(<WeekNavigator value="2026-05-04" onChange={onChange} />)
+    expect(screen.getByRole('group', { name: 'Navegação semanal' })).toBeInTheDocument()
     expect(screen.getByText(/04.*08.*2026/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /semana anterior/i }))
     fireEvent.click(screen.getByRole('button', { name: /próxima semana/i }))

@@ -65,4 +65,17 @@ describe('AvailabilityToolbar', () => {
   it('gives classes only Aulas, Adicionais and Em branco', () => {
     expect(tools({})).toEqual(['Aulas', 'Adicionais', 'Em branco'])
   })
+
+  it('hides the changed-blocks counter when there are zero changes and shows it for positive counts', () => {
+    const { rerender } = render(
+      <AvailabilityToolbar selectedScore={2} onSelect={vi.fn()} changedCount={0} />,
+    )
+    expect(screen.queryByText(/blocos? alterados?/i)).not.toBeInTheDocument()
+
+    rerender(<AvailabilityToolbar selectedScore={2} onSelect={vi.fn()} changedCount={1} />)
+    expect(screen.getByText('1 bloco alterado')).toBeInTheDocument()
+
+    rerender(<AvailabilityToolbar selectedScore={2} onSelect={vi.fn()} changedCount={3} />)
+    expect(screen.getByText('3 blocos alterados')).toBeInTheDocument()
+  })
 })

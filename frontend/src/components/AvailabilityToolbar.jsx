@@ -25,9 +25,11 @@ export default function AvailabilityToolbar({ selectedScore, onSelect, changedCo
           )
         })}
       </div>
-      <div className="availability-toolbar__status" aria-live="polite">
-        {changedCount} {changedCount === 1 ? 'bloco alterado' : 'blocos alterados'}
-      </div>
+      {changedCount > 0 && (
+        <div className="availability-toolbar__status" aria-live="polite">
+          {changedCount} {changedCount === 1 ? 'bloco alterado' : 'blocos alterados'}
+        </div>
+      )}
       {children}
     </div>
   )
