@@ -1618,8 +1618,7 @@ async def test_meeting_group_lesson_does_not_change_the_class_lesson_fingerprint
     assert [row["lesson_id"] for row in after_data["affected_lessons"]] == [class_lesson.id]
     assert len(after_data["affected_group_lessons"]) == 1
     assert after_data["message"] == (
-        f"{class_message} "
-        "A reunião coincide com 1 aula(s) de grupo, que continuam no horário."
+        f"{class_message} A reunião coincide com 1 aula(s) de grupo, que continuam no horário."
     )
 
 
