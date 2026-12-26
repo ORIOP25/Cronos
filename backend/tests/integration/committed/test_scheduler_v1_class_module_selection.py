@@ -18,6 +18,7 @@ from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
 from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
     CurricularDebt,
     CurricularDebtRevision,
     CurricularRequirement,
@@ -33,6 +34,7 @@ from app.scheduler.infrastructure.operations import (
 )
 from app.scheduler.infrastructure.progress import (
     load_executed_minutes,
+    load_late_room,
     load_open_debt,
     load_planning_requirements,
     reconcile_assignment_requirements,
@@ -45,6 +47,7 @@ from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 from app.services import class_service
+from tests._support.db_fixtures import create_teacher_profile
 from tests._support.scheduler_v1 import (
     add_class_sharing_subject,
     add_lesson,
@@ -1531,6 +1534,74 @@ async def test_a_lesson_given_before_the_subject_left_can_be_recorded_later(db_s
     )
     assert executed[second_assignment.id] == {seed.module.id: 50}
     assert [row.required_minutes for row in planning[second_assignment.id]] == [50]
+
+
+async def test_late_lessons_of_a_removed_subject_share_the_hours_of_the_class(db_session):
+    """Two teachers gave the module: together they never pass the hours that the class has."""
+    seed, second_class, second_assignment, _ = await _publish_two_classes(
+        db_session, name="cms_removed_shared"
+    )
+    teacher = await create_teacher_profile(db_session, organization_id=seed.organization.id)
+    owner = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=second_class.id,
+        subject_id=seed.subject.id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(owner)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=owner.id,
+            module_id=seed.module.id,
+            sequence=1,
+            required_minutes=50,
+        )
+    )
+    await db_session.flush()
+
+    async def give(assignment_id: int) -> None:
+        await record_execution(
+            db_session,
+            seed.organization.id,
+            seed.year.id,
+            assignment_id,
+            ExecutionEntry(
+                f"given:{assignment_id}",
+                1,
+                seed.membership.id,
+                "Aula dada.",
+                (ModuleCredit(seed.module.id, 50),),
+                recorded_at=MOMENT,
+            ),
+            planning_relevant=True,
+        )
+        await db_session.commit()
+
+    async def late_room() -> dict[int, dict[int, int]]:
+        both = [second_assignment.id, owner.id]
+        return await load_late_room(db_session, seed.organization.id, both)
+
+    await give(owner.id)
+    await _remove_subject(db_session, seed, second_class.id)
+
+    left = {seed.module.id: 50}
+    assert await late_room() == {second_assignment.id: left, owner.id: left}
+    await give(second_assignment.id)
+    assert await late_room() == {second_assignment.id: {}, owner.id: {}}
+
+
+async def test_a_class_in_another_grade_gives_no_late_room(db_session):
+    seed, second_class, second_assignment, _ = await _publish_two_classes(
+        db_session, name="cms_other_grade"
+    )
+    second_class.grade_level = 11
+    await db_session.commit()
+
+    late = await load_late_room(db_session, seed.organization.id, [second_assignment.id])
+    assert late == {}
 
 
 async def test_removing_a_subject_annuls_its_open_debt_and_the_update_approves(

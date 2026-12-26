@@ -10,7 +10,7 @@ transaction.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Set
+from collections.abc import Collection, Iterable
 
 from sqlalchemy import delete, exists, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from app.scheduler.domain.class_curriculum import replacement_teacher, requireme
 from app.scheduler.infrastructure.class_modules import (
     ClassSubjectKey,
     ClassSubjectModules,
+    keys_without_link,
     load_class_modules,
 )
 from app.scheduler.infrastructure.models import (
@@ -110,7 +111,7 @@ async def sync_curricular_projection(
     every_assignment = [row.id for rows in by_key.values() for row in rows.values()]
     executed = await load_executed_minutes(db, organization_id, every_assignment)
     credited = await load_credited_modules(db, organization_id, every_assignment)
-    removed = await _keys_without_link(db, organization_id, by_key.keys() - class_subjects.keys())
+    removed = await keys_without_link(db, organization_id, by_key.keys() - class_subjects.keys())
     for key, assignments in by_key.items():
         if key in removed and membership_id is not None:
             await annul_removed_subject_debt(db, organization_id, *key, membership_id=membership_id)
@@ -184,20 +185,6 @@ def _move_the_only_assignment(
         (teacher_id,) = assignments
         assignments[owner] = assignments.pop(teacher_id)
         assignments[owner].teacher_id = owner
-
-
-async def _keys_without_link(
-    db: AsyncSession, organization_id: int, keys: Collection[ClassSubjectKey]
-) -> Set[ClassSubjectKey]:
-    """Pairs whose subject left the class. A link of another grade or year still counts."""
-    link = models.ClassSubjectLink
-    rows = await db.execute(
-        select(link.class_id, link.subject_id).where(
-            link.organization_id == organization_id,
-            tuple_(link.class_id, link.subject_id).in_(list(keys)),
-        )
-    )
-    return keys - {(class_id, subject_id) for class_id, subject_id in rows.all()}
 
 
 async def _close_requirements(
