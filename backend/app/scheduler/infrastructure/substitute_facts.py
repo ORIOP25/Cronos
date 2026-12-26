@@ -14,13 +14,15 @@ from dataclasses import dataclass
 from datetime import date, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
+    Period,
     event_dates,
+    normalize_period,
 )
 from app.scheduler.domain.candidate import ClassBuildingDayRule, LunchRule
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
@@ -42,6 +44,7 @@ from app.scheduler.domain.substitution import (
 )
 from app.scheduler.infrastructure.group_lessons import read_group_lessons
 from app.scheduler.infrastructure.models import (
+    LESSON_TEACHER_ID,
     CurricularAssignment,
     SchedulerLessonLogV1,
     SchedulerLessonV1,
@@ -120,6 +123,47 @@ class AssignmentFact:
 
 
 @dataclass(frozen=True)
+class DayLessonFact:
+    period: Period
+    room_building_id: int | None
+
+
+@dataclass(frozen=True)
+class ActiveBlockFact:
+    id: int
+    teacher_id: int
+    class_id: int
+    timeslot_id: int
+    room_id: int
+    source_log_id: int | None
+    start_time: time
+    end_time: time
+    room_building_id: int | None
+
+
+def _lesson_has_active_substitution(organization_id: int):
+    """A lesson replaced by an active substitute block no longer uses its teacher."""
+    return exists(
+        select(1)
+        .select_from(models.OperationalScheduleBlock)
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id
+                == models.OperationalScheduleBlock.organization_id,
+                SchedulerLessonLogV1.id == models.OperationalScheduleBlock.source_v1_lesson_log_id,
+            ),
+        )
+        .where(
+            models.OperationalScheduleBlock.organization_id == organization_id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+        )
+    )
+
+
+@dataclass(frozen=True)
 class SubstituteLesson:
     """The replaced lesson as a value, with the fields the decisions read."""
 
@@ -159,11 +203,14 @@ class LessonFacts:
     """The week, the lesson and the candidates of one substitute lookup."""
 
     item: Mapping
+    school: SchoolFacts
     lesson: SubstituteLesson | None
     class_ids: tuple[int, ...]
     teachers: Mapping[int, TeacherFact]
     subjects: Mapping[int, SubjectFact]
     assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
+    day_lessons: Mapping[int, tuple[DayLessonFact, ...]]
+    active_blocks: tuple[ActiveBlockFact, ...]
     week: SubstituteWeekFacts
 
 
@@ -814,26 +861,112 @@ async def load_lesson_facts(
             CurricularAssignment.id == lesson.assignment_id,
         )
     )
-    lesson_block_rows = (
+    block_rows_for_day = (
         await db.execute(
             select(
+                models.OperationalScheduleBlock.id,
+                models.OperationalScheduleBlock.teacher_id,
+                models.OperationalScheduleBlock.class_id,
                 models.OperationalScheduleBlock.timeslot_id,
                 models.OperationalScheduleBlock.room_id,
                 models.OperationalScheduleBlock.source_v1_lesson_log_id,
-            ).where(
+                models.Timeslot.start_time,
+                models.Timeslot.end_time,
+                models.Room.building_id,
+            )
+            .join(
+                models.Timeslot,
+                and_(
+                    models.Timeslot.organization_id == organization_id,
+                    models.Timeslot.id == models.OperationalScheduleBlock.timeslot_id,
+                ),
+            )
+            .outerjoin(
+                models.Room,
+                and_(
+                    models.Room.organization_id == organization_id,
+                    models.Room.id == models.OperationalScheduleBlock.room_id,
+                ),
+            )
+            .where(
                 models.OperationalScheduleBlock.organization_id == organization_id,
                 models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
                 models.OperationalScheduleBlock.date == lesson.school_date,
             )
+            .order_by(models.OperationalScheduleBlock.id)
         )
     ).all()
+    active_blocks = tuple(
+        ActiveBlockFact(
+            row.id,
+            row.teacher_id,
+            row.class_id,
+            row.timeslot_id,
+            row.room_id,
+            row.source_v1_lesson_log_id,
+            row.start_time,
+            row.end_time,
+            row.building_id,
+        )
+        for row in block_rows_for_day
+    )
     lesson_blocks = tuple(
-        (row.timeslot_id, row.room_id, row.source_v1_lesson_log_id) for row in lesson_block_rows
+        (block.timeslot_id, block.room_id, block.source_log_id) for block in active_blocks
     )
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),
     )
+    day_lesson_rows = (
+        await db.execute(
+            select(
+                LESSON_TEACHER_ID,
+                SchedulerLessonV1.starts_at,
+                SchedulerLessonV1.ends_at,
+                models.Room.building_id,
+            )
+            .join(
+                CurricularAssignment,
+                and_(
+                    CurricularAssignment.organization_id == SchedulerLessonV1.organization_id,
+                    CurricularAssignment.school_year_id == SchedulerLessonV1.school_year_id,
+                    CurricularAssignment.id == SchedulerLessonV1.assignment_id,
+                ),
+            )
+            .outerjoin(
+                models.Room,
+                and_(
+                    models.Room.organization_id == organization_id,
+                    models.Room.id == SchedulerLessonV1.room_id,
+                ),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.school_year_id == year.id,
+                SchedulerLessonV1.version_id == version.id,
+                LESSON_TEACHER_ID.in_(teacher_ids),
+                SchedulerLessonV1.school_date == lesson.school_date,
+                SchedulerLessonV1.id.not_in(withdrawn),
+                ~_lesson_has_active_substitution(organization_id),
+            )
+            .order_by(SchedulerLessonV1.id)
+        )
+    ).all()
+    day_lessons: dict[int, list[DayLessonFact]] = defaultdict(list)
+    for teacher_id, starts_at, ends_at, room_building_id in day_lesson_rows:
+        start_local = starts_at.astimezone(zone)
+        end_local = ends_at.astimezone(zone)
+        day_lessons[teacher_id].append(
+            DayLessonFact(
+                normalize_period(
+                    lesson.school_date,
+                    time(start_local.hour, start_local.minute),
+                    time(end_local.hour, end_local.minute),
+                    year.timezone,
+                ),
+                room_building_id,
+            )
+        )
     substituted_stable_keys = (
         select(SchedulerLessonV1.stable_key)
         .join(
@@ -1031,11 +1164,14 @@ async def load_lesson_facts(
             )
     return LessonFacts(
         item=item,
+        school=school_facts,
         lesson=lesson_value,
         class_ids=class_ids,
         teachers=teacher_facts,
         subjects=subject_facts,
         assignments=assignment_facts,
+        day_lessons={teacher_id: tuple(rows) for teacher_id, rows in day_lessons.items()},
+        active_blocks=active_blocks,
         week=SubstituteWeekFacts(
             group_lessons=tuple(
                 GroupLessonFact(row.teacher_id, row.room_building_id, row.starts_at, row.ends_at)

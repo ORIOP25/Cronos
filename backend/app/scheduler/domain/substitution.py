@@ -17,9 +17,10 @@ from app.scheduler.domain.availability_marks import (
     alternation_week,
     mark_at,
 )
-from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     ClassBuildingDayRule,
+    LunchRule,
     Unavailability,
     building_of_class_on,
 )
@@ -39,6 +40,10 @@ from app.scheduler.domain.room_eligibility import assess_room_eligibility
 from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import SchoolRule, TargetKind
 from app.scheduler.domain.teacher_limits import TeacherWeeks
+from app.scheduler.domain.travel import (
+    teacher_day_lunch_complies,
+    travel_violation_for_placements,
+)
 
 
 @dataclass(frozen=True)
@@ -458,6 +463,126 @@ def school_days(week: SubstituteWeekFacts) -> tuple[date, ...]:
         and day not in week.blocked_dates
         and week.week_start <= day <= week.week_end
     )
+
+
+def class_grid_building(
+    class_building_ids: Mapping[int, int],
+    class_building_days: Sequence[ClassBuildingDayRule],
+    building_has_own_grid: Mapping[int, bool],
+    class_id: int,
+    on_date: date,
+) -> int | None:
+    """Building whose grid a class follows on ``on_date`` (F3-D05, F3-D08, F3-R26).
+
+    A class building day active on the date wins (first by id); a building
+    without its own grid falls back to the class building; no class building
+    gives None.
+    """
+    class_building_id = class_building_ids.get(class_id)
+    if class_building_id is None:
+        return None
+    override = next(
+        (
+            rule.building_id
+            for rule in class_building_days
+            if rule.class_id == class_id
+            and rule.weekday == on_date.weekday()
+            and (rule.valid_from is None or rule.valid_from <= on_date)
+            and (rule.valid_until is None or on_date <= rule.valid_until)
+        ),
+        None,
+    )
+    building_id = override or class_building_id
+    if building_has_own_grid.get(building_id) is False:
+        return class_building_id
+    return building_id
+
+
+@dataclass(frozen=True)
+class _TravelSnapshot:
+    """The slice of a planning snapshot the travel rules read (F3-R20)."""
+
+    travel_minutes: int
+    lunch_rule: LunchRule | None
+    lunch_dispensed_teacher_ids: frozenset[int] = frozenset()
+    teacher_lunch_days: frozenset[tuple[int, date]] = frozenset()
+    own_lunch: tuple[tuple[int, int], ...] = ()
+
+    def teacher_lunch_intervals(
+        self, teacher_id: int, school_date: date
+    ) -> tuple[tuple[int, int], ...]:
+        return self.own_lunch
+
+
+def travel_exclusions(
+    lesson: LessonFact,
+    teacher: TeacherFact,
+    *,
+    timezone_name: str,
+    travel_minutes: int,
+    lunch_rule: LunchRule | None,
+    lunch_start: time | None,
+    published_placements: Sequence[tuple[Period, int | None]],
+    group_placements: Sequence[tuple[Period, int | None]],
+    block_placements: Sequence[tuple[Period, int | None]],
+    proposed_building_id: int | None,
+) -> list[dict]:
+    """Exclude a substitute whose day with this lesson breaks the travel rule (F3-R20)."""
+    school_date = lesson.school_date
+    proposed_period = normalize_period(
+        school_date,
+        lesson.start_local,
+        lesson.end_local,
+        timezone_name,
+        building_id=proposed_building_id,
+    )
+    if any(period.overlaps(proposed_period) for period, _building_id in block_placements):
+        return [
+            exclusion(
+                "operational_conflict",
+                "Candidato em conflito com uma substituição já planeada.",
+                "availability",
+            )
+        ]
+    placements = [
+        *published_placements,
+        *group_placements,
+        *block_placements,
+        (proposed_period, proposed_building_id),
+    ]
+    distinct_buildings = {
+        building_id for _period, building_id in placements if building_id is not None
+    }
+    if len(distinct_buildings) <= 1:
+        return []
+    own_lunch: tuple[tuple[int, int], ...] = ()
+    lunch_days: frozenset[tuple[int, date]] = frozenset()
+    if lunch_rule is not None and lunch_start is not None:
+        start_minutes = lunch_start.hour * 60 + lunch_start.minute
+        end_minutes = start_minutes + lunch_rule.minimum_minutes
+        if end_minutes <= 24 * 60:
+            own_lunch = ((start_minutes, end_minutes),)
+            lunch_days = frozenset({(teacher.id, school_date)})
+    snapshot = _TravelSnapshot(
+        travel_minutes=travel_minutes,
+        lunch_rule=lunch_rule,
+        lunch_dispensed_teacher_ids=(
+            frozenset() if teacher.lunch_required else frozenset({teacher.id})
+        ),
+        teacher_lunch_days=lunch_days,
+        own_lunch=own_lunch,
+    )
+    if travel_violation_for_placements(snapshot, placements) is None and teacher_day_lunch_complies(
+        snapshot, teacher.id, school_date, placements
+    ):
+        return []
+    return [
+        exclusion(
+            "travel",
+            "O candidato não tem tempo para viajar entre edifícios.",
+            "travel",
+        )
+    ]
 
 
 def common_lesson_minutes(week: SubstituteWeekFacts, lesson: LessonFact) -> int:

@@ -7,6 +7,7 @@ from datetime import date, time, timedelta
 import pytest
 
 from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import ClassBuildingDayRule
 from app.scheduler.domain.role_capacity import TeacherMeeting
 from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
@@ -19,6 +20,7 @@ from app.scheduler.domain.substitution import (
     TeacherFact,
     WeekGridBlock,
     availability_exclusions,
+    class_grid_building,
     exclusion,
     is_activity,
     pick_substitute_room,
@@ -28,6 +30,7 @@ from app.scheduler.domain.substitution import (
     substitute_room_request,
     teacher_limit_exclusions,
     teacher_week_meetings,
+    travel_exclusions,
 )
 from app.scheduler.infrastructure.occurrences import _role_rule_effects, _teacher_limit_school_rules
 from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
@@ -399,6 +402,73 @@ def test_a_teacher_without_a_submitted_availability_is_free() -> None:
         )
         == []
     )
+
+
+def test_class_grid_building_prefers_the_active_day_rule_first_by_id() -> None:
+    rules = (
+        ClassBuildingDayRule(10, MONDAY.weekday(), 2, None, None),
+        ClassBuildingDayRule(10, MONDAY.weekday(), 3, None, None),
+    )
+
+    resolved = class_grid_building(
+        {10: 1}, rules, {1: True, 2: True, 3: True}, 10, MONDAY
+    )
+
+    assert resolved == 2
+
+
+def test_class_grid_building_falls_back_when_the_building_has_no_grid() -> None:
+    rules = (ClassBuildingDayRule(10, MONDAY.weekday(), 2, None, None),)
+
+    resolved = class_grid_building({10: 1}, rules, {1: True, 2: False}, 10, MONDAY)
+
+    assert resolved == 1
+
+
+def test_class_grid_building_is_none_without_a_class_building() -> None:
+    assert class_grid_building({}, (), {}, 10, MONDAY) is None
+
+
+def test_travel_excludes_a_short_switch_between_buildings() -> None:
+    earlier = normalize_period(MONDAY, time(9), time(10), TZ)
+
+    excluded = travel_exclusions(
+        _lesson(MONDAY, time(10), time(11)),
+        TeacherFact(TEACHER, False, None),
+        timezone_name=TZ,
+        travel_minutes=30,
+        lunch_rule=None,
+        lunch_start=None,
+        published_placements=[(earlier, 1)],
+        group_placements=(),
+        block_placements=(),
+        proposed_building_id=2,
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("travel", "O candidato não tem tempo para viajar entre edifícios.")
+    ]
+
+
+def test_travel_reports_an_overlapping_active_block_as_operational_conflict() -> None:
+    block = normalize_period(MONDAY, time(10), time(11), TZ)
+
+    excluded = travel_exclusions(
+        _lesson(MONDAY, time(10), time(11)),
+        TeacherFact(TEACHER, False, None),
+        timezone_name=TZ,
+        travel_minutes=30,
+        lunch_rule=None,
+        lunch_start=None,
+        published_placements=(),
+        group_placements=(),
+        block_placements=[(block, 1)],
+        proposed_building_id=1,
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("operational_conflict", "Candidato em conflito com uma substituição já planeada.")
+    ]
 
 
 def test_the_teachers_own_lunch_excludes_an_overlapping_lesson() -> None:
