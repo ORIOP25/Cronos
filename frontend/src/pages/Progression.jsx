@@ -16,7 +16,7 @@ import {
   CTabs,
 } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
-import { cilChartLine, cilPeople } from '@coreui/icons'
+import { cilChartLine, cilChevronBottom, cilChevronTop, cilPeople } from '@coreui/icons'
 import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
 import StatePanel from '../components/StatePanel'
@@ -99,11 +99,11 @@ function RiskBadge({ status }) {
 function CauseList({ causes }) {
   if (!causes?.length) return null
   return (
-    <div className="d-flex flex-wrap gap-1 mt-1">
+    <ul className="list-unstyled small text-muted mb-0 mt-1">
       {causes.map((cause) => (
-        <CBadge key={cause} color="secondary">{CAUSE_LABELS[cause] ?? cause}</CBadge>
+        <li key={cause}>{CAUSE_LABELS[cause] ?? cause}</li>
       ))}
-    </div>
+    </ul>
   )
 }
 
@@ -126,6 +126,7 @@ function AuthorizeAction({ classItem, isAuthorizing, onAuthorize }) {
     <CButton
       color="primary"
       variant="outline"
+      size="sm"
       data-testid={`authorize-class-${classItem.class_id}`}
       disabled={isAuthorizing}
       onClick={() => onAuthorize(classItem.class_id)}
@@ -203,12 +204,13 @@ function ClassTable({ classes, expandedClassId, onToggle, isAuthorizing, onAutho
                 <CTableDataCell>
                   <CButton
                     color="link"
-                    className="px-0 fw-semibold text-start"
+                    className="px-0 fw-semibold text-start d-inline-flex align-items-center gap-1"
                     aria-expanded={isExpanded}
                     aria-controls={detailId}
                     data-testid={`expand-class-${classItem.class_id}`}
                     onClick={() => onToggle(classItem.class_id)}
                   >
+                    <CIcon icon={isExpanded ? cilChevronTop : cilChevronBottom} size="sm" aria-hidden="true" />
                     {classItem.class_name}
                   </CButton>
                   <CauseList causes={classItem.risk_causes} />
@@ -316,7 +318,7 @@ function TeacherList({ teachers }) {
                 teacher.required_weekly_hours == null && teacher.remaining_minutes > 0,
               )}
               {teacher.above_35_hours && (
-                <> <CBadge color="info">Acima de 35 h/sem</CBadge></>
+                <> <CBadge color="info">Acima de {(teacher.week_limit_hours ?? 35).toLocaleString('pt-PT')} h/sem</CBadge></>
               )}
             </CTableDataCell>
             <CTableDataCell className="text-end">{teacher.class_ids?.length ?? 0}</CTableDataCell>
@@ -368,11 +370,7 @@ function Progression() {
     return (
       <div>
         {header}
-        <StatePanel
-          state="loading"
-          title="A carregar a progressão"
-          description="A calcular as horas e o risco de cada turma."
-        />
+        <StatePanel state="loading" title="A carregar a progressão" />
       </div>
     )
   }
@@ -423,7 +421,7 @@ function Progression() {
             Professores
           </CTab>
         </CTabList>
-        <CCard className="border-0 shadow-sm">
+        <CCard>
           <CCardBody>
             {data?.school_year_id == null ? (
               <StatePanel state="empty" title="Não há um ano letivo ativo." />

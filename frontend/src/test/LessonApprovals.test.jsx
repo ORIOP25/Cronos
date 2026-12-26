@@ -1,4 +1,6 @@
+import { act } from 'react'
 import { fireEvent, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LessonApprovals from '../pages/LessonApprovals'
@@ -8,6 +10,7 @@ const hooks = vi.hoisted(() => ({
   member: vi.fn(),
   approvals: vi.fn(),
   decide: vi.fn(),
+  decidePending: false,
   toastSuccess: vi.fn(),
 }))
 
@@ -17,7 +20,7 @@ vi.mock('../features/members/data', () => ({ useCurrentMember: () => ({ data: ho
 
 vi.mock('../features/operations/data', () => ({
   useLessonApprovals: () => hooks.approvals(),
-  useDecideLessonApprovals: () => ({ mutateAsync: hooks.decide, isPending: false }),
+  useDecideLessonApprovals: () => ({ mutateAsync: hooks.decide, isPending: hooks.decidePending }),
 }))
 
 const pendingLessons = [
@@ -70,6 +73,7 @@ describe('LessonApprovals', () => {
     hooks.member.mockReset().mockReturnValue({ lesson_logs_enabled: true, lesson_approval_enabled: true })
     hooks.approvals.mockReset().mockReturnValue({ data: pendingLessons, isLoading: false, isError: false })
     hooks.decide.mockReset().mockResolvedValue({ decided: 2 })
+    hooks.decidePending = false
     hooks.toastSuccess.mockReset()
   })
 
@@ -80,7 +84,7 @@ describe('LessonApprovals', () => {
     hooks.member.mockReturnValue(member)
     renderWithRouter(<LessonApprovals />)
 
-    expect(screen.getByText('A aprovação de aulas está desligada nesta escola, por isso não há aulas para aprovar.')).toBeInTheDocument()
+    expect(screen.getByText('A aprovação de aulas está desativada nesta escola.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Abrir a configuração' })).toHaveAttribute('href', '/config')
     expect(screen.queryByRole('button', { name: /Ana/ })).not.toBeInTheDocument()
   })
@@ -97,7 +101,8 @@ describe('LessonApprovals', () => {
     renderWithRouter(<LessonApprovals />)
 
     await user.click(screen.getByRole('button', { name: 'Aprovar todas', exact: true }))
-    await user.click(screen.getByRole('button', { name: 'Sim, aprovar todas', exact: true }))
+    const dialog = screen.getByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Aprovar todas', exact: true }))
 
     expect(hooks.decide).toHaveBeenCalledTimes(1)
     expect(hooks.decide).toHaveBeenCalledWith({
@@ -202,6 +207,8 @@ describe('LessonApprovals', () => {
   it('shows the selected teacher lessons with their time, classes, subject and summary', () => {
     renderWithRouter(<LessonApprovals />)
     const table = screen.getByRole('table', { name: 'Aulas a aguardar aprovação' })
+    expect(table).toHaveClass('zen-table')
+    expect(screen.getByRole('heading', { level: 2, name: 'Ana' })).toBeInTheDocument()
 
     expect(within(table).getByRole('columnheader', { name: 'Data' })).toBeInTheDocument()
     expect(within(table).getByRole('columnheader', { name: 'Hora' })).toBeInTheDocument()
@@ -245,5 +252,35 @@ describe('LessonApprovals', () => {
         items: [{ kind: 'lesson', id: 12 }],
       })
     })
+  })
+
+  it('keeps the approve-all confirmation modal open until the decision finishes', async () => {
+    let resolveDecision
+    hooks.decide.mockImplementationOnce(() => new Promise((resolve) => { resolveDecision = resolve }))
+    const user = userEvent.setup()
+    renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Aprovar todas', exact: true }))
+    const dialog = screen.getByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Aprovar todas', exact: true }))
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await act(async () => { resolveDecision({ decided: 2 }) })
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('names the rejection modal via aria-labelledby and hides the close button while deciding', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderWithRouter(<LessonApprovals />)
+
+    await user.click(screen.getByRole('button', { name: 'Rejeitar aula de 19/10/2026 09:00' }))
+    const dialog = screen.getByRole('dialog', { name: 'Rejeitar aula' })
+    expect(dialog).toHaveAttribute('aria-labelledby')
+
+    hooks.decidePending = true
+    rerender(<MemoryRouter><LessonApprovals /></MemoryRouter>)
+    const updatedDialog = screen.getByRole('dialog', { name: 'Rejeitar aula' })
+    expect(updatedDialog.querySelector('.btn-close')).toBeNull()
+    expect(within(updatedDialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
   })
 })

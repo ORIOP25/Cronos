@@ -10,7 +10,7 @@ import {
   CModalBody, CModalFooter, CButtonGroup, CFormCheck,
 } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
-import { cilWarning, cilCheckCircle, cilBan, cilClock } from '@coreui/icons'
+import { cilWarning, cilCheckCircle, cilBan, cilClock, cilChevronTop, cilChevronBottom } from '@coreui/icons'
 import {
   useOccurrences, useDebts, useUpdateOccurrence, useCancelOccurrence,
   useSubstituteRecommendations, useSubstituteDiagnostics,
@@ -358,7 +358,7 @@ const EditOccurrenceModal = ({
     >
       <CModalHeader closeButton={!isSaving}>
         <CModalTitle id={titleId}>
-          {confirmingRevert ? revertCopy.title : `Decisão Operacional — ${formatDate(occurrence.date)}`}
+          {confirmingRevert ? revertCopy.title : `Decisão operacional — ${formatDate(occurrence.date)}`}
         </CModalTitle>
       </CModalHeader>
       <CModalBody>
@@ -467,7 +467,7 @@ const EditOccurrenceModal = ({
                         value={selectedRecommendation}
                         onChange={(e) => setSelectedRecommendation(e.target.value)}
                       >
-                        <option value="">— Selecionar candidato —</option>
+                        <option value="">Selecionar candidato</option>
                         {displayedRecommendations.map(rec => (
                           <option
                             key={`${rec.teacher_id}-${rec.subject_id}`}
@@ -556,7 +556,7 @@ const DebtsPanel = ({ classId }) => {
   if (!debtData || debtData.total_gaps === 0) {
     return (
       <FeedbackBanner tone="success">
-        Sem dívidas de horas registadas. Todas as aulas estão em dia!
+        Sem dívidas de horas registadas. Todas as aulas estão em dia.
       </FeedbackBanner>
     )
   }
@@ -565,15 +565,17 @@ const DebtsPanel = ({ classId }) => {
     <>
       <CRow className="mb-3 g-3">
         <CCol sm={6} md={4}>
-          <div className="p-3 bg-danger bg-opacity-10 border border-danger rounded text-center">
-            <div className="fs-2 fw-bold text-danger">{debtData.total_gaps}</div>
-            <div className="text-muted small">Furos acumulados</div>
+          <div className="debt-summary-card">
+            <div className="debt-summary-card__value">{debtData.total_gaps}</div>
+            <div className="debt-summary-card__label">Furos acumulados</div>
           </div>
         </CCol>
         <CCol sm={6} md={4}>
-          <div className="p-3 bg-warning bg-opacity-10 border border-warning rounded text-center">
-            <div className="fs-2 fw-bold text-warning">{formatDurationHours(debtData.total_hours_owed)}</div>
-            <div className="text-muted small">Horas em dívida</div>
+          <div className="debt-summary-card">
+            <div className="debt-summary-card__value debt-summary-card__value--danger">
+              {formatDurationHours(debtData.total_hours_owed)}
+            </div>
+            <div className="debt-summary-card__label">Horas em dívida</div>
           </div>
         </CCol>
       </CRow>
@@ -600,7 +602,7 @@ const DebtsPanel = ({ classId }) => {
             <CTableHeaderCell>Disciplina</CTableHeaderCell>
             <CTableHeaderCell>Professor</CTableHeaderCell>
             <CTableHeaderCell className="text-center">Furos</CTableHeaderCell>
-            <CTableHeaderCell className="text-end">Horas em Dívida</CTableHeaderCell>
+            <CTableHeaderCell className="text-end">Horas em dívida</CTableHeaderCell>
           </CTableRow>
         </CTableHead>
         <CTableBody>
@@ -609,9 +611,7 @@ const DebtsPanel = ({ classId }) => {
               <CTableDataCell className="fw-semibold">{item.class_name}</CTableDataCell>
               <CTableDataCell>{item.subject_name}</CTableDataCell>
               <CTableDataCell className="text-muted">{item.teacher_name ?? '—'}</CTableDataCell>
-              <CTableDataCell className="text-center">
-                <CBadge color="danger">{item.gap_occurrences}</CBadge>
-              </CTableDataCell>
+              <CTableDataCell className="text-center">{item.gap_occurrences}</CTableDataCell>
               <CTableDataCell className="text-end fw-bold text-danger">
                 {formatDurationHours(item.hours_owed)}
               </CTableDataCell>
@@ -640,6 +640,7 @@ const OccurrenceHistoryCards = ({
   onRevert,
   onClassDecision,
   isDeciding,
+  showState = true,
 }) => (
   <div className="occurrence-history__cards">
     {occurrences.map((occ) => {
@@ -672,10 +673,12 @@ const OccurrenceHistoryCards = ({
                 </div>
               )}
             </div>
-            <CBadge color={OPERATIONAL_STATE_COLORS[operationalState] ?? 'secondary'}>
-              <CIcon icon={OPERATIONAL_STATE_ICONS[operationalState] ?? cilClock} className="me-1" />
-              {OPERATIONAL_STATE_LABELS[operationalState] ?? operationalState}
-            </CBadge>
+            {showState && (
+              <CBadge color={OPERATIONAL_STATE_COLORS[operationalState] ?? 'secondary'}>
+                <CIcon icon={OPERATIONAL_STATE_ICONS[operationalState] ?? cilClock} className="me-1" />
+                {OPERATIONAL_STATE_LABELS[operationalState] ?? operationalState}
+              </CBadge>
+            )}
           </div>
           <div className="small text-muted mt-2">
             Docente efetivo: <span className="fw-semibold text-body">{executionSummary}</span>
@@ -925,6 +928,7 @@ const OccurrencesPanel = ({
   }
 
   const rowRevertCopy = getRevertConfirmationCopy(revertConfirmation)
+  const showStateColumn = mode !== 'pending'
 
   return (
     <>
@@ -981,10 +985,10 @@ const OccurrencesPanel = ({
             <CTableHeaderCell>Data/Hora</CTableHeaderCell>
             <CTableHeaderCell>Turma</CTableHeaderCell>
             <CTableHeaderCell>Disciplina</CTableHeaderCell>
-            <CTableHeaderCell>Estado</CTableHeaderCell>
+            {showStateColumn && <CTableHeaderCell>Estado</CTableHeaderCell>}
             <CTableHeaderCell>Sumário</CTableHeaderCell>
-            <CTableHeaderCell>Docente Previsto</CTableHeaderCell>
-            <CTableHeaderCell>Docente Efetivo</CTableHeaderCell>
+            <CTableHeaderCell>Docente previsto</CTableHeaderCell>
+            <CTableHeaderCell>Docente efetivo</CTableHeaderCell>
             <CTableHeaderCell className="text-end">Ações</CTableHeaderCell>
           </CTableRow>
         </CTableHead>
@@ -1004,7 +1008,7 @@ const OccurrencesPanel = ({
             const isDecided = ['DECIDED_GIVEN', 'DECIDED_GAP', 'DECIDED_SUBSTITUTED'].includes(operationalState)
             const isRevokedV1 = operationalState === 'REVOKED' && occ.creation_source === 'scheduler_v1'
             const isExpanded = expandedId === occ.id
-            const hasDetail = occ.lesson_log_summary || occ.lesson_log_notes
+            const hasDetail = Boolean(occ.lesson_log_summary || occ.lesson_log_notes)
             return (
             <React.Fragment key={occ.id}>
             <CTableRow
@@ -1012,6 +1016,7 @@ const OccurrencesPanel = ({
               onClick={() => hasDetail && setExpandedId(isExpanded ? null : occ.id)}
               role={hasDetail ? 'button' : undefined}
               tabIndex={hasDetail ? 0 : undefined}
+              aria-expanded={hasDetail ? isExpanded : undefined}
               onKeyDown={(e) => { if (hasDetail && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setExpandedId(isExpanded ? null : occ.id) }}}
             >
               <CTableDataCell className="fw-semibold">
@@ -1028,17 +1033,24 @@ const OccurrencesPanel = ({
                 ) : classLabel}
               </CTableDataCell>
               <CTableDataCell>{subjectLabel}</CTableDataCell>
-              <CTableDataCell>
-                <CBadge color={OPERATIONAL_STATE_COLORS[operationalState] ?? 'secondary'}>
-                  <CIcon icon={OPERATIONAL_STATE_ICONS[operationalState] ?? cilClock} className="me-1" />
-                  {OPERATIONAL_STATE_LABELS[operationalState] ?? operationalState}
-                </CBadge>
-              </CTableDataCell>
+              {showStateColumn && (
+                <CTableDataCell>
+                  <CBadge color={OPERATIONAL_STATE_COLORS[operationalState] ?? 'secondary'}>
+                    <CIcon icon={OPERATIONAL_STATE_ICONS[operationalState] ?? cilClock} className="me-1" />
+                    {OPERATIONAL_STATE_LABELS[operationalState] ?? operationalState}
+                  </CBadge>
+                </CTableDataCell>
+              )}
               <CTableDataCell>
                 <small className={`text-muted ${hasDetail ? 'text-decoration-underline' : ''}`}>
                   {summaryPreview}
                   {hasDetail && (
-                    <span className="ms-1">{isExpanded ? '▲' : '▼'}</span>
+                    <CIcon
+                      icon={isExpanded ? cilChevronTop : cilChevronBottom}
+                      size="sm"
+                      className="ms-1"
+                      aria-hidden="true"
+                    />
                   )}
                 </small>
               </CTableDataCell>
@@ -1071,8 +1083,8 @@ const OccurrencesPanel = ({
             </CTableRow>
             {isExpanded && (
               <CTableRow key={`${occ.id}-detail`} className="bg-light">
-                <CTableDataCell colSpan={8} className="py-3">
-                  <div style={{ fontSize: '0.85rem' }}>
+                <CTableDataCell colSpan={showStateColumn ? 8 : 7} className="py-3">
+                  <div className="small">
                     {occ.lesson_log_summary && (
                       <div className="mb-2">
                         <strong>Sumário completo:</strong>
@@ -1129,6 +1141,7 @@ const OccurrencesPanel = ({
           onRevert={handleRevert}
           onClassDecision={decideClass}
           isDeciding={updateMutation.isPending}
+          showState={showStateColumn}
         />
         )}
         </div>
@@ -1195,30 +1208,34 @@ const Occurrences = ({
                 value={classFilter}
                 onChange={(e) => updateSearchParam('class_id', e.target.value)}
               >
-                <option value="">— Todas as turmas —</option>
+                <option value="">Todas as turmas</option>
                 {[...classes].sort((a, b) => a.name.localeCompare(b.name)).map(c => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </CFormSelect>
             </CCol>
-            <CCol md={3}>
-              <CFormLabel htmlFor="dateFromFilter">De</CFormLabel>
-              <PortugueseDateInput
-                id="dateFromFilter"
-                value={dateFrom}
-                onChange={(value) => updateSearchParam('date_from', value)}
-              />
-            </CCol>
-            <CCol md={3}>
-              <CFormLabel htmlFor="dateToFilter">Até</CFormLabel>
-              <PortugueseDateInput
-                id="dateToFilter"
-                value={dateTo}
-                onChange={(value) => updateSearchParam('date_to', value)}
-              />
-            </CCol>
+            {activeTab !== 'debts' && (
+              <>
+                <CCol md={3}>
+                  <CFormLabel htmlFor="dateFromFilter">De</CFormLabel>
+                  <PortugueseDateInput
+                    id="dateFromFilter"
+                    value={dateFrom}
+                    onChange={(value) => updateSearchParam('date_from', value)}
+                  />
+                </CCol>
+                <CCol md={3}>
+                  <CFormLabel htmlFor="dateToFilter">Até</CFormLabel>
+                  <PortugueseDateInput
+                    id="dateToFilter"
+                    value={dateTo}
+                    onChange={(value) => updateSearchParam('date_to', value)}
+                  />
+                </CCol>
+              </>
+            )}
           </CRow>
-          {invalidDateRange && (
+          {activeTab !== 'debts' && invalidDateRange && (
             <div className="mt-3">
               <FeedbackBanner tone="danger">
                 A data “De” tem de ser anterior ou igual à data “Até”.
@@ -1232,7 +1249,7 @@ const Occurrences = ({
         <CTabList variant="underline-border" className="mb-3">
           <CTab itemKey="occurrences">
             <CIcon icon={cilClock} className="me-1" />
-            Decisões Pendentes
+            Decisões pendentes
           </CTab>
           <CTab itemKey="historical">
             <CIcon icon={cilCheckCircle} className="me-1" />
@@ -1240,11 +1257,11 @@ const Occurrences = ({
           </CTab>
           <CTab itemKey="debts">
             <CIcon icon={cilWarning} className="me-1" />
-            Dívidas de Horas
+            Dívidas de horas
           </CTab>
         </CTabList>
 
-        <CCard className="border-0 shadow-sm">
+        <CCard>
           <CCardBody>
             {activeTab === 'debts' ? (
               <DebtsPanel classId={classFilter} readOnly={readOnly} />

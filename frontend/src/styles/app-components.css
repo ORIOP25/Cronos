@@ -151,6 +151,11 @@
 
 .member-action-tooltip { display: inline-flex; }
 .cursor-pointer { cursor: pointer; }
+.lesson-log-meta { background: var(--cronos-surface-muted); }
+.debt-summary-card { padding: 16px; border: 1px solid var(--cronos-border); border-radius: var(--cronos-radius-panel); background: var(--cronos-surface); text-align: center; }
+.debt-summary-card__value { font-size: 1.75rem; font-weight: 700; line-height: 1.2; color: var(--cronos-ink); }
+.debt-summary-card__value--danger { color: var(--cronos-danger); }
+.debt-summary-card__label { margin-top: 4px; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 
 /* Shared application controls; marketing keeps its own scale. */
 :where(.app-main, .modal, .guided-form-shell) {
