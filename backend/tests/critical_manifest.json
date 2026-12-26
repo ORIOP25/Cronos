@@ -9,6 +9,7 @@
         "tests/unit/test_scheduler_candidate_contracts.py",
         "tests/unit/test_scheduler_school_rules_v1.py",
         "tests/unit/test_scheduler_day_swap_v1.py",
+        "tests/unit/test_substitution_v1.py",
         "tests/unit/test_scheduler_class_hours_validation_v1.py",
         "tests/unit/test_scheduler_blocks_v1.py",
         "tests/unit/test_scheduler_subject_rules_v1.py",
@@ -81,6 +82,7 @@
       "app/scheduler/domain/demand.py",
       "app/scheduler/domain/lesson_time.py",
       "app/scheduler/domain/projection.py",
+      "app/scheduler/domain/substitution.py",
       "app/scheduler/infrastructure/task_dispatcher.py",
       "app/services/privacy_maintenance_service.py",
       "app/services/session_bootstrap_service.py"
