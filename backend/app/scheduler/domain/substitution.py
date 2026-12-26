@@ -7,7 +7,7 @@ translates the school rules. These functions only decide with values.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
@@ -25,6 +25,11 @@ from app.scheduler.domain.candidate import (
     building_of_class_on,
 )
 from app.scheduler.domain.home_rooms import room_choice_rank
+from app.scheduler.domain.projection import (
+    FutureLesson,
+    ModuleRequirement,
+    project_module_slices,
+)
 from app.scheduler.domain.role_capacity import (
     ProtectedRoleSlot,
     TeacherMeeting,
@@ -70,6 +75,12 @@ class SubjectFact:
     room_type_id: int
     is_technological: bool
     requires_computers: bool
+
+
+@dataclass(frozen=True)
+class AssignmentFact:
+    id: int
+    class_id: int
 
 
 @dataclass(frozen=True)
@@ -583,6 +594,152 @@ def travel_exclusions(
             "travel",
         )
     ]
+
+
+def lesson_module_ids(
+    modules: Sequence[ModuleRequirement],
+    completed_minutes: Mapping[int, int],
+    lesson: FutureLesson,
+    earlier: Sequence[FutureLesson],
+) -> tuple[int, ...]:
+    """Modules a substitute lesson gives, after executed and earlier published credit."""
+    try:
+        slices = project_module_slices(
+            modules,
+            completed_minutes=completed_minutes,
+            lessons=(*earlier, lesson),
+            require_complete=False,
+        )
+    except ValueError:
+        return ()
+    return tuple(row.module_id for row in slices if row.lesson_id == lesson.lesson_id)
+
+
+def next_residual_is_joint(
+    modules: Sequence[ModuleRequirement],
+    completed_minutes: Mapping[int, int],
+    joint_module_ids: Set[int],
+) -> bool:
+    """True when the next module with missing minutes of this assignment is joint."""
+    target = next(
+        (
+            module.module_id
+            for module in modules
+            if completed_minutes.get(module.module_id, 0) < module.required_minutes
+        ),
+        None,
+    )
+    return target is not None and target in joint_module_ids
+
+
+def joint_residual_minutes(
+    assignment_ids: Sequence[int],
+    modules_by_assignment: Mapping[int, Sequence[ModuleRequirement]],
+    completed_by_assignment: Mapping[int, Mapping[int, int]],
+    joint_module_ids: Set[int],
+) -> int:
+    """Joint residual of the group: requirement minus the joint progress (J14).
+
+    Only the assignments of the substitute teacher count, one per member class.
+    """
+    if not assignment_ids:
+        return 0
+    required: dict[int, int] = {}
+    for assignment_id in assignment_ids:
+        for module in modules_by_assignment.get(assignment_id, ()):
+            if module.module_id in joint_module_ids:
+                required.setdefault(module.module_id, module.required_minutes)
+    progress = {
+        module_id: max(
+            (
+                completed_by_assignment.get(assignment_id, {}).get(module_id, 0)
+                for assignment_id in assignment_ids
+            ),
+            default=0,
+        )
+        for module_id in joint_module_ids
+    }
+    return sum(
+        max(0, required.get(module_id, 0) - progress.get(module_id, 0))
+        for module_id in joint_module_ids
+    )
+
+
+def subject_rule_exclusions(
+    translated: SchoolRuleSet | None,
+    week: SubstituteWeekFacts,
+    lesson: LessonFact,
+    *,
+    stable_key: str,
+    subject_id: int,
+    assignments: Sequence[AssignmentFact],
+    modules_by_assignment: Mapping[int, Sequence[ModuleRequirement]],
+    completed_by_assignment: Mapping[int, Mapping[int, int]],
+    earlier_lessons: Mapping[int, Sequence[FutureLesson]],
+    lesson_future: FutureLesson,
+) -> list[dict]:
+    """A substitute neither teaches a held module nor breaks a simultaneous limit."""
+    if translated is None or not assignments:
+        return []
+    if translated.module_holds:
+        for assignment in assignments:
+            modules = modules_by_assignment.get(assignment.id, ())
+            if not modules:
+                continue
+            holds = [
+                hold
+                for hold in translated.module_holds
+                if hold.assignment_id == assignment.id and lesson.school_date in hold.days
+            ]
+            if not holds:
+                continue
+            module_ids = lesson_module_ids(
+                modules,
+                completed_by_assignment.get(assignment.id, {}),
+                lesson_future,
+                earlier_lessons.get(assignment.id, ()),
+            )
+            if any(hold.module_id in module_ids for hold in holds):
+                return [
+                    exclusion(
+                        "school_rule",
+                        "Uma regra da escola não permite dar este módulo neste dia.",
+                        "availability",
+                    )
+                ]
+    start_minute = lesson.start_local.hour * 60 + lesson.start_local.minute
+    end_minute = lesson.end_local.hour * 60 + lesson.end_local.minute
+    for limit in translated.simultaneous_limits:
+        if not limit.assignment_ids:
+            continue
+        # MAX_SIMULTANEOUS reaches every assignment of the subject in the
+        # organization, and a joint lesson counts once in the week map.
+        intervals = [
+            (start, end)
+            for row_key, start, end in week.subject_intervals_by_day.get(
+                (subject_id, lesson.school_date), ()
+            )
+            if row_key != stable_key
+        ]
+        overlapping = [
+            (start, end) for start, end in intervals if start < end_minute and start_minute < end
+        ]
+        points = {
+            start_minute,
+            *(start for start, _end in overlapping if start > start_minute),
+        }
+        for point in sorted(points):
+            count = 1 + sum(1 for start, end in overlapping if start <= point < end)
+            if count > limit.maximum:
+                return [
+                    exclusion(
+                        "school_rule",
+                        "Uma regra da escola limita o número de professores desta "
+                        "disciplina em simultâneo.",
+                        "availability",
+                    )
+                ]
+    return []
 
 
 def common_lesson_minutes(week: SubstituteWeekFacts, lesson: LessonFact) -> int:

@@ -54,10 +54,14 @@ from app.scheduler.domain.substitution import (
     common_lesson_minutes,
     exclusion,
     is_activity,
+    joint_residual_minutes,
+    lesson_module_ids,
+    next_residual_is_joint,
     pick_substitute_room,
     role_meeting_exclusions,
     school_days,
     school_rule_exclusions,
+    subject_rule_exclusions,
     substitute_room_request,
     teacher_limit_exclusions,
     travel_exclusions,
@@ -110,6 +114,7 @@ from app.scheduler.infrastructure.rule_translation import (
 from app.scheduler.infrastructure.substitute_facts import (
     LessonFacts,
     load_class_candidates,
+    load_earlier_lessons,
     load_lesson_facts,
     load_school_facts,
 )
@@ -1447,14 +1452,17 @@ async def _lesson_module_ids(
     return tuple(row.module_id for row in slices if row.lesson_id == lesson.id)
 
 
-async def _subject_rule_exclusions(
-    db: AsyncSession,
-    organization_id: int,
+def _subject_rule_exclusions(
     week_context: SubstituteWeekFacts,
     teacher: TeacherFact,
     lesson,
     subject_id: int,
     assignments: Sequence,
+    *,
+    planning: Mapping[int, Sequence[ModuleRequirement]] | None = None,
+    executed: Mapping[int, Mapping[int, int]] | None = None,
+    earlier_lessons: Mapping[int, Sequence[FutureLesson]] | None = None,
+    lesson_future: FutureLesson | None = None,
 ) -> list[dict]:
     """A substitute neither teaches a held module nor breaks a simultaneous limit."""
     rules = [
@@ -1484,73 +1492,37 @@ async def _subject_rule_exclusions(
     translated = effects.school_rules
     if translated is None:
         return []
-    if translated.module_holds:
-        required, executed_by_assignment = await load_planning_requirements(
-            db, organization_id, [row.id for row in assignments]
+    lesson_fact = getattr(lesson, "fact", None)
+    if lesson_fact is None:
+        start_local, end_local = local_times(lesson, ZoneInfo(week_context.timezone_name))
+        lesson_fact = LessonFact(
+            lesson.school_date,
+            lesson.starts_at,
+            lesson.ends_at,
+            start_local,
+            end_local,
+            getattr(lesson, "room_id", 0),
         )
-        for row in assignments:
-            modules = required.get(row.id, ())
-            if not modules:
-                continue
-            holds = [
-                hold
-                for hold in translated.module_holds
-                if hold.assignment_id == row.id and lesson.school_date in hold.days
-            ]
-            if not holds:
-                continue
-            module_ids = await _lesson_module_ids(
-                db,
-                organization_id,
-                week_context.version_id,
-                week_context.timezone_name,
-                row.id,
-                lesson,
-                modules,
-                executed_by_assignment.get(row.id, {}),
-            )
-            if any(hold.module_id in module_ids for hold in holds):
-                return [
-                    exclusion(
-                        "school_rule",
-                        "Uma regra da escola não permite dar este módulo neste dia.",
-                        "availability",
-                    )
-                ]
-    local_start, local_end = local_times(lesson, ZoneInfo(week_context.timezone_name))
-    start_minute = local_start.hour * 60 + local_start.minute
-    end_minute = local_end.hour * 60 + local_end.minute
-    for limit in translated.simultaneous_limits:
-        if not limit.assignment_ids:
-            continue
-        # MAX_SIMULTANEOUS reaches every assignment of the subject in the
-        # organization, and a joint lesson counts once in the week map.
-        intervals = [
-            (start, end)
-            for stable_key, start, end in week_context.subject_intervals_by_day.get(
-                (subject_id, lesson.school_date), ()
-            )
-            if stable_key != lesson.stable_key
-        ]
-        overlapping = [
-            (start, end) for start, end in intervals if start < end_minute and start_minute < end
-        ]
-        points = {
-            start_minute,
-            *(start for start, _end in overlapping if start > start_minute),
-        }
-        for point in sorted(points):
-            count = 1 + sum(1 for start, end in overlapping if start <= point < end)
-            if count > limit.maximum:
-                return [
-                    exclusion(
-                        "school_rule",
-                        "Uma regra da escola limita o número de professores desta "
-                        "disciplina em simultâneo.",
-                        "availability",
-                    )
-                ]
-    return []
+    if lesson_future is None:
+        lesson_future = FutureLesson(
+            lesson.id,
+            lesson.school_date,
+            lesson_fact.start_local.hour * 60 + lesson_fact.start_local.minute,
+            int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
+            lesson.credit_minutes,
+        )
+    return subject_rule_exclusions(
+        translated,
+        week_context,
+        lesson_fact,
+        stable_key=lesson.stable_key,
+        subject_id=subject_id,
+        assignments=assignments,
+        modules_by_assignment=planning or {},
+        completed_by_assignment=executed or {},
+        earlier_lessons=earlier_lessons or {},
+        lesson_future=lesson_future,
+    )
 
 
 async def _substitute_exclusions(
@@ -1682,14 +1654,16 @@ async def _substitute_exclusions(
         )
     )
     exclusions.extend(
-        await _subject_rule_exclusions(
-            db,
-            organization_id,
+        _subject_rule_exclusions(
             week_context,
             teacher_fact,
             lesson,
             subject_id,
             candidate_assignments,
+            planning=facts.planning,
+            executed=facts.executed,
+            earlier_lessons=facts.earlier_lessons,
+            lesson_future=facts.lesson_future,
         )
     )
     margin_rules, role_effects = _role_rule_effects(week_context, teacher_fact.id)
@@ -1843,18 +1817,12 @@ async def _substitute_exclusions(
     if len(class_ids) == 1:
         # J15: a single-class substitute cannot give a subject the class is
         # taking jointly, or the other classes would fall behind.
-        joint_group_id = await _joint_group_containing_class(
-            db, organization_id, subject_id, item["class_id"]
-        )
+        joint_group_id = facts.joint_group_containing.get((subject_id, item["class_id"]))
         if joint_group_id is not None:
-            joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
-            if await _next_residual_is_joint(
-                db,
-                organization_id,
-                year.id,
-                subject_id,
-                item["class_id"],
-                teacher_id,
+            joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
+            if next_residual_is_joint(
+                facts.planning.get(assignment.id, ()),
+                facts.executed.get(assignment.id, {}),
                 joint_modules,
             ):
                 exclusions.append(
@@ -1867,10 +1835,7 @@ async def _substitute_exclusions(
                 )
         # Planning view: a retired module is closed, so it never counts as
         # substitute capacity.
-        requirements, executed_by_assignment = await load_planning_requirements(
-            db, organization_id, [assignment.id]
-        )
-        modules = requirements.get(assignment.id, ())
+        modules = facts.planning.get(assignment.id, ())
         if not modules:
             exclusions.append(
                 exclusion(
@@ -1880,7 +1845,7 @@ async def _substitute_exclusions(
                 )
             )
         else:
-            executed = executed_by_assignment.get(assignment.id, {})
+            executed = facts.executed.get(assignment.id, {})
             try:
                 frontier_credit(modules, executed, lesson.credit_minutes)
             except ValueError:
@@ -1893,7 +1858,7 @@ async def _substitute_exclusions(
                 )
         return exclusions, chosen_room
     # J14: a joint substitute gives another subject jointly to the same classes.
-    joint_group_id = await _joint_group_for_classes(db, organization_id, subject_id, class_ids)
+    joint_group_id = facts.joint_group_for_classes.get((subject_id, tuple(class_ids)))
     if joint_group_id is None:
         exclusions.append(
             exclusion(
@@ -1903,12 +1868,14 @@ async def _substitute_exclusions(
             )
         )
         return exclusions, chosen_room
-    joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
+    joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
     next_flags = [
-        await _next_residual_is_joint(
-            db, organization_id, year.id, subject_id, class_id, teacher_id, joint_modules
+        next_residual_is_joint(
+            facts.planning.get(row.id, ()),
+            facts.executed.get(row.id, {}),
+            joint_modules,
         )
-        for class_id in class_ids
+        for row in candidate_assignments
     ]
     if not next_flags or not all(next_flags):
         exclusions.append(
@@ -1919,8 +1886,13 @@ async def _substitute_exclusions(
             )
         )
         return exclusions, chosen_room
-    residual = await _joint_residual_minutes(
-        db, organization_id, year.id, subject_id, class_ids, teacher_id, joint_modules
+    class_set = set(class_ids)
+    residual_assignments = [row for row in found_assignments if row.class_id in class_set]
+    residual = joint_residual_minutes(
+        [row.id for row in residual_assignments],
+        facts.planning,
+        facts.executed,
+        joint_modules,
     )
     if residual < lesson.credit_minutes:
         exclusions.append(
@@ -2538,15 +2510,14 @@ async def _plan_substitution(
     modules = planning.get(assignment.id, ())
     if not modules:
         raise _error(422, "A disciplina substituta não tem módulos configurados.")
-    module_ids = await _lesson_module_ids(
-        db,
-        organization_id,
-        version.id,
-        year.timezone,
-        assignment.id,
-        lesson,
+    earlier = await load_earlier_lessons(
+        db, organization_id, version.id, [assignment.id], lesson, zone
+    )
+    module_ids = lesson_module_ids(
         modules,
         executed_by_assignment.get(assignment.id, {}),
+        facts.lesson_future,
+        earlier.get(assignment.id, ()),
     )
     module_id = module_ids[0] if module_ids else modules[0].module_id
     timeslots = await _timeslot_ids(

@@ -8,10 +8,17 @@ import pytest
 
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import ClassBuildingDayRule
+from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import TeacherMeeting
-from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import (
+    ModuleHold,
+    RoomChoice,
+    SchoolRuleSet,
+    SimultaneousLimit,
+)
 from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
+    AssignmentFact,
     LessonFact,
     RoomFact,
     SubjectFact,
@@ -23,10 +30,14 @@ from app.scheduler.domain.substitution import (
     class_grid_building,
     exclusion,
     is_activity,
+    joint_residual_minutes,
+    lesson_module_ids,
+    next_residual_is_joint,
     pick_substitute_room,
     role_margin,
     role_meeting_exclusions,
     school_rule_exclusions,
+    subject_rule_exclusions,
     substitute_room_request,
     teacher_limit_exclusions,
     teacher_week_meetings,
@@ -469,6 +480,91 @@ def test_travel_reports_an_overlapping_active_block_as_operational_conflict() ->
     assert [(row["code"], row["message"]) for row in excluded] == [
         ("operational_conflict", "Candidato em conflito com uma substituição já planeada.")
     ]
+
+
+def test_next_residual_is_joint_checks_the_first_module_still_missing() -> None:
+    modules = (
+        ModuleRequirement(101, 1, 60),
+        ModuleRequirement(102, 2, 60),
+    )
+
+    assert next_residual_is_joint(modules, {101: 60}, frozenset({102})) is True
+    assert next_residual_is_joint(modules, {101: 60}, frozenset({101})) is False
+    assert (
+        next_residual_is_joint(modules, {101: 60, 102: 60}, frozenset({102})) is False
+    )
+
+
+def test_joint_residual_minutes_uses_the_best_progress_of_each_module() -> None:
+    modules = {1: (ModuleRequirement(101, 1, 100),), 2: (ModuleRequirement(101, 1, 100),)}
+
+    residual = joint_residual_minutes(
+        (1, 2), modules, {1: {101: 40}, 2: {101: 60}}, frozenset({101})
+    )
+
+    assert residual == 40
+    assert joint_residual_minutes((), modules, {}, frozenset({101})) == 0
+
+
+def test_lesson_module_ids_projects_the_credit_of_the_substitute_lesson() -> None:
+    modules = (ModuleRequirement(101, 1, 100),)
+    lesson = FutureLesson(7, MONDAY, 540, 60, 60)
+
+    assert lesson_module_ids(modules, {}, lesson, ()) == (101,)
+
+
+def test_subject_rules_exclude_a_held_module_day() -> None:
+    lesson = _lesson(MONDAY, time(9), time(10))
+    week = _week()
+    translated = SchoolRuleSet(
+        module_holds=(ModuleHold(assignment_id=1, module_id=101, days=(MONDAY,)),)
+    )
+    lesson_future = FutureLesson(7, MONDAY, 540, 60, 60)
+
+    excluded = subject_rule_exclusions(
+        translated,
+        week,
+        lesson,
+        stable_key="replaced",
+        subject_id=10,
+        assignments=(AssignmentFact(1, 10),),
+        modules_by_assignment={1: (ModuleRequirement(101, 1, 100),)},
+        completed_by_assignment={1: {}},
+        earlier_lessons={},
+        lesson_future=lesson_future,
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("school_rule", "Uma regra da escola não permite dar este módulo neste dia.")
+    ]
+
+
+def test_subject_rules_exclude_a_simultaneous_limit_with_another_lesson() -> None:
+    lesson = _lesson(MONDAY, time(9), time(10))
+    week = _week(
+        subject_intervals_by_day={
+            (10, MONDAY): (("replaced", 540, 600), ("other", 540, 600))
+        }
+    )
+    translated = SchoolRuleSet(
+        simultaneous_limits=(SimultaneousLimit((1, 2), (MONDAY,), 1),)
+    )
+    lesson_future = FutureLesson(7, MONDAY, 540, 60, 60)
+
+    excluded = subject_rule_exclusions(
+        translated,
+        week,
+        lesson,
+        stable_key="replaced",
+        subject_id=10,
+        assignments=(AssignmentFact(1, 10),),
+        modules_by_assignment={1: (ModuleRequirement(101, 1, 100),)},
+        completed_by_assignment={1: {}},
+        earlier_lessons={},
+        lesson_future=lesson_future,
+    )
+
+    assert [row["code"] for row in excluded] == ["school_rule"]
 
 
 def test_the_teachers_own_lunch_excludes_an_overlapping_lesson() -> None:

@@ -26,6 +26,7 @@ from app.scheduler.domain.calendar import (
 )
 from app.scheduler.domain.candidate import ClassBuildingDayRule, LunchRule
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
+from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
@@ -34,6 +35,7 @@ from app.scheduler.domain.role_capacity import (
 )
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
+    AssignmentFact,
     GroupLessonFact,
     LessonFact,
     RoomFact,
@@ -50,6 +52,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.progress import load_planning_requirements
 from app.scheduler.infrastructure.rule_translation import (
     load_school_rules,
     load_target_directory,
@@ -114,12 +117,6 @@ class SchoolFacts:
     has_buildings: bool
     timeslot_keys: Mapping[int, tuple[int | None, time, time]]
     timeslot_by_key: Mapping[tuple[int | None, int, time, time], int]
-
-
-@dataclass(frozen=True)
-class AssignmentFact:
-    id: int
-    class_id: int
 
 
 @dataclass(frozen=True)
@@ -209,6 +206,13 @@ class LessonFacts:
     teachers: Mapping[int, TeacherFact]
     subjects: Mapping[int, SubjectFact]
     assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
+    planning: Mapping[int, tuple[ModuleRequirement, ...]]
+    executed: Mapping[int, Mapping[int, int]]
+    earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
+    lesson_future: FutureLesson | None
+    joint_group_containing: Mapping[tuple[int, int], int | None]
+    joint_group_for_classes: Mapping[tuple[int, tuple[int, ...]], int | None]
+    joint_modules: Mapping[int, frozenset[int]]
     day_lessons: Mapping[int, tuple[DayLessonFact, ...]]
     active_blocks: tuple[ActiveBlockFact, ...]
     week: SubstituteWeekFacts
@@ -593,6 +597,87 @@ async def _week_blocked_dates(
     return frozenset(blocked)
 
 
+async def load_earlier_lessons(
+    db: AsyncSession,
+    organization_id: int,
+    version_id: int,
+    assignment_ids: Sequence[int],
+    lesson,
+    zone: ZoneInfo,
+) -> dict[int, tuple[FutureLesson, ...]]:
+    """Published lessons of many assignments before the replaced lesson, not yet executed."""
+    if not version_id or not assignment_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                SchedulerLessonV1.assignment_id,
+                SchedulerLessonV1.id,
+                SchedulerLessonV1.source_lesson_id,
+                SchedulerLessonV1.school_date,
+                SchedulerLessonV1.starts_at,
+                SchedulerLessonV1.ends_at,
+                SchedulerLessonV1.credit_minutes,
+            ).where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.version_id == version_id,
+                SchedulerLessonV1.assignment_id.in_(sorted(set(assignment_ids))),
+                or_(
+                    SchedulerLessonV1.school_date < lesson.school_date,
+                    and_(
+                        SchedulerLessonV1.school_date == lesson.school_date,
+                        SchedulerLessonV1.starts_at < lesson.starts_at,
+                    ),
+                ),
+            )
+        )
+    ).all()
+    if not rows:
+        return {}
+    lineage = {row.id for row in rows} | {
+        row.source_lesson_id for row in rows if row.source_lesson_id is not None
+    }
+    settled = set(
+        await db.scalars(
+            select(SchedulerLessonLogV1.lesson_id).where(
+                SchedulerLessonLogV1.organization_id == organization_id,
+                SchedulerLessonLogV1.lesson_id.in_(lineage),
+                or_(
+                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+                    SchedulerLessonLogV1.withdrawn_at.is_not(None),
+                ),
+            )
+        )
+    )
+    earlier: dict[int, list[FutureLesson]] = defaultdict(list)
+    for (
+        assignment_id,
+        lesson_id,
+        source_lesson_id,
+        school_date,
+        starts_at,
+        ends_at,
+        credit_minutes,
+    ) in rows:
+        if lesson_id in settled or (
+            source_lesson_id is not None and source_lesson_id in settled
+        ):
+            continue
+        if credit_minutes <= 0:
+            continue
+        start_local = starts_at.astimezone(zone)
+        earlier[assignment_id].append(
+            FutureLesson(
+                lesson_id,
+                school_date,
+                start_local.hour * 60 + start_local.minute,
+                int((ends_at - starts_at).total_seconds() // 60),
+                credit_minutes,
+            )
+        )
+    return {assignment_id: tuple(values) for assignment_id, values in earlier.items()}
+
+
 async def load_lesson_facts(
     db: AsyncSession,
     organization_id: int,
@@ -831,6 +916,141 @@ async def load_lesson_facts(
         assignment_facts = {
             pair: tuple(rows) for pair, rows in grouped_assignments.items()
         }
+    all_assignment_ids = sorted(
+        {row.id for rows in assignment_facts.values() for row in rows}
+    )
+    if all_assignment_ids:
+        planning, executed = await load_planning_requirements(
+            db, organization_id, all_assignment_ids
+        )
+    else:
+        planning, executed = {}, {}
+    joint_group_containing: dict[tuple[int, int], int | None] = {}
+    joint_group_for_classes: dict[tuple[int, tuple[int, ...]], int | None] = {}
+    joint_modules: dict[int, frozenset[int]] = {}
+    if candidate_subject_ids:
+        scope_class_ids = sorted({*class_ids, item["class_id"]})
+        link_rows = (
+            await db.execute(
+                select(
+                    models.ClassSubjectLink.id,
+                    models.ClassSubjectLink.class_id,
+                    models.ClassSubjectLink.subject_id,
+                )
+                .join(
+                    models.Class,
+                    and_(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id == models.ClassSubjectLink.class_id,
+                    ),
+                )
+                .where(
+                    models.ClassSubjectLink.organization_id == organization_id,
+                    models.ClassSubjectLink.subject_id.in_(candidate_subject_ids),
+                    models.ClassSubjectLink.class_id.in_(scope_class_ids),
+                    models.ClassSubjectLink.grade_level == models.Class.grade_level,
+                )
+            )
+        ).all()
+        links_by_subject: dict[int, dict[int, int]] = defaultdict(dict)
+        for link_id, link_class_id, subject_id in link_rows:
+            links_by_subject[subject_id][link_id] = link_class_id
+        all_link_ids = sorted(
+            {link_id for links in links_by_subject.values() for link_id in links}
+        )
+        member_rows = (
+            (
+                await db.execute(
+                    select(
+                        models.joint_lesson_group_member.c.group_id,
+                        models.joint_lesson_group_member.c.class_subject_link_id,
+                    )
+                    .where(
+                        models.joint_lesson_group_member.c.organization_id == organization_id,
+                        models.joint_lesson_group_member.c.class_subject_link_id.in_(all_link_ids),
+                    )
+                    .order_by(models.joint_lesson_group_member.c.group_id)
+                )
+            ).all()
+            if all_link_ids
+            else []
+        )
+        group_ids = sorted({group_id for group_id, _link_id in member_rows})
+        group_subjects: dict[int, int] = {}
+        if group_ids:
+            group_rows = (
+                await db.execute(
+                    select(models.JointLessonGroup.id, models.JointLessonGroup.subject_id).where(
+                        models.JointLessonGroup.organization_id == organization_id,
+                        models.JointLessonGroup.id.in_(group_ids),
+                    )
+                )
+            ).all()
+            group_subjects = {group_id: subject_id for group_id, subject_id in group_rows}
+        group_modules: dict[int, set[int]] = defaultdict(set)
+        if group_ids:
+            module_rows = (
+                await db.execute(
+                    select(
+                        models.joint_lesson_group_module.c.group_id,
+                        models.joint_lesson_group_module.c.module_id,
+                    ).where(
+                        models.joint_lesson_group_module.c.organization_id == organization_id,
+                        models.joint_lesson_group_module.c.group_id.in_(group_ids),
+                    )
+                )
+            ).all()
+            for group_id, module_id in module_rows:
+                group_modules[group_id].add(module_id)
+        joint_modules = {
+            group_id: frozenset(group_modules.get(group_id, ())) for group_id in group_ids
+        }
+        for subject_id in candidate_subject_ids:
+            links = links_by_subject.get(subject_id, {})
+            class_links = {
+                link_id: link_class_id
+                for link_id, link_class_id in links.items()
+                if link_class_id == item["class_id"]
+            }
+            containing = None
+            if class_links:
+                for group_id, link_id in member_rows:
+                    if link_id in class_links and group_subjects.get(group_id) == subject_id:
+                        containing = group_id
+                        break
+            joint_group_containing[(subject_id, item["class_id"])] = containing
+            target = set(class_ids)
+            member_links = {
+                link_id: link_class_id
+                for link_id, link_class_id in links.items()
+                if link_class_id in target
+            }
+            classes_by_group: dict[int, set[int]] = {}
+            if member_links:
+                for group_id, link_id in member_rows:
+                    if link_id in member_links:
+                        classes_by_group.setdefault(group_id, set()).add(member_links[link_id])
+            exact = None
+            for group_id, classes in classes_by_group.items():
+                if classes == target and group_subjects.get(group_id) == subject_id:
+                    exact = group_id
+                    break
+            joint_group_for_classes[(subject_id, tuple(class_ids))] = exact
+    lesson_future = FutureLesson(
+        lesson.id,
+        lesson.school_date,
+        lesson_value.fact.start_local.hour * 60 + lesson_value.fact.start_local.minute,
+        int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
+        lesson.credit_minutes,
+    )
+    earlier_lessons: dict[int, tuple[FutureLesson, ...]] = {}
+    if all_assignment_ids and any(
+        rule.kind is RuleKind.NO_LESSONS and rule.ids(TargetKind.MODULE)
+        for rule in school_facts.school_rules
+    ):
+        earlier_lessons = await load_earlier_lessons(
+            db, organization_id, version.id, all_assignment_ids, lesson, zone
+        )
     group_lessons = await read_group_lessons(
         db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
     )
@@ -1170,6 +1390,13 @@ async def load_lesson_facts(
         teachers=teacher_facts,
         subjects=subject_facts,
         assignments=assignment_facts,
+        planning=planning,
+        executed=executed,
+        earlier_lessons=earlier_lessons,
+        lesson_future=lesson_future,
+        joint_group_containing=joint_group_containing,
+        joint_group_for_classes=joint_group_for_classes,
+        joint_modules=joint_modules,
         day_lessons={teacher_id: tuple(rows) for teacher_id, rows in day_lessons.items()},
         active_blocks=active_blocks,
         week=SubstituteWeekFacts(
