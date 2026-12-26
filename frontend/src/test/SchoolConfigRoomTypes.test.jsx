@@ -84,18 +84,19 @@ describe('SchoolConfig room types merge', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
 
-    const select = within(dialog).getByLabelText('Mover para o tipo de sala')
+    const select = within(mergePanel).getByLabelText('Mover para o tipo de sala')
     expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual(['Laboratório', 'Normal'])
     expect(select).toHaveValue('11')
-    expect(within(dialog).getByText(/o tipo «Oficina» é removido/)).toBeInTheDocument()
+    expect(within(mergePanel).getByText(/o tipo «Oficina» é removido/)).toBeInTheDocument()
 
     fireEvent.change(select, { target: { value: '18' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 18 }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Mover salas e disciplinas' })).not.toBeInTheDocument())
     expect(await within(document.querySelector('[data-rht-toaster]')).findByText(
       'Salas e disciplinas de Oficina movidas para Laboratório.',
     )).toBeInTheDocument()
@@ -126,28 +127,28 @@ describe('SchoolConfig room types merge', () => {
     expect(screen.getByRole('button', { name: 'Guardar alterações' })).toBeInTheDocument()
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 11 }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Mover salas e disciplinas' })).not.toBeInTheDocument())
     expect(screen.getByLabelText('Nome do tipo de sala')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Criar tipo de sala' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancelar edição' })).not.toBeInTheDocument()
   })
 
-  it('shows an error alert in the modal when the merge fails', async () => {
+  it('shows an error alert in the panel when the merge fails', async () => {
     apiClient.post.mockRejectedValue(apiError(500, { code: 'unexpected_error', message: 'technical detail' }))
     await openRoomTypesTab()
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Ocorreu um erro inesperado. Tente novamente.')
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(within(dialog).getByLabelText('Mover para o tipo de sala')).toBeInTheDocument()
+    expect(await within(mergePanel).findByRole('alert')).toHaveTextContent('Ocorreu um erro inesperado. Tente novamente.')
+    expect(screen.getByRole('region', { name: 'Mover salas e disciplinas' })).toBeInTheDocument()
+    expect(within(mergePanel).getByLabelText('Mover para o tipo de sala')).toBeInTheDocument()
   })
 
   it('shows the room-type fixed message when the merge is refused as fixed', async () => {
@@ -155,10 +156,10 @@ describe('SchoolConfig room types merge', () => {
     await openRoomTypesTab()
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    expect(await within(mergePanel).findByRole('alert')).toHaveTextContent(
       'O tipo Normal é fixo: não pode mudar de nome nem ser removido.',
     )
   })
@@ -168,10 +169,10 @@ describe('SchoolConfig room types merge', () => {
     await openRoomTypesTab()
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Tipo de sala não encontrado.')
+    expect(await within(mergePanel).findByRole('alert')).toHaveTextContent('Tipo de sala não encontrado.')
   })
 
   it('keeps the generic validation message when the merge is rejected as invalid', async () => {
@@ -179,9 +180,9 @@ describe('SchoolConfig room types merge', () => {
     await openRoomTypesTab()
 
     fireEvent.click(mergeButtonFor('Oficina'))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Reveja os dados indicados e tente novamente.')
+    expect(await within(mergePanel).findByRole('alert')).toHaveTextContent('Reveja os dados indicados e tente novamente.')
   })
 })

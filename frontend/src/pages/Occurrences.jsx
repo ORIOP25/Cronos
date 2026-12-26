@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -198,6 +198,23 @@ const JointLessonClasses = ({ occurrence, canDecide, isDeciding, onClassDecision
   )
 }
 
+const getRevertConfirmationCopy = (occurrence) => {
+  if (occurrence?.status === 'REVOKED') {
+    return {
+      title: 'Reconciliar dívida',
+      message: 'Esta operação preserva o histórico e corrige apenas a dívida residual desta ocorrência revertida.',
+      confirmText: 'Reconciliar',
+    }
+  }
+  return {
+    title: 'Confirmar reversão',
+    message: occurrence?.status === 'SUBSTITUTED'
+      ? 'Reverter esta ocorrência? O histórico será preservado e poderá criar uma nova revisão para o mesmo bloco. O registo do substituto será revertido se a semana estiver aberta.'
+      : 'Reverter esta ocorrência? O histórico será preservado e poderá criar uma nova revisão para o mesmo bloco.',
+    confirmText: 'Reverter',
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Modal de edição de ocorrência
 // ---------------------------------------------------------------------------
@@ -213,6 +230,8 @@ const EditOccurrenceModal = ({
   allowedDecisions,
   classIds,
 }) => {
+  const titleId = useId()
+  const [confirmingRevert, setConfirmingRevert] = useState(false)
   const [decisionTime] = useState(Date.now)
   const lessonNotFinished = occurrence.ends_at && Date.parse(occurrence.ends_at) > decisionTime
   const availableDecisions = (allowedDecisions ?? ['GIVEN', 'GAP', 'SUBSTITUTED'])
@@ -324,156 +343,203 @@ const EditOccurrenceModal = ({
   const cannotConfirmSubstituted = status === 'SUBSTITUTED' && !selectedRecommendationData
   const plannedTeacherName = resolveName(teacherById, occurrence.planned_teacher_id, 'Prof.')
   const executionSummary = buildExecutionSummary(occurrence, teacherById, subjectById)
+  const revertCopy = getRevertConfirmationCopy(occurrence)
 
   return (
-    <CModal visible onClose={onClose} alignment="center" data-tutorial-target="occurrence-decision">
+    <CModal
+      visible
+      onClose={() => { if (!isSaving) onClose() }}
+      alignment="center"
+      scrollable
+      backdrop={isSaving ? 'static' : true}
+      keyboard={!isSaving}
+      aria-labelledby={titleId}
+      data-tutorial-target="occurrence-decision"
+    >
       <CModalHeader>
-        <CModalTitle>Decisão Operacional — {formatDate(occurrence.date)}</CModalTitle>
+        <CModalTitle id={titleId}>
+          {confirmingRevert ? revertCopy.title : `Decisão Operacional — ${formatDate(occurrence.date)}`}
+        </CModalTitle>
       </CModalHeader>
       <CModalBody>
-        <div className="mb-3">
-          <FeedbackBanner tone="info">
-            <div><strong>Docente previsto:</strong> {plannedTeacherName}</div>
-            <div><strong>Execução atual:</strong> {executionSummary}</div>
-            <div><strong>Decisão final:</strong> {buildDecisionSummary(occurrence)}</div>
-          </FeedbackBanner>
-        </div>
+        {confirmingRevert ? (
+          <>
+            {errorMessage && (
+              <div className="mb-3"><FeedbackBanner tone="danger">{errorMessage}</FeedbackBanner></div>
+            )}
+            <FeedbackBanner tone="warning">
+              <p className="confirmation-modal__message">{revertCopy.message}</p>
+            </FeedbackBanner>
+          </>
+        ) : (
+          <>
+            <div className="mb-3">
+              <FeedbackBanner tone="info">
+                <div><strong>Docente previsto:</strong> {plannedTeacherName}</div>
+                <div><strong>Execução atual:</strong> {executionSummary}</div>
+                <div><strong>Decisão final:</strong> {buildDecisionSummary(occurrence)}</div>
+              </FeedbackBanner>
+            </div>
 
-        {errorMessage && (
-          <div className="mb-3"><FeedbackBanner tone="danger">{errorMessage}</FeedbackBanner></div>
-        )}
+            {errorMessage && (
+              <div className="mb-3"><FeedbackBanner tone="danger">{errorMessage}</FeedbackBanner></div>
+            )}
 
-        <div className="mb-3">
-          <CFormLabel>Decisão operacional</CFormLabel>
-          <CButtonGroup className="w-100" role="group" aria-label="Estado da aula">
-            <CButton
-              color={status === 'GIVEN' ? 'success' : 'secondary'}
-              variant={status === 'GIVEN' ? undefined : 'outline'}
-              onClick={() => setStatus('GIVEN')}
-              disabled={!availableDecisions.includes('GIVEN')}
-            >
-              Dada
-            </CButton>
-            <CButton
-              color={status === 'GAP' ? 'danger' : 'secondary'}
-              variant={status === 'GAP' ? undefined : 'outline'}
-              onClick={() => setStatus('GAP')}
-              disabled={!availableDecisions.includes('GAP')}
-            >
-              Furo
-            </CButton>
-            <CButton
-              color={status === 'SUBSTITUTED' ? 'warning' : 'secondary'}
-              variant={status === 'SUBSTITUTED' ? undefined : 'outline'}
-              onClick={() => setStatus('SUBSTITUTED')}
-              disabled={!availableDecisions.includes('SUBSTITUTED')}
-              data-tutorial-target="decision-substitute"
-            >
-              Substituída
-            </CButton>
-          </CButtonGroup>
-          {lessonNotFinished && (
-            <output className="small text-muted mt-2 d-block">
-              Só pode decidir “Dada” depois do término desta aula.
-            </output>
-          )}
-        </div>
-
-        {status === 'SUBSTITUTED' && (
-          <div className="mb-3">
-              <CFormLabel htmlFor="substituteRecommendation">Candidato recomendado</CFormLabel>
-              {loadingRecommendations && (
-                <div className="d-flex align-items-center gap-2 text-muted small">
-                  <CSpinner size="sm" />
-                  <span>A carregar recomendações…</span>
-                </div>
-              )}
-              {!loadingRecommendations && recommendationsError && (
-                <FeedbackBanner tone="danger">
-                  Não foi possível carregar as sugestões de substituição. Tente novamente.
-                </FeedbackBanner>
-              )}
-              {!loadingRecommendations && !recommendationsError && recommendations.length === 0 && (
-                <FeedbackBanner tone="warning">
-                  <div className="fw-semibold">Sem elegíveis para este período.</div>
-                  {exclusionMessages.length > 0 && (
-                    <ul className="mb-1 mt-1 ps-3 small">
-                      {exclusionMessages.map((item) => (
-                        <li key={`${item.teacher_id}-${item.code}`}>
-                          {item.message}{' '}
-                          {item.setup === 'availability' && (
-                            <Link
-                              to={`/members?teacher_id=${item.teacher_id}&panel=availability&on_date=${occurrence.date}`}
-                              onClick={onClose}
-                            >
-                              Editar disponibilidade
-                            </Link>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="small">
-                    Pode decidir “Furo” ou corrigir a configuração indicada.
-                  </div>
-                </FeedbackBanner>
-              )}
-              {!loadingRecommendations && !recommendationsError && recommendations.length > 0 && (
-                <>
-                  <CFormSelect
-                    id="substituteRecommendation"
-                    value={selectedRecommendation}
-                    onChange={(e) => setSelectedRecommendation(e.target.value)}
-                  >
-                    <option value="">— Selecionar candidato —</option>
-                    {displayedRecommendations.map(rec => (
-                      <option
-                        key={`${rec.teacher_id}-${rec.subject_id}`}
-                        value={`${rec.teacher_id}:${rec.subject_id}`}
-                      >
-                        {rec.teacher_name} — {rec.subject_name}
-                      </option>
-                    ))}
-                  </CFormSelect>
-                  {orderedRecommendations.length > 3 && (
-                    <div className="mt-2 text-end">
-                      <CButton
-                        color="link"
-                        className="p-0"
-                        onClick={() => setShowAllRecommendations(prev => !prev)}
-                      >
-                        {showAllRecommendations ? 'Mostrar apenas 3 sugestões' : 'Ver lista completa'}
-                      </CButton>
-                    </div>
-                  )}
-                </>
+            <div className="mb-3">
+              <CFormLabel>Decisão operacional</CFormLabel>
+              <CButtonGroup className="w-100" role="group" aria-label="Estado da aula">
+                <CButton
+                  color={status === 'GIVEN' ? 'success' : 'secondary'}
+                  variant={status === 'GIVEN' ? undefined : 'outline'}
+                  onClick={() => setStatus('GIVEN')}
+                  disabled={!availableDecisions.includes('GIVEN')}
+                >
+                  Dada
+                </CButton>
+                <CButton
+                  color={status === 'GAP' ? 'danger' : 'secondary'}
+                  variant={status === 'GAP' ? undefined : 'outline'}
+                  onClick={() => setStatus('GAP')}
+                  disabled={!availableDecisions.includes('GAP')}
+                >
+                  Furo
+                </CButton>
+                <CButton
+                  color={status === 'SUBSTITUTED' ? 'warning' : 'secondary'}
+                  variant={status === 'SUBSTITUTED' ? undefined : 'outline'}
+                  onClick={() => setStatus('SUBSTITUTED')}
+                  disabled={!availableDecisions.includes('SUBSTITUTED')}
+                  data-tutorial-target="decision-substitute"
+                >
+                  Substituída
+                </CButton>
+              </CButtonGroup>
+              {lessonNotFinished && (
+                <output className="small text-muted mt-2 d-block">
+                  Só pode decidir “Dada” depois do término desta aula.
+                </output>
               )}
             </div>
-        )}
 
-        <div className="mt-3">
-          <CFormCheck
-            id="confirmOperationalDecision"
-            checked={isDecisionConfirmed}
-            onChange={(e) => setIsDecisionConfirmed(e.target.checked)}
-            label="Confirmo esta decisão operacional para a ocorrência selecionada."
-          />
-        </div>
+            {status === 'SUBSTITUTED' && (
+              <div className="mb-3">
+                  <CFormLabel htmlFor="substituteRecommendation">Candidato recomendado</CFormLabel>
+                  {loadingRecommendations && (
+                    <div className="d-flex align-items-center gap-2 text-muted small">
+                      <CSpinner size="sm" />
+                      <span>A carregar recomendações…</span>
+                    </div>
+                  )}
+                  {!loadingRecommendations && recommendationsError && (
+                    <FeedbackBanner tone="danger">
+                      Não foi possível carregar as sugestões de substituição. Tente novamente.
+                    </FeedbackBanner>
+                  )}
+                  {!loadingRecommendations && !recommendationsError && recommendations.length === 0 && (
+                    <FeedbackBanner tone="warning">
+                      <div className="fw-semibold">Sem elegíveis para este período.</div>
+                      {exclusionMessages.length > 0 && (
+                        <ul className="mb-1 mt-1 ps-3 small">
+                          {exclusionMessages.map((item) => (
+                            <li key={`${item.teacher_id}-${item.code}`}>
+                              {item.message}{' '}
+                              {item.setup === 'availability' && (
+                                <Link
+                                  to={`/members?teacher_id=${item.teacher_id}&panel=availability&on_date=${occurrence.date}`}
+                                  onClick={onClose}
+                                >
+                                  Editar disponibilidade
+                                </Link>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="small">
+                        Pode decidir “Furo” ou corrigir a configuração indicada.
+                      </div>
+                    </FeedbackBanner>
+                  )}
+                  {!loadingRecommendations && !recommendationsError && recommendations.length > 0 && (
+                    <>
+                      <CFormSelect
+                        id="substituteRecommendation"
+                        value={selectedRecommendation}
+                        onChange={(e) => setSelectedRecommendation(e.target.value)}
+                      >
+                        <option value="">— Selecionar candidato —</option>
+                        {displayedRecommendations.map(rec => (
+                          <option
+                            key={`${rec.teacher_id}-${rec.subject_id}`}
+                            value={`${rec.teacher_id}:${rec.subject_id}`}
+                          >
+                            {rec.teacher_name} — {rec.subject_name}
+                          </option>
+                        ))}
+                      </CFormSelect>
+                      {orderedRecommendations.length > 3 && (
+                        <div className="mt-2 text-end">
+                          <CButton
+                            color="link"
+                            className="p-0"
+                            onClick={() => setShowAllRecommendations(prev => !prev)}
+                          >
+                            {showAllRecommendations ? 'Mostrar apenas 3 sugestões' : 'Ver lista completa'}
+                          </CButton>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+            )}
+
+            <div className="mt-3">
+              <CFormCheck
+                id="confirmOperationalDecision"
+                checked={isDecisionConfirmed}
+                onChange={(e) => setIsDecisionConfirmed(e.target.checked)}
+                label="Confirmo esta decisão operacional para a ocorrência selecionada."
+              />
+            </div>
+          </>
+        )}
       </CModalBody>
       <CModalFooter>
-        <CButton color="secondary" variant="outline" onClick={onClose}>{TXT.CANCEL}</CButton>
-        {onRevert && (
-          <CButton color="secondary" variant="outline" onClick={onRevert} disabled={isSaving}>
-            Reverter
-          </CButton>
+        {confirmingRevert ? (
+          <>
+            <CButton
+              color="secondary"
+              variant="outline"
+              onClick={() => setConfirmingRevert(false)}
+              disabled={isSaving}
+            >
+              Voltar
+            </CButton>
+            <CButton
+              color="warning"
+              onClick={onRevert}
+              disabled={isSaving}
+            >
+              {isSaving ? <><CSpinner size="sm" className="me-1" />A processar…</> : revertCopy.confirmText}
+            </CButton>
+          </>
+        ) : (
+          <>
+            <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>{TXT.CANCEL}</CButton>
+            {onRevert && (
+              <CButton color="secondary" variant="outline" onClick={() => setConfirmingRevert(true)} disabled={isSaving}>
+                Reverter
+              </CButton>
+            )}
+            <CButton
+              color="primary"
+              onClick={handleSave}
+              disabled={!isDecisionConfirmed || cannotConfirmSubstituted || isSaving}
+            >
+              Confirmar decisão
+            </CButton>
+          </>
         )}
-        <CButton
-          color="primary"
-          onClick={handleSave}
-          disabled={!isDecisionConfirmed || cannotConfirmSubstituted || isSaving}
-        >
-          Confirmar decisão
-        </CButton>
       </CModalFooter>
     </CModal>
   )
@@ -766,9 +832,8 @@ const OccurrencesPanel = ({
     setRevertConfirmation(occurrence)
   }
 
-  const confirmRevert = () => {
-    if (!revertConfirmation || !canRevert) return
-    const occurrence = revertConfirmation
+  const executeRevert = (occurrence) => {
+    if (!occurrence || !canRevert) return
     const hasSubstituteLog = occurrence.status === 'SUBSTITUTED'
     setSaveError(null)
     setRevertingId(occurrence.id)
@@ -792,6 +857,8 @@ const OccurrencesPanel = ({
       },
     }))
   }
+
+  const confirmRevert = () => executeRevert(revertConfirmation)
 
   const handleSave = (payload) => {
     if (!canDecide) return
@@ -857,6 +924,8 @@ const OccurrencesPanel = ({
     )
   }
 
+  const rowRevertCopy = getRevertConfirmationCopy(revertConfirmation)
+
   return (
     <>
       {editingOccurrence && (
@@ -864,7 +933,7 @@ const OccurrencesPanel = ({
           occurrence={editingOccurrence}
           onClose={closeEditModal}
           onSave={handleSave}
-          onRevert={canRevert ? () => { handleRevert(editingOccurrence) } : null}
+          onRevert={canRevert ? () => { executeRevert(editingOccurrence) } : null}
           isSaving={updateMutation.isPending || cancelMutation.isPending}
           teacherById={teacherById}
           subjectById={subjectById}
@@ -881,15 +950,9 @@ const OccurrencesPanel = ({
         visible={Boolean(revertConfirmation)}
         onClose={() => setRevertConfirmation(null)}
         onConfirm={confirmRevert}
-        title={revertConfirmation?.status === 'REVOKED' ? 'Reconciliar dívida' : 'Confirmar reversão'}
-        message={
-          revertConfirmation?.status === 'REVOKED'
-            ? 'Esta operação preserva o histórico e corrige apenas a dívida residual desta ocorrência revertida.'
-            : revertConfirmation?.status === 'SUBSTITUTED'
-            ? 'Reverter esta ocorrência? O histórico será preservado e poderá criar uma nova revisão para o mesmo bloco. O registo do substituto será revertido se a semana estiver aberta.'
-            : 'Reverter esta ocorrência? O histórico será preservado e poderá criar uma nova revisão para o mesmo bloco.'
-        }
-        confirmText={revertConfirmation?.status === 'REVOKED' ? 'Reconciliar' : 'Reverter'}
+        title={rowRevertCopy.title}
+        message={rowRevertCopy.message}
+        confirmText={rowRevertCopy.confirmText}
         isLoading={cancelMutation.isPending}
         variant="warning"
       />

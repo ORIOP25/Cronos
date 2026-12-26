@@ -402,4 +402,48 @@ describe('Occurrences active tab ownership', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
+
+  it('confirms revert inline inside EditOccurrenceModal without stacking a second dialog', async () => {
+    hooks.occurrences.mockReturnValue({
+      data: {
+        items: [{
+          id: 77,
+          date: '2026-10-12',
+          status: 'GAP',
+          operational_state: 'OPEN_PENDING',
+          planned_teacher_id: 1,
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          version: 4,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Decidir' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(dialog).toHaveAttribute('aria-labelledby')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reverter' }))
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(document.querySelectorAll('.modal.show')).toHaveLength(1)
+    expect(within(dialog).getByText(/Reverter esta ocorrência\? O histórico será preservado/)).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Voltar' }))
+    expect(within(dialog).getByRole('button', { name: 'Confirmar decisão' })).toBeInTheDocument()
+    expect(hooks.cancel).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reverter' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reverter', exact: true }))
+
+    expect(hooks.cancel).toHaveBeenCalledWith(
+      { id: 77, version: 4, cancelCompletedSubstituteLog: false },
+      expect.any(Object),
+    )
+  })
 })

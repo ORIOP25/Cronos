@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { CButton } from '@coreui/react'
+import { CButton, CSpinner } from '@coreui/react'
 import AvailabilityEditorModal from './AvailabilityEditorModal'
 import { AvailabilityBuildingTabs, AvailabilityBuildingsErrorDialog } from './AvailabilityGrid'
 import ClassAvailabilityCopyView from './ClassAvailabilityCopyView'
-import ConfirmationModal from './ConfirmationModal'
 import FeedbackBanner from './FeedbackBanner'
 import {
   useBuildings,
@@ -15,17 +14,18 @@ import {
 } from '../features/catalog/data'
 import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 
+const formatTurmaCount = (count) => (count === 1 ? '1 turma' : `${count} turmas`)
+
 /**
  * Direção edita a disponibilidade semanal de uma turma.
  * A grelha e a cópia partilham a mesma janela do editor de disponibilidade.
  */
 export default function ClassAvailabilityModal({ schoolClass, onDate, onClose }) {
   const classId = schoolClass?.id
+  const confirmTitleId = useId()
   const [view, setView] = useState('grid')
   const [selectedIds, setSelectedIds] = useState([])
   const [copyError, setCopyError] = useState('')
-  const [confirmVisible, setConfirmVisible] = useState(false)
-  const targetLabel = selectedIds.length === 1 ? 'turma' : 'turmas'
   const buildingsQuery = useBuildings()
   const buildings = buildingsQuery.data ?? []
   const buildingsReady = !buildingsQuery.isLoading && !buildingsQuery.isError
@@ -69,7 +69,6 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
     setView('grid')
     setSelectedIds([])
     setCopyError('')
-    setConfirmVisible(false)
   }
 
   const openCopyView = () => {
@@ -79,7 +78,6 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
   }
 
   const backToGrid = () => {
-    setConfirmVisible(false)
     setView('grid')
   }
 
@@ -97,53 +95,73 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
         ...(buildingId ? { buildingId } : {}),
       })
       const applied = result?.updated_class_ids?.length ?? selectedIds.length
-      setConfirmVisible(false)
       setView('grid')
-      toast.success(`Disponibilidade aplicada a ${applied} ${applied === 1 ? 'turma' : 'turmas'}.`)
+      toast.success(`Disponibilidade aplicada a ${formatTurmaCount(applied)}.`)
     } catch (error) {
-      setConfirmVisible(false)
+      setView('copy')
       const message = getApiErrorMessage(error, 'Não foi possível aplicar a disponibilidade.')
       if (isApiErrorTransient(error)) toast.error(message)
       else setCopyError(message)
     }
   }
 
-  const copyBody = view === 'copy' ? (
-    <>
-      {copyError && <div className="mb-3"><FeedbackBanner tone="danger">{copyError}</FeedbackBanner></div>}
-      <ClassAvailabilityCopyView
-        originClassId={classId}
-        selectedIds={selectedIds}
-        onToggle={toggleTarget}
-      />
-      <ConfirmationModal
-        visible={confirmVisible}
-        onClose={() => setConfirmVisible(false)}
-        onConfirm={() => { void handleCopy() }}
-        title="Aplicar disponibilidade"
-        message={`Vai substituir a disponibilidade de ${selectedIds.length} ${targetLabel} pela grelha de ${schoolClass.name}.`}
-        confirmText="Aplicar"
-        variant="primary"
-        isLoading={copyMutation.isPending}
-        pendingText="A aplicar…"
-      />
-    </>
-  ) : null
+  let copyBody = null
+  if (view === 'copy') {
+    copyBody = (
+      <>
+        {copyError && <div className="mb-3"><FeedbackBanner tone="danger">{copyError}</FeedbackBanner></div>}
+        <ClassAvailabilityCopyView
+          originClassId={classId}
+          selectedIds={selectedIds}
+          onToggle={toggleTarget}
+        />
+      </>
+    )
+  } else if (view === 'copy-confirm') {
+    copyBody = (
+      <section aria-labelledby={confirmTitleId}>
+        <h3 id={confirmTitleId} className="h6 mb-3">Aplicar disponibilidade</h3>
+        <FeedbackBanner tone="warning">
+          <p className="confirmation-modal__message">
+            {`Vai substituir a disponibilidade de ${formatTurmaCount(selectedIds.length)} pela grelha de ${schoolClass.name}.`}
+          </p>
+        </FeedbackBanner>
+      </section>
+    )
+  }
 
-  const copyFooter = view === 'copy' ? (
-    <>
-      <CButton color="secondary" variant="outline" onClick={backToGrid} disabled={copyMutation.isPending}>
-        Voltar
-      </CButton>
-      <CButton
-        color="primary"
-        onClick={() => setConfirmVisible(true)}
-        disabled={selectedIds.length === 0 || copyMutation.isPending}
-      >
-        Aplicar a {selectedIds.length} {targetLabel}
-      </CButton>
-    </>
-  ) : null
+  let copyFooter = null
+  if (view === 'copy') {
+    copyFooter = (
+      <>
+        <CButton color="secondary" variant="outline" onClick={backToGrid} disabled={copyMutation.isPending}>
+          Voltar
+        </CButton>
+        <CButton
+          color="primary"
+          onClick={() => setView('copy-confirm')}
+          disabled={selectedIds.length === 0 || copyMutation.isPending}
+        >
+          Aplicar a {formatTurmaCount(selectedIds.length)}
+        </CButton>
+      </>
+    )
+  } else if (view === 'copy-confirm') {
+    copyFooter = (
+      <>
+        <CButton color="secondary" variant="outline" onClick={() => setView('copy')} disabled={copyMutation.isPending}>
+          Voltar
+        </CButton>
+        <CButton
+          color="primary"
+          onClick={() => { void handleCopy() }}
+          disabled={copyMutation.isPending}
+        >
+          {copyMutation.isPending ? <><CSpinner size="sm" className="me-1" />A aplicar…</> : 'Aplicar'}
+        </CButton>
+      </>
+    )
+  }
 
   const savingBuilding = saveMutation.isPending || copyMutation.isPending
 

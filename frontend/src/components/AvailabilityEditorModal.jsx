@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import {
   CButton,
@@ -52,6 +52,7 @@ export default function AvailabilityEditorModal({
   extraPart,
   gridMessages = { failureMessage: 'A grelha não foi guardada.', savedMessage: 'A grelha ficou guardada.' },
 }) {
+  const titleId = useId()
   const [blockMessage, setBlockMessage] = useState('')
   const attemptScope = useAttemptScope()
   const draft = useAvailabilityDraft({ timeslots, availability, kind, disabled: isSaving })
@@ -115,10 +116,11 @@ export default function AvailabilityEditorModal({
       backdrop="static"
       keyboard={!isSaving}
       scrollable
-      className="confirmation-modal"
+      aria-labelledby={titleId}
+      className="availability-editor-modal"
     >
       <CModalHeader onClose={isSaving ? undefined : onClose}>
-        <CModalTitle>{title}</CModalTitle>
+        <CModalTitle id={titleId}>{title}</CModalTitle>
       </CModalHeader>
       <CModalBody>
         {intro && <p className="small text-muted">{intro}</p>}

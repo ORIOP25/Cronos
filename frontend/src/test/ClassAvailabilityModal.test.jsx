@@ -217,4 +217,31 @@ describe('ClassAvailabilityModal', () => {
 
     expect(screen.getByText('A disponibilidade aparece depois de configurar a grelha horária.')).toBeInTheDocument()
   })
+
+  it('confirms applying availability inline without stacking a second dialog or misusing confirmation-modal class', async () => {
+    mocks.copy.mockResolvedValue({ updated_class_ids: [2] })
+    renderModal({ withToaster: true })
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).not.toHaveClass('confirmation-modal')
+    expect(dialog).toHaveAttribute('aria-labelledby')
+
+    openCopyView()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Alfa' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar a 1 turma', exact: true }))
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(document.querySelectorAll('.modal.show')).toHaveLength(1)
+    expect(within(dialog).getByText('Vai substituir a disponibilidade de 1 turma pela grelha de 10.º A.')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Voltar' }))
+    expect(screen.getByRole('checkbox', { name: 'Alfa' })).toBeChecked()
+    expect(mocks.copy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar a 1 turma', exact: true }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Aplicar', exact: true }))
+
+    await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith({ classId: 9, targetClassIds: [2] }))
+    expect(await within(document.querySelector('[data-rht-toaster]')).findByText('Disponibilidade aplicada a 1 turma.')).toBeInTheDocument()
+  })
 })
