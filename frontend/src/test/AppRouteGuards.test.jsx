@@ -42,6 +42,7 @@ const legalState = vi.hoisted(() => ({
 
 const orgAdminState = vi.hoisted(() => ({ value: true }))
 const onboardingErrorState = vi.hoisted(() => ({ value: null, retry: vi.fn() }))
+const acceptanceState = vi.hoisted(() => ({ isPending: false, error: null, mutateAsync: vi.fn(), reset: vi.fn() }))
 
 vi.mock('../features/onboarding/useOnboardingCompletion', () => ({
   useOnboardingCompletion: () => ({
@@ -59,7 +60,7 @@ vi.mock('../features/onboarding/useOnboardingCompletion', () => ({
       error: legalState.error,
       refetch: legalState.refetch,
     },
-    acceptance: { isPending: false, error: null, mutateAsync: vi.fn(), reset: vi.fn() },
+    acceptance: acceptanceState,
     userLoaded: true,
     isAdmin: orgAdminState.value,
     bootstrapRequired: Boolean(orgAdminState.value && memberState.error?.response?.status === 403),
@@ -625,6 +626,7 @@ describe('SignedInRedirect', () => {
     }
     legalState.loading = false
     legalState.error = null
+    acceptanceState.error = null
   })
 
   it('shows a compact retry alert when background onboarding fails', () => {
@@ -717,6 +719,28 @@ describe('SignedInRedirect', () => {
     renderGuard(<RequireAdmin><div>Admin</div></RequireAdmin>, ['/protected?tab=week#availability'])
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /atualização dos documentos legais/i })).toBeInTheDocument()
+  })
+
+  it('opens legal document links in a new tab and renders acceptance errors via FeedbackBanner', () => {
+    legalState.value = {
+      accepted: false,
+      requires_acceptance: true,
+      terms_version: '2026-01',
+      dpa_version: '2026-01',
+      privacy_version: '2026-01',
+    }
+    acceptanceState.error = new Error('fail')
+
+    renderGuard(<RequireAdmin><div>Admin</div></RequireAdmin>, ['/protected'])
+
+    for (const name of ['Termos de Serviço', 'Acordo de Tratamento de Dados', 'Política de Privacidade']) {
+      const link = screen.getByRole('link', { name })
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    }
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveClass('feedback-banner--danger')
+    expect(alert).toHaveTextContent('Não foi possível registar a aceitação.')
   })
 
   it('shows loader when Clerk not loaded', () => {

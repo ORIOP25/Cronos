@@ -175,7 +175,7 @@ const JointLessonClasses = ({ occurrence, canDecide, isDeciding, onClassDecision
                   variant="outline"
                   aria-label={`Dada ${item.class_name}`}
                   disabled={isDeciding}
-                  onClick={() => onClassDecision(item, 'GIVEN')}
+                  onClick={(e) => { e.stopPropagation(); onClassDecision(item, 'GIVEN') }}
                 >
                   Dada
                 </CButton>
@@ -185,7 +185,7 @@ const JointLessonClasses = ({ occurrence, canDecide, isDeciding, onClassDecision
                   variant="outline"
                   aria-label={`Furo ${item.class_name}`}
                   disabled={isDeciding}
-                  onClick={() => onClassDecision(item, 'GAP')}
+                  onClick={(e) => { e.stopPropagation(); onClassDecision(item, 'GAP') }}
                 >
                   Furo
                 </CButton>
@@ -769,6 +769,7 @@ const OccurrencesPanel = ({
     if (!revertConfirmation || !canRevert) return
     const occurrence = revertConfirmation
     const hasSubstituteLog = occurrence.status === 'SUBSTITUTED'
+    setSaveErrorMessage('')
     setRevertingId(occurrence.id)
     cancelMutation.mutate({
       id: occurrence.id,
@@ -809,6 +810,7 @@ const OccurrencesPanel = ({
 
   const decideClass = (occurrence, classItem, status) => {
     if (!canDecide) return
+    setSaveErrorMessage('')
     // The backend group operation takes the version of the clicked line. Send
     // the target class's own row id with its own version. The card representative
     // is only a safe fallback when the class entry has no own id (tutorial/mocks),
@@ -890,6 +892,12 @@ const OccurrencesPanel = ({
         isLoading={cancelMutation.isPending}
         variant="warning"
       />
+
+      {saveErrorMessage && !editingOccurrence && (
+        <div className="mb-3">
+          <FeedbackBanner tone="danger">{saveErrorMessage}</FeedbackBanner>
+        </div>
+      )}
 
       {visibleOccurrences.length === 0 && (
         <FeedbackBanner tone="info">

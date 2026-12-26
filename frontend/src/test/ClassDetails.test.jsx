@@ -776,4 +776,19 @@ describe('ClassDetails composition', () => {
     expect(badge).toHaveAttribute('title', expect.stringContaining('10.º MAS'))
     expect(badge.getAttribute('title')).not.toContain('10.º MKT')
   })
+
+  it('shows loading status instead of flashing empty messages while subjects or availability load', () => {
+    hooks.classSubjects.mockReturnValue({ data: undefined, isLoading: true })
+    hooks.classAvailability.mockReturnValue({ data: undefined, isLoading: true, error: null })
+
+    renderClassDetails()
+
+    const subjectsCard = screen.getByText('Disciplinas & Professores').closest('.card')
+    const availabilityCard = screen.getByText('Disponibilidade').closest('.card')
+
+    expect(within(subjectsCard).getByRole('status')).toHaveTextContent(/a carregar/i)
+    expect(within(subjectsCard).queryByText(/Nenhuma disciplina atribuída/i)).not.toBeInTheDocument()
+    expect(within(availabilityCard).getByRole('status')).toHaveTextContent(/a carregar/i)
+    expect(within(availabilityCard).queryByText(/Sem proposta: disponível a qualquer hora/i)).not.toBeInTheDocument()
+  })
 })

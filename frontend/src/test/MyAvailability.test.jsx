@@ -17,15 +17,13 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   presence: vi.fn(),
   useGridSettings: vi.fn(),
+  member: { data: { teacher_id: 42 }, isLoading: false },
   timeslots: { data: [], isLoading: false, error: null },
   availability: { data: [], isLoading: false, error: null },
 }))
 
 vi.mock('../features/members/data', () => ({
-  useCurrentMember: () => ({
-    data: { teacher_id: 42 },
-    isLoading: false,
-  }),
+  useCurrentMember: () => mocks.member,
 }))
 
 vi.mock('../features/catalog/data', () => ({
@@ -61,6 +59,7 @@ describe('MyAvailability', () => {
   beforeEach(() => {
     mocks.save.mockReset()
     mocks.useGridSettings.mockReset()
+    mocks.member = { data: { teacher_id: 42 }, isLoading: false }
     mocks.timeslots = { data: TIMESLOTS, isLoading: false, error: null }
     mocks.availability = { data: SAVED_GRID, isLoading: false, error: null }
     mocks.presence.mockReset().mockReturnValue({
@@ -292,5 +291,40 @@ describe('MyAvailability', () => {
     expect(screen.getByRole('note', { name: /regra de presença/i })).toHaveTextContent(
       'A direção definiu: hora de almoço obrigatória; mínimo de 1 hora por presença; tempo máximo sem aulas de 1 hora.',
     )
+  })
+
+  it('shows an explicit error banner when the account has no associated teacher profile', () => {
+    mocks.member = { data: { teacher_id: null }, isLoading: false }
+    renderWithProviders(<MyAvailability />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/sem perfil associado/i)
+    expect(screen.queryByRole('button', { name: /guardar disponibilidade/i })).not.toBeInTheDocument()
+  })
+
+  it('renders non-transient save errors in an inline FeedbackBanner instead of a toast', async () => {
+    mocks.save.mockRejectedValue({ response: { status: 400 } })
+    renderWithProviders(<MyAvailability />, { withToaster: true })
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /segunda, 08:00/i }), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveClass('feedback-banner--danger')
+    expect(alert).toHaveTextContent('Dados de disponibilidade inválidos. Atualize a página e tente novamente.')
+    expect(within(toastHost()).queryByText(/Dados de disponibilidade inválidos/)).not.toBeInTheDocument()
+  })
+
+  it('places the discard-changes action in the lower-right action bar before Guardar disponibilidade', () => {
+    renderWithProviders(<MyAvailability />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /segunda, 08:00/i }), { key: 'Enter' })
+
+    const toolbar = screen.getByRole('toolbar', { name: /ferramentas de disponibilidade/i })
+    expect(within(toolbar).queryByRole('button', { name: 'Descartar alterações' })).not.toBeInTheDocument()
+
+    const resetBtn = screen.getByRole('button', { name: 'Descartar alterações' })
+    const saveBtn = screen.getByRole('button', { name: 'Guardar disponibilidade' })
+    expect(resetBtn.parentElement).toBe(saveBtn.parentElement)
+    expect(resetBtn.compareDocumentPosition(saveBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

@@ -385,3 +385,42 @@ describe('Members: a teacher without an email', () => {
     })))
   })
 })
+
+describe('Members empty-state colSpan, SPA import navigation, and PT-PT label', () => {
+  beforeEach(() => {
+    useMembersMock.mockReturnValue({
+      data: { items: [] },
+      error: null,
+      isError: false,
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+  })
+
+  it('matches the empty-state cell colSpan to the table column count with and without selection column', () => {
+    const first = renderWithRouter(<Members />)
+    const headerCount = screen.getAllByRole('columnheader').length
+    const emptyCell = screen.getByText('Adicione o primeiro membro da equipa.').closest('td')
+    expect(emptyCell).toHaveAttribute('colspan', String(headerCount))
+    first.unmount()
+
+    renderWithRouter(<Members readOnly />)
+    const readOnlyHeaderCount = screen.getAllByRole('columnheader').length
+    const readOnlyEmptyCell = screen.getByText('Adicione o primeiro membro da equipa.').closest('td')
+    expect(readOnlyEmptyCell).toHaveAttribute('colspan', String(readOnlyHeaderCount))
+  })
+
+  it('navigates to CSV import via SPA router instead of a full-page link', () => {
+    renderWithRouter(<Members />)
+    const importBtn = screen.getByRole('button', { name: 'Importar CSV' })
+    expect(importBtn.tagName).toBe('BUTTON')
+  })
+
+  it('uses the accented PT-PT label "Com acesso à plataforma" in the member form', async () => {
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: /adicionar membro/i }))
+    const dialog = await screen.findByRole('dialog')
+    const select = within(dialog).getByRole('combobox', { name: 'Acesso do professor' })
+    expect(within(select).getByRole('option', { name: 'Com acesso à plataforma' })).toBeInTheDocument()
+  })
+})

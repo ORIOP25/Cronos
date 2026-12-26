@@ -150,6 +150,7 @@
 .calendar-event-editor__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 
 .member-action-tooltip { display: inline-flex; }
+.cursor-pointer { cursor: pointer; }
 
 /* Shared application controls; marketing keeps its own scale. */
 :where(.app-main, .modal, .guided-form-shell) {

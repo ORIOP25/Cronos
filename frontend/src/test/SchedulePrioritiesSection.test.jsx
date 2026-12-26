@@ -209,4 +209,38 @@ describe('Schedule priorities configuration', () => {
     fireEvent.click(within(fieldset).getByText('Prioridade máxima', { exact: true }))
     expect(within(fieldset).getByRole('radio', { name: 'Prioridade máxima' })).toBeChecked()
   })
+
+  it('uses FeedbackBanner instead of raw alert boxes for load error, save success, and save error', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/school/settings/schedule-priorities') {
+        return Promise.reject({ response: { status: 500 } })
+      }
+      return Promise.resolve({})
+    })
+    const first = renderWithProviders(<SchoolConfig />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
+    const loadAlert = await screen.findByRole('alert')
+    expect(loadAlert).toHaveClass('feedback-banner--danger')
+    expect(loadAlert).not.toHaveClass('alert')
+    first.unmount()
+
+    apiClient.get.mockImplementation((url) => (
+      url === '/school/settings/schedule-priorities' ? Promise.resolve(PRIORITIES_RESPONSE) : Promise.resolve({})
+    ))
+    apiClient.put.mockRejectedValueOnce({ response: { status: 400 } })
+    renderWithProviders(<SchoolConfig />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
+    await screen.findByText(CRITERIA[0])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar prioridades' }))
+    const saveError = await screen.findByRole('alert')
+    expect(saveError).toHaveClass('feedback-banner--danger')
+    expect(saveError).not.toHaveClass('alert')
+
+    apiClient.put.mockResolvedValueOnce(PRIORITIES_RESPONSE)
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar prioridades' }))
+    const saveSuccess = await screen.findByRole('status')
+    expect(saveSuccess).toHaveClass('feedback-banner--success')
+    expect(saveSuccess).not.toHaveClass('alert')
+  })
 })

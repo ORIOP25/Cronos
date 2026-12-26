@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   CBadge,
   CButton,
@@ -199,7 +199,7 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
                 onChange={(event) => setDraft({ ...draft, teacher_access_mode: event.target.value })}
                 disabled={isSaving || syncBlocked || hasAdmin || competenciesOnly}
                 options={[
-                  { value: 'platform', label: 'Com acesso a plataforma' },
+                  { value: 'platform', label: 'Com acesso à plataforma' },
                   { value: 'scheduler_only', label: 'Apenas horário (sem acesso à plataforma)' },
                 ]}
               />
@@ -254,6 +254,7 @@ const ActionButton = ({ title, color = 'secondary', icon, disabled, loading, onC
 }
 
 const Members = ({ readOnly = false, allowedActions }) => {
+  const navigate = useNavigate()
   const [includeArchived, setIncludeArchived] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -406,7 +407,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
           <CFormSwitch id="members-include-archived" label="Mostrar arquivados" checked={includeArchived} onChange={(event) => setIncludeArchived(event.target.checked)} />
         </div>
         {canCreate && <div className="d-flex gap-2">
-          <CButton component="a" href="/imports?resource=teachers" color="secondary" variant="outline">Importar CSV</CButton>
+          <CButton color="secondary" variant="outline" onClick={() => navigate('/imports?resource=teachers')}>Importar CSV</CButton>
           <CButton color="primary" onClick={() => openModal()} className="d-flex align-items-center gap-2" data-tutorial-target="new-member"><CIcon icon={cilPlus} />Adicionar membro</CButton>
         </div>}
       </div>
@@ -485,7 +486,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
             })}
             {!isLoading && members.length === 0 && (
               <tr>
-                <td colSpan="7" className="text-muted">
+                <td colSpan={canCreate ? 8 : 7} className="text-muted">
                   {search || statusFilter !== 'all'
                     ? 'Sem membros com estes filtros.'
                     : 'Adicione o primeiro membro da equipa.'}

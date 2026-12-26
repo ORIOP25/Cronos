@@ -79,10 +79,12 @@ function SubjectRow({ subject }) {
 
 function ClassCard({ classData }) {
   const avg = useMemo(() => {
-    if (!classData.subjects || classData.subjects.length === 0) return 0
-    return Math.round(
-      classData.subjects.reduce((s, p) => s + p.overall_percentage, 0) / classData.subjects.length
-    )
+    const subjects = classData.subjects
+    if (!subjects || subjects.length === 0) return 0
+    const totalHours = subjects.reduce((sum, s) => sum + (Number(s.total_hours) || 0), 0)
+    if (totalHours <= 0) return 0
+    const completedHours = subjects.reduce((sum, s) => sum + (Number(s.completed_hours) || 0), 0)
+    return Math.round((completedHours / totalHours) * 100)
   }, [classData.subjects])
 
   return (
