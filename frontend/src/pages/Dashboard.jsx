@@ -24,12 +24,10 @@ export default function Dashboard() {
 
   const orgName = data?.organization_name || organization?.name || 'Escola'
 
-  const currentDate = new Intl.DateTimeFormat('pt-PT', { dateStyle: 'long' }).format(new Date())
   const header = (
     <PageHeader
       title={user?.firstName ? `Olá, ${user.firstName}` : 'O dia na escola'}
       context={data?.organization_name || undefined}
-      description={`Hoje, ${currentDate}.`}
     />
   )
 

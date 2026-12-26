@@ -145,6 +145,12 @@ describe('Dashboard', () => {
     expect(screen.getByRole('heading', { level: 1 }).closest('.p-4')).toBeNull()
   })
 
+  it('does not render the today date subtitle in the header', () => {
+    renderWithRouter(<Dashboard />, { initialEntries: ['/dashboard'] })
+
+    expect(screen.queryByText(/^Hoje,/)).not.toBeInTheDocument()
+  })
+
   it('renders preparation dashboard when first real schedule is not yet approved', () => {
     useDashboard.mockReturnValue({
       data: {
