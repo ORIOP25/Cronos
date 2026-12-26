@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useSignIn } from '@clerk/react'
-import BrandPanel from '../components/auth/BrandPanel'
-import { BRAND_STATS_LOGIN, BRAND_TAGLINE_LOGIN } from '../utils/authDesign'
+import AuthPageLayout from '../components/auth/AuthPageLayout'
+import FeedbackBanner from '../components/FeedbackBanner'
+import { BRAND_TAGLINE_LOGIN } from '../utils/authDesign'
 
 const EMAIL_QUOTA_ERROR = 'dev_monthly_email_limit_exceeded'
 
@@ -106,97 +107,93 @@ export default function ForgotPasswordPage() {
   const visibleError = localError || fieldError
 
   return (
-    <div className="zen-auth-page">
-      <div className="zen-auth-layout">
-        <BrandPanel tagline={BRAND_TAGLINE_LOGIN} stats={BRAND_STATS_LOGIN} />
+    <AuthPageLayout tagline={BRAND_TAGLINE_LOGIN}>
+      <section className="zen-auth-recovery-card" aria-labelledby="recovery-title">
+        {step === 'email' && (
+          <>
+            <h1 id="recovery-title">Recuperar palavra-passe</h1>
+            <p>
+              Introduza o email da conta. Enviaremos um código para confirmar a sua
+              identidade e escolher uma nova palavra-passe.
+            </p>
+            <form onSubmit={sendCode}>
+              <label htmlFor="recovery-email">Email</label>
+              <input
+                id="recovery-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={emailAddress}
+                onChange={(event) => setEmailAddress(event.target.value)}
+              />
+              <button type="submit" disabled={!signIn || isFetching}>
+                {isFetching ? 'A enviar…' : 'Enviar código'}
+              </button>
+            </form>
+          </>
+        )}
 
-        <div className="zen-auth-form-side">
-          <div className="zen-auth-form-wrapper">
-            <section className="zen-auth-recovery-card" aria-labelledby="recovery-title">
-              {step === 'email' && (
-                <>
-                  <h1 id="recovery-title">Recuperar palavra-passe</h1>
-                  <p>
-                    Introduza o email da conta. Enviaremos um código para confirmar a sua
-                    identidade e escolher uma nova palavra-passe.
-                  </p>
-                  <form onSubmit={sendCode}>
-                    <label htmlFor="recovery-email">Email</label>
-                    <input
-                      id="recovery-email"
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={emailAddress}
-                      onChange={(event) => setEmailAddress(event.target.value)}
-                    />
-                    <button type="submit" disabled={!signIn || isFetching}>
-                      {isFetching ? 'A enviar…' : 'Enviar código'}
-                    </button>
-                  </form>
-                </>
-              )}
+        {step === 'code' && (
+          <>
+            <h1 id="recovery-title">Introduza o código</h1>
+            <p>
+              O serviço de autenticação aceitou o pedido. Procure o código de
+              verificação enviado para {emailAddress}, incluindo no spam.
+            </p>
+            <form onSubmit={verifyCode}>
+              <label htmlFor="recovery-code">Código de verificação</label>
+              <input
+                id="recovery-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+              />
+              <button type="submit" disabled={isFetching}>
+                {isFetching ? 'A verificar…' : 'Verificar código'}
+              </button>
+            </form>
+          </>
+        )}
 
-              {step === 'code' && (
-                <>
-                  <h1 id="recovery-title">Introduza o código</h1>
-                  <p>
-                    O serviço de autenticação aceitou o pedido. Procure o código de
-                    verificação enviado para {emailAddress}, incluindo no spam.
-                  </p>
-                  <form onSubmit={verifyCode}>
-                    <label htmlFor="recovery-code">Código de verificação</label>
-                    <input
-                      id="recovery-code"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      required
-                      value={code}
-                      onChange={(event) => setCode(event.target.value)}
-                    />
-                    <button type="submit" disabled={isFetching}>
-                      {isFetching ? 'A verificar…' : 'Verificar código'}
-                    </button>
-                  </form>
-                </>
-              )}
+        {step === 'password' && (
+          <>
+            <h1 id="recovery-title">Escolha uma nova palavra-passe</h1>
+            <form onSubmit={submitPassword}>
+              <label htmlFor="recovery-password">Nova palavra-passe</label>
+              <input
+                id="recovery-password"
+                type="password"
+                autoComplete="new-password"
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              <label htmlFor="recovery-confirm-password">Confirmar palavra-passe</label>
+              <input
+                id="recovery-confirm-password"
+                type="password"
+                autoComplete="new-password"
+                required
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+              />
+              <button type="submit" disabled={isFetching}>
+                {isFetching ? 'A guardar…' : 'Guardar e entrar'}
+              </button>
+            </form>
+          </>
+        )}
 
-              {step === 'password' && (
-                <>
-                  <h1 id="recovery-title">Escolha uma nova palavra-passe</h1>
-                  <form onSubmit={submitPassword}>
-                    <label htmlFor="recovery-password">Nova palavra-passe</label>
-                    <input
-                      id="recovery-password"
-                      type="password"
-                      autoComplete="new-password"
-                      required
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                    />
-                    <label htmlFor="recovery-confirm-password">Confirmar palavra-passe</label>
-                    <input
-                      id="recovery-confirm-password"
-                      type="password"
-                      autoComplete="new-password"
-                      required
-                      value={confirmPassword}
-                      onChange={(event) => setConfirmPassword(event.target.value)}
-                    />
-                    <button type="submit" disabled={isFetching}>
-                      {isFetching ? 'A guardar…' : 'Guardar e entrar'}
-                    </button>
-                  </form>
-                </>
-              )}
-
-              {visibleError && <div className="zen-auth-recovery-error" role="alert">{visibleError}</div>}
-              <RecoveryAlternatives />
-              <Link to="/login" className="zen-auth-back-link">Voltar ao início de sessão</Link>
-            </section>
+        {visibleError && (
+          <div className="mt-3">
+            <FeedbackBanner tone="danger">{visibleError}</FeedbackBanner>
           </div>
-        </div>
-      </div>
-    </div>
+        )}
+        <RecoveryAlternatives />
+        <Link to="/login" className="zen-auth-back-link">Voltar ao início de sessão</Link>
+      </section>
+    </AuthPageLayout>
   )
 }

@@ -507,7 +507,7 @@ textarea {
     font-size: 1.9rem;
   }
 
-  .zen-not-found-actions .btn-zen {
+  .zen-not-found-actions .btn {
     width: 100%;
     justify-content: center;
   }
@@ -770,17 +770,6 @@ h1, h2, h3, h4, h5, h6 {
 ::-webkit-scrollbar-thumb:hover { background: var(--rs-scrollbar-thumb-hover); }
 
 /* ===========================
-   LUXURY / EDITORIAL THEME
-   =========================== */
-.luxury-noise {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  opacity: 0.02;
-  pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-}
-/* ===========================
    AUTH PAGES — LAYOUT
    =========================== */
 
@@ -803,50 +792,12 @@ h1, h2, h3, h4, h5, h6 {
 .zen-auth-brand-side {
   flex: 0 0 42%;
   position: relative;
-  background: linear-gradient(135deg, var(--brand-950) 0%, #2a1a0f 40%, #1a0e06 100%);
+  background: var(--cronos-ink);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
-
-.zen-auth-brand-geo {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.zen-auth-brand-geo-line {
-  position: absolute;
-  background: rgba(212, 148, 11, 0.08);
-}
-
-.zen-auth-brand-geo-line-1 { top: 18%; left: 0; width: 100%; height: 1px; }
-.zen-auth-brand-geo-line-2 { top: 42%; left: 0; width: 70%; height: 1px; }
-.zen-auth-brand-geo-line-3 { top: 76%; left: 30%; width: 70%; height: 1px; }
-.zen-auth-brand-geo-line-4 { top: 0; right: 22%; width: 1px; height: 100%; opacity: 0.5; }
-
-.zen-auth-brand-geo-square {
-  position: absolute;
-  border: 1px solid rgba(212, 148, 11, 0.12);
-  width: 100px;
-  height: 100px;
-}
-.zen-auth-brand-geo-square-1 { top: 8%; right: 12%; transform: rotate(25deg); }
-.zen-auth-brand-geo-square-2 { bottom: 14%; left: 8%; width: 70px; height: 70px; transform: rotate(-15deg); }
-
-.zen-auth-brand-geo-dot {
-  position: absolute;
-  width: 4px;
-  height: 4px;
-  background: var(--brand-500);
-  opacity: 0.3;
-}
-.zen-auth-brand-geo-dot-1 { top: 20%; right: 20%; }
-.zen-auth-brand-geo-dot-2 { top: 32%; left: 14%; opacity: 0.2; }
-.zen-auth-brand-geo-dot-3 { bottom: 30%; right: 28%; }
-.zen-auth-brand-geo-dot-4 { top: 55%; right: 10%; opacity: 0.15; }
 
 .zen-auth-brand-inner {
   position: relative;
@@ -876,17 +827,9 @@ h1, h2, h3, h4, h5, h6 {
   color: var(--brand-50);
   font-size: clamp(2.4rem, 5vw, 3.6rem);
   font-weight: 700;
-  margin: 0 0 12px;
+  margin: 0 0 16px;
   letter-spacing: -0.03em;
   line-height: 1.1;
-}
-
-.zen-auth-divider {
-  width: 48px;
-  height: 1px;
-  background: var(--brand-500);
-  margin: 24px auto;
-  opacity: 0.7;
 }
 
 .zen-auth-tagline {
@@ -894,29 +837,7 @@ h1, h2, h3, h4, h5, h6 {
   font-size: 0.92rem;
   line-height: 1.75;
   max-width: 300px;
-  margin: 0 auto 48px;
-}
-
-.zen-auth-stats {
-  display: flex;
-  gap: 32px;
-  justify-content: center;
-}
-
-.zen-auth-stat-value {
-  font-family: var(--font-display);
-  font-size: 1.7rem;
-  color: var(--brand-500);
-  font-weight: 700;
-  line-height: 1.1;
-}
-
-.zen-auth-stat-label {
-  font-size: 0.62rem;
-  color: rgba(251, 244, 231, 0.78);
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  margin-top: 6px;
+  margin: 0 auto;
 }
 
 /* ── Form Side ── */
@@ -931,43 +852,6 @@ h1, h2, h3, h4, h5, h6 {
   background: var(--brand-50);
 }
 
-.zen-auth-form-side-geo {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.zen-auth-form-side-line-1 {
-  position: absolute;
-  top: 60px;
-  left: 60px;
-  width: 1px;
-  height: 120px;
-  background: var(--brand-500);
-  opacity: 0.12;
-}
-
-.zen-auth-form-side-line-2 {
-  position: absolute;
-  bottom: 80px;
-  right: 80px;
-  width: 100px;
-  height: 1px;
-  background: var(--brand-500);
-  opacity: 0.1;
-}
-
-.zen-auth-form-side-dot {
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  background: var(--brand-800);
-  opacity: 0.12;
-}
-.zen-auth-form-side-dot-1 { top: 55px; left: 55px; }
-.zen-auth-form-side-dot-2 { bottom: 90px; right: 180px; }
-
 .zen-auth-form-wrapper {
   position: relative;
   z-index: 1;
@@ -979,7 +863,7 @@ h1, h2, h3, h4, h5, h6 {
   max-width: 390px;
   margin: 18px auto 0;
   padding: 12px 16px 0;
-  border-top: 1px solid rgba(212, 148, 11, 0.35);
+  border-top: 1px solid var(--cronos-border);
   color: var(--brand-600);
   font-size: 0.76rem;
   line-height: 1.55;
@@ -1009,8 +893,9 @@ h1, h2, h3, h4, h5, h6 {
 .zen-auth-recovery-help {
   margin-top: 20px;
   padding: 14px 16px;
-  border-left: 3px solid var(--brand-500);
-  background: rgba(212, 148, 11, 0.07);
+  border: 1px solid var(--cronos-border);
+  border-radius: var(--cronos-radius-panel);
+  background: var(--cronos-surface-muted);
   color: var(--cronos-ink);
   font-size: 0.82rem;
   line-height: 1.55;
@@ -1029,9 +914,10 @@ h1, h2, h3, h4, h5, h6 {
 .zen-auth-recovery-card {
   width: 100%;
   padding: 32px;
-  background: #fff;
-  border: 1px solid rgba(29, 68, 58, 0.12);
-  box-shadow: 0 20px 50px rgba(20, 45, 39, 0.08);
+  border: 1px solid var(--cronos-border);
+  border-radius: var(--cronos-radius-panel);
+  background: var(--cronos-surface);
+  box-shadow: var(--cronos-shadow-panel);
 }
 
 .zen-auth-recovery-card h1 {
@@ -1062,14 +948,16 @@ h1, h2, h3, h4, h5, h6 {
   width: 100%;
   min-height: 44px;
   padding: 10px 12px;
-  border: 1px solid rgba(29, 68, 58, 0.22);
-  color: var(--brand-950);
+  border: 1px solid var(--cronos-border-strong);
+  border-radius: var(--cronos-radius-control);
+  background: var(--cronos-bg);
+  color: var(--cronos-ink);
   font: inherit;
 }
 
 .zen-auth-recovery-card input:focus {
   border-color: var(--cronos-ink);
-  outline: 2px solid rgba(29, 68, 58, 0.12);
+  outline: 2px solid var(--cronos-ink);
   outline-offset: 1px;
 }
 
@@ -1077,11 +965,16 @@ h1, h2, h3, h4, h5, h6 {
   min-height: 44px;
   margin-top: 8px;
   border: 0;
-  background: var(--brand-800);
-  color: #fff;
+  border-radius: var(--cronos-radius-control);
+  background: var(--cronos-ink);
+  color: var(--cronos-surface);
   cursor: pointer;
   font: inherit;
   font-weight: 700;
+}
+
+.zen-auth-recovery-card button:hover:not(:disabled) {
+  background: var(--rs-primary-hover);
 }
 
 .zen-auth-recovery-card button:disabled {
@@ -1089,20 +982,10 @@ h1, h2, h3, h4, h5, h6 {
   opacity: 0.6;
 }
 
-.zen-auth-recovery-error {
-  margin-top: 16px;
-  padding: 12px;
-  border-left: 3px solid #a33a32;
-  background: #fff2f0;
-  color: #7f2822;
-  font-size: 0.82rem;
-  line-height: 1.5;
-}
-
 .zen-auth-recovery-alternatives {
   margin: 20px 0;
   padding-top: 16px;
-  border-top: 1px solid rgba(29, 68, 58, 0.12);
+  border-top: 1px solid var(--cronos-border);
   color: var(--brand-600);
   font-size: 0.82rem;
 }
@@ -1165,26 +1048,12 @@ h1, h2, h3, h4, h5, h6 {
 
   .zen-auth-brand-name {
     font-size: 1.8rem;
-    margin-bottom: 4px;
-  }
-
-  .zen-auth-divider {
-    margin: 16px auto;
-    width: 32px;
+    margin-bottom: 8px;
   }
 
   .zen-auth-tagline {
     font-size: 0.82rem;
     max-width: 260px;
-    margin-bottom: 24px;
-  }
-
-  .zen-auth-stats {
-    gap: 20px;
-  }
-
-  .zen-auth-stat-value {
-    font-size: 1.3rem;
   }
 
   .zen-auth-form-side {
@@ -1195,17 +1064,6 @@ h1, h2, h3, h4, h5, h6 {
 
   .zen-auth-form-wrapper {
     max-width: 100%;
-  }
-
-  .zen-auth-form-side-geo {
-    display: none;
-  }
-
-  .zen-auth-brand-geo-square-1,
-  .zen-auth-brand-geo-square-2,
-  .zen-auth-brand-geo-dot-3,
-  .zen-auth-brand-geo-dot-4 {
-    display: none;
   }
 
 }
