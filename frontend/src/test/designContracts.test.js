@@ -28,4 +28,16 @@ describe('deslop UI contracts', () => {
     expect(tutorialCss).toContain('var(--cronos-accent-text)')
     expect(tutorialCss).toContain('var(--cronos-ink-muted)')
   })
+
+  it('removes decorative contact effects without touching other marketing pages', () => {
+    const componentsCss = readSource('../features/marketing/styles/marketing.components.css')
+    const pagesCss = readSource('../features/marketing/styles/marketing.pages.css')
+
+    expect(componentsCss).not.toContain('.cronos-questionnaire::before')
+    expect(componentsCss).not.toContain('0 28px 70px')
+    expect(componentsCss).not.toMatch(/cronos-questionnaire__options button:hover[^{]*\{[^}]*translateX/)
+    expect(pagesCss).not.toContain('.cronos-contact-page::before')
+    expect(pagesCss).not.toContain('.cronos-contact-page__graphic')
+    expect(pagesCss).not.toContain('@keyframes cronos-bars')
+  })
 })

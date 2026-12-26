@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { publicIdentity } from '../../marketing/content/publicIdentity'
 
 const LOAD_TIMEOUT_MS = 3000
 let turnstileScriptPromise
@@ -33,26 +34,52 @@ function loadTurnstileScript() {
 export default function TurnstileWidget({ onSuccess, onExpired, onError, resetVersion }) {
   const elementReference = useRef(null)
   const widgetReference = useRef(null)
-  const [loadError, setLoadError] = useState(() => import.meta.env.VITE_TURNSTILE_SITE_KEY ? '' : 'Não foi possível carregar a verificação anti-spam.')
+  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY
+  const [loadError, setLoadError] = useState(() => (siteKey ? '' : 'Não foi possível carregar a verificação anti-spam.'))
+  const [isLoading, setIsLoading] = useState(() => Boolean(siteKey))
 
   useEffect(() => {
     let timeoutId
     let disposed = false
-    const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY
     const renderWidget = (turnstile) => {
       if (disposed || widgetReference.current !== null || !elementReference.current || !siteKey || !turnstile?.render) return
       widgetReference.current = turnstile.render(elementReference.current, { sitekey: siteKey, action: 'contact', callback: onSuccess, 'expired-callback': onExpired, 'error-callback': onError })
+      setIsLoading(false)
       setLoadError('')
     }
 
     if (siteKey) {
-      timeoutId = window.setTimeout(() => { if (!disposed && widgetReference.current === null) setLoadError('Não foi possível carregar a verificação anti-spam.') }, LOAD_TIMEOUT_MS)
-      loadTurnstileScript().then(renderWidget).catch(() => { if (!disposed) setLoadError('Não foi possível carregar a verificação anti-spam.') })
+      timeoutId = window.setTimeout(() => {
+        if (!disposed && widgetReference.current === null) {
+          setIsLoading(false)
+          setLoadError('Não foi possível carregar a verificação anti-spam.')
+        }
+      }, LOAD_TIMEOUT_MS)
+      loadTurnstileScript().then(renderWidget).catch(() => {
+        if (disposed) return
+        setIsLoading(false)
+        setLoadError('Não foi possível carregar a verificação anti-spam.')
+      })
     }
-    return () => { disposed = true; if (timeoutId) window.clearTimeout(timeoutId); if (widgetReference.current !== null) window.turnstile?.remove?.(widgetReference.current); widgetReference.current = null }
-  }, [onError, onExpired, onSuccess])
+    return () => {
+      disposed = true
+      if (timeoutId) window.clearTimeout(timeoutId)
+      if (widgetReference.current !== null) window.turnstile?.remove?.(widgetReference.current)
+      widgetReference.current = null
+    }
+  }, [onError, onExpired, onSuccess, siteKey])
 
   useEffect(() => { if (resetVersion > 0 && widgetReference.current !== null) window.turnstile?.reset?.(widgetReference.current) }, [resetVersion])
 
-  return <div className="cronos-turnstile"><div ref={elementReference} />{loadError && <p className="cronos-questionnaire__error" role="alert">{loadError} Pode enviar o pedido por email.</p>}</div>
+  return (
+    <div className="cronos-turnstile">
+      <div ref={elementReference} />
+      {isLoading && !loadError && <p className="cronos-questionnaire__hint" role="status">A carregar a verificação anti-spam…</p>}
+      {loadError && (
+        <p className="cronos-questionnaire__error" role="alert">
+          {loadError} Pode enviar o pedido por <a href={`mailto:${publicIdentity.email}`}>email</a>.
+        </p>
+      )}
+    </div>
+  )
 }

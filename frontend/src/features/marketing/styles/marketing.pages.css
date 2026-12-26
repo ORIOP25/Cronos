@@ -689,30 +689,21 @@
 .cronos-help__mark { width: 136px; height: 136px; display: grid; place-items: center; justify-self: end; border: 1px solid var(--marketing-border); border-radius: 50%; color: var(--marketing-accent-text); font-family: var(--marketing-font-display); font-size: 5rem; transform: rotate(8deg); }
 .cronos-help .cronos-section-heading h1 { max-width: 18ch; }
 
-.cronos-contact-page { position: relative; overflow: hidden; padding-block: var(--space-7) var(--space-8); }
-.cronos-contact-page::before { position: absolute; top: 12%; left: -12vw; width: 34vw; height: 34vw; border: 1px solid var(--marketing-border); border-radius: 50%; content: ''; }
-.cronos-contact-page__intro { position: relative; z-index: 1; display: grid; gap: var(--space-4); }
+.cronos-contact-page { padding-block: var(--space-7) var(--space-8); }
+.cronos-contact-page__intro { display: grid; gap: var(--space-4); }
 .cronos-contact-page__intro > p:last-of-type { color: var(--marketing-ink-muted); }
-.cronos-contact-page__graphic { min-height: 180px; display: grid; grid-template-columns: repeat(5, 1fr); align-items: end; gap: 8px; margin-top: var(--space-5); }
-.cronos-contact-page__graphic span { height: 32%; border-top: 3px solid var(--marketing-accent); background: var(--marketing-surface-muted); animation: cronos-bars 4s ease-in-out infinite; }
-.cronos-contact-page__graphic span:nth-child(2) { height: 74%; animation-delay: -.8s; }
-.cronos-contact-page__graphic span:nth-child(3) { height: 48%; animation-delay: -1.6s; }
-.cronos-contact-page__graphic span:nth-child(4) { height: 92%; animation-delay: -2.4s; }
-.cronos-contact-page__graphic span:nth-child(5) { height: 62%; animation-delay: -3.2s; }
 .cronos-contact-page__details { display: grid; gap: var(--space-3); padding-top: var(--space-5); border-top: 1px solid var(--marketing-border); }
 .cronos-contact-page__details h2 { margin: 0; font-size: 1.45rem; }
 .cronos-contact-page__details p { margin: 0; color: var(--marketing-ink-muted); line-height: 1.65; }
 .cronos-contact-page__details a { color: var(--marketing-accent-text); font-weight: 600; }
 .cronos-contact-page__details address { display: grid; gap: .2rem; margin: var(--space-2) 0 0; font-style: normal; }
 .cronos-questionnaire { min-width: 0; padding: var(--space-5); }
-.cronos-questionnaire__step .cronos-button, .cronos-questionnaire__welcome .cronos-button, .cronos-questionnaire__success .cronos-button { width: 100%; }
+.cronos-questionnaire__step .cronos-button, .cronos-questionnaire__success .cronos-button { width: 100%; }
 
 .cronos-demo-cta__copy { display: grid; gap: var(--space-3); }
 .cronos-demo-cta h2 { max-width: 24ch; }
 .cronos-demo-cta__inner { display: grid; gap: var(--space-5); }
 .cronos-demo-cta__inner > .cronos-button { width: 100%; }
-
-@keyframes cronos-bars { 50% { transform: scaleY(.72); } }
 
 @media (max-width: 899px) {
   .cronos-hero {
@@ -828,6 +819,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cronos-contact-page__graphic span { animation: none; }
   .cronos-minute-visual__hand, .cronos-minute-visual__clock::before { transition: none; }
 }

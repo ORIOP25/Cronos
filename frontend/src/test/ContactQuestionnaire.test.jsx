@@ -2,14 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { initialQuestionnaireState, questionnaireReducer, toContactPayload, validateQuestionnaireStep } from '../features/contact/questionnaireModel'
 
 describe('questionnaire model', () => {
-  it('keeps answers on back and clamps the step', () => {
-    const started = questionnaireReducer(initialQuestionnaireState, { type: 'START' })
-    const answered = questionnaireReducer(started, { type: 'SET_ANSWER', field: 'subject', value: 'Outro' })
+  it('opens on the first step and clamps back navigation there', () => {
+    expect(initialQuestionnaireState.currentStep).toBe(1)
+
+    const answered = questionnaireReducer(initialQuestionnaireState, {
+      type: 'SET_ANSWER',
+      field: 'subject',
+      value: 'Outro',
+    })
     const next = questionnaireReducer(answered, { type: 'NEXT' })
+    expect(next.currentStep).toBe(2)
     const back = questionnaireReducer(next, { type: 'BACK' })
     expect(back.currentStep).toBe(1)
     expect(back.answers.subject).toBe('Outro')
-    expect(questionnaireReducer(initialQuestionnaireState, { type: 'BACK' }).currentStep).toBe(0)
+    expect(questionnaireReducer(initialQuestionnaireState, { type: 'BACK' }).currentStep).toBe(1)
   })
 
   it('validates required choices and contact details', () => {
@@ -29,5 +35,6 @@ describe('questionnaire model', () => {
     expect(failed.turnstileToken).toBe('')
     expect(failed.answers.name).toBe('Ana')
     expect(questionnaireReducer(failed, { type: 'RESET' })).toEqual(initialQuestionnaireState)
+    expect(questionnaireReducer(failed, { type: 'RESET' }).currentStep).toBe(1)
   })
 })
