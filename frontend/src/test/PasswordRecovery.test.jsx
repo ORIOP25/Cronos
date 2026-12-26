@@ -19,7 +19,9 @@ describe('password recovery', () => {
       'href',
       '/recuperar-palavra-passe',
     )
-    expect(screen.getByText(/entrar com google/i)).toBeInTheDocument()
+    expect(screen.getByText('Esqueceu ou ainda não definiu a palavra-passe?')).toBeInTheDocument()
+    expect(screen.queryByText(/entrar com google/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/convite/i)).not.toBeInTheDocument()
   })
 
   it('renders the organization task on its dedicated route', () => {

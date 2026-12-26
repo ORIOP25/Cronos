@@ -7,11 +7,13 @@
 .week-grid__time { position: sticky; left: 0; z-index: 2; width: 76px; min-width: 76px; padding: 6px; background: var(--cronos-surface-muted); color: var(--cronos-ink-muted); font-size: .75rem; text-align: center; white-space: nowrap; }
 .week-grid__cell { min-width: 132px; padding: 6px; vertical-align: top; background: var(--cronos-bg); }
 .week-grid__empty { color: var(--cronos-ink-muted); font-size: .75rem; text-align: center; }
-.week-grid__card { min-height: 52px; padding: 6px 8px; border: 1px solid var(--state-border, color-mix(in srgb, var(--slot-color, var(--cronos-border-strong)) 35%, transparent)); border-radius: 4px; background: var(--state-bg, color-mix(in srgb, var(--slot-color, var(--cronos-surface-muted)) 15%, transparent)); color: var(--cronos-ink); font-size: .78rem; }
+.week-grid__card { min-height: 52px; padding: 6px 8px; border: 1px solid var(--state-border, color-mix(in srgb, var(--slot-color, var(--cronos-border-strong)) 45%, transparent)); border-radius: 4px; background: var(--state-bg, color-mix(in srgb, var(--slot-color, var(--cronos-surface-muted)) 18%, var(--cronos-surface))); color: var(--cronos-ink); font-size: .78rem; }
 .week-grid__card.is-muted { opacity: .55; filter: grayscale(.5); }
 .week-grid__card.is-revoked { opacity: .45; filter: grayscale(.6); }
 .week-grid__card.is-draft { border-style: dashed; border-width: 2px; border-color: var(--cronos-ink-muted); }
-.week-grid__subject { overflow: hidden; font-size: .8rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.week-grid__subject { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; overflow: hidden; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+.week-grid__subject-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.week-grid__classes { flex: 0 1 auto; max-width: 48%; overflow: hidden; color: var(--cronos-ink-muted); font-size: .68rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__secondary { overflow: hidden; color: var(--cronos-ink-muted); font-size: .72rem; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__details { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
 .week-grid__status { margin-top: 3px; color: var(--cronos-ink-muted); font-size: .7rem; font-weight: 600; }
@@ -41,13 +43,21 @@
 @media (max-width: 1399px) {
   .week-grid--fit-viewport tbody tr { height: auto; }
   .week-grid--fit-viewport .week-grid__card { height: auto; min-height: 52px; }
+  .week-grid--fit-viewport .week-grid__subject {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 2px;
+  }
   .week-grid--fit-viewport .week-grid__subject,
+  .week-grid--fit-viewport .week-grid__subject-name,
+  .week-grid--fit-viewport .week-grid__classes,
   .week-grid--fit-viewport .week-grid__secondary {
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  .week-grid--fit-viewport .week-grid__classes { max-width: none; }
   .week-grid--fit-viewport .week-grid__details {
     align-items: stretch;
     flex-direction: column;

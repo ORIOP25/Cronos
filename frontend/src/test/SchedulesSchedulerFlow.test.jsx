@@ -164,6 +164,7 @@ describe('Schedules scheduler flow', () => {
   })
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     mocks.generate.mockReset()
     mocks.approve.mockReset()
     mocks.reject.mockReset()
@@ -540,6 +541,123 @@ describe('Schedules scheduler flow', () => {
 
     expect(screen.getByRole('button', { name: 'Gerar horário' })).toBeEnabled()
     expect(screen.getByText(/Avisos antes de gerar/)).toBeInTheDocument()
+  })
+
+  it('lets the administrator dismiss and restore generation warnings', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.prevalidation = {
+      data: {
+        status: 'READY_WITH_WARNINGS',
+        issues: [{
+          code: 'PENDING_DRAFT',
+          severity: 'WARNING',
+          message: 'Existe um rascunho pendente.',
+          route: '/schedules',
+        }],
+      },
+      isFetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    }
+
+    renderPage()
+
+    expect(screen.getByText('Avisos antes de gerar')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Dispensar avisos' }))
+
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    const restore = screen.getByRole('button', { name: 'Avisos (1)' })
+    expect(restore).toBeInTheDocument()
+
+    fireEvent.click(restore)
+
+    expect(screen.getByText('Avisos antes de gerar')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Avisos (1)' })).not.toBeInTheDocument()
+  })
+
+  it('does not let the administrator dismiss generation blockers', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.prevalidation = {
+      data: {
+        status: 'BLOCKED',
+        issues: [{
+          code: 'NO_ELIGIBLE_ROOM',
+          severity: 'BLOCKER',
+          message: 'TDESP 10 / Treino Desportivo (27 alunos) sem sala compatível.',
+          route: '/rooms',
+        }],
+      },
+      isFetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    }
+
+    renderPage()
+
+    expect(screen.getByText(/Geração bloqueada antes de começar/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dispensar avisos' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Avisos \(/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps dismissed warnings hidden across remounts until the warning list changes', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.prevalidation = {
+      data: {
+        status: 'READY_WITH_WARNINGS',
+        issues: [{
+          code: 'PENDING_DRAFT',
+          severity: 'WARNING',
+          message: 'Existe um rascunho pendente.',
+          route: '/schedules',
+        }],
+      },
+      isFetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    }
+
+    const first = renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Dispensar avisos' }))
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    first.unmount()
+
+    const second = renderPage()
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Avisos (1)' })).toBeInTheDocument()
+    second.unmount()
+
+    setClerkState({ orgId: null })
+    const hydrating = renderPage()
+    setClerkState({ orgId: 1 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Avisos (1)' })).toBeInTheDocument()
+
+    setClerkState({ orgId: 2 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.getByText('Avisos antes de gerar')).toBeInTheDocument()
+
+    setClerkState({ orgId: 1 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    hydrating.unmount()
+
+    mocks.prevalidation = {
+      data: {
+        status: 'READY_WITH_WARNINGS',
+        issues: [{
+          code: 'OTHER_WARNING',
+          severity: 'WARNING',
+          message: 'Outro aviso.',
+          route: '/members',
+        }],
+      },
+      isFetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    }
+    renderPage()
+    expect(screen.getByText('Avisos antes de gerar')).toBeInTheDocument()
   })
 
   it('offers a retry when the preparation check fails', () => {

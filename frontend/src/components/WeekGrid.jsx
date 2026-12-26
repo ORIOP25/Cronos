@@ -143,7 +143,9 @@ function GroupEntries({ entries, perspective, showBuilding }) {
           key={`${slot.student_group?.id ?? 'group'}-${index}`}
           className={`week-grid__card week-grid__card--group${slot.is_draft ? ' is-draft' : ''}${slot.is_cancelled ? ' is-muted' : ''}`}
         >
-          <div className="week-grid__subject">{slot.student_group?.name ?? GROUP_LESSON_LABEL}</div>
+          <div className="week-grid__subject">
+            <span className="week-grid__subject-name">{slot.student_group?.name ?? GROUP_LESSON_LABEL}</span>
+          </div>
           {slot.student_group ? <div className="week-grid__secondary">{GROUP_LESSON_LABEL}</div> : null}
           <div className="week-grid__details">
             <span className="week-grid__secondary">
@@ -358,6 +360,7 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
   const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
     ? slotClassNames(slot)
     : ''
+  const jointDisplay = !showsClass ? (multiClassNames || jointOtherClassNames(slot)) : ''
   const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
 
   const cardContent = (
@@ -366,12 +369,9 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
         style={cellStyle}
       >
       <div className="week-grid__subject">
-        {slot.subject?.name ?? '—'}
-        {jointOtherClassNames(slot) ? ` · em conjunto com ${jointOtherClassNames(slot)}` : ''}
+        <span className="week-grid__subject-name">{slot.subject?.name ?? '—'}</span>
+        {jointDisplay ? <span className="week-grid__classes">{jointDisplay}</span> : null}
       </div>
-      {multiClassNames && !showsClass ? (
-        <div className="week-grid__secondary week-grid__classes">{multiClassNames}</div>
-      ) : null}
       <div className="week-grid__details">
         <span className="week-grid__secondary">
           {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
