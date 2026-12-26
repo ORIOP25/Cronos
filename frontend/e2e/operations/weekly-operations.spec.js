@@ -37,7 +37,9 @@ async function firstPublishedWeek(page, horizon) {
 
 async function openTeacherWeek(page, horizon, weekStart) {
   await goTo(page, '/my-schedules')
-  await expect(page.getByText('Horário publicado', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Meus horários', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Horário semanal', exact: true })).toBeVisible()
+  await expect(page.getByText('Ainda sem horário publicado', { exact: true })).toHaveCount(0)
   let visibleWeek = horizon.week_start_recommended
   const direction = visibleWeek > weekStart ? 'Semana anterior' : 'Próxima semana'
   while (visibleWeek !== weekStart) {

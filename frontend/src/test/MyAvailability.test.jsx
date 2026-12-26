@@ -15,8 +15,10 @@ const TIMESLOTS = [
 
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
+  savePending: false,
   presence: vi.fn(),
   useGridSettings: vi.fn(),
+  buildings: { data: [], isLoading: false, isError: false, refetch: vi.fn() },
   member: { data: { teacher_id: 42 }, isLoading: false },
   timeslots: { data: [], isLoading: false, error: null },
   availability: { data: [], isLoading: false, error: null },
@@ -27,7 +29,7 @@ vi.mock('../features/members/data', () => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
-  useBuildings: () => ({ data: [] }),
+  useBuildings: () => mocks.buildings,
   useTimeslots: () => mocks.timeslots,
 }))
 
@@ -39,7 +41,7 @@ vi.mock('../features/operations/data', () => ({
   useMyAvailability: () => mocks.availability,
   useMyPresence: () => mocks.presence(),
   useSaveAvailability: () => ({
-    isPending: false,
+    isPending: mocks.savePending,
     mutateAsync: mocks.save,
   }),
 }))
@@ -58,7 +60,9 @@ const DEFAULT_PRESENCE = { lunch_required: true, minimum_hours: null, max_gap_ho
 describe('MyAvailability', () => {
   beforeEach(() => {
     mocks.save.mockReset()
+    mocks.savePending = false
     mocks.useGridSettings.mockReset()
+    mocks.buildings = { data: [], isLoading: false, isError: false, refetch: vi.fn() }
     mocks.member = { data: { teacher_id: 42 }, isLoading: false }
     mocks.timeslots = { data: TIMESLOTS, isLoading: false, error: null }
     mocks.availability = { data: SAVED_GRID, isLoading: false, error: null }
@@ -326,5 +330,31 @@ describe('MyAvailability', () => {
     const saveBtn = screen.getByRole('button', { name: 'Guardar disponibilidade' })
     expect(resetBtn.parentElement).toBe(saveBtn.parentElement)
     expect(resetBtn.compareDocumentPosition(saveBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('renders PageHeader above building tabs when multiple grid buildings exist', () => {
+    mocks.buildings = {
+      data: [
+        { id: 1, name: 'Edifício A', has_own_grid: true },
+        { id: 2, name: 'Edifício B', has_own_grid: true },
+      ],
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    }
+    renderWithProviders(<MyAvailability />)
+
+    const heading = screen.getByRole('heading', { level: 1, name: 'Minha disponibilidade' })
+    const tablist = screen.getByRole('tablist')
+    expect(heading.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows a CoreUI spinner and A guardar… while saving', () => {
+    mocks.savePending = true
+    renderWithProviders(<MyAvailability />)
+
+    const saveBtn = screen.getByRole('button', { name: /a guardar…/i })
+    expect(saveBtn).toBeDisabled()
+    expect(saveBtn.querySelector('.spinner-border')).not.toBeNull()
   })
 })
