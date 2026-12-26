@@ -44,7 +44,6 @@ from app.scheduler.domain.demand import (
     remaining_minutes,
 )
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
-from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.lesson_time import execution_allowed
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -64,16 +63,20 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
-from app.scheduler.domain.room_eligibility import assess_room_eligibility
+from app.scheduler.domain.rule_primitives import RoomChoice
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     GroupLessonFact,
     LessonFact,
     RoomFact,
+    SubjectFact,
+    SubstituteRoomRequest,
     SubstituteWeekFacts,
     WeekGridBlock,
     exclusion,
     is_activity,
+    pick_substitute_room,
+    substitute_room_request,
     teacher_week_meetings,
 )
 from app.scheduler.domain.teacher_limits import TeacherWeeks
@@ -1035,10 +1038,54 @@ _ROOM_RULE_KINDS = frozenset(
 )
 
 
+def _room_choice(
+    week: SubstituteWeekFacts,
+    request: SubstituteRoomRequest,
+    teacher_id: int,
+) -> RoomChoice | None:
+    """The room rules translated for the rooms the request must judge."""
+    ruled_rooms = frozenset(
+        request.eligible | ({request.lesson.room_id} if request.original_fits else frozenset())
+    )
+    scope = RuleScope(
+        timezone_name=week.timezone_name,
+        dates=(request.lesson.school_date,),
+        assignments=(
+            LessonScope(
+                0,
+                teacher_id,
+                request.subject.id,
+                request.class_ids,
+                ruled_rooms,
+            ),
+        ),
+        building_on=partial(
+            building_of_class_on,
+            week.class_building_days,
+            week.class_building_ids,
+        ),
+        has_buildings=week.has_buildings,
+        names=dict(week.rule_names),
+        class_sizes=week.class_sizes,
+        class_courses=week.class_courses,
+        technological_subjects=frozenset(
+            {request.subject.id} if request.subject.is_technological else ()
+        ),
+        computer_subjects=frozenset(
+            {request.subject.id} if request.subject.requires_computers else ()
+        ),
+        room_capacities={room.id: room.capacity for room in request.active_rooms},
+        room_computers={room.id: room.computers for room in request.active_rooms},
+        room_courses=week.room_courses,
+    )
+    translated = translate_rules(week.room_rules, scope).school_rules
+    return translated.rooms_on(0, request.lesson.school_date) if translated is not None else None
+
+
 def _substitute_room(
     item: Mapping,
     lesson: LessonFact,
-    subject: models.Subject,
+    subject: SubjectFact,
     class_ids: Sequence[int],
     teacher_id: int,
     week_context: SubstituteWeekFacts,
@@ -1046,125 +1093,19 @@ def _substitute_room(
     member_log_ids: Sequence[int],
 ) -> tuple[int | None, str]:
     """The room the substitute lesson may use on its date, or None and the rule sentence."""
-    # An activity stays where it is, whatever the room type (S20).
-    if is_activity(lesson, class_ids, week_context):
-        return lesson.room_id, ""
-    original = next((room for room in week_context.rooms if room.id == lesson.room_id), None)
-    home_ids = {
-        week_context.class_home_rooms[class_id]
-        for class_id in class_ids
-        if class_id in week_context.class_home_rooms
-    }
-    subject_is_normal = subject.room_type_id in week_context.normal_room_types
-    original_fits = original is not None and (
-        original.room_type_id == subject.room_type_id
-        or (subject_is_normal and original.id in home_ids)
+    decided = substitute_room_request(
+        week_context,
+        item["id"],
+        item["timeslot_id"],
+        lesson,
+        subject,
+        class_ids,
+        member_log_ids=member_log_ids,
     )
-    if not week_context.room_rules and not subject.requires_computers:
-        # No room rule and no computers: keep the old room judgment unchanged (F4-R42).
-        if original is None:
-            return lesson.room_id, ""
-        if original.room_type_id == subject.room_type_id or (
-            subject_is_normal and original.id in home_ids
-        ):
-            return lesson.room_id, ""
-        return None, ""
-    if any(class_id not in week_context.class_sizes for class_id in class_ids):
-        return lesson.room_id, ""
-    active_rooms = tuple(room for room in week_context.rooms if not room.archived)
-    eligibility = assess_room_eligibility(
-        [(room.id, room.room_type_id, room.capacity) for room in active_rooms],
-        required_room_type=subject.room_type_id,
-        required_capacity=sum(week_context.class_sizes[class_id] for class_id in class_ids),
-        home_room_ids=[
-            week_context.class_home_rooms[class_id]
-            for class_id in class_ids
-            if class_id in week_context.class_home_rooms
-        ],
-        subject_is_normal=subject_is_normal,
-    )
-    eligible = eligibility.eligible_room_ids
-    ruled_rooms = frozenset(eligible | ({original.id} if original_fits else frozenset()))
-    scope = RuleScope(
-        timezone_name=week_context.timezone_name,
-        dates=(lesson.school_date,),
-        assignments=(
-            LessonScope(
-                0,
-                teacher_id,
-                subject.id,
-                tuple(class_ids),
-                ruled_rooms,
-            ),
-        ),
-        building_on=partial(
-            building_of_class_on,
-            week_context.class_building_days,
-            week_context.class_building_ids,
-        ),
-        has_buildings=week_context.has_buildings,
-        names=dict(week_context.rule_names),
-        class_sizes=week_context.class_sizes,
-        class_courses=week_context.class_courses,
-        technological_subjects=frozenset({subject.id} if subject.is_technological else ()),
-        computer_subjects=frozenset({subject.id} if subject.requires_computers else ()),
-        room_capacities={room.id: room.capacity for room in active_rooms},
-        room_computers={room.id: room.computers for room in active_rooms},
-        room_courses=week_context.room_courses,
-    )
-    translated = translate_rules(week_context.room_rules, scope).school_rules
-    choice = translated.rooms_on(0, lesson.school_date) if translated is not None else None
-    sentence = choice.sentence if choice is not None else ""
-    buildings = {
-        building_of_class_on(
-            week_context.class_building_days,
-            week_context.class_building_ids,
-            class_id,
-            lesson.school_date,
-        )
-        for class_id in class_ids
-    }
-    known = {building for building in buildings if building is not None}
-    if len(known) > 1:
-        return None, sentence
-    if week_context.has_buildings and None not in buildings and known:
-        room_buildings = {
-            room.id: room.building_id for room in active_rooms if room.building_id is not None
-        }
-        if room_buildings:
-            building_id = next(iter(known))
-            eligible = frozenset(
-                room_id for room_id in eligible if room_buildings.get(room_id) == building_id
-            )
-    allowed = eligible
-    if choice is not None and choice.allowed is not None:
-        allowed = allowed & choice.allowed
-    excluded_logs = set(member_log_ids)
-    excluded_logs.add(item["id"])
-    occupied = set(week_context.occupied_rooms)
-    occupied.update(
-        room_id
-        for timeslot_id, room_id, source_log_id in week_context.lesson_blocks
-        if timeslot_id == item["timeslot_id"]
-        and (source_log_id is None or source_log_id not in excluded_logs)
-    )
-    if (
-        original_fits
-        and (choice is None or choice.allowed is None or lesson.room_id in choice.allowed)
-        and lesson.room_id not in occupied
-    ):
-        return lesson.room_id, ""
-    free = [room_id for room_id in allowed if room_id not in occupied]
-    if not free:
-        return None, sentence
-    chosen = min(
-        free,
-        key=lambda room_id: (
-            room_choice_rank(week_context.class_home_rooms, class_ids, room_id, choice),
-            room_id,
-        ),
-    )
-    return chosen, ""
+    if not isinstance(decided, SubstituteRoomRequest):
+        return decided
+    choice = _room_choice(week_context, decided, teacher_id)
+    return pick_substitute_room(week_context, decided, choice)
 
 
 async def _class_ids_for_item(
@@ -3035,10 +2976,13 @@ async def _substitute_exclusions(
     chosen_room = lesson.room_id
     room_sentence = ""
     if subject is not None:
+        subject_fact = SubjectFact(
+            subject.id, subject.room_type_id, subject.is_technological, subject.requires_computers
+        )
         chosen_room, room_sentence = _substitute_room(
             item,
             lesson_fact,
-            subject,
+            subject_fact,
             class_ids,
             teacher_id,
             week_context,

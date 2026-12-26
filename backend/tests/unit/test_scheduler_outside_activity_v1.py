@@ -7,7 +7,6 @@ from datetime import time, timedelta
 from functools import partial
 from random import Random
 from time import monotonic
-from types import SimpleNamespace
 
 import pytest
 
@@ -52,7 +51,12 @@ from app.scheduler.domain.serialization import (
     snapshot_from_dict,
     snapshot_to_dict,
 )
-from app.scheduler.domain.substitution import RoomFact
+from app.scheduler.domain.substitution import (
+    LessonFact,
+    RoomFact,
+    SubjectFact,
+    SubstituteWeekFacts,
+)
 from app.scheduler.domain.travel import class_may_attend
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
@@ -457,12 +461,34 @@ def test_travel_is_the_cause_of_the_hours_the_class_cannot_take() -> None:
     )
 
 
-def _substitute_context(room_type_id, **changes):
+def _substitute_context(room_type_id, **changes) -> SubstituteWeekFacts:
     """Class 10 lives in building 1; the place (building 3) has one room."""
     values = {
+        "monday": MONDAY,
+        "sunday": MONDAY + timedelta(days=6),
+        "iso_year": MONDAY.isocalendar().year,
+        "iso_week": MONDAY.isocalendar().week,
+        "timezone_name": TZ,
+        "week_start": MONDAY,
+        "week_end": MONDAY + timedelta(days=6),
+        "weeks_per_year": 1,
+        "margin_percent": 0,
+        "lunch_minimum": None,
+        "grid_by_day": {},
+        "blocked_dates": frozenset(),
+        "meetings": (),
+        "role_rows_by_teacher": {},
+        "slot_templates_by_teacher": {},
+        "availability_by_teacher": {},
+        "lunch_preferences_by_teacher": {},
+        "published_intervals_by_teacher": {},
+        "block_intervals_by_teacher": {},
+        "school_rules": (),
         "has_buildings": True,
         "class_building_ids": {10: 1},
         "class_building_days": (),
+        "timeslot_keys": {},
+        "timeslot_by_key": {},
         "rooms": (RoomFact(PLACE_ROOM, room_type_id, 5, 0, PLACE, False),),
         "class_home_rooms": {},
         "normal_room_types": frozenset(),
@@ -472,7 +498,12 @@ def _substitute_context(room_type_id, **changes):
         "planned_room_type_id": 1,
     }
     values.update(changes)
-    return SimpleNamespace(**values)
+    return SubstituteWeekFacts(**values)
+
+
+def _lesson_fact(day=MONDAY, start=NINE, end=TEN, *, room_id=PLACE_ROOM) -> LessonFact:
+    period = _period(day, start, end)
+    return LessonFact(day, period.start_utc, period.end_utc, start, end, room_id)
 
 
 @pytest.mark.parametrize(
@@ -487,10 +518,11 @@ def _substitute_context(room_type_id, **changes):
     ],
 )
 def test_a_substitute_lesson_at_the_place_stays_in_its_room(context, computers) -> None:
-    lesson = SimpleNamespace(room_id=PLACE_ROOM, school_date=MONDAY)
-    subject = SimpleNamespace(room_type_id=1, requires_computers=computers)
+    lesson = _lesson_fact()
+    subject = SubjectFact(101, 1, False, computers)
+    item = {"id": 1, "timeslot_id": 1}
 
-    assert _substitute_room({}, lesson, subject, (10,), 201, context, member_log_ids=()) == (
+    assert _substitute_room(item, lesson, subject, (10,), 201, context, member_log_ids=()) == (
         PLACE_ROOM,
         "",
     )
@@ -498,21 +530,20 @@ def test_a_substitute_lesson_at_the_place_stays_in_its_room(context, computers) 
 
 def test_a_gym_lesson_does_not_keep_the_gym_for_a_substitute_of_another_type() -> None:
     """The published lesson has the room type of its own subject: it is no activity."""
-    lesson = SimpleNamespace(room_id=PLACE_ROOM, school_date=MONDAY, id=1)
-    maths = SimpleNamespace(id=101, room_type_id=1, requires_computers=False)
+    lesson = _lesson_fact()
+    maths = SubjectFact(101, 1, False, False)
     context = _substitute_context(7, planned_room_type_id=7)
+    item = {"id": 1, "timeslot_id": 1}
 
-    room, _sentence = _substitute_room({}, lesson, maths, (10,), 201, context, member_log_ids=())
+    room, _sentence = _substitute_room(item, lesson, maths, (10,), 201, context, member_log_ids=())
 
     assert room is None
 
 
 def test_an_ordinary_lesson_in_a_venue_keeps_the_room_judgment() -> None:
     """A gym lesson of a subject that now needs computers is refused there."""
-    lesson = SimpleNamespace(room_id=PLACE_ROOM, school_date=MONDAY, id=1)
-    subject = SimpleNamespace(
-        id=101, room_type_id=1, requires_computers=True, is_technological=False
-    )
+    lesson = _lesson_fact()
+    subject = SubjectFact(101, 1, False, True)
     context = _substitute_context(
         1,
         class_sizes={10: 5},

@@ -8,12 +8,17 @@ import pytest
 
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.role_capacity import TeacherMeeting
+from app.scheduler.domain.rule_primitives import RoomChoice
 from app.scheduler.domain.substitution import (
     LessonFact,
     RoomFact,
+    SubjectFact,
+    SubstituteRoomRequest,
     SubstituteWeekFacts,
     exclusion,
     is_activity,
+    pick_substitute_room,
+    substitute_room_request,
     teacher_week_meetings,
 )
 
@@ -125,6 +130,54 @@ def test_teacher_week_meetings_follow_the_participant_mode(
         )
     else:
         assert meetings == ()
+
+
+def _rooms_week(**changes) -> SubstituteWeekFacts:
+    values = {
+        "has_buildings": True,
+        "class_building_ids": {10: 1},
+        "class_sizes": {10: 20},
+        "class_home_rooms": {10: 301},
+        "rooms": (
+            RoomFact(301, 1, 30, 0, 1, False),
+            RoomFact(302, 2, 30, 1, 1, False),
+        ),
+    }
+    values.update(changes)
+    return _week(**values)
+
+
+def test_substitute_room_keeps_the_room_that_fits() -> None:
+    week = _rooms_week()
+    lesson = _lesson(MONDAY, room_id=301)
+    subject = SubjectFact(101, 1, False, True)
+
+    request = substitute_room_request(week, 7, 3, lesson, subject, (10,), member_log_ids=())
+
+    assert isinstance(request, SubstituteRoomRequest)
+    assert pick_substitute_room(week, request, None) == (301, "")
+
+
+def test_substitute_room_picks_another_eligible_room() -> None:
+    week = _rooms_week()
+    lesson = _lesson(MONDAY, room_id=301)
+    subject = SubjectFact(101, 2, False, True)
+
+    request = substitute_room_request(week, 7, 3, lesson, subject, (10,), member_log_ids=())
+
+    assert isinstance(request, SubstituteRoomRequest)
+    assert pick_substitute_room(week, request, None) == (302, "")
+
+
+def test_substitute_room_is_none_when_no_eligible_room_is_free() -> None:
+    week = _rooms_week(occupied_rooms=frozenset({302}))
+    lesson = _lesson(MONDAY, room_id=301)
+    subject = SubjectFact(101, 2, False, True)
+    request = substitute_room_request(week, 7, 3, lesson, subject, (10,), member_log_ids=())
+    assert isinstance(request, SubstituteRoomRequest)
+    choice = RoomChoice(0, allowed=frozenset({302}), sentence="Sem sala compatível.")
+
+    assert pick_substitute_room(week, request, choice) == (None, "Sem sala compatível.")
 
 
 def test_marked_cell_uses_the_swapped_day_and_its_timeslot() -> None:

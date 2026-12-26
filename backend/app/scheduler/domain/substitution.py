@@ -11,7 +11,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time
 
 from app.scheduler.domain.candidate import ClassBuildingDayRule, building_of_class_on
+from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.role_capacity import TeacherMeeting, TeacherRole
+from app.scheduler.domain.room_eligibility import assess_room_eligibility
+from app.scheduler.domain.rule_primitives import RoomChoice
 from app.scheduler.domain.school_rules import SchoolRule, TargetKind
 
 
@@ -203,3 +206,140 @@ def teacher_week_meetings(week: SubstituteWeekFacts, teacher_id: int) -> tuple[T
                 )
             )
     return tuple(meetings)
+
+
+@dataclass(frozen=True)
+class SubstituteRoomRequest:
+    """The rooms the room rules must be translated for, after the rule-free decisions."""
+
+    lesson: LessonFact
+    subject: SubjectFact
+    class_ids: tuple[int, ...]
+    member_log_ids: tuple[int, ...]
+    item_id: int
+    timeslot_id: int
+    eligible: frozenset[int]
+    original_fits: bool
+    active_rooms: tuple[RoomFact, ...]
+
+
+def substitute_room_request(
+    week: SubstituteWeekFacts,
+    item_id: int,
+    timeslot_id: int,
+    lesson: LessonFact,
+    subject: SubjectFact,
+    class_ids: Sequence[int],
+    *,
+    member_log_ids: Sequence[int],
+) -> tuple[int | None, str] | SubstituteRoomRequest:
+    """Decide the room without rules, or ask for the rooms to be judged by them."""
+    # An activity stays where it is, whatever the room type (S20).
+    if is_activity(lesson, class_ids, week):
+        return lesson.room_id, ""
+    original = next((room for room in week.rooms if room.id == lesson.room_id), None)
+    home_ids = {
+        week.class_home_rooms[class_id]
+        for class_id in class_ids
+        if class_id in week.class_home_rooms
+    }
+    subject_is_normal = subject.room_type_id in week.normal_room_types
+    original_fits = original is not None and (
+        original.room_type_id == subject.room_type_id
+        or (subject_is_normal and original.id in home_ids)
+    )
+    if not week.room_rules and not subject.requires_computers:
+        # No room rule and no computers: keep the old room judgment unchanged (F4-R42).
+        if original is None:
+            return lesson.room_id, ""
+        if original.room_type_id == subject.room_type_id or (
+            subject_is_normal and original.id in home_ids
+        ):
+            return lesson.room_id, ""
+        return None, ""
+    if any(class_id not in week.class_sizes for class_id in class_ids):
+        return lesson.room_id, ""
+    active_rooms = tuple(room for room in week.rooms if not room.archived)
+    eligibility = assess_room_eligibility(
+        [(room.id, room.room_type_id, room.capacity) for room in active_rooms],
+        required_room_type=subject.room_type_id,
+        required_capacity=sum(week.class_sizes[class_id] for class_id in class_ids),
+        home_room_ids=[
+            week.class_home_rooms[class_id]
+            for class_id in class_ids
+            if class_id in week.class_home_rooms
+        ],
+        subject_is_normal=subject_is_normal,
+    )
+    return SubstituteRoomRequest(
+        lesson=lesson,
+        subject=subject,
+        class_ids=tuple(class_ids),
+        member_log_ids=tuple(member_log_ids),
+        item_id=item_id,
+        timeslot_id=timeslot_id,
+        eligible=eligibility.eligible_room_ids,
+        original_fits=original_fits,
+        active_rooms=active_rooms,
+    )
+
+
+def pick_substitute_room(
+    week: SubstituteWeekFacts,
+    request: SubstituteRoomRequest,
+    choice: RoomChoice | None,
+) -> tuple[int | None, str]:
+    """The room the request may use given the translated room choice, or None and its sentence."""
+    lesson = request.lesson
+    class_ids = request.class_ids
+    sentence = choice.sentence if choice is not None else ""
+    buildings = {
+        building_of_class_on(
+            week.class_building_days, week.class_building_ids, class_id, lesson.school_date
+        )
+        for class_id in class_ids
+    }
+    known = {building for building in buildings if building is not None}
+    if len(known) > 1:
+        return None, sentence
+    eligible = request.eligible
+    if week.has_buildings and None not in buildings and known:
+        room_buildings = {
+            room.id: room.building_id
+            for room in request.active_rooms
+            if room.building_id is not None
+        }
+        if room_buildings:
+            building_id = next(iter(known))
+            eligible = frozenset(
+                room_id for room_id in eligible if room_buildings.get(room_id) == building_id
+            )
+    allowed = eligible
+    if choice is not None and choice.allowed is not None:
+        allowed = allowed & choice.allowed
+    excluded_logs = set(request.member_log_ids)
+    excluded_logs.add(request.item_id)
+    occupied = set(week.occupied_rooms)
+    occupied.update(
+        room_id
+        for timeslot_id, room_id, source_log_id in week.lesson_blocks
+        if timeslot_id == request.timeslot_id
+        and (source_log_id is None or source_log_id not in excluded_logs)
+    )
+    if (
+        request.original_fits
+        and (choice is None or choice.allowed is None or lesson.room_id in choice.allowed)
+        and lesson.room_id not in occupied
+    ):
+        return lesson.room_id, ""
+    free = [room_id for room_id in allowed if room_id not in occupied]
+    if not free:
+        return None, sentence
+    chosen = min(
+        free,
+        key=lambda room_id: (
+            room_choice_rank(week.class_home_rooms, class_ids, room_id, choice),
+            room_id,
+        ),
+    )
+    return chosen, ""
