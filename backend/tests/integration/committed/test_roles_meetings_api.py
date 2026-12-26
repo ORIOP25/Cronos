@@ -18,6 +18,7 @@ from app.config import settings
 from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
+    SchedulerGroupLessonV1,
     SchedulerLessonLogV1,
     SchedulerLessonV1,
 )
@@ -931,6 +932,80 @@ async def _add_teacher_lesson(
     )
 
 
+async def _group_class(db_session, seed, name: str) -> models.Class:
+    school_class = models.Class(
+        name=name,
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+    )
+    db_session.add(school_class)
+    await db_session.flush()
+    return school_class
+
+
+async def _add_group_lesson(
+    db_session,
+    seed,
+    version,
+    *,
+    teacher_id: int,
+    group_name: str,
+    classes: list[models.Class],
+    day: date,
+    start: datetime,
+    end: datetime,
+    key: str,
+) -> SchedulerGroupLessonV1:
+    room = models.Room(
+        name=f"Sala {group_name}",
+        capacity=30,
+        organization_id=seed.organization.id,
+        room_type_id=seed.room.room_type_id,
+    )
+    db_session.add(room)
+    await db_session.flush()
+    group = models.StudentGroup(
+        organization_id=seed.organization.id,
+        name=group_name,
+        teacher_id=teacher_id,
+        room_id=room.id,
+        weekly_minutes=60,
+        lessons_per_day=1,
+        starts_on=day,
+        ends_on=day,
+        class_count=len(classes),
+        classes=[
+            models.StudentGroupClass(
+                organization_id=seed.organization.id,
+                class_id=school_class.id,
+                student_count=5,
+                linked=False,
+            )
+            for school_class in classes
+        ],
+    )
+    db_session.add(group)
+    await db_session.flush()
+    row = SchedulerGroupLessonV1(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        version_id=version.id,
+        group_id=group.id,
+        stable_key=key,
+        teacher_id=teacher_id,
+        room_id=room.id,
+        starts_at=start,
+        ends_at=end,
+    )
+    db_session.add(row)
+    await db_session.flush()
+    return row
+
+
 async def test_meeting_all_except_resolves_participants_and_requires_confirmation(
     async_client: AsyncClient, db_session
 ):
@@ -1257,6 +1332,294 @@ async def test_meeting_today_keeps_started_lesson_and_affects_future_lesson(
     assert future_log is not None
     assert future_log.decision == "GAP"
     assert future_log.withdrawn_at is not None
+
+
+async def test_meeting_preview_lists_group_lesson_at_the_same_hour(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="meeting_group_admin", clerk_org_id="meeting_group_org"
+    )
+    headers = {"Authorization": "Bearer test_meeting_group_admin"}
+    future_date = date.today() + timedelta(days=30)
+    group_teacher = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Grupo"
+    )
+    first_class = await _group_class(db_session, seed, "10.º A")
+    second_class = await _group_class(db_session, seed, "10.º B")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    start = datetime_on(future_date, time(10), LISBON)
+    group_lesson = await _add_group_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=group_teacher.id,
+        group_name="Nível secreto",
+        classes=[second_class, first_class],
+        day=future_date,
+        start=start,
+        end=start + timedelta(minutes=50),
+        key="meeting-group-impact",
+    )
+    await db_session.commit()
+
+    payload = {
+        "title": "Reunião com grupo",
+        "date": future_date.isoformat(),
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [group_teacher.id],
+    }
+    expected_group_lesson = {
+        "group_id": group_lesson.group_id,
+        "group_name": "Nível secreto",
+        "class_names": ["10.º A", "10.º B"],
+        "teacher_name": "Prof. Grupo",
+        "date": future_date.isoformat(),
+        "start_time": "10:00:00",
+        "end_time": "10:50:00",
+    }
+    preview = await async_client.post(
+        f"{API}/meetings/preview", json={"operation": "create", **payload}, headers=headers
+    )
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data["requires_confirmation"] is False
+    assert data["confirmation_fingerprint"] is None
+    assert data["affected_lessons"] == []
+    assert data["affected_group_lessons"] == [expected_group_lesson]
+    assert data["message"] == (
+        "A reunião coincide com 1 aula(s) de grupo, que continuam no horário."
+    )
+
+    created = await async_client.post(f"{API}/meetings", json=payload, headers=headers)
+    assert created.status_code == 201, created.text
+    meeting_id = created.json()["id"]
+    assert (
+        await db_session.scalar(
+            select(func.count())
+            .select_from(SchedulerGroupLessonV1)
+            .where(SchedulerGroupLessonV1.organization_id == seed.organization.id)
+        )
+        == 1
+    )
+
+    updated_preview = await async_client.post(
+        f"{API}/meetings/preview",
+        json={"operation": "update", "meeting_id": meeting_id, **payload},
+        headers=headers,
+    )
+    assert updated_preview.status_code == 200, updated_preview.text
+    assert updated_preview.json()["affected_group_lessons"] == [expected_group_lesson]
+    assert updated_preview.json()["requires_confirmation"] is False
+
+    deleted_preview = await async_client.post(
+        f"{API}/meetings/preview",
+        json={"operation": "delete", "meeting_id": meeting_id},
+        headers=headers,
+    )
+    assert deleted_preview.status_code == 200, deleted_preview.text
+    assert deleted_preview.json()["affected_group_lessons"] == []
+
+
+async def test_meeting_preview_omits_group_lessons_outside_the_impact(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session,
+        clerk_user_id="meeting_group_filter_admin",
+        clerk_org_id="meeting_group_filter_org",
+    )
+    headers = {"Authorization": "Bearer test_meeting_group_filter_admin"}
+    future_date = date.today() + timedelta(days=30)
+    group_teacher = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Grupo Filtro"
+    )
+    other_teacher = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Fora"
+    )
+    school_class = await _group_class(db_session, seed, "10.º F")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    matching_start = datetime_on(future_date, time(10), LISBON)
+    matching = await _add_group_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=group_teacher.id,
+        group_name="Nível presente",
+        classes=[school_class],
+        day=future_date,
+        start=matching_start,
+        end=matching_start + timedelta(minutes=50),
+        key="filter-matching",
+    )
+    await _add_group_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=other_teacher.id,
+        group_name="Nível de outro professor",
+        classes=[school_class],
+        day=future_date,
+        start=matching_start,
+        end=matching_start + timedelta(minutes=50),
+        key="filter-other-teacher",
+    )
+    edge_start = datetime_on(future_date, time(9), LISBON)
+    await _add_group_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=group_teacher.id,
+        group_name="Nível encostado",
+        classes=[school_class],
+        day=future_date,
+        start=edge_start,
+        end=edge_start + timedelta(hours=1),
+        key="filter-edge",
+    )
+    superseded = await add_version(db_session, seed, status="SUPERSEDED", digest="b" * 64)
+    await _add_group_lesson(
+        db_session,
+        seed,
+        superseded,
+        teacher_id=group_teacher.id,
+        group_name="Nível antigo",
+        classes=[school_class],
+        day=future_date,
+        start=matching_start,
+        end=matching_start + timedelta(minutes=50),
+        key="filter-superseded",
+    )
+
+    other_seed = await seed_v1_assignment(
+        db_session,
+        clerk_user_id="meeting_group_foreign_admin",
+        clerk_org_id="meeting_group_foreign_org",
+        label="2026/27-foreign",
+    )
+    other_group_teacher = await create_teacher_profile(
+        db_session, organization_id=other_seed.organization.id, name="Prof. Grupo Estrangeiro"
+    )
+    other_class = await _group_class(db_session, other_seed, "10.º X")
+    other_version = await add_version(db_session, other_seed, status="ACTIVE")
+    other_seed.state.active_schedule_version_id = str(other_version.id)
+    other_seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    await _add_group_lesson(
+        db_session,
+        other_seed,
+        other_version,
+        teacher_id=other_group_teacher.id,
+        group_name="Nível estrangeiro",
+        classes=[other_class],
+        day=future_date,
+        start=matching_start,
+        end=matching_start + timedelta(minutes=50),
+        key="filter-foreign",
+    )
+    await db_session.commit()
+
+    preview = await async_client.post(
+        f"{API}/meetings/preview",
+        json={
+            "operation": "create",
+            "title": "Reunião filtrada",
+            "date": future_date.isoformat(),
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "participant_mode": "LISTED",
+            "teacher_ids": [group_teacher.id],
+        },
+        headers=headers,
+    )
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert [row["group_id"] for row in data["affected_group_lessons"]] == [matching.group_id]
+    assert [row["group_name"] for row in data["affected_group_lessons"]] == ["Nível presente"]
+    assert data["requires_confirmation"] is False
+    assert data["confirmation_fingerprint"] is None
+
+
+async def test_meeting_group_lesson_does_not_change_the_class_lesson_fingerprint(
+    async_client: AsyncClient, db_session
+):
+    seed = await seed_v1_assignment(
+        db_session,
+        clerk_user_id="meeting_group_fp_admin",
+        clerk_org_id="meeting_group_fp_org",
+    )
+    headers = {"Authorization": "Bearer test_meeting_group_fp_admin"}
+    future_date = date.today() + timedelta(days=30)
+    group_teacher = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Grupo Fingerprint"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    class_lesson = await _add_teacher_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=group_teacher.id,
+        day=future_date,
+        key="group-fp-class",
+    )
+    await db_session.commit()
+
+    payload = {
+        "operation": "create",
+        "title": "Reunião fingerPrint",
+        "date": future_date.isoformat(),
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "participant_mode": "LISTED",
+        "teacher_ids": [group_teacher.id],
+    }
+    before = await async_client.post(f"{API}/meetings/preview", json=payload, headers=headers)
+    assert before.status_code == 200, before.text
+    before_data = before.json()
+    assert before_data["requires_confirmation"] is True
+    assert before_data["affected_group_lessons"] == []
+    assert [row["lesson_id"] for row in before_data["affected_lessons"]] == [class_lesson.id]
+    class_message = (
+        "1 aula(s) serão retiradas do horário ativo. "
+        "As aulas já dadas e os registos existentes são preservados."
+    )
+    assert before_data["message"] == class_message
+    fingerprint = before_data["confirmation_fingerprint"]
+    assert fingerprint
+
+    school_class = await _group_class(db_session, seed, "10.º G")
+    start = datetime_on(future_date, time(10), LISBON)
+    await _add_group_lesson(
+        db_session,
+        seed,
+        version,
+        teacher_id=group_teacher.id,
+        group_name="Nível simultâneo",
+        classes=[school_class],
+        day=future_date,
+        start=start,
+        end=start + timedelta(minutes=50),
+        key="group-fp-group",
+    )
+    await db_session.commit()
+
+    after = await async_client.post(f"{API}/meetings/preview", json=payload, headers=headers)
+    assert after.status_code == 200, after.text
+    after_data = after.json()
+    assert after_data["requires_confirmation"] is True
+    assert after_data["confirmation_fingerprint"] == fingerprint
+    assert [row["lesson_id"] for row in after_data["affected_lessons"]] == [class_lesson.id]
+    assert len(after_data["affected_group_lessons"]) == 1
+    assert after_data["message"] == (
+        f"{class_message} A reunião coincide com 1 aula(s) de grupo, que continuam no horário."
+    )
 
 
 async def test_meeting_affects_active_substitute_block_of_participating_teacher(

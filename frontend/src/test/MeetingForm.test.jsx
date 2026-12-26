@@ -44,6 +44,15 @@ const LESSON_PORTUGUESE = {
   duration_minutes: 60,
 }
 const LESSON_HISTORY = { ...LESSON_PORTUGUESE, lesson_id: 3, subject_name: 'História' }
+const GROUP_LESSON = {
+  group_id: 9,
+  group_name: 'Nível secreto',
+  class_names: ['10.º A', '10.º B'],
+  teacher_name: 'Ana Silva',
+  date: '2026-02-02',
+  start_time: '10:00:00',
+  end_time: '11:00:00',
+}
 
 function setupApi({ previewResponses = [NO_IMPACT], writes = [], writeResponse } = {}) {
   const previews = []
@@ -147,6 +156,43 @@ describe('meeting form', () => {
       participant_mode: 'LISTED',
       teacher_ids: [],
       confirmation_fingerprint: 'fp-1',
+    })
+  })
+
+  it('opens the confirmation with only group lessons and submits after confirming', async () => {
+    const { previews, writeCalls } = setupApi({
+      previewResponses: [{
+        requires_confirmation: false,
+        confirmation_fingerprint: null,
+        affected_lessons: [],
+        affected_group_lessons: [GROUP_LESSON],
+        participant_teacher_ids: [5],
+        message: 'A reunião coincide com 1 aula(s) de grupo, que continuam no horário.',
+      }],
+    })
+    renderForm()
+
+    fillBasicForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Pré-visualizar e guardar' }))
+
+    await waitFor(() => expect(previews).toHaveLength(1))
+    expect(await screen.findByText('Aulas de grupo à mesma hora')).toBeInTheDocument()
+    expect(
+      screen.getByText('Nível secreto · 10.º A, 10.º B · 02/02/2026 · 10:00–11:00'),
+    ).toBeInTheDocument()
+    expect(writeCalls).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar e guardar' }))
+
+    await waitFor(() => expect(writeCalls).toHaveLength(1))
+    expect(writeCalls[0]).toMatchObject({
+      title: 'Conselho de turma',
+      date: '2026-02-02',
+      start_time: '10:00',
+      end_time: '11:00',
+      participant_mode: 'LISTED',
+      teacher_ids: [],
+      confirmation_fingerprint: null,
     })
   })
 

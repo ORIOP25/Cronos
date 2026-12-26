@@ -24,6 +24,7 @@ from app.scheduler.domain.serialization import payload_digest
 from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure.group_lessons import read_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonLogV1,
@@ -566,6 +567,67 @@ async def _compute_impact(
     )
 
 
+async def _compute_group_impact(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    meeting_date: date,
+    start_time: time,
+    end_time: time,
+    participant_ids: list[int],
+    now_utc: datetime,
+) -> list[schemas.AffectedGroupLessonRead]:
+    """Group lessons of participating teachers at the meeting hour, informative only."""
+    if not participant_ids:
+        return []
+    today = await grid_version_service.school_today(db, organization_id)
+    if meeting_date < today:
+        return []
+    year = await SchedulerStateService(db).get_active_school_year(organization_id)
+    if year is None:
+        return []
+    version_id = await db.scalar(
+        select(SchedulerVersionV1.id)
+        .where(
+            SchedulerVersionV1.organization_id == organization_id,
+            SchedulerVersionV1.school_year_id == year.id,
+            SchedulerVersionV1.status == "ACTIVE",
+        )
+        .order_by(SchedulerVersionV1.id.desc())
+        .limit(1)
+    )
+    if version_id is None:
+        return []
+    zone = ZoneInfo(year.timezone)
+    meeting_start = datetime.combine(meeting_date, start_time, tzinfo=zone)
+    meeting_end = datetime.combine(meeting_date, end_time, tzinfo=zone)
+    participants = set(participant_ids)
+    rows = await read_group_lessons(
+        db, organization_id, year.id, version_id, dates=(meeting_date, meeting_date, zone)
+    )
+    result = []
+    for row in rows:
+        if row.teacher_id not in participants:
+            continue
+        if row.starts_at >= meeting_end or row.ends_at <= meeting_start:
+            continue
+        if meeting_date == today and row.starts_at <= now_utc:
+            continue
+        start_local = row.starts_at.astimezone(zone)
+        result.append(
+            schemas.AffectedGroupLessonRead(
+                group_id=row.group_id,
+                group_name=row.group_name,
+                class_names=[name for _class_id, name in row.classes],
+                teacher_name=row.teacher_name,
+                date=start_local.date(),
+                start_time=start_local.time(),
+                end_time=row.ends_at.astimezone(zone).time(),
+            )
+        )
+    return result
+
+
 def _require_confirmation(impact: MeetingImpact, fingerprint: str | None) -> None:
     if fingerprint is not None:
         if fingerprint != impact.fingerprint:
@@ -684,7 +746,9 @@ async def _record_meeting_occurrences(
 
 
 def _preview_response(
-    impact: MeetingImpact, participant_ids: list[int]
+    impact: MeetingImpact,
+    participant_ids: list[int],
+    group_lessons: list[schemas.AffectedGroupLessonRead] | None = None,
 ) -> schemas.MeetingChangePreviewRead:
     lessons = [
         schemas.AffectedLessonRead(
@@ -699,17 +763,27 @@ def _preview_response(
         )
         for lesson in impact.lessons
     ]
-    if not lessons:
-        message = "Sem aulas afetadas: o horário publicado não muda."
-    else:
+    group_lessons = group_lessons or []
+    if lessons:
         message = (
             f"{len(lessons)} aula(s) serão retiradas do horário ativo. "
             "As aulas já dadas e os registos existentes são preservados."
         )
+    elif group_lessons:
+        message = ""
+    else:
+        message = "Sem aulas afetadas: o horário publicado não muda."
+    if group_lessons:
+        group_message = (
+            f"A reunião coincide com {len(group_lessons)} aula(s) de grupo, "
+            "que continuam no horário."
+        )
+        message = f"{message} {group_message}" if message else group_message
     return schemas.MeetingChangePreviewRead(
         requires_confirmation=impact.requires_confirmation,
         confirmation_fingerprint=impact.fingerprint,
         affected_lessons=lessons,
+        affected_group_lessons=group_lessons,
         participant_teacher_ids=participant_ids,
         message=message,
     )
@@ -768,6 +842,7 @@ async def preview_change(
     participants = await _meeting_participant_ids(
         db, organization_id, participant_mode, effective_teacher_ids
     )
+    now_utc = scheduler_jobs.scheduler_now()
     impact = await _compute_impact(
         db,
         organization_id,
@@ -775,9 +850,18 @@ async def preview_change(
         start_time=start_time,
         end_time=end_time,
         participant_ids=participants,
-        now_utc=scheduler_jobs.scheduler_now(),
+        now_utc=now_utc,
     )
-    return _preview_response(impact, participants)
+    group_lessons = await _compute_group_impact(
+        db,
+        organization_id,
+        meeting_date=date_value,
+        start_time=start_time,
+        end_time=end_time,
+        participant_ids=participants,
+        now_utc=now_utc,
+    )
+    return _preview_response(impact, participants, group_lessons)
 
 
 async def create_meeting(

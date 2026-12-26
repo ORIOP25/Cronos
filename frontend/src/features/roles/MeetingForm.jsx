@@ -24,7 +24,7 @@ import PortugueseDateInput from '../../components/PortugueseDateInput'
 import { TimeField } from '../../components/TimeField'
 import FeedbackBanner from '../../components/FeedbackBanner'
 import { TXT } from '../../utils/terminology'
-import { formatDate } from '../../utils/formatUtils'
+import { formatDate, formatTimeRange } from '../../utils/formatUtils'
 import { formatTimeOfDay, normalizeTimeOfDay } from '../../utils/timeOfDay'
 import { getApiErrorCode } from '../../utils/apiErrors'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
@@ -189,7 +189,11 @@ export default function MeetingForm({
           busyRef.current = false
           if (!attemptScope.isCurrent(attempt)) return
           setPendingPayload(payload)
-          if (data.requires_confirmation || askAgain) {
+          if (
+            data.requires_confirmation
+            || askAgain
+            || data.affected_group_lessons?.length > 0
+          ) {
             setPreviewState(data)
           } else {
             setPreviewState(null)
@@ -402,6 +406,18 @@ export default function MeetingForm({
                 ))}
               </CTableBody>
             </CTable>
+          )}
+          {previewState?.affected_group_lessons?.length > 0 && (
+            <div>
+              <div className="small fw-semibold mb-1">Aulas de grupo à mesma hora</div>
+              <ul className="small mb-0 ps-3" aria-label="Aulas de grupo à mesma hora">
+                {previewState.affected_group_lessons.map((lesson, index) => (
+                  <li key={`${lesson.group_id}-${index}`}>
+                    {`${lesson.group_name} · ${(lesson.class_names ?? []).join(', ')} · ${formatDate(lesson.date)} · ${formatTimeRange(lesson.start_time, lesson.end_time)}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </CModalBody>
         <CModalFooter>
