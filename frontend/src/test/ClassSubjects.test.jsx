@@ -13,6 +13,8 @@ const {
   createJointMock,
   updateJointMock,
   deleteJointMock,
+  availableSubjectsMock,
+  addSubjectMock,
 } = vi.hoisted(() => ({
   useClassSubjectsMock: vi.fn(),
   mutationMock: () => ({
@@ -28,13 +30,15 @@ const {
   createJointMock: vi.fn(),
   updateJointMock: vi.fn(),
   deleteJointMock: vi.fn(),
+  availableSubjectsMock: vi.fn(),
+  addSubjectMock: vi.fn(),
 }))
 
 vi.mock('../features/catalog/data', () => ({
   useClassSubjects: () => useClassSubjectsMock(),
-  useAvailableSubjects: () => ({ data: [], isLoading: false }),
+  useAvailableSubjects: () => availableSubjectsMock(),
   useEligibleTeachers: () => eligibleTeachersMock(),
-  useAddClassSubject: mutationMock,
+  useAddClassSubject: () => addSubjectMock(),
   useUpdateClassSubject: () => updateClassSubjectMock(),
   useRemoveClassSubject: mutationMock,
   useJointCandidates: (...args) => jointCandidatesMock(...args),
@@ -158,6 +162,47 @@ describe('ClassSubjects', () => {
     updateJointMock.mockReturnValue(mutationMock())
     deleteJointMock.mockReset()
     deleteJointMock.mockReturnValue(mutationMock())
+    availableSubjectsMock.mockReset()
+    availableSubjectsMock.mockReturnValue({ data: [], isLoading: false })
+    addSubjectMock.mockReset()
+    addSubjectMock.mockReturnValue(mutationMock())
+  })
+
+  it('names the add-subject select and keeps its modal open while saving', () => {
+    availableSubjectsMock.mockReturnValue({ data: [{ id: 9, name: 'Matemática' }], isLoading: false })
+    const view = renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar disciplina' }))
+
+    const select = screen.getByRole('combobox', { name: 'Selecionar disciplina' })
+    expect(within(select).getByRole('option', { name: 'Matemática' })).toBeInTheDocument()
+
+    addSubjectMock.mockReturnValue({ ...mutationMock(), isPending: true })
+    view.rerender(<MemoryRouter><ClassSubjects courseIdOverride="9" classIdOverride="11" /></MemoryRouter>)
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('keeps the joint modal open while saving', () => {
+    useClassSubjectsMock.mockReturnValue(subjectsWithModules)
+    createJointMock.mockReset()
+    createJointMock.mockReturnValue({ ...mutationMock(), isPending: true })
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+    fireEvent.click(screen.getAllByRole('button', { name: /Dar em conjunto com/ })[0])
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('lets the header stats wrap on narrow screens', () => {
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+    expect(screen.getByText('2 disciplinas').parentElement.parentElement).toHaveClass('flex-wrap')
   })
 
   it('groups compact subject rows without hiding assignment or module controls', () => {
