@@ -6,7 +6,6 @@ import base64
 import csv
 import io
 import re
-import unicodedata
 import zipfile
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -22,6 +21,8 @@ from app.core.subject_blocks import (
     TECHNOLOGICAL_BLOCK_DEFAULT,
     block_error_code,
 )
+from app.core.text import clean_text as _clean
+from app.core.text import fold_text, format_hours
 from app.scheduler.domain.availability_marks import ADDITIONAL_SCORE, LESSONS_SCORE, ROLES_SCORE
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -570,21 +571,8 @@ def _issue(
     return BulkImportIssue(code, severity, resource, line, field, message)
 
 
-def _clean(value: object) -> str:
-    return " ".join(str(value or "").strip().split())
-
-
 def _key(value: str) -> str:
     return _clean(value).casefold()
-
-
-def fold_text(value: str) -> str:
-    """Lowercase and strip accents, so users may type ``Impossível`` or ``impossivel``."""
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", _clean(value).casefold())
-        if not unicodedata.combining(character)
-    )
 
 
 def normalize_room_type(value: str, snapshot: ImportSnapshot) -> ExistingRoomType | None:
@@ -858,13 +846,6 @@ def render_teacher_presence_template(
             ]
         )
     return b"\xef\xbb\xbf" + output.getvalue().encode("utf-8")
-
-
-def format_hours(minutes: int) -> str:
-    """Minutes as hours the way the school writes them: ``10`` or ``12,5``."""
-    hours = Decimal(minutes) / 60
-    text = f"{hours:.4f}".rstrip("0").rstrip(".")
-    return text.replace(".", ",")
 
 
 def render_opening_hours_template(modules: Iterable[ExistingOpeningModule]) -> bytes:

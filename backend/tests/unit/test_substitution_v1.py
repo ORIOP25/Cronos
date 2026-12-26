@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
@@ -21,6 +21,8 @@ from app.scheduler.domain.rule_primitives import (
 from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     AssignmentFact,
+    CandidateFact,
+    GroupLessonFact,
     LessonFact,
     RoomFact,
     SubjectFact,
@@ -30,12 +32,15 @@ from app.scheduler.domain.substitution import (
     WeekGridBlock,
     availability_exclusions,
     block_limit_exclusions,
+    candidate_justification,
+    candidate_name_key,
     class_grid_building,
     exclusion,
     is_activity,
     joint_residual_minutes,
     lesson_module_ids,
     next_residual_is_joint,
+    ordered_candidates,
     pick_substitute_room,
     role_margin,
     role_meeting_exclusions,
@@ -603,10 +608,12 @@ def _block_week(**changes) -> SubstituteWeekFacts:
 def test_f5_r40_three_lessons_in_a_row_with_block_max_two_exclude_the_substitute() -> None:
     week = _block_week(
         block_rules=BlockRules((AssignmentShape(1, block_max=2),)),
-        published_intervals_by_assignment={(
-            1,
-            MONDAY,
-        ): ((540, 600), (600, 660))},
+        published_intervals_by_assignment={
+            (
+                1,
+                MONDAY,
+            ): ((540, 600), (600, 660))
+        },
     )
 
     excluded = block_limit_exclusions(
@@ -623,10 +630,12 @@ def test_f5_r40_more_lessons_than_day_max_exclude_the_substitute() -> None:
     week = _week(
         grid_by_day={MONDAY: _FIVE_SLOTS},
         block_rules=BlockRules((AssignmentShape(1, block_max=2, day_max=2),)),
-        published_intervals_by_assignment={(
-            1,
-            MONDAY,
-        ): ((540, 600), (660, 720))},
+        published_intervals_by_assignment={
+            (
+                1,
+                MONDAY,
+            ): ((540, 600), (660, 720))
+        },
     )
 
     excluded = block_limit_exclusions(
@@ -643,10 +652,12 @@ def test_f5_r40_facts_already_above_the_limit_alone_never_exclude() -> None:
     week = _week(
         grid_by_day={MONDAY: _FIVE_SLOTS},
         block_rules=BlockRules((AssignmentShape(1, block_max=2),)),
-        published_intervals_by_assignment={(
-            1,
-            MONDAY,
-        ): ((540, 600), (600, 660), (660, 720))},
+        published_intervals_by_assignment={
+            (
+                1,
+                MONDAY,
+            ): ((540, 600), (600, 660), (660, 720))
+        },
     )
 
     excluded = block_limit_exclusions(
@@ -666,10 +677,12 @@ def test_f5_r40_no_block_limits_never_exclude() -> None:
     assert block_limit_exclusions(_week(), lesson, assignment, member_log_ids=()) == []
     week = _block_week(
         block_rules=BlockRules((AssignmentShape(1, concentrated=True),)),
-        published_intervals_by_assignment={(
-            1,
-            MONDAY,
-        ): ((540, 600), (600, 660))},
+        published_intervals_by_assignment={
+            (
+                1,
+                MONDAY,
+            ): ((540, 600), (600, 660))
+        },
     )
     assert block_limit_exclusions(week, lesson, assignment, member_log_ids=()) == []
 
@@ -697,10 +710,12 @@ def test_f5_r40_a_block_exception_relaxes_the_limit() -> None:
             (AssignmentShape(1, block_max=2),),
             exceptions=(BlockException(1, (MONDAY,), block_max=3),),
         ),
-        published_intervals_by_assignment={(
-            1,
-            MONDAY,
-        ): ((540, 600), (600, 660))},
+        published_intervals_by_assignment={
+            (
+                1,
+                MONDAY,
+            ): ((540, 600), (600, 660))
+        },
     )
 
     assert (
@@ -725,6 +740,152 @@ def test_f5_r40_blocks_of_this_occurrence_do_not_count_but_other_blocks_do() -> 
     assignment = (AssignmentFact(1, 10),)
 
     assert block_limit_exclusions(week, lesson, assignment, member_log_ids=(99, 100)) == []
-    assert block_limit_exclusions(week, lesson, assignment, member_log_ids=(99,)) == [
-        _BLOCK_LIMIT
-    ]
+    assert block_limit_exclusions(week, lesson, assignment, member_log_ids=(99,)) == [_BLOCK_LIMIT]
+
+
+_CANDIDATE = CandidateFact(201, "Ana", 101, "Matemática")
+
+
+def _order(candidates, week, *, missing=None, teachers=None):
+    return ordered_candidates(
+        candidates,
+        week=week,
+        missing_minutes=missing or {},
+        teachers=teachers or {},
+        lesson=_lesson(MONDAY),
+        timeslot_id=1,
+    )
+
+
+def test_candidates_with_more_missing_minutes_come_first() -> None:
+    late = CandidateFact(202, "Zé", 102, "Matemática")
+    first = CandidateFact(201, "Ana", 101, "Matemática")
+
+    assert _order((late, first), _week(), missing={101: 60, 102: 120}) == [late, first]
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        pytest.param(
+            {"published_intervals_by_teacher": {201: ((MONDAY, 540, 600),)}}, id="published"
+        ),
+        pytest.param(
+            {"block_intervals_by_teacher": {201: ((MONDAY, 540, 600),)}}, id="substitute-block"
+        ),
+        pytest.param(
+            {
+                "group_lessons": (
+                    GroupLessonFact(
+                        201,
+                        None,
+                        datetime(2026, 9, 21, 8, 0, tzinfo=UTC),
+                        datetime(2026, 9, 21, 9, 0, tzinfo=UTC),
+                    ),
+                )
+            },
+            id="group-lesson",
+        ),
+    ],
+)
+def test_candidates_who_already_teach_that_day_come_first(facts) -> None:
+    teaches = CandidateFact(201, "Zé", 101, "Matemática")
+    free = CandidateFact(202, "Ana", 101, "Matemática")
+
+    assert _order((free, teaches), _week(**facts)) == [teaches, free]
+
+
+def test_candidates_not_in_adicionais_come_first() -> None:
+    week = _week(availability_by_teacher={201: {(1, 1): 2}, 202: {(1, 1): 0}})
+    teachers = {201: TeacherFact(201, True, None), 202: TeacherFact(202, True, None)}
+    free = CandidateFact(201, "Zé", 101, "Matemática")
+    additional = CandidateFact(202, "Ana", 101, "Matemática")
+
+    assert _order((additional, free), week, teachers=teachers) == [free, additional]
+
+
+def test_candidate_names_ignore_case_and_accents() -> None:
+    alvaro = CandidateFact(202, "Álvaro", 101, "Matemática")
+    bruno = CandidateFact(201, "Bruno", 101, "Matemática")
+
+    assert _order((bruno, alvaro), _week()) == [alvaro, bruno]
+
+
+def test_subject_name_then_teacher_id_make_the_order_total() -> None:
+    maths = CandidateFact(202, "Ana", 101, "Matemática")
+    biology = CandidateFact(201, "Ana", 102, "Biologia")
+
+    assert _order((maths, biology), _week()) == [biology, maths]
+    same_name = CandidateFact(203, "ANA", 101, "matemática")
+    assert _order((maths, same_name), _week()) == [maths, same_name]
+    assert candidate_name_key(maths) == ("ana", "matematica", 202, 101)
+
+
+@pytest.mark.parametrize(
+    ("missing", "joint", "teachers", "facts", "expected"),
+    [
+        pytest.param(
+            {101: 720},
+            False,
+            {},
+            {},
+            "Faltam 12 h desta disciplina à turma. Não tem aulas neste dia.",
+            id="twelve-hours",
+        ),
+        pytest.param(
+            {101: 90},
+            False,
+            {},
+            {},
+            "Faltam 1,5 h desta disciplina à turma. Não tem aulas neste dia.",
+            id="one-and-a-half-hours",
+        ),
+        pytest.param(
+            {101: 120},
+            True,
+            {},
+            {},
+            "Faltam 2 h desta disciplina às turmas. Não tem aulas neste dia.",
+            id="joint",
+        ),
+        pytest.param(
+            {},
+            False,
+            {},
+            {},
+            "Esta disciplina não tem horas em falta. Não tem aulas neste dia.",
+            id="none-missing",
+        ),
+        pytest.param(
+            {},
+            False,
+            {},
+            {"published_intervals_by_teacher": {201: ((MONDAY, 540, 600),)}},
+            "Esta disciplina não tem horas em falta. Já tem aulas neste dia.",
+            id="already-teaches",
+        ),
+        pytest.param(
+            {101: 60},
+            False,
+            {201: TeacherFact(201, True, None)},
+            {"availability_by_teacher": {201: {(1, 1): 0}}},
+            "Faltam 1 h desta disciplina à turma. Não tem aulas neste dia. "
+            "Marcou esta hora em Adicionais.",
+            id="adicionais",
+        ),
+    ],
+)
+def test_candidate_justification_states_each_sentence(
+    missing, joint, teachers, facts, expected
+) -> None:
+    sentence = candidate_justification(
+        _CANDIDATE,
+        week=_week(**facts),
+        missing_minutes=missing,
+        teachers=teachers,
+        lesson=_lesson(MONDAY),
+        timeslot_id=1,
+        joint=joint,
+    )
+
+    assert sentence == expected

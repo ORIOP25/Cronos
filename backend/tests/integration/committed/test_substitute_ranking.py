@@ -22,9 +22,11 @@ from app import models, schemas
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
+    CurricularDebt,
     CurricularRequirement,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
+    SchedulerVersionUnplacedV1,
 )
 from app.scheduler.infrastructure.operations import (
     record_lesson_log,
@@ -50,9 +52,7 @@ async def test_r14_the_other_teacher_of_the_same_subject_is_accepted_and_given_t
     other = await _teacher(db_session, seed)
     link = await _link_id(db_session, seed)
     version = await add_version(db_session, seed, status="ACTIVE")
-    lesson, minutes = await _slot_lesson_in(
-        db_session, seed, version, seed.module.id, key="m1"
-    )
+    lesson, minutes = await _slot_lesson_in(db_session, seed, version, seed.module.id, key="m1")
     third = await _third_module(db_session, seed, minutes=minutes)
     await _select(db_session, seed, link, third.id, teacher_id=other.id)
     await _sync(db_session, seed)
@@ -314,4 +314,161 @@ async def test_r40_a_substitute_that_would_break_the_block_limit_is_excluded(db_
             ),
             "setup": "assignment",
         }
+    ]
+
+
+async def _candidate_assignment(
+    db_session, seed, *, name: str, subject_name: str, minutes: int = 1500
+):
+    subject = models.Subject(
+        name=subject_name,
+        organization_id=seed.organization.id,
+        room_type_id=seed.subject.room_type_id,
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=subject.id,
+        name=f"Módulo {subject_name}",
+        required_minutes=minutes,
+        order=1,
+    )
+    db_session.add(module)
+    await db_session.flush()
+    teacher = await create_teacher_profile(
+        db_session,
+        organization_id=seed.organization.id,
+        name=name,
+        subject_ids=[subject.id],
+    )
+    assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(assignment)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=assignment.id,
+            module_id=module.id,
+            sequence=1,
+            required_minutes=minutes,
+        )
+    )
+    await db_session.flush()
+    return subject, module, teacher, assignment
+
+
+async def _occurrence_item(db_session, seed, version):
+    lesson, _minutes = await _slot_lesson_in(
+        db_session, seed, version, seed.module.id, key="target"
+    )
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+    await db_session.commit()
+    return next(
+        row
+        for row in (await occurrences_v1.list_occurrences(db_session, seed.organization.id))[
+            "items"
+        ]
+        if row["lesson_db_id"] == lesson.id
+    )
+
+
+async def test_candidates_with_more_open_debt_come_first(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="rank_debt",
+        clerk_org_id="rank_debt_org",
+        module_minutes=1500,
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    _ana_subject, _ana_module, ana_teacher, _ana_assignment = await _candidate_assignment(
+        db_session, seed, name="Ana", subject_name="Alfa"
+    )
+    _ze_subject, _ze_module, ze_teacher, ze_assignment = await _candidate_assignment(
+        db_session, seed, name="Zé", subject_name="Zeta"
+    )
+    db_session.add(
+        CurricularDebt(
+            organization_id=seed.organization.id,
+            assignment_id=ze_assignment.id,
+            origin="rank-debt:1",
+            origin_revision=1,
+            origin_date=seed.year.start_date,
+            created_minutes=120,
+            author_membership_id=seed.membership.id,
+            reason="Dívida de teste",
+            recorded_at=MOMENT,
+        )
+    )
+    item = await _occurrence_item(db_session, seed, version)
+
+    recommendations = await occurrences_v1.get_substitute_recommendations(
+        db_session, seed.organization.id, item["id"]
+    )
+
+    assert [row["teacher_id"] for row in recommendations] == [ze_teacher.id, ana_teacher.id]
+    assert [row["rank"] for row in recommendations] == [1, 2]
+    assert recommendations[0]["justification"] == (
+        "Faltam 2 h desta disciplina à turma. Não tem aulas neste dia."
+    )
+    assert recommendations[1]["justification"] == (
+        "Esta disciplina não tem horas em falta. Não tem aulas neste dia."
+    )
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+    assert [row["teacher_id"] for row in diagnostics["candidates"]] == [
+        ze_teacher.id,
+        ana_teacher.id,
+    ]
+
+
+async def test_candidates_with_more_unplaced_minutes_come_first(db_session):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="rank_unplaced",
+        clerk_org_id="rank_unplaced_org",
+        module_minutes=1500,
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    _ana_subject, _ana_module, ana_teacher, _ana_assignment = await _candidate_assignment(
+        db_session, seed, name="Ana", subject_name="Alfa"
+    )
+    _ze_subject, ze_module, ze_teacher, ze_assignment = await _candidate_assignment(
+        db_session, seed, name="Zé", subject_name="Zeta"
+    )
+    db_session.add(
+        SchedulerVersionUnplacedV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            version_id=version.id,
+            assignment_id=ze_assignment.id,
+            teaching_unit_key="rank-unit:1",
+            module_id=ze_module.id,
+            unplaced_minutes=90,
+            cause_code="INSUFFICIENT_TIME",
+        )
+    )
+    item = await _occurrence_item(db_session, seed, version)
+
+    recommendations = await occurrences_v1.get_substitute_recommendations(
+        db_session, seed.organization.id, item["id"]
+    )
+
+    assert [row["teacher_id"] for row in recommendations] == [ze_teacher.id, ana_teacher.id]
+    assert recommendations[0]["justification"] == (
+        "Faltam 1,5 h desta disciplina à turma. Não tem aulas neste dia."
+    )
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+    assert [row["teacher_id"] for row in diagnostics["candidates"]] == [
+        ze_teacher.id,
+        ana_teacher.id,
     ]

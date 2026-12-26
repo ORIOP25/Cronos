@@ -11,7 +11,9 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
+from zoneinfo import ZoneInfo
 
+from app.core.text import fold_text, format_hours
 from app.scheduler.domain.availability_marks import (
     AvailabilityMark,
     alternation_week,
@@ -83,6 +85,16 @@ class SubjectFact:
 class AssignmentFact:
     id: int
     class_id: int
+
+
+@dataclass(frozen=True)
+class CandidateFact:
+    """A candidate teacher and subject pair, as the ranking reads them."""
+
+    teacher_id: int
+    teacher_name: str
+    subject_id: int
+    subject_name: str
 
 
 @dataclass(frozen=True)
@@ -174,13 +186,15 @@ class SubstituteWeekFacts:
     class_hours: ClassHourRules | None = None
     lunch_rule: LunchRule | None = None
     building_has_own_grid: Mapping[int, bool] = field(default_factory=dict)
-    published_intervals_by_assignment: Mapping[
-        tuple[int, date], tuple[tuple[int, int], ...]
-    ] = field(default_factory=dict)
+    published_intervals_by_assignment: Mapping[tuple[int, date], tuple[tuple[int, int], ...]] = (
+        field(default_factory=dict)
+    )
     # (assignment, date) -> (source log id or None, local start, local end).
     block_intervals_by_assignment: Mapping[
         tuple[int, date], tuple[tuple[int | None, int, int], ...]
     ] = field(default_factory=dict)
+    # (teacher, date, building or None) -> date whose availability marks count.
+    swapped_days: Mapping[tuple[int, date, int | None], date] = field(default_factory=dict)
 
     def marked_cell(
         self,
@@ -400,6 +414,136 @@ def pick_substitute_room(
     return chosen, ""
 
 
+def _marked_score(
+    week: SubstituteWeekFacts,
+    teacher: TeacherFact,
+    day: date,
+    timeslot_id: int,
+    swapped_days: Mapping[tuple[int, date, int | None], date],
+) -> int | None:
+    building_id = next(
+        (
+            block.building_id
+            for block in week.grid_by_day.get(day, ())
+            if block.timeslot_id == timeslot_id
+        ),
+        None,
+    )
+    mark_day, mark_timeslot_id = week.marked_cell(
+        swapped_days, teacher.id, day, timeslot_id, building_id
+    )
+    return week.availability_by_teacher.get(teacher.id, {}).get(
+        (alternation_week(mark_day, teacher.availability_alternation_start), mark_timeslot_id)
+    )
+
+
+def _teaches_on_day(week: SubstituteWeekFacts, teacher_id: int, day: date) -> bool:
+    if any(
+        row_day == day
+        for row_day, _start, _end in week.published_intervals_by_teacher.get(teacher_id, ())
+    ):
+        return True
+    if any(
+        row_day == day
+        for row_day, _start, _end in week.block_intervals_by_teacher.get(teacher_id, ())
+    ):
+        return True
+    if not week.group_lessons:
+        return False
+    zone = ZoneInfo(week.timezone_name)
+    return any(
+        row.teacher_id == teacher_id and row.starts_at.astimezone(zone).date() == day
+        for row in week.group_lessons
+    )
+
+
+def candidate_name_key(candidate: CandidateFact) -> tuple[str, str, int, int]:
+    """Case- and accent-insensitive name order, made total by teacher and subject ids."""
+    return (
+        fold_text(candidate.teacher_name),
+        fold_text(candidate.subject_name),
+        candidate.teacher_id,
+        candidate.subject_id,
+    )
+
+
+def candidate_rank_key(
+    candidate: CandidateFact,
+    *,
+    week: SubstituteWeekFacts,
+    missing_minutes: Mapping[int, int],
+    teachers: Mapping[int, TeacherFact],
+    lesson: LessonFact,
+    timeslot_id: int,
+) -> tuple:
+    """Ranking key: missing hours, already teaching, not in Adicionais, then names."""
+    teacher = teachers.get(candidate.teacher_id)
+    additional = False
+    if teacher is not None:
+        score = _marked_score(week, teacher, lesson.school_date, timeslot_id, week.swapped_days)
+        additional = mark_at(teacher.availability_submitted, score) is AvailabilityMark.ADICIONAIS
+    return (
+        -int(missing_minutes.get(candidate.subject_id, 0)),
+        0 if _teaches_on_day(week, candidate.teacher_id, lesson.school_date) else 1,
+        1 if additional else 0,
+        *candidate_name_key(candidate),
+    )
+
+
+def ordered_candidates(
+    candidates: Sequence[CandidateFact],
+    *,
+    week: SubstituteWeekFacts,
+    missing_minutes: Mapping[int, int],
+    teachers: Mapping[int, TeacherFact],
+    lesson: LessonFact,
+    timeslot_id: int,
+) -> list[CandidateFact]:
+    """The candidates in ranking order."""
+    return sorted(
+        candidates,
+        key=lambda candidate: candidate_rank_key(
+            candidate,
+            week=week,
+            missing_minutes=missing_minutes,
+            teachers=teachers,
+            lesson=lesson,
+            timeslot_id=timeslot_id,
+        ),
+    )
+
+
+def candidate_justification(
+    candidate: CandidateFact,
+    *,
+    week: SubstituteWeekFacts,
+    missing_minutes: Mapping[int, int],
+    teachers: Mapping[int, TeacherFact],
+    lesson: LessonFact,
+    timeslot_id: int,
+    joint: bool,
+) -> str:
+    """Why the candidate appears in this order, in full Portuguese sentences."""
+    missing = int(missing_minutes.get(candidate.subject_id, 0))
+    classes = "às turmas" if joint else "à turma"
+    sentences = [
+        f"Faltam {format_hours(missing)} h desta disciplina {classes}."
+        if missing > 0
+        else "Esta disciplina não tem horas em falta."
+    ]
+    sentences.append(
+        "Já tem aulas neste dia."
+        if _teaches_on_day(week, candidate.teacher_id, lesson.school_date)
+        else "Não tem aulas neste dia."
+    )
+    teacher = teachers.get(candidate.teacher_id)
+    if teacher is not None:
+        score = _marked_score(week, teacher, lesson.school_date, timeslot_id, week.swapped_days)
+        if mark_at(teacher.availability_submitted, score) is AvailabilityMark.ADICIONAIS:
+            sentences.append("Marcou esta hora em Adicionais.")
+    return " ".join(sentences)
+
+
 def availability_exclusions(
     week: SubstituteWeekFacts,
     teacher: TeacherFact,
@@ -413,20 +557,7 @@ def availability_exclusions(
     Adicionais and Cargos do not exclude, and a teacher who did not submit is free.
     """
     week_number = alternation_week(lesson.school_date, teacher.availability_alternation_start)
-    building_id = next(
-        (
-            block.building_id
-            for block in week.grid_by_day.get(lesson.school_date, ())
-            if block.timeslot_id == timeslot_id
-        ),
-        None,
-    )
-    mark_day, mark_timeslot_id = week.marked_cell(
-        swapped_days, teacher.id, lesson.school_date, timeslot_id, building_id
-    )
-    score = week.availability_by_teacher.get(teacher.id, {}).get(
-        (alternation_week(mark_day, teacher.availability_alternation_start), mark_timeslot_id)
-    )
+    score = _marked_score(week, teacher, lesson.school_date, timeslot_id, swapped_days)
     exclusions: list[dict] = []
     if mark_at(teacher.availability_submitted, score) is AvailabilityMark.BLANK:
         exclusions.append(
@@ -730,9 +861,7 @@ def block_limit_exclusions(
             ),
             lesson_interval,
         ]
-        if block_breaches(
-            intervals, limits, slots, (shape,), frozenset({lesson_interval})
-        ):
+        if block_breaches(intervals, limits, slots, (shape,), frozenset({lesson_interval})):
             return [
                 exclusion(
                     "block_limit",

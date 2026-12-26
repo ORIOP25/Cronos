@@ -40,6 +40,7 @@ from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
+    CandidateFact,
     LessonFact,
     SubjectFact,
     SubstituteRoomRequest,
@@ -47,6 +48,9 @@ from app.scheduler.domain.substitution import (
     TeacherFact,
     availability_exclusions,
     block_limit_exclusions,
+    candidate_justification,
+    candidate_name_key,
+    candidate_rank_key,
     class_grid_building,
     common_lesson_minutes,
     exclusion,
@@ -54,6 +58,7 @@ from app.scheduler.domain.substitution import (
     joint_residual_minutes,
     lesson_module_ids,
     next_residual_is_joint,
+    ordered_candidates,
     pick_substitute_room,
     role_meeting_exclusions,
     school_days,
@@ -2651,24 +2656,48 @@ async def get_substitute_recommendations(
     facts = await load_lesson_facts(
         db, organization_id, context, school_facts, occurrence_lesson, item, candidates
     )
-    recommendations: list[dict] = []
+    eligible: list[CandidateFact] = []
     for teacher, subject, _assignment in rows:
         exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         if exclusions:
             continue
+        eligible.append(CandidateFact(teacher.id, teacher.name, subject.id, subject.name))
+    lesson_fact = facts.lesson.fact if facts.lesson is not None else None
+    if eligible and lesson_fact is not None and facts.week is not None:
+        eligible = ordered_candidates(
+            eligible,
+            week=facts.week,
+            missing_minutes=facts.missing_minutes_by_subject,
+            teachers=facts.teachers,
+            lesson=lesson_fact,
+            timeslot_id=item["timeslot_id"],
+        )
+    recommendations: list[dict] = []
+    for index, candidate in enumerate(eligible, start=1):
+        justification = "Disponível para o período da aula."
+        if lesson_fact is not None and facts.week is not None:
+            justification = candidate_justification(
+                candidate,
+                week=facts.week,
+                missing_minutes=facts.missing_minutes_by_subject,
+                teachers=facts.teachers,
+                lesson=lesson_fact,
+                timeslot_id=item["timeslot_id"],
+                joint=len(facts.class_ids) > 1,
+            )
         recommendations.append(
             {
-                "rank": len(recommendations) + 1,
-                "teacher_id": teacher.id,
-                "teacher_name": teacher.name,
-                "subject_id": subject.id,
-                "subject_name": subject.name,
+                "rank": index,
+                "teacher_id": candidate.teacher_id,
+                "teacher_name": candidate.teacher_name,
+                "subject_id": candidate.subject_id,
+                "subject_name": candidate.subject_name,
                 "class_id": item["class_id"],
                 "class_name": item["class_name"],
                 "substitutions_in_period": 0,
                 "daily_load_hours": 0.0,
                 "days_since_last_substitution": None,
-                "justification": "Disponível para o período da aula.",
+                "justification": justification,
             }
         )
     return recommendations
@@ -2690,20 +2719,37 @@ async def get_substitute_diagnostics(
     facts = await load_lesson_facts(
         db, organization_id, context, school_facts, occurrence_lesson, item, candidate_pairs
     )
-    candidates: list[dict] = []
+    eligible: list[tuple[CandidateFact, dict]] = []
+    excluded: list[tuple[CandidateFact, dict]] = []
     for teacher, subject, _assignment in rows:
         exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
-        candidates.append(
-            {
-                "teacher_id": teacher.id,
-                "teacher_name": teacher.name,
-                "subject_id": subject.id,
-                "subject_name": subject.name,
-                "eligible": not exclusions,
-                "exclusions": exclusions,
-            }
+        candidate_fact = CandidateFact(teacher.id, teacher.name, subject.id, subject.name)
+        entry = {
+            "teacher_id": teacher.id,
+            "teacher_name": teacher.name,
+            "subject_id": subject.id,
+            "subject_name": subject.name,
+            "eligible": not exclusions,
+            "exclusions": exclusions,
+        }
+        if exclusions:
+            excluded.append((candidate_fact, entry))
+        else:
+            eligible.append((candidate_fact, entry))
+    lesson_fact = facts.lesson.fact if facts.lesson is not None else None
+    if lesson_fact is not None and facts.week is not None:
+        eligible.sort(
+            key=lambda pair: candidate_rank_key(
+                pair[0],
+                week=facts.week,
+                missing_minutes=facts.missing_minutes_by_subject,
+                teachers=facts.teachers,
+                lesson=lesson_fact,
+                timeslot_id=item["timeslot_id"],
+            )
         )
-    eligible = [candidate for candidate in candidates if candidate["eligible"]]
+    excluded.sort(key=lambda pair: candidate_name_key(pair[0]))
+    candidates = [entry for _fact, entry in eligible] + [entry for _fact, entry in excluded]
     return {
         "occurrence_id": occurrence_id,
         "eligible_count": len(eligible),

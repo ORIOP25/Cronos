@@ -15,7 +15,7 @@ from datetime import date, time, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
@@ -56,9 +56,10 @@ from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonLogV1,
     SchedulerLessonV1,
+    SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.progress import load_planning_requirements
+from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
 from app.scheduler.infrastructure.rule_translation import (
     LessonScope,
     RuleScope,
@@ -515,9 +516,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
     building_ids = tuple(row.id for row in buildings)
     building_has_own_grid = {row.id: row.has_own_grid for row in buildings}
     has_buildings = len(building_ids) > 1
-    class_hours = await load_class_hour_rules(
-        db, organization_id, has_buildings=has_buildings
-    )
+    class_hours = await load_class_hour_rules(db, organization_id, has_buildings=has_buildings)
     timeslot_facts = tuple(
         TimeslotFact(
             slot.id,
@@ -1278,9 +1277,9 @@ async def load_lesson_facts(
         )
     ).all()
     published_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
-    published_intervals_by_assignment: dict[
-        tuple[int, date], list[tuple[int, int]]
-    ] = defaultdict(list)
+    published_intervals_by_assignment: dict[tuple[int, date], list[tuple[int, int]]] = defaultdict(
+        list
+    )
     seen_assignment_keys: set[tuple[int, str]] = set()
     seen_stable_keys: set[str] = set()
     classes_by_key: dict[str, set[int]] = defaultdict(set)
@@ -1322,9 +1321,7 @@ async def load_lesson_facts(
                 start_local.time(),
             )
         )
-        published_intervals_by_teacher[teacher_id].append(
-            (school_date, start_minute, end_minute)
-        )
+        published_intervals_by_teacher[teacher_id].append((school_date, start_minute, end_minute))
         subject_intervals_by_day[(subject_id, school_date)].append(
             (stable_key, start_minute, end_minute)
         )
@@ -1372,9 +1369,9 @@ async def load_lesson_facts(
         )
     ).all()
     block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
-    block_intervals_by_assignment: dict[
-        tuple[int, date], list[tuple[int | None, int, int]]
-    ] = defaultdict(list)
+    block_intervals_by_assignment: dict[tuple[int, date], list[tuple[int | None, int, int]]] = (
+        defaultdict(list)
+    )
     block_classes: dict[tuple[int, int, date, time, time, str | None], set[int]] = defaultdict(set)
     for (
         teacher_id,
@@ -1468,6 +1465,66 @@ async def load_lesson_facts(
                 if block_effects.school_rules is not None
                 else None
             )
+    swapped_days = translate_rules(
+        school_facts.school_rules,
+        RuleScope(
+            timezone_name=year.timezone,
+            dates=(lesson.school_date,),
+            assignments=tuple(LessonScope(0, teacher_id, None, ()) for teacher_id in teacher_ids),
+            building_on=partial(
+                building_of_class_on,
+                school_facts.class_building_days,
+                school_facts.class_building_ids,
+            ),
+            has_buildings=school_facts.has_buildings,
+        ),
+    ).swapped_days
+    missing_minutes_by_subject: dict[int, int] = {}
+    if candidate_subject_ids:
+        rank_rows = (
+            await db.execute(
+                select(CurricularAssignment.id, CurricularAssignment.subject_id).where(
+                    CurricularAssignment.organization_id == organization_id,
+                    CurricularAssignment.school_year_id == year.id,
+                    CurricularAssignment.class_id.in_(sorted(set(class_ids))),
+                    CurricularAssignment.subject_id.in_(candidate_subject_ids),
+                )
+            )
+        ).all()
+        if rank_rows:
+            ids_by_subject: dict[int, list[int]] = defaultdict(list)
+            for rank_assignment_id, rank_subject_id in rank_rows:
+                ids_by_subject[rank_subject_id].append(rank_assignment_id)
+            rank_ids = sorted({row[0] for row in rank_rows})
+            unplaced_rows = (
+                await db.execute(
+                    select(
+                        SchedulerVersionUnplacedV1.assignment_id,
+                        func.coalesce(func.sum(SchedulerVersionUnplacedV1.unplaced_minutes), 0),
+                    )
+                    .where(
+                        SchedulerVersionUnplacedV1.organization_id == organization_id,
+                        SchedulerVersionUnplacedV1.version_id == version.id,
+                        SchedulerVersionUnplacedV1.assignment_id.in_(rank_ids),
+                    )
+                    .group_by(SchedulerVersionUnplacedV1.assignment_id)
+                )
+            ).all()
+            unplaced_by_assignment = {
+                assignment_id: int(minutes) for assignment_id, minutes in unplaced_rows
+            }
+            open_by_claim, claim_assignments = await load_open_debt(db, organization_id, rank_ids)
+            open_by_assignment: dict[int, int] = defaultdict(int)
+            for claim_id, minutes in open_by_claim.items():
+                open_by_assignment[claim_assignments[claim_id]] += int(minutes)
+            missing_minutes_by_subject = {
+                subject_id: sum(
+                    unplaced_by_assignment.get(assignment_id, 0)
+                    + open_by_assignment.get(assignment_id, 0)
+                    for assignment_id in assignment_ids
+                )
+                for subject_id, assignment_ids in ids_by_subject.items()
+            }
     return LessonFacts(
         item=item,
         school=school_facts,
@@ -1548,6 +1605,7 @@ async def load_lesson_facts(
             joint_member_class_ids=joint_member_class_ids,
             timeslot_keys=school_facts.timeslot_keys,
             timeslot_by_key=school_facts.timeslot_by_key,
+            swapped_days=swapped_days,
         ),
-        missing_minutes_by_subject={},
+        missing_minutes_by_subject=missing_minutes_by_subject,
     )
