@@ -20,7 +20,7 @@ export default function LegalDocumentLayout({ kind }) {
         </header>
         <nav className="cronos-legal__toc" aria-label="Índice">
           <strong>Índice</strong>
-          <ol>{[...document.sections.map(([title]) => title), ...(document.annexes ?? []).map(({ title }) => title)].map((title) => <li key={title}><a href={`#${slugify(title)}`}>{title}</a></li>)}</ol>
+          <ul>{[...document.sections.map(([title]) => title), ...(document.annexes ?? []).map(({ title }) => title)].map((title) => <li key={title}><a href={`#${slugify(title)}`}>{title}</a></li>)}</ul>
         </nav>
         <div className="cronos-legal__body">
           {document.sections.map(([title, content], index) => (

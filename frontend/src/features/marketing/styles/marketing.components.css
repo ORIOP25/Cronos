@@ -52,7 +52,7 @@
 
 .cronos-contact-strip__grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: var(--space-5);
 }
 
@@ -121,9 +121,6 @@
 }
 
 @media (max-width: 768px) {
-  .cronos-contact-strip__grid {
-    grid-template-columns: 1fr;
-  }
   .cronos-contact-strip__item {
     padding: var(--space-4);
     gap: var(--space-3);

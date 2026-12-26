@@ -1,17 +1,11 @@
-import { cilEnvelopeClosed, cilPhone } from '@coreui/icons'
+import { cilEnvelopeClosed } from '@coreui/icons'
 import CIconModule from '@coreui/icons-react'
 import { contactDetails } from '../../content/navigation'
 
 const CIcon = CIconModule.CIcon ?? CIconModule.default ?? CIconModule
 
-const contactIcons = {
-  email: cilEnvelopeClosed,
-  phone: cilPhone,
-}
-
 const contactSubtitles = {
   email: 'Resposta habitual em menos de 24 horas úteis',
-  phone: 'Atendimento de segunda a sexta, das 9h às 18h',
 }
 
 export default function ContactStrip() {
@@ -31,7 +25,7 @@ export default function ContactStrip() {
                 className="cronos-contact-strip__item"
               >
                 <div className="cronos-contact-strip__icon">
-                  <CIcon icon={contactIcons[detail.id] || cilEnvelopeClosed} />
+                  <CIcon icon={cilEnvelopeClosed} />
                 </div>
                 <div className="cronos-contact-strip__info">
                   <span className="cronos-contact-strip__label">{detail.label}</span>
