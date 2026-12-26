@@ -227,8 +227,8 @@
 }
 
 .zen-state-planned {
-  --state-bg: var(--color-bg-muted);
-  --state-border: var(--color-border-strong);
+  --state-bg: color-mix(in srgb, var(--slot-color, var(--color-bg-muted)) 16%, var(--cronos-surface));
+  --state-border: color-mix(in srgb, var(--slot-color, var(--color-border-strong)) 42%, transparent);
 }
 
 /* ===========================

@@ -28,13 +28,11 @@ describe('RoomTypeBadge', () => {
     expect(container.querySelector('.badge')).toBeNull()
   })
 
-  it('renders a rounded-pill badge for specialty room types', () => {
+  it('renders specialty room types as plain text without a badge', () => {
     const { container } = render(
       <RoomTypeBadge roomType={{ id: 4, name: 'Laboratório', is_normal: false }} />,
     )
-    const badge = container.querySelector('.badge')
-    expect(badge).not.toBeNull()
-    expect(badge).toHaveClass('rounded-pill')
-    expect(badge).toHaveTextContent('Laboratório')
+    expect(screen.getByText('Laboratório').tagName).toBe('SPAN')
+    expect(container.querySelector('.badge')).toBeNull()
   })
 })

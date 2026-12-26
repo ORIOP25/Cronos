@@ -380,7 +380,7 @@ describe('WeekGrid joint lessons', () => {
       joint_classes: [{ id: 12, name: '10.º MAS' }],
     }
 
-    render(
+    const { container } = render(
       <WeekGrid
         slots={[jointSlot]}
         isLoading={false}
@@ -389,8 +389,40 @@ describe('WeekGrid joint lessons', () => {
       />,
     )
 
-    expect(screen.getByText(/Programação · em conjunto com 10\.º MAS/)).toBeInTheDocument()
+    const subjectLine = container.querySelector('.week-grid__subject')
+    expect(within(subjectLine).getByText('Programação')).toBeInTheDocument()
+    expect(within(subjectLine).getByText('10.º MAS')).toBeInTheDocument()
+    expect(screen.queryByText(/em conjunto com/i)).not.toBeInTheDocument()
     expect(screen.getByRole('gridcell', { name: /em conjunto com 10\.º MAS/ })).toBeInTheDocument()
+  })
+
+  it('shows the joint class label once on the subject line without a separate classes row', () => {
+    const jointSlot = {
+      ...baseSlot,
+      class_info: undefined,
+      class_infos: [
+        { class_id: 11, class_name: 'TMKT 10' },
+        { class_id: 12, class_name: 'TAS 10' },
+      ],
+      joint_classes: [{ id: 13, name: 'TMKT 10' }],
+    }
+
+    const { container } = render(
+      <WeekGrid
+        slots={[jointSlot]}
+        isLoading={false}
+        baseTimeslots={[jointSlot.timeslot]}
+        weekStart="2026-04-20"
+      />,
+    )
+
+    const subjectLine = container.querySelector('.week-grid__subject')
+    expect(within(subjectLine).getByText('Programação')).toBeInTheDocument()
+    expect(within(subjectLine).getByText('TMKT 10 + TAS 10')).toBeInTheDocument()
+    expect(container.querySelectorAll('.week-grid__classes')).toHaveLength(1)
+    expect(container.querySelector('.week-grid__secondary.week-grid__classes')).toBeNull()
+    expect(screen.queryByText(/em conjunto com/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('gridcell', { name: /em conjunto com TMKT 10/ })).toBeInTheDocument()
   })
 
   it('shows one block with every class in the teacher view', () => {

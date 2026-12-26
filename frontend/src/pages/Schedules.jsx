@@ -46,6 +46,7 @@ import { readExpiringValue, writeExpiringValue } from '../utils/expiringStorage'
 // ---------------------------------------------------------------------------
 const ACTIVE_JOB_STORAGE_KEY_PREFIX = 'hz-schedule-active-job-org-'
 const VIEW_STORAGE_KEY_PREFIX = 'hz-schedule-view-org-'
+const DISMISSED_WARNINGS_STORAGE_KEY_PREFIX = 'cronos-dismissed-schedule-warnings-'
 const STALE_DRAFT_MESSAGE = (
   'Existem alterações mais recentes.\n\n'
   + 'Esta proposta já não pode ser aprovada. Gere uma nova proposta para continuar.'
@@ -108,6 +109,45 @@ function clearStoredJobId(storageKey) {
   } catch {
     // no-op for environments without storage access
   }
+}
+
+function readSessionValue(storageKey) {
+  if (!storageKey) return null
+  try {
+    return sessionStorage.getItem(storageKey)
+  } catch {
+    return null
+  }
+}
+
+function writeSessionValue(storageKey, value) {
+  if (!storageKey) return
+  try {
+    sessionStorage.setItem(storageKey, value)
+  } catch {
+    // no-op for environments without storage access
+  }
+}
+
+function clearSessionValue(storageKey) {
+  if (!storageKey) return
+  try {
+    sessionStorage.removeItem(storageKey)
+  } catch {
+    // no-op for environments without storage access
+  }
+}
+
+function PrevalidationIssueList({ issues }) {
+  return (
+    <ul className="mb-0 mt-1 ps-3">
+      {issues.map((issue, index) => (
+        <li key={`${issue.code}-${index}`}>
+          <Link to={issue.route}>{issue.message}</Link>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +258,25 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const prevalidationIssues = Array.isArray(prevalidation?.issues) ? prevalidation.issues : []
   const prevalidationBlocked = prevalidation?.status === 'BLOCKED'
   const prevalidationNotReady = prevalidationLoading || prevalidationBlocked || prevalidationError
+  const warningStorageKey = orgStorageKey(DISMISSED_WARNINGS_STORAGE_KEY_PREFIX, orgId)
+  const warningSignature = prevalidationIssues
+    .map((issue) => `${issue.code}:${issue.message}`)
+    .join('|')
+  const warningDismissKey = orgId && warningSignature ? `${orgId}:${warningSignature}` : ''
+  const [dismissedWarningKey, setDismissedWarningKey] = useState(() => readSessionValue(warningStorageKey))
+  const hasWarnings = prevalidationIssues.length > 0 && !prevalidationBlocked
+  const warningsDismissed = hasWarnings && Boolean(warningDismissKey) && dismissedWarningKey === warningDismissKey
+
+  const dismissWarnings = () => {
+    if (!warningDismissKey) return
+    setDismissedWarningKey(warningDismissKey)
+    writeSessionValue(warningStorageKey, warningDismissKey)
+  }
+
+  const showWarnings = () => {
+    setDismissedWarningKey(null)
+    clearSessionValue(warningStorageKey)
+  }
 
   // Week view data
   const { data: classes  = [] } = useClasses()
@@ -531,6 +590,17 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       >
         {/* Status-driven generation controls */}
         <div className="d-flex align-items-center gap-2 flex-wrap">
+                {warningsDismissed && (
+                  <CButton
+                    type="button"
+                    color="secondary"
+                    variant="outline"
+                    size="sm"
+                    onClick={showWarnings}
+                  >
+                    Avisos ({prevalidationIssues.length})
+                  </CButton>
+                )}
                 {canGenerateNow && !isGenerating && canGenerate && (
                   <CButton
                     color="primary" size="sm"
@@ -575,20 +645,28 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
               />
             </div>
           )}
-          {prevalidationIssues.length > 0 && (
-            <CAlert color={prevalidationBlocked ? 'danger' : 'warning'} className="mb-4">
-              <strong>
-                {prevalidationBlocked
-                  ? 'Geração bloqueada antes de começar'
-                  : 'Avisos antes de gerar'}
-              </strong>
-              <ul className="mb-0 mt-1 ps-3">
-                {prevalidationIssues.map((issue, index) => (
-                  <li key={`${issue.code}-${index}`}>
-                    <Link to={issue.route}>{issue.message}</Link>
-                  </li>
-                ))}
-              </ul>
+          {prevalidationIssues.length > 0 && prevalidationBlocked && (
+            <CAlert color="danger" className="mb-4">
+              <strong>Geração bloqueada antes de começar</strong>
+              <PrevalidationIssueList issues={prevalidationIssues} />
+            </CAlert>
+          )}
+          {hasWarnings && !warningsDismissed && (
+            <CAlert color="warning" className="mb-4">
+              <div className="d-flex align-items-center justify-content-between gap-2">
+                <strong>Avisos antes de gerar</strong>
+                <CButton
+                  type="button"
+                  color="secondary"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Dispensar avisos"
+                  onClick={dismissWarnings}
+                >
+                  Fechar
+                </CButton>
+              </div>
+              <PrevalidationIssueList issues={prevalidationIssues} />
             </CAlert>
           )}
           {prevalidationError && (

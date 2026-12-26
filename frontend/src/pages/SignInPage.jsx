@@ -28,11 +28,7 @@ export default function SignInPage() {
           />
 
           <div className="zen-auth-recovery-help">
-            <p>
-              Já tem conta ou o convite não chegou? O convite não define uma
-              palavra-passe. Pode <strong>entrar com Google</strong> usando o mesmo
-              email.
-            </p>
+            <p>Esqueceu ou ainda não definiu a palavra-passe?</p>
             <Link to="/recuperar-palavra-passe" className="zen-auth-recovery-link">
               Recuperar palavra-passe
             </Link>

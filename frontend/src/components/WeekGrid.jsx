@@ -358,6 +358,7 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
   const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
     ? slotClassNames(slot)
     : ''
+  const jointDisplay = !showsClass ? (multiClassNames || jointOtherClassNames(slot)) : ''
   const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
 
   const cardContent = (
@@ -366,12 +367,9 @@ const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenO
         style={cellStyle}
       >
       <div className="week-grid__subject">
-        {slot.subject?.name ?? '—'}
-        {jointOtherClassNames(slot) ? ` · em conjunto com ${jointOtherClassNames(slot)}` : ''}
+        <span className="week-grid__subject-name">{slot.subject?.name ?? '—'}</span>
+        {jointDisplay ? <span className="week-grid__classes">{jointDisplay}</span> : null}
       </div>
-      {multiClassNames && !showsClass ? (
-        <div className="week-grid__secondary week-grid__classes">{multiClassNames}</div>
-      ) : null}
       <div className="week-grid__details">
         <span className="week-grid__secondary">
           {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
