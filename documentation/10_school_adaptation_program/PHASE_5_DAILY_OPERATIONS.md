@@ -75,7 +75,7 @@ Origem: **(G)** responsável, **(H)** handover, **(T)** proposta técnica.
 | F5-D26 | (T) A página tem um link secreto, como o horário público, com o mesmo modo de renovar. |
 | F5-D27 | (T) Mostra edifício, sala, lugares, computadores e as horas livres do dia escolhido. Nunca mostra quem a ocupa: nem turma, nem disciplina, nem professor. |
 | F5-D28 | (T) Uma sala reservada ou interdita nunca aparece como livre. |
-| F5-D29 | (T) As aulas mexidas, canceladas e substituídas contam no momento. Uma aula sem professor nem substituto liberta a sala. |
+| F5-D29 | (T) As aulas mexidas, canceladas e substituídas contam no momento. Uma aula que fica por repor liberta a sala. Uma aula por decidir mantém-na ocupada. |
 | F5-D30 | (T) Não se reservam salas nesta página. É só consulta. |
 
 ### Fora do âmbito
@@ -166,7 +166,7 @@ Os estados de falta e de substituição não mudam. Ver o guia de faltas.
 | F5-R02 | Lote parcial | O mesmo, com erro na oitava aula | Nenhum registo |
 | F5-R03 | Conjunta | Falta do professor de uma aula conjunta | Um cartão, todas as turmas |
 | F5-R04 | Mover | Mover para uma hora com a turma livre e o professor ocupado | Recusado, razão "professor ocupado" |
-| F5-R05 | Mesmo juiz | 200 posições ao acaso de um horário real | A edição e `validate_candidate` concordam nas 200 |
+| F5-R05 | Mesmo juiz | 200 posições ao acaso de um horário real | A edição e `validate_candidate` concordam nas 200. No dia curto a edição pode ser mais exigente |
 | F5-R06 | Viagem | Mover uma aula que deixa 20 minutos para mudar de edifício | Recusado, razão "viagem" |
 | F5-R07 | Passado | Mover uma aula de ontem | Recusado |
 | F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual |
