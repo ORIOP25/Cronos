@@ -215,7 +215,7 @@ class LessonFacts:
     joint_modules: Mapping[int, frozenset[int]]
     day_lessons: Mapping[int, tuple[DayLessonFact, ...]]
     active_blocks: tuple[ActiveBlockFact, ...]
-    week: SubstituteWeekFacts
+    week: SubstituteWeekFacts | None
 
 
 async def load_class_candidates(
@@ -518,8 +518,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
         buildings=building_ids,
         building_has_own_grid=building_has_own_grid,
         grid_references_by_building={
-            building_id: tuple(rows)
-            for building_id, rows in references_by_building.items()
+            building_id: tuple(rows) for building_id, rows in references_by_building.items()
         },
         grid_version_ids=frozenset(version_ids),
         timeslots=timeslot_facts,
@@ -556,8 +555,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
         shared_room_ids=await load_shared_room_ids(db, organization_id),
         has_buildings=len(building_ids) > 1,
         timeslot_keys={
-            slot.id: (slot.grid_version_id, slot.start_time, slot.end_time)
-            for slot in timeslots
+            slot.id: (slot.grid_version_id, slot.start_time, slot.end_time) for slot in timeslots
         },
         timeslot_by_key={
             (slot.grid_version_id, slot.day_of_week, slot.start_time, slot.end_time): slot.id
@@ -659,9 +657,7 @@ async def load_earlier_lessons(
         ends_at,
         credit_minutes,
     ) in rows:
-        if lesson_id in settled or (
-            source_lesson_id is not None and source_lesson_id in settled
-        ):
+        if lesson_id in settled or (source_lesson_id is not None and source_lesson_id in settled):
             continue
         if credit_minutes <= 0:
             continue
@@ -683,7 +679,7 @@ async def load_lesson_facts(
     organization_id: int,
     context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
     school_facts: SchoolFacts,
-    lesson: SchedulerLessonV1,
+    lesson: SchedulerLessonV1 | None,
     item: Mapping,
     candidates: Sequence[tuple[int, int]],
 ) -> LessonFacts:
@@ -692,6 +688,26 @@ async def load_lesson_facts(
     After a lesson is decided, a caller refreshes the facts by calling only
     this function again with the same ``school_facts``.
     """
+    if lesson is None:
+        return LessonFacts(
+            item=item,
+            school=school_facts,
+            lesson=None,
+            class_ids=(item["class_id"],),
+            teachers={},
+            subjects={},
+            assignments={},
+            planning={},
+            executed={},
+            earlier_lessons={},
+            lesson_future=None,
+            joint_group_containing={},
+            joint_group_for_classes={},
+            joint_modules={},
+            day_lessons={},
+            active_blocks=(),
+            week=None,
+        )
     year, version, zone = context
     iso_year, iso_week = iso_week_of(lesson.school_date)
     monday = date.fromisocalendar(iso_year, iso_week, 1)
@@ -742,7 +758,9 @@ async def load_lesson_facts(
                 if not school_facts.building_has_own_grid[building_id]:
                     continue
                 version_id = active_version(building_id, day)
-                version_slots = slots_by_version.get(version_id, []) if version_id is not None else []
+                version_slots = (
+                    slots_by_version.get(version_id, []) if version_id is not None else []
+                )
                 if not version_slots and index == 0:
                     version_slots = legacy_slots
                 chosen.extend((slot, building_id) for slot in version_slots)
@@ -863,7 +881,12 @@ async def load_lesson_facts(
             )
         ).all()
         teacher_facts = {
-            row.id: TeacherFact(row.id, row.availability_submitted, row.availability_alternation_start, row.lunch_required)
+            row.id: TeacherFact(
+                row.id,
+                row.availability_submitted,
+                row.availability_alternation_start,
+                row.lunch_required,
+            )
             for row in teacher_rows
         }
     subject_facts: dict[int, SubjectFact] = {}
@@ -882,7 +905,9 @@ async def load_lesson_facts(
             )
         ).all()
         subject_facts = {
-            row.id: SubjectFact(row.id, row.room_type_id, row.is_technological, row.requires_computers)
+            row.id: SubjectFact(
+                row.id, row.room_type_id, row.is_technological, row.requires_computers
+            )
             for row in subject_rows
         }
     assignment_facts: dict[tuple[int, int], tuple[AssignmentFact, ...]] = {}
@@ -913,12 +938,8 @@ async def load_lesson_facts(
                 grouped_assignments[(teacher_id, subject_id)].append(
                     AssignmentFact(assignment_id, assignment_class_id)
                 )
-        assignment_facts = {
-            pair: tuple(rows) for pair, rows in grouped_assignments.items()
-        }
-    all_assignment_ids = sorted(
-        {row.id for rows in assignment_facts.values() for row in rows}
-    )
+        assignment_facts = {pair: tuple(rows) for pair, rows in grouped_assignments.items()}
+    all_assignment_ids = sorted({row.id for rows in assignment_facts.values() for row in rows})
     if all_assignment_ids:
         planning, executed = await load_planning_requirements(
             db, organization_id, all_assignment_ids
@@ -955,9 +976,7 @@ async def load_lesson_facts(
         links_by_subject: dict[int, dict[int, int]] = defaultdict(dict)
         for link_id, link_class_id, subject_id in link_rows:
             links_by_subject[subject_id][link_id] = link_class_id
-        all_link_ids = sorted(
-            {link_id for links in links_by_subject.values() for link_id in links}
-        )
+        all_link_ids = sorted({link_id for links in links_by_subject.values() for link_id in links})
         member_rows = (
             (
                 await db.execute(
@@ -1452,5 +1471,5 @@ async def load_lesson_facts(
             joint_member_class_ids=joint_member_class_ids,
             timeslot_keys=school_facts.timeslot_keys,
             timeslot_by_key=school_facts.timeslot_by_key,
-        )
+        ),
     )

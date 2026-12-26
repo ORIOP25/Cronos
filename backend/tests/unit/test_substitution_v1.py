@@ -421,9 +421,7 @@ def test_class_grid_building_prefers_the_active_day_rule_first_by_id() -> None:
         ClassBuildingDayRule(10, MONDAY.weekday(), 3, None, None),
     )
 
-    resolved = class_grid_building(
-        {10: 1}, rules, {1: True, 2: True, 3: True}, 10, MONDAY
-    )
+    resolved = class_grid_building({10: 1}, rules, {1: True, 2: True, 3: True}, 10, MONDAY)
 
     assert resolved == 2
 
@@ -490,9 +488,7 @@ def test_next_residual_is_joint_checks_the_first_module_still_missing() -> None:
 
     assert next_residual_is_joint(modules, {101: 60}, frozenset({102})) is True
     assert next_residual_is_joint(modules, {101: 60}, frozenset({101})) is False
-    assert (
-        next_residual_is_joint(modules, {101: 60, 102: 60}, frozenset({102})) is False
-    )
+    assert next_residual_is_joint(modules, {101: 60, 102: 60}, frozenset({102})) is False
 
 
 def test_joint_residual_minutes_uses_the_best_progress_of_each_module() -> None:
@@ -542,13 +538,9 @@ def test_subject_rules_exclude_a_held_module_day() -> None:
 def test_subject_rules_exclude_a_simultaneous_limit_with_another_lesson() -> None:
     lesson = _lesson(MONDAY, time(9), time(10))
     week = _week(
-        subject_intervals_by_day={
-            (10, MONDAY): (("replaced", 540, 600), ("other", 540, 600))
-        }
+        subject_intervals_by_day={(10, MONDAY): (("replaced", 540, 600), ("other", 540, 600))}
     )
-    translated = SchoolRuleSet(
-        simultaneous_limits=(SimultaneousLimit((1, 2), (MONDAY,), 1),)
-    )
+    translated = SchoolRuleSet(simultaneous_limits=(SimultaneousLimit((1, 2), (MONDAY,), 1),))
     lesson_future = FutureLesson(7, MONDAY, 540, 60, 60)
 
     excluded = subject_rule_exclusions(

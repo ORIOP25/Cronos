@@ -36,11 +36,7 @@ from app.scheduler.domain.demand import (
     remaining_minutes,
 )
 from app.scheduler.domain.lesson_time import execution_allowed
-from app.scheduler.domain.projection import (
-    FutureLesson,
-    ModuleRequirement,
-    project_module_slices,
-)
+from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
@@ -1003,13 +999,6 @@ async def _year_id_for_assignment(
     return year_id
 
 
-async def _requirements(
-    db: AsyncSession, organization_id: int, assignment_id: int
-) -> tuple[ModuleRequirement, ...]:
-    planning, _ = await load_planning_requirements(db, organization_id, [assignment_id])
-    return planning.get(assignment_id, ())
-
-
 def _room_choice(
     week: SubstituteWeekFacts,
     request: SubstituteRoomRequest,
@@ -1098,187 +1087,6 @@ async def _class_ids_for_item(
     return class_ids or (item["class_id"],)
 
 
-async def _link_class_rows(
-    db: AsyncSession, organization_id: int, subject_id: int, class_ids: Sequence[int]
-) -> list:
-    rows = await db.execute(
-        select(models.ClassSubjectLink.id, models.ClassSubjectLink.class_id)
-        .join(
-            models.Class,
-            and_(
-                models.Class.organization_id == organization_id,
-                models.Class.id == models.ClassSubjectLink.class_id,
-            ),
-        )
-        .where(
-            models.ClassSubjectLink.organization_id == organization_id,
-            models.ClassSubjectLink.subject_id == subject_id,
-            models.ClassSubjectLink.class_id.in_(sorted(set(class_ids))),
-            models.ClassSubjectLink.grade_level == models.Class.grade_level,
-        )
-    )
-    return rows.all()
-
-
-async def _joint_group_modules(db: AsyncSession, organization_id: int, group_id: int) -> set[int]:
-    rows = await db.scalars(
-        select(models.joint_lesson_group_module.c.module_id).where(
-            models.joint_lesson_group_module.c.organization_id == organization_id,
-            models.joint_lesson_group_module.c.group_id == group_id,
-        )
-    )
-    return set(rows.all())
-
-
-async def _joint_group_for_classes(
-    db: AsyncSession, organization_id: int, subject_id: int, class_ids: Sequence[int]
-) -> int | None:
-    """A joint group of the subject with exactly these member classes (J14)."""
-    link_rows = await _link_class_rows(db, organization_id, subject_id, class_ids)
-    link_class = {row.id: row.class_id for row in link_rows}
-    if not link_class:
-        return None
-    member_rows = (
-        await db.execute(
-            select(
-                models.joint_lesson_group_member.c.group_id,
-                models.joint_lesson_group_member.c.class_subject_link_id,
-            ).where(
-                models.joint_lesson_group_member.c.organization_id == organization_id,
-                models.joint_lesson_group_member.c.class_subject_link_id.in_(list(link_class)),
-            )
-        )
-    ).all()
-    groups: dict[int, set[int]] = defaultdict(set)
-    for group_id, link_id in member_rows:
-        groups[group_id].add(link_class[link_id])
-    target = set(class_ids)
-    for group_id, classes in groups.items():
-        if classes != target:
-            continue
-        group = await db.get(models.JointLessonGroup, group_id)
-        if (
-            group is not None
-            and group.organization_id == organization_id
-            and group.subject_id == subject_id
-        ):
-            return group_id
-    return None
-
-
-async def _joint_group_containing_class(
-    db: AsyncSession, organization_id: int, subject_id: int, class_id: int
-) -> int | None:
-    """A joint group of the subject that contains this class (J15)."""
-    link_rows = await _link_class_rows(db, organization_id, subject_id, (class_id,))
-    link_class = {row.id: row.class_id for row in link_rows}
-    if not link_class:
-        return None
-    member_rows = (
-        await db.execute(
-            select(models.joint_lesson_group_member.c.group_id).where(
-                models.joint_lesson_group_member.c.organization_id == organization_id,
-                models.joint_lesson_group_member.c.class_subject_link_id.in_(list(link_class)),
-            )
-        )
-    ).all()
-    for (group_id,) in member_rows:
-        group = await db.get(models.JointLessonGroup, group_id)
-        if (
-            group is not None
-            and group.organization_id == organization_id
-            and group.subject_id == subject_id
-        ):
-            return group_id
-    return None
-
-
-async def _next_residual_is_joint(
-    db: AsyncSession,
-    organization_id: int,
-    year_id: int,
-    subject_id: int,
-    class_id: int,
-    teacher_id: int,
-    joint_module_ids: set[int],
-) -> bool:
-    """True when the next module with missing minutes of this teacher in the class is joint.
-
-    A class subject has one assignment per teacher, and a substitute takes the
-    minutes of its own assignment only.
-    """
-    assignment = await db.scalar(
-        select(CurricularAssignment).where(
-            CurricularAssignment.organization_id == organization_id,
-            CurricularAssignment.school_year_id == year_id,
-            CurricularAssignment.class_id == class_id,
-            CurricularAssignment.subject_id == subject_id,
-            CurricularAssignment.teacher_id == teacher_id,
-        )
-    )
-    if assignment is None:
-        return False
-    planning, executed = await load_planning_requirements(db, organization_id, [assignment.id])
-    modules = planning.get(assignment.id, ())
-    completed = executed.get(assignment.id, {})
-    target = next(
-        (
-            module.module_id
-            for module in modules
-            if completed.get(module.module_id, 0) < module.required_minutes
-        ),
-        None,
-    )
-    return target is not None and target in joint_module_ids
-
-
-async def _joint_residual_minutes(
-    db: AsyncSession,
-    organization_id: int,
-    year_id: int,
-    subject_id: int,
-    class_ids: Sequence[int],
-    teacher_id: int,
-    joint_module_ids: set[int],
-) -> int:
-    """Joint residual of the group: requirement minus the joint progress (J14).
-
-    Only the assignments of the substitute teacher count, one per member class.
-    """
-    assignments = (
-        await db.scalars(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year_id,
-                CurricularAssignment.class_id.in_(sorted(set(class_ids))),
-                CurricularAssignment.subject_id == subject_id,
-                CurricularAssignment.teacher_id == teacher_id,
-            )
-        )
-    ).all()
-    if not assignments:
-        return 0
-    planning, executed = await load_planning_requirements(
-        db, organization_id, [assignment.id for assignment in assignments]
-    )
-    required: dict[int, int] = {}
-    for assignment in assignments:
-        for module in planning.get(assignment.id, ()):
-            if module.module_id in joint_module_ids:
-                required.setdefault(module.module_id, module.required_minutes)
-    progress = {
-        module_id: max(
-            (executed.get(assignment.id, {}).get(module_id, 0) for assignment in assignments),
-            default=0,
-        )
-        for module_id in joint_module_ids
-    }
-    return sum(
-        max(0, required.get(module_id, 0) - progress.get(module_id, 0))
-        for module_id in joint_module_ids
-    )
-
-
 def _rule_effects(
     week: SubstituteWeekFacts,
     rules: Iterable[SchoolRule],
@@ -1337,119 +1145,6 @@ def _teacher_limit_school_rules(
             lesson_minutes=common_lesson_minutes(week, lesson),
         ),
     ).school_rules
-
-
-async def _published_lessons_before(
-    db: AsyncSession,
-    organization_id: int,
-    version_id: int,
-    assignment_id: int,
-    lesson: SchedulerLessonV1,
-) -> tuple[tuple[int, int | None, date, datetime, datetime, int], ...]:
-    """Published lessons of an assignment before the replaced lesson, not yet executed."""
-    if not version_id:
-        return ()
-    rows = (
-        await db.execute(
-            select(
-                SchedulerLessonV1.id,
-                SchedulerLessonV1.source_lesson_id,
-                SchedulerLessonV1.school_date,
-                SchedulerLessonV1.starts_at,
-                SchedulerLessonV1.ends_at,
-                SchedulerLessonV1.credit_minutes,
-            ).where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.version_id == version_id,
-                SchedulerLessonV1.assignment_id == assignment_id,
-                or_(
-                    SchedulerLessonV1.school_date < lesson.school_date,
-                    and_(
-                        SchedulerLessonV1.school_date == lesson.school_date,
-                        SchedulerLessonV1.starts_at < lesson.starts_at,
-                    ),
-                ),
-            )
-        )
-    ).all()
-    if not rows:
-        return ()
-    lineage = {row[0] for row in rows} | {row[1] for row in rows if row[1] is not None}
-    settled = set(
-        await db.scalars(
-            select(SchedulerLessonLogV1.lesson_id).where(
-                SchedulerLessonLogV1.organization_id == organization_id,
-                SchedulerLessonLogV1.lesson_id.in_(lineage),
-                or_(
-                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
-                    SchedulerLessonLogV1.withdrawn_at.is_not(None),
-                ),
-            )
-        )
-    )
-    return tuple(
-        row for row in rows if row[0] not in settled and (row[1] is None or row[1] not in settled)
-    )
-
-
-def _future_lesson_from_row(
-    lesson_id: int,
-    school_date: date,
-    starts_at: datetime,
-    ends_at: datetime,
-    credit_minutes: int,
-    zone: ZoneInfo,
-) -> FutureLesson:
-    start_local = starts_at.astimezone(zone)
-    return FutureLesson(
-        lesson_id,
-        school_date,
-        start_local.hour * 60 + start_local.minute,
-        int((ends_at - starts_at).total_seconds() // 60),
-        credit_minutes,
-    )
-
-
-async def _lesson_module_ids(
-    db: AsyncSession,
-    organization_id: int,
-    version_id: int,
-    timezone_name: str,
-    assignment_id: int,
-    lesson: SchedulerLessonV1,
-    modules: Sequence[ModuleRequirement],
-    executed: Mapping[int, int],
-) -> tuple[int, ...]:
-    """Modules a substitute lesson gives, after executed and earlier published credit."""
-    zone = ZoneInfo(timezone_name)
-    earlier = await _published_lessons_before(
-        db, organization_id, version_id, assignment_id, lesson
-    )
-    futures = [
-        _future_lesson_from_row(row[0], row[2], row[3], row[4], row[5], zone)
-        for row in earlier
-        if row[5] > 0
-    ]
-    futures.append(
-        _future_lesson_from_row(
-            lesson.id,
-            lesson.school_date,
-            lesson.starts_at,
-            lesson.ends_at,
-            lesson.credit_minutes,
-            zone,
-        )
-    )
-    try:
-        slices = project_module_slices(
-            modules,
-            completed_minutes=executed,
-            lessons=tuple(futures),
-            require_complete=False,
-        )
-    except ValueError:
-        return ()
-    return tuple(row.module_id for row in slices if row.lesson_id == lesson.id)
 
 
 def _subject_rule_exclusions(
@@ -1525,18 +1220,13 @@ def _subject_rule_exclusions(
     )
 
 
-async def _substitute_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
-    item: Mapping,
-    *,
+def _substitute_exclusions(
+    facts: LessonFacts,
     teacher_id: int,
     subject_id: int,
-    facts: LessonFacts | None = None,
 ) -> tuple[list[dict], int | None]:
     """The candidate's exclusions and the room chosen when it is offered."""
-    year, version, zone = context
+    item = facts.item
     if teacher_id == item["planned_teacher_id"]:
         return (
             [
@@ -1559,12 +1249,13 @@ async def _substitute_exclusions(
             ],
             None,
         )
-    if facts is None or facts.lesson is None:
+    if facts.lesson is None or facts.week is None:
         return (
             [exclusion("lesson_missing", OCCURRENCE_WITHOUT_LESSON, "assignment")],
             None,
         )
     week_context = facts.week
+    zone = ZoneInfo(week_context.timezone_name)
     lesson = facts.lesson
     lesson_fact = lesson.fact
     teacher_fact = facts.teachers.get(teacher_id)
@@ -1594,7 +1285,9 @@ async def _substitute_exclusions(
     else:
         class_set = set(class_ids)
         by_class = {row.class_id: row for row in found_assignments if row.class_id in class_set}
-        if len(by_class) != len(class_ids) or any(class_id not in by_class for class_id in class_ids):
+        if len(by_class) != len(class_ids) or any(
+            class_id not in by_class for class_id in class_ids
+        ):
             return (
                 [
                     exclusion(
@@ -1721,7 +1414,7 @@ async def _substitute_exclusions(
                     lesson_fact.school_date,
                     time(start_local.hour, start_local.minute),
                     time(end_local.hour, end_local.minute),
-                    year.timezone,
+                    week_context.timezone_name,
                 ),
                 row.room_building_id,
             )
@@ -1747,7 +1440,7 @@ async def _substitute_exclusions(
                     lesson_fact.school_date,
                     block.start_time,
                     block.end_time,
-                    year.timezone,
+                    week_context.timezone_name,
                 ),
                 building_id,
             )
@@ -2474,14 +2167,10 @@ async def _plan_substitution(
         item,
         ((payload.substitute_teacher_id, payload.substitute_subject_id),),
     )
-    exclusions, chosen_room = await _substitute_exclusions(
-        db,
-        organization_id,
-        context,
-        item,
-        teacher_id=payload.substitute_teacher_id,
-        subject_id=payload.substitute_subject_id,
-        facts=facts,
+    exclusions, chosen_room = _substitute_exclusions(
+        facts,
+        payload.substitute_teacher_id,
+        payload.substitute_subject_id,
     )
     if exclusions:
         first = exclusions[0]
@@ -2951,24 +2640,12 @@ async def get_substitute_recommendations(
     rows = await load_class_candidates(db, organization_id, year.id, item)
     candidates = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
     school_facts = await load_school_facts(db, organization_id)
-    facts = (
-        await load_lesson_facts(
-            db, organization_id, context, school_facts, occurrence_lesson, item, candidates
-        )
-        if occurrence_lesson is not None
-        else None
+    facts = await load_lesson_facts(
+        db, organization_id, context, school_facts, occurrence_lesson, item, candidates
     )
     recommendations: list[dict] = []
     for teacher, subject, _assignment in rows:
-        exclusions, _chosen_room = await _substitute_exclusions(
-            db,
-            organization_id,
-            context,
-            item,
-            teacher_id=teacher.id,
-            subject_id=subject.id,
-            facts=facts,
-        )
+        exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         if exclusions:
             continue
         recommendations.append(
@@ -3002,24 +2679,12 @@ async def get_substitute_diagnostics(
     rows = await load_class_candidates(db, organization_id, year.id, item)
     candidate_pairs = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
     school_facts = await load_school_facts(db, organization_id)
-    facts = (
-        await load_lesson_facts(
-            db, organization_id, context, school_facts, occurrence_lesson, item, candidate_pairs
-        )
-        if occurrence_lesson is not None
-        else None
+    facts = await load_lesson_facts(
+        db, organization_id, context, school_facts, occurrence_lesson, item, candidate_pairs
     )
     candidates: list[dict] = []
     for teacher, subject, _assignment in rows:
-        exclusions, _chosen_room = await _substitute_exclusions(
-            db,
-            organization_id,
-            context,
-            item,
-            teacher_id=teacher.id,
-            subject_id=subject.id,
-            facts=facts,
-        )
+        exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         candidates.append(
             {
                 "teacher_id": teacher.id,
