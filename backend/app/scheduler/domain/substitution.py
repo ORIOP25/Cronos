@@ -108,7 +108,7 @@ class SubstituteWeekFacts:
     meetings: tuple[tuple[date, time, time, int | None, str, frozenset[int]], ...]
     role_rows_by_teacher: Mapping[int, tuple[TeacherRole, ...]]
     slot_templates_by_teacher: Mapping[int, tuple[tuple[int, int, time, time], ...]]
-    availability_by_teacher: Mapping[int, frozenset[tuple[int, int]]]
+    availability_by_teacher: Mapping[int, Mapping[tuple[int, int], int]]
     lunch_preferences_by_teacher: Mapping[int, Mapping[tuple[int, int], time]]
     published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
     block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
