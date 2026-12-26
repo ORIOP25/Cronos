@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
+from app.scheduler.domain.availability_marks import alternation_week
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     LunchRule,
@@ -53,6 +53,7 @@ from app.scheduler.domain.substitution import (
     SubstituteRoomRequest,
     SubstituteWeekFacts,
     TeacherFact,
+    availability_exclusions,
     common_lesson_minutes,
     exclusion,
     is_activity,
@@ -110,7 +111,12 @@ from app.scheduler.infrastructure.rule_translation import (
     RuleScope,
     translate_rules,
 )
-from app.scheduler.infrastructure.substitute_facts import load_lesson_facts, load_school_facts
+from app.scheduler.infrastructure.substitute_facts import (
+    LessonFacts,
+    load_class_candidates,
+    load_lesson_facts,
+    load_school_facts,
+)
 
 OCCURRENCE_NOT_FOUND = "Ocorrência não encontrada"
 OCCURRENCE_WITHOUT_LESSON = "Ocorrência sem aula publicada."
@@ -1272,97 +1278,6 @@ async def _joint_residual_minutes(
     )
 
 
-async def _availability_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    item: Mapping,
-    zone: ZoneInfo,
-    week_context: SubstituteWeekFacts,
-) -> list[dict]:
-    """A submitted teacher is excluded on a blank cell or over their own lunch (W06, W08).
-
-    Adicionais and Cargos do not exclude, and a teacher who did not submit is free.
-    """
-    week = alternation_week(lesson.school_date, teacher.availability_alternation_start)
-    swapped_days = _rule_effects(
-        week_context,
-        week_context.school_rules,
-        LessonScope(0, teacher.id, None, ()),
-        (lesson.school_date,),
-    ).swapped_days
-    building_id = next(
-        (
-            block.building_id
-            for block in week_context.grid_by_day.get(lesson.school_date, ())
-            if block.timeslot_id == item["timeslot_id"]
-        ),
-        None,
-    )
-    mark_day, mark_timeslot_id = week_context.marked_cell(
-        swapped_days, teacher.id, lesson.school_date, item["timeslot_id"], building_id
-    )
-    score = await db.scalar(
-        select(models.Availability.score).where(
-            models.Availability.organization_id == organization_id,
-            models.Availability.teacher_id == teacher.id,
-            models.Availability.timeslot_id == mark_timeslot_id,
-            models.Availability.week
-            == alternation_week(mark_day, teacher.availability_alternation_start),
-        )
-    )
-    exclusions: list[dict] = []
-    if mark_at(teacher.availability_submitted, score) is AvailabilityMark.BLANK:
-        exclusions.append(
-            exclusion(
-                "unavailable",
-                "O professor deixou este bloco em branco na sua disponibilidade.",
-                "availability",
-            )
-        )
-    lunch_start = await db.scalar(
-        select(models.TeacherLunchPreference.start_time).where(
-            models.TeacherLunchPreference.organization_id == organization_id,
-            models.TeacherLunchPreference.teacher_id == teacher.id,
-            models.TeacherLunchPreference.weekday == lesson.school_date.weekday(),
-            models.TeacherLunchPreference.week == week,
-        )
-    )
-    minimum = await _school_lunch_minimum(db, organization_id)
-    if lunch_start is not None and minimum is not None:
-        local_start, local_end = local_times(lesson, zone)
-        begin = lunch_start.hour * 60 + lunch_start.minute
-        if (
-            local_start.hour * 60 + local_start.minute < begin + minimum
-            and begin < local_end.hour * 60 + local_end.minute
-        ):
-            exclusions.append(
-                exclusion(
-                    "teacher_lunch",
-                    "A aula sobrepõe-se ao almoço escolhido pelo professor.",
-                    "availability",
-                )
-            )
-    return exclusions
-
-
-async def _school_lunch_minimum(db: AsyncSession, organization_id: int) -> int | None:
-    """The school lunch rule's minimum, or None when the rule is off."""
-    row = (
-        await db.execute(
-            select(
-                models.OrganizationGridSettings.lunch_window_start,
-                models.OrganizationGridSettings.lunch_window_end,
-                models.OrganizationGridSettings.lunch_min_duration_minutes,
-            ).where(models.OrganizationGridSettings.organization_id == organization_id)
-        )
-    ).first()
-    if row is None or any(value is None for value in row):
-        return None
-    return row.lunch_min_duration_minutes
-
-
 def _rule_effects(
     week: SubstituteWeekFacts,
     rules: Iterable[SchoolRule],
@@ -1540,10 +1455,10 @@ async def _subject_rule_exclusions(
     db: AsyncSession,
     organization_id: int,
     week_context: SubstituteWeekFacts,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
+    teacher: TeacherFact,
+    lesson,
     subject_id: int,
-    assignments: Sequence[CurricularAssignment],
+    assignments: Sequence,
 ) -> list[dict]:
     """A substitute neither teaches a held module nor breaks a simultaneous limit."""
     rules = [
@@ -1710,8 +1625,8 @@ async def _travel_exclusions(
     db: AsyncSession,
     organization_id: int,
     context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
+    teacher: TeacherFact,
+    lesson,
     item: Mapping,
     zone: ZoneInfo,
     *,
@@ -1892,7 +1807,7 @@ async def _substitute_exclusions(
     *,
     teacher_id: int,
     subject_id: int,
-    week_context: SubstituteWeekFacts | None = None,
+    facts: LessonFacts | None = None,
 ) -> tuple[list[dict], int | None]:
     """The candidate's exclusions and the room chosen when it is offered."""
     year, version, zone = context
@@ -1918,53 +1833,25 @@ async def _substitute_exclusions(
             ],
             None,
         )
-    lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
-    if lesson is None:
+    if facts is None or facts.lesson is None:
         return (
             [exclusion("lesson_missing", OCCURRENCE_WITHOUT_LESSON, "assignment")],
             None,
         )
-    start_local, end_local = local_times(lesson, zone)
-    lesson_fact = LessonFact(
-        lesson.school_date, lesson.starts_at, lesson.ends_at, start_local, end_local, lesson.room_id
-    )
-    if week_context is None:
-        school_facts = await load_school_facts(db, organization_id)
-        week_context = (
-            await load_lesson_facts(
-                db,
-                organization_id,
-                context,
-                school_facts,
-                lesson,
-                item,
-                ((teacher_id, subject_id),),
-            )
-        ).week
-    teacher = await db.scalar(
-        select(models.Teacher).where(
-            models.Teacher.organization_id == organization_id,
-            models.Teacher.id == teacher_id,
-        )
-    )
-    if teacher is None:
+    week_context = facts.week
+    lesson = facts.lesson
+    lesson_fact = lesson.fact
+    teacher_fact = facts.teachers.get(teacher_id)
+    if teacher_fact is None:
         return (
             [exclusion("teacher_unknown", "O docente não pertence a esta organização.", "teacher")],
             None,
         )
-    teacher_fact = TeacherFact(
-        teacher.id, teacher.availability_submitted, teacher.availability_alternation_start
-    )
-    class_ids = week_context.joint_member_class_ids or (item["class_id"],)
+    class_ids = facts.class_ids
+    found_assignments = list(facts.assignments.get((teacher_id, subject_id), ()))
     if len(class_ids) == 1:
-        assignment = await db.scalar(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.subject_id == subject_id,
-                CurricularAssignment.teacher_id == teacher_id,
-            )
+        assignment = next(
+            (row for row in found_assignments if row.class_id == item["class_id"]), None
         )
         if assignment is None:
             return (
@@ -1979,19 +1866,9 @@ async def _substitute_exclusions(
             )
         candidate_assignments = [assignment]
     else:
-        member_assignments = (
-            await db.scalars(
-                select(CurricularAssignment).where(
-                    CurricularAssignment.organization_id == organization_id,
-                    CurricularAssignment.school_year_id == year.id,
-                    CurricularAssignment.class_id.in_(class_ids),
-                    CurricularAssignment.subject_id == subject_id,
-                    CurricularAssignment.teacher_id == teacher_id,
-                )
-            )
-        ).all()
-        by_class = {row.class_id: row for row in member_assignments}
-        if len(by_class) != len(class_ids):
+        class_set = set(class_ids)
+        by_class = {row.class_id: row for row in found_assignments if row.class_id in class_set}
+        if len(by_class) != len(class_ids) or any(class_id not in by_class for class_id in class_ids):
             return (
                 [
                     exclusion(
@@ -2007,9 +1884,19 @@ async def _substitute_exclusions(
     if item["id"] not in member_log_ids:
         member_log_ids.append(item["id"])
     exclusions: list[dict] = []
+    availability_swaps = _rule_effects(
+        week_context,
+        week_context.school_rules,
+        LessonScope(0, teacher_fact.id, None, ()),
+        (lesson_fact.school_date,),
+    ).swapped_days
     exclusions.extend(
-        await _availability_exclusions(
-            db, organization_id, teacher, lesson, item, zone, week_context
+        availability_exclusions(
+            week_context,
+            teacher_fact,
+            lesson_fact,
+            timeslot_id=item["timeslot_id"],
+            swapped_days=availability_swaps,
         )
     )
     # A class-only unavailability is about the lesson itself, not about who gives it.
@@ -2045,7 +1932,7 @@ async def _substitute_exclusions(
             db,
             organization_id,
             week_context,
-            teacher,
+            teacher_fact,
             lesson,
             subject_id,
             candidate_assignments,
@@ -2106,18 +1993,10 @@ async def _substitute_exclusions(
                 "availability",
             )
         )
-    subject = await db.scalar(
-        select(models.Subject).where(
-            models.Subject.id == subject_id,
-            models.Subject.organization_id == organization_id,
-        )
-    )
+    subject_fact = facts.subjects.get(subject_id)
     chosen_room = lesson.room_id
     room_sentence = ""
-    if subject is not None:
-        subject_fact = SubjectFact(
-            subject.id, subject.room_type_id, subject.is_technological, subject.requires_computers
-        )
+    if subject_fact is not None:
         chosen_room, room_sentence = _substitute_room(
             item,
             lesson_fact,
@@ -2132,7 +2011,7 @@ async def _substitute_exclusions(
             db,
             organization_id,
             context,
-            teacher,
+            teacher_fact,
             lesson,
             item,
             zone,
@@ -2146,7 +2025,7 @@ async def _substitute_exclusions(
     room_taken = (
         []
         if wanted_room in week_context.shared_room_ids
-        and subject is not None
+        and subject_fact is not None
         and is_activity(lesson_fact, class_ids, week_context)
         else [models.OperationalScheduleBlock.room_id == wanted_room]
     )
@@ -2835,17 +2714,15 @@ async def _plan_substitution(
     if lesson is None:
         raise _error(404, OCCURRENCE_WITHOUT_LESSON)
     school_facts = await load_school_facts(db, organization_id)
-    week_context = (
-        await load_lesson_facts(
-            db,
-            organization_id,
-            context,
-            school_facts,
-            lesson,
-            item,
-            ((payload.substitute_teacher_id, payload.substitute_subject_id),),
-        )
-    ).week
+    facts = await load_lesson_facts(
+        db,
+        organization_id,
+        context,
+        school_facts,
+        lesson,
+        item,
+        ((payload.substitute_teacher_id, payload.substitute_subject_id),),
+    )
     exclusions, chosen_room = await _substitute_exclusions(
         db,
         organization_id,
@@ -2853,7 +2730,7 @@ async def _plan_substitution(
         item,
         teacher_id=payload.substitute_teacher_id,
         subject_id=payload.substitute_subject_id,
-        week_context=week_context,
+        facts=facts,
     )
     if exclusions:
         first = exclusions[0]
@@ -3321,42 +3198,16 @@ async def get_substitute_recommendations(
     item, year, version = found
     context = (year, version, ZoneInfo(year.timezone))
     occurrence_lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
+    rows = await load_class_candidates(db, organization_id, year.id, item)
+    candidates = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
     school_facts = await load_school_facts(db, organization_id)
-    week_context = (
-        (
-            await load_lesson_facts(
-                db, organization_id, context, school_facts, occurrence_lesson, item, ()
-            )
-        ).week
+    facts = (
+        await load_lesson_facts(
+            db, organization_id, context, school_facts, occurrence_lesson, item, candidates
+        )
         if occurrence_lesson is not None
         else None
     )
-    rows = (
-        await db.execute(
-            select(models.Teacher, models.Subject, CurricularAssignment)
-            .join(
-                models.Teacher,
-                and_(
-                    models.Teacher.organization_id == organization_id,
-                    models.Teacher.id == CurricularAssignment.teacher_id,
-                ),
-            )
-            .join(
-                models.Subject,
-                and_(
-                    models.Subject.organization_id == organization_id,
-                    models.Subject.id == CurricularAssignment.subject_id,
-                ),
-            )
-            .where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.teacher_id != item["planned_teacher_id"],
-                CurricularAssignment.subject_id != item["subject_id"],
-            )
-        )
-    ).all()
     recommendations: list[dict] = []
     for teacher, subject, _assignment in rows:
         exclusions, _chosen_room = await _substitute_exclusions(
@@ -3366,7 +3217,7 @@ async def get_substitute_recommendations(
             item,
             teacher_id=teacher.id,
             subject_id=subject.id,
-            week_context=week_context,
+            facts=facts,
         )
         if exclusions:
             continue
@@ -3398,42 +3249,16 @@ async def get_substitute_diagnostics(
     item, year, version = found
     context = (year, version, ZoneInfo(year.timezone))
     occurrence_lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
+    rows = await load_class_candidates(db, organization_id, year.id, item)
+    candidate_pairs = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
     school_facts = await load_school_facts(db, organization_id)
-    week_context = (
-        (
-            await load_lesson_facts(
-                db, organization_id, context, school_facts, occurrence_lesson, item, ()
-            )
-        ).week
+    facts = (
+        await load_lesson_facts(
+            db, organization_id, context, school_facts, occurrence_lesson, item, candidate_pairs
+        )
         if occurrence_lesson is not None
         else None
     )
-    rows = (
-        await db.execute(
-            select(models.Teacher, models.Subject, CurricularAssignment)
-            .join(
-                models.Teacher,
-                and_(
-                    models.Teacher.organization_id == organization_id,
-                    models.Teacher.id == CurricularAssignment.teacher_id,
-                ),
-            )
-            .join(
-                models.Subject,
-                and_(
-                    models.Subject.organization_id == organization_id,
-                    models.Subject.id == CurricularAssignment.subject_id,
-                ),
-            )
-            .where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.teacher_id != item["planned_teacher_id"],
-                CurricularAssignment.subject_id != item["subject_id"],
-            )
-        )
-    ).all()
     candidates: list[dict] = []
     for teacher, subject, _assignment in rows:
         exclusions, _chosen_room = await _substitute_exclusions(
@@ -3443,7 +3268,7 @@ async def get_substitute_diagnostics(
             item,
             teacher_id=teacher.id,
             subject_id=subject.id,
-            week_context=week_context,
+            facts=facts,
         )
         candidates.append(
             {

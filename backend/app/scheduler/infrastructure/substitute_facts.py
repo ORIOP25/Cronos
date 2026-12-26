@@ -33,8 +33,11 @@ from app.scheduler.domain.role_capacity import (
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     GroupLessonFact,
+    LessonFact,
     RoomFact,
+    SubjectFact,
     SubstituteWeekFacts,
+    TeacherFact,
     WeekGridBlock,
 )
 from app.scheduler.infrastructure.group_lessons import read_group_lessons
@@ -111,10 +114,90 @@ class SchoolFacts:
 
 
 @dataclass(frozen=True)
+class AssignmentFact:
+    id: int
+    class_id: int
+
+
+@dataclass(frozen=True)
+class SubstituteLesson:
+    """The replaced lesson as a value, with the fields the decisions read."""
+
+    id: int
+    stable_key: str
+    assignment_id: int
+    credit_minutes: int
+    fact: LessonFact
+
+    @property
+    def school_date(self) -> date:
+        return self.fact.school_date
+
+    @property
+    def starts_at(self):
+        return self.fact.starts_at
+
+    @property
+    def ends_at(self):
+        return self.fact.ends_at
+
+    @property
+    def start_local(self) -> time:
+        return self.fact.start_local
+
+    @property
+    def end_local(self) -> time:
+        return self.fact.end_local
+
+    @property
+    def room_id(self) -> int:
+        return self.fact.room_id
+
+
+@dataclass(frozen=True)
 class LessonFacts:
     """The week, the lesson and the candidates of one substitute lookup."""
 
+    item: Mapping
+    lesson: SubstituteLesson | None
+    class_ids: tuple[int, ...]
+    teachers: Mapping[int, TeacherFact]
+    subjects: Mapping[int, SubjectFact]
+    assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
     week: SubstituteWeekFacts
+
+
+async def load_class_candidates(
+    db: AsyncSession, organization_id: int, school_year_id: int, item: Mapping
+) -> tuple:
+    """The substitute candidates of the item's class, in the existing query order."""
+    rows = (
+        await db.execute(
+            select(models.Teacher, models.Subject, CurricularAssignment)
+            .join(
+                models.Teacher,
+                and_(
+                    models.Teacher.organization_id == organization_id,
+                    models.Teacher.id == CurricularAssignment.teacher_id,
+                ),
+            )
+            .join(
+                models.Subject,
+                and_(
+                    models.Subject.organization_id == organization_id,
+                    models.Subject.id == CurricularAssignment.subject_id,
+                ),
+            )
+            .where(
+                CurricularAssignment.organization_id == organization_id,
+                CurricularAssignment.school_year_id == school_year_id,
+                CurricularAssignment.class_id == item["class_id"],
+                CurricularAssignment.teacher_id != item["planned_teacher_id"],
+                CurricularAssignment.subject_id != item["subject_id"],
+            )
+        )
+    ).all()
+    return tuple(rows)
 
 
 async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFacts:
@@ -483,6 +566,22 @@ async def load_lesson_facts(
     sunday = monday + timedelta(days=6)
     timeslots = school_facts.timeslots
     buildings = school_facts.buildings
+    start = lesson.starts_at.astimezone(zone)
+    end = lesson.ends_at.astimezone(zone)
+    lesson_value = SubstituteLesson(
+        lesson.id,
+        lesson.stable_key,
+        lesson.assignment_id,
+        lesson.credit_minutes,
+        LessonFact(
+            lesson.school_date,
+            lesson.starts_at,
+            lesson.ends_at,
+            time(start.hour, start.minute),
+            time(end.hour, end.minute),
+            lesson.room_id,
+        ),
+    )
 
     def active_version(building_id: int, day: date) -> int | None:
         selected_id = select_effective_grid_version(
@@ -613,6 +712,78 @@ async def load_lesson_facts(
     ).all()
     joint_member_log_ids = tuple(row[2] for row in joint_member_rows if row[2] is not None)
     joint_member_class_ids = tuple(sorted({row[1] for row in joint_member_rows}))
+    class_ids = joint_member_class_ids or (item["class_id"],)
+    teacher_ids = sorted({teacher_id for teacher_id, _subject_id in candidates})
+    candidate_subject_ids = sorted({subject_id for _teacher_id, subject_id in candidates})
+    teacher_facts: dict[int, TeacherFact] = {}
+    if teacher_ids:
+        teacher_rows = (
+            await db.execute(
+                select(
+                    models.Teacher.id,
+                    models.Teacher.availability_submitted,
+                    models.Teacher.availability_alternation_start,
+                    models.Teacher.lunch_required,
+                ).where(
+                    models.Teacher.organization_id == organization_id,
+                    models.Teacher.id.in_(teacher_ids),
+                )
+            )
+        ).all()
+        teacher_facts = {
+            row.id: TeacherFact(row.id, row.availability_submitted, row.availability_alternation_start, row.lunch_required)
+            for row in teacher_rows
+        }
+    subject_facts: dict[int, SubjectFact] = {}
+    if candidate_subject_ids:
+        subject_rows = (
+            await db.execute(
+                select(
+                    models.Subject.id,
+                    models.Subject.room_type_id,
+                    models.Subject.is_technological,
+                    models.Subject.requires_computers,
+                ).where(
+                    models.Subject.organization_id == organization_id,
+                    models.Subject.id.in_(candidate_subject_ids),
+                )
+            )
+        ).all()
+        subject_facts = {
+            row.id: SubjectFact(row.id, row.room_type_id, row.is_technological, row.requires_computers)
+            for row in subject_rows
+        }
+    assignment_facts: dict[tuple[int, int], tuple[AssignmentFact, ...]] = {}
+    if candidates:
+        scope_class_ids = sorted({*class_ids, item["class_id"]})
+        pair_set = set(candidates)
+        assignment_rows = (
+            await db.execute(
+                select(
+                    CurricularAssignment.id,
+                    CurricularAssignment.class_id,
+                    CurricularAssignment.teacher_id,
+                    CurricularAssignment.subject_id,
+                )
+                .where(
+                    CurricularAssignment.organization_id == organization_id,
+                    CurricularAssignment.school_year_id == year.id,
+                    CurricularAssignment.class_id.in_(scope_class_ids),
+                    CurricularAssignment.teacher_id.in_(teacher_ids),
+                    CurricularAssignment.subject_id.in_(candidate_subject_ids),
+                )
+                .order_by(CurricularAssignment.id)
+            )
+        ).all()
+        grouped_assignments: dict[tuple[int, int], list[AssignmentFact]] = defaultdict(list)
+        for assignment_id, assignment_class_id, teacher_id, subject_id in assignment_rows:
+            if (teacher_id, subject_id) in pair_set:
+                grouped_assignments[(teacher_id, subject_id)].append(
+                    AssignmentFact(assignment_id, assignment_class_id)
+                )
+        assignment_facts = {
+            pair: tuple(rows) for pair, rows in grouped_assignments.items()
+        }
     group_lessons = await read_group_lessons(
         db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
     )
@@ -859,6 +1030,12 @@ async def load_lesson_facts(
                 (row.stable_key, *interval)
             )
     return LessonFacts(
+        item=item,
+        lesson=lesson_value,
+        class_ids=class_ids,
+        teachers=teacher_facts,
+        subjects=subject_facts,
+        assignments=assignment_facts,
         week=SubstituteWeekFacts(
             group_lessons=tuple(
                 GroupLessonFact(row.teacher_id, row.room_building_id, row.starts_at, row.ends_at)

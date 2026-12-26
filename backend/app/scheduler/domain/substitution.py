@@ -12,7 +12,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
 
-from app.scheduler.domain.availability_marks import alternation_week
+from app.scheduler.domain.availability_marks import (
+    AvailabilityMark,
+    alternation_week,
+    mark_at,
+)
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     ClassBuildingDayRule,
@@ -52,6 +56,7 @@ class TeacherFact:
     id: int
     availability_submitted: bool
     availability_alternation_start: date | None
+    lunch_required: bool = True
 
 
 @dataclass(frozen=True)
@@ -362,6 +367,62 @@ def pick_substitute_room(
         ),
     )
     return chosen, ""
+
+
+def availability_exclusions(
+    week: SubstituteWeekFacts,
+    teacher: TeacherFact,
+    lesson: LessonFact,
+    *,
+    timeslot_id: int,
+    swapped_days: Mapping[tuple[int, date, int | None], date],
+) -> list[dict]:
+    """A submitted teacher is excluded on a blank cell or over their own lunch (W06, W08).
+
+    Adicionais and Cargos do not exclude, and a teacher who did not submit is free.
+    """
+    week_number = alternation_week(lesson.school_date, teacher.availability_alternation_start)
+    building_id = next(
+        (
+            block.building_id
+            for block in week.grid_by_day.get(lesson.school_date, ())
+            if block.timeslot_id == timeslot_id
+        ),
+        None,
+    )
+    mark_day, mark_timeslot_id = week.marked_cell(
+        swapped_days, teacher.id, lesson.school_date, timeslot_id, building_id
+    )
+    score = week.availability_by_teacher.get(teacher.id, {}).get(
+        (alternation_week(mark_day, teacher.availability_alternation_start), mark_timeslot_id)
+    )
+    exclusions: list[dict] = []
+    if mark_at(teacher.availability_submitted, score) is AvailabilityMark.BLANK:
+        exclusions.append(
+            exclusion(
+                "unavailable",
+                "O professor deixou este bloco em branco na sua disponibilidade.",
+                "availability",
+            )
+        )
+    lunch_start = week.lunch_preferences_by_teacher.get(teacher.id, {}).get(
+        (lesson.school_date.weekday(), week_number)
+    )
+    minimum = week.lunch_minimum
+    if lunch_start is not None and minimum is not None:
+        begin = lunch_start.hour * 60 + lunch_start.minute
+        if (
+            lesson.start_local.hour * 60 + lesson.start_local.minute < begin + minimum
+            and begin < lesson.end_local.hour * 60 + lesson.end_local.minute
+        ):
+            exclusions.append(
+                exclusion(
+                    "teacher_lunch",
+                    "A aula sobrepõe-se ao almoço escolhido pelo professor.",
+                    "availability",
+                )
+            )
+    return exclusions
 
 
 def school_rule_exclusions(

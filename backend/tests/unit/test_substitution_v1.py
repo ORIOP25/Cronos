@@ -18,6 +18,7 @@ from app.scheduler.domain.substitution import (
     SubstituteWeekFacts,
     TeacherFact,
     WeekGridBlock,
+    availability_exclusions,
     exclusion,
     is_activity,
     pick_substitute_room,
@@ -344,3 +345,74 @@ def test_marked_cell_uses_the_swapped_day_and_its_timeslot() -> None:
     marked = week.marked_cell({(201, MONDAY, None): TUESDAY}, 201, MONDAY, 1, 1)
 
     assert marked == (TUESDAY, 2)
+
+
+def _availability_week(**changes) -> SubstituteWeekFacts:
+    return _week(
+        grid_by_day={MONDAY: (WeekGridBlock(1, None, MONDAY.weekday(), 540, 600),)},
+        **changes,
+    )
+
+
+def test_a_submitted_teacher_is_excluded_on_a_blank_availability_cell() -> None:
+    week = _availability_week(availability_by_teacher={TEACHER: {}})
+
+    excluded = availability_exclusions(
+        week,
+        TeacherFact(TEACHER, True, None),
+        _lesson(MONDAY),
+        timeslot_id=1,
+        swapped_days={},
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("unavailable", "O professor deixou este bloco em branco na sua disponibilidade.")
+    ]
+
+
+@pytest.mark.parametrize("score", [0, 2, 3])
+def test_an_availability_mark_keeps_the_teacher_eligible(score) -> None:
+    week = _availability_week(availability_by_teacher={TEACHER: {(1, 1): score}})
+
+    assert (
+        availability_exclusions(
+            week,
+            TeacherFact(TEACHER, True, None),
+            _lesson(MONDAY),
+            timeslot_id=1,
+            swapped_days={},
+        )
+        == []
+    )
+
+
+def test_a_teacher_without_a_submitted_availability_is_free() -> None:
+    week = _availability_week(availability_by_teacher={})
+
+    assert (
+        availability_exclusions(
+            week,
+            TeacherFact(TEACHER, False, None),
+            _lesson(MONDAY),
+            timeslot_id=1,
+            swapped_days={},
+        )
+        == []
+    )
+
+
+def test_the_teachers_own_lunch_excludes_an_overlapping_lesson() -> None:
+    week = _availability_week(
+        availability_by_teacher={TEACHER: {(1, 1): 2}},
+        lunch_minimum=60,
+        lunch_preferences_by_teacher={TEACHER: {(MONDAY.weekday(), 1): time(9, 0)}},
+    )
+    teacher = TeacherFact(TEACHER, True, None)
+
+    excluded = availability_exclusions(
+        week, teacher, _lesson(MONDAY, time(9), time(10)), timeslot_id=1, swapped_days={}
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("teacher_lunch", "A aula sobrepõe-se ao almoço escolhido pelo professor.")
+    ]
