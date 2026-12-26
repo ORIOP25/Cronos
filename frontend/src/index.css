@@ -15,55 +15,13 @@
 }
 
 /* ==========================================================
-   CRONOS — Dark Brown · Yellow · White
-   60-30-10 Rule:
-     60% Light Yellow #fef9e7 (background, surfaces)
-     30% Dark Brown #3B2415 (navigation, headings, primary)
-     10% Yellow #d4940b (accents, highlights)
-   Palette:
-     Brown Deep:   #3B2415  (main brand, dark backgrounds, primary)
-     Yellow Light: #fef9e7  (page background)
-     Yellow Accent:#d4940b  (CTAs, highlights, active states)
-     Text Light:   #ffffff  (text on dark backgrounds)
-     Text Dark:    #1a1512  (text on light backgrounds)
+   CRONOS — Application Styles
+   Canonical brand tokens live in ./styles/brand.tokens.css.
+   This file owns CoreUI themes, operational state colors,
+   and application component styles.
    ========================================================== */
 
-/* ===========================
-   CSS CUSTOM PROPERTIES
-   =========================== */
-/* ==========================================
-   CRONOS — BRAND SYSTEM
-   ========================================== */
-
 :root {
-  /* ── 60% White · Background ── */
-  --brand-50:  #fef9e7; /* Light yellow page background */
-  --brand-100: #fffbef; /* Slightly lighter yellow surface — cards, containers */
-  --brand-200: #f5f0eb; /* Deeper surface for hover / nested */
-
-  /* ── 30% Dark Brown #3B2415 · Navigation & Primary ── */
-  --brand-950: #3B2415; /* Deepest brown — sidebar, dark backgrounds */
-  --brand-800: #3B2415; /* Dark brown — buttons, headings, links, brand mark */
-  --brand-600: #8b6f5c; /* Light brown — secondary text, muted elements */
-
-  /* ── 10% Yellow · Accent ── */
-  --brand-500: #d4940b; /* Warm yellow-amber — CTAs, highlights, active states */
-
-  /* ── Typography ── */
-  --font-display: 'Playfair Display', serif;
-  --font-body: 'IBM Plex Sans', Arial, sans-serif;
-
-  /* ==========================================
-     RS DESIGN SYSTEM TOKENS
-     ========================================== */
-
-  /* ── Primary: Brown (main actions) ── */
-  --rs-primary: var(--brand-800);
-  --rs-primary-hover: #2a1a0e;
-  --rs-primary-active: var(--brand-950);
-
-  /* ── Accent: Yellow (highlights, secondary CTAs) ── */
-
   /* ── Success: Green ── */
   --rs-teal: #15803d;
   --rs-teal-hover: #166534;
@@ -75,15 +33,10 @@
   --rs-deep-light: #fee2e2;
 
   /* ── Derived Neutrals ── */
-  --rs-body-bg: var(--brand-50);
-  --rs-heading: #1a1512;
-  --rs-muted: #8b6f5c;
-  --rs-card-border: #e0d6cc;
   --rs-card-header-bg: var(--brand-100);
   --rs-table-header-bg: var(--brand-100);
   --rs-table-header-text: #1a1512;
   --rs-table-row-hover: #f8f3ee;
-  --rs-light-border: #e0d6cc;
   --rs-disabled: #b8a99c;
 
   /* ── Focus & Input ── */
@@ -143,21 +96,9 @@
   --cui-link-hover-color: var(--brand-500);
   --cui-focus-ring-color: rgba(92, 61, 46, 0.25);
 
-  /* ── Semantic Tokens ── */
-  --color-bg-surface: #ffffff;
-  --color-bg-surface-strong: var(--brand-100);
-  --color-bg-muted: var(--brand-100);
-
-  --color-border-default: #e0d6cc;
-  --color-border-strong: #8b6f5c;
-  --color-focus-ring: rgba(92, 61, 46, 0.45);
+  /* ── Semantic Shadows ── */
   --color-shadow-soft: rgba(61, 43, 31, 0.04);
   --color-shadow-strong: rgba(61, 43, 31, 0.08);
-
-  --color-state-open: var(--brand-950);
-
-
-  /* ── Marketing Surface ── */
 
   /* ── Operational State Colors ── */
   --color-state-given: var(--rs-teal);
@@ -700,6 +641,22 @@ textarea {
   --cui-btn-focus-shadow-rgb: 21, 128, 61;
 }
 
+.btn-warning {
+  --cui-btn-color: var(--cronos-ink);
+  --cui-btn-bg: var(--cronos-accent);
+  --cui-btn-border-color: var(--cronos-accent);
+  --cui-btn-hover-color: var(--cronos-ink);
+  --cui-btn-hover-bg: color-mix(in srgb, var(--cronos-accent) 88%, var(--cronos-surface));
+  --cui-btn-hover-border-color: var(--cui-btn-hover-bg);
+  --cui-btn-active-color: var(--cronos-ink);
+  --cui-btn-active-bg: color-mix(in srgb, var(--cronos-accent) 80%, var(--cronos-surface));
+  --cui-btn-active-border-color: var(--cui-btn-active-bg);
+  --cui-btn-disabled-color: var(--cronos-ink);
+  --cui-btn-disabled-bg: var(--rs-disabled);
+  --cui-btn-disabled-border-color: var(--rs-disabled);
+  --cui-btn-focus-box-shadow: 0 0 0 .25rem var(--color-focus-ring);
+}
+
 /* ===========================
    BADGE & UTILITY OVERRIDES
    =========================== */
@@ -961,7 +918,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .zen-auth-tagline {
-  color: rgba(251, 244, 231, 0.42);
+  color: rgba(251, 244, 231, 0.85);
   font-size: 0.92rem;
   line-height: 1.75;
   max-width: 300px;
@@ -984,7 +941,7 @@ h1, h2, h3, h4, h5, h6 {
 
 .zen-auth-stat-label {
   font-size: 0.62rem;
-  color: rgba(251, 244, 231, 0.3);
+  color: rgba(251, 244, 231, 0.78);
   text-transform: uppercase;
   letter-spacing: 0.14em;
   margin-top: 6px;
@@ -1082,7 +1039,7 @@ h1, h2, h3, h4, h5, h6 {
   padding: 14px 16px;
   border-left: 3px solid var(--brand-500);
   background: rgba(212, 148, 11, 0.07);
-  color: var(--brand-700);
+  color: var(--cronos-ink);
   font-size: 0.82rem;
   line-height: 1.55;
 }
@@ -1139,7 +1096,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .zen-auth-recovery-card input:focus {
-  border-color: var(--brand-700);
+  border-color: var(--cronos-ink);
   outline: 2px solid rgba(29, 68, 58, 0.12);
   outline-offset: 1px;
 }

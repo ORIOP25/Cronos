@@ -1107,7 +1107,6 @@ const Occurrences = ({
 
   return (
     <div
-      className="p-4"
       data-tutorial-target="occurrences-workspace"
       data-tutorial-navigation-disabled={navigationDisabled || undefined}
     >

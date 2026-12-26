@@ -49,7 +49,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
 
   if (buildingsQuery.isLoading) {
     return (
-      <div className="p-4">
+      <div>
         <PageHeader title="Minha disponibilidade" />
         <StatePanel
           state="loading"
@@ -61,7 +61,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
   }
   if (buildingsQuery.isError) {
     return (
-      <div className="p-4">
+      <div>
         <PageHeader title="Minha disponibilidade" />
         <AvailabilityBuildingsError onRetry={() => { void buildingsQuery.refetch() }} />
       </div>
@@ -71,7 +71,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
   return (
     <>
       {showBuildingTabs && (
-        <div className="p-4 pb-0">
+        <div className="mb-3">
           <AvailabilityBuildingTabs
             buildings={gridBuildings}
             selectedBuildingId={activeBuilding?.id}
@@ -155,12 +155,12 @@ function MyAvailabilityEditor({
   }
 
   const queryError = timeslotsQuery.error || availabilityQuery.error
-  if (timeslotsQuery.isLoading || availabilityQuery.isLoading) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="loading" title="A carregar disponibilidade" description="Estamos a preparar a grelha de disponibilidade." /></div>
-  if (queryError) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="error" title="Não foi possível carregar a grelha" description={mapAvailabilityApiMessage(queryError, 'load')} action={<button type="button" className="btn btn-outline-primary" onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}>Tentar novamente</button>} /></div>
-  if (!timeslots.length) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="empty" title="A escola ainda não configurou blocos" description="A disponibilidade aparece depois de configurar a grelha horária." /></div>
+  if (timeslotsQuery.isLoading || availabilityQuery.isLoading) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="loading" title="A carregar disponibilidade" description="Estamos a preparar a grelha de disponibilidade." /></div>
+  if (queryError) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="error" title="Não foi possível carregar a grelha" description={mapAvailabilityApiMessage(queryError, 'load')} action={<button type="button" className="btn btn-outline-primary" onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}>Tentar novamente</button>} /></div>
+  if (!timeslots.length) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="empty" title="A escola ainda não configurou blocos" description="A disponibilidade aparece depois de configurar a grelha horária." /></div>
 
   return (
-    <div className="p-4" data-tutorial-target="availability-workspace">
+    <div data-tutorial-target="availability-workspace">
       <PageHeader title="Minha disponibilidade" description="Escolha uma marca (Aulas, Adicionais ou Cargos) e pinte os blocos. Blocos em branco são horas em que não pode. Pode usar rato, toque ou teclado." />
       {isNonDefaultPresence(presenceQuery.data) && (
         <div className="text-muted mb-3" role="note" aria-label="Regra de presença">

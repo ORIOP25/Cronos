@@ -129,7 +129,7 @@ function MyProgress() {
 
   if (!teacherId) {
     return (
-      <div className="p-4">
+      <div>
         <FeedbackBanner tone="danger">
           Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
         </FeedbackBanner>
@@ -139,7 +139,7 @@ function MyProgress() {
 
   if (isLoading) {
     return (
-      <div className="p-4">
+      <div>
         <CCard className="border-0 shadow-sm">
           <CCardBody className="py-4 d-flex align-items-center gap-2 text-muted">
             <CSpinner size="sm" />
@@ -152,7 +152,7 @@ function MyProgress() {
 
   if (isError) {
     return (
-      <div className="p-4">
+      <div>
         <FeedbackBanner tone="danger">
           {error?.response?.status === 403
             ? 'Sem permissões para consultar o progresso curricular.'
@@ -165,7 +165,7 @@ function MyProgress() {
   const classes = progressData || []
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title="Meu progresso" />
       <div className="d-flex justify-content-end mb-4">
         <CBadge color="info" className="px-3 py-2">

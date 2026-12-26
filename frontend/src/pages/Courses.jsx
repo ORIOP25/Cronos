@@ -66,7 +66,7 @@ const Courses = () => {
   }
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title="Cursos">
         <CButton color="secondary" variant="outline" onClick={() => navigate('/imports?resource=courses')}>Importar CSV</CButton>
         <CButton color="primary" onClick={handleCreate} className="d-flex align-items-center gap-2" data-tutorial-target="new-course">

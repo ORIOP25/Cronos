@@ -511,7 +511,7 @@ const ClassDetails = () => {
   // ==========================================
   if (isLoading) {
     return (
-      <div className="p-4 text-center">
+      <div className="py-4 text-center">
         <CSpinner color="primary" />
         <p className="text-muted mt-2">A carregar turma...</p>
       </div>
@@ -520,7 +520,7 @@ const ClassDetails = () => {
 
   if (error || !classData) {
     return (
-      <div className="p-4">
+      <div>
         <div className="mb-3"><FeedbackBanner tone="danger">
           <strong>Erro:</strong> {getApiErrorMessage(error, 'Turma não encontrada.')}
         </FeedbackBanner></div>
@@ -561,7 +561,7 @@ const ClassDetails = () => {
   //  RENDER: Page
   // ==========================================
   return (
-    <div className="p-4">
+    <div>
       <Breadcrumbs items={[
         { label: 'Cursos', to: '/courses' },
         { label: classData.course?.abbreviation || classData.course?.name || `Curso ${numCourseId}`, to: `/courses/${numCourseId}` },
