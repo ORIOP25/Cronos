@@ -865,11 +865,19 @@ def test_subject_name_then_teacher_id_make_the_order_total() -> None:
             id="already-teaches",
         ),
         pytest.param(
+            {101: 100},
+            False,
+            {},
+            {},
+            "Faltam 1,7 h desta disciplina à turma. Não tem aulas neste dia.",
+            id="fifty-minute-lessons",
+        ),
+        pytest.param(
             {101: 60},
             False,
             {201: TeacherFact(201, True, None)},
             {"availability_by_teacher": {201: {(1, 1): 0}}},
-            "Faltam 1 h desta disciplina à turma. Não tem aulas neste dia. "
+            "Falta 1 h desta disciplina à turma. Não tem aulas neste dia. "
             "Marcou esta hora em Adicionais.",
             id="adicionais",
         ),

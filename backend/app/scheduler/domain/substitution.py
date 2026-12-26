@@ -27,7 +27,7 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     building_of_class_on,
 )
-from app.scheduler.domain.class_day_shape import class_grid_slots, day_shape_of
+from app.scheduler.domain.class_day_shape import DayShape
 from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -525,9 +525,11 @@ def candidate_justification(
 ) -> str:
     """Why the candidate appears in this order, in full Portuguese sentences."""
     missing = int(missing_minutes.get(candidate.subject_id, 0))
+    # To a tenth of an hour: lessons of 50 minutes would show four decimals.
+    shown = format_hours(max(1, round(missing / 6)) * 6)
     classes = "às turmas" if joint else "à turma"
     sentences = [
-        f"Faltam {format_hours(missing)} h desta disciplina {classes}."
+        f"{'Falta' if shown == '1' else 'Faltam'} {shown} h desta disciplina {classes}."
         if missing > 0
         else "Esta disciplina não tem horas em falta."
     ]
@@ -842,13 +844,20 @@ def block_limit_exclusions(
             assignment.class_id,
             day,
         )
-        shape = day_shape_of(week.class_hours, week.lunch_rule, class_building)
-        slots = class_grid_slots(
-            tuple(
-                (block.start_minute, block.end_minute, block.building_id)
+        # Only the shifts and the lunch of the class matter for the block limits.
+        hours, lunch = week.class_hours, week.lunch_rule
+        shape = DayShape(
+            turns=hours.turns_for(class_building) if hours else (),
+            lunch=(lunch.window_start_minutes, lunch.window_end_minutes, lunch.minimum_minutes)
+            if lunch
+            else None,
+        )
+        slots = tuple(
+            sorted(
+                (block.start_minute, block.end_minute)
                 for block in week.grid_by_day.get(day, ())
-            ),
-            grid_building,
+                if block.building_id in (None, grid_building)
+            )
         )
         intervals = [
             *week.published_intervals_by_assignment.get((assignment.id, day), ()),
