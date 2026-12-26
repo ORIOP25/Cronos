@@ -8,6 +8,7 @@ const hooks = vi.hoisted(() => ({
   occurrences: vi.fn(),
   cancel: vi.fn(),
   cancelPending: false,
+  recommendations: [],
   update: vi.fn(),
 }))
 
@@ -16,9 +17,7 @@ vi.mock('../features/operations/data', () => ({
   useDebts: (filters) => hooks.debts(filters),
   useOccurrences: (filters) => hooks.occurrences(filters),
   useSubstituteDiagnostics: () => ({ data: { candidates: [], setup_actions: [] } }),
-  useSubstituteRecommendations: () => ({
-    data: [{ rank: 1, teacher_id: 2, teacher_name: 'Prof.ª Maria Santos', subject_id: 2, subject_name: 'Matemática' }],
-  }),
+  useSubstituteRecommendations: () => ({ data: hooks.recommendations }),
   useUpdateOccurrence: () => ({ isPending: false, mutate: hooks.update }),
 }))
 
@@ -35,6 +34,14 @@ describe('Occurrences active tab ownership', () => {
   beforeEach(() => {
     hooks.cancel.mockReset()
     hooks.cancelPending = false
+    hooks.recommendations = [{
+      rank: 1,
+      teacher_id: 2,
+      teacher_name: 'Prof.ª Maria Santos',
+      subject_id: 2,
+      subject_name: 'Matemática',
+      justification: 'Disponível para o período da aula.',
+    }]
     hooks.update.mockReset()
     hooks.debts.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
     hooks.occurrences.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
@@ -538,6 +545,62 @@ describe('Occurrences active tab ownership', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Substituída' }))
     expect(within(dialog).getByRole('option', { name: 'Selecionar candidato' })).toBeInTheDocument()
+  })
+
+  it('preselects the first recommendation by rank, shows its reason and updates it with the choice', async () => {
+    hooks.recommendations = [
+      {
+        rank: 1,
+        teacher_id: 2,
+        teacher_name: 'Prof.ª Maria Santos',
+        subject_id: 2,
+        subject_name: 'Matemática',
+        justification: 'Faltam 2 h desta disciplina à turma. Já tem aulas neste dia.',
+      },
+      {
+        rank: 2,
+        teacher_id: 3,
+        teacher_name: 'Prof. Rui Costa',
+        subject_id: 1,
+        subject_name: 'Programação',
+        justification: 'Esta disciplina não tem horas em falta. Não tem aulas neste dia.',
+      },
+    ]
+    hooks.occurrences.mockReturnValue({
+      data: {
+        items: [{
+          id: 1,
+          date: '2025-09-15',
+          status: 'GAP',
+          operational_state: 'OPEN_PENDING',
+          planned_teacher_id: 1,
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          version: 1,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Decidir' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Substituída' }))
+
+    const select = within(dialog).getByLabelText('Candidato recomendado')
+    await waitFor(() => expect(select).toHaveValue('2:2'))
+    expect(within(select).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Selecionar candidato', 'Prof.ª Maria Santos — Matemática', 'Prof. Rui Costa — Programação'])
+    expect(select).toHaveAttribute('aria-describedby', 'substituteRecommendationReason')
+    expect(within(dialog).getByText('Faltam 2 h desta disciplina à turma. Já tem aulas neste dia.'))
+      .toHaveAttribute('id', 'substituteRecommendationReason')
+
+    fireEvent.change(select, { target: { value: '3:1' } })
+    expect(within(dialog).getByText('Esta disciplina não tem horas em falta. Não tem aulas neste dia.'))
+      .toHaveAttribute('id', 'substituteRecommendationReason')
+    expect(within(dialog).queryByText('Faltam 2 h desta disciplina à turma. Já tem aulas neste dia.'))
+      .not.toBeInTheDocument()
   })
 
   it('shows calm empty debts message without exclamation mark', () => {
