@@ -10,9 +10,9 @@ transaction.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Set
 
-from sqlalchemy import delete, exists, select, tuple_
+from sqlalchemy import delete, exists, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
@@ -31,7 +31,11 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionUnplacedV1,
 )
-from app.scheduler.infrastructure.occurrences import raise_moved_debt, release_moved_debt
+from app.scheduler.infrastructure.occurrences import (
+    annul_removed_subject_debt,
+    raise_moved_debt,
+    release_moved_debt,
+)
 from app.scheduler.infrastructure.progress import (
     load_credited_modules,
     load_executed_minutes,
@@ -46,6 +50,7 @@ async def sync_curricular_projection(
     school_year: models.SchedulerSchoolYear,
     *,
     keys: Collection[ClassSubjectKey] | None = None,
+    membership_id: int | None = None,
 ) -> int:
     """Upsert live class/subject links and drop projections that no longer apply.
 
@@ -59,6 +64,10 @@ async def sync_curricular_projection(
     another teacher is closed in place when it keeps execution credit, so the ledger
     stays replayable; without credit its requirement is dropped. A link with a
     teacher and no selected module cannot reach the solver and fails here.
+
+    A subject that left its class has no link: its open debt is annulled and its
+    assignments leave the plan, closed at the given minutes. The annulment needs an
+    author, so without ``membership_id`` those assignments stay as they are.
     """
     # Sessions run with autoflush off: pending link and selection changes must reach the
     # database before the reader selects columns from it.
@@ -101,7 +110,11 @@ async def sync_curricular_projection(
     every_assignment = [row.id for rows in by_key.values() for row in rows.values()]
     executed = await load_executed_minutes(db, organization_id, every_assignment)
     credited = await load_credited_modules(db, organization_id, every_assignment)
+    removed = await _keys_without_link(db, organization_id, by_key.keys() - class_subjects.keys())
     for key, assignments in by_key.items():
+        if key in removed and membership_id is not None:
+            await annul_removed_subject_debt(db, organization_id, *key, membership_id=membership_id)
+            await _close_requirements(db, organization_id, assignments.values())
         if key not in live:
             await _drop_unused(db, organization_id, assignments.values())
             continue
@@ -169,6 +182,27 @@ def _move_the_only_assignment(
         (teacher_id,) = assignments
         assignments[owner] = assignments.pop(teacher_id)
         assignments[owner].teacher_id = owner
+
+
+async def _keys_without_link(
+    db: AsyncSession, organization_id: int, keys: Collection[ClassSubjectKey]
+) -> Set[ClassSubjectKey]:
+    """Pairs whose subject left the class. A class outside the school year keeps its link."""
+    return keys - (await load_class_modules(db, organization_id, keys=keys)).keys()
+
+
+async def _close_requirements(
+    db: AsyncSession, organization_id: int, assignments: Iterable[CurricularAssignment]
+) -> None:
+    """The planning view closes an unplanned requirement at its given minutes."""
+    await db.execute(
+        update(CurricularRequirement)
+        .where(
+            CurricularRequirement.organization_id == organization_id,
+            CurricularRequirement.assignment_id.in_([row.id for row in assignments]),
+        )
+        .values(planned=False)
+    )
 
 
 async def _drop_unused(

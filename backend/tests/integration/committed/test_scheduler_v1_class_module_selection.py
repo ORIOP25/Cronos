@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app import models, schemas
 from app.scheduler.domain.debt import DebtOrigin
@@ -46,6 +46,7 @@ from app.scheduler.infrastructure.queries import current_proposal
 from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError
 from app.services import class_service
 from tests._support.scheduler_v1 import (
+    add_class_sharing_subject,
     add_lesson,
     add_version,
     lesson_interval,
@@ -1427,3 +1428,177 @@ async def _first_lesson_with_module(
     if not matches:
         raise AssertionError("No lesson references the requested module.")
     return matches[0]
+
+
+async def _publish_two_classes(db_session, *, name: str):
+    """Two classes with the same subject and a published schedule; returns the second one."""
+    seed = await seed_generatable_school(
+        db_session, clerk_user_id=name, clerk_org_id=f"{name}_org", module_minutes=100
+    )
+    second_class, second_assignment, _ = await add_class_sharing_subject(
+        db_session, seed, name="Segunda", module_minutes=100
+    )
+    await db_session.commit()
+    await seed_published_baseline(db_session, seed)
+    lessons = await _lessons_of(db_session, seed, second_assignment.id)
+    assert len(lessons) == 2
+    return seed, second_class, second_assignment, lessons
+
+
+async def _lessons_of(db_session, seed, assignment_id: int) -> list[SchedulerLessonV1]:
+    """Lessons of one assignment in the active version, in date order."""
+    await db_session.refresh(seed.state)
+    return list(
+        (
+            await db_session.scalars(
+                select(SchedulerLessonV1)
+                .where(
+                    SchedulerLessonV1.version_id == int(seed.state.active_schedule_version_id),
+                    SchedulerLessonV1.assignment_id == assignment_id,
+                )
+                .order_by(SchedulerLessonV1.starts_at)
+            )
+        ).all()
+    )
+
+
+async def _remove_subject(db_session, seed, class_id: int) -> None:
+    await class_service.remove_class_subject(
+        db_session,
+        class_id,
+        seed.subject.id,
+        seed.organization.id,
+        changed_by_membership_id=seed.membership.id,
+    )
+    await db_session.commit()
+
+
+async def test_a_subject_removed_from_a_published_class_leaves_the_plan(db_session, monkeypatch):
+    """Its given lesson stays with credit; the hours not given yet are never placed again."""
+    seed, second_class, second_assignment, (taught, future) = await _publish_two_classes(
+        db_session, name="cms_removed"
+    )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=taught.id,
+        status="COMPLETED",
+        summary="Aula dada antes de a disciplina sair.",
+        notes=None,
+        now_utc=taught.ends_at,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    await _remove_subject(db_session, seed, second_class.id)
+
+    planning, executed = await load_planning_requirements(
+        db_session, seed.organization.id, [seed.assignment.id, second_assignment.id]
+    )
+    assert [row.required_minutes for row in planning[second_assignment.id]] == [50]
+    assert executed[second_assignment.id] == {seed.module.id: 50}
+    assert [row.required_minutes for row in planning[seed.assignment.id]] == [100]
+
+    await run_generation(db_session, monkeypatch, seed, key="cms-removed")
+    kept = await _lessons_of(db_session, seed, second_assignment.id)
+    assert [row.stable_key for row in kept] == [taught.stable_key]
+    assert future.stable_key not in {row.stable_key for row in kept}
+    assert len(await _lessons_of(db_session, seed, seed.assignment.id)) == 2
+
+
+async def test_removing_a_subject_annuls_its_open_debt_and_the_update_approves(
+    db_session, monkeypatch
+):
+    seed, second_class, second_assignment, (absence, _) = await _publish_two_classes(
+        db_session, name="cms_removed_debt"
+    )
+    await _mark_gap(db_session, seed, absence)
+    assignments = [second_assignment.id]
+    assert (await load_open_debt(db_session, seed.organization.id, assignments))[0] != {}
+
+    await _remove_subject(db_session, seed, second_class.id)
+
+    assert (await load_open_debt(db_session, seed.organization.id, assignments))[0] == {}
+    previous_version_id = int(seed.state.active_schedule_version_id)
+    await run_generation(db_session, monkeypatch, seed, key="cms-removed-debt")
+    assert int(seed.state.active_schedule_version_id) != previous_version_id
+
+
+async def test_a_generation_repairs_a_subject_that_left_before_with_open_debt(
+    db_session, monkeypatch
+):
+    """The link went away without touching the plan, as every removal did until now."""
+    seed, second_class, second_assignment, (absence, _) = await _publish_two_classes(
+        db_session, name="cms_removed_before"
+    )
+    await _mark_gap(db_session, seed, absence)
+    await db_session.execute(
+        delete(models.ClassSubjectLink).where(models.ClassSubjectLink.class_id == second_class.id)
+    )
+    await db_session.commit()
+
+    await run_generation(db_session, monkeypatch, seed, key="cms-removed-before")
+
+    kept = await _lessons_of(db_session, seed, second_assignment.id)
+    assert [row.stable_key for row in kept] == [absence.stable_key]
+    open_debt, _ = await load_open_debt(db_session, seed.organization.id, [second_assignment.id])
+    assert open_debt == {}
+    revision = await db_session.scalar(select(CurricularDebtRevision))
+    assert (revision.delta_minutes, revision.author_membership_id) == (-50, seed.membership.id)
+
+
+async def test_a_subject_without_a_teacher_keeps_its_hours_and_debt(db_session):
+    """Only a subject that left the class is closed; one that waits for a teacher is not."""
+    seed, second_class, second_assignment, (absence, _) = await _publish_two_classes(
+        db_session, name="cms_no_teacher"
+    )
+    await _mark_gap(db_session, seed, absence)
+    await db_session.execute(
+        update(models.ClassSubjectLink)
+        .where(models.ClassSubjectLink.class_id == second_class.id)
+        .values(teacher_id=None)
+    )
+    await sync_curricular_projection(
+        db_session, seed.organization.id, seed.year, membership_id=seed.membership.id
+    )
+
+    planned = await db_session.scalars(
+        select(CurricularRequirement.planned).where(
+            CurricularRequirement.assignment_id == second_assignment.id
+        )
+    )
+    assert planned.all() == [True]
+    open_debt, _ = await load_open_debt(db_session, seed.organization.id, [second_assignment.id])
+    assert list(open_debt.values()) == [50]
+
+
+async def test_a_subject_back_in_the_class_is_planned_again(db_session):
+    seed, second_class, second_assignment, _ = await _publish_two_classes(
+        db_session, name="cms_removed_back"
+    )
+    await _remove_subject(db_session, seed, second_class.id)
+    db_session.add(
+        models.ClassSubjectLink(
+            organization_id=seed.organization.id,
+            class_id=second_class.id,
+            subject_id=seed.subject.id,
+            grade_level=second_class.grade_level,
+            teacher_id=seed.assignment.teacher_id,
+        )
+    )
+    await db_session.commit()
+    await class_service.update_class_subject(
+        db_session,
+        second_class.id,
+        seed.subject.id,
+        schemas.ClassSubjectUpdate(module_ids=[seed.module.id]),
+        seed.organization.id,
+        changed_by_membership_id=seed.membership.id,
+    )
+    await db_session.commit()
+
+    planning, _ = await load_planning_requirements(
+        db_session, seed.organization.id, [second_assignment.id]
+    )
+    assert [row.required_minutes for row in planning[second_assignment.id]] == [100]

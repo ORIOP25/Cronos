@@ -212,7 +212,9 @@ async def enqueue_generation(
         if active_version_id is not None
         else SchedulingStrategy.COMPLETE_GENERATION
     )
-    await sync_curricular_projection(db, organization_id, year)
+    await sync_curricular_projection(
+        db, organization_id, year, membership_id=requested_by_membership_id
+    )
     bundle = await load_snapshot(
         db,
         organization_id,
@@ -352,7 +354,9 @@ async def enqueue_grid_change(
             "pending_draft_replacement_required",
             "Existe uma proposta pendente. Reveja-a ou rejeite-a antes de alterar a grelha.",
         )
-    await sync_curricular_projection(db, organization_id, year)
+    await sync_curricular_projection(
+        db, organization_id, year, membership_id=requested_by_membership_id
+    )
     bundle = await load_snapshot(
         db,
         organization_id,

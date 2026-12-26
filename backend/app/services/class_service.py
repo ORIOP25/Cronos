@@ -13,7 +13,10 @@ from app.core.exceptions import AppError
 from app.scheduler.domain.class_curriculum import orders_for_added_modules, own_orders_are_valid
 from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure.class_modules import effective_module
-from app.scheduler.infrastructure.curriculum import project_with_moved_debt
+from app.scheduler.infrastructure.curriculum import (
+    project_with_moved_debt,
+    sync_curricular_projection,
+)
 from app.scheduler.infrastructure.occurrences import (
     annul_retired_module_debt,
     load_open_debt_by_module,
@@ -1490,6 +1493,22 @@ async def _write_module_edits(
                 )
 
 
+async def _lock_year_and_settle_past_lessons(
+    db: AsyncSession, organization_id: int
+) -> models.SchedulerSchoolYear | None:
+    """Lock the active year for a curriculum change and credit the lessons already given.
+
+    Lock order of every writer: school year, then the school-year state.
+    """
+    state_service = SchedulerStateService(db)
+    year = await state_service.get_active_school_year(organization_id, for_update=True)
+    if year is not None:
+        await state_service.get_or_create_state(organization_id, year.id)
+        await lock_school_year_state(db, organization_id, year.id)
+        await settle_past_lessons(db, organization_id, year, scheduler_jobs.scheduler_now())
+    return year
+
+
 async def update_class_subject(
     db: AsyncSession,
     class_id: int,
@@ -1557,13 +1576,7 @@ async def update_class_subject(
         await db.flush()
         return link
 
-    # Lock order of every writer: school year, then the school-year state.
-    state_service = SchedulerStateService(db)
-    year = await state_service.get_active_school_year(organization_id, for_update=True)
-    if year is not None:
-        await state_service.get_or_create_state(organization_id, year.id)
-        await lock_school_year_state(db, organization_id, year.id)
-        await settle_past_lessons(db, organization_id, year, scheduler_jobs.scheduler_now())
+    year = await _lock_year_and_settle_past_lessons(db, organization_id)
 
     current_module_ids = await _load_link_module_ids(db, organization_id, link.id)
     joint_group_id = await _joint_group_for_link(db, organization_id, link.id)
@@ -1743,6 +1756,9 @@ async def remove_class_subject(
 ):
     """
     Remove uma disciplina da turma (para o grade_level atual).
+
+    As horas dadas ficam no histórico. A dívida aberta é anulada e as horas por dar
+    saem logo do plano.
     """
     # 1. Buscar turma
     db_class = await _get_class_by_org(db, class_id, organization_id)
@@ -1780,7 +1796,16 @@ async def remove_class_subject(
             detail="A ligação pertence a uma aula conjunta.",
         )
     # 3. Remover
+    year = await _lock_year_and_settle_past_lessons(db, organization_id)
     await db.delete(link)
+    if year is not None:
+        await sync_curricular_projection(
+            db,
+            organization_id,
+            year,
+            keys={(class_id, subject_id)},
+            membership_id=changed_by_membership_id,
+        )
 
     # 4. Sync currículo: se nenhuma outra turma do curso usa esta disciplina, remover do currículo
     course_id = db_class.course_id

@@ -128,6 +128,8 @@ OCCURRENCE_WITHOUT_LESSON = "Ocorrência sem aula publicada."
 DEBT_ORIGIN = "occurrence-debt:{occurrence_id}"
 DEBT_LIKE = "occurrence-debt:%"
 RETIRED_MODULE_ORIGIN = "module-retired:{module_ids}"
+REMOVED_SUBJECT_ORIGIN = "subject-removed"
+REMOVED_SUBJECT_REASON = "Disciplina retirada da turma."
 RETIRED_MODULE_REASON = "Módulo retirado da turma: dívida anulada."
 MOVED_MODULE_ORIGIN = "module-moved:{claim_id}"
 MOVED_MODULE_REASON = "Módulo passou para outro professor: dívida acompanha o módulo."
@@ -1923,12 +1925,56 @@ async def annul_retired_module_debt(
     if claims is None:
         return
     annulled = await _open_debt_in_modules(db, organization_id, claims, retired_module_ids)
-    if not annulled:
-        return
-
     origin = RETIRED_MODULE_ORIGIN.format(
         module_ids="+".join(str(module_id) for module_id in sorted(retired_module_ids))
     )
+    await _annul_claims(
+        db,
+        organization_id,
+        claims,
+        annulled,
+        origin=origin,
+        reason=RETIRED_MODULE_REASON,
+        membership_id=membership_id,
+    )
+
+
+async def annul_removed_subject_debt(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+    subject_id: int,
+    *,
+    membership_id: int | None,
+) -> None:
+    """Annul all the open debt of a subject that left its class: nobody can recover it."""
+    claims = await _load_open_claims(db, organization_id, class_id, subject_id)
+    if claims is None:
+        return
+    await _annul_claims(
+        db,
+        organization_id,
+        claims,
+        claims.open_by_claim,
+        origin=REMOVED_SUBJECT_ORIGIN,
+        reason=REMOVED_SUBJECT_REASON,
+        membership_id=membership_id,
+    )
+
+
+async def _annul_claims(
+    db: AsyncSession,
+    organization_id: int,
+    claims: _OpenClaims,
+    annulled: Mapping[int, int],
+    *,
+    origin: str,
+    reason: str,
+    membership_id: int | None,
+) -> None:
+    """Write the audited negative revisions and release the recovery planned for them."""
+    if not annulled:
+        return
     now_utc = datetime.now(UTC)
     for claim_id, minutes in annulled.items():
         revision = await _next_revision(db, claim_id, origin)
@@ -1941,7 +1987,7 @@ async def annul_retired_module_debt(
             revision=revision,
             delta_minutes=-minutes,
             author_id=membership_id,
-            reason=RETIRED_MODULE_REASON,
+            reason=reason,
             recorded_at=now_utc,
         )
 
