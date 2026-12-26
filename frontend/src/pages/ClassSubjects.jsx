@@ -1081,7 +1081,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
         onClose={() => setSubjectToRemove(null)}
         onConfirm={confirmRemoveSubject}
         title="Confirmar remoção da disciplina"
-        message={`Remover ${subjectToRemove?.subject_name || 'esta disciplina'} desta turma?`}
+        message={`Remover ${subjectToRemove?.subject_name || 'esta disciplina'} desta turma? As horas dadas ficam no histórico. As horas por dar saem do horário na próxima geração e a dívida em aberto é anulada.`}
         confirmText="Remover"
         pendingText="A remover…"
         isLoading={removeSubject.isPending}

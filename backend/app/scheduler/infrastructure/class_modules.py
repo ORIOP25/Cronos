@@ -9,10 +9,10 @@ here, so the inheritance rule lives in one place.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Set
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
@@ -178,3 +178,17 @@ async def _catalogue(
     for module in modules:
         catalogue[module.subject_id].append(module)
     return {subject_id: tuple(rows) for subject_id, rows in catalogue.items()}
+
+
+async def keys_without_link(
+    db: AsyncSession, organization_id: int, keys: Collection[ClassSubjectKey]
+) -> Set[ClassSubjectKey]:
+    """Pairs whose subject left the class. A link of another grade or year still counts."""
+    link = models.ClassSubjectLink
+    rows = await db.execute(
+        select(link.class_id, link.subject_id).where(
+            link.organization_id == organization_id,
+            tuple_(link.class_id, link.subject_id).in_(list(keys)),
+        )
+    )
+    return keys - {(class_id, subject_id) for class_id, subject_id in rows.all()}

@@ -38,6 +38,7 @@ from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.class_modules import (
     ClassSubjectKey,
     ClassSubjectModules,
+    keys_without_link,
     load_class_modules,
 )
 from app.scheduler.infrastructure.models import (
@@ -1209,11 +1210,13 @@ async def load_given_by_module(
 async def load_late_room(
     db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
 ) -> dict[int, dict[int, int]]:
-    """Minutes a lesson can still credit in a module another teacher now owns (W07).
+    """Minutes a lesson can still credit in a module its teacher no longer owns (W07).
 
     A lesson planned for the former owner and approved after the module moved still
     counts in its own module, while the class has hours left in it. Per assignment:
     module -> required minutes of the class minus the minutes given by every teacher.
+    A subject that left the class works the same way, over its stored requirements: the
+    summary of a lesson given before that can arrive later.
     """
     identifiers = sorted(set(assignment_ids))
     teachers, keys, siblings = await _class_subject_assignments(db, organization_id, identifiers)
@@ -1223,15 +1226,31 @@ async def load_late_room(
         {aid for by_teacher in siblings.values() for aid in by_teacher.values()}
     )
     executed = await load_executed_minutes(db, organization_id, every_assignment)
+    removed = await keys_without_link(db, organization_id, set(keys.values()) - live.keys())
+    stored = await _load_assignment_requirements(
+        db, organization_id, [aid for key in removed for aid in siblings[key].values()]
+    )
     room: dict[int, dict[int, int]] = {}
     for assignment_id in identifiers:
         key = keys.get(assignment_id)
-        if key not in live:
+        if key not in live and key not in removed:
             continue
         given: dict[int, int] = defaultdict(int)
         for aid in siblings[key].values():
             for module_id, minutes in executed.get(aid, {}).items():
                 given[module_id] += minutes
+        if key in removed:
+            # The row of a former teacher keeps the class hours; the owner's has the rest.
+            hours: dict[int, int] = defaultdict(int)
+            for aid in siblings[key].values():
+                for row in stored.get(aid, ()):
+                    hours[row.module_id] = max(hours[row.module_id], row.required_minutes)
+            room[assignment_id] = {
+                module_id: minutes - given[module_id]
+                for module_id, minutes in hours.items()
+                if minutes > given[module_id]
+            }
+            continue
         room[assignment_id] = {
             module.module_id: module.required_minutes - given[module.module_id]
             for module in live[key].modules

@@ -186,6 +186,15 @@ describe('ClassSubjects', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
+  it('says what happens to the hours and the debt before removing a subject', () => {
+    renderWithRouter(<ClassSubjects courseIdOverride="9" classIdOverride="11" />)
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remover / })[0])
+
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'As horas dadas ficam no histórico. As horas por dar saem do horário na próxima geração e a dívida em aberto é anulada.',
+    )
+  })
+
   it('keeps the joint modal open while saving', () => {
     useClassSubjectsMock.mockReturnValue(subjectsWithModules)
     createJointMock.mockReset()

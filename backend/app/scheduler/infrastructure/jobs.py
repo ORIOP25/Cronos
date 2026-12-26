@@ -206,13 +206,22 @@ async def enqueue_generation(
             reasons=decision.reasons,
             blocker=decision.blocker,
         )
+    # Compare before the projection: annulling the debt of a removed subject moves the revision.
+    if expected_input_revision is not None and expected_input_revision != state.input_revision:
+        raise GenerationUnavailable(
+            "scheduler_state_changed",
+            "O horário foi alterado entretanto. Atualize a página e volte a tentar.",
+            reasons=decision.reasons,
+        )
     active_version_id = await load_active_version_id(db, organization_id, year.id)
     strategy = (
         SchedulingStrategy.ADAPTIVE_RECOVERY
         if active_version_id is not None
         else SchedulingStrategy.COMPLETE_GENERATION
     )
-    await sync_curricular_projection(db, organization_id, year)
+    await sync_curricular_projection(
+        db, organization_id, year, membership_id=requested_by_membership_id
+    )
     bundle = await load_snapshot(
         db,
         organization_id,
@@ -222,12 +231,6 @@ async def enqueue_generation(
         # Nothing read here depends on the group hours: the worker chooses them.
         group_lessons=(),
     )
-    if expected_input_revision is not None and expected_input_revision != bundle.input_revision:
-        raise GenerationUnavailable(
-            "scheduler_state_changed",
-            "O horário foi alterado entretanto. Atualize a página e volte a tentar.",
-            reasons=decision.reasons,
-        )
     impossible_teacher_ids = impossible_presence_teacher_ids(bundle.snapshot, bundle.periods)
     if impossible_teacher_ids:
         teacher_rows = (
@@ -352,7 +355,9 @@ async def enqueue_grid_change(
             "pending_draft_replacement_required",
             "Existe uma proposta pendente. Reveja-a ou rejeite-a antes de alterar a grelha.",
         )
-    await sync_curricular_projection(db, organization_id, year)
+    await sync_curricular_projection(
+        db, organization_id, year, membership_id=requested_by_membership_id
+    )
     bundle = await load_snapshot(
         db,
         organization_id,
