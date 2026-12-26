@@ -312,7 +312,7 @@ The **Cargos e reuniões** tab of `/config` holds role types, role settings and 
 - Weekly role hours are the annual hours divided by the weeks. The administrator sets them per teacher in **Equipa**; the DSD workbook also imports them.
 - A **protected** role has fixed weekly blocks where the teacher never teaches. A role that is not protected keeps the part outside the margin free, without fixed blocks.
 - A meeting has a date, a time and participants: all, a list, or all except a list. Participants do not teach during it.
-- A meeting over published lessons shows them first and asks for confirmation. Confirming withdraws them as absences without substitute. Removing the meeting does not restore them.
+- A meeting over published lessons shows them first and asks for confirmation. Confirming withdraws them as absences without substitute. Removing the meeting does not restore them. The preview also lists the group lessons of participating teachers at the same hour, which stay in the timetable.
 
 The class page sets the **Diretor de turma** and the course page the **Diretor de curso**.
 
