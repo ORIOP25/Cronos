@@ -41,7 +41,7 @@ export function DaysStep({ values, fieldErrors, onChange }) {
           ))}
         </div>
         {fieldErrors.days_of_week && (
-          <div className="text-danger small mt-2">{fieldErrors.days_of_week}</div>
+          <div className="text-danger small mt-2" role="alert">{fieldErrors.days_of_week}</div>
         )}
       </div>
     </div>

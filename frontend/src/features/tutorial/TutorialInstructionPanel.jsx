@@ -31,14 +31,24 @@ export const TutorialInstructionPanel = forwardRef(function TutorialInstructionP
 
   return (
     <aside className={`tutorial-instruction-panel${reviewMode ? ' is-reviewing' : ''}`} data-step-id={step.id} data-testid="tutorial-instruction-panel" aria-label="Instruções do guia">
-      <div className="tutorial-chapter-label">Capítulo {step.chapter} · {chapter?.title}</div>
-      <div className="tutorial-instruction-panel__progress" aria-label={`${progressPercent}% do guia concluído`}><span style={{ width: `${progressPercent}%` }} /></div>
+      <div className="tutorial-chapter-label">Capítulo {step.chapter}: {chapter?.title}</div>
+      <div
+        className="tutorial-instruction-panel__progress"
+        role="progressbar"
+        aria-valuemin={1}
+        aria-valuemax={totalSteps}
+        aria-valuenow={viewedIndex + 1}
+        aria-valuetext={`${progressPercent}% do guia concluído`}
+        aria-label="Progresso do guia"
+      >
+        <span style={{ width: `${progressPercent}%` }} />
+      </div>
       <div ref={ref} tabIndex="-1" className="tutorial-instruction-panel__copy" id="tutorial-instruction" aria-live="polite">
         {isChapterStart && <p className="tutorial-chapter-introduction">{chapter?.introduction}</p>}
         {!reviewMode && stepIndex === 0 && <p className="tutorial-initial-note" data-testid="tutorial-initial-note">{TUTORIAL_COPY.initialNote}</p>}
         {reviewMode && <p className="tutorial-review-label">{TUTORIAL_COPY.reviewLabel(reviewStepIndex + 1)}</p>}
         <p className="tutorial-step-counter" data-testid="tutorial-step-counter">Passo {stepNumber} de {totalSteps}</p>
-        <h1>{step.title}</h1>
+        <h2>{step.title}</h2>
         <p className="tutorial-instruction-panel__description">{step.description}</p>
         {!reviewMode && (
           <div className="tutorial-instruction-panel__instruction">

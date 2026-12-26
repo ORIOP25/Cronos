@@ -22,7 +22,7 @@ function GuideLanding({ status, onStart, onOpen, onRepeat }) {
   const action = isNew ? onStart : isInProgress ? onOpen : onRepeat
 
   return (
-    <div className="tutorial-landing" data-testid="guide-landing">
+    <main className="tutorial-landing" data-testid="guide-landing">
       <img
         className="tutorial-landing__logo"
         src={publicAsset('/logo.png')}
@@ -36,7 +36,7 @@ function GuideLanding({ status, onStart, onOpen, onRepeat }) {
       <p>{description}</p>
       <CButton color="primary" onClick={action}>{isNew ? 'Conhecer o guia' : isInProgress ? 'Retomar guia' : 'Repetir guia'}</CButton>
       <Link className="btn btn-link" to="/dashboard">Voltar à escola</Link>
-    </div>
+    </main>
   )
 }
 
@@ -73,7 +73,7 @@ export default function Guide() {
     navigate('/dashboard')
   }
 
-  if (!isHydrated) return <div className="tutorial-loading" data-testid="tutorial-loading">A preparar o ambiente de demonstração…</div>
+  if (!isHydrated) return <div className="tutorial-loading" data-testid="tutorial-loading" role="status">A preparar o ambiente de demonstração…</div>
   if (isOpen) return <TutorialWorkspace tutorial={tutorial} onExit={exitToDashboard} onSkipTutorial={skipToDashboard} />
   return <GuideLanding status={tutorial.status} onStart={tutorial.startTutorial} onOpen={tutorial.openTutorial} onRepeat={tutorial.repeatTutorial} />
 }
