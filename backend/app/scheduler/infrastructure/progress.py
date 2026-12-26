@@ -1209,11 +1209,13 @@ async def load_given_by_module(
 async def load_late_room(
     db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
 ) -> dict[int, dict[int, int]]:
-    """Minutes a lesson can still credit in a module another teacher now owns (W07).
+    """Minutes a lesson can still credit in a module its teacher no longer owns (W07).
 
     A lesson planned for the former owner and approved after the module moved still
     counts in its own module, while the class has hours left in it. Per assignment:
     module -> required minutes of the class minus the minutes given by every teacher.
+    A subject that left the class works the same way, over its stored requirements: the
+    summary of a lesson given before that can arrive later.
     """
     identifiers = sorted(set(assignment_ids))
     teachers, keys, siblings = await _class_subject_assignments(db, organization_id, identifiers)
@@ -1223,10 +1225,19 @@ async def load_late_room(
         {aid for by_teacher in siblings.values() for aid in by_teacher.values()}
     )
     executed = await load_executed_minutes(db, organization_id, every_assignment)
+    stored = await _load_assignment_requirements(
+        db, organization_id, [aid for aid in identifiers if keys.get(aid) not in live]
+    )
     room: dict[int, dict[int, int]] = {}
     for assignment_id in identifiers:
         key = keys.get(assignment_id)
         if key not in live:
+            completed = executed.get(assignment_id, {})
+            room[assignment_id] = {
+                row.module_id: row.required_minutes - completed.get(row.module_id, 0)
+                for row in stored.get(assignment_id, ())
+                if row.required_minutes > completed.get(row.module_id, 0)
+            }
             continue
         given: dict[int, int] = defaultdict(int)
         for aid in siblings[key].values():

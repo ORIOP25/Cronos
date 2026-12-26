@@ -206,6 +206,13 @@ async def enqueue_generation(
             reasons=decision.reasons,
             blocker=decision.blocker,
         )
+    # Compare before the projection: annulling the debt of a removed subject moves the revision.
+    if expected_input_revision is not None and expected_input_revision != state.input_revision:
+        raise GenerationUnavailable(
+            "scheduler_state_changed",
+            "O horário foi alterado entretanto. Atualize a página e volte a tentar.",
+            reasons=decision.reasons,
+        )
     active_version_id = await load_active_version_id(db, organization_id, year.id)
     strategy = (
         SchedulingStrategy.ADAPTIVE_RECOVERY
@@ -224,12 +231,6 @@ async def enqueue_generation(
         # Nothing read here depends on the group hours: the worker chooses them.
         group_lessons=(),
     )
-    if expected_input_revision is not None and expected_input_revision != bundle.input_revision:
-        raise GenerationUnavailable(
-            "scheduler_state_changed",
-            "O horário foi alterado entretanto. Atualize a página e volte a tentar.",
-            reasons=decision.reasons,
-        )
     impossible_teacher_ids = impossible_presence_teacher_ids(bundle.snapshot, bundle.periods)
     if impossible_teacher_ids:
         teacher_rows = (

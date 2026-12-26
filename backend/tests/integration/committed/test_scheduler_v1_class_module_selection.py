@@ -1507,6 +1507,32 @@ async def test_a_subject_removed_from_a_published_class_leaves_the_plan(db_sessi
     assert len(await _lessons_of(db_session, seed, seed.assignment.id)) == 2
 
 
+async def test_a_lesson_given_before_the_subject_left_can_be_recorded_later(db_session):
+    seed, second_class, second_assignment, (taught, _) = await _publish_two_classes(
+        db_session, name="cms_removed_late"
+    )
+    await _remove_subject(db_session, seed, second_class.id)
+
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=taught.id,
+        status="COMPLETED",
+        summary="Sumário escrito depois de a disciplina sair.",
+        notes=None,
+        now_utc=taught.ends_at,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+
+    planning, executed = await load_planning_requirements(
+        db_session, seed.organization.id, [second_assignment.id]
+    )
+    assert executed[second_assignment.id] == {seed.module.id: 50}
+    assert [row.required_minutes for row in planning[second_assignment.id]] == [50]
+
+
 async def test_removing_a_subject_annuls_its_open_debt_and_the_update_approves(
     db_session, monkeypatch
 ):
@@ -1548,16 +1574,22 @@ async def test_a_generation_repairs_a_subject_that_left_before_with_open_debt(
     assert (revision.delta_minutes, revision.author_membership_id) == (-50, seed.membership.id)
 
 
-async def test_a_subject_without_a_teacher_keeps_its_hours_and_debt(db_session):
-    """Only a subject that left the class is closed; one that waits for a teacher is not."""
+@pytest.mark.parametrize(
+    ("class_id", "change"),
+    [
+        (models.ClassSubjectLink.class_id, {"teacher_id": None}),
+        (models.Class.id, {"grade_level": 11}),
+    ],
+    ids=["without a teacher", "class in another grade"],
+)
+async def test_a_subject_still_in_the_class_keeps_its_hours_and_debt(db_session, class_id, change):
+    """Only a subject that left the class is closed."""
     seed, second_class, second_assignment, (absence, _) = await _publish_two_classes(
-        db_session, name="cms_no_teacher"
+        db_session, name="cms_still_in"
     )
     await _mark_gap(db_session, seed, absence)
     await db_session.execute(
-        update(models.ClassSubjectLink)
-        .where(models.ClassSubjectLink.class_id == second_class.id)
-        .values(teacher_id=None)
+        update(class_id.class_).where(class_id == second_class.id).values(change)
     )
     await sync_curricular_projection(
         db_session, seed.organization.id, seed.year, membership_id=seed.membership.id

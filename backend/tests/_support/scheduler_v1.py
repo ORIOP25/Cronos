@@ -392,17 +392,19 @@ MOMENT = datetime(2026, 9, 1, 8, 0, tzinfo=UTC)
 async def run_job(
     db_session, monkeypatch, seed: V1Seed, *, key: str, now: datetime = MOMENT
 ) -> None:
-    """Enqueue one generation job and drain the queue through the real v1 worker."""
+    """Enqueue one generation job, as the page does, and drain the queue through the real worker."""
     from app import scheduler_v1_worker as worker
     from app.scheduler.infrastructure.jobs import enqueue_generation
     from tests._support.db_fixtures import TestingSessionLocal, test_engine
 
+    await db_session.refresh(seed.state)
     await enqueue_generation(
         db_session,
         seed.organization.id,
         idempotency_key=key,
         requested_by_membership_id=seed.membership.id,
         now_utc=now,
+        expected_input_revision=seed.state.input_revision,
     )
     await db_session.commit()
     monkeypatch.setattr(worker, "SessionLocal", TestingSessionLocal)

@@ -166,7 +166,9 @@ async def project_with_moved_debt(
             moved += await release_moved_debt(
                 db, organization_id, class_id, subject_id, membership_id=membership_id
             )
-    await sync_curricular_projection(db, organization_id, school_year, keys=keys)
+    await sync_curricular_projection(
+        db, organization_id, school_year, keys=keys, membership_id=membership_id
+    )
     await raise_moved_debt(db, organization_id, moved, membership_id=membership_id)
 
 
@@ -187,8 +189,15 @@ def _move_the_only_assignment(
 async def _keys_without_link(
     db: AsyncSession, organization_id: int, keys: Collection[ClassSubjectKey]
 ) -> Set[ClassSubjectKey]:
-    """Pairs whose subject left the class. A class outside the school year keeps its link."""
-    return keys - (await load_class_modules(db, organization_id, keys=keys)).keys()
+    """Pairs whose subject left the class. A link of another grade or year still counts."""
+    link = models.ClassSubjectLink
+    rows = await db.execute(
+        select(link.class_id, link.subject_id).where(
+            link.organization_id == organization_id,
+            tuple_(link.class_id, link.subject_id).in_(list(keys)),
+        )
+    )
+    return keys - {(class_id, subject_id) for class_id, subject_id in rows.all()}
 
 
 async def _close_requirements(
