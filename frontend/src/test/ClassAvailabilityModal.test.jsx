@@ -6,6 +6,7 @@ import { renderWithProviders } from './testUtils'
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   copy: vi.fn(),
+  copyPending: false,
   timeslots: vi.fn(),
   availability: vi.fn(),
   classes: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock('../features/catalog/data', () => ({
   useTimeslots: (options) => mocks.timeslots(options),
   useClassAvailability: (options) => mocks.availability(options),
   useSaveClassAvailability: () => ({ mutateAsync: mocks.save, isPending: false }),
-  useCopyClassAvailability: () => ({ mutateAsync: mocks.copy, isPending: false }),
+  useCopyClassAvailability: () => ({ mutateAsync: mocks.copy, isPending: mocks.copyPending }),
   useClasses: () => mocks.classes(),
   useCourses: () => mocks.courses(),
 }))
@@ -48,6 +49,7 @@ describe('ClassAvailabilityModal', () => {
   beforeEach(() => {
     mocks.save.mockReset().mockResolvedValue({ status: 'success', count: 1 })
     mocks.copy.mockReset().mockResolvedValue({ updated_class_ids: [2, 3] })
+    mocks.copyPending = false
     mocks.timeslots.mockReset().mockReturnValue({ data: TIMESLOTS, isLoading: false, error: null })
     mocks.availability.mockReset().mockReturnValue({
       data: { submitted: true, slots: TIMESLOTS.map((slot) => ({ timeslot_id: slot.id, score: 2 })) },
@@ -216,5 +218,42 @@ describe('ClassAvailabilityModal', () => {
     renderModal()
 
     expect(screen.getByText('A disponibilidade aparece depois de configurar a grelha horária.')).toBeInTheDocument()
+  })
+
+  it('confirms applying availability inline without stacking a second dialog or misusing confirmation-modal class', async () => {
+    mocks.copy.mockResolvedValue({ updated_class_ids: [2] })
+    renderModal({ withToaster: true })
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).not.toHaveClass('confirmation-modal')
+    expect(dialog).toHaveAttribute('aria-labelledby')
+
+    openCopyView()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Alfa' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar a 1 turma', exact: true }))
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(document.querySelectorAll('.modal.show')).toHaveLength(1)
+    expect(within(dialog).getByText('Vai substituir a disponibilidade de 1 turma pela grelha de 10.º A.')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Voltar' }))
+    expect(screen.getByRole('checkbox', { name: 'Alfa' })).toBeChecked()
+    expect(mocks.copy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar a 1 turma', exact: true }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Aplicar', exact: true }))
+
+    await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith({ classId: 9, targetClassIds: [2] }))
+    expect(await within(document.querySelector('[data-rht-toaster]')).findByText('Disponibilidade aplicada a 1 turma.')).toBeInTheDocument()
+  })
+
+  it('hides the modal header close button while applying availability to other classes', () => {
+    const view = renderModal()
+    expect(screen.getByRole('dialog').querySelector('.btn-close')).not.toBeNull()
+    view.unmount()
+
+    mocks.copyPending = true
+    renderModal()
+    expect(screen.getByRole('dialog').querySelector('.btn-close')).toBeNull()
   })
 })

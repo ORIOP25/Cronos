@@ -40,11 +40,12 @@ describe('SchoolConfig scheduler settings', () => {
     apiClient.post.mockResolvedValue({ message: 'Grelha configurada e regenerada com sucesso.' })
   })
 
-  it('uses the shared page spacing and organization heading', () => {
+  it('uses Configuração as the page heading with the organization name as context', () => {
     renderWithProviders(<SchoolConfig />)
 
-    expect(screen.getByRole('heading', { name: 'Test Org' })).toBeInTheDocument()
-    expect(screen.queryByText('Configuração')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Configuração' })).toBeInTheDocument()
+    expect(screen.getByText('Test Org')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Test Org' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Escola' })).not.toBeInTheDocument()
     expect(screen.queryByText('Organização: Test Org')).not.toBeInTheDocument()
   })

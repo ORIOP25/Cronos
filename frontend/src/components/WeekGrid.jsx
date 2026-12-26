@@ -18,9 +18,9 @@ const PLANNED_CLASS = 'zen-state-planned'
 const PENDING_APPROVAL_STATUSES = ['SUBMITTED', 'REJECTED']
 
 const OCCURRENCE_LABELS = {
-  GIVEN:       'Dada ✓',
-  GAP:         'Falta ✗',
-  SUBSTITUTED: 'Substituída ↔',
+  GIVEN:       'Dada',
+  GAP:         'Falta',
+  SUBSTITUTED: 'Substituída',
   REVOKED:     'Revertida',
 }
 
@@ -96,7 +96,7 @@ function buildTooltipLines(slot, showBuilding = false) {
   const classNames = slotClassNames(slot)
   const jointNames = jointOtherClassNames(slot)
   return [
-    slot.module ? `Modulo: ${slot.module.name} (${slot.module.hours_total}h)` : '',
+    slot.module ? `Módulo: ${slot.module.name} (${slot.module.hours_total}h)` : '',
     slot.teacher ? `Professor: ${slot.teacher.name}` : '',
     slot.room ? `Sala: ${slot.room.name}` : '',
     classNames ? `Turma: ${classNames}` : '',
@@ -491,7 +491,7 @@ const WeekGrid = ({
   )
 
   if (isLoading) {
-    return <StatePanel state="loading" title="A carregar o horário" description="Estamos a preparar os blocos desta semana." />
+    return <StatePanel state="loading" title="A carregar o horário" />
   }
 
   if (!slots.length && !roleEntries.length) {

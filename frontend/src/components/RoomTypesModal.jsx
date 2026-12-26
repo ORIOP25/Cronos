@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import {
   CButton,
   CForm,
@@ -6,14 +6,13 @@ import {
   CFormSelect,
   CModal,
   CModalBody,
-  CModalFooter,
   CModalHeader,
   CModalTitle,
+  CSpinner,
 } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
 import { cilPencil, cilTrash } from '@coreui/icons'
 import { toast } from 'react-hot-toast'
-import ConfirmationModal from './ConfirmationModal'
 import FeedbackBanner from './FeedbackBanner'
 import StatePanel from './StatePanel'
 import { TXT } from '../utils/terminology'
@@ -123,46 +122,59 @@ const RoomTypesTable = ({ roomTypes, onEdit, onMerge, onRemove }) => (
   </table>
 )
 
-const MergeRoomTypeModal = ({ source, roomTypes, error, isLoading, onClose, onConfirm }) => {
+const RemoveRoomTypePanel = ({ roomType, isLoading, onBack, onConfirm }) => {
+  const titleId = useId()
+
+  return (
+    <section aria-labelledby={titleId}>
+      <h4 id={titleId} className="h6 mb-3">{TXT.CONFIRM_DELETE}</h4>
+      <FeedbackBanner tone="warning">
+        <p className="confirmation-modal__message">
+          {`Remover o tipo ${roomType.name}? Se uma sala ou disciplina ativa o usar, a remoção fica bloqueada.`}
+        </p>
+      </FeedbackBanner>
+      <div className="d-flex justify-content-end gap-2 mt-4">
+        <CButton type="button" color="secondary" variant="outline" onClick={onBack} disabled={isLoading}>
+          Voltar
+        </CButton>
+        <CButton type="button" color="danger" onClick={onConfirm} disabled={isLoading}>
+          {isLoading ? <><CSpinner size="sm" className="me-1" />A remover…</> : TXT.REMOVE}
+        </CButton>
+      </div>
+    </section>
+  )
+}
+
+const MergeRoomTypePanel = ({ source, roomTypes, error, isLoading, onBack, onConfirm }) => {
+  const titleId = useId()
+  const selectId = useId()
   const targets = roomTypes.filter((roomType) => roomType.id !== source.id)
   const normal = targets.find((roomType) => roomType.is_normal)
   const [targetId, setTargetId] = useState(() => String(normal?.id ?? targets[0]?.id ?? ''))
   const target = targets.find((roomType) => String(roomType.id) === targetId)
 
   return (
-    <CModal
-      visible
-      alignment="center"
-      scrollable
-      backdrop={isLoading ? 'static' : true}
-      keyboard={!isLoading}
-      onClose={() => { if (!isLoading) onClose() }}
-      aria-labelledby="room-type-merge-title"
-    >
-      <CModalHeader onClose={isLoading ? undefined : onClose}>
-        <CModalTitle id="room-type-merge-title">Mover salas e disciplinas</CModalTitle>
-      </CModalHeader>
-      <CModalBody>
-        <p>
-          As salas e disciplinas ativas do tipo «{source.name}» passam para o tipo escolhido e o tipo
-          «{source.name}» é removido.
-        </p>
-        <CFormSelect
-          id="room-type-merge-target"
-          label="Mover para o tipo de sala"
-          value={targetId}
-          onChange={(event) => setTargetId(event.target.value)}
-          disabled={isLoading || targets.length === 0}
-        >
-          {targets.map((roomType) => (
-            <option key={roomType.id} value={String(roomType.id)}>{roomType.name}</option>
-          ))}
-        </CFormSelect>
-        {error && <div className="mt-3"><FeedbackBanner tone="danger">{error}</FeedbackBanner></div>}
-      </CModalBody>
-      <CModalFooter>
-        <CButton type="button" color="secondary" variant="outline" onClick={onClose} disabled={isLoading}>
-          {TXT.CANCEL}
+    <section aria-labelledby={titleId}>
+      <h4 id={titleId} className="h6 mb-3">Mover salas e disciplinas</h4>
+      <p>
+        As salas e disciplinas ativas do tipo «{source.name}» passam para o tipo escolhido e o tipo
+        «{source.name}» é removido.
+      </p>
+      <CFormSelect
+        id={selectId}
+        label="Mover para o tipo de sala"
+        value={targetId}
+        onChange={(event) => setTargetId(event.target.value)}
+        disabled={isLoading || targets.length === 0}
+      >
+        {targets.map((roomType) => (
+          <option key={roomType.id} value={String(roomType.id)}>{roomType.name}</option>
+        ))}
+      </CFormSelect>
+      {error && <div className="mt-3"><FeedbackBanner tone="danger">{error}</FeedbackBanner></div>}
+      <div className="d-flex justify-content-end gap-2 mt-4">
+        <CButton type="button" color="secondary" variant="outline" onClick={onBack} disabled={isLoading}>
+          Voltar
         </CButton>
         <CButton
           type="button"
@@ -170,10 +182,10 @@ const MergeRoomTypeModal = ({ source, roomTypes, error, isLoading, onClose, onCo
           onClick={() => onConfirm(Number(targetId))}
           disabled={isLoading || !target}
         >
-          {isLoading ? 'A mover…' : 'Mover salas e disciplinas'}
+          {isLoading ? <><CSpinner size="sm" className="me-1" />A mover…</> : 'Mover salas e disciplinas'}
         </CButton>
-      </CModalFooter>
-    </CModal>
+      </div>
+    </section>
   )
 }
 
@@ -182,6 +194,7 @@ const MergeRoomTypeModal = ({ source, roomTypes, error, isLoading, onClose, onCo
  * tipos da escola e cria, renomeia, move ou remove. O tipo Normal é fixo.
  */
 const RoomTypesModal = ({ onClose, embedded = false }) => {
+  const titleId = useId()
   const { data: roomTypes = [], isLoading, isError, error, refetch } = useRoomTypes()
   const createMutation = useCreateRoomType()
   const updateMutation = useUpdateRoomType()
@@ -197,6 +210,7 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
   const [listError, setListError] = useState('')
   const nameInputRef = useRef(null)
   const isSaving = createMutation.isPending || updateMutation.isPending
+  const isBusy = isSaving || deleteMutation.isPending || mergeMutation.isPending
 
   const resetForm = () => {
     setEditing(null)
@@ -238,7 +252,19 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
     }
   }
 
+  const startRemove = (roomType) => {
+    setMerging(null)
+    setMergeError('')
+    setRemoving(roomType)
+  }
+
+  const closeRemove = () => {
+    if (deleteMutation.isPending) return
+    setRemoving(null)
+  }
+
   const handleRemoveConfirm = async () => {
+    if (!removing) return
     const attempt = attemptScope.capture()
     setListError('')
     try {
@@ -254,6 +280,7 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
   }
 
   const startMerge = (roomType) => {
+    setRemoving(null)
     setMergeError('')
     setMerging(roomType)
   }
@@ -302,12 +329,35 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
         roomTypes={roomTypes}
         onEdit={startEdit}
         onMerge={startMerge}
-        onRemove={setRemoving}
+        onRemove={startRemove}
       />
     )
   }
 
-  const body = <>
+  let body
+  if (removing) {
+    body = (
+      <RemoveRoomTypePanel
+        roomType={removing}
+        isLoading={deleteMutation.isPending}
+        onBack={closeRemove}
+        onConfirm={handleRemoveConfirm}
+      />
+    )
+  } else if (merging) {
+    body = (
+      <MergeRoomTypePanel
+        source={merging}
+        roomTypes={roomTypes}
+        error={mergeError}
+        isLoading={mergeMutation.isPending}
+        onBack={closeMerge}
+        onConfirm={handleMergeConfirm}
+      />
+    )
+  } else {
+    body = (
+      <>
         <CForm onSubmit={handleSubmit} className="mb-4">
           <CFormInput
             id="room-type-name"
@@ -340,44 +390,38 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
 
         {listError && <div className="mb-3"><FeedbackBanner tone="danger">{listError}</FeedbackBanner></div>}
         {content}
-      <ConfirmationModal
-        visible={removing !== null}
-        onClose={() => setRemoving(null)}
-        onConfirm={handleRemoveConfirm}
-        confirmText={TXT.REMOVE}
-        pendingText="A remover…"
-        message={`Remover o tipo ${removing?.name ?? ''}? Se uma sala ou disciplina ativa o usar, a remoção fica bloqueada.`}
-        isLoading={deleteMutation.isPending}
-      />
-      {merging && (
-        <MergeRoomTypeModal
-          source={merging}
-          roomTypes={roomTypes}
-          error={mergeError}
-          isLoading={mergeMutation.isPending}
-          onClose={closeMerge}
-          onConfirm={handleMergeConfirm}
-        />
-      )}
-    </>
+      </>
+    )
+  }
 
-  if (embedded) return <section
-    aria-labelledby={onClose ? 'room-types-title' : undefined}
-    aria-label={onClose ? undefined : 'Tipos de sala'}
-  >
-    {onClose && (
-      <div className="d-flex align-items-center justify-content-between gap-3 mb-3">
-        <h3 id="room-types-title" className="h5 mb-0">Tipos de sala</h3>
-        <CButton type="button" color="secondary" variant="outline" disabled={isSaving || deleteMutation.isPending || mergeMutation.isPending} onClick={onClose}>Voltar à sala</CButton>
-      </div>
-    )}
-    {body}
-  </section>
+  if (embedded) return (
+    <section
+      aria-labelledby={onClose ? titleId : undefined}
+      aria-label={onClose ? undefined : 'Tipos de sala'}
+    >
+      {onClose && (
+        <div className="d-flex align-items-center justify-content-between gap-3 mb-3">
+          <h3 id={titleId} className="h5 mb-0">Tipos de sala</h3>
+          <CButton type="button" color="secondary" variant="outline" disabled={isBusy} onClick={onClose}>Voltar à sala</CButton>
+        </div>
+      )}
+      {body}
+    </section>
+  )
 
   return (
-    <CModal visible alignment="center" scrollable size="lg" onClose={onClose} aria-labelledby="room-types-title">
-      <CModalHeader onClose={onClose}>
-        <CModalTitle id="room-types-title">Tipos de sala</CModalTitle>
+    <CModal
+      visible
+      alignment="center"
+      scrollable
+      size="lg"
+      backdrop={isBusy ? 'static' : true}
+      keyboard={!isBusy}
+      onClose={() => { if (!isBusy) onClose?.() }}
+      aria-labelledby={titleId}
+    >
+      <CModalHeader closeButton={!isBusy}>
+        <CModalTitle id={titleId}>Tipos de sala</CModalTitle>
       </CModalHeader>
       <CModalBody>{body}</CModalBody>
     </CModal>

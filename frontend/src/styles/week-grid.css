@@ -1,4 +1,4 @@
-.week-grid-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; outline: none; }
+.week-grid-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; outline: none; }
 .week-grid-scroll:focus-visible { outline: 3px solid var(--color-focus-ring); outline-offset: -3px; }
 .week-grid { width: max(100%, var(--week-grid-min-width)); table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 .week-grid th, .week-grid td { border-color: var(--cronos-border); }
@@ -7,7 +7,7 @@
 .week-grid__time { position: sticky; left: 0; z-index: 2; width: 76px; min-width: 76px; padding: 6px; background: var(--cronos-surface-muted); color: var(--cronos-ink-muted); font-size: .75rem; text-align: center; white-space: nowrap; }
 .week-grid__cell { min-width: 132px; padding: 6px; vertical-align: top; background: var(--cronos-bg); }
 .week-grid__empty { color: var(--cronos-ink-muted); font-size: .75rem; text-align: center; }
-.week-grid__card { min-height: 52px; padding: 6px 8px; border-left: 3px solid var(--slot-color, var(--cronos-border-strong)); border-radius: 4px; background: color-mix(in srgb, var(--slot-color, var(--cronos-surface-muted)) 15%, transparent); color: var(--cronos-ink); font-size: .78rem; }
+.week-grid__card { min-height: 52px; padding: 6px 8px; border: 1px solid var(--state-border, color-mix(in srgb, var(--slot-color, var(--cronos-border-strong)) 35%, transparent)); border-radius: 4px; background: var(--state-bg, color-mix(in srgb, var(--slot-color, var(--cronos-surface-muted)) 15%, transparent)); color: var(--cronos-ink); font-size: .78rem; }
 .week-grid__card.is-muted { opacity: .55; filter: grayscale(.5); }
 .week-grid__card.is-revoked { opacity: .45; filter: grayscale(.6); }
 .week-grid__card.is-draft { border-style: dashed; border-width: 2px; border-color: var(--cronos-ink-muted); }
@@ -18,7 +18,7 @@
 .week-grid__action { flex: 0 0 auto; color: var(--cronos-ink); font-size: .68rem; font-weight: 700; }
 .week-grid__action--completed { color: var(--color-state-given, #2e7d32); }
 .week-grid__time-end { display: block; color: var(--cronos-ink-muted); font-weight: 400; }
-.week-grid__transition-notice { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--cronos-border-strong); background: var(--cronos-surface-muted); color: var(--cronos-ink); font-size: .78rem; }
+.week-grid__transition-notice { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--cronos-border-strong); border-radius: 4px; background: var(--cronos-surface-muted); color: var(--cronos-ink); font-size: .78rem; }
 .week-grid__version-badge { margin-top: 4px; font-size: .6rem; font-weight: 600; }
 .week-grid__button { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
 .week-grid__button:disabled { cursor: default; }
@@ -57,12 +57,12 @@
 }
 .week-grid__cell--roles { background: var(--cronos-surface-muted); }
 .week-grid__roles { display: grid; gap: 4px; margin-top: 4px; }
-.week-grid__role { padding: 4px 6px; border: 1px dashed var(--cronos-border-strong); border-left-style: double; border-left-width: 4px; border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); font-size: .74rem; line-height: 1.2; }
-.week-grid__role-kind { display: block; font-size: .64rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.week-grid__role { padding: 4px 6px; border: 1px dashed var(--cronos-border-strong); border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); font-size: .74rem; line-height: 1.2; }
+.week-grid__role-kind { display: block; font-size: .68rem; font-weight: 700; }
 .week-grid__role-name { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__role-time { display: block; color: var(--cronos-ink-muted); font-size: .68rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .week-grid__groups { display: grid; gap: 4px; }
 .week-grid__button + .week-grid__groups { margin-top: 4px; }
-.week-grid__card.week-grid__card--group { border: 1px solid var(--cronos-border-strong); border-left: 4px double var(--cronos-ink-muted); background: var(--cronos-surface); }
+.week-grid__card.week-grid__card--group { border: 1px solid var(--cronos-border-strong); background: var(--cronos-surface); }
 /* Two cards share the hour: each takes only its own height. */
 .week-grid--fit-viewport .week-grid__cell--groups .week-grid__card { height: auto; min-height: 0; }

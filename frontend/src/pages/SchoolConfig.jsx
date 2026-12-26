@@ -41,7 +41,7 @@ const SchoolConfig = () => {
 
   return (
     <div>
-      <PageHeader title={organization.name} />
+      <PageHeader title="Configuração" context={organization?.name} />
       <CTabs activeItemKey={activeTab} onChange={setActiveTab}>
         <CTabList variant="tabs" className="mb-4">
           {TAB_DEFINITIONS.map((tab) => (

@@ -332,7 +332,7 @@ test.describe('Joint lessons — shared modules', () => {
     await page.getByRole('button', { name: 'Turma', exact: true }).click()
     await page.getByLabel('Turma', { exact: true }).selectOption({ label: classB.name })
     const grid = page.getByRole('table', { name: 'Grelha semanal de horários', exact: true })
-    const deficitCell = grid.locator(`td[title*="Modulo: ${moduleName}"]:not([title*="${classA.name}"])`)
+    const deficitCell = grid.locator(`td[title*="Módulo: ${moduleName}"]:not([title*="${classA.name}"])`)
     await expect(deficitCell.first()).toBeVisible({ timeout: 30_000 })
     const deficitTitle = await deficitCell.first().getAttribute('title')
     expect(deficitTitle).toContain(classB.name)
@@ -342,7 +342,7 @@ test.describe('Joint lessons — shared modules', () => {
 
     // Class A never receives class B's deficit lesson.
     await page.getByLabel('Turma', { exact: true }).selectOption({ label: classA.name })
-    await expect(grid.locator(`td[title*="Modulo: ${moduleName}"]:not([title*="${classB.name}"])`)).toHaveCount(0)
+    await expect(grid.locator(`td[title*="Módulo: ${moduleName}"]:not([title*="${classB.name}"])`)).toHaveCount(0)
     const rowsA = await apiRequest(page, 'GET', `/schedule/week?class_id=${classA.id}&week_start=${deficitWeek}`)
     expect(rowsA.filter((row) => (
       isClassOnly(row) && rowModuleIds(row).some((moduleId) => missedModuleIds.has(moduleId))

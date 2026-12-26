@@ -140,17 +140,6 @@
   text-align: left;
 }
 
-.failure-state__icon {
-  display: grid;
-  width: 3rem;
-  height: 3rem;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--rs-deep-light);
-  color: var(--rs-deep);
-  font-weight: 700;
-}
-
 .failure-state h1 { margin: 0; font: 700 1.5rem var(--font-display); }
 .failure-state p { max-width: 34rem; margin: 0; color: var(--brand-600); line-height: 1.6; }
 .failure-state__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; margin-top: 0.75rem; }
@@ -168,19 +157,6 @@
    PREMIUM DESIGN UTILITIES
    =========================== */
 
-.zen-reveal {
-  opacity: 0;
-  transform: translateY(30px);
-  animation: zenReveal 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
-}
-
-@keyframes zenReveal {
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .text-display {
   font-family: var(--font-display);
   line-height: 1.1;
@@ -194,11 +170,6 @@
   border-radius: 12px;
   box-shadow: 0 4px 20px var(--color-shadow-soft);
   overflow: hidden;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.zen-card:hover {
-  box-shadow: 0 8px 30px var(--color-shadow-strong);
 }
 
 .zen-card-header {
@@ -227,36 +198,37 @@
 /* Operational States (WeekGrid & Lists) */
 .zen-state-card {
   padding: 6px 8px;
+  border: 1px solid var(--state-border, transparent);
   border-radius: 4px;
+  background-color: var(--state-bg, transparent);
   font-size: 0.78rem;
   min-height: 60px;
-  border-left: 3px solid transparent;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .zen-state-given {
-  background-color: var(--color-state-given-bg);
-  border-left-color: var(--color-state-given);
+  --state-bg: var(--color-state-given-bg);
+  --state-border: color-mix(in srgb, var(--color-state-given) 38%, transparent);
 }
 
 .zen-state-gap {
-  background-color: var(--color-state-gap-bg);
-  border-left-color: var(--color-state-gap);
+  --state-bg: var(--color-state-gap-bg);
+  --state-border: color-mix(in srgb, var(--color-state-gap) 38%, transparent);
 }
 
 .zen-state-substituted {
-  background-color: var(--color-state-substituted-bg);
-  border-left-color: var(--color-state-substituted);
+  --state-bg: var(--color-state-substituted-bg);
+  --state-border: color-mix(in srgb, var(--color-state-substituted) 45%, transparent);
 }
 
 .zen-state-open {
-  background-color: var(--color-state-open-bg);
-  border-left-color: var(--color-state-open);
+  --state-bg: var(--color-state-open-bg);
+  --state-border: color-mix(in srgb, var(--color-state-open) 35%, transparent);
 }
 
 .zen-state-planned {
-  background-color: var(--color-bg-muted);
-  border-left-color: var(--color-border-strong);
+  --state-bg: var(--color-bg-muted);
+  --state-border: var(--color-border-strong);
 }
 
 /* ===========================
@@ -273,9 +245,7 @@
   font-family: var(--font-body);
   font-weight: 600;
   font-size: 0.88rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  transition: all 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
   border: 1px solid transparent;
   cursor: pointer;
   text-decoration: none;
@@ -341,9 +311,7 @@
 .zen-table thead th {
   font-family: var(--font-body);
   font-weight: 700;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.15em;
+  font-size: 0.78rem;
   color: var(--brand-600);
   padding: 16px 20px;
   border-bottom: 1px solid var(--brand-100);
@@ -351,7 +319,7 @@
 }
 
 .zen-table tbody tr {
-  transition: background-color 0.3s ease;
+  transition: background-color 0.2s ease;
 }
 
 .zen-table tbody tr:hover {
@@ -360,6 +328,10 @@
 
 .zen-table-row-interactive {
   cursor: pointer;
+}
+
+.zen-table tbody tr.zen-table-row-interactive:hover {
+  background-color: var(--cronos-surface-muted);
 }
 
 .zen-table-row-interactive:focus-visible,
@@ -441,6 +413,13 @@
 }
 
 .zen-table-action-trigger {
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+
+.zen-table tbody tr:hover .zen-table-action-trigger,
+.zen-table-action-trigger:hover,
+.zen-table-action-trigger:focus-visible {
   opacity: 1;
 }
 
@@ -730,11 +709,6 @@ textarea {
   border-radius: 12px;
   border: 1px solid var(--rs-card-border);
   box-shadow: 0 1px 3px var(--rs-card-shadow);
-  transition: box-shadow 0.2s ease;
-}
-
-.card:hover {
-  box-shadow: 0 4px 12px var(--rs-card-shadow-hover);
 }
 
 .card-header {
@@ -754,9 +728,7 @@ textarea {
   border-bottom-color: var(--rs-light-border);
   color: var(--rs-table-header-text);
   font-weight: 600;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: 0.84rem;
 }
 
 .table > tbody > tr:hover {

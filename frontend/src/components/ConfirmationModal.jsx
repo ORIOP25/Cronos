@@ -45,7 +45,9 @@ const ConfirmationModal = ({
     >
       <CModalHeader>
         <CModalTitle id={titleId} className="d-flex align-items-center gap-2">
-          <CIcon icon={cilWarning} className="text-warning" aria-hidden="true" />
+          {(variant === 'danger' || variant === 'warning') && (
+            <CIcon icon={cilWarning} className="text-warning" aria-hidden="true" />
+          )}
           {title}
         </CModalTitle>
       </CModalHeader>
@@ -53,11 +55,9 @@ const ConfirmationModal = ({
         <div className="confirmation-modal__message">
           {message}
         </div>
-        {isLoading && (
+        {isLoading && isSlowRequest && (
           <p className="small text-muted mb-0 mt-2" role="status" aria-live="polite">
-            {isSlowRequest
-              ? 'A operação continua. Aguarde, por favor.'
-              : 'Aguarde, por favor…'}
+            A operação continua. Aguarde, por favor.
           </p>
         )}
       </CModalBody>

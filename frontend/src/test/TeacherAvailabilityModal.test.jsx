@@ -459,7 +459,7 @@ describe('TeacherAvailabilityModal', () => {
       fireEvent.change(screen.getByLabelText('Almoço de Terça'), { target: { value: '12:30' } })
       fireEvent.click(alternation)
 
-      expect(screen.getByText(/0 blocos alterados/i)).toBeInTheDocument()
+      expect(screen.queryByText(/blocos? alterados?/i)).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeDisabled()
 
       fireEvent.click(alternation)

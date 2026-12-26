@@ -141,11 +141,77 @@ describe('RoomTypesModal', () => {
     await screen.findByRole('table')
 
     fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: /Mover salas e disciplinas para/ }))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const mergePanel = await screen.findByRole('region', { name: 'Mover salas e disciplinas' })
+    fireEvent.click(within(mergePanel).getByRole('button', { name: 'Mover salas e disciplinas' }))
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 11 }))
     expect(screen.getByRole('button', { name: 'Voltar à sala' })).toBeDisabled()
+  })
+
+  it('confirms removal inline without stacking a second dialog in modal mode', async () => {
+    renderModal()
+    await screen.findByRole('table')
+
+    const dialog = screen.getByRole('dialog')
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(dialog.getAttribute('aria-labelledby')).not.toBe('room-types-title')
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: 'Remover Oficina' }))
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(document.querySelectorAll('.modal.show')).toHaveLength(1)
+    expect(within(dialog).getByText(/Remover o tipo Oficina\?/)).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Voltar' }))
+    expect(await screen.findByRole('table')).toBeInTheDocument()
+    expect(apiClient.delete).not.toHaveBeenCalled()
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: 'Remover Oficina' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remover', exact: true }))
+
+    await waitFor(() => expect(apiClient.delete).toHaveBeenCalledWith('/room-types/24'))
+  })
+
+  it('runs merge inline without stacking a second dialog in modal mode', async () => {
+    apiClient.post.mockResolvedValue({
+      target: { ...NORMAL, room_count: 4, subject_count: 2 },
+      moved_rooms: 1,
+      moved_subjects: 0,
+      remove_effect: 'hard_delete',
+    })
+    renderModal()
+    await screen.findByRole('table')
+
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: /Mover salas e disciplinas para/ }))
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(document.querySelectorAll('.modal.show')).toHaveLength(1)
+    expect(within(dialog).getByLabelText('Mover para o tipo de sala')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Voltar' }))
+    expect(await screen.findByRole('table')).toBeInTheDocument()
+    expect(apiClient.post).not.toHaveBeenCalled()
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: /Mover salas e disciplinas para/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 11 }))
+  })
+
+  it('hides the modal header close button while a merge is pending', async () => {
+    apiClient.post.mockReturnValue(new Promise(() => {}))
+    renderModal()
+    await screen.findByRole('table')
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).not.toBeNull()
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: /Mover salas e disciplinas para/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    await waitFor(() => expect(dialog.querySelector('.btn-close')).toBeNull())
   })
 
   it('manages existing types inside the room form and returns without losing the room draft', async () => {

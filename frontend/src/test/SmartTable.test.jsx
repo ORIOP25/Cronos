@@ -185,4 +185,35 @@ describe('SmartTable', () => {
     expect(onRowClick).toHaveBeenCalledTimes(2)
     expect(onRowClick).toHaveBeenLastCalledWith(row)
   })
+
+  it('supports emptyTitle and emptyDescription when there are no rows', () => {
+    render(
+      <SmartTable
+        columns={[{ key: 'name', label: 'Nome' }]}
+        data={[]}
+        emptyTitle="Ainda sem salas."
+        emptyDescription="Crie a primeira sala para organizar os horários."
+      />,
+    )
+    expect(screen.getByText('Ainda sem salas.')).toBeInTheDocument()
+    expect(screen.getByText('Crie a primeira sala para organizar os horários.')).toBeInTheDocument()
+  })
+
+  it('drops zen-reveal and keeps a navigation cue on clickable rows even when actions are shown', () => {
+    const { container } = render(
+      <SmartTable
+        columns={[{ key: 'name', label: 'Nome' }]}
+        data={[{ id: 3, name: 'Curso A' }]}
+        actions
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onRowClick={vi.fn()}
+        getRowLabel={(item) => `Abrir ${item.name}`}
+      />,
+    )
+    expect(container.querySelector('.zen-reveal')).toBeNull()
+    const row = screen.getByRole('row', { name: 'Abrir Curso A' })
+    expect(row).toHaveClass('zen-table-row-interactive')
+    expect(row.querySelector('.zen-table-row-chevron')).toBeInTheDocument()
+  })
 })

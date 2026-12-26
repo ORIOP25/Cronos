@@ -148,7 +148,7 @@ describe('MyAvailability', () => {
     fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
 
     expect(await within(toastHost()).findByText('Disponibilidade guardada.')).toBeInTheDocument()
-    expect(screen.getByText(/0 blocos alterados/i)).toBeInTheDocument()
+    expect(screen.queryByText(/blocos? alterados?/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /guardar disponibilidade/i })).toBeDisabled()
   })
 
@@ -174,7 +174,7 @@ describe('MyAvailability', () => {
     fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
 
     expect(await within(toastHost()).findByText('Disponibilidade guardada.')).toBeInTheDocument()
-    expect(screen.getByText(/0 blocos alterados/i)).toBeInTheDocument()
+    expect(screen.queryByText(/blocos? alterados?/i)).not.toBeInTheDocument()
   })
 
   it('keeps the draft and a retry available when saving fails', async () => {
