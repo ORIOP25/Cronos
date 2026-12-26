@@ -1,6 +1,6 @@
 ---
 name: cronos-frontend-designer
-description: Cronos visual design skill. Use when editing CSS, design tokens, page layouts, visual branding, or the marketing site styles.
+description: Cronos visual design skill. Use when building, restyling, reviewing, or cleaning up any screen, component, form, table, chart, or UI copy, when editing CSS or design tokens, or when asked to "deslop" a screen.
 ---
 
 # Cronos Frontend Designer
@@ -15,6 +15,7 @@ Load `cronos-base`, `ponytail`, and `cronos-frontend` first.
 
 ## Rules
 
+- Apply the [UI Rules](ui-rules.md) to every screen that you add or change. Fix an old violation when you touch its screen; do not start an unrelated sweep.
 - Read the [Design System](../../../documentation/06_frontend_ux/DESIGN_SYSTEM.md) and inspect a comparable screen before styling. Prefer established web-app patterns adapted to Cronos.
 - Preserve the warm neutral surfaces, brown structure and amber accents. Resolve current colors through the canonical tokens, not historical hex values.
 - Use the display font for page titles and the body font for controls. Preserve the existing component typography for section and modal headings.
@@ -36,6 +37,7 @@ Load `cronos-base`, `ponytail`, and `cronos-frontend` first.
 ## Done when
 
 - `npm run verify:checks` passes in `frontend/`.
+- The rendered screen passes every section of the [UI Rules](ui-rules.md).
 - The local stack is rebuilt from the worktree that holds the change, and the changed screens are checked in the browser.
   See [Local stack in a worktree](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#local-stack-in-a-worktree).
 - The [Design System](../../../documentation/06_frontend_ux/DESIGN_SYSTEM.md) reflects any new token or pattern.

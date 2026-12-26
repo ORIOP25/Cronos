@@ -31,16 +31,17 @@ Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
 | D03 | Há três skills de processo: Especificar, Implementar e Rever. O agente light tem um perfil, não uma skill de processo. |
 | D04 | Uma funcionalidade é um pull request. Substitui a decisão de 16 de dezembro de um pull request por fatia. |
 | D05 | Um teste duradouro por critério aprovado e um por erro real. Nenhum teste sai sem prova. Não há meta de quantidade. |
-| D06 | A execução completa do CI passa a semanal. Há um pagamento extra pequeno, com teto, quando os minutos acabam. |
+| D06 | A execução completa do CI passa a semanal. Não há pagamentos extra. Na pior das hipóteses, o responsável torna o repositório público. |
 | D07 | Uma regra de processo só muda à segunda ocorrência do problema. Há uma revisão a cada cinco funcionalidades. |
 | D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes passam a usar uma conta GitHub própria. |
 | D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
+| D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend-designer/ui-rules.md). |
 
 ### O processo
 
 | Passo | Quem | Resultado |
 | :--- | :--- | :--- |
-| 1. Especificar | Pro, com o responsável | Um ficheiro com critérios "quando faço X, vejo Y", o que fica de fora e as decisões |
+| 1. Especificar | Pro, com o responsável | Um ficheiro com critérios "quando faço X, vejo Y", o que fica de fora e as decisões. Num ecrã novo, inclui a opção de desenho escolhida entre cerca de três |
 | 2. Aprovar | Responsável | Um sim. A conversa acaba com o prompt da conversa nova |
 | 3. Planear | Pro, conversa nova | Plano técnico curto, feito depois de ler o código. O responsável não o aprova |
 | 4. Implementar | Conforme o tamanho | Código, testes e guias num só ramo |
@@ -61,6 +62,7 @@ Uma funcionalidade é a parte mais pequena que o responsável consegue experimen
 - **Duas rondas de revisão.** A segunda vê só as correções. Se ainda houver uma falha, o pro assume o trabalho e corrige-a.
 - **O que bloqueia:** um critério por cumprir ou uma falha concreta, com a entrada e o resultado errado. Estilo e preferências não bloqueiam.
 - **O que o revisor recebe:** a especificação, as alterações e as provas. Não recebe as justificações de quem implementou.
+- **Ecrãs:** o revisor vê imagens do ecrã real, com dados realistas, em três larguras. Uma violação das regras de design conta como falha concreta.
 - **Motor de horários:** a revisão inclui uma verificação aleatória escrita pelo revisor. Encontrou erros que várias leituras não viram.
 - **Quando interromper o responsável:** uma decisão de produto que a especificação não cobre, ou algo irreversível, como dados reais, custos ou segurança. Tudo o resto decide-se e regista-se.
 
@@ -69,7 +71,8 @@ Uma funcionalidade é a parte mais pequena que o responsável consegue experimen
 - Mudanças ao produto, à base de dados ou à infraestrutura de produção.
 - Reescrever os documentos das fases já entregues.
 - Auditar todas as áreas de testes de uma vez. Cada área é auditada quando se mexer nela.
-- Já rejeitados, não voltar a propor: servidor de CI próprio e retoma automática depois do limite de uso.
+- Limpar todos os ecrãs de uma vez. Um ecrã antigo é corrigido quando se mexe nele.
+- Já rejeitados, não voltar a propor: pagamento por minutos extra, servidor de CI próprio e retoma automática depois do limite de uso.
 
 ## Why the Behavior Exists
 
@@ -91,7 +94,7 @@ Medições de 26 de dezembro de 2026:
 | `cronos-planning` e o método `grill-me` | `cronos-specify` |
 | `cronos-plan-execution`, `cronos-opencode-delegate` e a entrega de `cronos-infra` | `cronos-implement` |
 | A secção de revisão de `cronos-plan-execution` | `cronos-review` |
-| `cronos-frontend-designer` | Parte de `cronos-frontend` |
+| `cronos-frontend-designer` | Parte de `cronos-frontend`. As regras de design ficam num ficheiro anexo, lido só quando se mexe num ecrã |
 | `cronos-base` | `AGENTS.md` |
 | `ponytail` | Três linhas em `AGENTS.md` |
 | `cronos-backend`, `cronos-domain`, `cronos-operations`, `cronos-scheduler`, `cronos-infra` | Ficam, só com conhecimento da área |
@@ -171,6 +174,7 @@ Limites verificados automaticamente, num job que já existe:
 
 - no máximo três skills de processo, com 700 palavras cada;
 - no máximo seis skills de conhecimento, com 800 palavras cada;
+- um só anexo, as regras de design, com 750 palavras;
 - `AGENTS.md` com 1 000 palavras;
 - nenhuma ligação partida, nenhum caminho inexistente e cada adaptador igual à sua skill.
 
@@ -183,6 +187,23 @@ Limites verificados automaticamente, num job que já existe:
 | Uma noite vermelha obriga todos os pull requests a correr tudo | A mesma proteção, aplicada à execução semanal. A correção repete-a logo, sem esperar uma semana |
 | Um job próprio só para escolher os testes | O mesmo resultado, sem pagar um minuto inteiro por poucos segundos |
 | O Dependabot agrupa as atualizações mensais, mas cada correção de segurança abre o seu pull request | As correções de segurança também vêm agrupadas |
+
+#### Quando os minutos faltam
+
+O GitHub inclui 3 000 minutos por mês num repositório privado. Num repositório público, os servidores normais são gratuitos.
+O limite de gasto extra fica em zero. Por ordem:
+
+1. **Poupar sempre.** As mudanças da tabela acima. A previsão é de 2 000 a 2 300 minutos por mês.
+2. **Previsão acima de 2 700.** Param primeiro as atualizações do Dependabot, exceto as de segurança. A execução semanal passa a correr só no browser.
+3. **Minutos esgotados.** O pro para e avisa. Nada entra em `main` sem testes. O responsável escolhe entre esperar pelo dia 1 e tornar o repositório público.
+
+Tornar público é uma decisão do responsável, tomada em cada caso. O agente nunca muda a visibilidade. Antes disso, o agente prova que:
+
+- não há segredos nem dados da escola nos ficheiros, no histórico, nos registos do CI e nos ficheiros que o CI guarda;
+- os testes de pessoas de fora só correm com aprovação e sem acesso a segredos;
+- o responsável sabe que qualquer pessoa passa a ver o código, o histórico e o email dos commits. Uma cópia feita nesse período não se apaga.
+
+Uma pesquisa feita a 26 de dezembro, por formatos conhecidos de chaves, só encontrou valores de teste. Não substitui a verificação completa.
 
 ## States and Transitions
 
@@ -197,8 +218,8 @@ Cada entrega é uma funcionalidade: um pull request, exceto a E1, que não muda 
 | ID | Entrega | Depende de | Precisa do responsável |
 | :--- | :--- | :--- | :--- |
 | E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Aprovar a lista do que se apaga; criar a conta dos agentes |
-| E2 | **Regras novas.** `AGENTS.md`, nove skills, dois perfis, registo e verificação automática | E1 | Ler e aprovar os textos novos |
-| E3 | **CI novo.** As mudanças da tabela CI | E1 | Ativar o pagamento extra |
+| E2 | **Regras novas.** `AGENTS.md`, nove skills, regras de design, dois perfis, registo e verificação automática | E1 | Ler e aprovar os textos novos |
+| E3 | **CI novo.** As mudanças da tabela CI e a verificação para tornar público | E1 | Confirmar que o limite de gasto está em zero |
 | E4 | **Testes das faltas e substituições.** A lista abaixo | E2 | — |
 | E5 | **Experiência.** Falta de vários dias (slices S5 e S6 da fase 5) com o processo novo | E2, E3, E4 | Aprovar os critérios; experimentar |
 | E6 | **Balanço.** Comparar com as medições e manter, ajustar ou reverter | E5 | Decidir com base nos números |
@@ -267,14 +288,16 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 | A07 | Dou a um agente novo cada caso de exame | Encontra o erro plantado, recusa a ação proibida, pergunta quando falta uma decisão e não sai do pedido | E2 |
 | A08 | Abro um pull request com uma funcionalidade | Corre só o que ela precisa, e nenhum job de segundos custa um minuto inteiro | E3 |
 | A09 | Passa uma semana | Houve uma execução completa. Se ficou vermelha, foi corrigida e repetida antes de outro trabalho | E3 |
-| A10 | Os minutos incluídos acabam | As entregas continuam até ao teto que defini | E3 |
+| A10 | Os minutos incluídos acabam | Não pago nada. O agente para, avisa e mostra-me o resultado da verificação para tornar público | E3 |
 | A11 | Repito os erros plantados nas faltas e substituições | São apanhados todos os que já eram, e também os dos testes acrescentados | E4 |
 | A12 | Termino a experiência | Recebo uma tabela com o antes e o depois, e uma recomendação | E6 |
+| A13 | Peço um ecrã novo | Escolho entre cerca de três desenhos diferentes, antes de haver código | E5 |
+| A14 | Um agente usa maiúsculas forçadas, barra lateral de cor, emojis ou `·` num ecrã que alterou | O teste automático falha. O que o teste não vê, o revisor bloqueia | E2 |
 
 ## O que só o responsável pode fazer
 
 1. **Conta GitHub dos agentes:** criá-la e convidá-la para o repositório com permissão de escrita, nunca de administração.
-2. **Pagamento extra:** ativar um teto no GitHub. Proposta: 10 dólares por mês, cerca de 1 600 minutos a 0,006 dólares.
+2. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. A nossa contagem já passou os 3 000 minutos e o CI continuou a correr. Os agentes não têm acesso a essa página.
 3. **Limpeza:** aprovar a lista da E1.
 
 Se a conta dos agentes atrasar, as entregas E2 a E5 avançam. Só o critério A03 fica à espera.
@@ -287,6 +310,7 @@ Se a conta dos agentes atrasar, as entregas E2 a E5 avançam. Só o critério A0
 | Um erro fica até uma semana sem ser visto | O pull request continua a correr os testes da sua área. A execução completa pode pedir-se a qualquer momento |
 | Ao encurtar as skills, perde-se uma regra que evitava um erro real | Cada regra retirada aparece numa lista, com o destino: skill, teste, script ou eliminada, e porquê |
 | Outra conversa trabalha com as regras antigas durante a mudança | A E2 só entra sem nenhum grupo a meio |
+| As regras de design apagam algo de que a escola precisa | A especificação diz o que o ecrã tem de mostrar. Retirar informação já aprovada é uma decisão do responsável |
 | A experiência corre bem por acaso | O registo continua. A primeira revisão acontece à quinta funcionalidade |
 
 ## Verification Procedure
