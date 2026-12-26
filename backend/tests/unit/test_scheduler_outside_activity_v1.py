@@ -52,6 +52,7 @@ from app.scheduler.domain.serialization import (
     snapshot_from_dict,
     snapshot_to_dict,
 )
+from app.scheduler.domain.substitution import RoomFact
 from app.scheduler.domain.travel import class_may_attend
 from app.scheduler.infrastructure.annual_model import plan_annual_quotas
 from app.scheduler.infrastructure.class_day_compaction import compact_class_days
@@ -63,7 +64,7 @@ from app.scheduler.infrastructure.constructive import (
     _select_period,
     construct_schedule,
 )
-from app.scheduler.infrastructure.occurrences import _RoomFact, _substitute_room
+from app.scheduler.infrastructure.occurrences import _substitute_room
 from app.scheduler.infrastructure.placement_model import solve_placement
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.room_assignment import assign_rooms_by_period
@@ -462,7 +463,7 @@ def _substitute_context(room_type_id, **changes):
         "has_buildings": True,
         "class_building_ids": {10: 1},
         "class_building_days": (),
-        "rooms": (_RoomFact(PLACE_ROOM, room_type_id, 5, 0, PLACE, False),),
+        "rooms": (RoomFact(PLACE_ROOM, room_type_id, 5, 0, PLACE, False),),
         "class_home_rooms": {},
         "normal_room_types": frozenset(),
         "room_rules": (),

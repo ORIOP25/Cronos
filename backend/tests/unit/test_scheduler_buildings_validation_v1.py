@@ -40,12 +40,12 @@ from app.scheduler.domain.serialization import (
     snapshot_from_dict,
     snapshot_to_dict,
 )
-from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
-from app.scheduler.infrastructure.occurrences import (
-    _role_meeting_exclusions,
-    _SubstituteWeekContext,
-    _WeekGridBlock,
+from app.scheduler.domain.substitution import (
+    SubstituteWeekFacts,
+    WeekGridBlock,
 )
+from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
+from app.scheduler.infrastructure.occurrences import _role_meeting_exclusions
 
 TZ = "Europe/Lisbon"
 ORIGIN = date(2026, 9, 21)  # Monday
@@ -892,7 +892,7 @@ def test_availability_capacity_keeps_the_neutral_building_at_a_shared_hour() -> 
 def test_substitute_capacity_counts_an_unavailable_rule_in_every_building() -> None:
     """The rule names the hours of building 1; building 2 overlaps them with other hours."""
     tuesday = MONDAY + timedelta(days=1)
-    week = _SubstituteWeekContext(
+    week = SubstituteWeekFacts(
         monday=MONDAY,
         sunday=MONDAY + timedelta(days=6),
         iso_year=MONDAY.isocalendar().year,
@@ -904,8 +904,8 @@ def test_substitute_capacity_counts_an_unavailable_rule_in_every_building() -> N
         margin_percent=0,
         lunch_minimum=None,
         grid_by_day={
-            MONDAY: (_WeekGridBlock(1, 1, 0, 540, 600), _WeekGridBlock(2, 2, 0, 510, 570)),
-            tuesday: (_WeekGridBlock(3, 2, 1, 510, 570),),
+            MONDAY: (WeekGridBlock(1, 1, 0, 540, 600), WeekGridBlock(2, 2, 0, 510, 570)),
+            tuesday: (WeekGridBlock(3, 2, 1, 510, 570),),
         },
         blocked_dates=frozenset(),
         meetings=(),
