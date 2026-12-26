@@ -168,7 +168,7 @@ function MySchedules() {
 
   if (!effectiveTeacherId) {
     return (
-      <div className="p-4">
+      <div>
         {pageHeader}
         <FeedbackBanner tone="danger">
           Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
@@ -179,7 +179,7 @@ function MySchedules() {
 
   if (isLoadingHorizon) {
     return (
-      <div className="p-4">
+      <div>
         {pageHeader}
         <CCard className="border-0 shadow-sm">
           <CCardBody className="py-4 d-flex align-items-center gap-2 text-muted">
@@ -193,7 +193,7 @@ function MySchedules() {
 
   if (hasHorizonError) {
     return (
-      <div className="p-4">
+      <div>
         {pageHeader}
         <FeedbackBanner tone="danger">
           {resolveHorizonErrorMessage(horizonError)}
@@ -244,7 +244,7 @@ function MySchedules() {
   }
 
   return (
-    <div className="p-4">
+    <div>
       {pageHeader}
       <CCard className="border-0 shadow-sm mb-4" role="region" aria-label="Horário semanal">
         <CCardHeader className="bg-light border-0 d-flex justify-content-between align-items-center flex-wrap gap-3">

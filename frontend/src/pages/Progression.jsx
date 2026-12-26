@@ -366,7 +366,7 @@ function Progression() {
 
   if (isLoading && !data) {
     return (
-      <div className="p-4">
+      <div>
         {header}
         <StatePanel
           state="loading"
@@ -379,7 +379,7 @@ function Progression() {
 
   if (isError) {
     return (
-      <div className="p-4">
+      <div>
         {header}
         <FeedbackBanner tone="danger">
           {getApiErrorMessage(error, 'Não foi possível carregar a progressão.')}
@@ -389,7 +389,7 @@ function Progression() {
   }
 
   return (
-    <div className="p-4">
+    <div>
       {header}
       {data?.is_estimate && (
         <div className="mb-3" data-testid="progression-estimate-notice">

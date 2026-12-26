@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useOrganization } from '@clerk/react'
+import FeedbackBanner from '../../components/FeedbackBanner'
 import { getApiErrorMessage } from '../../utils/apiErrors'
 import {
   useSchedulePriorities,
@@ -35,9 +36,11 @@ export default function SchedulePrioritiesSection() {
   }
 
   if (prioritiesQuery.isError) {
-    return <div className="alert alert-danger" role="alert">
-      {getApiErrorMessage(prioritiesQuery.error, 'Não foi possível carregar as prioridades do horário.')}
-    </div>
+    return (
+      <FeedbackBanner tone="danger">
+        {getApiErrorMessage(prioritiesQuery.error, 'Não foi possível carregar as prioridades do horário.')}
+      </FeedbackBanner>
+    )
   }
 
   if (!response || !levels) return null
@@ -97,13 +100,17 @@ export default function SchedulePrioritiesSection() {
       </div>
 
       {updateMutation.isSuccess && (
-        <div className="alert alert-success mt-4" role="status">
-          Prioridades guardadas. A próxima geração ou atualização usa estes valores.
+        <div className="mt-4">
+          <FeedbackBanner tone="success">
+            Prioridades guardadas. A próxima geração ou atualização usa estes valores.
+          </FeedbackBanner>
         </div>
       )}
       {updateMutation.isError && (
-        <div className="alert alert-danger mt-4" role="alert">
-          {getApiErrorMessage(updateMutation.error, 'Não foi possível guardar as prioridades do horário.')}
+        <div className="mt-4">
+          <FeedbackBanner tone="danger">
+            {getApiErrorMessage(updateMutation.error, 'Não foi possível guardar as prioridades do horário.')}
+          </FeedbackBanner>
         </div>
       )}
 

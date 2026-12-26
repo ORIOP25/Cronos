@@ -253,7 +253,7 @@ const BulkImport = () => {
     && Boolean(files.opening_hours || openingHoursCounts.opening_hours > 0)
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader
         title="Importar dados"
         description="Descarregue os modelos, preencha e escolha os ficheiros a importar."

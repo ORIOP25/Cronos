@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach } from 'vitest'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithRouter } from './testUtils'
 import Members from '../pages/Members'
 
@@ -383,5 +384,58 @@ describe('Members: a teacher without an email', () => {
     await waitFor(() => expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({
       id: 21, email: 'rui@example.test', teacher_access_mode: 'platform', process_number: '00123',
     })))
+  })
+})
+
+describe('Members empty-state colSpan, SPA import navigation, and PT-PT label', () => {
+  beforeEach(() => {
+    useMembersMock.mockReturnValue({
+      data: { items: [] },
+      error: null,
+      isError: false,
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+  })
+
+  it('matches the empty-state cell colSpan to the table column count with and without selection column', () => {
+    const first = renderWithRouter(<Members />)
+    const headerCount = screen.getAllByRole('columnheader').length
+    const emptyCell = screen.getByText('Adicione o primeiro membro da equipa.').closest('td')
+    expect(emptyCell).toHaveAttribute('colspan', String(headerCount))
+    first.unmount()
+
+    renderWithRouter(<Members readOnly />)
+    const readOnlyHeaderCount = screen.getAllByRole('columnheader').length
+    const readOnlyEmptyCell = screen.getByText('Adicione o primeiro membro da equipa.').closest('td')
+    expect(readOnlyEmptyCell).toHaveAttribute('colspan', String(readOnlyHeaderCount))
+  })
+
+  it('navigates to CSV import via SPA router instead of a full-page link', () => {
+    function ImportsDestination() {
+      const location = useLocation()
+      return <div data-testid="imports-destination">{`${location.pathname}${location.search}`}</div>
+    }
+
+    renderWithRouter(
+      <Routes>
+        <Route path="/members" element={<Members />} />
+        <Route path="/imports" element={<ImportsDestination />} />
+      </Routes>,
+      { initialEntries: ['/members'] },
+    )
+
+    const importBtn = screen.getByRole('button', { name: 'Importar CSV' })
+    expect(importBtn.tagName).toBe('BUTTON')
+    fireEvent.click(importBtn)
+    expect(screen.getByTestId('imports-destination')).toHaveTextContent('/imports?resource=teachers')
+  })
+
+  it('uses the accented PT-PT label "Com acesso à plataforma" in the member form', async () => {
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: /adicionar membro/i }))
+    const dialog = await screen.findByRole('dialog')
+    const select = within(dialog).getByRole('combobox', { name: 'Acesso do professor' })
+    expect(within(select).getByRole('option', { name: 'Com acesso à plataforma' })).toBeInTheDocument()
   })
 })

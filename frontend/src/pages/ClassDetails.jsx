@@ -283,7 +283,7 @@ const ClassDetails = () => {
 
   // --- DATA ---
   const { data: classData, isLoading, error } = useClassDetails(numClassId)
-  const { data: classSubjects } = useClassSubjects(numClassId)
+  const { data: classSubjects, isLoading: subjectsLoading } = useClassSubjects(numClassId)
   const classAvailabilityQuery = useClassAvailability({ classId: numClassId })
   const { data: rooms = [], isLoading: roomsLoading, isError: roomsError, refetch: refetchRooms } = useRooms()
   const { data: teachers = [] } = useTeachers()
@@ -321,9 +321,10 @@ const ClassDetails = () => {
   const [availabilityOpen, setAvailabilityOpen] = useState(false)
 
   const availabilitySummary = useMemo(() => {
+    if (classAvailabilityQuery.isLoading) return 'A carregar disponibilidade…'
     if (classAvailabilityQuery.error) return 'Não foi possível carregar a disponibilidade.'
     return summarizeClassAvailability(classAvailabilityQuery.data)
-  }, [classAvailabilityQuery.error, classAvailabilityQuery.data])
+  }, [classAvailabilityQuery.isLoading, classAvailabilityQuery.error, classAvailabilityQuery.data])
 
   // --- STATE: Edição de progresso ---
   const [editingProgress, setEditingProgress] = useState(false)
@@ -511,7 +512,7 @@ const ClassDetails = () => {
   // ==========================================
   if (isLoading) {
     return (
-      <div className="p-4 text-center">
+      <div className="py-4 text-center">
         <CSpinner color="primary" />
         <p className="text-muted mt-2">A carregar turma...</p>
       </div>
@@ -520,7 +521,7 @@ const ClassDetails = () => {
 
   if (error || !classData) {
     return (
-      <div className="p-4">
+      <div>
         <div className="mb-3"><FeedbackBanner tone="danger">
           <strong>Erro:</strong> {getApiErrorMessage(error, 'Turma não encontrada.')}
         </FeedbackBanner></div>
@@ -561,7 +562,7 @@ const ClassDetails = () => {
   //  RENDER: Page
   // ==========================================
   return (
-    <div className="p-4">
+    <div>
       <Breadcrumbs items={[
         { label: 'Cursos', to: '/courses' },
         { label: classData.course?.abbreviation || classData.course?.name || `Curso ${numCourseId}`, to: `/courses/${numCourseId}` },
@@ -746,7 +747,7 @@ const ClassDetails = () => {
           )}
         </CCardHeader>
         <CCardBody className="py-2">
-          <p className="text-muted mb-0">{availabilitySummary}</p>
+          <p className="text-muted mb-0" role={classAvailabilityQuery.isLoading ? 'status' : undefined}>{availabilitySummary}</p>
         </CCardBody>
       </CCard>
 
@@ -869,7 +870,9 @@ const ClassDetails = () => {
           </CButton>
         </CCardHeader>
         <CCardBody className="py-2">
-          {(classSubjects?.subjects || []).length === 0 ? (
+          {subjectsLoading ? (
+            <p className="text-muted mb-0 py-2" role="status">A carregar disciplinas…</p>
+          ) : (classSubjects?.subjects || []).length === 0 ? (
             <p className="text-muted text-center mb-0 py-2">
               Nenhuma disciplina atribuída. Clique em &quot;Gerir&quot; para adicionar disciplinas e atribuir professores.
             </p>

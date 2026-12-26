@@ -891,7 +891,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   // Loading state
   if (isLoading) {
     return (
-      <div className="p-4 text-center">
+      <div className="py-4 text-center">
         <CSpinner color="primary" />
         <p className="text-muted mt-2">A carregar disciplinas...</p>
       </div>
@@ -901,7 +901,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   // Error state
   if (error || !classSubjects) {
     return (
-      <div className="p-4">
+      <div>
         <div className="mb-3"><FeedbackBanner tone="danger">
           <strong>Erro:</strong> {getApiErrorMessage(error, 'Turma não encontrada.')}
         </FeedbackBanner></div>
@@ -913,7 +913,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
   }
 
   return (
-    <div className="p-4">
+    <div>
       <Breadcrumbs items={[
         { label: 'Cursos', to: '/courses' },
         { label: classSubjects.course_abbreviation || classSubjects.course_name || `Curso ${numCourseId}`, to: `/courses/${numCourseId}` },

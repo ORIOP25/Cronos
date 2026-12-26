@@ -43,4 +43,59 @@ describe('MyProgress compact class overview', () => {
     await userEvent.tab()
     expect(screen.getByText('10.º A').closest('summary')).toHaveFocus()
   })
+
+  it('weights class summary progress by subject hours rather than averaging percentages equally', () => {
+    progress.mockReturnValue({
+      data: [{
+        class_id: 2,
+        class_name: '11.º B',
+        course_name: 'Gestão',
+        grade_level: 11,
+        subjects: [
+          { subject_id: 21, subject_name: 'Módulo Curto', completed_hours: 10, total_hours: 10, overall_percentage: 100 },
+          { subject_id: 22, subject_name: 'Módulo Longo', completed_hours: 0, total_hours: 90, overall_percentage: 0 },
+        ],
+      }],
+      isLoading: false,
+      isError: false,
+    })
+
+    renderWithRouter(<MyProgress />)
+    expect(screen.getByText('Média: 10%')).toBeVisible()
+    expect(screen.queryByText('Média: 50%')).not.toBeInTheDocument()
+  })
+
+  it('handles zero total hours as 0% and clamps overtime completed hours to 100%', () => {
+    progress.mockReturnValue({
+      data: [
+        {
+          class_id: 3,
+          class_name: '10.º Zero',
+          course_name: 'Gestão',
+          grade_level: 10,
+          subjects: [
+            { subject_id: 31, subject_name: 'Sem Carga', completed_hours: 0, total_hours: 0, overall_percentage: 0 },
+          ],
+        },
+        {
+          class_id: 4,
+          class_name: '12.º Extra',
+          course_name: 'Gestão',
+          grade_level: 12,
+          subjects: [
+            { subject_id: 41, subject_name: 'Horas Extra', completed_hours: 60, total_hours: 50, overall_percentage: 120 },
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+    })
+
+    renderWithRouter(<MyProgress />)
+    const zeroCard = screen.getByText('10.º Zero').closest('details')
+    const extraCard = screen.getByText('12.º Extra').closest('details')
+    expect(within(zeroCard).getByText('Média: 0%')).toBeVisible()
+    expect(within(extraCard).getByText('Média: 100%')).toBeVisible()
+    expect(within(extraCard).queryByText('Média: 120%')).not.toBeInTheDocument()
+  })
 })

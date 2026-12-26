@@ -6,7 +6,7 @@ import { AlternationControls, LunchPerDay } from './TeacherAvailabilityOptions'
  * Toolbar, grid and (teachers only) alternation and lunch of one availability draft.
  * `submitted === false` means no proposal yet: the resource is available at any hour.
  */
-export default function AvailabilityWorkspace({ draft, timeslots, kind, submitted, disabled, lunchRule, toolbarChildren }) {
+export default function AvailabilityWorkspace({ draft, timeslots, kind, submitted, disabled, lunchRule }) {
   const isTeacher = kind === 'teacher'
   const grid = (
     <AvailabilityGrid
@@ -32,9 +32,7 @@ export default function AvailabilityWorkspace({ draft, timeslots, kind, submitte
         changedCount={draft.changedCount}
         disabled={disabled}
         includeCargos={isTeacher}
-      >
-        {toolbarChildren}
-      </AvailabilityToolbar>
+      />
       {isTeacher && draft.alternationStart !== null
         ? <div role="tabpanel" aria-label={`Semana ${draft.week}`}>{grid}</div>
         : grid}

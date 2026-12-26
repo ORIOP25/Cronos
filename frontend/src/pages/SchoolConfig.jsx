@@ -40,7 +40,7 @@ const SchoolConfig = () => {
   const ActiveSection = activeSection.component
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title={organization.name} />
       <CTabs activeItemKey={activeTab} onChange={setActiveTab}>
         <CTabList variant="tabs" className="mb-4">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
+import FeedbackBanner from '../components/FeedbackBanner'
 import StatePanel from '../components/StatePanel'
 import AvailabilityWorkspace from '../components/AvailabilityWorkspace'
 import { AvailabilityBuildingTabs, AvailabilityBuildingsError } from '../components/AvailabilityGrid'
@@ -8,6 +9,7 @@ import { useCurrentMember } from '../features/members/data'
 import { useBuildings, useTimeslots } from '../features/catalog/data'
 import { useMyAvailability, useMyPresence, useSaveAvailability } from '../features/operations/data'
 import { useAttemptScope } from '../hooks/useAttemptScope'
+import { isApiErrorTransient } from '../utils/apiErrors'
 import { TXT } from '../utils/terminology'
 import { useAvailabilityDraft } from '../hooks/useAvailabilityDraft'
 
@@ -49,7 +51,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
 
   if (buildingsQuery.isLoading) {
     return (
-      <div className="p-4">
+      <div>
         <PageHeader title="Minha disponibilidade" />
         <StatePanel
           state="loading"
@@ -61,7 +63,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
   }
   if (buildingsQuery.isError) {
     return (
-      <div className="p-4">
+      <div>
         <PageHeader title="Minha disponibilidade" />
         <AvailabilityBuildingsError onRetry={() => { void buildingsQuery.refetch() }} />
       </div>
@@ -71,7 +73,7 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
   return (
     <>
       {showBuildingTabs && (
-        <div className="p-4 pb-0">
+        <div className="mb-3">
           <AvailabilityBuildingTabs
             buildings={gridBuildings}
             selectedBuildingId={activeBuilding?.id}
@@ -100,8 +102,9 @@ function MyAvailabilityEditor({
   warnOnUnsavedChanges = true,
   onDirtyChange,
 }) {
-  const { data: currentMember } = useCurrentMember()
+  const { data: currentMember, isLoading: memberLoading } = useCurrentMember()
   const teacherId = currentMember?.teacher_id
+  const [saveError, setSaveError] = useState('')
   const timeslotsQuery = useTimeslots(buildingId ? { buildingId } : undefined)
   const availabilityQuery = useMyAvailability({
     enabled: Boolean(teacherId),
@@ -135,8 +138,14 @@ function MyAvailabilityEditor({
     return () => window.removeEventListener('beforeunload', beforeUnload)
   }, [isDirty, warnOnUnsavedChanges])
 
+  const handleReset = () => {
+    setSaveError('')
+    draft.reset()
+  }
+
   const handleSave = async () => {
     if (!canSave || !teacherId || !isDirty) return
+    setSaveError('')
     const attempt = attemptScope.capture()
     const payload = draft.buildPayload()
     try {
@@ -150,22 +159,28 @@ function MyAvailabilityEditor({
       toast.success('Disponibilidade guardada.')
     } catch (error) {
       if (!attemptScope.isCurrent(attempt)) return
-      toast.error(mapAvailabilityApiMessage(error, 'save'))
+      const message = mapAvailabilityApiMessage(error, 'save')
+      if (isApiErrorTransient(error)) toast.error(message)
+      else setSaveError(message)
     }
   }
 
   const queryError = timeslotsQuery.error || availabilityQuery.error
-  if (timeslotsQuery.isLoading || availabilityQuery.isLoading) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="loading" title="A carregar disponibilidade" description="Estamos a preparar a grelha de disponibilidade." /></div>
-  if (queryError) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="error" title="Não foi possível carregar a grelha" description={mapAvailabilityApiMessage(queryError, 'load')} action={<button type="button" className="btn btn-outline-primary" onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}>Tentar novamente</button>} /></div>
-  if (!timeslots.length) return <div className="p-4"><PageHeader title="Minha disponibilidade" /><StatePanel state="empty" title="A escola ainda não configurou blocos" description="A disponibilidade aparece depois de configurar a grelha horária." /></div>
+  if (memberLoading || timeslotsQuery.isLoading || availabilityQuery.isLoading) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="loading" title="A carregar disponibilidade" description="Estamos a preparar a grelha de disponibilidade." /></div>
+  if (!teacherId) return <div><PageHeader title="Minha disponibilidade" /><FeedbackBanner tone="danger">Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.</FeedbackBanner></div>
+  if (queryError) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="error" title="Não foi possível carregar a grelha" description={mapAvailabilityApiMessage(queryError, 'load')} action={<button type="button" className="btn btn-outline-primary" onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}>Tentar novamente</button>} /></div>
+  if (!timeslots.length) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="empty" title="A escola ainda não configurou blocos" description="A disponibilidade aparece depois de configurar a grelha horária." /></div>
 
   return (
-    <div className="p-4" data-tutorial-target="availability-workspace">
+    <div data-tutorial-target="availability-workspace">
       <PageHeader title="Minha disponibilidade" description="Escolha uma marca (Aulas, Adicionais ou Cargos) e pinte os blocos. Blocos em branco são horas em que não pode. Pode usar rato, toque ou teclado." />
       {isNonDefaultPresence(presenceQuery.data) && (
         <div className="text-muted mb-3" role="note" aria-label="Regra de presença">
           <p className="mb-0">{describePresenceRule(presenceQuery.data)}</p>
         </div>
+      )}
+      {saveError && (
+        <div className="mb-3"><FeedbackBanner tone="danger">{saveError}</FeedbackBanner></div>
       )}
       <AvailabilityWorkspace
         draft={draft}
@@ -174,9 +189,13 @@ function MyAvailabilityEditor({
         submitted={availabilityQuery.data?.submitted}
         disabled={!canSave || saveMutation.isPending}
         lunchRule={availabilityQuery.data}
-        toolbarChildren={isDirty && <button type="button" className="btn btn-outline-secondary" onClick={draft.reset} disabled={!canSave || saveMutation.isPending}>{TXT.DISCARD_CHANGES}</button>}
       />
-      <div className="d-flex justify-content-end mt-4">
+      <div className="form-actions mt-4">
+        {isDirty && (
+          <button type="button" className="btn btn-outline-secondary" onClick={handleReset} disabled={!canSave || saveMutation.isPending}>
+            {TXT.DISCARD_CHANGES}
+          </button>
+        )}
         <button type="button" className="btn btn-primary" onClick={() => { void handleSave() }} disabled={!canSave || !isDirty || draft.isInvalid || saveMutation.isPending}>
           {saveMutation.isPending ? TXT.SAVING : 'Guardar disponibilidade'}
         </button>

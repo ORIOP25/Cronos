@@ -62,7 +62,7 @@ export function PreparationDashboard({
   }
 
   return (
-    <div className="preparation-dashboard p-4" data-testid="preparation-dashboard">
+    <div className="preparation-dashboard" data-testid="preparation-dashboard">
       <PageHeader
         title="Preparação da Escola"
         context={organizationName || 'a sua escola'}

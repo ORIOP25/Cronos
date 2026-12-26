@@ -146,7 +146,7 @@ const SchoolRules = () => {
   else if (editor?.rule) editorTitle = 'Editar regra'
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title="Regras">
         {!showGroups && (
           <CButton color="primary" className="d-flex align-items-center gap-2" onClick={() => setEditor({})}>

@@ -175,7 +175,7 @@ const JointLessonClasses = ({ occurrence, canDecide, isDeciding, onClassDecision
                   variant="outline"
                   aria-label={`Dada ${item.class_name}`}
                   disabled={isDeciding}
-                  onClick={() => onClassDecision(item, 'GIVEN')}
+                  onClick={(e) => { e.stopPropagation(); onClassDecision(item, 'GIVEN') }}
                 >
                   Dada
                 </CButton>
@@ -185,7 +185,7 @@ const JointLessonClasses = ({ occurrence, canDecide, isDeciding, onClassDecision
                   variant="outline"
                   aria-label={`Furo ${item.class_name}`}
                   disabled={isDeciding}
-                  onClick={() => onClassDecision(item, 'GAP')}
+                  onClick={(e) => { e.stopPropagation(); onClassDecision(item, 'GAP') }}
                 >
                   Furo
                 </CButton>
@@ -674,7 +674,8 @@ const OccurrencesPanel = ({
   filtersValid = true,
 }) => {
   const [editingOccurrence, setEditingOccurrence] = useState(null)
-  const [saveErrorMessage, setSaveErrorMessage] = useState('')
+  const [saveError, setSaveError] = useState(null)
+  const saveErrorMessage = saveError?.mode === mode ? saveError.message : ''
   const focusedOccurrenceIdRef = useRef(null)
   const [revertingId, setRevertingId] = useState(null)
   const [revertConfirmation, setRevertConfirmation] = useState(null)
@@ -724,7 +725,7 @@ const OccurrencesPanel = ({
     if (!stillExists) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setEditingOccurrence(null)
-      setSaveErrorMessage('')
+      setSaveError(null)
     }
   }, [editingOccurrence, occurrences])
 
@@ -750,14 +751,14 @@ const OccurrencesPanel = ({
 
   const closeEditModal = () => {
     setEditingOccurrence(null)
-    setSaveErrorMessage('')
+    setSaveError(null)
   }
 
   const openEditModal = (occurrence) => {
     if (!canDecide) return
     if (getOperationalState(occurrence) === 'REVOKED') return
     setEditingOccurrence(occurrence)
-    setSaveErrorMessage('')
+    setSaveError(null)
   }
 
   const handleRevert = (occurrence) => {
@@ -769,6 +770,7 @@ const OccurrencesPanel = ({
     if (!revertConfirmation || !canRevert) return
     const occurrence = revertConfirmation
     const hasSubstituteLog = occurrence.status === 'SUBSTITUTED'
+    setSaveError(null)
     setRevertingId(occurrence.id)
     cancelMutation.mutate({
       id: occurrence.id,
@@ -786,14 +788,14 @@ const OccurrencesPanel = ({
         setRevertConfirmation(null)
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
 
   const handleSave = (payload) => {
     if (!canDecide) return
-    setSaveErrorMessage('')
+    setSaveError(null)
     updateMutation.mutate(payload, attemptScope.guard({
       onSuccess: () => {
         closeEditModal()
@@ -802,13 +804,14 @@ const OccurrencesPanel = ({
       onError: (error) => {
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
 
   const decideClass = (occurrence, classItem, status) => {
     if (!canDecide) return
+    setSaveError(null)
     // The backend group operation takes the version of the clicked line. Send
     // the target class's own row id with its own version. The card representative
     // is only a safe fallback when the class entry has no own id (tutorial/mocks),
@@ -824,7 +827,7 @@ const OccurrencesPanel = ({
       onError: (error) => {
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
@@ -890,6 +893,12 @@ const OccurrencesPanel = ({
         isLoading={cancelMutation.isPending}
         variant="warning"
       />
+
+      {saveErrorMessage && !editingOccurrence && (
+        <div className="mb-3">
+          <FeedbackBanner tone="danger">{saveErrorMessage}</FeedbackBanner>
+        </div>
+      )}
 
       {visibleOccurrences.length === 0 && (
         <FeedbackBanner tone="info">
@@ -1107,7 +1116,6 @@ const Occurrences = ({
 
   return (
     <div
-      className="p-4"
       data-tutorial-target="occurrences-workspace"
       data-tutorial-navigation-disabled={navigationDisabled || undefined}
     >

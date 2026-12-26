@@ -16,6 +16,12 @@ export default function ContactQuestionnaire() {
 
   const setAnswer = useCallback((field, value) => {
     dispatch({ type: 'SET_ANSWER', field, value })
+    setValidationErrors((current) => {
+      if (!(field in current)) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
   }, [])
 
   const handleNext = useCallback(() => {
@@ -97,7 +103,7 @@ export default function ContactQuestionnaire() {
             <h2 id="cronos-contact-details-title">Fale diretamente com a equipa</h2>
             <p>Use este contacto para pedir uma demonstração, esclarecer dúvidas sobre a gestão de horários ou perceber se o Cronos se adapta à sua escola.</p>
             <p>Depois de recebermos o seu pedido, respondemos por email para combinar os próximos passos e, se fizer sentido, uma conversa com a equipa.</p>
-            <p>Antes de enviar dados pessoais, consulte a nossa <a href="/privacidade">Política de Privacidade</a>.</p>
+            <p>Antes de enviar dados pessoais, consulte a nossa <a href="/privacidade" target="_blank" rel="noopener noreferrer">Política de Privacidade</a>.</p>
             <address>
               <a href={`mailto:${publicIdentity.email}`}>{publicIdentity.email}</a>
               <span>{publicIdentity.address.street}</span>

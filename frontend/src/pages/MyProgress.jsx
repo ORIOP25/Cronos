@@ -79,10 +79,12 @@ function SubjectRow({ subject }) {
 
 function ClassCard({ classData }) {
   const avg = useMemo(() => {
-    if (!classData.subjects || classData.subjects.length === 0) return 0
-    return Math.round(
-      classData.subjects.reduce((s, p) => s + p.overall_percentage, 0) / classData.subjects.length
-    )
+    const subjects = classData.subjects
+    if (!subjects || subjects.length === 0) return 0
+    const totalHours = subjects.reduce((sum, s) => sum + (Number(s.total_hours) || 0), 0)
+    if (totalHours <= 0) return 0
+    const completedHours = subjects.reduce((sum, s) => sum + (Number(s.completed_hours) || 0), 0)
+    return Math.min(100, Math.round((completedHours / totalHours) * 100))
   }, [classData.subjects])
 
   return (
@@ -129,7 +131,7 @@ function MyProgress() {
 
   if (!teacherId) {
     return (
-      <div className="p-4">
+      <div>
         <FeedbackBanner tone="danger">
           Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
         </FeedbackBanner>
@@ -139,7 +141,7 @@ function MyProgress() {
 
   if (isLoading) {
     return (
-      <div className="p-4">
+      <div>
         <CCard className="border-0 shadow-sm">
           <CCardBody className="py-4 d-flex align-items-center gap-2 text-muted">
             <CSpinner size="sm" />
@@ -152,7 +154,7 @@ function MyProgress() {
 
   if (isError) {
     return (
-      <div className="p-4">
+      <div>
         <FeedbackBanner tone="danger">
           {error?.response?.status === 403
             ? 'Sem permissões para consultar o progresso curricular.'
@@ -165,7 +167,7 @@ function MyProgress() {
   const classes = progressData || []
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title="Meu progresso" />
       <div className="d-flex justify-content-end mb-4">
         <CBadge color="info" className="px-3 py-2">

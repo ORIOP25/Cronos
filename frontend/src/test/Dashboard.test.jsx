@@ -127,10 +127,10 @@ describe('Dashboard', () => {
     expect(screen.getByText('Escola Exemplo')).toBeInTheDocument()
   })
 
-  it('uses the shared page padding so the title lines up with other pages', () => {
+  it('relies on the shell page padding without adding duplicate outer padding', () => {
     renderWithRouter(<Dashboard />, { initialEntries: ['/dashboard'] })
 
-    expect(screen.getByRole('heading', { level: 1 }).closest('.p-4')).not.toBeNull()
+    expect(screen.getByRole('heading', { level: 1 }).closest('.p-4')).toBeNull()
   })
 
   it('renders preparation dashboard when first real schedule is not yet approved', () => {

@@ -196,7 +196,7 @@ const Subjects = ({ readOnly = false, allowedActions }) => {
   const activeMutation = selectedItem ? updateMutation : createMutation
 
   return (
-    <div className="p-4">
+    <div>
       <PageHeader title="Disciplinas">
       {canCreate && <>
         <CButton color="secondary" variant="outline" onClick={() => navigate('/imports?resource=subjects')}>Importar CSV</CButton>

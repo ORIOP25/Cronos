@@ -30,6 +30,7 @@ import {
   ROUTE_SCHOOL_CONFIG,
 } from './roleAccess'
 import FailureState from './components/FailureState'
+import FeedbackBanner from './components/FeedbackBanner'
 import { getApiErrorPresentation } from './utils/apiErrors'
 
 export const PageLoader = () => (
@@ -98,9 +99,9 @@ function LegalReacceptanceDialog({ legal, acceptance }) {
         <h1 id="legal-reacceptance-title" className="h4">Atualização dos documentos legais</h1>
         <p>Reveja os documentos atuais e confirme a aceitação da organização.</p>
         <p className="mb-2">
-          <a href="/termos">Termos de Serviço</a>{' · '}
-          <a href="/dpa">Acordo de Tratamento de Dados</a>{' · '}
-          <a href="/privacidade">Política de Privacidade</a>
+          <a href="/termos" target="_blank" rel="noopener noreferrer">Termos de Serviço</a>{' · '}
+          <a href="/dpa" target="_blank" rel="noopener noreferrer">Acordo de Tratamento de Dados</a>{' · '}
+          <a href="/privacidade" target="_blank" rel="noopener noreferrer">Política de Privacidade</a>
         </p>
         <label className="d-flex gap-2 align-items-start mb-3">
           <input
@@ -110,7 +111,9 @@ function LegalReacceptanceDialog({ legal, acceptance }) {
           />
           <span>Confirmo a aceitação dos documentos legais atuais pela organização.</span>
         </label>
-        {acceptance.error && <p className="text-danger small" role="alert">Não foi possível registar a aceitação.</p>}
+        {acceptance.error && (
+          <div className="mb-3"><FeedbackBanner tone="danger">Não foi possível registar a aceitação.</FeedbackBanner></div>
+        )}
         <button type="button" className="btn btn-primary" disabled={!confirmed || isPending} onClick={() => void accept()}>
           {isPending ? 'A guardar…' : 'Confirmar e continuar'}
         </button>

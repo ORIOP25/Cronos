@@ -133,7 +133,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
 
   if (canDecide && !lessonApprovalEnabled) {
     return (
-      <div className="p-4">
+      <div>
         <PageHeader title="Aprovação de aulas" />
         <FeedbackBanner tone="info">
           A aprovação de aulas está desligada nesta escola, por isso não há aulas para aprovar.{' '}
@@ -144,7 +144,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
   }
 
   return (
-    <div className="p-4" data-tutorial-target="lesson-approvals-workspace">
+    <div data-tutorial-target="lesson-approvals-workspace">
       <PageHeader title="Aprovação de aulas" />
 
       {isError && (

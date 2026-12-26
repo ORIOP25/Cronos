@@ -262,7 +262,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
 
   if (isLoading) {
     return (
-      <div className="p-4 text-center">
+      <div className="py-4 text-center">
         <CSpinner color="primary" />
         <p className="text-muted mt-2">A carregar curso...</p>
       </div>
@@ -271,7 +271,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
 
   if (error || !course) {
     return (
-      <div className="p-4">
+      <div>
         <div className="mb-3"><FeedbackBanner tone="danger">
           <strong>Erro:</strong> {getApiErrorMessage(error, 'Curso não encontrado.')}
         </FeedbackBanner></div>
@@ -305,7 +305,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
       ?? `Professor ${course.director_teacher_id}`
 
   return (
-    <div className="p-4">
+    <div>
       <Breadcrumbs items={[
         { label: 'Cursos', to: navigationDisabled ? undefined : '/courses' },
         { label: course?.name || 'Curso' },

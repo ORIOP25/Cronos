@@ -35,7 +35,7 @@ export default function Dashboard() {
 
   if (isError) {
     return (
-      <div className="p-4">
+      <div>
         {header}
         <StatePanel
           state="error"
@@ -48,7 +48,7 @@ export default function Dashboard() {
 
   if (isLoading && !data) {
     return (
-      <div className="p-4">
+      <div>
         {header}
         <StatePanel
           state="loading"
@@ -84,7 +84,7 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="p-4">
+    <div>
       {header}
       <div className="dashboard-stack">
         <AlertBar alerts={data?.alerts} currentWeek={insights?.weeks?.at(-1)} isLoading={isLoading} logsEnabled={insights?.lesson_logs_enabled !== false} />

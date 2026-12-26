@@ -457,7 +457,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   }
 
   return (
-    <div className="p-4 schedules-page">
+    <div className="schedules-page">
 
       {adminLessonLogSlot ? (
         <LessonLogModal
