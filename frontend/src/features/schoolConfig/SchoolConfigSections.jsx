@@ -515,6 +515,7 @@ export const CalendarSection = () => {
       {eventListContent}
 
       <CModal
+        key={isSavingFlow ? 'saving' : 'idle'}
         visible={Boolean(previewState)}
         onClose={() => { if (!isSavingFlow) setPreviewState(null) }}
         size="lg"
@@ -826,6 +827,7 @@ const SettingsEditor = ({ settings }) => {
       />
 
       <CModal
+        key={resetMutation.isPending ? 'saving' : 'idle'}
         visible={showResetModal}
         onClose={closeResetModal}
         backdrop={resetMutation.isPending ? 'static' : true}

@@ -161,7 +161,7 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
   const submitLabel = member ? TXT.SAVE_CHANGES : 'Adicionar membro'
 
   return (
-    <CModal visible={visible} onClose={isSaving || !visible ? undefined : onClose} keyboard={!isSaving} backdrop={isSaving ? 'static' : true} alignment="center" size="lg" className="app-modal" data-tutorial-target="member-form">
+    <CModal key={isSaving ? 'saving' : 'idle'} visible={visible} onClose={isSaving || !visible ? undefined : onClose} keyboard={!isSaving} backdrop={isSaving ? 'static' : true} alignment="center" size="lg" className="app-modal" data-tutorial-target="member-form">
       <CModalHeader closeButton={!isSaving}>
         <CModalTitle>{member ? 'Editar membro' : 'Adicionar membro'}</CModalTitle>
       </CModalHeader>

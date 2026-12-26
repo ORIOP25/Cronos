@@ -303,6 +303,7 @@ const LessonApprovals = ({ readOnly = false, allowedActions } = {}) => {
       />
 
       <CModal
+        key={isDeciding ? 'saving' : 'idle'}
         visible={rejection !== null}
         onClose={() => { if (!isDeciding) closeRejection() }}
         alignment="center"

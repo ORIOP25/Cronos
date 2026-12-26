@@ -276,6 +276,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Mirror the selection in the URL, preserving unrelated query parameters.
   useEffect(() => {
     if (!persistView) return
+    lastUrlWeekStart.current = weekStart
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous)
       next.set('viewMode', viewMode)
@@ -286,6 +287,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       else next.delete('classId')
       if (teacherParam) next.set('teacherId', teacherParam)
       else next.delete('teacherId')
+      if (next.toString() === previous.toString()) return previous
       return next
     }, { replace: true })
   }, [persistView, setSearchParams, viewMode, selectedClassId, selectedTeacherId, weekStart])

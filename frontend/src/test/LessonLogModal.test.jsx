@@ -263,12 +263,17 @@ describe('LessonLogModal permissions', () => {
   })
 
   it('guards modal close and disables Cancel while a mutation is pending', () => {
-    mutations.isPending = true
     const onClose = vi.fn()
-    render(<LessonLogModal onClose={onClose} slot={pendingSlot} />)
+    const { rerender } = render(<LessonLogModal onClose={onClose} slot={pendingSlot} />)
+
+    mutations.isPending = true
+    rerender(<LessonLogModal onClose={onClose} slot={pendingSlot} />)
 
     const dialog = screen.getByRole('dialog')
     expect(dialog.querySelector('.btn-close')).toBeNull()
     expect(screen.getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

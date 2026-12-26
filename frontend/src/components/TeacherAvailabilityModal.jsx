@@ -102,7 +102,7 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
 
   return (
     <AvailabilityEditorModal
-      key={buildingId ?? 'default'}
+      key={selectedBuildingId ?? 'default'}
       title={`Disponibilidade — ${teacher.name}`}
       intro="Esta edição é administrativa. Não envia convite nem altera o acesso do professor."
       onDate={onDate}

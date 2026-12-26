@@ -282,5 +282,7 @@ describe('LessonApprovals', () => {
     const updatedDialog = screen.getByRole('dialog', { name: 'Rejeitar aula' })
     expect(updatedDialog.querySelector('.btn-close')).toBeNull()
     expect(within(updatedDialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: 'Rejeitar aula' })).toBeInTheDocument()
   })
 })

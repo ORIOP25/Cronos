@@ -146,6 +146,7 @@ const LessonLogModal = ({
 
   return (
     <CModal
+      key={isSaving ? 'saving' : 'idle'}
       visible
       onClose={() => { if (!isSaving) onClose() }}
       alignment="center"

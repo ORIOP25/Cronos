@@ -115,7 +115,7 @@ const mockGet = (routes) => {
   })
 }
 
-const renderSchedules = () => renderWithProviders(<MySchedules />)
+const renderSchedules = () => renderWithRouter(<MySchedules />)
 
 const WEEK_SLOT = {
   id: 'week-lesson-1',

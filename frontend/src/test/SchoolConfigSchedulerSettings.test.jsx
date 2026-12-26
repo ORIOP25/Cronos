@@ -458,9 +458,12 @@ describe('SchoolConfig scheduler settings', () => {
       '/school/settings/soft-reset',
       { confirm_phrase: 'Confirmo' },
     ))
-    expect(within(dialog).getByRole('button', { name: 'A recomeçar…' })).toBeDisabled()
-    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
-    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    const activeDialog = screen.getByRole('dialog')
+    expect(within(activeDialog).getByRole('button', { name: 'A recomeçar…' })).toBeDisabled()
+    expect(within(activeDialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    expect(within(activeDialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
 
     await act(async () => { resolveReset({}) })
   })
