@@ -528,8 +528,9 @@ def candidate_justification(
     # To a tenth of an hour: lessons of 50 minutes would show four decimals.
     shown = format_hours(max(1, round(missing / 6)) * 6)
     classes = "às turmas" if joint else "à turma"
+    verb = "Falta" if shown == "1" else "Faltam"
     sentences = [
-        f"{'Falta' if shown == '1' else 'Faltam'} {shown} h desta disciplina {classes}."
+        f"{verb} {shown} h desta disciplina {classes}."
         if missing > 0
         else "Esta disciplina não tem horas em falta."
     ]
@@ -834,8 +835,13 @@ def block_limit_exclusions(
         limits = rules.limits_on(assignment.id, day)
         if limits is None:
             continue
-        class_building = building_of_class_on(
-            week.class_building_days, week.class_building_ids, assignment.class_id, day
+        # A single building has nothing to tell apart: its lunch turns carry no building.
+        class_building = (
+            building_of_class_on(
+                week.class_building_days, week.class_building_ids, assignment.class_id, day
+            )
+            if week.has_buildings
+            else None
         )
         grid_building = class_grid_building(
             week.class_building_ids,

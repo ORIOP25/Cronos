@@ -197,7 +197,7 @@ async def test_r41_a_joint_substitute_needs_own_modules_in_every_class(db_sessio
     }
     codes_b = {row["code"] for row in by_teacher[teacher_b.id]["exclusions"]}
     assert by_teacher[teacher_b.id]["eligible"] is False
-    assert codes_b and "same_subject" not in codes_b
+    assert codes_b == {"joint_not_in_progress"}
     assert by_teacher[teacher_c.id]["eligible"] is True, by_teacher[teacher_c.id]["exclusions"]
 
 

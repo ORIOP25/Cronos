@@ -1019,7 +1019,7 @@ async def load_lesson_facts(
                     )
                 )
             ).all()
-            group_subjects = dict(row.tuple() for row in group_rows)
+            group_subjects = {row.id: row.subject_id for row in group_rows}
         group_modules: dict[int, set[int]] = defaultdict(set)
         if group_ids:
             module_rows = (

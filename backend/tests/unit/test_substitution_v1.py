@@ -687,8 +687,10 @@ def test_f5_r40_no_block_limits_never_exclude() -> None:
     assert block_limit_exclusions(week, lesson, assignment, member_log_ids=()) == []
 
 
-def test_f5_r40_a_single_shift_block_excludes_a_lesson_after_the_turn() -> None:
+@pytest.mark.parametrize("class_buildings", [{}, {10: 1}], ids=["no building", "the only building"])
+def test_f5_r40_a_single_shift_block_excludes_a_lesson_after_the_turn(class_buildings) -> None:
     week = _block_week(
+        class_building_ids=class_buildings,
         block_rules=BlockRules((AssignmentShape(1, single_shift=True),)),
         class_hours=ClassHourRules(lunch_turns=((None, ((620, 650),)),)),
         published_intervals_by_assignment={(1, MONDAY): ((540, 600),)},
