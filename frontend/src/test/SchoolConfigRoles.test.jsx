@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
-import { renderWithProviders } from './testUtils'
+import { renderWithProviders, renderWithRouter } from './testUtils'
 import SchoolConfig from '../pages/SchoolConfig'
 import MeetingsSection from '../features/roles/MeetingsSection'
 
@@ -60,7 +60,7 @@ function mockApi() {
 }
 
 async function openRolesTab() {
-  const view = renderWithProviders(<SchoolConfig />, { withToaster: true })
+  const view = renderWithRouter(<SchoolConfig />, { withToaster: true })
   fireEvent.click(screen.getByRole('tab', { name: 'Cargos e reuniões' }))
   await screen.findByRole('heading', { name: 'Tipos de cargo' })
   await screen.findByText('Conselho de turma')

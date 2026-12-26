@@ -148,6 +148,8 @@
 .schedule-controls .card-body { padding-block: 8px; }
 
 .calendar-event-editor__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.calendar-class-options { max-height: 180px; overflow-y: auto; }
+.break-timeline__duration { max-width: 6rem; }
 
 .member-action-tooltip { display: inline-flex; }
 .cursor-pointer { cursor: pointer; }

@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -93,7 +93,7 @@ describe('SchoolConfig break customization modal', () => {
 
   it('keeps the break list out of the page and shows the pencil and the indicator', async () => {
     mockSchoolConfig()
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.queryByText(/Pausas entre as aulas do dia/)).not.toBeInTheDocument()
@@ -104,11 +104,15 @@ describe('SchoolConfig break customization modal', () => {
 
   it('opens the modal from the pencil and recalculates the timeline while editing', async () => {
     mockSchoolConfig()
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
     await openBreakModal()
 
-    expect(screen.getByLabelText('Pausa após a aula 1 (08:30-09:20)')).toHaveValue(10)
+    expect(screen.getByRole('dialog', { name: 'Personalizar intervalos' })).toBeInTheDocument()
+    const firstPause = screen.getByLabelText('Pausa após a aula 1 (08:30-09:20)')
+    expect(firstPause).toHaveValue(10)
+    expect(firstPause).toHaveClass('break-timeline__duration')
+    expect(firstPause.style.maxWidth).toBe('')
     expect(screen.getByLabelText('Pausa após a aula 2 (09:30-10:20)')).toHaveValue(5)
     expect(screen.queryByLabelText('Pausa após a aula 10 (17:25-18:15)')).not.toBeInTheDocument()
     expect(screen.getByText('Aula 3 às 10:25')).toBeInTheDocument()
@@ -128,7 +132,7 @@ describe('SchoolConfig break customization modal', () => {
 
   it('reports an invalid duration and lets the administrator correct it', async () => {
     mockSchoolConfig()
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
     await openBreakModal()
 
@@ -160,11 +164,12 @@ describe('SchoolConfig break customization modal', () => {
         days_of_week: [0],
       },
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
     await openBreakModal()
 
     expect(screen.getByText('Ajuste após a aula 2 (sem aula seguinte)')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'Ajustes por usar' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Remover ajuste após a aula 2' }))
     expect(screen.queryByText(/sem aula seguinte/)).not.toBeInTheDocument()
 
@@ -174,7 +179,7 @@ describe('SchoolConfig break customization modal', () => {
 
   it('discards the draft when the modal is cancelled', async () => {
     mockSchoolConfig()
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
     await openBreakModal()
 
@@ -200,7 +205,7 @@ describe('SchoolConfig break customization modal', () => {
 
   it('applies the draft to the form without calling the API and saves it before publication', async () => {
     mockSchoolConfig()
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
     await openBreakModal()
 
@@ -234,7 +239,7 @@ describe('SchoolConfig break customization modal', () => {
       if (url === '/school/grid-changes/preview') return Promise.resolve(PREVIEW)
       return Promise.resolve({})
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))

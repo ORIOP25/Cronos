@@ -9,7 +9,7 @@ import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
 
 // The finish date is a measure of the proposal, not a school criterion, so it is listed here only.
-const FINISH_DATE_ROW = { key: 'finish_early', title: 'Data da última aula.' }
+const FINISH_DATE_ROW = { key: 'finish_early', title: 'Data da última aula' }
 const PRIORITY_SUMMARY_ROWS = [FINISH_DATE_ROW, ...SCHEDULE_PRIORITY_CRITERIA]
 
 const CHANGE_LABELS = {

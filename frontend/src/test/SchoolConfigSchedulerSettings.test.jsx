@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLocation } from 'react-router-dom'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -15,6 +16,11 @@ vi.mock('../apiClient', () => ({
 }))
 
 import apiClient from '../apiClient'
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location-probe">{location.pathname}{location.search}</output>
+}
 
 describe('SchoolConfig scheduler settings', () => {
   beforeEach(() => {
@@ -41,7 +47,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('uses Configuração as the page heading with the organization name as context', () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     expect(screen.getByRole('heading', { level: 1, name: 'Configuração' })).toBeInTheDocument()
     expect(screen.getByText('Test Org')).toBeInTheDocument()
@@ -51,7 +57,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('exposes units through accessible suffixes without units in labels', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     const stabilityInput = await screen.findByLabelText('Dias em que o horário não muda')
     expect(stabilityInput).toHaveAttribute('aria-describedby', expect.stringContaining('repairWindow-unit'))
@@ -76,8 +82,42 @@ describe('SchoolConfig scheduler settings', () => {
     expect(screen.queryByLabelText(/duração mínima almoço \(min\)/i)).not.toBeInTheDocument()
   })
 
+  it('opens the tab named in the URL and ignores unknown tabs', async () => {
+    renderWithRouter(<SchoolConfig />, { initialEntries: ['/config?tab=priorities'] })
+
+    expect(screen.getByRole('tab', { name: 'Prioridades do horário' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/school/settings/schedule-priorities'))
+    expect(apiClient.get).not.toHaveBeenCalledWith('/school/settings/')
+  })
+
+  it('keeps the active tab in the URL', async () => {
+    renderWithRouter(<><SchoolConfig /><LocationProbe /></>, { initialEntries: ['/config'] })
+
+    expect(screen.getByRole('tab', { name: 'Período letivo' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/config')
+    fireEvent.click(screen.getByRole('tab', { name: /grelha/i }))
+
+    await waitFor(() => expect(screen.getByTestId('location-probe')).toHaveTextContent('/config?tab=grid'))
+    expect(screen.getByRole('tab', { name: /grelha/i })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('falls back to the default tab for an unknown tab parameter', async () => {
+    renderWithRouter(<SchoolConfig />, { initialEntries: ['/config?tab=not-a-tab'] })
+
+    expect(screen.getByRole('tab', { name: 'Período letivo' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/school/settings/'))
+    expect(apiClient.get).not.toHaveBeenCalledWith('/school/settings/schedule-priorities')
+  })
+
+  it('does not label the annual school year start as a semester', async () => {
+    renderWithRouter(<SchoolConfig />)
+
+    expect(await screen.findByLabelText('Início das Aulas')).toBeInTheDocument()
+    expect(screen.queryByText('Data oficial de início do semestre')).not.toBeInTheDocument()
+  })
+
   it('explains the stability window by what today allows', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     expect(
       await screen.findByText('Com 0, hoje pode mudar; com 1, hoje fica intacto.'),
@@ -86,7 +126,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('requests data only for the active configuration section', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/school/settings/'))
     expect(apiClient.get).not.toHaveBeenCalledWith('/school/calendar-events/')
@@ -99,7 +139,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('uses automatic holidays and does not expose a manual import action', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(screen.getByRole('tab', { name: /calendário/i }))
     const automaticHolidays = await screen.findByRole('checkbox', { name: /feriados automáticos/i })
@@ -109,7 +149,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('submits hard boundaries and accepts a zero-day stability window', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     const repairWindow = await screen.findByLabelText(/dias em que o horário não muda/i)
     expect(screen.getByLabelText(/data preferencial de fim/i)).toBeInTheDocument()
@@ -144,7 +184,7 @@ describe('SchoolConfig scheduler settings', () => {
       response: { status: 503, data: { detail: { code: 'HOLIDAY_SYNC_FAILED', message: 'sync failed' } } },
     })
 
-    renderWithProviders(<SchoolConfig />, { withToaster: true })
+    renderWithRouter(<SchoolConfig />, { withToaster: true })
     const endDate = await screen.findByDisplayValue('31/07/2027')
     fireEvent.change(endDate, { target: { value: '31/08/2027' } })
     fireEvent.click(screen.getByRole('button', { name: /^guardar alterações$/i }))
@@ -180,7 +220,7 @@ describe('SchoolConfig scheduler settings', () => {
       response: { status: 503, data: { detail: { code: 'OTHER_FAILURE', message: 'other failure' } } },
     })
 
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(await screen.findByRole('button', { name: /^guardar alterações$/i }))
     fireEvent.click(screen.getAllByRole('button', { name: /^guardar alterações$/i }).at(-1))
 
@@ -189,7 +229,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('submits the grid with one atomic request and shows one success', async () => {
-    const { queryClient } = renderWithProviders(<SchoolConfig />, { withToaster: true })
+    const { queryClient } = renderWithRouter(<SchoolConfig />, { withToaster: true })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
@@ -226,7 +266,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('keeps the grid action aligned with the operating days', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     await screen.findByText('Dias de Funcionamento')
@@ -240,7 +280,7 @@ describe('SchoolConfig scheduler settings', () => {
 
   it('shows only the API error and keeps the button reusable after a conflict', async () => {
     apiClient.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: 'Use Recomeçar ano letivo.' } } })
-    const { queryClient } = renderWithProviders(<SchoolConfig />, { withToaster: true })
+    const { queryClient } = renderWithRouter(<SchoolConfig />, { withToaster: true })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
@@ -268,7 +308,7 @@ describe('SchoolConfig scheduler settings', () => {
         },
       },
     })
-    renderWithProviders(<SchoolConfig />, { withToaster: true })
+    renderWithRouter(<SchoolConfig />, { withToaster: true })
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     await screen.findByLabelText(/duração da aula/i)
@@ -280,7 +320,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('does not request or show success while the form is invalid', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     fireEvent.change(await screen.findByLabelText(/duração da aula/i), { target: { value: '0' } })
@@ -291,7 +331,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('blocks submit for invalid hours and normalizes typed hours', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     const start = await screen.findByLabelText('Abertura da Escola')
@@ -313,7 +353,7 @@ describe('SchoolConfig scheduler settings', () => {
   })
 
   it('compares opening and closing hours in minutes', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     fireEvent.change(await screen.findByLabelText('Abertura da Escola'), { target: { value: '9:00' } })
@@ -336,7 +376,7 @@ describe('SchoolConfig scheduler settings', () => {
       if (url === '/school/grid-settings/') return Promise.resolve(null)
       return Promise.resolve([])
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
 
@@ -362,7 +402,7 @@ describe('SchoolConfig scheduler settings', () => {
       }
       return Promise.resolve([])
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
 
     fireEvent.click(await screen.findByRole('tab', { name: /grelha/i }))
     await screen.findByLabelText(/duração da aula/i)
@@ -387,5 +427,41 @@ describe('SchoolConfig scheduler settings', () => {
         },
       })
     })
+  })
+
+  it('shows a state panel while the period settings load', async () => {
+    apiClient.get.mockImplementation(() => new Promise(() => {}))
+
+    renderWithRouter(<SchoolConfig />)
+
+    expect(await screen.findByRole('heading', { name: 'A carregar o período letivo' })).toBeInTheDocument()
+    expect(document.querySelector('.state-panel--loading')).toBeInTheDocument()
+  })
+
+  it('guards the soft reset modal while the reset is pending', async () => {
+    let resolveReset
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/school/settings/soft-reset') {
+        return new Promise((resolve) => { resolveReset = resolve })
+      }
+      return Promise.resolve({})
+    })
+    renderWithRouter(<SchoolConfig />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Recomeçar ano letivo' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Compreendo que os horários ativos/i }))
+    fireEvent.change(within(dialog).getByLabelText(/digite exatamente a palavra/i), { target: { value: 'Confirmo' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar reinício' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/school/settings/soft-reset',
+      { confirm_phrase: 'Confirmo' },
+    ))
+    expect(within(dialog).getByRole('button', { name: 'A recomeçar…' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+
+    await act(async () => { resolveReset({}) })
   })
 })

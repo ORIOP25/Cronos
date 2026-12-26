@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useOrganization } from '@clerk/react'
+import { CSpinner } from '@coreui/react'
 import FeedbackBanner from '../../components/FeedbackBanner'
+import StatePanel from '../../components/StatePanel'
 import { getApiErrorMessage } from '../../utils/apiErrors'
 import {
   useSchedulePriorities,
@@ -32,7 +34,7 @@ export default function SchedulePrioritiesSection() {
   const save = () => updateMutation.mutate({ levels })
 
   if (prioritiesQuery.isLoading) {
-    return <div className="d-flex justify-content-center p-5" role="status">A carregar as prioridades…</div>
+    return <StatePanel state="loading" compact title="A carregar as prioridades" />
   }
 
   if (prioritiesQuery.isError) {
@@ -129,7 +131,8 @@ export default function SchedulePrioritiesSection() {
           disabled={updateMutation.isPending}
           onClick={save}
         >
-          Guardar prioridades
+          {updateMutation.isPending && <CSpinner size="sm" className="me-1" />}
+          {updateMutation.isPending ? 'A guardar…' : 'Guardar prioridades'}
         </button>
       </fieldset>
     </section>
