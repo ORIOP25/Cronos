@@ -46,6 +46,7 @@ from app.scheduler.domain.substitution import (
     SubstituteWeekFacts,
     TeacherFact,
     availability_exclusions,
+    block_limit_exclusions,
     class_grid_building,
     common_lesson_minutes,
     exclusion,
@@ -1356,6 +1357,14 @@ def _substitute_exclusions(
             executed=facts.executed,
             earlier_lessons=facts.earlier_lessons,
             lesson_future=facts.lesson_future,
+        )
+    )
+    exclusions.extend(
+        block_limit_exclusions(
+            week_context,
+            lesson_fact,
+            candidate_assignments,
+            member_log_ids=member_log_ids,
         )
     )
     margin_rules, role_effects = _role_rule_effects(week_context, teacher_fact.id)

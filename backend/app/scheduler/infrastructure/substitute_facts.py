@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, time, timedelta
+from functools import partial
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, exists, or_, select
@@ -24,7 +25,11 @@ from app.scheduler.domain.calendar import (
     event_dates,
     normalize_period,
 )
-from app.scheduler.domain.candidate import ClassBuildingDayRule, LunchRule
+from app.scheduler.domain.candidate import (
+    ClassBuildingDayRule,
+    LunchRule,
+    building_of_class_on,
+)
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
@@ -33,6 +38,7 @@ from app.scheduler.domain.role_capacity import (
     TeacherRole,
     iso_week_of,
 )
+from app.scheduler.domain.rule_primitives import ClassHourRules
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     AssignmentFact,
@@ -54,11 +60,16 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.progress import load_planning_requirements
 from app.scheduler.infrastructure.rule_translation import (
+    LessonScope,
+    RuleScope,
+    load_class_hour_rules,
     load_school_rules,
     load_target_directory,
+    translate_rules,
 )
 from app.scheduler.infrastructure.snapshot import (
     lesson_not_taught,
+    load_block_shapes,
     load_shared_room_ids,
 )
 
@@ -117,6 +128,7 @@ class SchoolFacts:
     has_buildings: bool
     timeslot_keys: Mapping[int, tuple[int | None, time, time]]
     timeslot_by_key: Mapping[tuple[int | None, int, time, time], int]
+    class_hours: ClassHourRules | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +226,7 @@ class LessonFacts:
     day_lessons: Mapping[int, tuple[DayLessonFact, ...]]
     active_blocks: tuple[ActiveBlockFact, ...]
     week: SubstituteWeekFacts | None
+    missing_minutes_by_subject: Mapping[int, int]
 
 
 async def load_class_candidates(
@@ -501,6 +514,10 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
     )
     building_ids = tuple(row.id for row in buildings)
     building_has_own_grid = {row.id: row.has_own_grid for row in buildings}
+    has_buildings = len(building_ids) > 1
+    class_hours = await load_class_hour_rules(
+        db, organization_id, has_buildings=has_buildings
+    )
     timeslot_facts = tuple(
         TimeslotFact(
             slot.id,
@@ -550,7 +567,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
         room_rules=room_rules,
         rule_names=rule_names,
         shared_room_ids=await load_shared_room_ids(db, organization_id),
-        has_buildings=len(building_ids) > 1,
+        has_buildings=has_buildings,
         timeslot_keys={
             slot.id: (slot.grid_version_id, slot.start_time, slot.end_time) for slot in timeslots
         },
@@ -558,6 +575,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
             (slot.grid_version_id, slot.day_of_week, slot.start_time, slot.end_time): slot.id
             for slot in timeslots
         },
+        class_hours=class_hours,
     )
 
 
@@ -704,6 +722,7 @@ async def load_lesson_facts(
             day_lessons={},
             active_blocks=(),
             week=None,
+            missing_minutes_by_subject={},
         )
     year, version, zone = context
     iso_year, iso_week = iso_week_of(lesson.school_date)
@@ -1235,6 +1254,7 @@ async def load_lesson_facts(
                 SchedulerLessonV1.school_date,
                 SchedulerLessonV1.starts_at,
                 SchedulerLessonV1.ends_at,
+                SchedulerLessonV1.assignment_id,
                 CurricularAssignment.subject_id,
                 CurricularAssignment.class_id,
             )
@@ -1258,6 +1278,10 @@ async def load_lesson_facts(
         )
     ).all()
     published_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
+    published_intervals_by_assignment: dict[
+        tuple[int, date], list[tuple[int, int]]
+    ] = defaultdict(list)
+    seen_assignment_keys: set[tuple[int, str]] = set()
     seen_stable_keys: set[str] = set()
     classes_by_key: dict[str, set[int]] = defaultdict(set)
     for stable_key, *_, class_id in lesson_rows:
@@ -1274,14 +1298,22 @@ async def load_lesson_facts(
         school_date,
         starts_at,
         ends_at,
+        assignment_id,
         subject_id,
         _class_id,
     ) in lesson_rows:
+        start_local = starts_at.astimezone(zone)
+        end_local = ends_at.astimezone(zone)
+        start_minute = start_local.hour * 60 + start_local.minute
+        end_minute = end_local.hour * 60 + end_local.minute
+        if (assignment_id, stable_key) not in seen_assignment_keys:
+            seen_assignment_keys.add((assignment_id, stable_key))
+            published_intervals_by_assignment[(assignment_id, school_date)].append(
+                (start_minute, end_minute)
+            )
         if stable_key in seen_stable_keys:
             continue
         seen_stable_keys.add(stable_key)
-        start_local = starts_at.astimezone(zone)
-        end_local = ends_at.astimezone(zone)
         teaching_by_teacher[teacher_id].append(
             (
                 tuple(sorted(classes_by_key[stable_key])),
@@ -1291,18 +1323,10 @@ async def load_lesson_facts(
             )
         )
         published_intervals_by_teacher[teacher_id].append(
-            (
-                school_date,
-                start_local.hour * 60 + start_local.minute,
-                end_local.hour * 60 + end_local.minute,
-            )
+            (school_date, start_minute, end_minute)
         )
         subject_intervals_by_day[(subject_id, school_date)].append(
-            (
-                stable_key,
-                start_local.hour * 60 + start_local.minute,
-                end_local.hour * 60 + end_local.minute,
-            )
+            (stable_key, start_minute, end_minute)
         )
     block_rows = (
         await db.execute(
@@ -1313,6 +1337,8 @@ async def load_lesson_facts(
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
                 models.OperationalScheduleBlock.class_id,
+                models.OperationalScheduleBlock.substitute_curricular_assignment_id,
+                models.OperationalScheduleBlock.source_v1_lesson_log_id,
                 SchedulerLessonV1.stable_key,
             )
             .join(
@@ -1346,6 +1372,9 @@ async def load_lesson_facts(
         )
     ).all()
     block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
+    block_intervals_by_assignment: dict[
+        tuple[int, date], list[tuple[int | None, int, int]]
+    ] = defaultdict(list)
     block_classes: dict[tuple[int, int, date, time, time, str | None], set[int]] = defaultdict(set)
     for (
         teacher_id,
@@ -1354,11 +1383,21 @@ async def load_lesson_facts(
         start_time,
         end_time,
         class_id,
+        substitute_assignment_id,
+        source_log_id,
         stable_key,
     ) in block_rows:
         block_classes[(teacher_id, subject_id, block_date, start_time, end_time, stable_key)].add(
             class_id
         )
+        if substitute_assignment_id is not None:
+            block_intervals_by_assignment[(substitute_assignment_id, block_date)].append(
+                (
+                    source_log_id,
+                    start_time.hour * 60 + start_time.minute,
+                    end_time.hour * 60 + end_time.minute,
+                )
+            )
     for (
         teacher_id,
         subject_id,
@@ -1396,6 +1435,39 @@ async def load_lesson_facts(
             subject_intervals_by_day[(row.subject_id, school_date)].append(
                 (row.stable_key, *interval)
             )
+    assignment_scopes = tuple(
+        LessonScope(row.id, teacher_id, subject_id, (row.class_id,))
+        for (teacher_id, subject_id), rows in sorted(assignment_facts.items())
+        for row in rows
+    )
+    block_rules = None
+    if assignment_scopes:
+        block_shapes = await load_block_shapes(db, organization_id, assignment_scopes)
+        if block_shapes:
+            block_effects = translate_rules(
+                (
+                    rule
+                    for rule in school_facts.school_rules
+                    if rule.kind is RuleKind.BLOCK_EXCEPTION
+                ),
+                RuleScope(
+                    timezone_name=year.timezone,
+                    dates=(lesson.school_date,),
+                    assignments=assignment_scopes,
+                    building_on=partial(
+                        building_of_class_on,
+                        school_facts.class_building_days,
+                        school_facts.class_building_ids,
+                    ),
+                    has_buildings=school_facts.has_buildings,
+                    block_shapes=block_shapes,
+                ),
+            )
+            block_rules = (
+                block_effects.school_rules.block_rules
+                if block_effects.school_rules is not None
+                else None
+            )
     return LessonFacts(
         item=item,
         school=school_facts,
@@ -1414,6 +1486,16 @@ async def load_lesson_facts(
         day_lessons={teacher_id: tuple(rows) for teacher_id, rows in day_lessons.items()},
         active_blocks=active_blocks,
         week=SubstituteWeekFacts(
+            block_rules=block_rules,
+            class_hours=school_facts.class_hours,
+            lunch_rule=school_facts.lunch_rule,
+            building_has_own_grid=school_facts.building_has_own_grid,
+            published_intervals_by_assignment={
+                key: tuple(rows) for key, rows in published_intervals_by_assignment.items()
+            },
+            block_intervals_by_assignment={
+                key: tuple(rows) for key, rows in block_intervals_by_assignment.items()
+            },
             group_lessons=tuple(
                 GroupLessonFact(row.teacher_id, row.room_building_id, row.starts_at, row.ends_at)
                 for row in group_lessons
@@ -1467,4 +1549,5 @@ async def load_lesson_facts(
             timeslot_keys=school_facts.timeslot_keys,
             timeslot_by_key=school_facts.timeslot_by_key,
         ),
+        missing_minutes_by_subject={},
     )

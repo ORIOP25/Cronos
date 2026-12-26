@@ -6,11 +6,13 @@ from datetime import date, time, timedelta
 
 import pytest
 
+from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import ClassBuildingDayRule
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import TeacherMeeting
 from app.scheduler.domain.rule_primitives import (
+    ClassHourRules,
     ModuleHold,
     RoomChoice,
     SchoolRuleSet,
@@ -27,6 +29,7 @@ from app.scheduler.domain.substitution import (
     TeacherFact,
     WeekGridBlock,
     availability_exclusions,
+    block_limit_exclusions,
     class_grid_building,
     exclusion,
     is_activity,
@@ -573,4 +576,155 @@ def test_the_teachers_own_lunch_excludes_an_overlapping_lesson() -> None:
 
     assert [(row["code"], row["message"]) for row in excluded] == [
         ("teacher_lunch", "A aula sobrepõe-se ao almoço escolhido pelo professor.")
+    ]
+
+
+_THREE_SLOTS = (
+    WeekGridBlock(1, None, 0, 540, 600),
+    WeekGridBlock(2, None, 0, 600, 660),
+    WeekGridBlock(3, None, 0, 660, 720),
+)
+_FIVE_SLOTS = (
+    *_THREE_SLOTS,
+    WeekGridBlock(4, None, 0, 720, 780),
+    WeekGridBlock(5, None, 0, 780, 840),
+)
+_BLOCK_LIMIT = exclusion(
+    "block_limit",
+    "A disciplina do substituto passaria o limite de tempos seguidos ou por dia desta turma.",
+    "assignment",
+)
+
+
+def _block_week(**changes) -> SubstituteWeekFacts:
+    return _week(grid_by_day={MONDAY: _THREE_SLOTS}, **changes)
+
+
+def test_f5_r40_three_lessons_in_a_row_with_block_max_two_exclude_the_substitute() -> None:
+    week = _block_week(
+        block_rules=BlockRules((AssignmentShape(1, block_max=2),)),
+        published_intervals_by_assignment={(
+            1,
+            MONDAY,
+        ): ((540, 600), (600, 660))},
+    )
+
+    excluded = block_limit_exclusions(
+        week,
+        _lesson(MONDAY, time(11), time(12)),
+        (AssignmentFact(1, 10),),
+        member_log_ids=(),
+    )
+
+    assert excluded == [_BLOCK_LIMIT]
+
+
+def test_f5_r40_more_lessons_than_day_max_exclude_the_substitute() -> None:
+    week = _week(
+        grid_by_day={MONDAY: _FIVE_SLOTS},
+        block_rules=BlockRules((AssignmentShape(1, block_max=2, day_max=2),)),
+        published_intervals_by_assignment={(
+            1,
+            MONDAY,
+        ): ((540, 600), (660, 720))},
+    )
+
+    excluded = block_limit_exclusions(
+        week,
+        _lesson(MONDAY, time(13), time(14)),
+        (AssignmentFact(1, 10),),
+        member_log_ids=(),
+    )
+
+    assert excluded == [_BLOCK_LIMIT]
+
+
+def test_f5_r40_facts_already_above_the_limit_alone_never_exclude() -> None:
+    week = _week(
+        grid_by_day={MONDAY: _FIVE_SLOTS},
+        block_rules=BlockRules((AssignmentShape(1, block_max=2),)),
+        published_intervals_by_assignment={(
+            1,
+            MONDAY,
+        ): ((540, 600), (600, 660), (660, 720))},
+    )
+
+    excluded = block_limit_exclusions(
+        week,
+        _lesson(MONDAY, time(13), time(14)),
+        (AssignmentFact(1, 10),),
+        member_log_ids=(),
+    )
+
+    assert excluded == []
+
+
+def test_f5_r40_no_block_limits_never_exclude() -> None:
+    lesson = _lesson(MONDAY, time(11), time(12))
+    assignment = (AssignmentFact(1, 10),)
+
+    assert block_limit_exclusions(_week(), lesson, assignment, member_log_ids=()) == []
+    week = _block_week(
+        block_rules=BlockRules((AssignmentShape(1, concentrated=True),)),
+        published_intervals_by_assignment={(
+            1,
+            MONDAY,
+        ): ((540, 600), (600, 660))},
+    )
+    assert block_limit_exclusions(week, lesson, assignment, member_log_ids=()) == []
+
+
+def test_f5_r40_a_single_shift_block_excludes_a_lesson_after_the_turn() -> None:
+    week = _block_week(
+        block_rules=BlockRules((AssignmentShape(1, single_shift=True),)),
+        class_hours=ClassHourRules(lunch_turns=((None, ((620, 650),)),)),
+        published_intervals_by_assignment={(1, MONDAY): ((540, 600),)},
+    )
+
+    excluded = block_limit_exclusions(
+        week,
+        _lesson(MONDAY, time(11), time(12)),
+        (AssignmentFact(1, 10),),
+        member_log_ids=(),
+    )
+
+    assert excluded == [_BLOCK_LIMIT]
+
+
+def test_f5_r40_a_block_exception_relaxes_the_limit() -> None:
+    week = _block_week(
+        block_rules=BlockRules(
+            (AssignmentShape(1, block_max=2),),
+            exceptions=(BlockException(1, (MONDAY,), block_max=3),),
+        ),
+        published_intervals_by_assignment={(
+            1,
+            MONDAY,
+        ): ((540, 600), (600, 660))},
+    )
+
+    assert (
+        block_limit_exclusions(
+            week,
+            _lesson(MONDAY, time(11), time(12)),
+            (AssignmentFact(1, 10),),
+            member_log_ids=(),
+        )
+        == []
+    )
+
+
+def test_f5_r40_blocks_of_this_occurrence_do_not_count_but_other_blocks_do() -> None:
+    week = _block_week(
+        block_rules=BlockRules((AssignmentShape(1, block_max=1),)),
+        block_intervals_by_assignment={
+            (1, MONDAY): ((99, 540, 600), (100, 600, 660)),
+        },
+    )
+    lesson = _lesson(MONDAY, time(11), time(12))
+    assignment = (AssignmentFact(1, 10),)
+
+    assert block_limit_exclusions(week, lesson, assignment, member_log_ids=(99, 100)) == []
+    assert block_limit_exclusions(week, lesson, assignment, member_log_ids=(99,)) == [
+        _BLOCK_LIMIT
     ]

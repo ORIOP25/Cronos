@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
+from typing import Protocol
 
 Interval = tuple[int, int]
 
@@ -45,6 +46,61 @@ class DayShape:
     short_day: ShortDay | None = None
     max_day: int | None = None
     group: tuple[Interval, ...] = ()
+
+
+class _HoursLike(Protocol):
+    @property
+    def short_day(self) -> ShortDay | None: ...
+
+    @property
+    def max_day_minutes(self) -> int | None: ...
+
+    def turns_for(self, building_id: int | None) -> Sequence[Interval]: ...
+
+
+class _LunchLike(Protocol):
+    @property
+    def window_start_minutes(self) -> int: ...
+
+    @property
+    def window_end_minutes(self) -> int: ...
+
+    @property
+    def minimum_minutes(self) -> int: ...
+
+
+def day_shape_of(
+    hours: _HoursLike | None,
+    lunch: _LunchLike | None,
+    class_building_id: int | None,
+    *,
+    group: Sequence[Interval] = (),
+) -> DayShape:
+    """The day shape from the class hour rules, the school lunch and the group hours."""
+    return DayShape(
+        turns=tuple(hours.turns_for(class_building_id)) if hours is not None else (),
+        lunch=(
+            lunch.window_start_minutes,
+            lunch.window_end_minutes,
+            lunch.minimum_minutes,
+        )
+        if lunch is not None
+        else None,
+        short_day=hours.short_day if hours is not None else None,
+        max_day=hours.max_day_minutes if hours is not None else None,
+        group=tuple(sorted(set(group))),
+    )
+
+
+def class_grid_slots(
+    grid_slots: Sequence[tuple[int, int, int | None]], grid_building_id: int | None
+) -> tuple[Interval, ...]:
+    """The grid hours of the building the class follows on the date."""
+    return tuple(
+        (start, end)
+        for start, end, building in grid_slots
+        if building in (None, grid_building_id)
+    )
 
 
 def _minutes(intervals: Sequence[Interval]) -> int:

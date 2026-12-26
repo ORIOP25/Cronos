@@ -17,6 +17,7 @@ from app.scheduler.domain.availability_marks import (
     alternation_week,
     mark_at,
 )
+from app.scheduler.domain.block_shape import BlockRules, block_breaches
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.candidate import (
     ClassBuildingDayRule,
@@ -24,6 +25,7 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     building_of_class_on,
 )
+from app.scheduler.domain.class_day_shape import class_grid_slots, day_shape_of
 from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -42,7 +44,7 @@ from app.scheduler.domain.role_capacity import (
     available_minutes as role_available_minutes,
 )
 from app.scheduler.domain.room_eligibility import assess_room_eligibility
-from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
+from app.scheduler.domain.rule_primitives import ClassHourRules, RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import SchoolRule, TargetKind
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import (
@@ -166,6 +168,19 @@ class SubstituteWeekFacts:
         field(default_factory=dict)
     )
     version_id: int = 0
+    # Lesson blocks: the translated block rules, the class day shape and the
+    # published lessons and active substitute blocks of each assignment day.
+    block_rules: BlockRules | None = None
+    class_hours: ClassHourRules | None = None
+    lunch_rule: LunchRule | None = None
+    building_has_own_grid: Mapping[int, bool] = field(default_factory=dict)
+    published_intervals_by_assignment: Mapping[
+        tuple[int, date], tuple[tuple[int, int], ...]
+    ] = field(default_factory=dict)
+    # (assignment, date) -> (source log id or None, local start, local end).
+    block_intervals_by_assignment: Mapping[
+        tuple[int, date], tuple[tuple[int | None, int, int], ...]
+    ] = field(default_factory=dict)
 
     def marked_cell(
         self,
@@ -663,6 +678,70 @@ def joint_residual_minutes(
         max(0, required.get(module_id, 0) - progress.get(module_id, 0))
         for module_id in joint_module_ids
     )
+
+
+def block_limit_exclusions(
+    week: SubstituteWeekFacts,
+    lesson: LessonFact,
+    assignments: Sequence[AssignmentFact],
+    *,
+    member_log_ids: Sequence[int],
+) -> list[dict]:
+    """Exclude a substitute whose subject would break the class block limits (F5-R40)."""
+    rules = week.block_rules
+    if rules is None or not assignments:
+        return []
+    day = lesson.school_date
+    lesson_interval = (
+        lesson.start_local.hour * 60 + lesson.start_local.minute,
+        lesson.end_local.hour * 60 + lesson.end_local.minute,
+    )
+    excluded_logs = set(member_log_ids)
+    for assignment in assignments:
+        limits = rules.limits_on(assignment.id, day)
+        if limits is None:
+            continue
+        class_building = building_of_class_on(
+            week.class_building_days, week.class_building_ids, assignment.class_id, day
+        )
+        grid_building = class_grid_building(
+            week.class_building_ids,
+            week.class_building_days,
+            week.building_has_own_grid,
+            assignment.class_id,
+            day,
+        )
+        shape = day_shape_of(week.class_hours, week.lunch_rule, class_building)
+        slots = class_grid_slots(
+            tuple(
+                (block.start_minute, block.end_minute, block.building_id)
+                for block in week.grid_by_day.get(day, ())
+            ),
+            grid_building,
+        )
+        intervals = [
+            *week.published_intervals_by_assignment.get((assignment.id, day), ()),
+            *(
+                (start_minute, end_minute)
+                for source_log_id, start_minute, end_minute in (
+                    week.block_intervals_by_assignment.get((assignment.id, day), ())
+                )
+                if source_log_id not in excluded_logs
+            ),
+            lesson_interval,
+        ]
+        if block_breaches(
+            intervals, limits, slots, (shape,), frozenset({lesson_interval})
+        ):
+            return [
+                exclusion(
+                    "block_limit",
+                    "A disciplina do substituto passaria o limite de tempos seguidos ou "
+                    "por dia desta turma.",
+                    "assignment",
+                )
+            ]
+    return []
 
 
 def subject_rule_exclusions(

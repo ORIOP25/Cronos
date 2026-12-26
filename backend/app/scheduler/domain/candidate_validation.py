@@ -38,9 +38,11 @@ from app.scheduler.domain.capacity import (
 from app.scheduler.domain.class_day_shape import (
     DayShape,
     Interval,
+    class_grid_slots,
     compliant_day_possible,
     day_complies,
     day_reasons,
+    day_shape_of,
 )
 from app.scheduler.domain.pins import booked_intervals, is_pinned
 from app.scheduler.domain.role_capacity import iso_week_of
@@ -977,17 +979,9 @@ def class_day_shape(
 ) -> tuple[DayShape, tuple[Interval, ...]]:
     """The class hour rules of one class day and the grid hours of its building."""
     rules = _class_hours(snapshot)
-    lunch = snapshot.lunch_rule
     building = snapshot.grid_building_for_class_on(class_id, day)
-    shape = DayShape(
-        turns=rules.turns_for(snapshot.class_building_on(class_id, day)) if rules else (),
-        lunch=(lunch.window_start_minutes, lunch.window_end_minutes, lunch.minimum_minutes)
-        if lunch
-        else None,
-        short_day=rules.short_day if rules else None,
-        max_day=rules.max_day_minutes if rules else None,
-        # A set: parallel groups of one class at one time are one hour for a student.
-        group=tuple(
+    group = (
+        tuple(
             sorted(
                 {
                     local_interval(period)
@@ -996,12 +990,20 @@ def class_day_shape(
             )
         )
         if snapshot.school_rules and snapshot.school_rules.group_lessons
-        else (),
+        else ()
     )
-    slots = tuple(
-        slot.local_minutes
-        for slot in snapshot.day_grid(day.weekday())
-        if slot.building_id in (None, building)
+    shape = day_shape_of(
+        rules,
+        snapshot.lunch_rule,
+        snapshot.class_building_on(class_id, day),
+        group=group,
+    )
+    slots = class_grid_slots(
+        tuple(
+            (*slot.local_minutes, slot.building_id)
+            for slot in snapshot.day_grid(day.weekday())
+        ),
+        building,
     )
     return shape, slots
 

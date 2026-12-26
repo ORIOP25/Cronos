@@ -115,6 +115,7 @@ from app.scheduler.infrastructure.progress import load_open_debt, load_planning_
 from app.scheduler.infrastructure.rule_translation import (
     Directory,
     LessonScope,
+    RuleAssignment,
     RuleScope,
     SwappedDays,
     load_class_hour_rules,
@@ -401,7 +402,7 @@ async def load_snapshot(
         assignments=domain_assignments,
         building_on=partial(building_of_class_on, building_days, class_building_ids),
         has_buildings=not legacy_buildings,
-        block_shapes=await _load_block_shapes(db, organization_id, domain_assignments),
+        block_shapes=await load_block_shapes(db, organization_id, domain_assignments),
         class_hours=await load_class_hour_rules(
             db, organization_id, has_buildings=not legacy_buildings
         ),
@@ -2096,8 +2097,8 @@ async def _load_room_facts(
     }
 
 
-async def _load_block_shapes(
-    db: AsyncSession, organization_id: int, assignments: Sequence[Assignment]
+async def load_block_shapes(
+    db: AsyncSession, organization_id: int, assignments: Sequence[RuleAssignment]
 ) -> tuple[AssignmentShape, ...]:
     """The assignments whose subject has a block or concentration rule (Phase 4)."""
     subject = models.Subject

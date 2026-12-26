@@ -20,14 +20,24 @@ from test_module_teachers import _assignment_id, _link_id, _select, _sync
 
 from app import models, schemas
 from app.scheduler.infrastructure import occurrences as occurrences_v1
-from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonLogV1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonLogV1,
+    SchedulerLessonSliceV1,
+)
 from app.scheduler.infrastructure.operations import (
     record_lesson_log,
     record_operational_lesson_log,
 )
 from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from tests._support.db_fixtures import create_teacher_profile
-from tests._support.scheduler_v1 import add_version
+from tests._support.scheduler_v1 import (
+    add_lesson,
+    add_version,
+    lesson_interval,
+    seed_generatable_school,
+)
 
 pytestmark = pytest.mark.postgresql
 
@@ -189,3 +199,119 @@ async def test_r41_a_joint_substitute_needs_own_modules_in_every_class(db_sessio
     assert by_teacher[teacher_b.id]["eligible"] is False
     assert codes_b and "same_subject" not in codes_b
     assert by_teacher[teacher_c.id]["eligible"] is True, by_teacher[teacher_c.id]["exclusions"]
+
+
+async def test_r40_a_substitute_that_would_break_the_block_limit_is_excluded(db_session):
+    """F5-R40: three lessons in a row on the substitute subject break block_max 2."""
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id="rank_blocks",
+        clerk_org_id="rank_blocks_org",
+        module_minutes=1500,
+    )
+    subject = models.Subject(
+        name="Blocos",
+        organization_id=seed.organization.id,
+        room_type_id=seed.subject.room_type_id,
+        block_max=2,
+    )
+    db_session.add(subject)
+    await db_session.flush()
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=subject.id,
+        name="Bloco",
+        required_minutes=1500,
+        order=1,
+    )
+    db_session.add(module)
+    await db_session.flush()
+    teacher = await create_teacher_profile(
+        db_session,
+        organization_id=seed.organization.id,
+        name="Prof. Blocos",
+        subject_ids=[subject.id],
+    )
+    assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=seed.class_.id,
+        subject_id=subject.id,
+        teacher_id=teacher.id,
+    )
+    db_session.add(assignment)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=assignment.id,
+            module_id=module.id,
+            sequence=1,
+            required_minutes=1500,
+        )
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    date = seed.year.start_date
+    planned_start, planned_end = lesson_interval(date, 11, 60)
+    planned = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="planned",
+        school_date=date,
+        start=planned_start,
+        end=planned_end,
+        credit_minutes=60,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=planned.id,
+            module_id=seed.module.id,
+            offset_minutes=0,
+            minutes=60,
+        )
+    )
+    for hour, key in ((9, "b1"), (10, "b2")):
+        start, end = lesson_interval(date, hour, 60)
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key=key,
+            school_date=date,
+            start=start,
+            end=end,
+            credit_minutes=60,
+            assignment_id=assignment.id,
+        )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=planned.id,
+        status="OCCURRENCE",
+        summary="Falta.",
+        notes=None,
+        now_utc=planned.ends_at,
+    )
+    await db_session.commit()
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+
+    candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
+    assert candidate["eligible"] is False
+    assert candidate["exclusions"] == [
+        {
+            "code": "block_limit",
+            "message": (
+                "A disciplina do substituto passaria o limite de tempos seguidos ou por dia "
+                "desta turma."
+            ),
+            "setup": "assignment",
+        }
+    ]
