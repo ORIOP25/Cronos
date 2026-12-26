@@ -865,9 +865,7 @@ async def test_a_teacher_of_another_module_of_the_same_subject_can_substitute_wi
     other = await _teacher(db_session, seed)
     link = await _link_id(db_session, seed)
     version = await add_version(db_session, seed, status="ACTIVE")
-    lesson, minutes = await _slot_lesson_in(
-        db_session, seed, version, seed.module.id, key="m1"
-    )
+    lesson, minutes = await _slot_lesson_in(db_session, seed, version, seed.module.id, key="m1")
     third = await _third_module(db_session, seed, minutes=minutes)
     await _select(db_session, seed, link, third.id, teacher_id=other.id)
     await _sync(db_session, seed)

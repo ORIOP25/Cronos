@@ -5,6 +5,7 @@ import { createE2eRunKey, E2E_BASE_URL } from './e2e-config.js'
 import {
   CLERK_LEGAL_UNSAFE_METADATA,
   expectFoundationReady,
+  expectRouteReady,
 } from './clerk-helpers.js'
 
 export function withTimeout(operation, label, timeoutMs = 30_000) {
@@ -77,6 +78,31 @@ export async function createFreshFounder(page, client, label) {
     try { await client.users.deleteUser(user.id) } catch { /* best effort */ }
     throw error
   }
+}
+
+// Activates the school of a fresh founder, so a journey never touches the shared
+// disposable E2E organization.
+export async function completeFoundation(page, dates) {
+  await expect(page.locator('#school_start_date')).toBeEnabled({ timeout: 30_000 })
+  await page.locator('#school_start_date').fill(dates.schoolStartDate)
+  await page.locator('#school_hard_end_date').fill(dates.schoolHardEndDate)
+  for (let step = 1; step < 8; step += 1) {
+    await page.getByRole('button', { name: /seguinte/i }).click()
+  }
+  const automaticHolidays = page.getByRole('checkbox', { name: /feriados automáticos/i })
+  await expect(automaticHolidays).not.toBeChecked()
+  const draftSaveResponse = page.waitForResponse((response) => (
+    response.url().includes('/api/v1/foundation/draft')
+    && response.request().method() === 'PUT'
+    && response.status() === 200
+  ))
+  await automaticHolidays.check()
+  await draftSaveResponse
+  await page.getByRole('button', { name: /seguinte/i }).click()
+  await page.getByRole('button', { name: /ignorar por agora/i }).click()
+  await page.locator('#foundation-confirmation').check()
+  await page.getByRole('button', { name: /^ativar escola$/i }).click()
+  await expectRouteReady(page, '/dashboard')
 }
 
 export async function cleanupOrganizationByName(client, organizationName) {

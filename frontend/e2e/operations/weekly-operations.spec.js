@@ -1,3 +1,4 @@
+import { createClerkClient } from '@clerk/backend'
 import { expect, test } from '@playwright/test'
 import { formatDateLong } from '../../src/utils/formatUtils.js'
 import { getLessonLogStatus } from '../../src/utils/presentation.js'
@@ -14,6 +15,7 @@ import {
   getNormalRoomTypeId,
   seedMinimalSchedulerInputs,
 } from '../utils/scheduler-fixtures.js'
+import { cleanupFreshFounder, completeFoundation, createFreshFounder } from '../utils/fresh-founder.js'
 
 const DAY_MS = 86_400_000
 const addDays = (isoDate, days) => new Date(Date.parse(`${isoDate}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
@@ -185,27 +187,16 @@ const SUBSTITUTE_FIXTURE = {
   moduleCodes: ['E2E-SUB-1', 'E2E-SUB-2'],
 }
 
-async function ensureSubstituteSubject(page) {
-  const subjects = await apiRequest(page, 'GET', '/subjects/')
-  const existing = subjects.find((subject) => subject.name === SUBSTITUTE_FIXTURE.subjectName)
-  const existingByName = new Map((existing?.modules || []).map((module) => [module.name, module]))
-  const modules = SUBSTITUTE_FIXTURE.moduleNames.map((name, order) => ({
-    ...(existingByName.get(name)?.id ? { id: existingByName.get(name).id } : {}),
-    name,
-    code: SUBSTITUTE_FIXTURE.moduleCodes[order],
-    hours_total: 2,
-    order,
-  }))
-  const payload = {
+async function createSubstituteSubject(page) {
+  await apiRequest(page, 'POST', '/subjects/', {
     name: SUBSTITUTE_FIXTURE.subjectName,
     room_type_id: await getNormalRoomTypeId(page),
-    modules,
-  }
-  if (existing) await apiRequest(page, 'PATCH', `/subjects/${existing.id}`, payload)
-  else await apiRequest(page, 'POST', '/subjects/', payload)
-  const refreshed = await apiRequest(page, 'GET', '/subjects/')
-  const saved = refreshed.find((subject) => subject.name === SUBSTITUTE_FIXTURE.subjectName)
-  if (!saved) throw new Error(`Substitute fixture subject not found: ${SUBSTITUTE_FIXTURE.subjectName}`)
+    modules: SUBSTITUTE_FIXTURE.moduleNames.map((name, order) => ({
+      name, code: SUBSTITUTE_FIXTURE.moduleCodes[order], hours_total: 2, order,
+    })),
+  })
+  const subjects = await apiRequest(page, 'GET', '/subjects/')
+  const saved = subjects.find((subject) => subject.name === SUBSTITUTE_FIXTURE.subjectName)
   const moduleByName = new Map(saved.modules.map((module) => [module.name, module]))
   return {
     id: saved.id,
@@ -282,44 +273,38 @@ test('with lesson logs off the approvals menu goes away and a lesson cannot be l
   }
 })
 
+// The journey has its own school: it leaves a second teacher and a second subject in the
+// plan, and the next journeys of the shared school need a complete schedule.
 test('admin accepts a colleague of the same subject as substitute and reads the reason', async ({ page }) => {
   test.setTimeout(300_000)
   attachRuntimeGuards(page)
   allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
-  await loginAsAdminReal(page)
-  await goTo(page, '/dashboard')
+  const secretKey = process.env.CLERK_SECRET_KEY
+  if (!secretKey) throw new Error('CLERK_SECRET_KEY is required for the substitute journey.')
+  const client = createClerkClient({ secretKey })
 
-  let seeded = false
-  let classId
-  let subject
-  let linked = false
-  let colleague
-  let teacherMemberId
-  let originalSubjectIds
+  let founder
   try {
-    const classroom = await seedMinimalSchedulerInputs(page)
-    seeded = true
-    classId = classroom.id
-    subject = await ensureSubstituteSubject(page)
+    founder = await createFreshFounder(page, client, 'Substitute')
+    const today = new Date().toISOString().slice(0, 10)
+    await completeFoundation(page, { schoolStartDate: today, schoolHardEndDate: addDays(today, 60) })
+    const { id: classId } = await seedMinimalSchedulerInputs(page, founder.email)
+    const subject = await createSubstituteSubject(page)
 
     const classLinks = await apiRequest(page, 'GET', `/classes/${classId}/subjects`)
     const plannedTeacherId = classLinks.subjects.find((link) => link.teacher_id)?.teacher_id
     if (!plannedTeacherId) throw new Error('The seeded class has no assigned teacher.')
 
-    const teacherEmail = process.env.E2E_CLERK_TEACHER_EMAIL
     const members = await apiRequest(page, 'GET', '/members')
     const teacherMember = members.items.find(
-      (item) => item.email?.toLowerCase() === teacherEmail?.toLowerCase(),
+      (item) => item.email?.toLowerCase() === founder.email.toLowerCase(),
     )
-    if (!teacherMember) throw new Error(`Prepared E2E teacher member not found: ${teacherEmail}`)
-    teacherMemberId = teacherMember.id
-    originalSubjectIds = [...(teacherMember.subject_ids || [])]
-    await apiRequest(page, 'PATCH', `/members/${teacherMemberId}`, {
-      subject_ids: Array.from(new Set([...originalSubjectIds, subject.id])),
+    await apiRequest(page, 'PATCH', `/members/${teacherMember.id}`, {
+      subject_ids: [...(teacherMember.subject_ids || []), subject.id],
       lock_version: teacherMember.lock_version,
     })
 
-    colleague = await apiRequest(page, 'POST', '/members', {
+    const colleague = await apiRequest(page, 'POST', '/members', {
       organization_display_name: 'E2E Substitute Colleague',
       email: `e2e-substitute-${Date.now().toString(36)}@example.com`,
       capabilities: ['teacher'],
@@ -328,11 +313,7 @@ test('admin accepts a colleague of the same subject as substitute and reads the 
     })
     if (!colleague.teacher_id) throw new Error('The colleague member has no teacher profile.')
 
-    const currentLinks = await apiRequest(page, 'GET', `/classes/${classId}/subjects`)
-    if (!currentLinks.subjects.some((link) => link.subject_id === subject.id)) {
-      await apiRequest(page, 'POST', `/classes/${classId}/subjects`, { subject_id: subject.id })
-    }
-    linked = true
+    await apiRequest(page, 'POST', `/classes/${classId}/subjects`, { subject_id: subject.id })
     await apiRequest(page, 'PATCH', `/classes/${classId}/subjects/${subject.id}`, {
       teacher_id: plannedTeacherId,
       module_ids: subject.modules.map((module) => module.id),
@@ -415,28 +396,6 @@ test('admin accepts a colleague of the same subject as substitute and reads the 
     const substitution = `${candidate.teacher_name} (${candidate.subject_name}) — Planeada`
     await expect(page.getByText(substitution, { exact: true }).first()).toBeVisible()
   } finally {
-    if (seeded) {
-      await apiRequest(page, 'POST', '/school/settings/soft-reset', { confirm_phrase: 'Confirmo' })
-      if (linked && subject) {
-        await apiRequest(page, 'DELETE', `/classes/${classId}/subjects/${subject.id}`)
-      }
-      if (teacherMemberId && originalSubjectIds) {
-        const members = await apiRequest(page, 'GET', '/members')
-        const teacherMember = members.items.find((item) => item.id === teacherMemberId)
-        if (teacherMember) {
-          await apiRequest(page, 'PATCH', `/members/${teacherMemberId}`, {
-            subject_ids: originalSubjectIds,
-            lock_version: teacherMember.lock_version,
-          })
-        }
-      }
-      if (colleague?.id) {
-        await apiRequest(page, 'POST', `/members/${colleague.id}/remove`)
-      }
-      await apiRequest(page, 'POST', '/school/settings/', {
-        lesson_logs_enabled: true,
-        lesson_approval_enabled: true,
-      })
-    }
+    await cleanupFreshFounder(client, founder)
   }
 })
