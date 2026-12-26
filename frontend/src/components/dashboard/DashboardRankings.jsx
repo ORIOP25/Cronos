@@ -7,7 +7,7 @@ const SIZE = 5
 function Ranking({ title, testId, rows, empty }) {
   return (
     <div className="zen-card dashboard-ranking" data-testid={testId}>
-      <div className="zen-card-header"><h3 className="mb-0 dashboard-card-title">{title}</h3></div>
+      <div className="zen-card-header"><h2 className="mb-0 dashboard-card-title">{title}</h2></div>
       <div className="zen-card-body">
         {rows.length ? (
           <ol className="dashboard-ranking__list">

@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLocation } from 'react-router-dom'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -15,6 +16,11 @@ vi.mock('../apiClient', () => ({
 }))
 
 import apiClient from '../apiClient'
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location-probe">{location.pathname}{location.search}</output>
+}
 
 const STORED_CONFIGURATION = {
   opening_time: '08:30',
@@ -120,7 +126,7 @@ describe('SchoolConfig grid changes', () => {
     mockSchoolConfig({
       timeslots: [{ day_of_week: 0, start_time: '08:30:00', end_time: '09:20:00' }],
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.getByLabelText('Fecho da Escola')).toHaveValue('18:30')
@@ -155,7 +161,7 @@ describe('SchoolConfig grid changes', () => {
         { day_of_week: 1, start_time: '08:30:00', end_time: '09:20:00' },
       ],
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.getByLabelText('Abertura da Escola')).toHaveValue('7:30')
@@ -182,7 +188,7 @@ describe('SchoolConfig grid changes', () => {
       if (url === '/school/grid-changes') return Promise.resolve(PROPOSAL)
       return Promise.resolve({})
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
@@ -223,6 +229,29 @@ describe('SchoolConfig grid changes', () => {
     expect(screen.getByRole('link', { name: /horários/i })).toHaveAttribute('href', '/schedules')
   })
 
+  it('shows the pending label while proposing the grid change', async () => {
+    let resolvePropose
+    mockSchoolConfig({ publicationState: 'PUBLISHED' })
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/school/grid-changes/preview') return Promise.resolve(PREVIEW)
+      if (url === '/school/grid-changes') {
+        return new Promise((resolve) => { resolvePropose = resolve })
+      }
+      return Promise.resolve({})
+    })
+    renderWithRouter(<SchoolConfig />)
+    await openGridTab()
+
+    fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
+    const availability = (await screen.findByText('Segunda 08:30-09:20')).closest('fieldset')
+    fireEvent.click(within(availability).getByLabelText('Copiar'))
+    fireEvent.click(screen.getByRole('button', { name: 'Propor alteração' }))
+
+    const pendingPropose = await screen.findByRole('button', { name: 'A propor…' })
+    expect(pendingPropose).toBeDisabled()
+    await act(async () => { resolvePropose(PROPOSAL) })
+  })
+
   it('counts the teachers and the classes of an affected availability block', async () => {
     mockSchoolConfig({ publicationState: 'PUBLISHED' })
     apiClient.post.mockImplementation((url) => {
@@ -255,7 +284,7 @@ describe('SchoolConfig grid changes', () => {
       }
       return Promise.resolve({})
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
@@ -277,7 +306,7 @@ describe('SchoolConfig grid changes', () => {
       }
       return Promise.resolve({})
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
@@ -305,7 +334,7 @@ describe('SchoolConfig grid changes', () => {
       }
       return Promise.resolve({})
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar alteração/i }))
@@ -323,7 +352,7 @@ describe('SchoolConfig grid changes', () => {
 
   it('keeps the regenerate flow while the school year is unpublished', async () => {
     mockSchoolConfig({ publicationState: 'UNPUBLISHED' })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: /guardar e regenerar/i }))
@@ -347,11 +376,31 @@ describe('SchoolConfig grid changes', () => {
         blocks: [],
       },
     })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(await screen.findByText(/proposta de grelha pendente/i)).toBeInTheDocument()
     expect(screen.getByText(/a gerar horário/i)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /horários/i })).toHaveAttribute('href', '/schedules')
+  })
+
+  it('navigates to schedules with a client-side link', async () => {
+    mockSchoolConfig({
+      publicationState: 'PUBLISHED',
+      pending: {
+        grid_version_id: 7,
+        effective_date: '2026-10-05',
+        configuration: STORED_CONFIGURATION,
+        job_id: 70,
+        job_status: 'RUNNING',
+        blocks: [],
+      },
+    })
+    renderWithRouter(<><SchoolConfig /><LocationProbe /></>, { initialEntries: ['/config'] })
+    await openGridTab()
+
+    fireEvent.click(await screen.findByRole('link', { name: /horários/i }))
+
+    await waitFor(() => expect(screen.getByTestId('location-probe')).toHaveTextContent('/schedules'))
   })
 })

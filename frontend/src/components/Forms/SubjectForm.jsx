@@ -295,7 +295,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
         {modulesInvalid && (
           <CFormFeedback id={MODULES_FEEDBACK_ID} invalid className="d-block" role="alert">{validation.message}</CFormFeedback>
         )}
-        {editingIndex != null && <CButton type="button" color="secondary" variant="outline" size="sm" onClick={cancelEditing}>Cancelar edição</CButton>}
+        {editingIndex != null && <CButton type="button" color="secondary" variant="outline" size="sm" className="mt-2" onClick={cancelEditing}>Cancelar edição</CButton>}
 
         <div className="mt-3 d-grid gap-2">
           {subject.modules.map((module, index) => (
@@ -313,7 +313,7 @@ const SubjectForm = ({ initialData, onSubmit, isLoading, onCancel, readOnly = fa
       {saveError && <div className="mt-3"><FeedbackBanner tone="danger">{saveError}</FeedbackBanner></div>}
 
       <CModalFooter className="px-0 mt-4 border-0 pb-0">
-        <CButton type="button" color="secondary" variant="outline" onClick={onCancel}>{readOnly ? TXT.CLOSE : TXT.CANCEL}</CButton>
+        <CButton type="button" color="secondary" variant="outline" onClick={onCancel} disabled={isLoading}>{readOnly ? TXT.CLOSE : TXT.CANCEL}</CButton>
         {!readOnly && <CButton type="submit" color="primary" disabled={isLoading || roomTypesLoading || roomTypesUnavailable}>{isLoading ? TXT.SAVING : submitLabel}</CButton>}
       </CModalFooter>
     </CForm>

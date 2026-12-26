@@ -313,4 +313,26 @@ describe('Progressão page', () => {
     ))
     expect(await screen.findByText('Mais dias autorizados')).toBeInTheDocument()
   })
+
+  it('renders causes as plain muted text, uses a small authorize button, and shows a chevron on expandable rows', async () => {
+    mockApi(reportFixture())
+    renderWithRouter(<Progression />)
+
+    const toggle = await screen.findByTestId('expand-class-2')
+    expect(toggle.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+
+    const cause = screen.getByText('Módulo sem professor')
+    expect(cause).not.toHaveClass('badge')
+    expect(cause.closest('.badge')).toBeNull()
+
+    expect(screen.getByTestId('authorize-class-2')).toHaveClass('btn-sm')
+  })
+
+  it('omits redundant loading description while fetching progression', () => {
+    apiClient.get.mockImplementation(() => new Promise(() => {}))
+    renderWithRouter(<Progression />)
+
+    expect(screen.getByText('A carregar a progressão')).toBeInTheDocument()
+    expect(screen.queryByText('A calcular as horas e o risco de cada turma.')).not.toBeInTheDocument()
+  })
 })

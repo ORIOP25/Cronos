@@ -2,7 +2,7 @@ import { useState } from 'react'
 import PageHeader from '../components/PageHeader'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
-import { CButton, CBadge } from '@coreui/react'
+import { CButton } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
 import { cilPlus } from '@coreui/icons'
 
@@ -36,11 +36,7 @@ const Courses = () => {
       key: 'classes_count',
       label: 'Turmas',
       _style: { width: '12%' },
-      render: (item) => (
-        <CBadge color="success" shape="rounded-pill">
-          {item.classes?.length ?? 0}
-        </CBadge>
-      )
+      render: (item) => item.classes?.length ?? 0
     },
   ]
 

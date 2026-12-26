@@ -122,8 +122,21 @@ describe('RoomForm', () => {
     const onCancel = vi.fn()
     render(<RoomForm {...defaultProps} onCancel={onCancel} />)
 
-    fireEvent.click(screen.getByText('Cancelar'))
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables Cancelar while saving', () => {
+    const onCancel = vi.fn()
+    render(<RoomForm {...defaultProps} isLoading onCancel={onCancel} />)
+
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    expect(cancel).toBeDisabled()
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
+    expect(onCancel).not.toHaveBeenCalled()
   })
 
   it('mostra "Guardar alterações" em modo edicao', () => {

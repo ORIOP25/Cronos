@@ -4,20 +4,13 @@ import BrandPanel from './BrandPanel'
 /**
  * Brand panel and form column shared by the Clerk sign-in and sign-up pages.
  */
-export default function AuthPageLayout({ className = '', tagline, stats, children }) {
+export default function AuthPageLayout({ className = '', tagline, children }) {
   return (
     <div className={`zen-auth-page ${className}`.trim()}>
       <div className="zen-auth-layout">
-        <BrandPanel tagline={tagline} stats={stats} />
+        <BrandPanel tagline={tagline} />
 
         <div className="zen-auth-form-side">
-          <div className="zen-auth-form-side-geo">
-            <div className="zen-auth-form-side-line-1" />
-            <div className="zen-auth-form-side-line-2" />
-            <div className="zen-auth-form-side-dot zen-auth-form-side-dot-1" />
-            <div className="zen-auth-form-side-dot zen-auth-form-side-dot-2" />
-          </div>
-
           <div className="zen-auth-form-wrapper">
             {children}
 

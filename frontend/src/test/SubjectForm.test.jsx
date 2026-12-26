@@ -62,12 +62,31 @@ describe('SubjectForm', () => {
 
   it('validates modules and supports cancel/loading', () => {
     const onCancel = vi.fn()
-    renderForm({ onCancel, isLoading: true })
+    const loadingView = renderForm({ onCancel, isLoading: true })
     fireEvent.click(screen.getByRole('button', { name: 'Adicionar' }))
     expect(screen.getByRole('alert')).toHaveTextContent(/número de horas válido/i)
     expect(screen.getByRole('button', { name: /a guardar/i })).toBeDisabled()
+    const cancel = screen.getByRole('button', { name: /^cancelar$/i })
+    expect(cancel).toBeDisabled()
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
+    expect(onCancel).not.toHaveBeenCalled()
+    loadingView.unmount()
+
+    renderForm({ onCancel })
     fireEvent.click(screen.getByRole('button', { name: /^cancelar$/i }))
     expect(onCancel).toHaveBeenCalledOnce()
+  })
+
+  it('separates Cancelar edição from the module form', () => {
+    renderForm({
+      initialData: { name: 'Matemática', modules: [{ id: 1, name: 'M1', code: 'P01', hours_total: 25 }] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /editar M1/i }))
+
+    const cancel = screen.getByRole('button', { name: 'Cancelar edição' })
+    expect(cancel).toHaveClass('mt-2')
+    expect(cancel).toHaveAttribute('type', 'button')
   })
 
   it('associates the module error with the module group', () => {

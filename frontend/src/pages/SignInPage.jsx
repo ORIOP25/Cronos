@@ -2,7 +2,6 @@ import { Link, useLocation } from 'react-router-dom'
 import { SignIn, TaskChooseOrganization } from '@clerk/react'
 import AuthPageLayout from '../components/auth/AuthPageLayout'
 import {
-  BRAND_STATS_LOGIN,
   BRAND_TAGLINE_LOGIN,
   CLERK_APPEARANCE_AUTH,
 } from '../utils/authDesign'
@@ -12,7 +11,7 @@ export default function SignInPage() {
   const isChooseOrganizationTask = pathname.replace(/\/+$/, '') === '/login/tasks/choose-organization'
 
   return (
-    <AuthPageLayout className="zen-auth-page--login" tagline={BRAND_TAGLINE_LOGIN} stats={BRAND_STATS_LOGIN}>
+    <AuthPageLayout className="zen-auth-page--login" tagline={BRAND_TAGLINE_LOGIN}>
       {isChooseOrganizationTask ? (
         <TaskChooseOrganization
           redirectUrlComplete="/foundation"

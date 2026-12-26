@@ -141,10 +141,10 @@ export default function TeacherPresenceSection({
             onChange={(event) => onChange(changeMinimumHours(value, event.target.value))}
           />
           <small id="teacher-presence-minimum-hours-help" className="text-muted d-block mt-1">
-            Deixe em branco para não definir um mínimo. Uma presença é a manhã ou a tarde, separadas pelo almoço. Sem hora de almoço, o dia inteiro conta como uma presença.
+            Deixe em branco para não definir um mínimo. Uma presença é a manhã ou a tarde, separadas pelo almoço.
           </small>
           {fieldErrors.minimum_hours && (
-            <CFormFeedback id="teacher-presence-minimum-hours-feedback" className="d-block" invalid>
+            <CFormFeedback id="teacher-presence-minimum-hours-feedback" className="d-block" invalid role="alert">
               {fieldErrors.minimum_hours}
             </CFormFeedback>
           )}
@@ -164,7 +164,7 @@ export default function TeacherPresenceSection({
               onChange={(event) => onChange(changeMaximumGap(value, event.target.value))}
             />
             {fieldErrors.max_gap_hours && (
-              <CFormFeedback id="teacher-presence-maximum-gap-feedback" className="d-block" invalid>
+              <CFormFeedback id="teacher-presence-maximum-gap-feedback" className="d-block" invalid role="alert">
                 {fieldErrors.max_gap_hours}
               </CFormFeedback>
             )}

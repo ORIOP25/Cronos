@@ -176,6 +176,45 @@ describe('CourseDetails compact class list', () => {
     const button = screen.getByTitle('Editar nome, sigla e diretor')
     expect(button).toHaveAccessibleDescription('Altera o nome, a sigla e o diretor de curso.')
   })
+
+  it('names the delete course button and keeps the contextual edit button outlined', () => {
+    renderCourse()
+
+    expect(screen.getByRole('button', { name: 'Remover curso' })).toHaveAttribute('aria-label', 'Remover curso')
+    expect(screen.getByRole('button', { name: 'Editar', exact: true })).toHaveClass('btn-outline-primary')
+  })
+
+  it('shows the grade heading without uppercase or extra letter spacing', () => {
+    renderCourse()
+
+    const heading = screen.getByRole('heading', { name: '10.º Ano' })
+    expect(heading).not.toHaveClass('text-uppercase')
+    expect(heading.style.letterSpacing).toBe('')
+  })
+
+  it('disables saving the header when the name or abbreviation is blank', () => {
+    renderCourse()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }))
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toHaveAttribute('type', 'button')
+    expect(screen.getByRole('button', { name: 'Guardar alterações' })).toHaveAttribute('type', 'button')
+
+    fireEvent.change(screen.getByLabelText('Nome do curso'), { target: { value: '   ' } })
+    expect(screen.getByRole('button', { name: 'Guardar alterações' })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('Nome do curso'), { target: { value: 'Informática' } })
+    fireEvent.change(screen.getByLabelText('Sigla'), { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Guardar alterações' })).toBeDisabled()
+  })
+
+  it('opens a class from anywhere in its row without stealing checkbox or action clicks', () => {
+    renderCourse()
+    const row = screen.getByRole('button', { name: 'Abrir turma 10.º A' }).closest('.compact-row')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar 10.º A' }))
+    expect(screen.getByTestId('course-location')).toHaveTextContent('/')
+    fireEvent.click(row)
+    expect(screen.getByTestId('course-location')).toHaveTextContent('/courses/7/classes/11')
+  })
 })
 
 it('removes selected classes after one confirmation', async () => {

@@ -40,7 +40,7 @@ export default function DebtSummaryCard({ debts, debtWeeks, progress, isLoading 
 
   return (
     <div data-testid="debt-summary" className="zen-card dashboard-debt-card">
-      <div className="zen-card-header"><h3 className="mb-0 dashboard-card-title">Horas em dívida ao longo do ano</h3></div>
+      <div className="zen-card-header"><h2 className="mb-0 dashboard-card-title">Horas em dívida ao longo do ano</h2></div>
       <div className="zen-card-body">
         {isLoading ? <div className="dashboard-metric-skeleton" /> : <>
           <div className="dashboard-progress-filters">
@@ -56,7 +56,7 @@ export default function DebtSummaryCard({ debts, debtWeeks, progress, isLoading 
               Hoje: {formatDurationHours(debts?.total_hours_owed)} em {debts?.total_gaps ?? 0} {debts?.total_gaps === 1 ? 'furo' : 'furos'} de {debts?.affected_classes_count ?? 0} {debts?.affected_classes_count === 1 ? 'turma' : 'turmas'}
               {(debts?.total_hours_owed_overdue ?? 0) > 0 && <> · {formatDurationHours(debts.total_hours_owed_overdue)} vencidas</>}
             </small>
-            <button type="button" className="btn btn-link btn-sm" onClick={() => navigate(`/absences?tab=debts${scope}`)}>Ver detalhes →</button>
+            <button type="button" className="btn btn-link btn-sm" onClick={() => navigate(`/absences?tab=debts${scope}`)}>Ver detalhes<span aria-hidden="true"> →</span></button>
           </div>
         </>}
       </div>

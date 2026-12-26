@@ -7,7 +7,8 @@ describe('KPISidebar', () => {
     render(<KPISidebar subjects={[]} isLoading={true} />)
 
     expect(screen.getByTestId('kpi-loading')).toBeInTheDocument()
-    expect(screen.getByText('A carregar progresso...')).toBeInTheDocument()
+    expect(screen.getByTestId('kpi-loading')).toHaveTextContent('A carregar progresso…')
+    expect(screen.getByTestId('kpi-loading').querySelector('.state-panel--loading')).toBeInTheDocument()
   })
 
   it('renders error message when isError is true', () => {
@@ -21,6 +22,24 @@ describe('KPISidebar', () => {
     render(<KPISidebar subjects={[]} />)
 
     expect(screen.getByText('Nenhuma disciplina com progresso disponível.')).toBeInTheDocument()
+  })
+
+  it('shows each subject without a colored left border accent', () => {
+    const mockSubjects = [
+      {
+        id: 1,
+        name: 'Tecnologias Web',
+        total_hours: 25.0,
+        completed_hours: 0.8,
+        overall_percentage: 3.3,
+      },
+    ]
+
+    render(<KPISidebar subjects={mockSubjects} />)
+
+    const subjectName = screen.getByText('Tecnologias Web')
+    expect(subjectName.style.borderLeft).toBe('')
+    expect(subjectName).not.toHaveAttribute('style')
   })
 
   it('renders subjects with fractional hours and percentage correctly', () => {

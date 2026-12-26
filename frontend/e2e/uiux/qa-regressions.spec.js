@@ -234,7 +234,7 @@ test('creating a course preserves the filled initial class without Add class', a
   const courseName = `Curso QA ${Date.now()}`
   await dialog.getByLabel('Nome do curso', { exact: true }).fill(courseName)
   await dialog.getByLabel('Sigla', { exact: true }).fill('QAUX')
-  await dialog.getByLabel('Nome Turma', { exact: true }).fill('QA UX 10')
+  await dialog.getByLabel('Nome da turma', { exact: true }).fill('QA UX 10')
   await dialog.getByLabel('Alunos', { exact: true }).fill('20')
   const responseEvent = page.waitForResponse((response) => response.url().endsWith('/api/v1/courses/') && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Criar curso' }).click()

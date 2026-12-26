@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import {
@@ -83,7 +83,6 @@ const BulkImport = () => {
     const candidate = new URLSearchParams(location.search).get('resource')
     return IMPORT_RESOURCES.some((item) => item.key === candidate) ? candidate : 'rooms'
   }, [location.search])
-  const initialInput = useRef(null)
   const validationVersion = useRef(0)
   const [files, setFiles] = useState({})
   const [workbook, setWorkbook] = useState(null)
@@ -115,10 +114,6 @@ const BulkImport = () => {
       setDownloadingResource('')
     }
   }
-
-  useEffect(() => {
-    initialInput.current?.focus()
-  }, [])
 
   const resetValidation = () => {
     validationVersion.current += 1
@@ -277,7 +272,9 @@ const BulkImport = () => {
       <div
         className={`import-dropzone${dragging ? ' import-dropzone--active' : ''}`}
         onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false)
+        }}
         onDrop={(event) => {
           event.preventDefault()
           setDragging(false)
@@ -290,7 +287,6 @@ const BulkImport = () => {
         </p>
         <label className="visually-hidden" htmlFor="import-files">Selecionar ficheiros CSV ou Excel (.xlsx)</label>
         <CFormInput
-          ref={initialInput}
           id="import-files"
           type="file"
           accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -390,6 +386,7 @@ const BulkImport = () => {
       {!workbook && <div className="d-flex flex-wrap gap-2 align-items-center mt-4">
         <CButton
           color="primary"
+          variant={validation?.can_commit ? 'outline' : undefined}
           disabled={!Object.keys(files).length || validateMutation.isPending || commitMutation.isPending}
           onClick={() => void validate()}
         >

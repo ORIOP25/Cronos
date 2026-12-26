@@ -1,11 +1,11 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'react-hot-toast'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import Schedules from '../pages/Schedules'
 import { renderWithRouter } from './testUtils'
 import { writeExpiringValue } from '../utils/expiringStorage'
-import { getCurrentWeekMonday } from '../utils/formatUtils'
+import { addDays, getCurrentWeekMonday } from '../utils/formatUtils'
 import { resetClerkState, setClerkState } from './setup'
 
 const mocks = vi.hoisted(() => ({
@@ -126,6 +126,16 @@ function renderPage() {
   return renderWithRouter(<Schedules />)
 }
 
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location-probe">{location.pathname}{location.search}</output>
+}
+
+function searchParams() {
+  const text = screen.getByTestId('location-probe').textContent
+  return new URLSearchParams(text.split('?')[1] ?? '')
+}
+
 const PROPOSAL_BANNER = 'Está a ver a proposta pendente. Nada muda no horário publicado até a aprovar.'
 
 function renderClassGrid() {
@@ -208,12 +218,16 @@ describe('Schedules scheduler flow', () => {
     renderClassGrid()
 
     expect(screen.getByRole('button', { name: 'Horário publicado' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Horário publicado' })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Proposta pendente' })).toHaveClass('btn-outline-secondary')
     expect(screen.queryByText(PROPOSAL_BANNER)).not.toBeInTheDocument()
     expect(mocks.weekRequest).toHaveBeenLastCalledWith(5, null, expect.any(String), null)
 
     fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
 
     expect(screen.getByRole('button', { name: 'Proposta pendente' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Proposta pendente' })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Horário publicado' })).toHaveClass('btn-outline-secondary')
     expect(mocks.weekRequest).toHaveBeenLastCalledWith(5, null, expect.any(String), 77)
     expect(screen.getByText(PROPOSAL_BANNER)).toBeInTheDocument()
 
@@ -586,6 +600,54 @@ describe('Schedules scheduler flow', () => {
       expect(mocks.schedulerStatusRefetch).toHaveBeenCalled()
       expect(mocks.prevalidation.refetch).toHaveBeenCalled()
     })
+  })
+
+  it('keeps the view, selection and week in the URL', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.classes = [{ id: 5, name: 'Turma 5' }]
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>)
+
+    const classSelect = await screen.findByLabelText('Turma')
+    expect(classSelect).toHaveDisplayValue('Selecionar turma')
+    fireEvent.change(classSelect, { target: { value: '5' } })
+
+    await waitFor(() => {
+      expect(searchParams().get('classId')).toBe('5')
+      expect(searchParams().get('viewMode')).toBe('class')
+      expect(searchParams().get('weekStart')).toBe(getCurrentWeekMonday())
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Professor' }))
+    await waitFor(() => {
+      expect(searchParams().get('viewMode')).toBe('teacher')
+      expect(searchParams().get('classId')).toBeNull()
+    })
+
+    const teacherSelect = await screen.findByLabelText('Professor')
+    expect(teacherSelect).toHaveDisplayValue('Selecionar professor')
+    fireEvent.change(teacherSelect, { target: { value: '7' } })
+    await waitFor(() => expect(searchParams().get('teacherId')).toBe('7'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Próxima semana' }))
+    await waitFor(() => {
+      expect(searchParams().get('weekStart')).toBe(addDays(getCurrentWeekMonday(), 7))
+    })
+  })
+
+  it('opens a class deep link and keeps unrelated query parameters', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.classes = [{ id: 5, name: 'Turma 5' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>, {
+      initialEntries: ['/schedules?classId=5&action=new'],
+    })
+
+    expect(await screen.findByLabelText('Turma')).toHaveValue('5')
+    await waitFor(() => expect(mocks.weekRequest).toHaveBeenLastCalledWith(5, null, expect.any(String), null))
+    expect(searchParams().get('action')).toBe('new')
+    expect(searchParams().get('classId')).toBe('5')
   })
 
   it('keeps the persisted class but opens on the current week', async () => {

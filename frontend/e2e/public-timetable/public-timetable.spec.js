@@ -69,7 +69,7 @@ test('o aluno vê o horário da turma pelo link público, sem professores', asyn
 
     await setPublicLink(page, false)
     await visitor.reload()
-    await expect(visitor.getByRole('heading', { name: 'Este link não está disponível.' })).toBeVisible()
+    await expect(visitor.getByRole('heading', { name: 'Esta ligação não está disponível.' })).toBeVisible()
   } finally {
     await visitorContext.close()
   }

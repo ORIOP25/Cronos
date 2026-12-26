@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '../apiClient'
 import { resetClerkState, setClerkState } from './setup'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 import SchoolConfig from '../pages/SchoolConfig'
 
 vi.mock('../apiClient', () => ({
@@ -42,7 +42,7 @@ const mockApi = () => {
 }
 
 const openRoomTypesTab = async () => {
-  const view = renderWithProviders(<SchoolConfig />, { withToaster: true })
+  const view = renderWithRouter(<SchoolConfig />, { withToaster: true })
   fireEvent.click(screen.getByRole('tab', { name: 'Tipos de sala' }))
   await screen.findByRole('table')
   return view

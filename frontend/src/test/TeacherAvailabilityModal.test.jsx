@@ -13,10 +13,11 @@ const mocks = vi.hoisted(() => ({
   presenceState: vi.fn(),
   availabilityData: vi.fn(),
   useGridSettings: vi.fn(),
+  buildingsState: vi.fn(),
 }))
 
 vi.mock('../features/catalog/data', () => ({
-  useBuildings: () => ({ data: [] }),
+  useBuildings: () => mocks.buildingsState(),
   useTimeslots: (options) => { mocks.timeslots(options); return {
     data: TIMESLOTS,
     isLoading: false,
@@ -59,6 +60,7 @@ describe('TeacherAvailabilityModal', () => {
     mocks.save.mockReset()
     mocks.savePresence.mockReset()
     mocks.useGridSettings.mockReset()
+    mocks.buildingsState.mockReset().mockReturnValue({ data: [] })
     mocks.availabilityData.mockReset().mockReturnValue(SAVED_GRID)
     mocks.presenceState.mockReset().mockReturnValue({
       data: DEFAULT_PRESENCE,
@@ -66,6 +68,15 @@ describe('TeacherAvailabilityModal', () => {
       isError: false,
       refetch: vi.fn(),
     })
+  })
+
+  it('opens the editor immediately while the buildings are loading', () => {
+    mocks.buildingsState.mockReturnValue({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() })
+    renderWithProviders(<TeacherAvailabilityModal teacher={{ id: 7, name: 'Prof. QA' }} onClose={vi.fn()} />)
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText('Disponibilidade — Prof. QA')).toBeInTheDocument()
+    expect(screen.getByText('A carregar disponibilidade')).toBeInTheDocument()
   })
 
   it('reads and saves the grid for the occurrence date', async () => {
@@ -182,6 +193,7 @@ describe('TeacherAvailabilityModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /guardar disponibilidade/i }))
 
     expect(await screen.findByText('O mínimo tem de estar entre 1 e 12 horas.')).toBeInTheDocument()
+    expect(document.getElementById('teacher-presence-minimum-hours-feedback')).toHaveAttribute('role', 'alert')
     expect(mocks.savePresence).not.toHaveBeenCalled()
 
     fireEvent.change(minInput, { target: { value: '3' } })

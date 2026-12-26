@@ -4,10 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MyProgress from '../pages/MyProgress'
 import { renderWithRouter } from './testUtils'
 
-const { progress } = vi.hoisted(() => ({ progress: vi.fn() }))
+const { progress, member } = vi.hoisted(() => ({ progress: vi.fn(), member: vi.fn() }))
 
 vi.mock('../features/members/data', () => ({
-  useCurrentMember: () => ({ data: { teacher_id: 7 } }),
+  useCurrentMember: () => ({ data: member() }),
 }))
 vi.mock('../features/operations/data', () => ({
   useTeacherProgress: () => progress(),
@@ -15,6 +15,7 @@ vi.mock('../features/operations/data', () => ({
 
 describe('MyProgress compact class overview', () => {
   beforeEach(() => {
+    member.mockReturnValue({ teacher_id: 7 })
     progress.mockReturnValue({ data: [{ class_id: 1, class_name: '10.º A', course_name: 'Informática', grade_level: 10,
       subjects: [{ subject_id: 11, subject_name: 'Programação', completed_hours: 20, total_hours: 40, overall_percentage: 50 },
         { subject_id: 12, subject_name: 'Português', completed_hours: 30, total_hours: 40, overall_percentage: 75 }],
@@ -97,5 +98,46 @@ describe('MyProgress compact class overview', () => {
     expect(within(zeroCard).getByText('Média: 0%')).toBeVisible()
     expect(within(extraCard).getByText('Média: 100%')).toBeVisible()
     expect(within(extraCard).queryByText('Média: 120%')).not.toBeInTheDocument()
+  })
+
+  it('keeps PageHeader visible across missing profile, loading, and error states', () => {
+    member.mockReturnValue({ teacher_id: null })
+    const noProfile = renderWithRouter(<MyProgress />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Meu progresso' })).toBeInTheDocument()
+    noProfile.unmount()
+
+    member.mockReturnValue({ teacher_id: 7 })
+    progress.mockReturnValue({ data: undefined, isLoading: true, isError: false })
+    const loading = renderWithRouter(<MyProgress />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Meu progresso' })).toBeInTheDocument()
+    expect(document.querySelector('.state-panel--loading')).not.toBeNull()
+    loading.unmount()
+
+    progress.mockReturnValue({ data: undefined, isLoading: false, isError: true, error: { response: { status: 500 } } })
+    renderWithRouter(<MyProgress />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Meu progresso' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('formats grade levels with formatGradeLevel, drops floating badges, and renders accessible progressbars', () => {
+    const { container } = renderWithRouter(<MyProgress />)
+
+    expect(screen.queryByText('1 turma')).not.toBeInTheDocument()
+    expect(screen.getByText('10.º ano')).toBeInTheDocument()
+    expect(screen.queryByText('10º ano')).not.toBeInTheDocument()
+    expect(screen.getByText('Média: 63%').closest('.badge')).toBeNull()
+    expect(container.querySelectorAll('.badge')).toHaveLength(0)
+
+    fireEvent.click(screen.getByText('10.º A').closest('summary'))
+    const bars = screen.getAllByRole('progressbar')
+    expect(bars).toHaveLength(2)
+    expect(bars[0]).toHaveAttribute('aria-valuenow', '50')
+    expect(bars[1]).toHaveAttribute('aria-valuenow', '75')
+  })
+
+  it('uses StatePanel when there are no assigned classes', () => {
+    progress.mockReturnValue({ data: [], isLoading: false, isError: false })
+    renderWithRouter(<MyProgress />)
+    expect(document.querySelector('.state-panel--empty')).not.toBeNull()
   })
 })

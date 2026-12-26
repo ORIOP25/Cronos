@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SchoolConfig from '../pages/SchoolConfig'
-import { createTestQueryClient, renderWithProviders } from './testUtils'
+import { createTestQueryClient, renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -56,7 +56,7 @@ describe('SchoolConfig class hours', () => {
   })
 
   async function openTab() {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Horas das turmas' }))
     await screen.findByLabelText(DAY)
   }
@@ -213,7 +213,7 @@ describe('SchoolConfig class hours', () => {
   it('refreshes the progression report after saving', async () => {
     const queryClient = createTestQueryClient()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-    renderWithProviders(<SchoolConfig />, { queryClient })
+    renderWithRouter(<SchoolConfig />, { queryClient })
     fireEvent.click(screen.getByRole('tab', { name: 'Horas das turmas' }))
     type(await screen.findByLabelText(DAY), '7')
     fireEvent.click(saveButton())

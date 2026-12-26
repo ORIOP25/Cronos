@@ -13,10 +13,10 @@ export default function NotFoundPage() {
           Não encontrámos a página <strong>{location.pathname}</strong>. Pode ter sido movida ou o endereço pode estar incompleto.
         </p>
         <div className="zen-not-found-actions">
-          <Link to={isSignedIn ? '/dashboard' : '/'} className="btn-zen btn-zen-primary">
+          <Link to={isSignedIn ? '/dashboard' : '/'} className="btn btn-primary">
             {isSignedIn ? 'Ir para o painel' : 'Voltar ao início'}
           </Link>
-          {!isSignedIn && <Link to="/login" className="btn-zen btn-zen-outline">Entrar</Link>}
+          {!isSignedIn && <Link to="/login" className="btn btn-outline-secondary">Entrar</Link>}
         </div>
       </section>
     </main>
@@ -30,8 +30,8 @@ export function StaticNotFoundPage() {
         <h1 id="not-found-title" className="zen-not-found-title">Página não encontrada</h1>
         <p className="zen-not-found-copy">A página pedida não existe ou deixou de estar disponível. Volte ao início para continuar.</p>
         <div className="zen-not-found-actions">
-          <a href="/" className="btn-zen btn-zen-primary">Voltar ao início</a>
-          <a href="/sitemap.xml" className="btn-zen btn-zen-outline">Ver mapa do site</a>
+          <a href="/" className="btn btn-primary">Voltar ao início</a>
+          <a href="/ajuda" className="btn btn-outline-secondary">Ver ajuda</a>
         </div>
       </section>
     </main>

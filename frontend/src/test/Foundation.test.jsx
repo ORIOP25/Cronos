@@ -209,7 +209,7 @@ describe('Foundation', () => {
     }
 
     expect(screen.getByText('Data preferencial de fim:')).toBeInTheDocument()
-    expect(screen.getByText('2026-06-30')).toBeInTheDocument()
+    expect(screen.getByText('30/06/2026')).toBeInTheDocument()
     expect(screen.getByText('Duração da aula:').tagName).toBe('DT')
     expect(screen.queryByText('Bloco / Intervalo:')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('checkbox', { name: /confirmo que revi/i }))
@@ -662,5 +662,55 @@ describe('Foundation', () => {
     await waitFor(() => expect(apiClient.put).toHaveBeenLastCalledWith('/foundation/draft', expect.objectContaining({
       data: expect.objectContaining({ repair_stability_window_days: 21 }),
     })))
+  })
+
+  it('shows pending activation feedback and blocks duplicate activation while in flight', async () => {
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/foundation/status') {
+        return Promise.resolve({
+          foundation_status: 'IN_PROGRESS',
+          foundation_completed_at: null,
+          first_real_schedule_approved_at: null,
+          organization_name: 'Escola Foundation',
+        })
+      }
+      return Promise.resolve({
+        version: 0,
+        current_step: 10,
+        data: {
+          school_start_date: '2025-09-15',
+          school_hard_end_date: '2026-07-31',
+          repair_stability_window_days: 14,
+          days_of_week: [0, 1, 2, 3, 4],
+          opening_time: '08:30',
+          closing_time: '17:30',
+          slot_duration_minutes: 50,
+          break_duration_minutes: 10,
+          lunch_window_start: '12:30',
+          lunch_window_end: '14:00',
+          lunch_min_duration_minutes: 60,
+          automatic_holidays_enabled: false,
+          internship_flows: [],
+        },
+      })
+    })
+    apiClient.put.mockResolvedValue({ version: 1 })
+    let resolveComplete
+    apiClient.post.mockImplementation(() => new Promise((resolve) => {
+      resolveComplete = resolve
+    }))
+
+    renderFoundation()
+    await screen.findByText(/10. Confirmação e Ativação da Fundação/i)
+    fireEvent.click(screen.getByRole('checkbox', { name: /confirmo que revi/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^ativar escola$/i }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+    const pendingButton = await screen.findByRole('button', { name: /a ativar…/i })
+    expect(pendingButton).toBeDisabled()
+    expect(screen.getByRole('button', { name: /anterior/i })).toHaveAttribute('type', 'button')
+
+    resolveComplete({ foundation_status: 'COMPLETED' })
+    expect(await screen.findByTestId('dashboard-route')).toBeInTheDocument()
   })
 })

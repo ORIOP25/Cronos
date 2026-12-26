@@ -1,7 +1,7 @@
 export const QUESTIONNAIRE_STEP_COUNT = 5
 
 export const initialQuestionnaireState = {
-  currentStep: 0,
+  currentStep: 1,
   answers: { subject: '', courses: '', teachers: '', name: '', email: '', phone: '', message: '', website: '' },
   turnstileToken: '',
   status: 'idle',
@@ -10,12 +10,11 @@ export const initialQuestionnaireState = {
 }
 
 function clampStep(step) {
-  return Math.max(0, Math.min(QUESTIONNAIRE_STEP_COUNT + 1, step))
+  return Math.max(1, Math.min(QUESTIONNAIRE_STEP_COUNT + 1, step))
 }
 
 export function questionnaireReducer(state, action) {
   switch (action.type) {
-    case 'START': return { ...state, currentStep: 1, status: 'active', error: '' }
     case 'SET_ANSWER': return { ...state, answers: { ...state.answers, [action.field]: action.value }, error: '' }
     case 'NEXT': return { ...state, currentStep: clampStep(state.currentStep + 1), error: '' }
     case 'BACK': return { ...state, currentStep: clampStep(state.currentStep - 1), turnstileToken: state.currentStep === QUESTIONNAIRE_STEP_COUNT ? '' : state.turnstileToken, error: '' }

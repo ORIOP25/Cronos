@@ -87,7 +87,6 @@ const capabilitiesToMode = (capabilities = []) => {
 }
 
 const SubjectPicker = ({ subjects, selected, disabled, onChange }) => {
-  if (!subjects?.length) return <div className="text-muted small">Sem competências registadas.</div>
   const toggle = (subjectId) => {
     const next = selected.includes(subjectId)
       ? selected.filter((id) => id !== subjectId)
@@ -95,18 +94,25 @@ const SubjectPicker = ({ subjects, selected, disabled, onChange }) => {
     onChange(next)
   }
   return (
-    <div className="border rounded p-3" style={{ maxHeight: 220, overflowY: 'auto' }}>
-      {subjects.map((subject) => (
-        <CFormCheck
-          key={subject.id}
-          id={`member-subject-${subject.id}`}
-          label={subject.name}
-          checked={selected.includes(subject.id)}
-          disabled={disabled}
-          onChange={() => toggle(subject.id)}
-        />
-      ))}
-    </div>
+    <fieldset className="border rounded p-3 m-0" style={{ minWidth: 0 }}>
+      <legend className="fs-6 fw-semibold mb-2">Competências</legend>
+      {!subjects?.length ? (
+        <div className="text-muted small">Sem competências registadas.</div>
+      ) : (
+        <div style={{ maxHeight: 220, overflowY: 'auto', scrollbarWidth: 'thin' }}>
+          {subjects.map((subject) => (
+            <CFormCheck
+              key={subject.id}
+              id={`member-subject-${subject.id}`}
+              label={subject.name}
+              checked={selected.includes(subject.id)}
+              disabled={disabled}
+              onChange={() => toggle(subject.id)}
+            />
+          ))}
+        </div>
+      )}
+    </fieldset>
   )
 }
 
@@ -155,8 +161,8 @@ const MemberModal = ({ visible, member, subjects, onClose, onSave, isSaving, err
   const submitLabel = member ? TXT.SAVE_CHANGES : 'Adicionar membro'
 
   return (
-    <CModal visible={visible} onClose={isSaving || !visible ? undefined : onClose} keyboard={!isSaving} backdrop={isSaving ? 'static' : true} alignment="center" size="lg" className="app-modal" data-tutorial-target="member-form">
-      <CModalHeader>
+    <CModal key={isSaving ? 'saving' : 'idle'} visible={visible} onClose={isSaving || !visible ? undefined : onClose} keyboard={!isSaving} backdrop={isSaving ? 'static' : true} alignment="center" size="lg" className="app-modal" data-tutorial-target="member-form">
+      <CModalHeader closeButton={!isSaving}>
         <CModalTitle>{member ? 'Editar membro' : 'Adicionar membro'}</CModalTitle>
       </CModalHeader>
       <CModalBody>
@@ -255,14 +261,22 @@ const ActionButton = ({ title, color = 'secondary', icon, disabled, loading, onC
 
 const Members = ({ readOnly = false, allowedActions }) => {
   const navigate = useNavigate()
-  const [includeArchived, setIncludeArchived] = useState(false)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
   const [selectedMember, setSelectedMember] = useState(null)
   const [actionVersion, setActionVersion] = useState(null)
   const [modalVisible, setModalVisible] = useState(false)
   const [removeTarget, setRemoveTarget] = useState(null)
   const [searchParams, setSearchParams] = useSearchParams()
+  const search = searchParams.get('q') ?? ''
+  const statusFilter = searchParams.get('status') ?? 'all'
+  const includeArchived = searchParams.get('archived') === '1'
+  const updateFilter = (key, value) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous)
+      if (value) next.set(key, value)
+      else next.delete(key)
+      return next
+    }, { replace: true })
+  }
   const { data, isLoading, isError, error, refetch } = useMembers({ includeArchived })
   const { data: subjects = [] } = useSubjects()
   const { data: teachers = [] } = useTeachers()
@@ -379,20 +393,25 @@ const Members = ({ readOnly = false, allowedActions }) => {
 
   return (
     <div>
-      <PageHeader title="Equipa" />
+      <PageHeader title="Equipa">
+        {canCreate && <>
+          <CButton color="secondary" variant="outline" onClick={() => navigate('/imports?resource=teachers')}>Importar CSV</CButton>
+          <CButton color="primary" onClick={() => openModal()} className="d-flex align-items-center gap-2" data-tutorial-target="new-member"><CIcon icon={cilPlus} />Adicionar membro</CButton>
+        </>}
+      </PageHeader>
       <div className="d-flex justify-content-between align-items-center mb-4 gap-3 flex-wrap">
         <div className="d-flex gap-2 flex-wrap">
           <CFormInput
             aria-label="Pesquisar equipa"
             value={search}
             placeholder="Pesquisar por nome, email ou nº de processo"
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => updateFilter('q', event.target.value)}
             style={{ minWidth: 260 }}
           />
           <CFormSelect
             aria-label="Filtrar equipa por estado"
             value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
+            onChange={(event) => updateFilter('status', event.target.value === 'all' ? '' : event.target.value)}
             style={{ minWidth: 220 }}
             options={[
               { value: 'all', label: 'Todos os estados' },
@@ -404,12 +423,8 @@ const Members = ({ readOnly = false, allowedActions }) => {
               { value: 'archived', label: 'Arquivado' },
             ]}
           />
-          <CFormSwitch id="members-include-archived" label="Mostrar arquivados" checked={includeArchived} onChange={(event) => setIncludeArchived(event.target.checked)} />
+          <CFormSwitch id="members-include-archived" label="Mostrar arquivados" checked={includeArchived} onChange={(event) => updateFilter('archived', event.target.checked ? '1' : '')} />
         </div>
-        {canCreate && <div className="d-flex gap-2">
-          <CButton color="secondary" variant="outline" onClick={() => navigate('/imports?resource=teachers')}>Importar CSV</CButton>
-          <CButton color="primary" onClick={() => openModal()} className="d-flex align-items-center gap-2" data-tutorial-target="new-member"><CIcon icon={cilPlus} />Adicionar membro</CButton>
-        </div>}
       </div>
       {isError && (
         <div className="mb-3">
@@ -460,8 +475,12 @@ const Members = ({ readOnly = false, allowedActions }) => {
                     )}
                   </td>
                   <td>
-                    <CBadge color={lifecycleColor} className="me-1">{lifecycleLabel}</CBadge>
-                    <CBadge color={accessColor}>{accessLabel}</CBadge>
+                    {member.lifecycle_status === 'active'
+                      ? <span className="text-muted me-1">Ativo</span>
+                      : <CBadge color={lifecycleColor} className="me-1">{lifecycleLabel}</CBadge>}
+                    {member.access_status === 'active'
+                      ? <span className="text-muted">Com acesso</span>
+                      : <CBadge color={accessColor}>{accessLabel}</CBadge>}
                     {providerUnconfirmed && <CBadge color="warning" className="ms-1">Estado de acesso por confirmar</CBadge>}
                     {accessErrorMessage && <div className="text-danger small mt-1">{accessErrorMessage}</div>}
                     {member.support_reference && <div className="text-muted small mt-1">Referência para apoio: <code>{member.support_reference}</code></div>}
@@ -479,7 +498,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
                       : '-'}
                   </td>
                   <td className="text-end">
-                    <CButton color="primary" variant="ghost" size="sm" aria-label="Editar membro" disabled={!canUpdate} onClick={() => openModal(member)} data-tutorial-target={`edit-member-${member.id}`}><CIcon icon={cilPencil} /></CButton>
+                    <CButton color="primary" variant="ghost" size="sm" aria-label="Editar membro" aria-description={`Editar ${member.organization_display_name}`} disabled={!canUpdate} onClick={() => openModal(member)} data-tutorial-target={`edit-member-${member.id}`}><CIcon icon={cilPencil} /></CButton>
                   </td>
                 </tr>
               )
@@ -528,7 +547,12 @@ const Members = ({ readOnly = false, allowedActions }) => {
         canEdit={!managedMember || Boolean(managedMember.actions?.can_edit)}
         actions={memberActions(managedMember)}
         onAvailability={canUpdate && !isTutorial && managedMember?.teacher_id && managedMember.lifecycle_status === 'active'
-          ? () => setSearchParams({ teacher_id: String(managedMember.teacher_id), panel: 'availability' })
+          ? () => setSearchParams((previous) => {
+            const next = new URLSearchParams(previous)
+            next.set('teacher_id', String(managedMember.teacher_id))
+            next.set('panel', 'availability')
+            return next
+          })
           : undefined}
           error={activeMutation.error || actionErrorSource}
           competenciesOnly={isTutorial}

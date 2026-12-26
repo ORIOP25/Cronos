@@ -75,8 +75,19 @@ describe('password recovery', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /enviar código/i }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/limite mensal de emails/i)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/limite mensal de emails/i)
+    expect(alert).toHaveClass('feedback-banner', 'feedback-banner--danger')
     expect(screen.getByText(/entrar com google/i)).toBeInTheDocument()
+  })
+
+  it('keeps a single h1 and no fabricated brand statistics on recovery', () => {
+    renderWithRouter(<ForgotPasswordPage />)
+
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByText('Cronos', { selector: '.zen-auth-brand-name' }).tagName).toBe('P')
+    expect(screen.queryByText(/Horas perdidas/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/< 30 min/i)).not.toBeInTheDocument()
   })
 
   it('verifies the code, changes the password and finalizes the session', async () => {

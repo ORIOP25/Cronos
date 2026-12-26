@@ -115,7 +115,7 @@ export default function Dashboard() {
         <div className="dashboard-overview-grid">
           <div className="zen-card">
             <div className="zen-card-header">
-              <h3 className="mb-0 dashboard-card-title">Disponibilidade</h3>
+              <h2 className="mb-0 dashboard-card-title">Disponibilidade</h2>
             </div>
             <div className="zen-card-body">
               <AnalyticsHeatmap />

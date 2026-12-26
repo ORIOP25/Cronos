@@ -105,7 +105,7 @@ describe('App route polish', () => {
       setClerkState({ isSignedIn })
       const { unmount } = renderAppAt('/horario/publicTokenA0123456789')
       expect(
-        await screen.findByRole('heading', { name: 'Este link não está disponível.' }, { timeout: 10_000 }),
+        await screen.findByRole('heading', { name: 'Esta ligação não está disponível.' }, { timeout: 10_000 }),
       ).toBeInTheDocument()
       expect(window.location.pathname).toBe('/horario/publicTokenA0123456789')
       unmount()

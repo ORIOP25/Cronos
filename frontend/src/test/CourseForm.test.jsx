@@ -18,7 +18,7 @@ describe('CourseForm', () => {
     fireEvent.click(screen.getByRole('button', { name: /adicionar turma/i }))
     expect(screen.getByRole('alert')).toHaveTextContent(/nome da turma/i)
 
-    fireEvent.change(screen.getByLabelText(/nome turma/i), { target: { value: '10 TI' } })
+    fireEvent.change(screen.getByLabelText(/nome da turma/i), { target: { value: '10 TI' } })
     fireEvent.click(screen.getByRole('button', { name: /adicionar turma/i }))
     expect(screen.getByText(/10 TI.*10.*25 alunos/i)).toBeInTheDocument()
 
@@ -31,7 +31,7 @@ describe('CourseForm', () => {
     renderForm({ onSubmit })
     fireEvent.change(screen.getByLabelText(/nome do curso/i), { target: { value: '  Técnico de Informática  ' } })
     fireEvent.change(screen.getByLabelText(/sigla/i), { target: { value: ' TI ' } })
-    fireEvent.change(screen.getByLabelText(/nome turma/i), { target: { value: '10 TI' } })
+    fireEvent.change(screen.getByLabelText(/nome da turma/i), { target: { value: '10 TI' } })
     fireEvent.change(screen.getByLabelText(/ano de início/i), { target: { value: '2026' } })
     fireEvent.change(screen.getByLabelText(/ano de fim/i), { target: { value: '2029' } })
     fireEvent.change(screen.getByLabelText(/alunos/i), { target: { value: '24' } })
@@ -81,7 +81,7 @@ describe('CourseForm', () => {
     renderForm()
     fireEvent.click(screen.getByRole('button', { name: /adicionar turma/i }))
 
-    const classNameInput = screen.getByLabelText(/nome turma/i)
+    const classNameInput = screen.getByLabelText(/nome da turma/i)
     expect(screen.getByRole('alert')).toHaveTextContent(/nome da turma/i)
     expect(classNameInput).toHaveAttribute('aria-invalid', 'true')
     expect(classNameInput).toHaveFocus()
@@ -89,8 +89,16 @@ describe('CourseForm', () => {
 
   it('supports cancel and loading state', () => {
     const onCancel = vi.fn()
-    renderForm({ onCancel, isLoading: true })
+    const loadingView = renderForm({ onCancel, isLoading: true })
     expect(screen.getByRole('button', { name: /a guardar/i })).toBeDisabled()
+    const cancel = screen.getByRole('button', { name: /cancelar/i })
+    expect(cancel).toBeDisabled()
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
+    expect(onCancel).not.toHaveBeenCalled()
+    loadingView.unmount()
+
+    renderForm({ onCancel })
     fireEvent.click(screen.getByRole('button', { name: /cancelar/i }))
     expect(onCancel).toHaveBeenCalledOnce()
   })
@@ -100,7 +108,7 @@ describe('CourseForm', () => {
     renderForm({ onSubmit })
     fireEvent.change(screen.getByLabelText(/nome do curso/i), { target: { value: 'QA Revalidação' } })
     fireEvent.change(screen.getByLabelText(/sigla/i), { target: { value: 'QA26' } })
-    fireEvent.change(screen.getByLabelText(/nome turma/i), { target: { value: 'QA26 10' } })
+    fireEvent.change(screen.getByLabelText(/nome da turma/i), { target: { value: 'QA26 10' } })
     fireEvent.change(screen.getByLabelText(/ano de início/i), { target: { value: '2026' } })
     fireEvent.change(screen.getByLabelText(/ano de fim/i), { target: { value: '2029' } })
     fireEvent.click(screen.getByRole('button', { name: /criar curso/i }))

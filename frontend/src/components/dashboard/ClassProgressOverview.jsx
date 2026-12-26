@@ -118,7 +118,7 @@ export default function ClassProgressOverview({ progress, plannedMinutes, isLoad
   return (
     <div data-testid="class-progress" className="zen-card">
       <div className="zen-card-header">
-        <h3 className="mb-0 dashboard-card-title">Progresso curricular</h3>
+        <h2 className="mb-0 dashboard-card-title">Progresso curricular</h2>
         {!isLoading && progress?.length > 0 && <span className="small text-muted">Média: {average}%</span>}
       </div>
       <div className="zen-card-body">{renderBody()}</div>

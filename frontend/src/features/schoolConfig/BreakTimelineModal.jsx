@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   CButton,
   CFormInput,
@@ -30,6 +30,7 @@ const INVALID_REASON_MESSAGES = {
 }
 
 export function BreakTimelineModal({ values, onClose, onApply }) {
+  const titleId = useId()
   const [draft, setDraft] = useState(() => (
     Array.isArray(values.break_overrides)
       ? values.break_overrides.map((entry) => ({ ...entry }))
@@ -66,9 +67,9 @@ export function BreakTimelineModal({ values, onClose, onApply }) {
   const invalidOverrides = timeline?.invalidOverrides ?? []
 
   return (
-    <CModal visible onClose={onClose} size="lg" scrollable>
+    <CModal visible onClose={onClose} size="lg" scrollable aria-labelledby={titleId}>
       <CModalHeader>
-        <CModalTitle>Personalizar intervalos</CModalTitle>
+        <CModalTitle id={titleId}>Personalizar intervalos</CModalTitle>
       </CModalHeader>
       <CModalBody>
         <p className="text-muted small mb-3">
@@ -104,7 +105,7 @@ export function BreakTimelineModal({ values, onClose, onApply }) {
                         aria-label={`Pausa após a aula ${slot.index} (${slot.start}-${slot.end})`}
                         value={Number.isFinite(slot.breakAfter) ? slot.breakAfter : usualBreak}
                         onChange={(event) => updateDuration(slot.index, Number(event.target.value))}
-                        style={{ maxWidth: '6rem' }}
+                        className="break-timeline__duration"
                       />
                     </CTableDataCell>
                     <CTableDataCell className="text-nowrap">
@@ -135,7 +136,7 @@ export function BreakTimelineModal({ values, onClose, onApply }) {
 
         {(orphanOverrides.length > 0 || invalidOverrides.length > 0) && (
           <div className="mt-4">
-            <h6 className="fw-bold text-secondary mb-2">Ajustes por usar</h6>
+            <h3 className="h6 fw-bold text-secondary mb-2">Ajustes por usar</h3>
             <div className="d-flex flex-column gap-2">
               {orphanOverrides.map((position) => (
                 <div key={`orphan-${position}`} className="d-flex justify-content-between align-items-center gap-3">

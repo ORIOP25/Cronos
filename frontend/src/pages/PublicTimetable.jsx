@@ -54,7 +54,7 @@ function DayPicker({ days, value, onChange }) {
           type="button"
           className={`btn btn-outline-primary${day === value ? ' active' : ''}`}
           aria-pressed={day === value}
-          aria-label={DAY_LABELS[day].slice(0, 3)}
+          aria-label={DAY_LABELS[day]}
           onClick={() => onChange(day)}
         >
           {DAY_LABELS[day].slice(0, 3)}
@@ -117,7 +117,7 @@ export default function PublicTimetable() {
   if (timetableQuery.isLoading) {
     content = <StatePanel state="loading" title="A carregar o horário" />
   } else if (isUnavailableLink(timetableQuery.error)) {
-    content = <StatePanel state="empty" title="Este link não está disponível." description="Peça o link atual à escola." />
+    content = <StatePanel state="empty" title="Esta ligação não está disponível." description="Peça a ligação atual à escola." />
   } else if (timetableQuery.isError) {
     content = (
       <StatePanel
@@ -131,7 +131,7 @@ export default function PublicTimetable() {
     content = (
       <>
         <h1 className="h3 mb-4">{timetable.school_name}</h1>
-        <StatePanel state="empty" title="O horário ainda não está disponível." description="Volte mais tarde." />
+        <StatePanel state="empty" title="O horário ainda não está disponível." />
       </>
     )
   } else {
@@ -164,7 +164,7 @@ export default function PublicTimetable() {
         </div>
         {classId
           ? <ClassWeek token={token} classId={classId} weekStart={weekStart} timeslots={timetable.timeslots} />
-          : <StatePanel state="empty" title="Escolha a turma" description="O horário aparece aqui." />}
+          : <StatePanel state="empty" title="Escolha a turma" />}
       </>
     )
   }

@@ -147,6 +147,42 @@ describe('BulkImport', () => {
     expect(await within(cardFor('Salas')).findByText(/arrastado\.csv/)).toBeInTheDocument()
   })
 
+  it('does not move focus to the file picker on mount', () => {
+    renderPage()
+
+    expect(fileInput()).not.toHaveFocus()
+  })
+
+  it('keeps the drop area active while dragging over its own content', () => {
+    renderPage()
+    const dropzone = screen.getByText(/Arraste os ficheiros CSV/).closest('.import-dropzone')
+    const helper = screen.getByText(/Arraste os ficheiros CSV/)
+
+    const dragLeave = (relatedTarget) => {
+      fireEvent(dropzone, new MouseEvent('dragleave', { bubbles: true, cancelable: true, relatedTarget }))
+    }
+
+    fireEvent.dragOver(dropzone)
+    expect(dropzone).toHaveClass('import-dropzone--active')
+    dragLeave(helper)
+    expect(dropzone).toHaveClass('import-dropzone--active')
+    dragLeave(null)
+    expect(dropzone).not.toHaveClass('import-dropzone--active')
+  })
+
+  it('keeps Confirmar importação as the only filled primary action after a valid check', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    const verify = screen.getByRole('button', { name: 'Verificar ficheiros' })
+    expect(verify).not.toHaveClass('btn-outline-primary')
+
+    await upload(user, csv('rooms', 'salas.csv'))
+    await user.click(verify)
+
+    expect(await screen.findByRole('button', { name: 'Confirmar importação' })).toHaveClass('btn-primary')
+    expect(screen.getByRole('button', { name: 'Verificar ficheiros' })).toHaveClass('btn-outline-primary')
+  })
+
   it('names a file it cannot recognise and leaves it out of the import', async () => {
     const user = userEvent.setup()
     renderPage()

@@ -96,9 +96,6 @@ export default function ContactQuestionnaire() {
           <p className="cronos-eyebrow">Contacto</p>
           <h1 id="cronos-contact-title">Mostre-nos onde o horário está a falhar</h1>
           <p>5 passos, cerca de 1 minuto</p>
-          <div className="cronos-contact-page__graphic" aria-hidden="true">
-            <span /><span /><span /><span /><span />
-          </div>
           <aside className="cronos-contact-page__details" aria-labelledby="cronos-contact-details-title">
             <h2 id="cronos-contact-details-title">Fale diretamente com a equipa</h2>
             <p>Use este contacto para pedir uma demonstração, esclarecer dúvidas sobre a gestão de horários ou perceber se o Cronos se adapta à sua escola.</p>
@@ -112,22 +109,11 @@ export default function ContactQuestionnaire() {
           </aside>
         </div>
         <div className="cronos-questionnaire">
-          {state.currentStep === 0 && <Welcome onStart={() => dispatch({ type: 'START' })} />}
-          {state.currentStep > 0 && state.currentStep <= 5 && <QuestionnaireProgress step={state.currentStep} pending={state.status === 'submitting'} onBack={() => dispatch({ type: 'BACK' })} />}
+          {state.currentStep <= 5 && <QuestionnaireProgress step={state.currentStep} pending={state.status === 'submitting'} onBack={() => dispatch({ type: 'BACK' })} />}
           <QuestionnaireStep step={state.currentStep} answers={state.answers} errors={validationErrors} state={{ ...state, turnstileResetVersion }} callbacks={callbacks} />
           {state.currentStep === 6 && <ContactSuccess name={state.successName} onReset={handleReset} />}
         </div>
       </div>
     </section>
-  )
-}
-
-function Welcome({ onStart }) {
-  return (
-    <div className="cronos-questionnaire__welcome">
-      <h2>Vamos perceber onde o horário está a falhar</h2>
-      <p>Responda a cinco perguntas curtas para prepararmos a demonstração.</p>
-      <button type="button" className="cronos-button" onClick={onStart}>Começar</button>
-    </div>
   )
 }

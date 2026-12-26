@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CalendarSection } from '../features/schoolConfig/SchoolConfigSections'
 import { resetClerkState, setClerkState } from './setup'
@@ -111,6 +111,7 @@ describe('SchoolConfig internship flows', () => {
 
     expect(screen.getByRole('checkbox', { name: '10A' })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: '9A arquivada' })).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Pesquisar turma…')).toBeInTheDocument()
   })
 
   it('asks for confirmation before regenerating the schedule', async () => {
@@ -293,5 +294,98 @@ describe('SchoolConfig internship flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /pré-visualizar e guardar/i }))
 
     expect(await screen.findByText(/repita a pré-visualização antes de guardar/i)).toBeInTheDocument()
+  })
+
+  it('shows the pending analysis label with an ellipsis while previewing', async () => {
+    let resolvePreview
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/school/calendar-events/') return Promise.resolve([])
+      if (url === '/classes/') return Promise.resolve([])
+      if (url === '/school/settings/') return Promise.resolve(settingsResponse())
+      return Promise.resolve([])
+    })
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/school/calendar-events/preview') {
+        return new Promise((resolve) => { resolvePreview = resolve })
+      }
+      return Promise.resolve({})
+    })
+
+    renderWithProviders(<CalendarSection />)
+    await screen.findByText('Adicionar Evento')
+
+    fireEvent.change(screen.getByLabelText('Nome do evento'), { target: { value: 'Estágio 10A' } })
+    fireEvent.change(document.getElementById('eventStart'), { target: { value: '02/02/2026' } })
+    fireEvent.change(document.getElementById('eventEnd'), { target: { value: '13/02/2026' } })
+    fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'internship_flow' } })
+    fireEvent.click(screen.getByRole('button', { name: /pré-visualizar e guardar/i }))
+
+    expect(await screen.findByRole('button', { name: 'A analisar…' })).toBeDisabled()
+    await act(async () => {
+      resolvePreview({
+        requires_confirmation: false,
+        confirmation_fingerprint: null,
+        affected_lessons: [],
+        message: 'Sem aulas afetadas: o horário publicado não muda.',
+      })
+    })
+  })
+
+  it('guards the flow confirmation modal while the flow is saving', async () => {
+    let resolveSave
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/school/calendar-events/') return Promise.resolve([])
+      if (url === '/classes/') return Promise.resolve([])
+      if (url === '/school/settings/') return Promise.resolve(settingsResponse())
+      return Promise.resolve([])
+    })
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/school/calendar-events/preview') {
+        return Promise.resolve({
+          requires_confirmation: true,
+          confirmation_fingerprint: 'fp-1',
+          affected_lessons: [{
+            lesson_id: 5,
+            class_id: 1,
+            class_name: '10A',
+            subject_id: 2,
+            subject_name: 'Matemática',
+            date: '2026-02-02',
+            timeslot_id: 1,
+            duration_minutes: 60,
+          }],
+          message: '1 aula(s) serão retiradas do horário ativo.',
+        })
+      }
+      if (url === '/school/calendar-events/') {
+        return new Promise((resolve) => { resolveSave = resolve })
+      }
+      return Promise.resolve({})
+    })
+
+    renderWithProviders(<CalendarSection />)
+    await screen.findByText('Adicionar Evento')
+
+    fireEvent.change(screen.getByLabelText('Nome do evento'), { target: { value: 'Estágio 10A' } })
+    fireEvent.change(document.getElementById('eventStart'), { target: { value: '02/02/2026' } })
+    fireEvent.change(document.getElementById('eventEnd'), { target: { value: '13/02/2026' } })
+    fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'internship_flow' } })
+    fireEvent.click(screen.getByRole('button', { name: /pré-visualizar e guardar/i }))
+
+    expect(await screen.findByText('Confirmar alteração do horário')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /confirmar e guardar/i }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/school/calendar-events/',
+      expect.objectContaining({ confirmation_fingerprint: 'fp-1' }),
+    ))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'A guardar…' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    await act(async () => { resolveSave({}) })
   })
 })

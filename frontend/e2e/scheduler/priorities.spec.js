@@ -65,7 +65,7 @@ test('saves schedule priorities for an administrator and reloads the stored leve
     await goTo(page, '/config')
     await page.getByRole('tab', { name: 'Prioridades do horário' }).click()
     const classGaps = page.getByRole('radiogroup', {
-      name: 'Importância: Evitar tempos livres das turmas.',
+      name: 'Importância: Evitar tempos livres das turmas',
     })
     await classGaps.getByText('Muito importante', { exact: true }).click()
     await expect(classGaps.getByRole('radio', { name: 'Muito importante' })).toBeChecked()
@@ -78,7 +78,7 @@ test('saves schedule priorities for an administrator and reloads the stored leve
     await expectRouteReady(page, '/config')
     await page.getByRole('tab', { name: 'Prioridades do horário' }).click()
     await expect(page.getByRole('radiogroup', {
-      name: 'Importância: Evitar tempos livres das turmas.',
+      name: 'Importância: Evitar tempos livres das turmas',
     }).getByRole('radio', { name: 'Muito importante' })).toBeChecked()
   } catch (error) {
     primaryError = error
