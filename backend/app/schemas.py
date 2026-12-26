@@ -2018,6 +2018,16 @@ class AffectedLessonRead(BaseModel):
     duration_minutes: int
 
 
+class AffectedGroupLessonRead(BaseModel):
+    group_id: int
+    group_name: str
+    class_names: list[str]
+    teacher_name: str
+    date: date
+    start_time: time
+    end_time: time
+
+
 class CalendarEventChangePreviewRead(BaseModel):
     requires_confirmation: bool
     confirmation_fingerprint: str | None = None
@@ -2029,6 +2039,7 @@ class MeetingChangePreviewRead(BaseModel):
     requires_confirmation: bool
     confirmation_fingerprint: str | None = None
     affected_lessons: list[AffectedLessonRead] = Field(default_factory=list)
+    affected_group_lessons: list[AffectedGroupLessonRead] = Field(default_factory=list)
     participant_teacher_ids: list[int] = Field(default_factory=list)
     message: str
 
