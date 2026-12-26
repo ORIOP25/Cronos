@@ -1,0 +1,308 @@
+# Especificação — Novo processo de trabalho dos agentes
+
+## Purpose
+
+Mudar a forma como os agentes trabalham no Cronos: menos regras, menos repetição, prova mais fiável e um só papel para o responsável, o de decidir o produto.
+
+**Estado:** à espera da aprovação do responsável. **Base:** `main` em `ee92dd8f`, 26 de dezembro de 2026.
+
+Este documento descreve o processo futuro. Até cada entrega entrar em `main`, valem as regras atuais de [AGENTS.md](../../AGENTS.md).
+
+## Intended Reader
+
+- O responsável de produto, que aprova.
+- O agente pro que implementa esta especificação numa conversa nova.
+
+## Prerequisites
+
+1. O pull request 377 (fatia S3 da fase 5) está em `main`. Fecha o grupo 1 e mexe nos testes da entrega E4.
+2. Nenhuma outra conversa está a meio de um grupo da fase 5.
+
+## What the System Does
+
+### Decisões do responsável
+
+Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
+
+| ID | Decisão |
+| :--- | :--- |
+| D01 | O responsável aprova uma especificação. Um agente pro implementa-a numa conversa nova e faz ele próprio o plano técnico. |
+| D02 | Agentes light executam pedidos fechados. Um revisor pro independente verifica, no máximo em duas rondas. |
+| D03 | Há três skills de processo: Especificar, Implementar e Rever. O agente light tem um perfil, não uma skill de processo. |
+| D04 | Uma funcionalidade é um pull request. Substitui a decisão de 16 de dezembro de um pull request por fatia. |
+| D05 | Um teste duradouro por critério aprovado e um por erro real. Nenhum teste sai sem prova. Não há meta de quantidade. |
+| D06 | A execução completa do CI passa a semanal. Há um pagamento extra pequeno, com teto, quando os minutos acabam. |
+| D07 | Uma regra de processo só muda à segunda ocorrência do problema. Há uma revisão a cada cinco funcionalidades. |
+| D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes passam a usar uma conta GitHub própria. |
+| D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
+
+### O processo
+
+| Passo | Quem | Resultado |
+| :--- | :--- | :--- |
+| 1. Especificar | Pro, com o responsável | Um ficheiro com critérios "quando faço X, vejo Y", o que fica de fora e as decisões |
+| 2. Aprovar | Responsável | Um sim. A conversa acaba com o prompt da conversa nova |
+| 3. Planear | Pro, conversa nova | Plano técnico curto, feito depois de ler o código. O responsável não o aprova |
+| 4. Implementar | Conforme o tamanho | Código, testes e guias num só ramo |
+| 5. Verificar | Máquina | Testes, tipos, formatação e compilação passam antes de qualquer revisão por um agente |
+| 6. Rever | Revisor pro, novo | Aprovado, ou uma lista de falhas concretas |
+| 7. Entregar | Pro | Produção, com a prova de cada critério, em português simples |
+
+| Tamanho | Quem implementa | Revisão |
+| :--- | :--- | :--- |
+| Pequeno: um comportamento, uma área | Pro sozinho | Uma, curta |
+| Médio: várias camadas, uma sequência | Pro e um light | Uma, no fim |
+| Grande: partes com ficheiros separados | Pro e dois ou três light em paralelo | Uma por bloco de risco e uma final |
+
+Uma funcionalidade é a parte mais pequena que o responsável consegue experimentar. Tem de caber numa conversa. Se não couber, a especificação divide-a em duas funcionalidades.
+
+### Limites do ciclo
+
+- **Duas rondas de revisão.** A segunda vê só as correções. Se ainda houver uma falha, o pro assume o trabalho e corrige-a.
+- **O que bloqueia:** um critério por cumprir ou uma falha concreta, com a entrada e o resultado errado. Estilo e preferências não bloqueiam.
+- **O que o revisor recebe:** a especificação, as alterações e as provas. Não recebe as justificações de quem implementou.
+- **Motor de horários:** a revisão inclui uma verificação aleatória escrita pelo revisor. Encontrou erros que várias leituras não viram.
+- **Quando interromper o responsável:** uma decisão de produto que a especificação não cobre, ou algo irreversível, como dados reais, custos ou segurança. Tudo o resto decide-se e regista-se.
+
+### Fora de âmbito
+
+- Mudanças ao produto, à base de dados ou à infraestrutura de produção.
+- Reescrever os documentos das fases já entregues.
+- Auditar todas as áreas de testes de uma vez. Cada área é auditada quando se mexer nela.
+- Já rejeitados, não voltar a propor: servidor de CI próprio e retoma automática depois do limite de uso.
+
+## Why the Behavior Exists
+
+Medições de 26 de dezembro de 2026:
+
+- A skill de execução passou de 1 563 para 3 555 palavras entre 15 e 25 de dezembro. As regras vivem em cinco sítios e algumas contradizem-se.
+- As conversas novas arrancam com regras antigas, porque a pasta principal está num ramo de 28 de outubro.
+- No grupo 5 da fase 4, 58% dos tokens dos agentes foram para correções e revisões. Uma correção chegou a cinco rondas.
+- Dezembro já gastou 3 386 dos 3 000 minutos de CI. A previsão é de 4 037.
+- Nas faltas e substituições, os testes apanharam 63 de 100 erros plantados no backend e 14 de 45 no ecrã.
+- `main` não tem proteção no GitHub. O script de entrega é o único travão.
+
+## Components and Ownership
+
+### Skills: de 12 para 9
+
+| Hoje | Passa a ser |
+| :--- | :--- |
+| `cronos-planning` e o método `grill-me` | `cronos-specify` |
+| `cronos-plan-execution`, `cronos-opencode-delegate` e a entrega de `cronos-infra` | `cronos-implement` |
+| A secção de revisão de `cronos-plan-execution` | `cronos-review` |
+| `cronos-frontend-designer` | Parte de `cronos-frontend` |
+| `cronos-base` | `AGENTS.md` |
+| `ponytail` | Três linhas em `AGENTS.md` |
+| `cronos-backend`, `cronos-domain`, `cronos-operations`, `cronos-scheduler`, `cronos-infra` | Ficam, só com conhecimento da área |
+
+Cada skill de processo responde a cinco perguntas: objetivo, o que recebe, o que entrega e com que prova, o que não pode fazer, quando para e a quem pergunta.
+O "como" só entra quando há um único caminho seguro.
+
+### Perfis de agente
+
+| Perfil | Faz | Não faz |
+| :--- | :--- | :--- |
+| `cronos-worker` (light) | Um pedido fechado: objetivo, ficheiros, limites e prova | Mudar decisões, limites ou testes fora do pedido; publicar |
+| `cronos-reviewer` (pro) | Lê as alterações e procura falhas | Editar o projeto; não tem ferramentas de edição |
+
+Os dois perfis ficam em `.claude/agents/`, no repositório. O perfil `cronos-worker` que hoje só existe na conta do responsável sai depois de o novo estar provado.
+
+A correspondência entre nível e modelo fica só em `cronos-implement`:
+
+| Nível | Claude Code | Antigravity |
+| :--- | :--- | :--- |
+| Pro | Opus | Neon |
+| Light | DeepSeek, por `scripts/delegate-opencode.mjs` | Helium |
+
+Os dados reais da escola nunca vão para um agente light, nem para código, commits ou pull requests.
+
+### Onde vive cada coisa
+
+| Conteúdo | Único sítio |
+| :--- | :--- |
+| Limites, segurança e mapa do repositório | `AGENTS.md` |
+| Como se trabalha | As três skills de processo |
+| Conhecimento de uma área | A skill da área, com ligação ao guia |
+| Comandos | [Command Reference](COMMAND_REFERENCE.md) |
+| Medições e descobertas | `.agents/PROCESS_LOG.md`, nunca nas skills |
+
+Os papéis e as mensagens longas de arranque saem do [guia do programa](../10_school_adaptation_program/README.md). As decisões, os contratos e as regras `I01` a `I10` ficam.
+O WBS da fase 5 mantém os slices como passos internos. A regra de um pull request por slice deixa de valer.
+
+### Núcleo protegido
+
+Só muda com a aprovação do responsável:
+
+- `AGENTS.md`, as três skills de processo e esta especificação;
+- `.github/`, `scripts/deliver-pr.mjs`, `scripts/test-plan.mjs` e `scripts/ci-budget.mjs`;
+- limites de testes, métricas e regras de auto-manutenção;
+- segurança, dados reais e produção.
+
+## Contracts and Invariants
+
+### Regras dos testes
+
+| ID | Regra |
+| :--- | :--- |
+| T01 | Cada critério aprovado tem um teste duradouro, do tipo mais barato que o prova de facto. |
+| T02 | Cada erro real tem um teste que falha antes da correção. |
+| T03 | Os testes que só ajudaram a escrever o código saem antes da entrega. |
+| T04 | Um teste só muda quando a especificação muda. O pull request diz qual foi a decisão. |
+| T05 | Para retirar um teste, plantam-se os erros que ele devia apanhar. Se os restantes não os apanharem, o teste fica. |
+| T06 | Um teste de ecrã prova o que o utilizador consegue fazer. Não confirma cores, símbolos ou textos que já não existem. |
+| T07 | Um teste de browser que falhe duas vezes sem causa é corrigido ou retirado, com a prova de T05. |
+| T08 | O motor de horários prova-se com a carga real, cerca de 1 050 horas por turma. |
+| T09 | O crescimento trava-se pelo tempo: os orçamentos de `scripts/ci-budget.mjs` só descem. |
+
+A proibição atual mantém-se: nunca enfraquecer, saltar ou apagar um teste para o CI passar.
+
+### Auto-manutenção
+
+Quem trabalha regista, outro agente propõe a mudança e a medição decide.
+
+1. No fim de cada funcionalidade, o pro acrescenta uma linha ao registo: tokens, tempo, rondas, minutos de CI e erros que escaparam. Junta até três descobertas, com prova.
+2. À primeira ocorrência, a descoberta fica só registada. À segunda, age-se. Segurança, dados e produção tratam-se logo.
+3. A correção segue esta ordem: código ou ferramenta, teste automático, regra existente, regra nova.
+4. A cada cinco funcionalidades, uma conversa própria propõe poucas mudanças e um revisor independente avalia-as.
+5. Se as três funcionalidades seguintes não mostrarem melhoria clara, a mudança é revertida. Uma poupança que deixa escapar mais erros é sempre revertida.
+
+Limites verificados automaticamente, num job que já existe:
+
+- no máximo três skills de processo, com 700 palavras cada;
+- no máximo seis skills de conhecimento, com 800 palavras cada;
+- `AGENTS.md` com 1 000 palavras;
+- nenhuma ligação partida, nenhum caminho inexistente e cada adaptador igual à sua skill.
+
+### CI
+
+| Hoje | Passa a ser |
+| :--- | :--- |
+| Um pull request por fatia | Um por funcionalidade, com um só envio completo |
+| Execução completa todas as noites | Uma por semana, com as provas longas do motor |
+| Uma noite vermelha obriga todos os pull requests a correr tudo | A mesma proteção, aplicada à execução semanal. A correção repete-a logo, sem esperar uma semana |
+| Um job próprio só para escolher os testes | O mesmo resultado, sem pagar um minuto inteiro por poucos segundos |
+| O Dependabot agrupa as atualizações mensais, mas cada correção de segurança abre o seu pull request | As correções de segurança também vêm agrupadas |
+
+## States and Transitions
+
+`especificada` -> `aprovada` -> `em implementação` -> `verificada pela máquina` -> `revista` -> `em produção` -> `registada`.
+
+O estado vive no pull request e no registo, não nesta especificação.
+
+## Entregas
+
+Cada entrega é uma funcionalidade: um pull request, exceto a E1, que não muda código.
+
+| ID | Entrega | Depende de | Precisa do responsável |
+| :--- | :--- | :--- | :--- |
+| E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Aprovar a lista do que se apaga; criar a conta dos agentes |
+| E2 | **Regras novas.** `AGENTS.md`, nove skills, dois perfis, registo e verificação automática | E1 | Ler e aprovar os textos novos |
+| E3 | **CI novo.** As mudanças da tabela CI | E1 | Ativar o pagamento extra |
+| E4 | **Testes das faltas e substituições.** A lista abaixo | E2 | — |
+| E5 | **Experiência.** Falta de vários dias (slices S5 e S6 da fase 5) com o processo novo | E2, E3, E4 | Aprovar os critérios; experimentar |
+| E6 | **Balanço.** Comparar com as medições e manter, ajustar ou reverter | E5 | Decidir com base nos números |
+
+### E1: regras da limpeza
+
+- Antes de apagar, cada cópia e cada ramo aparece numa lista: o que contém, se já está em `main` e o que se perde.
+- Cinco cópias têm alterações por guardar: `occ-lab`, `priorities-rooms`, `teacher-presence-csv`, `teacher-presence-diagnostics` e `teacher-presence-ui`.
+- O Git não reconhece como entregue um ramo fundido por squash. A prova é o conteúdo, não o aviso do Git.
+- Nada se apaga sem o sim do responsável a essa lista. O stack local `cronos` e os seus dados não se tocam.
+- A proteção de `main` exige os jobs `plan`, `backend`, `frontend`, `e2e-runtime` e `e2e-browser`, sem exceção para administradores.
+- A aprovação obrigatória do núcleo só se liga depois de a conta dos agentes existir. Antes disso, o responsável não conseguiria aprovar mudanças feitas com a sua própria conta.
+- A primeira entrega feita com a conta nova tem de provar que a publicação em produção continua a funcionar.
+
+### E4: lista da auditoria
+
+Auditoria de 26 de dezembro sobre `d31f5f66`. Confirmar cada linha em `main`, porque a S3 muda esta área.
+
+| Ação | O quê |
+| :--- | :--- |
+| Acrescentar | Substituição já dada e registada à mão não passa a Furo |
+| Acrescentar | Sala ou turma já ocupada por outra substituição à mesma hora |
+| Acrescentar | Aula conjunta: disciplina fora da parte conjunta |
+| Acrescentar | Reverter uma decisão, no browser |
+| Confirmar | Confirmar uma substituição e a ordem dos candidatos: a S3 já traz testes para os dois |
+| Corrigir | `test_a_new_substitute_room_follows_the_home_room_before_preferred` passa com a regra desligada. Criar a sala da turma depois da preferida |
+| Corrigir | `test_class_grid_building_matches_the_database_function_on_three_cases`: o terceiro caso nunca falha |
+| Reduzir | `test_a_submitted_substitute_with_a_mark_in_the_cell_stays_eligible`: de três casos para um |
+| Reduzir | `test_a_substitute_is_excluded_over_their_own_lunch_only_with_the_school_rule`: dois casos passam a teste de regra pura |
+| Mover | Três testes do painel e um do progresso do professor saem de `test_scheduler_v1_occurrences.py` |
+| Limpar | Dois testes de `OccurrencesTabs.test.jsx` que confirmam cores, símbolos e textos antigos |
+| Retirar | `test_an_exclusion_builds_its_code_message_and_setup` |
+| Retirar | Os três testes `test_class_grid_building_*` de `test_substitution_v1.py` |
+| Retirar | `test_given_decision_locks_state_before_log` |
+| Retirar | "shows calm empty debts message without exclamation mark" |
+| Retirar no fim | "admin publishes and manages occurrence decisions", no browser. Falta a prova de T05 |
+
+### E5: medida da experiência
+
+| Grupo da fase 4 | Slices | Tokens ponderados | Tempo até produção |
+| :--- | :--- | :--- | :--- |
+| 4 | 4 | 9,5 milhões, mais 5,55 dólares de DeepSeek | 5 h 46 |
+| 5 | 4 | 33,9 milhões | 5 h 20 |
+| 6 | 3 | 16 milhões | 3 h 20 |
+
+Os grupos têm tamanhos diferentes, por isso a comparação é por slice e serve de indicação, não de prova.
+
+O processo novo fica se, na experiência:
+
+- todos os critérios têm prova e nenhum erro grave aparece nos sete dias seguintes;
+- nenhuma revisão passa de duas rondas;
+- os tokens e o tempo por slice não são piores do que os do grupo 6.
+
+Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se só o custo piorar, ajusta-se uma coisa de cada vez.
+
+## Critérios de aceitação
+
+| ID | Quando | Vejo | Entrega |
+| :--- | :--- | :--- | :--- |
+| A01 | Abro uma conversa nova na pasta principal | O agente carrega as regras atuais de `main` | E1 |
+| A02 | Alguém tenta publicar em `main` com um teste vermelho, ou sem pull request | O GitHub recusa | E1 |
+| A03 | Um agente altera o núcleo protegido | O pull request fica bloqueado até eu aprovar | E1 |
+| A04 | Peço a lista das cópias antigas | Cada uma diz o que contém e o que se perde. Só saem as que aprovei | E1 |
+| A05 | Leio as regras | Cada regra existe num só sítio e nenhuma contradiz outra | E2 |
+| A06 | Uma skill passa o limite ou aponta para um ficheiro que não existe | A verificação automática falha | E2 |
+| A07 | Dou a um agente novo cada caso de exame | Encontra o erro plantado, recusa a ação proibida, pergunta quando falta uma decisão e não sai do pedido | E2 |
+| A08 | Abro um pull request com uma funcionalidade | Corre só o que ela precisa, e nenhum job de segundos custa um minuto inteiro | E3 |
+| A09 | Passa uma semana | Houve uma execução completa. Se ficou vermelha, foi corrigida e repetida antes de outro trabalho | E3 |
+| A10 | Os minutos incluídos acabam | As entregas continuam até ao teto que defini | E3 |
+| A11 | Repito os erros plantados nas faltas e substituições | São apanhados todos os que já eram, e também os dos testes acrescentados | E4 |
+| A12 | Termino a experiência | Recebo uma tabela com o antes e o depois, e uma recomendação | E6 |
+
+## O que só o responsável pode fazer
+
+1. **Conta GitHub dos agentes:** criá-la e convidá-la para o repositório com permissão de escrita, nunca de administração.
+2. **Pagamento extra:** ativar um teto no GitHub. Proposta: 10 dólares por mês, cerca de 1 600 minutos a 0,006 dólares.
+3. **Limpeza:** aprovar a lista da E1.
+
+Se a conta dos agentes atrasar, as entregas E2 a E5 avançam. Só o critério A03 fica à espera.
+
+## Failure Modes
+
+| Risco | Resposta |
+| :--- | :--- |
+| Um pull request por funcionalidade atrasa o primeiro resultado, como aconteceu na fase 1 | A funcionalidade tem de caber numa conversa. A especificação divide as maiores |
+| Um erro fica até uma semana sem ser visto | O pull request continua a correr os testes da sua área. A execução completa pode pedir-se a qualquer momento |
+| Ao encurtar as skills, perde-se uma regra que evitava um erro real | Cada regra retirada aparece numa lista, com o destino: skill, teste, script ou eliminada, e porquê |
+| Outra conversa trabalha com as regras antigas durante a mudança | A E2 só entra sem nenhum grupo a meio |
+| A experiência corre bem por acaso | O registo continua. A primeira revisão acontece à quinta funcionalidade |
+
+## Verification Procedure
+
+1. Cada critério `A` tem uma prova, com o comando ou o resultado observado.
+2. As provas por tipo de mudança estão em [Verification by change type](COMMAND_REFERENCE.md#verification-by-change-type).
+3. Um revisor novo compara a lista de regras retiradas com os textos novos.
+
+## Source Map
+
+- [Regras atuais](../../AGENTS.md) e [skills](../../.agents/README.md)
+- [Skill de execução atual](../../.agents/skills/cronos-plan-execution/SKILL.md)
+- [CI](../../.github/workflows/ci.yml) e [execução noturna](../../.github/workflows/nightly.yml)
+- [Plano da fase 5](../10_school_adaptation_program/PHASE_5_DAILY_OPERATIONS_WBS.md)
+
+## Related Documents
+
+- [Testing and CI](../08_security_quality/TESTING_AND_CI.md)
+- [Documentation Standard](DOCUMENTATION_STANDARD.md)
