@@ -2,11 +2,18 @@ import { useEffect, useRef } from 'react'
 
 export default function ContactDetailsStep({ answers, errors, onChange, onNext }) {
   const formRef = useRef(null)
+  const pendingFocusRef = useRef(false)
   useEffect(() => {
+    if (!pendingFocusRef.current) return
+    pendingFocusRef.current = false
     formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
   }, [errors])
+  const handleSubmit = (event) => {
+    pendingFocusRef.current = true
+    onNext(event)
+  }
   return (
-    <form ref={formRef} className="cronos-questionnaire__step" onSubmit={onNext} noValidate>
+    <form ref={formRef} className="cronos-questionnaire__step" onSubmit={handleSubmit} noValidate>
       <h2>Como podemos entrar em contacto?</h2>
       <div className="cronos-questionnaire__fields">
         <Field id="name" label="Nome" value={answers.name} error={errors.name} onChange={onChange} />

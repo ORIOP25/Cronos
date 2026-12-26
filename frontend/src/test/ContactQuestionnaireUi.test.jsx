@@ -26,17 +26,23 @@ describe('ContactQuestionnaire UI', () => {
     const emailInput = screen.getByLabelText(/Email/)
     expect(nameInput).toHaveAttribute('aria-invalid', 'true')
     expect(emailInput).toHaveAttribute('aria-invalid', 'true')
+    expect(document.activeElement).toBe(nameInput)
     expect(screen.getByText('Indique o seu nome.')).toBeInTheDocument()
     expect(screen.getByText('Indique o seu email.')).toBeInTheDocument()
 
     fireEvent.change(nameInput, { target: { value: 'Ana' } })
     expect(nameInput).toHaveAttribute('aria-invalid', 'false')
+    expect(document.activeElement).toBe(nameInput)
     expect(screen.queryByText('Indique o seu nome.')).not.toBeInTheDocument()
     expect(emailInput).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText('Indique o seu email.')).toBeInTheDocument()
 
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar' }))
+    expect(document.activeElement).toBe(emailInput)
+
     fireEvent.change(emailInput, { target: { value: 'ana@escola.pt' } })
     expect(emailInput).toHaveAttribute('aria-invalid', 'false')
+    expect(document.activeElement).toBe(emailInput)
     expect(screen.queryByText('Indique o seu email.')).not.toBeInTheDocument()
   })
 
