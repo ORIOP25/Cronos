@@ -15,7 +15,7 @@ Este documento descreve o processo futuro. Até cada entrega entrar em `main`, v
 
 ## Prerequisites
 
-1. O pull request 377 (fatia S3 da fase 5) está em `main`. Fecha o grupo 1 e mexe nos testes da entrega E4.
+1. O pull request 377 (fatia S3 da fase 5) está em `main` desde 26 de dezembro, em `428ede3d`. Mexe nos testes da entrega E4.
 2. Nenhuma outra conversa está a meio de um grupo da fase 5.
 
 ## What the System Does
@@ -81,7 +81,7 @@ Medições de 26 de dezembro de 2026:
 - A skill de execução passou de 1 563 para 3 555 palavras entre 15 e 25 de dezembro. As regras vivem em cinco sítios e algumas contradizem-se.
 - As conversas novas arrancam com regras antigas, porque a pasta principal está num ramo de 28 de outubro.
 - No grupo 5 da fase 4, 58% dos tokens dos agentes foram para correções e revisões. Uma correção chegou a cinco rondas.
-- Dezembro já gastou 3 386 dos 3 000 minutos de CI. A previsão é de 4 037.
+- A fase 4 gastou cerca de 1 100 minutos de CI em três dias e meio, com 39 execuções completas de pull requests.
 - Nas faltas e substituições, os testes apanharam 63 de 100 erros plantados no backend e 14 de 45 no ecrã.
 - `main` não tem proteção no GitHub. O script de entrega é o único travão.
 
@@ -186,6 +186,7 @@ Limites verificados automaticamente, num job que já existe:
 | Execução completa todas as noites | Uma por semana, com as provas longas do motor |
 | Uma noite vermelha obriga todos os pull requests a correr tudo | A mesma proteção, aplicada à execução semanal. A correção repete-a logo, sem esperar uma semana |
 | Um job próprio só para escolher os testes | O mesmo resultado, sem pagar um minuto inteiro por poucos segundos |
+| O contador soma também os minutos do período em que o repositório esteve público, sem custo. O travão liga cedo demais | Conta só desde a última mudança para privado, com a data registada |
 | O Dependabot agrupa as atualizações mensais, mas cada correção de segurança abre o seu pull request | As correções de segurança também vêm agrupadas |
 
 #### Quando os minutos faltam
@@ -267,6 +268,17 @@ Auditoria de 26 de dezembro sobre `d31f5f66`. Confirmar cada linha em `main`, po
 
 Os grupos têm tamanhos diferentes, por isso a comparação é por slice e serve de indicação, não de prova.
 
+Estimativa para refazer a fase 4 inteira, 26 slices. A experiência confirma-a ou corrige-a:
+
+| Medida | Real | Modo atual, só com DeepSeek | Processo novo |
+| :--- | :--- | :--- | :--- |
+| Tokens ponderados | 152 milhões | cerca de 64 milhões | 60 a 75 milhões |
+| Tempo de trabalho | 40 h | cerca de 42 h | 30 a 36 h |
+| Minutos de CI | 1 100 | 1 100 | 400 a 500 |
+| Entregas | 25 | 25 | 8 ou 9 |
+
+A coluna do modo atual vem de 11 slices feitos só com DeepSeek. A do processo novo é uma estimativa, sem prova.
+
 O processo novo fica se, na experiência:
 
 - todos os critérios têm prova e nenhum erro grave aparece nos sete dias seguintes;
@@ -297,7 +309,7 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 ## O que só o responsável pode fazer
 
 1. **Conta GitHub dos agentes:** criá-la e convidá-la para o repositório com permissão de escrita, nunca de administração.
-2. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. A nossa contagem já passou os 3 000 minutos e o CI continuou a correr. Os agentes não têm acesso a essa página.
+2. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. Dizer também em que dia o repositório voltou a privado, para corrigir o contador.
 3. **Limpeza:** aprovar a lista da E1.
 
 Se a conta dos agentes atrasar, as entregas E2 a E5 avançam. Só o critério A03 fica à espera.
