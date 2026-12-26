@@ -263,18 +263,24 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     .map((issue) => `${issue.code}:${issue.message}`)
     .join('|')
   const warningDismissKey = orgId && warningSignature ? `${orgId}:${warningSignature}` : ''
-  const [dismissedWarningKey, setDismissedWarningKey] = useState(() => readSessionValue(warningStorageKey))
+  const [dismissedState, setDismissedState] = useState(() => ({
+    storageKey: warningStorageKey,
+    value: readSessionValue(warningStorageKey),
+  }))
+  const dismissedWarningKey = dismissedState.storageKey === warningStorageKey
+    ? dismissedState.value
+    : readSessionValue(warningStorageKey)
   const hasWarnings = prevalidationIssues.length > 0 && !prevalidationBlocked
   const warningsDismissed = hasWarnings && Boolean(warningDismissKey) && dismissedWarningKey === warningDismissKey
 
   const dismissWarnings = () => {
     if (!warningDismissKey) return
-    setDismissedWarningKey(warningDismissKey)
+    setDismissedState({ storageKey: warningStorageKey, value: warningDismissKey })
     writeSessionValue(warningStorageKey, warningDismissKey)
   }
 
   const showWarnings = () => {
-    setDismissedWarningKey(null)
+    setDismissedState({ storageKey: warningStorageKey, value: null })
     clearSessionValue(warningStorageKey)
   }
 

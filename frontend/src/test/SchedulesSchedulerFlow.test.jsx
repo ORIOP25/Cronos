@@ -626,6 +626,22 @@ describe('Schedules scheduler flow', () => {
     expect(screen.getByRole('button', { name: 'Avisos (1)' })).toBeInTheDocument()
     second.unmount()
 
+    setClerkState({ orgId: null })
+    const hydrating = renderPage()
+    setClerkState({ orgId: 1 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Avisos (1)' })).toBeInTheDocument()
+
+    setClerkState({ orgId: 2 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.getByText('Avisos antes de gerar')).toBeInTheDocument()
+
+    setClerkState({ orgId: 1 })
+    hydrating.rerender(<MemoryRouter initialEntries={['/schedules']}><Schedules /></MemoryRouter>)
+    expect(screen.queryByText('Avisos antes de gerar')).not.toBeInTheDocument()
+    hydrating.unmount()
+
     mocks.prevalidation = {
       data: {
         status: 'READY_WITH_WARNINGS',

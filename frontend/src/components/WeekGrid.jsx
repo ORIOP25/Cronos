@@ -143,7 +143,9 @@ function GroupEntries({ entries, perspective, showBuilding }) {
           key={`${slot.student_group?.id ?? 'group'}-${index}`}
           className={`week-grid__card week-grid__card--group${slot.is_draft ? ' is-draft' : ''}${slot.is_cancelled ? ' is-muted' : ''}`}
         >
-          <div className="week-grid__subject">{slot.student_group?.name ?? GROUP_LESSON_LABEL}</div>
+          <div className="week-grid__subject">
+            <span className="week-grid__subject-name">{slot.student_group?.name ?? GROUP_LESSON_LABEL}</span>
+          </div>
           {slot.student_group ? <div className="week-grid__secondary">{GROUP_LESSON_LABEL}</div> : null}
           <div className="week-grid__details">
             <span className="week-grid__secondary">

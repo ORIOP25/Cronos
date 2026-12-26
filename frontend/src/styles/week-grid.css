@@ -43,13 +43,21 @@
 @media (max-width: 1399px) {
   .week-grid--fit-viewport tbody tr { height: auto; }
   .week-grid--fit-viewport .week-grid__card { height: auto; min-height: 52px; }
+  .week-grid--fit-viewport .week-grid__subject {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 2px;
+  }
   .week-grid--fit-viewport .week-grid__subject,
+  .week-grid--fit-viewport .week-grid__subject-name,
+  .week-grid--fit-viewport .week-grid__classes,
   .week-grid--fit-viewport .week-grid__secondary {
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  .week-grid--fit-viewport .week-grid__classes { max-width: none; }
   .week-grid--fit-viewport .week-grid__details {
     align-items: stretch;
     flex-direction: column;
