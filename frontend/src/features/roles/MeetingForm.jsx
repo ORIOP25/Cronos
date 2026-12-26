@@ -410,7 +410,7 @@ export default function MeetingForm({
           {previewState?.affected_group_lessons?.length > 0 && (
             <div>
               <div className="small fw-semibold mb-1">Aulas de grupo à mesma hora</div>
-              <ul className="small mb-0 ps-3">
+              <ul className="small mb-0 ps-3" aria-label="Aulas de grupo à mesma hora">
                 {previewState.affected_group_lessons.map((lesson, index) => (
                   <li key={`${lesson.group_id}-${index}`}>
                     {`${lesson.group_name} · ${(lesson.class_names ?? []).join(', ')} · ${formatDate(lesson.date)} · ${formatTimeRange(lesson.start_time, lesson.end_time)}`}
