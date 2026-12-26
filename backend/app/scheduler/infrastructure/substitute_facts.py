@@ -127,7 +127,6 @@ class DayLessonFact:
 
 @dataclass(frozen=True)
 class ActiveBlockFact:
-    id: int
     teacher_id: int
     class_id: int
     timeslot_id: int
@@ -166,7 +165,6 @@ class SubstituteLesson:
 
     id: int
     stable_key: str
-    assignment_id: int
     credit_minutes: int
     fact: LessonFact
 
@@ -719,7 +717,6 @@ async def load_lesson_facts(
     lesson_value = SubstituteLesson(
         lesson.id,
         lesson.stable_key,
-        lesson.assignment_id,
         lesson.credit_minutes,
         LessonFact(
             lesson.school_date,
@@ -1005,7 +1002,7 @@ async def load_lesson_facts(
                     )
                 )
             ).all()
-            group_subjects = {group_id: subject_id for group_id, subject_id in group_rows}
+            group_subjects = dict(row.tuple() for row in group_rows)
         group_modules: dict[int, set[int]] = defaultdict(set)
         if group_ids:
             module_rows = (
@@ -1137,7 +1134,6 @@ async def load_lesson_facts(
     ).all()
     active_blocks = tuple(
         ActiveBlockFact(
-            row.id,
             row.teacher_id,
             row.class_id,
             row.timeslot_id,

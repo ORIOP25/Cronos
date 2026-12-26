@@ -2192,7 +2192,7 @@ async def _plan_substitution(
             "no_capacity": 422,
         }
         raise _error(status_by_code.get(first["code"], 409), first["message"])
-    year, version, zone = context
+    _, version, zone = context
     assignment = await db.scalar(
         select(CurricularAssignment).where(
             CurricularAssignment.organization_id == organization_id,
