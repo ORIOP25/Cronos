@@ -466,6 +466,11 @@ const EditOccurrenceModal = ({
                         id="substituteRecommendation"
                         value={selectedRecommendation}
                         onChange={(e) => setSelectedRecommendation(e.target.value)}
+                        aria-describedby={
+                          selectedRecommendationData?.justification
+                            ? 'substituteRecommendationReason'
+                            : undefined
+                        }
                       >
                         <option value="">Selecionar candidato</option>
                         {displayedRecommendations.map(rec => (
@@ -477,6 +482,11 @@ const EditOccurrenceModal = ({
                           </option>
                         ))}
                       </CFormSelect>
+                      {selectedRecommendationData?.justification && (
+                        <div id="substituteRecommendationReason" className="small text-muted mt-1">
+                          {selectedRecommendationData.justification}
+                        </div>
+                      )}
                       {orderedRecommendations.length > 3 && (
                         <div className="mt-2 text-end">
                           <CButton

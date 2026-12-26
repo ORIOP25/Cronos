@@ -571,7 +571,7 @@ function handleOccurrenceRecommendationRoute(context) {
   if (method !== 'get') return methodNotAllowed(context)
   const occurrence = findNumeric(scenario.occurrences, Number(path.split('/')[2]))
   if (!occurrence) return fail('A ocorrência indicada não existe.', 404, 'DEMO_ENTITY_NOT_FOUND')
-  return read([{ id: 1, rank: 1, score: 100, teacher_id: 2, teacher_name: snapshot.teachers[1].name, subject_id: 2, subject_name: snapshot.subjects[1].name }])
+  return read([{ id: 1, rank: 1, score: 100, teacher_id: 2, teacher_name: snapshot.teachers[1].name, subject_id: 2, subject_name: snapshot.subjects[1].name, justification: 'Disponível para o período da aula.' }])
 }
 
 function handleOccurrenceDetailRoute(context) {

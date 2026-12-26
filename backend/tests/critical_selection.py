@@ -81,6 +81,7 @@ DB_PATHS: tuple[str, ...] = (
     "tests/integration/committed/test_scheduler_tenant_isolation.py",
     "tests/integration/committed/test_scheduler_v1_occurrences.py",
     "tests/integration/committed/test_substitute_facts.py",
+    "tests/integration/committed/test_substitute_ranking.py",
     "tests/integration/committed/test_privacy_maintenance.py",
     "tests/integration/committed/test_privacy_administrative_erasure.py",
 )

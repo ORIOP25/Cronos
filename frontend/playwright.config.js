@@ -16,7 +16,10 @@ const providerMatch = /e2e[\\/]members[\\/]invitations\.spec\.js/
 // Fresh-organization journeys: each spec creates and deletes its own Clerk
 // organization, so it never touches the single shared E2E organization and is
 // independent of the serialized shared-organization chain.
-const isolatedMatch = /e2e[\\/]foundation[\\/](?:foundation|foundation-24h-time|foundation-conflict-recovery|internship-flow|onboarding-foundation-10steps|first-schedule-approval-dashboard|operational-gate-409)\.spec\.js/
+const isolatedMatch = [
+  /e2e[\\/]config[\\/].*\.spec\.js/,
+  /e2e[\\/]foundation[\\/](?:foundation|foundation-24h-time|foundation-conflict-recovery|internship-flow|onboarding-foundation-10steps|first-schedule-approval-dashboard|operational-gate-409)\.spec\.js/,
+]
 // Tutorial/localStorage-only journeys: no business writes; they assert only on
 // per-context storage, so they never race the shared-organization chain.
 const readonlyMatch = /e2e[\\/](?:tutorial[\\/](?:tutorial-local|tutorial-network-boundary)|foundation[\\/]tutorial-13steps-navigation)\.spec\.js/
@@ -80,12 +83,13 @@ export default defineConfig({
     {
       // Fresh Clerk organizations owned by each spec. These never read or
       // write the shared organization, so they run in parallel with the
-      // shared-organization chain instead of behind it.
+      // shared-organization chain instead of behind it. Playwright runs projects
+      // in phases by dependency: the same dependency as `app` puts both in one phase.
       name: 'isolated',
       testMatch: isolatedMatch,
       use: { ...devices['Desktop Chrome'] },
       workers: 1,
-      dependencies: ['setup'],
+      dependencies: ['auth-state'],
     },
     {
       // Tutorial/localStorage journeys. The saved admin session is enough and
@@ -101,7 +105,7 @@ export default defineConfig({
     },
     {
       name: 'app',
-      testIgnore: [setupMatch, authStateMatch, publicMatch, authMatch, providerMatch, isolatedMatch, readonlyMatch, capacityMatch],
+      testIgnore: [setupMatch, authStateMatch, publicMatch, authMatch, providerMatch, ...isolatedMatch, readonlyMatch, capacityMatch],
       use: { ...devices['Desktop Chrome'] },
       // These tests mutate the single disposable E2E organization.
       workers: 1,

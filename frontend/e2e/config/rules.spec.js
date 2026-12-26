@@ -12,7 +12,7 @@ import {
   generateAndApproveThroughUi,
   seedMinimalSchedulerInputs,
 } from '../utils/scheduler-fixtures.js'
-import { cleanupFreshFounder, createFreshFounder } from '../utils/fresh-founder.js'
+import { cleanupFreshFounder, completeFoundation, createFreshFounder } from '../utils/fresh-founder.js'
 import { formatDateInput } from '../../src/utils/formatUtils.js'
 
 function nextSchoolDates() {
@@ -37,31 +37,6 @@ function addDaysIso(iso, days) {
 function weekStartOf(iso) {
   const date = new Date(`${iso}T12:00:00`)
   return addDaysIso(iso, -((date.getDay() + 6) % 7))
-}
-
-// Fresh-organization onboarding, mirroring the proven founder flow, so this
-// journey never touches the shared disposable E2E organization.
-async function completeFoundation(page, dates) {
-  await expect(page.locator('#school_start_date')).toBeEnabled({ timeout: 30_000 })
-  await page.locator('#school_start_date').fill(dates.schoolStartDate)
-  await page.locator('#school_hard_end_date').fill(dates.schoolHardEndDate)
-  for (let step = 1; step < 8; step += 1) {
-    await page.getByRole('button', { name: /seguinte/i }).click()
-  }
-  const automaticHolidays = page.getByRole('checkbox', { name: /feriados automáticos/i })
-  await expect(automaticHolidays).not.toBeChecked()
-  const draftSaveResponse = page.waitForResponse((response) => (
-    response.url().includes('/api/v1/foundation/draft')
-    && response.request().method() === 'PUT'
-    && response.status() === 200
-  ))
-  await automaticHolidays.check()
-  await draftSaveResponse
-  await page.getByRole('button', { name: /seguinte/i }).click()
-  await page.getByRole('button', { name: /ignorar por agora/i }).click()
-  await page.locator('#foundation-confirmation').check()
-  await page.getByRole('button', { name: /^ativar escola$/i }).click()
-  await expectRouteReady(page, '/dashboard')
 }
 
 // The engine never publishes into periods that already started, so only the

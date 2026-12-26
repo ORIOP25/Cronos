@@ -368,7 +368,7 @@ Run these checks when you change onboarding behavior:
 
 1. Run `node scripts/test.mjs fast --scope all` during the TDD cycle.
 2. Run `node scripts/test.mjs integration` for Foundation, session, or readiness services.
-3. Run `node scripts/test.mjs e2e --project isolated` for Foundation journeys and `--project readonly` for tutorial journeys.
+3. Run `node scripts/test.mjs e2e --project isolated` for Foundation and school configuration journeys and `--project readonly` for tutorial journeys.
 4. Open a pull request and wait for the required CI checks.
 
 CI runs the critical selections, the native runtime proof, and the browser E2E journeys.

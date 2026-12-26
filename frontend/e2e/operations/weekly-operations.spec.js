@@ -1,3 +1,4 @@
+import { createClerkClient } from '@clerk/backend'
 import { expect, test } from '@playwright/test'
 import { formatDateLong } from '../../src/utils/formatUtils.js'
 import { getLessonLogStatus } from '../../src/utils/presentation.js'
@@ -11,8 +12,10 @@ import {
 import {
   apiRequest,
   generateAndApproveThroughUi,
+  getNormalRoomTypeId,
   seedMinimalSchedulerInputs,
 } from '../utils/scheduler-fixtures.js'
+import { cleanupFreshFounder, completeFoundation, createFreshFounder } from '../utils/fresh-founder.js'
 
 const DAY_MS = 86_400_000
 const addDays = (isoDate, days) => new Date(Date.parse(`${isoDate}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
@@ -178,6 +181,49 @@ test('teacher records an occurrence in advance and the admin decides it once', a
   }
 })
 
+const SUBSTITUTE_FIXTURE = {
+  subjectName: 'E2E Substitute Subject',
+  moduleNames: ['E2E Substitute Module A', 'E2E Substitute Module B'],
+  moduleCodes: ['E2E-SUB-1', 'E2E-SUB-2'],
+}
+
+async function createSubstituteSubject(page) {
+  await apiRequest(page, 'POST', '/subjects/', {
+    name: SUBSTITUTE_FIXTURE.subjectName,
+    room_type_id: await getNormalRoomTypeId(page),
+    modules: SUBSTITUTE_FIXTURE.moduleNames.map((name, order) => ({
+      name, code: SUBSTITUTE_FIXTURE.moduleCodes[order], hours_total: 2, order,
+    })),
+  })
+  const subjects = await apiRequest(page, 'GET', '/subjects/')
+  const saved = subjects.find((subject) => subject.name === SUBSTITUTE_FIXTURE.subjectName)
+  const moduleByName = new Map(saved.modules.map((module) => [module.name, module]))
+  return {
+    id: saved.id,
+    modules: SUBSTITUTE_FIXTURE.moduleNames.map((name) => moduleByName.get(name)),
+  }
+}
+
+async function firstFutureLessonOfSubject(page, classId, subjectId, teacherId) {
+  const after = Date.now() + LESSON_MARGIN_MS
+  const monday = new Date()
+  monday.setHours(12, 0, 0, 0)
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7))
+  for (let week = 0; week < 12; week += 1) {
+    const start = new Date(monday)
+    start.setDate(start.getDate() + week * 7)
+    const weekStart = start.toISOString().slice(0, 10)
+    const rows = await apiRequest(page, 'GET', `/schedule/week?class_id=${classId}&week_start=${weekStart}`)
+    const row = rows.find((item) => item.scheduler_lesson_id
+      && item.subject?.id === subjectId
+      && item.teacher?.id === teacherId
+      && Date.parse(item.ends_at) > after
+      && !item.lesson_log_status)
+    if (row) return { weekStart, row }
+  }
+  throw new Error('The published schedule has no future substitute-subject lesson for the planned teacher.')
+}
+
 // Runs after the test above, on the schedule it published (the file runs in order).
 test('with lesson logs off the approvals menu goes away and a lesson cannot be logged', async ({ page, browser }) => {
   test.setTimeout(180_000)
@@ -224,5 +270,132 @@ test('with lesson logs off the approvals menu goes away and a lesson cannot be l
     await expect(menu.getByRole('link', { name: 'Aprovação de aulas', exact: true })).toBeVisible()
   } finally {
     await teacherContext.close()
+  }
+})
+
+// The journey has its own school: it leaves a second teacher and a second subject in the
+// plan, and the next journeys of the shared school need a complete schedule.
+test('admin accepts a colleague of the same subject as substitute and reads the reason', async ({ page }) => {
+  test.setTimeout(300_000)
+  attachRuntimeGuards(page)
+  allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
+  const secretKey = process.env.CLERK_SECRET_KEY
+  if (!secretKey) throw new Error('CLERK_SECRET_KEY is required for the substitute journey.')
+  const client = createClerkClient({ secretKey })
+
+  let founder
+  try {
+    founder = await createFreshFounder(page, client, 'Substitute')
+    const today = new Date().toISOString().slice(0, 10)
+    await completeFoundation(page, { schoolStartDate: today, schoolHardEndDate: addDays(today, 60) })
+    const { id: classId } = await seedMinimalSchedulerInputs(page, founder.email)
+    const subject = await createSubstituteSubject(page)
+
+    const classLinks = await apiRequest(page, 'GET', `/classes/${classId}/subjects`)
+    const plannedTeacherId = classLinks.subjects.find((link) => link.teacher_id)?.teacher_id
+    if (!plannedTeacherId) throw new Error('The seeded class has no assigned teacher.')
+
+    const members = await apiRequest(page, 'GET', '/members')
+    const teacherMember = members.items.find(
+      (item) => item.email?.toLowerCase() === founder.email.toLowerCase(),
+    )
+    await apiRequest(page, 'PATCH', `/members/${teacherMember.id}`, {
+      subject_ids: [...(teacherMember.subject_ids || []), subject.id],
+      lock_version: teacherMember.lock_version,
+    })
+
+    const colleague = await apiRequest(page, 'POST', '/members', {
+      organization_display_name: 'E2E Substitute Colleague',
+      email: `e2e-substitute-${Date.now().toString(36)}@example.com`,
+      capabilities: ['teacher'],
+      teacher_access_mode: 'scheduler_only',
+      subject_ids: [subject.id],
+    })
+    if (!colleague.teacher_id) throw new Error('The colleague member has no teacher profile.')
+
+    await apiRequest(page, 'POST', `/classes/${classId}/subjects`, { subject_id: subject.id })
+    await apiRequest(page, 'PATCH', `/classes/${classId}/subjects/${subject.id}`, {
+      teacher_id: plannedTeacherId,
+      module_ids: subject.modules.map((module) => module.id),
+      modules: subject.modules.map((module, index) => ({
+        module_id: module.id,
+        teacher_id: index === 0 ? plannedTeacherId : colleague.teacher_id,
+      })),
+    })
+
+    await apiRequest(page, 'POST', '/school/settings/', {
+      lesson_logs_enabled: true,
+      lesson_approval_enabled: true,
+    })
+    await generateAndApproveThroughUi(page)
+
+    const { weekStart, row: lesson } = await firstFutureLessonOfSubject(
+      page, classId, subject.id, plannedTeacherId,
+    )
+    await apiRequest(page, 'PUT', `/schedule/lessons/${lesson.scheduler_lesson_id}/log`, {
+      status: 'OCCURRENCE',
+      summary: 'CI: falta para substituição.',
+      notes: '',
+    })
+    const weekRows = await apiRequest(page, 'GET', `/schedule/week?class_id=${classId}&week_start=${weekStart}`)
+    const occurrenceId = weekRows.find(
+      (row) => row.scheduler_lesson_id === lesson.scheduler_lesson_id,
+    )?.occurrence_id
+    if (!occurrenceId) throw new Error('The created absence is missing from the published week.')
+
+    const recommendations = await apiRequest(
+      page, 'GET', `/occurrences/${occurrenceId}/substitutes/recommendations`,
+    )
+    const candidate = recommendations.find((item) => item.teacher_id === colleague.teacher_id
+      && item.subject_id === subject.id)
+    expect(candidate, `missing colleague recommendation: ${JSON.stringify(recommendations)}`).toBeTruthy()
+    expect(candidate).toMatchObject({
+      teacher_id: colleague.teacher_id,
+      subject_id: subject.id,
+      subject_name: SUBSTITUTE_FIXTURE.subjectName,
+    })
+    expect(candidate.justification).toEqual(expect.any(String))
+    expect(candidate.justification.length).toBeGreaterThan(0)
+    const occurrence = await apiRequest(page, 'GET', `/occurrences/${occurrenceId}`)
+
+    await goTo(page, `/absences?occurrence_id=${occurrenceId}`)
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Substituída', exact: true }).click()
+    const select = dialog.getByLabel('Candidato recomendado', { exact: true })
+    const candidateLabel = `${candidate.teacher_name} — ${candidate.subject_name}`
+    await expect(select.locator('option', { hasText: candidateLabel })).toHaveCount(1)
+    await select.selectOption({ label: candidateLabel })
+    await expect(select).toHaveAttribute('aria-describedby', 'substituteRecommendationReason')
+    const reason = dialog.locator('#substituteRecommendationReason')
+    await expect(reason).toBeVisible()
+    await expect(reason).toHaveText(candidate.justification)
+
+    await dialog.getByLabel('Confirmo esta decisão operacional para a ocorrência selecionada.', { exact: true }).check()
+    const decided = page.waitForResponse((response) => isApi(response, `occurrences/${occurrenceId}`, 'PATCH'))
+    await dialog.getByRole('button', { name: 'Confirmar decisão', exact: true }).click()
+    const response = await decided
+    expect(response.status()).toBe(200)
+    expect(response.request().postDataJSON()).toEqual({
+      status: 'SUBSTITUTED',
+      version: occurrence.version,
+      substitute_teacher_id: colleague.teacher_id,
+      substitute_subject_id: subject.id,
+    })
+    await expect(page.getByText('Decisão registada.', { exact: true })).toBeVisible()
+    await expect(dialog).toBeHidden()
+
+    const decidedOccurrence = await apiRequest(page, 'GET', `/occurrences/${occurrenceId}`)
+    expect(decidedOccurrence).toMatchObject({
+      operational_state: 'DECIDED_SUBSTITUTED',
+      substitute_teacher_id: colleague.teacher_id,
+      substitute_subject_id: subject.id,
+    })
+    await goTo(page, '/absences?tab=historical')
+    await expect(page.getByRole('heading', { name: 'Faltas e Ocorrências', exact: true })).toBeVisible()
+    const substitution = `${candidate.teacher_name} (${candidate.subject_name}) — Planeada`
+    await expect(page.getByText(substitution, { exact: true }).first()).toBeVisible()
+  } finally {
+    await cleanupFreshFounder(client, founder)
   }
 })
