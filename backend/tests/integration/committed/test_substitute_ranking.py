@@ -1,0 +1,191 @@
+"""Substitute ranking and same-subject rules (Phase 5 S3)."""
+
+from __future__ import annotations
+
+import pytest
+from joint_lesson_support import (
+    MOMENT,
+    add_joint_lesson,
+    seed_joint_pair,
+)
+from sqlalchemy import select
+from test_module_teacher_change import (
+    _log_lesson,
+    _slot_lesson_in,
+    _teacher,
+    _third_module,
+    _two_module_school,
+)
+from test_module_teachers import _assignment_id, _link_id, _select, _sync
+
+from app import models, schemas
+from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerLessonLogV1
+from app.scheduler.infrastructure.operations import (
+    record_lesson_log,
+    record_operational_lesson_log,
+)
+from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
+from tests._support.db_fixtures import create_teacher_profile
+from tests._support.scheduler_v1 import add_version
+
+pytestmark = pytest.mark.postgresql
+
+
+async def test_r14_the_other_teacher_of_the_same_subject_is_accepted_and_given_the_credit(
+    db_session,
+):
+    """F5-R14: B gives M3 of the same subject; the missed M1 of A stays in debt."""
+    seed, _second = await _two_module_school(db_session)
+    other = await _teacher(db_session, seed)
+    link = await _link_id(db_session, seed)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson, minutes = await _slot_lesson_in(
+        db_session, seed, version, seed.module.id, key="m1"
+    )
+    third = await _third_module(db_session, seed, minutes=minutes)
+    await _select(db_session, seed, link, third.id, teacher_id=other.id)
+    await _sync(db_session, seed)
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+    log = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson.id)
+    )
+
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, log.id
+    )
+    candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == other.id)
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+    decided = await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        log.id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=log.revision,
+            substitute_teacher_id=other.id,
+            substitute_subject_id=seed.subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+    await record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        operational_block_id=decided["substitute_block_id"],
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED,
+            summary="Módulo do substituto dado.",
+            notes=None,
+        ),
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+
+    other_assignment = await _assignment_id(db_session, seed, other.id)
+    executed = await load_executed_minutes(db_session, seed.organization.id, [other_assignment])
+    assert executed[other_assignment] == {third.id: minutes}
+    open_debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(open_debt.values()) == minutes
+
+
+async def test_r41_a_joint_substitute_needs_own_modules_in_every_class(db_session):
+    """F5-R41: B with own modules in only class A is excluded; C with both is eligible."""
+    seed, class_b, assignment_b, group = await seed_joint_pair(
+        db_session, clerk_user_id="joint_rank", clerk_org_id="joint_rank_org"
+    )
+    third = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=seed.subject.id,
+        name="Módulo B",
+        required_minutes=100,
+        order=1,
+    )
+    fourth = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=seed.subject.id,
+        name="Módulo C",
+        required_minutes=100,
+        order=2,
+    )
+    db_session.add_all((third, fourth))
+    await db_session.flush()
+    teacher_b = await create_teacher_profile(
+        db_session,
+        organization_id=seed.organization.id,
+        name="Prof. B",
+        subject_ids=[seed.subject.id],
+    )
+    teacher_c = await create_teacher_profile(
+        db_session,
+        organization_id=seed.organization.id,
+        name="Prof. C",
+        subject_ids=[seed.subject.id],
+    )
+    link_a = await _link_id(db_session, seed)
+    link_b = await _link_id(db_session, seed, class_b.id)
+    await _select(db_session, seed, link_a, third.id, teacher_id=teacher_b.id)
+    await _select(db_session, seed, link_b, third.id)
+    await _select(db_session, seed, link_a, fourth.id, teacher_id=teacher_c.id)
+    await _select(db_session, seed, link_b, fourth.id, teacher_id=teacher_c.id)
+    await db_session.execute(
+        models.joint_lesson_group_module.insert().values(
+            [
+                {
+                    "organization_id": seed.organization.id,
+                    "group_id": group.id,
+                    "module_id": third.id,
+                },
+                {
+                    "organization_id": seed.organization.id,
+                    "group_id": group.id,
+                    "module_id": fourth.id,
+                },
+            ]
+        )
+    )
+    await _sync(db_session, seed)
+    # B is assigned to class B too, but owns no module there.
+    db_session.add(
+        CurricularAssignment(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            class_id=class_b.id,
+            subject_id=seed.subject.id,
+            teacher_id=teacher_b.id,
+        )
+    )
+    await db_session.flush()
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson_a, _lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="r41"
+    )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson_a.id,
+        status="OCCURRENCE",
+        summary="Falta conjunta.",
+        notes=None,
+        now_utc=MOMENT,
+    )
+    await db_session.commit()
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+
+    by_teacher = {
+        row["teacher_id"]: row
+        for row in diagnostics["candidates"]
+        if row["subject_id"] == seed.subject.id
+    }
+    codes_b = {row["code"] for row in by_teacher[teacher_b.id]["exclusions"]}
+    assert by_teacher[teacher_b.id]["eligible"] is False
+    assert codes_b and "same_subject" not in codes_b
+    assert by_teacher[teacher_c.id]["eligible"] is True, by_teacher[teacher_c.id]["exclusions"]

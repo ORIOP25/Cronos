@@ -1248,17 +1248,6 @@ def _substitute_exclusions(
             ],
             None,
         )
-    if subject_id == item["subject_id"]:
-        return (
-            [
-                exclusion(
-                    "same_subject",
-                    "A disciplina substituta não pode ser igual à planeada.",
-                    "assignment",
-                )
-            ],
-            None,
-        )
     if facts.lesson is None or facts.week is None:
         return (
             [exclusion("lesson_missing", OCCURRENCE_WITHOUT_LESSON, "assignment")],

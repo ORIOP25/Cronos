@@ -242,7 +242,6 @@ async def load_class_candidates(
                 CurricularAssignment.school_year_id == school_year_id,
                 CurricularAssignment.class_id == item["class_id"],
                 CurricularAssignment.teacher_id != item["planned_teacher_id"],
-                CurricularAssignment.subject_id != item["subject_id"],
             )
         )
     ).all()

@@ -8,10 +8,9 @@ teach to the member classes. Module order binds only the modules of one teacher.
 import pytest
 from sqlalchemy import select
 from test_module_teacher_change import (
-    _change,
-    _lesson_in,
     _log_lesson,
     _qualify_owner,
+    _slot_lesson_in,
     _teacher,
     _two_module_school,
 )
@@ -35,6 +34,8 @@ from app.scheduler.infrastructure.models import (
     CurricularRequirement,
     SchedulerLessonLogV1,
 )
+from app.scheduler.infrastructure.operations import record_operational_lesson_log
+from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import joint_lesson_service
 from tests._support.scheduler_v1 import (
@@ -130,14 +131,21 @@ async def test_each_teacher_of_a_class_plans_their_modules_and_order_binds_one_t
     assert len(_spans(result, third.id)) == 2
 
 
-async def test_a_teacher_of_another_module_of_the_same_subject_is_not_a_substitute(db_session):
-    """R19: module 2 of the same subject is another teacher of the class, not a substitute."""
-    seed, second = await _two_module_school(db_session)
-    version = await add_version(db_session, seed, status="ACTIVE")
-    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="m1", hour=9)
-    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+async def test_a_teacher_of_another_module_of_the_same_subject_substitutes_with_their_own_module(
+    db_session,
+):
+    """F5-R14: module 3 of the same subject substitutes and credits its own module."""
+    seed, _second = await _two_module_school(db_session)
     other = await _teacher(db_session, seed)
-    await _change(db_session, seed, {"module_id": second.id, "teacher_id": other.id})
+    link = await _link_id(db_session, seed)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson, minutes = await _slot_lesson_in(
+        db_session, seed, version, seed.module.id, key="m1"
+    )
+    third = await _third_module(db_session, seed, minutes=minutes)
+    await _select(db_session, seed, link, third.id, teacher_id=other.id)
+    await _sync(db_session, seed)
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
     log = await db_session.scalar(
         select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson.id)
     )
@@ -146,22 +154,44 @@ async def test_a_teacher_of_another_module_of_the_same_subject_is_not_a_substitu
         db_session, seed.organization.id, log.id
     )
 
-    assert diagnostics["candidates"] == []
-    with pytest.raises(AppError) as refused:
-        await occurrences_v1.update_occurrence(
-            db_session,
-            seed.organization.id,
-            log.id,
-            schemas.LessonOccurrenceUpdate(
-                status=models.LessonOccurrenceStatus.SUBSTITUTED,
-                version=log.revision,
-                substitute_teacher_id=other.id,
-                substitute_subject_id=seed.subject.id,
-            ),
-            decided_by_membership_id=seed.membership.id,
-            now_utc=lesson.ends_at,
-        )
-    assert (refused.value.kind, refused.value.code) == ("conflict", "conflict")
+    candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == other.id)
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+    decided = await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        log.id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=log.revision,
+            substitute_teacher_id=other.id,
+            substitute_subject_id=seed.subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+    await record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        operational_block_id=decided["substitute_block_id"],
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED,
+            summary="Módulo do substituto dado.",
+            notes=None,
+        ),
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+
+    other_assignment = await _assignment_id(db_session, seed, other.id)
+    executed = await load_executed_minutes(db_session, seed.organization.id, [other_assignment])
+    assert executed[other_assignment] == {third.id: minutes}
+    executed_a = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed_a.get(seed.assignment.id, {}).values()) == 0
+    open_debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(open_debt.values()) == minutes
 
 
 async def test_a_joint_group_with_one_teacher_per_module_plans_one_joint_unit_each(db_session):

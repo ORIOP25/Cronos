@@ -5,6 +5,9 @@ and subject at once, so a past lesson and a credit never change (F1-I04) and the
 new owner plans only what is left.
 """
 
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 from joint_lesson_support import seed_joint_pair
 from pydantic import ValidationError
@@ -35,7 +38,11 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
 )
-from app.scheduler.infrastructure.operations import class_progress_map, record_lesson_log
+from app.scheduler.infrastructure.operations import (
+    class_progress_map,
+    record_lesson_log,
+    record_operational_lesson_log,
+)
 from app.scheduler.infrastructure.progress import (
     load_executed_minutes,
     load_open_debt,
@@ -78,6 +85,19 @@ async def _two_module_school(db_session, *, first: int = 1500, second: int = 150
     await _select(db_session, seed, link, module_two.id)
     await _sync(db_session, seed)
     return seed, module_two
+
+
+async def _third_module(db_session, seed, *, minutes: int = HOUR) -> models.Module:
+    module = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=seed.subject.id,
+        name="Module 3",
+        required_minutes=minutes,
+        order=2,
+    )
+    db_session.add(module)
+    await db_session.flush()
+    return module
 
 
 async def _qualify_owner(db_session, seed) -> int:
@@ -531,6 +551,46 @@ async def _lesson_in(db_session, seed, version, module_id: int, *, key: str, hou
     return lesson
 
 
+async def _slot_lesson_in(db_session, seed, version, module_id: int, *, key: str):
+    """A lesson on the class's first grid slot of the seed date, with one slice."""
+    school_date = seed.year.start_date
+    slot = await db_session.scalar(
+        select(models.Timeslot)
+        .where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.Timeslot.day_of_week == school_date.weekday(),
+        )
+        .order_by(models.Timeslot.start_time)
+        .limit(1)
+    )
+    zone = ZoneInfo(seed.year.timezone)
+    start = datetime.combine(school_date, slot.start_time, tzinfo=zone).astimezone(UTC)
+    end = datetime.combine(school_date, slot.end_time, tzinfo=zone).astimezone(UTC)
+    minutes = int((end - start).total_seconds() // 60)
+    lesson = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key=key,
+        school_date=school_date,
+        start=start,
+        end=end,
+        credit_minutes=minutes,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            module_id=module_id,
+            offset_minutes=0,
+            minutes=minutes,
+        )
+    )
+    await db_session.flush()
+    return lesson, minutes
+
+
 async def _log_lesson(db_session, seed, lesson, status: str):
     """What the teacher or the direction records once the lesson ended."""
     await record_lesson_log(
@@ -797,14 +857,21 @@ async def test_changing_a_module_never_rewrites_a_past_lesson_a_credit_or_a_debt
     assert await _open_debt(db_session, seed) == {seed.assignment.teacher_id: 0, other.id: HOUR}
 
 
-async def test_a_teacher_of_another_module_of_the_same_subject_cannot_substitute(db_session):
-    """R19: module 2 of the same subject is another teacher, not a substitute (same subject)."""
-    seed, second = await _two_module_school(db_session)
-    version = await add_version(db_session, seed, status="ACTIVE")
-    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="m1", hour=9)
-    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
+async def test_a_teacher_of_another_module_of_the_same_subject_can_substitute_with_their_own_module(
+    db_session,
+):
+    """F5-R14: module 3 of the same subject substitutes and credits its own module."""
+    seed, _second = await _two_module_school(db_session)
     other = await _teacher(db_session, seed)
-    await _change(db_session, seed, {"module_id": second.id, "teacher_id": other.id})
+    link = await _link_id(db_session, seed)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson, minutes = await _slot_lesson_in(
+        db_session, seed, version, seed.module.id, key="m1"
+    )
+    third = await _third_module(db_session, seed, minutes=minutes)
+    await _select(db_session, seed, link, third.id, teacher_id=other.id)
+    await _sync(db_session, seed)
+    await _log_lesson(db_session, seed, lesson, "OCCURRENCE")
     log = await db_session.scalar(
         select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == lesson.id)
     )
@@ -813,22 +880,44 @@ async def test_a_teacher_of_another_module_of_the_same_subject_cannot_substitute
         db_session, seed.organization.id, log.id
     )
 
-    assert diagnostics["candidates"] == []
-    with pytest.raises(AppError) as refused:
-        await occurrences_v1.update_occurrence(
-            db_session,
-            seed.organization.id,
-            log.id,
-            schemas.LessonOccurrenceUpdate(
-                status=models.LessonOccurrenceStatus.SUBSTITUTED,
-                version=log.revision,
-                substitute_teacher_id=other.id,
-                substitute_subject_id=seed.subject.id,
-            ),
-            decided_by_membership_id=seed.membership.id,
-            now_utc=lesson.ends_at,
-        )
-    assert (refused.value.kind, refused.value.code) == ("conflict", "conflict")
+    candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == other.id)
+    assert candidate["eligible"] is True, candidate["exclusions"]
+
+    decided = await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        log.id,
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=log.revision,
+            substitute_teacher_id=other.id,
+            substitute_subject_id=seed.subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+    await record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        operational_block_id=decided["substitute_block_id"],
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED,
+            summary="Módulo do substituto dado.",
+            notes=None,
+        ),
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+
+    other_assignment = await _assignment_id(db_session, seed, other.id)
+    executed = await load_executed_minutes(db_session, seed.organization.id, [other_assignment])
+    assert executed[other_assignment] == {third.id: minutes}
+    executed_a = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed_a.get(seed.assignment.id, {}).values()) == 0
+    open_debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(open_debt.values()) == minutes
 
 
 async def test_each_teacher_of_the_modules_of_a_substitute_subject_can_substitute(db_session):
