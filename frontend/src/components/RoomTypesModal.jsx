@@ -420,7 +420,7 @@ const RoomTypesModal = ({ onClose, embedded = false }) => {
       onClose={() => { if (!isBusy) onClose?.() }}
       aria-labelledby={titleId}
     >
-      <CModalHeader onClose={isBusy ? undefined : onClose}>
+      <CModalHeader closeButton={!isBusy}>
         <CModalTitle id={titleId}>Tipos de sala</CModalTitle>
       </CModalHeader>
       <CModalBody>{body}</CModalBody>

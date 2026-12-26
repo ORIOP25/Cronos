@@ -176,7 +176,7 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
       kind="class"
       isLoading={timeslotsQuery.isLoading || availabilityQuery.isLoading}
       isError={Boolean(timeslotsQuery.error || availabilityQuery.error)}
-      isSaving={saveMutation.isPending}
+      isSaving={savingBuilding}
       successMessage="Disponibilidade da turma guardada."
       buildingTabs={showBuildingTabs ? ({ isDirty }) => (
         <AvailabilityBuildingTabs
@@ -193,7 +193,7 @@ export default function ClassAvailabilityModal({ schoolClass, onDate, onClose })
         ...(onDate ? { onDate } : {}),
         ...(buildingId ? { buildingId } : {}),
       })}
-      onClose={copyMutation.isPending ? undefined : onClose}
+      onClose={savingBuilding ? undefined : onClose}
       footerStart={({ isDirty }) => (
         <>
           <CButton

@@ -119,7 +119,7 @@ export default function AvailabilityEditorModal({
       aria-labelledby={titleId}
       className="availability-editor-modal"
     >
-      <CModalHeader onClose={isSaving ? undefined : onClose}>
+      <CModalHeader closeButton={!isSaving}>
         <CModalTitle id={titleId}>{title}</CModalTitle>
       </CModalHeader>
       <CModalBody>

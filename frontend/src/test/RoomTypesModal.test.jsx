@@ -200,6 +200,20 @@ describe('RoomTypesModal', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/room-types/24/merge', { target_id: 11 }))
   })
 
+  it('hides the modal header close button while a merge is pending', async () => {
+    apiClient.post.mockReturnValue(new Promise(() => {}))
+    renderModal()
+    await screen.findByRole('table')
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).not.toBeNull()
+
+    fireEvent.click(within(rowFor('Oficina')).getByRole('button', { name: /Mover salas e disciplinas para/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mover salas e disciplinas' }))
+
+    await waitFor(() => expect(dialog.querySelector('.btn-close')).toBeNull())
+  })
+
   it('manages existing types inside the room form and returns without losing the room draft', async () => {
     apiClient.get.mockImplementation((url) => Promise.resolve(url === '/rooms/' ? [] : [NORMAL, WORKSHOP]))
     renderWithRouter(<Rooms />)

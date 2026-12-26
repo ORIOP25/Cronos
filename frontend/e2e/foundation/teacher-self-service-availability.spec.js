@@ -55,7 +55,7 @@ test.describe('Teacher Self-Service — Availability Painting', () => {
     const saveResponse = waitForAvailabilitySave(page)
     await saveButton.click()
     await saveResponse
-    await expect(page.locator('.availability-toolbar__status')).toContainText(/0 blocos alterados/i)
+    await expect(page.locator('.availability-toolbar__status')).toHaveCount(0)
 
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expectRouteReady(page, '/my-availability')

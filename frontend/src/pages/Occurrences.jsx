@@ -356,7 +356,7 @@ const EditOccurrenceModal = ({
       aria-labelledby={titleId}
       data-tutorial-target="occurrence-decision"
     >
-      <CModalHeader>
+      <CModalHeader closeButton={!isSaving}>
         <CModalTitle id={titleId}>
           {confirmingRevert ? revertCopy.title : `Decisão Operacional — ${formatDate(occurrence.date)}`}
         </CModalTitle>

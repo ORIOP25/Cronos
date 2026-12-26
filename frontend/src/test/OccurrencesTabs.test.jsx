@@ -7,11 +7,12 @@ const hooks = vi.hoisted(() => ({
   debts: vi.fn(),
   occurrences: vi.fn(),
   cancel: vi.fn(),
+  cancelPending: false,
   update: vi.fn(),
 }))
 
 vi.mock('../features/operations/data', () => ({
-  useCancelOccurrence: () => ({ isPending: false, mutate: hooks.cancel }),
+  useCancelOccurrence: () => ({ isPending: hooks.cancelPending, mutate: hooks.cancel }),
   useDebts: (filters) => hooks.debts(filters),
   useOccurrences: (filters) => hooks.occurrences(filters),
   useSubstituteDiagnostics: () => ({ data: { candidates: [], setup_actions: [] } }),
@@ -33,6 +34,7 @@ vi.mock('../features/members/data', () => ({
 describe('Occurrences active tab ownership', () => {
   beforeEach(() => {
     hooks.cancel.mockReset()
+    hooks.cancelPending = false
     hooks.update.mockReset()
     hooks.debts.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
     hooks.occurrences.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
@@ -445,5 +447,30 @@ describe('Occurrences active tab ownership', () => {
       { id: 77, version: 4, cancelCompletedSubstituteLog: false },
       expect.any(Object),
     )
+  })
+
+  it('hides the EditOccurrenceModal header close button while a mutation is pending', async () => {
+    hooks.cancelPending = true
+    hooks.occurrences.mockReturnValue({
+      data: {
+        items: [{
+          id: 77,
+          date: '2026-10-12',
+          status: 'GAP',
+          operational_state: 'OPEN_PENDING',
+          planned_teacher_id: 1,
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          version: 4,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Decidir' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).toBeNull()
   })
 })
