@@ -212,7 +212,27 @@ describe('SchoolRules page', () => {
   it('says in the empty state what rules are for', async () => {
     setupApi({ rules: [] })
     renderWithRouter(<SchoolRules />)
-    expect(await screen.findByText('Crie uma regra para férias, trocas de dia, disciplinas sem aulas, limites de professores ou exceções aos blocos.')).toBeInTheDocument()
+    expect(await screen.findByText('Crie uma regra para pausas, limites ou exceções do horário.')).toBeInTheDocument()
+  })
+
+  it('labels both stacked tablists distinctly for assistive tech', async () => {
+    setupApi()
+    renderWithRouter(<SchoolRules />)
+    await screen.findByText('Regra em vigor')
+    expect(screen.getByRole('tablist', { name: 'Tipo de regras' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'Estado das regras' })).toBeInTheDocument()
+  })
+
+  it('keeps the delete confirmation open when removal fails', async () => {
+    setupApi({ rules: [rule()] })
+    server.use(http.delete('*/api/v1/school-rules/:id', () => HttpResponse.json({ detail: 'Falha' }, { status: 500 })))
+    renderWithRouter(<SchoolRules />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remover: Regra em vigor' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remover regra' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remover' }))
+
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Remover regra' })).toBeInTheDocument())
   })
 
   it('shows the error state with a retry', async () => {

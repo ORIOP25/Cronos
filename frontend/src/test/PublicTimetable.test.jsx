@@ -149,9 +149,10 @@ describe('PublicTimetable', () => {
       .map((header) => header.getAttribute('aria-label'))
       .filter(Boolean)
     expect(dayHeaders()).toEqual([expect.stringMatching(/^Quarta/)])
-    expect(screen.getByRole('button', { name: 'Qua' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Quarta' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Quarta' })).toHaveTextContent('Qua')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Seg' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Segunda' }))
 
     expect(dayHeaders()).toEqual([expect.stringMatching(/^Segunda/)])
     expect(screen.getByRole('gridcell', { name: /Inglês/ })).toBeInTheDocument()
@@ -162,14 +163,24 @@ describe('PublicTimetable', () => {
     mockApi({ summary: [404, { detail: { code: 'public_timetable_unavailable' } }] })
     renderPage()
 
-    expect(await screen.findByRole('heading', { name: 'Este link não está disponível.' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Esta ligação não está disponível.' })).toBeInTheDocument()
+    expect(screen.getByText('Peça a ligação atual à escola.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Turma' })).not.toBeInTheDocument()
   })
 
-  it('says when the school has no approved timetable yet', async () => {
+  it('says when the school has no approved timetable yet without filler descriptions', async () => {
     mockApi({ summary: [200, { ...SUMMARY, has_schedule: false }] })
     renderPage()
 
     expect(await screen.findByRole('heading', { name: 'O horário ainda não está disponível.' })).toBeInTheDocument()
+    expect(screen.queryByText('Volte mais tarde.')).not.toBeInTheDocument()
+  })
+
+  it('omits filler description in the select-a-class prompt', async () => {
+    mockApi()
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: 'Escolha a turma' })).toBeInTheDocument()
+    expect(screen.queryByText('O horário aparece aqui.')).not.toBeInTheDocument()
   })
 })

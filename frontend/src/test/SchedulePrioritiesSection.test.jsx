@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -32,27 +32,27 @@ const DEFAULTS = {
 }
 
 const WARNINGS = {
-  'Evitar tempos livres dos professores.': 'Atenção: Em Prioridade máxima, muitos mais professores podem vir à escola para uma só aula.',
-  'Respeitar Aulas e Adicionais dos professores.': 'Atenção: Numa escola com o horário muito cheio, Muito importante e Prioridade máxima podem dar o mesmo horário.',
-  'Manter o horário igual de semana para semana.': 'Atenção: Em Prioridade máxima, os tempos livres dos professores podem duplicar, os das turmas aumentam, e o ano acaba mais tarde.',
-  'Avançar as disciplinas ao mesmo ritmo.': 'Atenção: Em Ignorar, o horário tende a piorar noutros critérios: mais tempos livres e mais blocos Adicionais dos professores, e o ano acaba mais tarde.',
+  'Evitar tempos livres dos professores': 'Atenção: Em Prioridade máxima, muitos mais professores podem vir à escola para uma só aula.',
+  'Respeitar Aulas e Adicionais dos professores': 'Atenção: Numa escola com o horário muito cheio, Muito importante e Prioridade máxima podem dar o mesmo horário.',
+  'Manter o horário igual de semana para semana': 'Atenção: Em Prioridade máxima, os tempos livres dos professores podem duplicar, os das turmas aumentam, e o ano acaba mais tarde.',
+  'Avançar as disciplinas ao mesmo ritmo': 'Atenção: Em Ignorar, o horário tende a piorar noutros critérios: mais tempos livres e mais blocos Adicionais dos professores, e o ano acaba mais tarde.',
 }
 
 const INTRO =
   'Escolha a importância de cada critério. O Cronos equilibra-os segundo estes valores. As regras obrigatórias (blocos em branco, presença mínima, almoço, tipo de sala e datas do ano letivo) nunca se quebram. O Cronos acaba sempre os módulos o mais cedo possível, para deixar margem para recuperar faltas e ocorrências. Os critérios abaixo decidem como, e alguns podem atrasar o fim do ano.'
 
 const CRITERIA = [
-  'Evitar tempos livres dos professores.',
-  'Evitar tempos livres das turmas.',
-  'Evitar que um professor venha à escola para uma só aula.',
-  'Evitar que uma turma venha à escola para uma só aula.',
-  'Respeitar Aulas e Adicionais dos professores.',
-  'Respeitar Aulas e Adicionais das turmas.',
-  'Manter a turma na mesma sala.',
-  'Manter o horário igual de semana para semana.',
-  'Avançar as disciplinas ao mesmo ritmo.',
-  'Reduzir alterações ao horário publicado.',
-  'Juntar as aulas da mesma disciplina.',
+  'Evitar tempos livres dos professores',
+  'Evitar tempos livres das turmas',
+  'Evitar que um professor venha à escola para uma só aula',
+  'Evitar que uma turma venha à escola para uma só aula',
+  'Respeitar Aulas e Adicionais dos professores',
+  'Respeitar Aulas e Adicionais das turmas',
+  'Manter a turma na mesma sala',
+  'Manter o horário igual de semana para semana',
+  'Avançar as disciplinas ao mesmo ritmo',
+  'Reduzir alterações ao horário publicado',
+  'Juntar as aulas da mesma disciplina',
 ]
 
 const PRIORITIES_RESPONSE = { levels: DEFAULTS, defaults: DEFAULTS }
@@ -80,7 +80,7 @@ describe('Schedule priorities configuration', () => {
   })
 
   it('shows each criterion with five accessible levels and the exact guidance', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
 
     expect(await screen.findByText(INTRO)).toBeInTheDocument()
@@ -106,7 +106,7 @@ describe('Schedule priorities configuration', () => {
   })
 
   it('keeps levels visible while the detailed impacts are collapsed', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
     const fieldset = (await screen.findByText(CRITERIA[0])).closest('fieldset')
     const explanation = within(fieldset).getByText('O que muda?').closest('details')
@@ -117,7 +117,7 @@ describe('Schedule priorities configuration', () => {
   })
 
   it('groups reset and save at the end of the form, with save last', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
     const actions = await screen.findByRole('group', { name: 'Ações das prioridades' })
     expect(within(actions).getAllByRole('button').map((button) => button.textContent.trim())).toEqual(['Repor valores recomendados', 'Guardar prioridades'])
@@ -125,7 +125,7 @@ describe('Schedule priorities configuration', () => {
   })
 
   it('shows the warnings as discreet secondary text after the impact lines, only where they exist', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
 
     await screen.findByText(CRITERIA[0])
@@ -149,10 +149,10 @@ describe('Schedule priorities configuration', () => {
   })
 
   it('saves the selected level and resets the draft from server defaults without saving', async () => {
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
 
-    const classGaps = await screen.findByText('Evitar tempos livres das turmas.')
+    const classGaps = await screen.findByText('Evitar tempos livres das turmas')
     const fieldset = classGaps.closest('fieldset')
     const veryImportant = within(fieldset).getByRole('radio', { name: 'Muito importante' })
     fireEvent.click(veryImportant)
@@ -182,19 +182,22 @@ describe('Schedule priorities configuration', () => {
       finishRequests.push(() => resolve({ levels: payload.levels, defaults: DEFAULTS }))
     }))
 
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
 
-    const fieldset = (await screen.findByText('Evitar tempos livres das turmas.')).closest('fieldset')
+    const fieldset = (await screen.findByText('Evitar tempos livres das turmas')).closest('fieldset')
     const veryImportant = within(fieldset).getByRole('radio', { name: 'Muito importante' })
     fireEvent.click(within(fieldset).getByText('Muito importante', { exact: true }))
     fireEvent.click(screen.getByRole('button', { name: 'Guardar prioridades' }))
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledTimes(1))
 
     try {
+      const pendingSave = screen.getByRole('button', { name: /A guardar…/ })
+      expect(pendingSave).toBeDisabled()
+      expect(pendingSave.querySelector('.spinner-border')).toBeInTheDocument()
       fireEvent.click(within(fieldset).getByText('Prioridade máxima', { exact: true }))
       fireEvent.click(screen.getByRole('button', { name: 'Repor valores recomendados' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Guardar prioridades' }))
+      fireEvent.click(pendingSave)
 
       expect(apiClient.put).toHaveBeenCalledTimes(1)
       expect(veryImportant).toBeChecked()
@@ -210,6 +213,14 @@ describe('Schedule priorities configuration', () => {
     expect(within(fieldset).getByRole('radio', { name: 'Prioridade máxima' })).toBeChecked()
   })
 
+  it('shows the shared loading state while the priorities load', async () => {
+    apiClient.get.mockImplementation(() => new Promise(() => {}))
+    renderWithRouter(<SchoolConfig />, { initialEntries: ['/config?tab=priorities'] })
+
+    expect(await screen.findByRole('heading', { name: 'A carregar as prioridades' })).toBeInTheDocument()
+    expect(document.querySelector('.state-panel--loading')).toBeInTheDocument()
+  })
+
   it('uses FeedbackBanner instead of raw alert boxes for load error, save success, and save error', async () => {
     apiClient.get.mockImplementation((url) => {
       if (url === '/school/settings/schedule-priorities') {
@@ -217,7 +228,7 @@ describe('Schedule priorities configuration', () => {
       }
       return Promise.resolve({})
     })
-    const first = renderWithProviders(<SchoolConfig />)
+    const first = renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
     const loadAlert = await screen.findByRole('alert')
     expect(loadAlert).toHaveClass('feedback-banner--danger')
@@ -228,7 +239,7 @@ describe('Schedule priorities configuration', () => {
       url === '/school/settings/schedule-priorities' ? Promise.resolve(PRIORITIES_RESPONSE) : Promise.resolve({})
     ))
     apiClient.put.mockRejectedValueOnce({ response: { status: 400 } })
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     fireEvent.click(screen.getByRole('tab', { name: 'Prioridades do horário' }))
     await screen.findByText(CRITERIA[0])
 

@@ -5,7 +5,11 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithRouter } from './testUtils'
 import Members from '../pages/Members'
 
-const { useMembersMock, resendMock, updateMock, removeMock } = vi.hoisted(() => ({ useMembersMock: vi.fn(), resendMock: vi.fn(), updateMock: vi.fn(), removeMock: vi.fn() }))
+const { useMembersMock, resendMock, updateMock, removeMock, createMemberMock } = vi.hoisted(() => ({ useMembersMock: vi.fn(), resendMock: vi.fn(), updateMock: vi.fn(), removeMock: vi.fn(), createMemberMock: vi.fn() }))
+
+function Location() {
+  return <output data-testid="members-location">{useLocation().search}</output>
+}
 
 vi.mock('../features/members/data', () => {
   const mutation = () => ({
@@ -18,7 +22,7 @@ vi.mock('../features/members/data', () => {
   return {
     useMembers: () => useMembersMock(),
     useTeachers: () => ({ data: [] }),
-    useCreateMember: mutation,
+    useCreateMember: () => createMemberMock(),
     useUpdateMember: () => ({ mutateAsync: updateMock, isPending: false }),
     useRemoveMember: () => ({ mutateAsync: removeMock, isPending: false }),
     useResendMemberInvitation: () => resendMock(),
@@ -90,6 +94,7 @@ describe('Members', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
   beforeEach(() => {
+    createMemberMock.mockReset().mockReturnValue({ error: null, isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() })
     resendMock.mockReturnValue({ error: null, isPending: false, mutate: vi.fn() })
     updateMock.mockReset().mockResolvedValue({})
     removeMock.mockReset().mockResolvedValue({})
@@ -255,6 +260,130 @@ describe('Members', () => {
     expect(screen.getByText('Os dados de acesso precisam de ser confirmados.')).toBeInTheDocument()
     expect(screen.queryByText('Clerk role does not match the expected local access.')).toBeNull()
     expect(screen.queryByText('Fornecedor por confirmar')).toBeNull()
+  })
+
+  it('places the import and new member actions in the page header', () => {
+    renderWithRouter(<Members />)
+
+    const actions = screen.getByRole('group', { name: 'Ações da página' })
+    expect(within(actions).getByRole('button', { name: 'Importar CSV' })).toBeInTheDocument()
+    expect(within(actions).getByRole('button', { name: /adicionar membro/i })).toHaveAttribute('data-tutorial-target', 'new-member')
+  })
+
+  it('labels the competencies picker and keeps its legend visible', async () => {
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: /adicionar membro/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).getByRole('group', { name: 'Competências' })).toBeInTheDocument()
+    expect(within(dialog).getByText('Sem competências registadas.')).toBeInTheDocument()
+  })
+
+  it('hides the modal close button while saving a new member', async () => {
+    createMemberMock.mockReturnValue({ error: null, isPending: true, mutate: vi.fn(), mutateAsync: vi.fn() })
+    renderWithRouter(<Members />)
+    fireEvent.click(screen.getByRole('button', { name: /adicionar membro/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(dialog.querySelector('.btn-close')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+  })
+
+  it('describes the member in the row edit button without changing its exact name', () => {
+    useMembersMock.mockReturnValue({
+      data: {
+        items: [{
+          id: 41, organization_display_name: 'Ana Silva', email: 'ana@example.test',
+          capabilities: ['teacher'], access_status: 'active', lifecycle_status: 'active',
+          actions: { can_edit: true },
+        }],
+      },
+      isLoading: false, isError: false, error: null, refetch: vi.fn(),
+    })
+    renderWithRouter(<Members />)
+
+    const edit = screen.getByRole('button', { name: 'Editar membro' })
+    expect(edit).toHaveAttribute('aria-label', 'Editar membro')
+    expect(edit).toHaveAttribute('aria-description', 'Editar Ana Silva')
+  })
+
+  it('renders the default life and access states as plain muted text', () => {
+    useMembersMock.mockReturnValue({
+      data: {
+        items: [{
+          id: 42, organization_display_name: 'Ana Silva', email: 'ana@example.test',
+          capabilities: ['teacher'], access_status: 'active', lifecycle_status: 'active',
+          actions: { can_edit: true },
+        }],
+      },
+      isLoading: false, isError: false, error: null, refetch: vi.fn(),
+    })
+    renderWithRouter(<Members />)
+
+    const row = screen.getByRole('row', { name: /Ana Silva/ })
+    expect(within(row).getByText('Ativo').closest('.badge')).toBeNull()
+    expect(within(row).getByText('Com acesso').closest('.badge')).toBeNull()
+  })
+
+  it('keeps badges for exception states', () => {
+    useMembersMock.mockReturnValue({
+      data: {
+        items: [{
+          id: 43, organization_display_name: 'Bia Silva', email: 'bia@example.test',
+          capabilities: ['teacher'], access_status: 'pending_invite', lifecycle_status: 'archived',
+          actions: {},
+        }],
+      },
+      isLoading: false, isError: false, error: null, refetch: vi.fn(),
+    })
+    renderWithRouter(<Members />)
+
+    const row = screen.getByRole('row', { name: /Bia Silva/ })
+    expect(within(row).getByText('Arquivado').closest('.badge')).not.toBeNull()
+    expect(within(row).getByText('Convite pendente').closest('.badge')).not.toBeNull()
+  })
+
+  it('restores the search, status and archive filters from the URL', () => {
+    renderWithRouter(<><Members /><Location /></>, {
+      initialEntries: ['/members?q=ana&status=pending_invite&archived=1'],
+    })
+
+    expect(screen.getByRole('textbox', { name: 'Pesquisar equipa' })).toHaveValue('ana')
+    expect(screen.getByRole('combobox', { name: 'Filtrar equipa por estado' })).toHaveValue('pending_invite')
+    expect(screen.getByRole('checkbox', { name: 'Mostrar arquivados' })).toBeChecked()
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pesquisar equipa' }), { target: { value: 'bia' } })
+    expect(screen.getByTestId('members-location')).toHaveTextContent('q=bia')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filtrar equipa por estado' }), { target: { value: 'all' } })
+    expect(screen.getByTestId('members-location')).not.toHaveTextContent('status=')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mostrar arquivados' }))
+    expect(screen.getByTestId('members-location')).not.toHaveTextContent('archived=')
+  })
+
+  it('keeps the active filters when opening availability', async () => {
+    useMembersMock.mockReturnValue({
+      data: {
+        items: [{
+          id: 44, teacher_id: 7, organization_display_name: 'Ana Silva', email: 'ana@example.test',
+          capabilities: ['teacher'], access_status: 'active', lifecycle_status: 'active',
+          actions: { can_edit: true },
+        }],
+      },
+      isLoading: false, isError: false, error: null, refetch: vi.fn(),
+    })
+    renderWithRouter(<><Members /><Location /></>, {
+      initialEntries: ['/members?q=ana&status=active&archived=1'],
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar membro' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Editar disponibilidade' }))
+
+    const location = screen.getByTestId('members-location')
+    expect(location).toHaveTextContent('q=ana')
+    expect(location).toHaveTextContent('status=active')
+    expect(location).toHaveTextContent('archived=1')
+    expect(location).toHaveTextContent('panel=availability')
   })
 
   it('shows the rule badges next to the teaching label', () => {

@@ -84,9 +84,12 @@ const SchoolRules = () => {
     const attempt = attemptScope.capture()
     try {
       await mutation.mutateAsync(variables)
-      if (attemptScope.isCurrent(attempt)) toast.success(done)
+      if (!attemptScope.isCurrent(attempt)) return false
+      toast.success(done)
+      return true
     } catch (error) {
       if (attemptScope.isCurrent(attempt)) toast.error(getRuleErrorMessage(error, fallback))
+      return false
     }
   }
   const changeStatus = (rule, status) => run(
@@ -96,8 +99,9 @@ const SchoolRules = () => {
     'Não foi possível alterar a regra.',
   )
   const confirmDelete = async () => {
-    await run(remove, deleting.id, 'Regra removida.', 'Não foi possível remover a regra.')
-    setDeleting(null)
+    if (!deleting) return
+    const succeeded = await run(remove, deleting.id, 'Regra removida.', 'Não foi possível remover a regra.')
+    if (succeeded) setDeleting(null)
   }
 
   let content
@@ -119,7 +123,7 @@ const SchoolRules = () => {
         <StatePanel
           state="empty"
           title={history ? 'Ainda não há regras terminadas' : 'Sem regras'}
-          description={history ? undefined : 'Crie uma regra para férias, trocas de dia, disciplinas sem aulas, limites de professores ou exceções aos blocos.'}
+          description={history ? undefined : 'Crie uma regra para pausas, limites ou exceções do horário.'}
           compact
         />
       )
@@ -156,7 +160,7 @@ const SchoolRules = () => {
         )}
       </PageHeader>
 
-      <CNav variant="tabs" role="tablist" className="mb-3">
+      <CNav variant="tabs" role="tablist" aria-label="Tipo de regras" className="mb-3">
         {[[false, 'Regras'], [true, 'Grupos']].map(([value, label]) => (
           <CNavItem key={label}>
             <CNavLink as="button" type="button" role="tab" aria-selected={showGroups === value} active={showGroups === value} onClick={() => showTab(value)}>
@@ -170,7 +174,7 @@ const SchoolRules = () => {
         <>
           {toConfirm > 0 && <div className="mb-3"><FeedbackBanner tone="warning">{noticeText(toConfirm)}</FeedbackBanner></div>}
 
-          <CNav variant="underline" role="tablist" className="mb-3">
+          <CNav variant="underline" role="tablist" aria-label="Estado das regras" className="mb-3">
             {[[false, 'Atuais'], [true, 'Histórico']].map(([value, label]) => (
               <CNavItem key={label}>
                 <CNavLink as="button" type="button" role="tab" aria-selected={history === value} active={history === value} onClick={() => setHistory(value)}>
@@ -226,7 +230,7 @@ const SchoolRules = () => {
 
       <ConfirmationModal
         visible={deleting !== null}
-        onClose={() => setDeleting(null)}
+        onClose={() => { if (!remove.isPending) setDeleting(null) }}
         onConfirm={() => { void confirmDelete() }}
         title="Remover regra"
         message={`A regra «${deleting?.sentence ?? ''}» será apagada. As aulas publicadas não mudam.`}

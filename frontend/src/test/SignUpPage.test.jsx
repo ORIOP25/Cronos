@@ -20,4 +20,17 @@ describe('SignUpPage legal copy', () => {
     expect(screen.getByRole('link', { name: 'Acordo de Tratamento de Dados' })).toHaveAttribute('href', '/dpa')
     expect(screen.getByRole('link', { name: 'Política de Privacidade' })).toHaveAttribute('href', '/privacidade')
   })
+
+  it('renders the brand name as plain text without fabricated statistics', () => {
+    render(
+      <MemoryRouter>
+        <SignUpPage />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Cronos', { selector: '.zen-auth-brand-name' }).tagName).toBe('P')
+    expect(screen.queryByText(/3 passos/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Ilimitados/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('24/7')).not.toBeInTheDocument()
+  })
 })

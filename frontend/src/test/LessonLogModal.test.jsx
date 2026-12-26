@@ -5,10 +5,11 @@ import { renderWithProviders } from './testUtils'
 
 const mutations = vi.hoisted(() => ({
   upsert: vi.fn(),
+  isPending: false,
 }))
 
 vi.mock('../features/operations/data', () => ({
-  useUpsertLessonLog: () => ({ isPending: false, mutateAsync: mutations.upsert }),
+  useUpsertLessonLog: () => ({ isPending: mutations.isPending, mutateAsync: mutations.upsert }),
 }))
 
 const pendingSlot = {
@@ -30,6 +31,7 @@ const slotWithStatus = (lessonLogStatus, extra = {}) => ({
 describe('LessonLogModal permissions', () => {
   beforeEach(() => {
     mutations.upsert.mockReset()
+    mutations.isPending = false
   })
 
   it('reports a transient save failure as a single toast and keeps the modal', async () => {
@@ -59,7 +61,7 @@ describe('LessonLogModal permissions', () => {
 
     expect(screen.getByText('Aula aprovada.')).toBeInTheDocument()
     expect(screen.getByLabelText('Sumário')).toBeDisabled()
-    expect(screen.getByLabelText('Notas Opcionais')).toBeDisabled()
+    expect(screen.getByLabelText('Notas opcionais')).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Guardar alterações' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /aula dada/i })).not.toBeInTheDocument()
     expect(mutations.upsert).not.toHaveBeenCalled()
@@ -236,5 +238,42 @@ describe('LessonLogModal permissions', () => {
     await waitFor(() => expect(mutations.upsert).toHaveBeenCalledWith(expect.objectContaining({
       payload: expect.objectContaining({ status: 'COMPLETED', absent_class_ids: [12] }),
     })))
+  })
+
+  it('omits the default Planeado badge, uses semantic button variants, and places the privacy note outside the label/textarea pair', () => {
+    render(<LessonLogModal onClose={vi.fn()} slot={pendingSlot} />)
+
+    expect(screen.queryByText('Planeado')).not.toBeInTheDocument()
+
+    const givenBtn = screen.getByRole('button', { name: /aula dada/i })
+    expect(givenBtn).toHaveClass('btn-primary')
+    expect(givenBtn.style.backgroundColor).toBe('')
+
+    const occurrenceBtn = screen.getByRole('button', { name: /criar ocorrência/i })
+    expect(occurrenceBtn).toHaveClass('btn-outline-danger')
+    expect(occurrenceBtn.style.backgroundColor).toBe('')
+
+    fireEvent.click(occurrenceBtn)
+    expect(screen.getByRole('button', { name: 'Sim, criar ocorrência' })).toHaveClass('btn-danger')
+
+    const summaryLabel = screen.getByText('Sumário')
+    const summaryField = screen.getByLabelText('Sumário')
+    expect(summaryLabel.nextElementSibling).toBe(summaryField)
+    expect(summaryField).toHaveAttribute('aria-describedby', 'lesson-log-privacy-note')
+  })
+
+  it('guards modal close and disables Cancel while a mutation is pending', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(<LessonLogModal onClose={onClose} slot={pendingSlot} />)
+
+    mutations.isPending = true
+    rerender(<LessonLogModal onClose={onClose} slot={pendingSlot} />)
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('.btn-close')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

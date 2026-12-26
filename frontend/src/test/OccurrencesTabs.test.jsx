@@ -173,7 +173,7 @@ describe('Occurrences active tab ownership', () => {
 
     renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
 
-    expect(screen.getAllByText('Decisões Pendentes')).toHaveLength(1)
+    expect(screen.getAllByText('Decisões pendentes')).toHaveLength(1)
     expect(screen.getByRole('columnheader', { name: 'Data/Hora' })).toBeInTheDocument()
     expect(screen.queryByText('1 pendentes')).not.toBeInTheDocument()
 
@@ -472,5 +472,77 @@ describe('Occurrences active tab ownership', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Decidir' }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog.querySelector('.btn-close')).toBeNull()
+  })
+
+  it('hides date filters on the debts tab and renders calm neutral summary blocks without badge counts', () => {
+    hooks.debts.mockReturnValue({
+      data: {
+        total_gaps: 2,
+        total_hours_owed: 2,
+        items: [{
+          class_id: 3,
+          subject_id: 1,
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          teacher_name: 'Prof. António Silva',
+          gap_occurrences: 2,
+          hours_owed: 2,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+
+    const { container } = renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
+
+    expect(screen.queryByLabelText('De')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Até')).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Todas as turmas' })).toBeInTheDocument()
+    expect(container.querySelector('.bg-danger')).toBeNull()
+    expect(container.querySelector('.bg-warning')).toBeNull()
+    const table = screen.getByRole('table')
+    expect(within(table).getByRole('columnheader', { name: 'Horas em dívida' })).toBeInTheDocument()
+    expect(table.querySelector('.badge')).toBeNull()
+  })
+
+  it('omits the redundant Pendente status column on pending tab and avoids raw triangle glyphs', async () => {
+    hooks.occurrences.mockReturnValue({
+      data: {
+        items: [{
+          id: 91,
+          date: '2025-09-15',
+          status: 'GAP',
+          operational_state: 'OPEN_PENDING',
+          planned_teacher_id: 1,
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          lesson_log_summary: 'Resumo de teste',
+          version: 1,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+
+    const { container } = renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
+
+    expect(screen.getByLabelText('De')).toBeInTheDocument()
+    expect(screen.getByLabelText('Até')).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Estado' })).not.toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Docente previsto' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Docente efetivo' })).toBeInTheDocument()
+    expect(screen.queryByText('Pendente')).not.toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/[▲▼]/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Decidir' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Substituída' }))
+    expect(within(dialog).getByRole('option', { name: 'Selecionar candidato' })).toBeInTheDocument()
+  })
+
+  it('shows calm empty debts message without exclamation mark', () => {
+    hooks.debts.mockReturnValue({ data: { total_gaps: 0, total_hours_owed: 0, items: [] }, isLoading: false, isError: false })
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
+    expect(screen.getByText('Sem dívidas de horas registadas. Todas as aulas estão em dia.')).toBeInTheDocument()
   })
 })

@@ -64,7 +64,7 @@ export function PreparationDashboard({
   return (
     <div className="preparation-dashboard" data-testid="preparation-dashboard">
       <PageHeader
-        title="Preparação da Escola"
+        title="Preparação da escola"
         context={organizationName || 'a sua escola'}
         description={`Complete os ${stepCount} passos de preparação antes de gerar o horário.`}
       />
@@ -81,10 +81,10 @@ export function PreparationDashboard({
               >
                 {depth}/{stepCount}
               </CBadge>
-              <h3 className="h4 fw-bold mb-1">
+              <h2 className="h4 fw-bold mb-1">
                 {cardTitle}
-              </h3>
-              <p className="mb-0 text-white-50 small">
+              </h2>
+              <p className="mb-0 small preparation-dashboard__description">
                 {cardDescription}
               </p>
             </div>
@@ -106,7 +106,7 @@ export function PreparationDashboard({
                 disabled={!canGenerate}
                 onClick={() => navigate('/schedules')}
               >
-                Gerar Horário →
+                Gerar horário
               </CButton>
             </div>
           </div>
@@ -131,9 +131,12 @@ export function PreparationDashboard({
                   className="compact-row d-flex justify-content-between align-items-center flex-wrap gap-3"
                 >
                   <div className="d-flex align-items-center flex-wrap gap-3">
-                    <span className={`badge rounded-pill ${isPassed ? 'bg-success' : isCurrentTarget ? 'bg-primary' : 'bg-secondary'}`}>
-                      {isPassed ? 'Concluído' : isCurrentTarget ? 'A Realizar' : 'Bloqueado'}
-                    </span>
+                    <CBadge
+                      color={isPassed ? 'success' : isCurrentTarget ? 'primary' : 'secondary'}
+                      shape="rounded-pill"
+                    >
+                      {isPassed ? 'Concluído' : isCurrentTarget ? 'A realizar' : 'Bloqueado'}
+                    </CBadge>
                     <div>
                       <h3 className="h6 mb-0 fw-semibold text-dark">{index + 1}. {STEP_LABELS[step.code] || 'Passo de preparação'}</h3>
                       {!isPassed && <small className="text-muted">{isCurrentTarget
@@ -141,8 +144,16 @@ export function PreparationDashboard({
                         : 'Conclua primeiro o passo anterior'}</small>}
                     </div>
                   </div>
-                  {isCurrentTarget && <Link to={step.route} className="btn btn-sm btn-primary">Configurar →</Link>}
-                  {isPassed && <Link to={step.route} className="btn btn-sm btn-outline-secondary">Ver</Link>}
+                  {isCurrentTarget && (
+                    <CButton as={Link} to={step.route} color="primary" size="sm">
+                      Configurar
+                    </CButton>
+                  )}
+                  {isPassed && (
+                    <CButton as={Link} to={step.route} color="secondary" variant="outline" size="sm">
+                      Ver
+                    </CButton>
+                  )}
                 </div>
               )
             })}

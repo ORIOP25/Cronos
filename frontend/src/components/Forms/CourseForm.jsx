@@ -167,7 +167,7 @@ const CourseForm = ({ onSubmit, isLoading, onCancel }) => {
         <p className="small text-muted">A turma preenchida também será incluída ao criar o curso.</p>
         <CRow className="g-2 align-items-end">
           <CCol md={4}>
-            <CFormInput id={CLASS_FIELDS.name} label="Nome Turma" value={classDraft.name} onChange={(event) => updateClass('name', event.target.value)} {...classInputProps('name')} />
+            <CFormInput id={CLASS_FIELDS.name} label="Nome da turma" value={classDraft.name} onChange={(event) => updateClass('name', event.target.value)} {...classInputProps('name')} />
             {classFeedback('name')}
           </CCol>
           <CCol md={2}>
@@ -211,7 +211,7 @@ const CourseForm = ({ onSubmit, isLoading, onCancel }) => {
       </fieldset>
 
       <CModalFooter className="px-0 mt-4 border-0 pb-0">
-        <CButton type="button" color="secondary" variant="outline" onClick={onCancel}>Cancelar</CButton>
+        <CButton type="button" color="secondary" variant="outline" onClick={onCancel} disabled={isLoading}>Cancelar</CButton>
         <CButton type="submit" color="primary" disabled={isLoading}>
           {isLoading ? TXT.SAVING : 'Criar curso'}
         </CButton>

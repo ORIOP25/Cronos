@@ -70,7 +70,6 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
       />
     )
   }
-  if (buildingsQuery.isLoading) return null
 
   const isSaving = saveMutation.isPending || savePresenceMutation.isPending
   const presenceLoaded = serverDraft != null
@@ -103,14 +102,14 @@ export default function TeacherAvailabilityModal({ teacher, onDate, onClose }) {
 
   return (
     <AvailabilityEditorModal
-      key={buildingId ?? 'default'}
+      key={selectedBuildingId ?? 'default'}
       title={`Disponibilidade — ${teacher.name}`}
       intro="Esta edição é administrativa. Não envia convite nem altera o acesso do professor."
       onDate={onDate}
       timeslots={timeslots}
       availability={availabilityQuery.data}
       kind="teacher"
-      isLoading={timeslotsQuery.isLoading || availabilityQuery.isLoading}
+      isLoading={buildingsQuery.isLoading || timeslotsQuery.isLoading || availabilityQuery.isLoading}
       isError={Boolean(timeslotsQuery.error || availabilityQuery.error)}
       isSaving={isSaving}
       successMessage="Disponibilidade guardada. Recomendações atualizadas."

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Link } from 'react-router-dom'
 import {
@@ -40,7 +40,9 @@ const LessonLogModal = ({
   const [showOccurrenceConfirm, setShowOccurrenceConfirm] = useState(false)
   const [defaultReferenceDate] = useState(() => Date.now())
 
+  const titleId = useId()
   const upsertLogMutation = useUpsertLessonLog()
+  const isSaving = upsertLogMutation.isPending
   const attemptScope = useAttemptScope()
   const isTutorial = Array.isArray(allowedActions)
 
@@ -143,26 +145,31 @@ const LessonLogModal = ({
   const statusInfo = getLessonLogStatus(currentStatus)
 
   return (
-    <CModal visible onClose={onClose} alignment="center" data-tutorial-target="lesson-log-modal">
-      <CModalHeader>
-        <CModalTitle>
-          Registo de Aula{' '}
-          <CBadge
-            color={statusInfo.badge}
-            className="ms-2"
-            style={{ fontSize: '0.7rem', verticalAlign: 'middle' }}
-          >
-            {statusInfo.label}
-          </CBadge>
+    <CModal
+      key={isSaving ? 'saving' : 'idle'}
+      visible
+      onClose={() => { if (!isSaving) onClose() }}
+      alignment="center"
+      scrollable
+      backdrop={isSaving ? 'static' : true}
+      keyboard={!isSaving}
+      aria-labelledby={titleId}
+      data-tutorial-target="lesson-log-modal"
+    >
+      <CModalHeader closeButton={!isSaving}>
+        <CModalTitle id={titleId}>
+          Registo de Aula
+          {!isPending && (
+            <CBadge color={statusInfo.badge} className="ms-2 align-middle">
+              {statusInfo.label}
+            </CBadge>
+          )}
         </CModalTitle>
       </CModalHeader>
 
       <CModalBody>
         {/* Slot metadata */}
-        <div
-          className="mb-3 rounded px-3 py-2"
-          style={{ backgroundColor: 'var(--color-bg-muted)', fontSize: '0.85rem' }}
-        >
+        <div className="mb-3 rounded px-3 py-2 small lesson-log-meta">
           <div><strong>Data:</strong> {formatDateLong(slot.date)}</div>
           <div><strong>Horário:</strong> {slot.timeslot ? `${slot.timeslot.start_time} – ${slot.timeslot.end_time}` : '—'}</div>
           <div><strong>Disciplina:</strong> {slot.subject?.name ?? '—'}</div>
@@ -255,7 +262,7 @@ const LessonLogModal = ({
                     onChange={() => handlePresentToggle(item.id)}
                   />
                   {!present && (
-                    <div className="text-muted ms-4" style={{ fontSize: '0.8rem' }}>
+                    <div className="text-muted small ms-4">
                       A turma fica com uma ocorrência pendente. A direção decide a falta.
                     </div>
                   )}
@@ -269,39 +276,39 @@ const LessonLogModal = ({
         {showLogForm && <>
         <div className="mb-3">
           <label htmlFor="lessonSummary" className="form-label fw-semibold">Sumário</label>
-          <p id="lesson-log-privacy-note" className="form-text">
-            Não inclua nomes de alunos, dados de saúde, necessidades educativas ou outros dados sensíveis. Registe apenas informação operacional necessária.
-          </p>
           <CFormTextarea
             id="lessonSummary"
             rows={3}
-            placeholder="Sumário descritivo da aula..."
+            placeholder="Sumário descritivo da aula…"
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
             disabled={!canEditForm}
             maxLength={MAX_SUMMARY_LENGTH}
             aria-describedby="lesson-log-privacy-note"
           />
-          <div className="text-muted text-end small mt-1" style={{ fontSize: '0.7rem' }}>
+          <div className="text-muted text-end small mt-1">
             {summary.length}/{MAX_SUMMARY_LENGTH}
           </div>
         </div>
         <div className="mb-3">
-          <label htmlFor="lessonNotes" className="form-label fw-semibold">Notas Opcionais</label>
+          <label htmlFor="lessonNotes" className="form-label fw-semibold">Notas opcionais</label>
           <CFormTextarea
             id="lessonNotes"
             rows={2}
-            placeholder="Anotações para uso interno ou partilha com direção..."
+            placeholder="Anotações para uso interno ou partilha com direção…"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             disabled={!canEditForm}
             maxLength={MAX_NOTES_LENGTH}
             aria-describedby="lesson-log-privacy-note"
           />
-          <div className="text-muted text-end small mt-1" style={{ fontSize: '0.7rem' }}>
+          <div className="text-muted text-end small mt-1">
             {notes.length}/{MAX_NOTES_LENGTH}
           </div>
         </div>
+        <p id="lesson-log-privacy-note" className="form-text mb-0">
+          Não inclua nomes de alunos, dados de saúde, necessidades educativas ou outros dados sensíveis. Registe apenas informação operacional necessária.
+        </p>
         </>}
       </CModalBody>
 
@@ -311,15 +318,15 @@ const LessonLogModal = ({
             tone="warning"
             action={(
               <div className="d-flex gap-2">
-                <CButton color="secondary" variant="outline" size="sm" onClick={() => setShowOccurrenceConfirm(false)}>
+                <CButton color="secondary" variant="outline" size="sm" onClick={() => setShowOccurrenceConfirm(false)} disabled={isSaving}>
                   Cancelar
                 </CButton>
                 <CButton
-                  color="secondary" variant="outline" size="sm"
+                  color="danger" size="sm"
                   onClick={() => { setShowOccurrenceConfirm(false); void handleSubmit('OCCURRENCE') }}
-                  disabled={upsertLogMutation.isPending}
+                  disabled={isSaving}
                 >
-                  {upsertLogMutation.isPending && <CSpinner size="sm" className="me-1" />}
+                  {isSaving && <CSpinner size="sm" className="me-1" />}
                   Sim, criar ocorrência
                 </CButton>
               </div>
@@ -333,19 +340,20 @@ const LessonLogModal = ({
 
       <CModalFooter>
         <div className="d-flex gap-2">
-          <CButton color="secondary" variant="outline" onClick={onClose}>
+          <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>
             Cancelar
           </CButton>
         </div>
 
         <div className="d-flex gap-2">
-          {upsertLogMutation.isPending && <CSpinner size="sm" className="align-self-center" />}
+          {isSaving && <CSpinner size="sm" className="align-self-center" />}
 
           {(isLessonLogOpen || canReportCountedLesson) && canCreateOccurrence && (
             <CButton
-              style={{ backgroundColor: 'var(--color-state-gap)', borderColor: 'var(--color-state-gap)', color: '#fff' }}
+              color="danger"
+              variant="outline"
               onClick={() => setShowOccurrenceConfirm(true)}
-              disabled={isOperationalBlock || upsertLogMutation.isPending}
+              disabled={isOperationalBlock || isSaving}
               title="Criar ocorrência para este bloco"
             >
               <CIcon icon={cilXCircle} className="me-1" />
@@ -355,9 +363,9 @@ const LessonLogModal = ({
 
           {canMarkLessonGiven && (
             <CButton
-              style={{ backgroundColor: 'var(--color-state-given)', borderColor: 'var(--color-state-given)', color: '#fff' }}
+              color="primary"
               onClick={() => handleSubmit('COMPLETED')}
-              disabled={isFuture || upsertLogMutation.isPending}
+              disabled={isFuture || isSaving}
               title="Marcar aula como dada"
             >
               <CIcon icon={cilCheckCircle} className="me-1" />
@@ -369,7 +377,7 @@ const LessonLogModal = ({
             <CButton
               color="primary"
               onClick={() => handleSubmit('COMPLETED')}
-              disabled={upsertLogMutation.isPending}
+              disabled={isSaving}
               title="Guardar alterações ao sumário e notas"
             >
               <CIcon icon={cilSave} className="me-1" />

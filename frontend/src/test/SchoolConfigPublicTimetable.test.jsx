@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SchoolConfig from '../pages/SchoolConfig'
-import { renderWithProviders } from './testUtils'
+import { renderWithRouter } from './testUtils'
 
 vi.mock('../apiClient', () => ({
   default: {
@@ -26,7 +26,7 @@ function linkFor(token) {
 }
 
 function openTab() {
-  renderWithProviders(<SchoolConfig />)
+  renderWithRouter(<SchoolConfig />)
   fireEvent.click(screen.getByRole('tab', { name: 'Horário público' }))
 }
 

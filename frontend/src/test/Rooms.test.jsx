@@ -72,6 +72,23 @@ describe('Rooms removal', () => {
   })
 })
 
+describe('Rooms capacity', () => {
+  it('shows the capacity as plain numeric text', () => {
+    hooks.rooms.mockReturnValue({
+      data: [createRoom({ capacity: 30 })],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+    renderWithRouter(<Rooms />)
+
+    const capacity = screen.getByText('30 alunos')
+    expect(capacity).toBeInTheDocument()
+    expect(capacity.closest('.badge')).toBeNull()
+  })
+})
+
 describe('Rooms computers', () => {
   it('shows the computers column only when a room has computers', () => {
     hooks.rooms.mockReturnValue({

@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { toast } from 'react-hot-toast'
+import { Link } from 'react-router-dom'
 import {
   CCard, CCardBody, CCardHeader, CCol, CRow, CForm, CFormInput,
   CFormCheck, CFormLabel, CButton, CBadge, CInputGroup, CInputGroupText,
-  CSpinner, CTable, CTableHead, CTableRow, CTableHeaderCell,
+  CTable, CTableHead, CTableRow, CTableHeaderCell,
   CTableBody, CTableDataCell, CFormSelect,
   CModal, CModalHeader, CModalTitle, CModalBody, CModalFooter
 } from '@coreui/react'
@@ -331,7 +332,7 @@ export const CalendarSection = () => {
 
   let submitLabel = 'Adicionar evento'
   if (editingFlowId) submitLabel = isSavingFlow ? 'A guardar…' : 'Guardar fluxo'
-  else if (isFlow) submitLabel = previewMutation.isPending ? 'A analisar' : 'Pré-visualizar e guardar'
+  else if (isFlow) submitLabel = previewMutation.isPending ? 'A analisar…' : 'Pré-visualizar e guardar'
 
   return (
     <div>
@@ -437,7 +438,7 @@ export const CalendarSection = () => {
                 <CFormLabel htmlFor="eventClassSearch">Turmas abrangidas (opcional)</CFormLabel>
                 <CFormInput
                   id="eventClassSearch"
-                  placeholder="Pesquisar turma..."
+                  placeholder="Pesquisar turma…"
                   value={classFilter}
                   onChange={(e) => setClassFilter(e.target.value)}
                   aria-describedby="eventClassSearchHelp"
@@ -445,8 +446,7 @@ export const CalendarSection = () => {
                 <fieldset
                   id="eventClassOptions"
                   aria-label="Turmas abrangidas"
-                  className="border rounded p-2 mt-2"
-                  style={{ maxHeight: '180px', overflowY: 'auto' }}
+                  className="border rounded p-2 mt-2 calendar-class-options"
                 >
                   {visibleClasses.length === 0 && (
                     <span className="text-muted small">Sem turmas para o filtro indicado.</span>
@@ -515,12 +515,14 @@ export const CalendarSection = () => {
       {eventListContent}
 
       <CModal
+        key={isSavingFlow ? 'saving' : 'idle'}
         visible={Boolean(previewState)}
-        onClose={() => setPreviewState(null)}
+        onClose={() => { if (!isSavingFlow) setPreviewState(null) }}
         size="lg"
-        backdrop="static"
+        backdrop={isSavingFlow ? 'static' : true}
+        keyboard={!isSavingFlow}
       >
-        <CModalHeader>
+        <CModalHeader closeButton={!isSavingFlow}>
           <CModalTitle>Confirmar alteração do horário</CModalTitle>
         </CModalHeader>
         <CModalBody>
@@ -638,7 +640,7 @@ function validateSettingsForm(form) {
 
 export const SettingsSection = () => {
   const { data: settings, isLoading } = useSchoolSettings()
-  if (isLoading) return <div className="d-flex justify-content-center p-5"><CSpinner /></div>
+  if (isLoading) return <StatePanel state="loading" title="A carregar o período letivo" compact />
 
   const editorKey = `${settings?.school_start_date ?? ''}:${settings?.school_hard_end_date ?? ''}:${settings?.preferred_end_date ?? ''}:${settings?.repair_stability_window_days ?? ''}:${settings?.automatic_holidays_enabled ?? ''}`
   return <SettingsEditor key={editorKey} settings={settings} />
@@ -673,6 +675,14 @@ const SettingsEditor = ({ settings }) => {
         setResetError(getApiErrorMessage(err, 'Não foi possível recomeçar ano letivo.'))
       },
     }))
+  }
+
+  const closeResetModal = () => {
+    if (resetMutation.isPending) return
+    setShowResetModal(false)
+    setResetError('')
+    setResetConfirmText('')
+    setResetChecked(false)
   }
 
   const updateForm = (field, value) => {
@@ -753,7 +763,6 @@ const SettingsEditor = ({ settings }) => {
             id="startDate"
             value={form.school_start_date}
             onChange={(value) => updateForm('school_start_date', value)}
-            text="Data oficial de início do semestre"
           />
         </CCol>
         <CCol md={3}>
@@ -817,8 +826,14 @@ const SettingsEditor = ({ settings }) => {
         variant="primary"
       />
 
-      <CModal visible={showResetModal} onClose={() => { setShowResetModal(false); setResetError(''); setResetConfirmText(''); setResetChecked(false); }} backdrop="static">
-        <CModalHeader>
+      <CModal
+        key={resetMutation.isPending ? 'saving' : 'idle'}
+        visible={showResetModal}
+        onClose={closeResetModal}
+        backdrop={resetMutation.isPending ? 'static' : true}
+        keyboard={!resetMutation.isPending}
+      >
+        <CModalHeader closeButton={!resetMutation.isPending}>
           <CModalTitle className="text-danger fw-bold">Recomeçar ano letivo</CModalTitle>
         </CModalHeader>
         <CModalBody>
@@ -850,7 +865,7 @@ const SettingsEditor = ({ settings }) => {
           </div>
         </CModalBody>
         <CModalFooter>
-          <CButton color="secondary" variant="outline" onClick={() => setShowResetModal(false)}>
+          <CButton color="secondary" variant="outline" onClick={closeResetModal} disabled={resetMutation.isPending}>
             {TXT.CANCEL}
           </CButton>
           <CButton 
@@ -859,7 +874,7 @@ const SettingsEditor = ({ settings }) => {
             disabled={resetConfirmText !== 'Confirmo' || !resetChecked || resetMutation.isPending}
             onClick={handleSoftReset}
           >
-            {resetMutation.isPending ? 'A recomeçar' : 'Confirmar reinício'}
+            {resetMutation.isPending ? 'A recomeçar…' : 'Confirmar reinício'}
           </CButton>
         </CModalFooter>
       </CModal>
@@ -906,7 +921,7 @@ const BuildingFormModal = ({ building, isSaving, error, onClose, onSubmit }) => 
       keyboard={!isSaving}
       scrollable
     >
-      <CModalHeader onClose={isSaving ? undefined : onClose}>
+      <CModalHeader closeButton={!isSaving}>
         <CModalTitle>{building ? 'Editar edifício' : 'Criar edifício'}</CModalTitle>
       </CModalHeader>
       <CModalBody>
@@ -1170,7 +1185,7 @@ const PendingProposalBanner = ({ proposal }) => {
   return (
     <FeedbackBanner
       tone="info"
-      action={<a href="/schedules">Ir para Horários</a>}
+      action={<Link to="/schedules">Ir para Horários</Link>}
     >
       <strong>Proposta de grelha pendente</strong>
       {' — '}efetiva a {formatDate(proposal.effective_date)}
@@ -1201,8 +1216,8 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
   const changedDays = preview.daily.filter((day) => day.delta !== 0)
 
   return (
-    <CCard className="border-0 shadow-sm mb-4">
-      <CCardHeader className="bg-white fw-bold py-2">Impacto da alteração</CCardHeader>
+      <CCard className="border-0 shadow-sm mb-4">
+      <CCardHeader className="fw-bold py-2">Impacto da alteração</CCardHeader>
       <CCardBody>
         <p className="mb-2">
           Primeira data editável: <strong>{formatDate(preview.first_editable_date)}</strong>
@@ -1224,7 +1239,7 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
           </div>
         )}
 
-        <h6 className="fw-bold text-secondary mb-2">Diferença de aulas por dia</h6>
+        <h3 className="h6 fw-bold text-secondary mb-2">Diferença de aulas por dia</h3>
         {changedDays.length === 0 ? (
           <p className="text-muted small">Sem alterações no número de aulas por dia.</p>
         ) : (
@@ -1252,7 +1267,7 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
 
         {decisionTargets.length > 0 && (
           <>
-            <h6 className="fw-bold text-secondary mb-2">Disponibilidades afetadas</h6>
+            <h3 className="h6 fw-bold text-secondary mb-2">Disponibilidades afetadas</h3>
             <p className="text-muted small mb-3">
               Escolha se cada bloco afetado é copiado para a nova grelha ou descartado.
             </p>
@@ -1301,7 +1316,7 @@ const GridChangeImpactPanel = ({ preview, decisions, onDecision, onPropose, isPr
             disabled={!preview.can_propose || missing.length > 0 || isProposing}
             onClick={onPropose}
           >
-            {isProposing ? 'A propor' : 'Propor alteração'}
+            {isProposing ? 'A propor…' : 'Propor alteração'}
           </CButton>
         </div>
       </CCardBody>
@@ -1506,7 +1521,7 @@ const GridEditor = ({
   if (schoolYearPublished) {
     submitLabel = preview ? 'Repetir pré-visualização' : 'Pré-visualizar alteração'
   } else {
-    submitLabel = regenerateMutation.isPending ? 'A regenerar' : 'Guardar e regenerar grelha'
+    submitLabel = regenerateMutation.isPending ? 'A regenerar…' : 'Guardar e regenerar grelha'
   }
 
   return (
@@ -1520,7 +1535,7 @@ const GridEditor = ({
             <strong>Proposta de grelha criada.</strong>
             {' '}Fica efetiva a {formatDate(proposal.effective_date)}. Estado da geração:{' '}
             {GENERATION_STATUS_LABELS[proposal.status] ?? 'Em processamento'}.
-            {' '}<a href="/schedules">Ir para Horários</a> para acompanhar a proposta.
+            {' '}<Link to="/schedules">Ir para Horários</Link> para acompanhar a proposta.
           </FeedbackBanner>
         </div>
       )}

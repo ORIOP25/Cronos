@@ -124,8 +124,20 @@ describe('ClassInCourseForm', () => {
   it('botão Cancelar chama onCancel', () => {
     const onCancel = vi.fn()
     render(<ClassInCourseForm {...defaultProps} onCancel={onCancel} />)
-    fireEvent.click(screen.getByText('Cancelar'))
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('desativa Cancelar enquanto guarda', () => {
+    const onCancel = vi.fn()
+    render(<ClassInCourseForm {...defaultProps} isLoading onCancel={onCancel} />)
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    expect(cancel).toBeDisabled()
+    expect(cancel).toHaveAttribute('type', 'button')
+    fireEvent.click(cancel)
+    expect(onCancel).not.toHaveBeenCalled()
   })
 })
 

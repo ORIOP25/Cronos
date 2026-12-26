@@ -276,7 +276,7 @@ export function FoundationWizard() {
   }
 
   const handleCompleteActivation = async () => {
-    if (!confirmed) return
+    if (!confirmed || completeMutation.isPending) return
 
     const errors = validateFoundationStep(STEP_CONFIRMATION, state.values)
     if (Object.keys(errors).length > 0) {
@@ -336,7 +336,8 @@ export function FoundationWizard() {
   }
 
   const organizationName = statusQuery.data?.organization_name || 'a sua escola'
-  const isBlocked = state.status === 'conflict' || isRetrying || isRecoveringHolidays || isTransitioning
+  const isActivating = completeMutation.isPending
+  const isBlocked = state.status === 'conflict' || isRetrying || isRecoveringHolidays || isTransitioning || isActivating
 
   if (statusQuery.isError || draftQuery.isError) {
     return (
@@ -346,7 +347,7 @@ export function FoundationWizard() {
           title="Não foi possível carregar a fundação da escola"
           description="O estado e o rascunho não foram confirmados. Tente novamente para continuar."
           action={(
-            <button type="button" onClick={handleRetryHydration} disabled={isRetrying}>
+            <button type="button" className="btn btn-sm btn-outline-primary" onClick={handleRetryHydration} disabled={isRetrying}>
               {isRetrying ? 'A tentar novamente…' : 'Tentar novamente'}
             </button>
           )}
@@ -396,13 +397,14 @@ export function FoundationWizard() {
               action={(
                 <div className="d-flex flex-wrap gap-2">
                   {state.status === 'error' && hasFailedSnapshot && (
-                    <button type="button" onClick={handleRetrySave} disabled={isRecoveringHolidays}>
+                    <button type="button" className="btn btn-sm btn-outline-primary" onClick={handleRetrySave} disabled={isRecoveringHolidays}>
                       Tentar guardar novamente
                     </button>
                   )}
                   {canDisableAutomaticHolidays && (
                     <button
                       type="button"
+                      className="btn btn-sm btn-outline-primary"
                       onClick={handleDisableAutomaticHolidays}
                       disabled={isRecoveringHolidays}
                     >
@@ -451,6 +453,7 @@ export function FoundationWizard() {
 
         <div className="d-flex justify-content-between align-items-center pt-4 border-top mt-4">
           <CButton
+            type="button"
             color="secondary"
             variant="outline"
             disabled={state.currentStep === 1 || isBlocked}
@@ -462,6 +465,7 @@ export function FoundationWizard() {
           <div className="d-flex gap-2">
             {state.currentStep < STEP_CONFIRMATION ? (
               <CButton
+                type="button"
                 color="primary"
                 disabled={isBlocked}
                 onClick={handleNext}
@@ -475,11 +479,12 @@ export function FoundationWizard() {
               </CButton>
             ) : (
               <CButton
+                type="button"
                 color="primary"
                 disabled={isBlocked || !confirmed}
                 onClick={handleCompleteActivation}
               >
-                Ativar Escola
+                {isActivating ? 'A ativar…' : 'Ativar Escola'}
               </CButton>
             )}
           </div>

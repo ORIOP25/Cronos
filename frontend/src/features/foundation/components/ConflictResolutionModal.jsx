@@ -16,9 +16,9 @@ export function ConflictResolutionModal({
 }) {
   return (
     <CModal visible={isOpen} alignment="center" backdrop="static" keyboard={false}>
-      <CModalHeader>
-        <CModalTitle className="h5 text-warning">
-          ⚠️ Estes dados foram alterados
+      <CModalHeader closeButton={false}>
+        <CModalTitle className="h5">
+          Estes dados foram alterados
         </CModalTitle>
       </CModalHeader>
       <CModalBody>

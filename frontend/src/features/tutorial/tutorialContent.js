@@ -48,7 +48,7 @@ export const TUTORIAL_CHAPTERS = Object.freeze([
 ])
 
 export const TUTORIAL_COPY = Object.freeze({
-  ribbon: 'Ambiente de demonstração · os dados da escola não são alterados.',
+  ribbon: 'Ambiente de demonstração — os dados da escola não são alterados.',
   initialNote: 'Cada passo apresenta um exemplo preparado. Pode experimentar ou continuar sem preencher formulários. Ao mudar de passo ou recarregar, o exemplo é reposto.',
   persistenceFailure: 'Não foi possível guardar o progresso neste dispositivo. Pode continuar, mas a visita poderá recomeçar ao sair.',
   completion: 'Já conheceu as ferramentas que acompanham a preparação e a semana da escola. Pode regressar às suas tarefas e rever o guia quando precisar.',

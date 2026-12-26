@@ -174,6 +174,40 @@ describe('ClassDetails composition', () => {
     expect(mutation.mutate).toHaveBeenCalledWith({ classId: 11, progress: [{ module_id: 21, hours_completed: 10 }] }, expect.any(Object))
   })
 
+  it('names each module hours input and lets the header stats wrap on narrow screens', () => {
+    renderClassDetails()
+    const header = screen.getByRole('heading', { name: '10.º A' }).closest('.card')
+    expect(header.querySelector('.gap-4')).toHaveClass('flex-wrap')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar progresso' }))
+    const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const zeta = within(progressCard).getByText('Zeta').closest('details')
+    expect(within(zeta).getByRole('spinbutton', { name: /Horas de Módulo 2/ })).toHaveValue(25)
+    expect(within(zeta).getByRole('spinbutton', { name: /Horas de Módulo 1/ })).toHaveValue(null)
+  })
+
+  it('shows inline validation instead of silently ignoring an invalid header', () => {
+    const mutation = createMutationState()
+    hooks.updateClass.mockReturnValue(mutation)
+    renderClassDetails()
+
+    fireEvent.click(screen.getByTitle('Editar nome, capacidade e diretor'))
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toHaveAttribute('type', 'button')
+    expect(screen.getByRole('button', { name: 'Guardar alterações' })).toHaveAttribute('type', 'button')
+    fireEvent.change(screen.getByLabelText('Nome da turma'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+    expect(mutation.mutate).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/nome da turma/i)
+
+    fireEvent.change(screen.getByLabelText('Nome da turma'), { target: { value: '10.º B' } })
+    fireEvent.change(screen.getByLabelText('Capacidade (alunos)'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar alterações' }))
+
+    expect(mutation.mutate).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/capacidade/i)
+  })
+
   it('shows the teacher of each module, and flags an archived or missing one', () => {
     const classData = createClassData()
     const subjects = classData.subjects.map((subject) => (subject.name === 'Zeta'

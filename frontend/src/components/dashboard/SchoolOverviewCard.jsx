@@ -18,7 +18,7 @@ export default function SchoolOverviewCard({ resources, health, isLoading }) {
 
   return (
     <section id="schedule-health" data-testid="schedule-health" className="zen-card" aria-labelledby="school-overview-heading">
-      <div className="zen-card-header"><h3 id="school-overview-heading" className="mb-0 dashboard-card-title">A escola em números</h3></div>
+      <div className="zen-card-header"><h2 id="school-overview-heading" className="mb-0 dashboard-card-title">A escola em números</h2></div>
       <div className="zen-card-body school-overview">
         <dl className="school-overview__counts" data-testid="resource-counts">
           {counts.map(([key, label, value]) => <div key={key}><dt>{label}</dt><dd data-testid={`resource-${key}`}>{value}</dd></div>)}

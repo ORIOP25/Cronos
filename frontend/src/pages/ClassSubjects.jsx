@@ -512,9 +512,21 @@ const JointGroupModal = ({
     })
   }
 
+  const requestClose = () => {
+    if (!isPending) onClose()
+  }
+
   return (
-    <CModal visible onClose={onClose} size="lg" alignment="center">
-      <CModalHeader>
+    <CModal
+      key={isPending ? 'saving' : 'idle'}
+      visible
+      onClose={requestClose}
+      size="lg"
+      alignment="center"
+      backdrop={isPending ? 'static' : true}
+      keyboard={!isPending}
+    >
+      <CModalHeader closeButton={!isPending}>
         <CModalTitle>{`Aula conjunta · ${subject.subject_name}`}</CModalTitle>
       </CModalHeader>
       <CModalBody>
@@ -604,10 +616,10 @@ const JointGroupModal = ({
         )}
       </CModalBody>
       <CModalFooter>
-        <CButton color="secondary" variant="outline" onClick={onClose} disabled={isPending}>
+        <CButton type="button" color="secondary" variant="outline" onClick={requestClose} disabled={isPending}>
           Cancelar
         </CButton>
-        <CButton color="primary" onClick={handleSubmit} disabled={!canSubmit || isPending}>
+        <CButton type="button" color="primary" onClick={handleSubmit} disabled={!canSubmit || isPending}>
           {jointGroup ? 'Guardar alterações' : 'Criar aula conjunta'}
         </CButton>
       </CModalFooter>
@@ -875,6 +887,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
     }
     return (
       <CFormSelect
+        aria-label="Selecionar disciplina"
         value={selectedSubjectToAdd}
         onChange={(e) => setSelectedSubjectToAdd(e.target.value)}
       >
@@ -946,7 +959,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 </div>
               )}
               {/* Stats */}
-              <div className="d-flex gap-4 mt-1" style={{ fontSize: '0.85rem' }}>
+              <div className="d-flex flex-wrap gap-4 mt-1" style={{ fontSize: '0.85rem' }}>
                 <div className="d-flex align-items-center gap-1 text-muted">
                   <CIcon icon={cilBook} size="sm" />
                   <span>{stats.total} disciplinas</span>
@@ -969,8 +982,9 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
                 )}
               </div>
             </div>
-            <CButton 
-              color="primary" 
+            <CButton
+              type="button"
+              color="primary"
               onClick={() => setShowAddModal(true)}
               disabled={isUpdating || !canAdd}
               data-tutorial-target="add-class-subject"
@@ -993,7 +1007,7 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
             <div className="text-center py-4">
               <CIcon icon={cilBook} size="3xl" className="text-muted mb-3" />
               <p className="text-muted mb-3">Nenhuma disciplina associada a esta turma.</p>
-              <CButton color="primary" onClick={() => setShowAddModal(true)} disabled={!canAdd} data-tutorial-target="add-class-subject">
+              <CButton type="button" color="primary" onClick={() => setShowAddModal(true)} disabled={!canAdd} data-tutorial-target="add-class-subject">
                 <CIcon icon={cilPlus} className="me-1" />
                 Adicionar primeira disciplina
               </CButton>
@@ -1029,19 +1043,32 @@ const ClassSubjects = ({ courseIdOverride, classIdOverride, navigationDisabled =
       </CCard>
 
       {/* Modal: Adicionar disciplina */}
-      <CModal visible={showAddModal} onClose={() => setShowAddModal(false)}>
-        <CModalHeader>
+      <CModal
+        key={addSubject.isPending ? 'saving' : 'idle'}
+        visible={showAddModal}
+        onClose={() => { if (!addSubject.isPending) setShowAddModal(false) }}
+        backdrop={addSubject.isPending ? 'static' : true}
+        keyboard={!addSubject.isPending}
+      >
+        <CModalHeader closeButton={!addSubject.isPending}>
           <CModalTitle>Adicionar disciplina</CModalTitle>
         </CModalHeader>
         <CModalBody>
           {renderAddModalBody()}
         </CModalBody>
         <CModalFooter>
-          <CButton color="secondary" variant="outline" onClick={() => setShowAddModal(false)}>
+          <CButton
+            type="button"
+            color="secondary"
+            variant="outline"
+            onClick={() => setShowAddModal(false)}
+            disabled={addSubject.isPending}
+          >
             Cancelar
           </CButton>
-          <CButton 
-            color="primary" 
+          <CButton
+            type="button"
+            color="primary"
             onClick={handleAddSubject}
             disabled={!selectedSubjectToAdd || addSubject.isPending}
           >

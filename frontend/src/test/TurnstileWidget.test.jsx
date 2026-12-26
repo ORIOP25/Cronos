@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContactQuestionnaire from '../features/contact/components/ContactQuestionnaire'
+import TurnstileWidget from '../features/contact/components/TurnstileWidget'
+import { publicIdentity } from '../features/marketing/content/publicIdentity'
 import { renderWithProviders } from './testUtils'
 
 const contactMutation = vi.hoisted(() => ({
@@ -13,7 +15,6 @@ vi.mock('../features/contact/data', () => ({
 }))
 
 function advanceToMessageStep() {
-  fireEvent.click(screen.getByRole('button', { name: 'Começar' }))
   fireEvent.click(screen.getByRole('button', { name: /Outro/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Entre 1 e 5' }))
   fireEvent.click(screen.getByRole('button', { name: 'Entre 1 e 15' }))
@@ -39,6 +40,7 @@ describe('Turnstile widget lifecycle', () => {
     cleanup()
     vi.unstubAllEnvs()
     delete window.turnstile
+    document.querySelector('script[data-cronos-turnstile]')?.remove()
   })
 
   it('renders once and removes only on unmount when inputs change', async () => {
@@ -71,6 +73,7 @@ describe('Turnstile widget lifecycle', () => {
 
     await waitFor(() => expect(contactMutation.mutateAsync).toHaveBeenCalledTimes(1))
     expect(contactMutation.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ turnstile_token: 'token' }))
+    expect(screen.getByRole('button', { name: /a enviar…/i })).toBeDisabled()
     unmount()
   })
 
@@ -84,5 +87,30 @@ describe('Turnstile widget lifecycle', () => {
 
     await waitFor(() => expect(window.turnstile.reset).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('shows a loading status and renders the widget once the script loads', async () => {
+    delete window.turnstile
+    render(<TurnstileWidget onSuccess={vi.fn()} onExpired={vi.fn()} onError={vi.fn()} resetVersion={0} />)
+
+    expect(screen.getByRole('status')).toHaveTextContent('A carregar a verificação anti-spam…')
+    const script = document.querySelector('script[data-cronos-turnstile]')
+    expect(script).not.toBeNull()
+
+    const renderWidget = vi.fn(() => 'widget-id')
+    window.turnstile = { render: renderWidget, remove: vi.fn(), reset: vi.fn() }
+    act(() => script.onload())
+
+    await waitFor(() => expect(renderWidget).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('offers the public contact email when the verification cannot load', () => {
+    vi.stubEnv('VITE_TURNSTILE_SITE_KEY', '')
+    render(<TurnstileWidget onSuccess={vi.fn()} onExpired={vi.fn()} onError={vi.fn()} resetVersion={0} />)
+
+    const emailLink = screen.getByRole('link', { name: 'email' })
+    expect(emailLink).toHaveAttribute('href', `mailto:${publicIdentity.email}`)
+    expect(screen.getByRole('alert')).toHaveTextContent('Não foi possível carregar a verificação anti-spam.')
   })
 })

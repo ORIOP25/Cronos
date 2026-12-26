@@ -1,7 +1,7 @@
 .tutorial-live-shell {
-  --tutorial-ink: #3d2b1f;
-  --tutorial-muted: #816f63;
-  --tutorial-accent: #d4940b;
+  --tutorial-ink: var(--cronos-ink);
+  --tutorial-muted: var(--cronos-ink-muted);
+  --tutorial-accent: var(--cronos-accent-text);
   --tutorial-panel-width: 480px;
 }
 
@@ -19,10 +19,10 @@
   left: 32px;
   z-index: 15;
   padding: 7px 12px;
-  border: 1px solid #e7c36c;
+  border: 1px solid var(--cronos-border-strong);
   border-radius: 0 0 7px 7px;
-  background: #fff4d6;
-  color: #6f4b04;
+  background: var(--cronos-surface-muted);
+  color: var(--cronos-ink);
   font-size: .75rem;
   font-weight: 700;
   text-align: center;
@@ -42,54 +42,55 @@
   border: 1px solid var(--cronos-border);
   border-radius: var(--cronos-radius-panel);
   background: var(--cronos-surface);
-  box-shadow: 0 24px 70px rgb(35 20 10 / 24%);
+  box-shadow: var(--cronos-shadow-panel);
+  scrollbar-width: thin;
 }
 
-.tutorial-chapter-label { color: var(--tutorial-accent); font-size: .8rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
-.tutorial-instruction-panel__progress { height: 4px; margin-top: 13px; overflow: hidden; border-radius: 2px; background: #eee6de; }
-.tutorial-instruction-panel__progress span { display: block; height: 100%; background: var(--tutorial-accent); }
+.tutorial-chapter-label { color: var(--tutorial-accent); font-size: .82rem; font-weight: 700; }
+.tutorial-instruction-panel__progress { height: 4px; margin-top: 13px; overflow: hidden; border-radius: 2px; background: var(--cronos-surface-muted); }
+.tutorial-instruction-panel__progress span { display: block; height: 100%; background: var(--cronos-accent); }
 .tutorial-instruction-panel__copy { margin-top: 16px; }
-.tutorial-instruction-panel__copy:focus-visible { outline: 3px solid rgb(212 148 11 / 30%); outline-offset: 7px; }
-.tutorial-step-counter, .tutorial-review-label { margin: 0 0 9px; color: var(--tutorial-muted); font-size: .82rem; font-weight: 800; text-transform: uppercase; }
-.tutorial-review-label { color: #9a6a0b; }
-.tutorial-instruction-panel h1 { margin: 0; color: var(--tutorial-ink); font: 700 2rem/1.12 var(--font-display, Georgia, serif); }
+.tutorial-instruction-panel__copy:focus-visible { outline: 3px solid var(--cronos-accent); outline-offset: 7px; }
+.tutorial-step-counter, .tutorial-review-label { margin: 0 0 9px; color: var(--tutorial-muted); font-size: .82rem; font-weight: 700; }
+.tutorial-review-label { color: var(--tutorial-accent); }
+.tutorial-instruction-panel h2 { margin: 0; color: var(--tutorial-ink); font: 700 2rem/1.12 var(--cronos-font-display); }
 .tutorial-instruction-panel__description { margin: 10px 0 0; color: var(--tutorial-muted); font-size: 1.06rem; line-height: 1.5; }
-.tutorial-instruction-panel__instruction { display: grid; gap: 8px; margin-top: 16px; padding: 14px; border: 2px solid #edc46e; border-left: 5px solid var(--tutorial-accent); border-radius: 6px; background: #fff4d8; }
-.tutorial-instruction-panel__instruction span { color: #865900; font-size: .82rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.tutorial-instruction-panel__instruction { display: grid; gap: 8px; margin-top: 16px; padding: 14px; border: 1px solid var(--cronos-border); border-radius: var(--cronos-radius-control); background: var(--cronos-surface-muted); }
+.tutorial-instruction-panel__instruction span { color: var(--tutorial-accent); font-size: .82rem; font-weight: 700; }
 .tutorial-instruction-panel__instruction strong { color: var(--tutorial-ink); font-size: 1.06rem; line-height: 1.5; }
 .tutorial-instruction-panel__controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .tutorial-instruction-panel__footer { display: flex; justify-content: space-between; gap: 10px; padding-top: 12px; }
 .tutorial-instruction-panel__footer .tutorial-link-button { padding-inline: 4px; }
-.tutorial-button, .tutorial-link-button { min-height: 38px; padding: 8px 11px; border: 0; background: transparent; color: var(--tutorial-muted); font: 700 .85rem var(--font-body, sans-serif); cursor: pointer; }
-.tutorial-button--primary { width: 100%; border-radius: 7px; background: var(--tutorial-ink); color: #fff; }
+.tutorial-button, .tutorial-link-button { min-height: 38px; padding: 8px 11px; border: 0; background: transparent; color: var(--tutorial-muted); font: 700 .85rem var(--cronos-font-body); cursor: pointer; }
+.tutorial-button--primary { width: 100%; border-radius: var(--cronos-radius-control); background: var(--tutorial-ink); color: var(--cronos-surface); }
 .tutorial-button--quiet:disabled { cursor: not-allowed; opacity: .38; }
-.tutorial-link-button--warning { color: #9a6a0b; }
-.tutorial-review-banner { margin: 34px 24px 0; padding: 11px 13px; border-radius: 7px; background: #fff2d5; color: #7b570f; font-size: .75rem; }
+.tutorial-link-button--warning { color: var(--tutorial-accent); }
+.tutorial-review-banner { margin: 34px 24px 0; padding: 11px 13px; border-radius: var(--cronos-radius-control); background: var(--cronos-surface-muted); color: var(--tutorial-muted); font-size: .75rem; }
 
 .tutorial-landing, .tutorial-loading {
-  --tutorial-ink: #3d2b1f;
-  --tutorial-muted: #816f63;
-  --tutorial-accent: #d4940b;
+  --tutorial-ink: var(--cronos-ink);
+  --tutorial-muted: var(--cronos-ink-muted);
+  --tutorial-accent: var(--cronos-accent-text);
   display: grid;
   min-height: 100vh;
   place-items: center;
   align-content: center;
   gap: 12px;
   padding: 32px;
-  background: #faf8f5;
+  background: var(--cronos-bg);
   text-align: center;
 }
 
 .tutorial-landing__logo { display: block; width: 62px; height: 62px; object-fit: contain; }
-.tutorial-eyebrow { margin: 0 0 9px; color: var(--tutorial-accent); font-size: .68rem; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; }
-.tutorial-landing h1 { margin: 0; color: var(--tutorial-ink); font: 700 clamp(2rem, 4vw, 3.5rem) var(--font-display, Georgia, serif); }
+.tutorial-eyebrow { margin: 0 0 9px; color: var(--tutorial-accent); font-size: .82rem; font-weight: 700; }
+.tutorial-landing h1 { margin: 0; color: var(--tutorial-ink); font: 700 clamp(2rem, 4vw, 3.5rem) var(--cronos-font-display); }
 .tutorial-landing p:not(.tutorial-eyebrow) { max-width: 460px; margin: 0 0 12px; color: var(--tutorial-muted); line-height: 1.6; }
 
 @media (min-width: 768px) and (max-height: 800px) {
   .tutorial-instruction-panel { padding: 18px; }
   .tutorial-instruction-panel__progress { margin-top: 9px; }
   .tutorial-instruction-panel__copy { margin-top: 12px; }
-  .tutorial-instruction-panel h1 { font-size: 1.75rem; }
+  .tutorial-instruction-panel h2 { font-size: 1.75rem; }
   .tutorial-instruction-panel__description { margin-top: 8px; line-height: 1.45; }
   .tutorial-instruction-panel__instruction { gap: 6px; margin-top: 12px; padding: 12px; }
   .tutorial-instruction-panel__controls { margin-top: 10px; }
@@ -102,7 +103,7 @@
 
 @media (min-width: 768px) and (max-width: 1599px) {
   body:has(.modal.show) .tutorial-instruction-panel { right: 12px; left: auto; width: 216px; padding: 14px; }
-  body:has(.modal.show) .tutorial-instruction-panel h1 { font-size: 1.45rem; }
+  body:has(.modal.show) .tutorial-instruction-panel h2 { font-size: 1.45rem; }
   body:has(.modal.show) .tutorial-instruction-panel__description { font-size: .95rem; }
   body:has(.modal.show) .tutorial-instruction-panel__instruction { padding: 10px; }
   body:has(.modal.show) .tutorial-instruction-panel__instruction strong { font-size: .95rem; }

@@ -7,18 +7,6 @@ export const BRAND_TAGLINE_LOGIN =
 export const BRAND_TAGLINE_REGISTER =
   'Junte-se às escolas profissionais que já simplificaram a gestão de horários. Comece em minutos, sem complicações.'
 
-export const BRAND_STATS_LOGIN = [
-  { value: '< 30 min', label: 'Gerar horário' },
-  { value: '0', label: 'Horas perdidas' },
-  { value: '100%', label: 'Auditável' },
-]
-
-export const BRAND_STATS_REGISTER = [
-  { value: '3 passos', label: 'Começar' },
-  { value: 'Ilimitados', label: 'Utilizadores' },
-  { value: '24/7', label: 'Disponível' },
-]
-
 export const CLERK_LOCALIZATION_PT = {
   ...ptPT,
   signIn: {
@@ -90,10 +78,10 @@ export const CLERK_APPEARANCE_AUTH = {
     showOptionalFields: false,
   },
   variables: {
-    colorPrimary: '#5c3d2e',
+    colorPrimary: '#3d2b1f',
     colorBackground: '#ffffff',
     colorText: '#1a1512',
-    colorTextSecondary: '#8b6f5c',
+    colorTextSecondary: '#67584c',
     colorInputBackground: '#faf8f5',
     colorInputText: '#1a1512',
     colorInputBorder: '#e0d6cc',
@@ -122,30 +110,26 @@ export const CLERK_APPEARANCE_AUTH = {
       borderTop: 'none',
     },
     formButtonPrimary: {
-      backgroundColor: '#5c3d2e',
-      fontSize: '0.82rem',
+      backgroundColor: '#3d2b1f',
+      fontSize: '0.9rem',
       fontWeight: '600',
-      textTransform: 'uppercase',
-      letterSpacing: '0.12em',
       padding: '14px 28px',
       border: 'none',
-      borderRadius: '4px',
-      '&:hover': { backgroundColor: '#4a2e1e', transform: 'translateY(-1px)' },
+      borderRadius: '6px',
+      '&:hover': { backgroundColor: '#2d1f17' },
     },
     formFieldInput: {
       padding: '14px 16px',
       fontSize: '0.94rem',
       border: '1px solid #e0d6cc',
-      borderRadius: '4px',
+      borderRadius: '6px',
       backgroundColor: '#faf8f5',
-      '&:focus': { borderColor: '#d4940b', boxShadow: '0 0 0 3px rgba(212, 148, 11, 0.1)' },
+      '&:focus': { borderColor: '#3d2b1f', boxShadow: '0 0 0 3px rgba(128, 87, 0, 0.25)' },
     },
     formFieldLabel: {
-      fontSize: '0.72rem',
+      fontSize: '0.82rem',
       fontWeight: '600',
-      textTransform: 'uppercase',
-      letterSpacing: '0.08em',
-      color: '#5c3d2e',
+      color: '#3d2b1f',
     },
     headerTitle: {
       fontFamily: '"Playfair Display", serif',
@@ -155,32 +139,30 @@ export const CLERK_APPEARANCE_AUTH = {
     },
     headerSubtitle: {
       fontSize: '0.92rem',
-      color: '#8b6f5c',
+      color: '#67584c',
     },
     footerActionText: {
-      color: '#8b6f5c',
+      color: '#67584c',
       fontSize: '0.88rem',
     },
     footerActionLink: {
-      color: '#d4940b',
+      color: '#805700',
       fontWeight: '600',
       textDecoration: 'none',
-      '&:hover': { color: '#5c3d2e' },
+      '&:hover': { color: '#3d2b1f' },
     },
     dividerRow: {
       margin: '28px 0',
     },
     dividerText: {
-      color: '#8b6f5c',
-      opacity: 0.5,
-      fontSize: '0.72rem',
-      textTransform: 'uppercase',
-      letterSpacing: '0.08em',
+      color: '#67584c',
+      opacity: 1,
+      fontSize: '0.82rem',
     },
     socialButtonsBlockButton: {
       border: '1px solid #e0d6cc',
-      borderRadius: '4px',
-      '&:hover': { backgroundColor: '#faf8f5', borderColor: '#5c3d2e' },
+      borderRadius: '6px',
+      '&:hover': { backgroundColor: '#faf8f5', borderColor: '#3d2b1f' },
     },
     identityPreview: {
       fontFamily: '"IBM Plex Sans", Arial, sans-serif',

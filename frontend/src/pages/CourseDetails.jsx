@@ -37,9 +37,17 @@ import { useTeachers } from '../features/members/data'
 // ==========================================
 const ClassRow = ({ cls, onNavigate, onEdit, onDelete, bulk, navigationDisabled = false, canEdit = true, canDelete = true }) => {
   const yearLabel = `${cls.start_year}/${cls.end_year}`
+  const handleRowClick = (event) => {
+    if (navigationDisabled || event.target.closest('button, a, input, label')) return
+    onNavigate(cls)
+  }
 
   return (
-    <div className={`compact-row d-flex justify-content-between align-items-center gap-3 flex-wrap${bulk.selected.includes(cls.id) ? ' bulk-selected' : ''}`}>
+    <div
+      className={`compact-row d-flex justify-content-between align-items-center gap-3 flex-wrap${bulk.selected.includes(cls.id) ? ' bulk-selected' : ''}`}
+      onClick={handleRowClick}
+      style={navigationDisabled ? undefined : { cursor: 'pointer' }}
+    >
           <div className="d-flex align-items-center gap-2 bulk-record-label">
           {canDelete && <BulkSelectionCheckbox label={`Selecionar ${cls.name}`} checked={bulk.selected.includes(cls.id)} onChange={() => bulk.toggle(cls.id)} disabled={bulk.pending} />}
           <div>
@@ -148,6 +156,8 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
   }, [canEditCourse, course])
 
   const cancelEditHeader = () => setEditingHeader(false)
+
+  const headerInvalid = !headerForm.name.trim() || !headerForm.abbreviation.trim()
 
   const saveHeader = () => {
     // Validação básica client-side
@@ -366,13 +376,14 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                   </CFormSelect>
                 </CCol>
                 <CCol md={3} className="form-actions">
-                  <CButton color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateCourse.isPending}>
+                  <CButton type="button" color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateCourse.isPending}>
                     Cancelar
                   </CButton>
                   <CButton
+                    type="button"
                     color="primary"
                     onClick={saveHeader}
-                    disabled={updateCourse.isPending}
+                    disabled={updateCourse.isPending || headerInvalid}
                   >
                     {updateCourse.isPending ? <CSpinner size="sm" /> : <CIcon icon={cilSave} className="me-1" />}
                     {TXT.SAVE_CHANGES}
@@ -400,6 +411,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
               <div className="d-flex gap-2">
                 {canEditCourse && (
                   <CButton
+                    type="button"
                     color="primary"
                     variant="outline"
                     size="sm"
@@ -412,7 +424,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                     Editar
                   </CButton>
                 )}
-                {canDelete && <CButton color="danger" variant="ghost" size="sm" className="d-flex align-items-center" onClick={handleDeleteCourse} title="Remover curso">
+                {canDelete && <CButton type="button" color="danger" variant="ghost" size="sm" className="d-flex align-items-center" onClick={handleDeleteCourse} title="Remover curso" aria-label="Remover curso">
                   <CIcon icon={cilTrash} size="sm" />
                 </CButton>}
               </div>
@@ -452,7 +464,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
               ) : (
                 sortedGrades.map(grade => (
                   <div key={grade} className="mb-4">
-                    <h6 className="text-muted fw-bold mb-3 text-uppercase" style={{ fontSize: 'var(--cronos-text-small)', letterSpacing: '0.5px' }}>
+                    <h6 className="text-muted fw-bold mb-3" style={{ fontSize: 'var(--cronos-text-small)' }}>
                       {grade}.º Ano
                     </h6>
                     <div className="compact-list">

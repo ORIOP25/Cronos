@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
-import { CButton, CBadge } from '@coreui/react'
+import { CButton } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
 import { cilPlus } from '@coreui/icons'
 
@@ -56,7 +56,7 @@ const Rooms = ({ readOnly = false, allowedActions }) => {
   const hasComputers = (rooms ?? []).some((room) => Number(room.computers) > 0)
   const columns = [
     { key: 'name', label: 'Sala' },
-    { key: 'capacity', label: 'Lotação', render: (room) => <CBadge color="info">{room.capacity} alunos</CBadge> },
+    { key: 'capacity', label: 'Lotação', render: (room) => `${room.capacity} alunos` },
     ...(hasComputers
       ? [{ key: 'computers', label: 'Computadores', render: (room) => (Number(room.computers) > 0 ? room.computers : '—') }]
       : []),

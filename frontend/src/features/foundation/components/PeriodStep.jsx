@@ -20,7 +20,7 @@ export function PeriodStep({ values, fieldErrors, onChange }) {
             onChange={(value) => onChange('school_start_date', value)}
           />
           {fieldErrors.school_start_date && (
-            <CFormFeedback invalid>{fieldErrors.school_start_date}</CFormFeedback>
+            <CFormFeedback className="d-block" invalid>{fieldErrors.school_start_date}</CFormFeedback>
           )}
         </CCol>
 
@@ -54,7 +54,7 @@ export function PeriodStep({ values, fieldErrors, onChange }) {
             onChange={(value) => onChange('school_hard_end_date', value)}
           />
           {fieldErrors.school_hard_end_date && (
-            <CFormFeedback invalid>{fieldErrors.school_hard_end_date}</CFormFeedback>
+            <CFormFeedback className="d-block" invalid>{fieldErrors.school_hard_end_date}</CFormFeedback>
           )}
         </CCol>
 

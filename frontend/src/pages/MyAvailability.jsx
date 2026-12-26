@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'react-hot-toast'
+import { CButton, CSpinner } from '@coreui/react'
 import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
 import StatePanel from '../components/StatePanel'
@@ -49,49 +50,40 @@ export default function MyAvailability({ readOnly = false, allowedActions, warnO
     ?? null
   const buildingId = showBuildingTabs ? activeBuilding?.id : undefined
 
-  if (buildingsQuery.isLoading) {
-    return (
-      <div>
-        <PageHeader title="Minha disponibilidade" />
+  return (
+    <div>
+      <PageHeader title="Minha disponibilidade" />
+      {buildingsQuery.isLoading ? (
         <StatePanel
           state="loading"
           title="A carregar disponibilidade"
-          description="Estamos a preparar a grelha de disponibilidade."
         />
-      </div>
-    )
-  }
-  if (buildingsQuery.isError) {
-    return (
-      <div>
-        <PageHeader title="Minha disponibilidade" />
+      ) : buildingsQuery.isError ? (
         <AvailabilityBuildingsError onRetry={() => { void buildingsQuery.refetch() }} />
-      </div>
-    )
-  }
-
-  return (
-    <>
-      {showBuildingTabs && (
-        <div className="mb-3">
-          <AvailabilityBuildingTabs
-            buildings={gridBuildings}
-            selectedBuildingId={activeBuilding?.id}
-            onChange={setSelectedBuildingId}
-            disabled={dirty}
-            disabledHint={dirty ? 'Guarde primeiro as alterações para mudar de edifício.' : ''}
+      ) : (
+        <>
+          {showBuildingTabs && (
+            <div className="mb-3">
+              <AvailabilityBuildingTabs
+                buildings={gridBuildings}
+                selectedBuildingId={activeBuilding?.id}
+                onChange={setSelectedBuildingId}
+                disabled={dirty}
+                disabledHint={dirty ? 'Guarde primeiro as alterações para mudar de edifício.' : ''}
+              />
+            </div>
+          )}
+          <MyAvailabilityEditor
+            key={buildingId ?? 'default'}
+            buildingId={buildingId}
+            readOnly={readOnly}
+            allowedActions={allowedActions}
+            warnOnUnsavedChanges={warnOnUnsavedChanges}
+            onDirtyChange={setDirty}
           />
-        </div>
+        </>
       )}
-      <MyAvailabilityEditor
-        key={buildingId ?? 'default'}
-        buildingId={buildingId}
-        readOnly={readOnly}
-        allowedActions={allowedActions}
-        warnOnUnsavedChanges={warnOnUnsavedChanges}
-        onDirtyChange={setDirty}
-      />
-    </>
+    </div>
   )
 }
 
@@ -166,14 +158,46 @@ function MyAvailabilityEditor({
   }
 
   const queryError = timeslotsQuery.error || availabilityQuery.error
-  if (memberLoading || timeslotsQuery.isLoading || availabilityQuery.isLoading) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="loading" title="A carregar disponibilidade" description="Estamos a preparar a grelha de disponibilidade." /></div>
-  if (!teacherId) return <div><PageHeader title="Minha disponibilidade" /><FeedbackBanner tone="danger">Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.</FeedbackBanner></div>
-  if (queryError) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="error" title="Não foi possível carregar a grelha" description={mapAvailabilityApiMessage(queryError, 'load')} action={<button type="button" className="btn btn-outline-primary" onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}>Tentar novamente</button>} /></div>
-  if (!timeslots.length) return <div><PageHeader title="Minha disponibilidade" /><StatePanel state="empty" title="A escola ainda não configurou blocos" description="A disponibilidade aparece depois de configurar a grelha horária." /></div>
+  if (memberLoading || timeslotsQuery.isLoading || availabilityQuery.isLoading) {
+    return <StatePanel state="loading" title="A carregar disponibilidade" />
+  }
+  if (!teacherId) {
+    return (
+      <FeedbackBanner tone="danger">
+        Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
+      </FeedbackBanner>
+    )
+  }
+  if (queryError) {
+    return (
+      <StatePanel
+        state="error"
+        title="Não foi possível carregar a grelha"
+        description={mapAvailabilityApiMessage(queryError, 'load')}
+        action={(
+          <CButton
+            color="primary"
+            variant="outline"
+            onClick={() => { void timeslotsQuery.refetch(); void availabilityQuery.refetch() }}
+          >
+            Tentar novamente
+          </CButton>
+        )}
+      />
+    )
+  }
+  if (!timeslots.length) {
+    return (
+      <StatePanel
+        state="empty"
+        title="A escola ainda não configurou blocos"
+        description="A disponibilidade aparece depois de configurar a grelha horária."
+      />
+    )
+  }
 
   return (
     <div data-tutorial-target="availability-workspace">
-      <PageHeader title="Minha disponibilidade" description="Escolha uma marca (Aulas, Adicionais ou Cargos) e pinte os blocos. Blocos em branco são horas em que não pode. Pode usar rato, toque ou teclado." />
       {isNonDefaultPresence(presenceQuery.data) && (
         <div className="text-muted mb-3" role="note" aria-label="Regra de presença">
           <p className="mb-0">{describePresenceRule(presenceQuery.data)}</p>
@@ -192,13 +216,22 @@ function MyAvailabilityEditor({
       />
       <div className="form-actions mt-4">
         {isDirty && (
-          <button type="button" className="btn btn-outline-secondary" onClick={handleReset} disabled={!canSave || saveMutation.isPending}>
+          <CButton
+            color="secondary"
+            variant="outline"
+            onClick={handleReset}
+            disabled={!canSave || saveMutation.isPending}
+          >
             {TXT.DISCARD_CHANGES}
-          </button>
+          </CButton>
         )}
-        <button type="button" className="btn btn-primary" onClick={() => { void handleSave() }} disabled={!canSave || !isDirty || draft.isInvalid || saveMutation.isPending}>
-          {saveMutation.isPending ? TXT.SAVING : 'Guardar disponibilidade'}
-        </button>
+        <CButton
+          color="primary"
+          onClick={() => { void handleSave() }}
+          disabled={!canSave || !isDirty || draft.isInvalid || saveMutation.isPending}
+        >
+          {saveMutation.isPending ? <><CSpinner size="sm" className="me-1" />A guardar…</> : 'Guardar disponibilidade'}
+        </CButton>
       </div>
     </div>
   )

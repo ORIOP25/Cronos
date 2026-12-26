@@ -140,18 +140,17 @@
     font-size: 0.82rem;
   }
 }
-.cronos-questionnaire { position: relative; overflow: hidden; border: 1px solid var(--marketing-border); border-radius: var(--marketing-radius-panel); background: var(--marketing-surface); box-shadow: 0 28px 70px rgb(61 43 31 / 10%); }
-.cronos-questionnaire::before { position: absolute; top: 0; right: 0; width: 120px; height: 120px; background: linear-gradient(135deg, transparent 50%, rgb(212 148 11 / 12%) 50%); pointer-events: none; content: ''; }
-.cronos-questionnaire__welcome, .cronos-questionnaire__success, .cronos-questionnaire__step { display: grid; gap: var(--space-5); }
+.cronos-questionnaire { position: relative; overflow: hidden; border: 1px solid var(--marketing-border); border-radius: var(--marketing-radius-panel); background: var(--marketing-surface); box-shadow: 0 12px 32px rgb(61 43 31 / 7%); }
+.cronos-questionnaire__success, .cronos-questionnaire__step { display: grid; gap: var(--space-5); }
 .cronos-questionnaire__progress { display: grid; gap: var(--space-3); margin-bottom: var(--space-6); color: var(--marketing-ink-muted); font-size: .9rem; }
 .cronos-questionnaire__progress > div:first-child { display: flex; align-items: center; justify-content: space-between; }
 .cronos-questionnaire__progress button { display: inline-flex; align-items: center; gap: var(--space-1); border: 0; background: transparent; color: var(--marketing-ink); cursor: pointer; }
 .cronos-questionnaire__track { height: 4px; overflow: hidden; border-radius: 4px; background: var(--marketing-surface-muted); }
 .cronos-questionnaire__track span { display: block; width: var(--guided-form-progress); height: 100%; background: var(--marketing-accent); }
 .cronos-questionnaire__options { display: grid; gap: var(--space-2); }
-.cronos-questionnaire__options button { position: relative; min-height: 56px; padding: 14px 48px 14px var(--space-4); border: 1px solid var(--marketing-border); border-radius: var(--marketing-radius-control); background: transparent; color: var(--marketing-ink); cursor: pointer; text-align: left; transition: border-color 200ms ease, background-color 200ms ease, transform 200ms ease; }
+.cronos-questionnaire__options button { position: relative; min-height: 56px; padding: 14px 48px 14px var(--space-4); border: 1px solid var(--marketing-border); border-radius: var(--marketing-radius-control); background: transparent; color: var(--marketing-ink); cursor: pointer; text-align: left; transition: border-color 200ms ease, background-color 200ms ease; }
 .cronos-questionnaire__options button::after { position: absolute; top: 50%; right: var(--space-4); width: 8px; height: 8px; border-top: 1px solid currentColor; border-right: 1px solid currentColor; transform: translateY(-50%) rotate(45deg); content: ''; }
-.cronos-questionnaire__options button:hover, .cronos-questionnaire__options button.is-selected { border-color: var(--marketing-accent); background: rgb(212 148 11 / 9%); transform: translateX(4px); }
+.cronos-questionnaire__options button:hover, .cronos-questionnaire__options button.is-selected { border-color: var(--marketing-accent); background: rgb(212 148 11 / 9%); }
 .cronos-questionnaire__fields { display: grid; gap: var(--space-4); }
 .cronos-questionnaire__field { display: grid; gap: var(--space-2); color: var(--marketing-ink-muted); font-size: .9rem; }
 .cronos-questionnaire__field input, .cronos-questionnaire__field textarea { width: 100%; padding: 12px; border: 1px solid var(--marketing-border-strong); border-radius: var(--marketing-radius-control); background: var(--marketing-bg); color: var(--marketing-ink); }

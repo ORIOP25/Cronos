@@ -182,6 +182,7 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours, beforeCronosUn
                 placeholder="0"
                 onChange={handleInputChange}
                 size="sm"
+                aria-label={`Horas de ${module.name}`}
                 style={{ width: '70px', textAlign: 'center' }}
               />
               <span className="text-muted fw-medium" style={{ fontSize: 'var(--cronos-text-small)', whiteSpace: 'nowrap' }}>
@@ -306,6 +307,7 @@ const ClassDetails = () => {
     directorTeacherId: '',
   })
   const [homeRoomError, setHomeRoomError] = useState('')
+  const [headerError, setHeaderError] = useState('')
 
   // --- STATE: Dias noutro edifício ---
   const [buildingDayForm, setBuildingDayForm] = useState({
@@ -364,18 +366,28 @@ const ClassDetails = () => {
       directorTeacherId: classData.director_teacher_id != null ? String(classData.director_teacher_id) : '',
     })
     setHomeRoomError('')
+    setHeaderError('')
     setEditingHeader(true)
   }, [classData])
 
   const cancelEditHeader = () => {
     setHomeRoomError('')
+    setHeaderError('')
     setEditingHeader(false)
   }
 
   const saveHeader = () => {
     const trimName = headerForm.name.trim()
     const size = Number.parseInt(headerForm.size, 10)
-    if (!trimName || Number.isNaN(size) || size <= 0) return
+    if (!trimName) {
+      setHeaderError('Indique o nome da turma.')
+      return
+    }
+    if (Number.isNaN(size) || size <= 0) {
+      setHeaderError('Indique uma capacidade válida, maior que zero.')
+      return
+    }
+    setHeaderError('')
     const homeRoomId = headerForm.homeRoomId === AUTOMATIC_HOME_ROOM ? null : Number(headerForm.homeRoomId)
     const data = classHeaderPayload({
       name: trimName,
@@ -525,7 +537,7 @@ const ClassDetails = () => {
         <div className="mb-3"><FeedbackBanner tone="danger">
           <strong>Erro:</strong> {getApiErrorMessage(error, 'Turma não encontrada.')}
         </FeedbackBanner></div>
-        <CButton color="secondary" variant="outline" onClick={() => navigate(`/courses/${numCourseId}`)}>
+        <CButton type="button" color="secondary" variant="outline" onClick={() => navigate(`/courses/${numCourseId}`)}>
           <CIcon icon={cilArrowLeft} className="me-1" /> Voltar ao Curso
         </CButton>
       </div>
@@ -574,15 +586,21 @@ const ClassDetails = () => {
         <CCardBody>
           {editingHeader ? (
             /* --- MODO EDIÇÃO --- */
+            <>
             <CRow className="g-3 align-items-end">
               <CCol md={4}>
                 <label htmlFor="header-name" className="form-label fw-semibold">Nome da turma</label>
                 <CFormInput
                   id="header-name"
                   value={headerForm.name}
-                  onChange={(e) => setHeaderForm(prev => ({ ...prev, name: e.target.value }))}
+                  onChange={(e) => {
+                    setHeaderError('')
+                    setHeaderForm(prev => ({ ...prev, name: e.target.value }))
+                  }}
                   placeholder="Ex: TGEI 25/28"
                   autoFocus
+                  aria-invalid={headerError ? true : undefined}
+                  aria-describedby={headerError ? 'header-validation-error' : undefined}
                 />
               </CCol>
               <CCol md={2}>
@@ -593,7 +611,12 @@ const ClassDetails = () => {
                   min={1}
                   max={200}
                   value={headerForm.size}
-                  onChange={(e) => setHeaderForm(prev => ({ ...prev, size: e.target.value }))}
+                  onChange={(e) => {
+                    setHeaderError('')
+                    setHeaderForm(prev => ({ ...prev, size: e.target.value }))
+                  }}
+                  aria-invalid={headerError ? true : undefined}
+                  aria-describedby={headerError ? 'header-validation-error' : undefined}
                 />
               </CCol>
               {multiBuilding && (
@@ -656,15 +679,19 @@ const ClassDetails = () => {
                 </CFormSelect>
               </CCol>
               <CCol md={3} className="form-actions">
-                <CButton color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateClass.isPending}>
+                <CButton type="button" color="secondary" variant="outline" onClick={cancelEditHeader} disabled={updateClass.isPending}>
                   Cancelar
                 </CButton>
-                <CButton color="primary" onClick={saveHeader} disabled={updateClass.isPending}>
+                <CButton type="button" color="primary" onClick={saveHeader} disabled={updateClass.isPending}>
                   {updateClass.isPending ? <CSpinner size="sm" /> : <CIcon icon={cilSave} className="me-1" />}
                   {TXT.SAVE_CHANGES}
                 </CButton>
               </CCol>
             </CRow>
+            {headerError && (
+              <CFormFeedback id="header-validation-error" invalid className="d-block mt-2" role="alert">{headerError}</CFormFeedback>
+            )}
+            </>
           ) : (
             /* --- MODO VISUALIZAÇÃO --- */
             <div className="d-flex justify-content-between align-items-start">
@@ -684,7 +711,7 @@ const ClassDetails = () => {
                   </div>
                 )}
                 {/* --- STATS RÁPIDOS --- */}
-                <div className="d-flex gap-4 mt-1" style={{ fontSize: 'var(--cronos-text-small)' }}>
+                <div className="d-flex flex-wrap gap-4 mt-1" style={{ fontSize: 'var(--cronos-text-small)' }}>
                   <div className="d-flex align-items-center gap-1 text-muted">
                     <CIcon icon={cilPeople} size="sm" />
                     <span>{classData.size} alunos</span>
@@ -711,6 +738,7 @@ const ClassDetails = () => {
               </div>
               <div className="d-flex gap-2">
                 <CButton
+                  type="button"
                   color="primary"
                   variant="outline"
                   size="sm"
@@ -736,6 +764,7 @@ const ClassDetails = () => {
           </div>
           {!classData.is_archived && (
             <CButton
+              type="button"
               color="primary"
               variant="outline"
               size="sm"
@@ -782,6 +811,7 @@ const ClassDetails = () => {
                       )}
                     </span>
                     <CButton
+                      type="button"
                       color="danger"
                       variant="outline"
                       size="sm"
@@ -839,6 +869,7 @@ const ClassDetails = () => {
               </CCol>
               <CCol md={3}>
                 <CButton
+                  type="button"
                   color="primary"
                   variant="outline"
                   onClick={() => { void addBuildingDay() }}
@@ -860,6 +891,7 @@ const ClassDetails = () => {
             <strong>Disciplinas &amp; Professores</strong>
           </div>
           <CButton
+            type="button"
             color="primary"
             variant="outline"
             size="sm"
@@ -941,16 +973,17 @@ const ClassDetails = () => {
           </div>
           {editingProgress ? (
             <div className="form-actions">
-              <CButton color="secondary" variant="outline" size="sm" onClick={cancelEditProgress} disabled={updateProgress.isPending}>
+              <CButton type="button" color="secondary" variant="outline" size="sm" onClick={cancelEditProgress} disabled={updateProgress.isPending}>
                 Cancelar
               </CButton>
-              <CButton color="primary" size="sm" onClick={saveProgress} disabled={updateProgress.isPending}>
+              <CButton type="button" color="primary" size="sm" onClick={saveProgress} disabled={updateProgress.isPending}>
                 {updateProgress.isPending ? <CSpinner size="sm" /> : <CIcon icon={cilSave} size="sm" className="me-1" />}
                 {TXT.SAVE_CHANGES}
               </CButton>
             </div>
           ) : (
             <CButton
+              type="button"
               color="primary" variant="outline"
               size="sm"
               onClick={startEditProgress}

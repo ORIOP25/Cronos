@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useRef, useState, useEffect, useMemo } from 'react'
 import { toast } from 'react-hot-toast'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   CCard, CCardBody, CCardHeader, CAlert, CBadge, CSpinner,
   CButton, CButtonGroup, CFormSelect, CFormLabel, CRow, CCol,
@@ -114,7 +114,7 @@ function clearStoredJobId(storageKey) {
 // Schedules — Main Page
 // ---------------------------------------------------------------------------
 const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, readOnly = false, allowedActions, referenceDate }) => {
-  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { organization } = useOrganization()
   const orgId = organization?.id ?? null
   const isTutorial = Array.isArray(allowedActions)
@@ -126,13 +126,16 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const viewStorageKey = orgStorageKey(VIEW_STORAGE_KEY_PREFIX, orgId)
 
   // Parse query params for cross-navigation
-  const urlParams = new URLSearchParams(location.search)
-  const urlTeacherId = urlParams.get('teacherId')
-  const urlWeekStart = urlParams.get('weekStart')
-  const hasUrlParams = Boolean(urlTeacherId || urlWeekStart)
+  const urlTeacherId = searchParams.get('teacherId')
+  const urlClassId = searchParams.get('classId')
+  const urlWeekStart = searchParams.get('weekStart')
+  const urlViewMode = searchParams.get('viewMode')
+  const [openedWithUrlParams] = useState(
+    () => Boolean(urlTeacherId || urlClassId || urlWeekStart || urlViewMode),
+  )
 
   // Restore persisted view state (admin only, URL params take priority)
-  const storedView = persistView && !hasUrlParams ? readStoredValue(viewStorageKey) : null
+  const storedView = persistView && !openedWithUrlParams ? readStoredValue(viewStorageKey) : null
 
   // Generation job state
   const [activeJobId, setActiveJobId]         = useState(() => {
@@ -141,23 +144,28 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   })
 
   // Week view state
-  const [viewMode, setViewMode]                   = useState(
-    storedView?.viewMode || 'class'
-  )
-  const [selectedClassId, setSelectedClassId]     = useState(
-    String(initialClassId || storedView?.selectedClassId || '')
-  )
-  const [selectedTeacherId, setSelectedTeacherId] = useState(() => {
-    return storedView?.selectedTeacherId || ''
+  const [viewMode, setViewMode]                   = useState(() => {
+    if (urlTeacherId || urlViewMode === 'teacher') return 'teacher'
+    if (urlClassId || urlViewMode === 'class') return 'class'
+    return storedView?.viewMode || 'class'
   })
+  const [selectedClassId, setSelectedClassId]     = useState(
+    String(urlTeacherId ? '' : urlClassId || initialClassId || storedView?.selectedClassId || '')
+  )
+  const [selectedTeacherId, setSelectedTeacherId] = useState(
+    () => urlTeacherId || storedView?.selectedTeacherId || ''
+  )
   const [weekStart, setWeekStart]                 = useState(() => {
     if (urlWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(urlWeekStart)) {
       return urlWeekStart
     }
     return initialWeekStart || getCurrentWeekMonday()
   })
-  // Keep weekStart in sync with URL query param changes (cross-navigation)
+  // Keep weekStart in sync with external URL query param changes (cross-navigation).
+  const lastUrlWeekStart = useRef(urlWeekStart)
   useEffect(() => {
+    if (urlWeekStart === lastUrlWeekStart.current) return
+    lastUrlWeekStart.current = urlWeekStart
     if (urlWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(urlWeekStart) && urlWeekStart !== weekStart) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setWeekStart(urlWeekStart)
@@ -231,6 +239,21 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     }
   }, [urlTeacherId, teachers])
 
+  useEffect(() => {
+    if (urlTeacherId || !urlClassId) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setViewMode('class')
+    setSelectedClassId(urlClassId)
+  }, [urlClassId, urlTeacherId])
+
+  useEffect(() => {
+    if (!urlViewMode || urlTeacherId || urlClassId) return
+    if (urlViewMode === 'class' || urlViewMode === 'teacher') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setViewMode(urlViewMode)
+    }
+  }, [urlViewMode, urlTeacherId, urlClassId])
+
   // Drop a persisted class that no longer belongs to the current organization.
   useEffect(() => {
     if (!selectedClassId || classes.length === 0) return
@@ -242,13 +265,32 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   // Persist the class/teacher selection; the week always opens on the current one
   useEffect(() => {
-    if (hasUrlParams || !persistView) return
+    if (openedWithUrlParams || !persistView) return
     writeStoredValue(viewStorageKey, {
       viewMode,
       selectedClassId,
       selectedTeacherId,
     })
-  }, [hasUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId])
+  }, [openedWithUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId])
+
+  // Mirror the selection in the URL, preserving unrelated query parameters.
+  useEffect(() => {
+    if (!persistView) return
+    lastUrlWeekStart.current = weekStart
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous)
+      next.set('viewMode', viewMode)
+      next.set('weekStart', weekStart)
+      const classParam = viewMode === 'class' ? selectedClassId : ''
+      const teacherParam = viewMode === 'teacher' ? selectedTeacherId : ''
+      if (classParam) next.set('classId', classParam)
+      else next.delete('classId')
+      if (teacherParam) next.set('teacherId', teacherParam)
+      else next.delete('teacherId')
+      if (next.toString() === previous.toString()) return previous
+      return next
+    }, { replace: true })
+  }, [persistView, setSearchParams, viewMode, selectedClassId, selectedTeacherId, weekStart])
 
   const classId   = viewMode === 'class'   && selectedClassId   ? Number.parseInt(selectedClassId, 10)   : null
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
@@ -638,7 +680,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       </div>
 
       {/* ── View controls ── */}
-      <CCard className="border-0 shadow-sm mb-3 schedule-controls">
+      <CCard className="border-0 mb-3 schedule-controls">
         <CCardBody className="py-2 px-3">
           <CRow className="g-3 align-items-end flex-wrap">
 
@@ -647,14 +689,16 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                 <div className="small text-muted mb-1">Vista por</div>
                 <CButtonGroup size="sm">
                   <CButton
-                    color={viewMode === 'class' ? 'primary' : 'outline-secondary'}
+                    color={viewMode === 'class' ? 'primary' : 'secondary'}
+                    variant={viewMode === 'class' ? undefined : 'outline'}
                     onClick={() => setViewMode('class')}
                   >
                     <CIcon icon={cilPeople} className="me-1" />
                     Turma
                   </CButton>
                   <CButton
-                    color={viewMode === 'teacher' ? 'primary' : 'outline-secondary'}
+                    color={viewMode === 'teacher' ? 'primary' : 'secondary'}
+                    variant={viewMode === 'teacher' ? undefined : 'outline'}
                     onClick={() => setViewMode('teacher')}
                   >
                     <CIcon icon={cilUser} className="me-1" />
@@ -674,7 +718,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   onChange={(e) => setSelectedClassId(e.target.value)}
                   style={{ minWidth: '200px' }}
                 >
-                  <option value="">— Selecionar Turma —</option>
+                  <option value="">Selecionar turma</option>
                   {[...classes].sort((a, b) => a.name.localeCompare(b.name)).map(c => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
@@ -693,7 +737,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   onChange={(e) => setSelectedTeacherId(e.target.value)}
                   style={{ minWidth: '200px' }}
                 >
-                  <option value="">— Selecionar Professor —</option>
+                  <option value="">Selecionar professor</option>
                   {[...teachers].sort((a, b) => a.name.localeCompare(b.name)).map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
@@ -709,7 +753,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         </CCardBody>
       </CCard>
 
-      <CCard className="border-0 shadow-sm mb-4 schedule-grid-card" data-tutorial-target="schedule-grid">
+      <CCard className="border-0 mb-4 schedule-grid-card" data-tutorial-target="schedule-grid">
         <CCardHeader className="bg-transparent fw-semibold d-flex align-items-center justify-content-between py-2">
           <span>
             Grelha semanal
@@ -736,7 +780,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       </CCard>
 
       {viewMode === 'class' && Boolean(classId) && (
-        <CCard className="border-0 shadow-sm">
+        <CCard className="border-0">
           <CCardHeader className="bg-transparent fw-semibold">Progresso por disciplina</CCardHeader>
           <CCardBody>
             <KPISidebar

@@ -49,7 +49,7 @@ describe('tutorial v3 domain', () => {
   })
 
   it('keeps the guide copy and persistence key tenant-specific', () => {
-    expect(TUTORIAL_COPY.ribbon).toBe('Ambiente de demonstração · os dados da escola não são alterados.')
+    expect(TUTORIAL_COPY.ribbon).toBe('Ambiente de demonstração — os dados da escola não são alterados.')
     expect(getTutorialStorageKey('user_123', 'org_abc')).toBe('cronos:tutorial:v3:user:user_123:org:org_abc')
     expect(getTutorialStorageKey(null, null)).toBeNull()
   })

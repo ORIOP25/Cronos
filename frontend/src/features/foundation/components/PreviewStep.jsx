@@ -1,8 +1,7 @@
-import { CCard, CCardBody, CBadge } from '@coreui/react'
+import { CCard, CCardBody } from '@coreui/react'
 import FeedbackBanner from '../../../components/FeedbackBanner'
+import { DAY_LABELS } from '../../../constants'
 import { buildDailyTimeline } from '../foundationModel'
-
-const DAY_LABELS = ['Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado', 'Domingo']
 
 export function PreviewStep({ values, fieldErrors }) {
   const timeline = buildDailyTimeline(values)
@@ -20,14 +19,9 @@ export function PreviewStep({ values, fieldErrors }) {
         <div className="mb-4"><FeedbackBanner tone="danger">{fieldErrors.preview}</FeedbackBanner></div>
       )}
 
-      <div className="d-flex flex-wrap gap-2 mb-3">
-        <span className="text-muted small align-self-center">Dias ativos:</span>
-        {days.map((day) => (
-          <CBadge key={day} color="primary" className="p-2">
-            {day}
-          </CBadge>
-        ))}
-      </div>
+      <p className="text-muted small mb-3">
+        Dias ativos: <span className="text-dark fw-medium">{days.join(', ')}</span>
+      </p>
 
       <CCard className="border-0 shadow-sm bg-light mb-4">
         <CCardBody>
@@ -46,13 +40,13 @@ export function PreviewStep({ values, fieldErrors }) {
                     <span className="fw-semibold text-dark">
                       {slot.index}.º Tempo Letivo
                     </span>
-                    <span className="font-monospace text-primary fw-medium">
+                    <span className="tabular-nums text-dark fw-medium">
                       {slot.start} — {slot.end}
                     </span>
                   </div>
-                  {slot.index < slots.length && (
+                  {slot.index < slots.length && slot.breakAfter > 0 && (
                     <div className="text-end small text-muted mt-1 pe-2">
-                      {slot.breakAfter > 0 ? `Pausa de ${slot.breakAfter} min` : 'Sem pausa'}
+                      Pausa de {slot.breakAfter} min
                     </div>
                   )}
                 </div>

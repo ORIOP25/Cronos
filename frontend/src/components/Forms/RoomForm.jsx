@@ -247,7 +247,7 @@ const RoomForm = ({ initialData, onSubmit, isLoading, onCancel }) => {
       </CRow>
 
       <CModalFooter className="px-0 mt-4 border-0 pb-0">
-        <CButton color="secondary" variant="outline" onClick={onCancel}>
+        <CButton type="button" color="secondary" variant="outline" onClick={onCancel} disabled={isLoading}>
           Cancelar
         </CButton>
         <CButton color="primary" type="submit" disabled={isLoading || roomTypesLoading || roomTypesUnavailable || createType.isPending || addingType}>

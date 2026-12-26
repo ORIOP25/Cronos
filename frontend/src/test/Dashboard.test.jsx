@@ -127,6 +127,18 @@ describe('Dashboard', () => {
     expect(screen.getByText('Escola Exemplo')).toBeInTheDocument()
   })
 
+  it('uses section headings below the page title without skipping levels', () => {
+    useDashboard().data.class_progress = progress
+    renderWithRouter(<Dashboard />)
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Horas em dívida ao longo do ano' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Progresso curricular' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Disponibilidade' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'A escola em números' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Turmas mais atrasadas' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+  })
+
   it('relies on the shell page padding without adding duplicate outer padding', () => {
     renderWithRouter(<Dashboard />, { initialEntries: ['/dashboard'] })
 
@@ -224,6 +236,7 @@ describe('Dashboard', () => {
     await userEvent.selectOptions(debts.getByLabelText('Turma'), '1')
     expect(debts.getByTestId('debt-trend-latest')).toHaveTextContent(/^2 h$/)
 
+    expect(debts.getByRole('button', { name: 'Ver detalhes' })).toBeInTheDocument()
     await userEvent.click(debts.getByRole('button', { name: /Ver detalhes/ }))
     expect(screen.getByTestId('location-display')).toHaveTextContent('/absences?tab=debts&class_id=1')
   })

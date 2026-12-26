@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import PageHeader from '../components/PageHeader'
-import { CBadge, CButton, CCard, CCardBody, CCardHeader, CSpinner } from '@coreui/react'
+import { CBadge, CButton, CCard, CCardBody, CCardHeader } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
-import { cilArrowLeft, cilArrowRight, cilCalendar } from '@coreui/icons'
+import { cilArrowLeft, cilArrowRight } from '@coreui/icons'
 import WeekGrid from '../components/WeekGrid'
 import LessonLogModal from '../components/LessonLogModal'
 import FeedbackBanner from '../components/FeedbackBanner'
+import StatePanel from '../components/StatePanel'
 import {
   useTeacherScheduleHorizon,
   useWeekSchedule,
@@ -42,14 +44,29 @@ function resolveHorizonErrorMessage(error) {
   return 'Não foi possível carregar o período semanal. Tente novamente em alguns minutos.'
 }
 
+function parseWeekParam(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  return toWeekMonday(value) || null
+}
+
 function MySchedules() {
   const { data: currentMember } = useCurrentMember()
   const teacherId = currentMember?.teacher_id
-  const [selectedWeekStart, setSelectedWeekStart] = useState(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedWeekStart = parseWeekParam(searchParams.get('week'))
   const [limitFeedback, setLimitFeedback] = useState('')
   const [selectedSlot, setSelectedSlot] = useState(null)
   const hasInitializedGenerationRef = useRef(false)
   const generationKeyRef = useRef(HORIZON_NO_ACTIVE_GENERATION_KEY)
+
+  const setSelectedWeekStart = (nextWeek) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous)
+      if (nextWeek) next.set('week', nextWeek)
+      else next.delete('week')
+      return next
+    })
+  }
 
   const effectiveTeacherId = typeof teacherId === 'number' ? teacherId : null
 
@@ -90,7 +107,7 @@ function MySchedules() {
 
   const {
     data: fetchedWeekSlots,
-    isFetching: isLoadingWeek,
+    isLoading: isLoadingWeek,
     error: weekError,
     refetch: refetchWeekSchedule,
   } = useWeekSchedule(null, effectiveTeacherId, weekStart)
@@ -181,12 +198,7 @@ function MySchedules() {
     return (
       <div>
         {pageHeader}
-        <CCard className="border-0 shadow-sm">
-          <CCardBody className="py-4 d-flex align-items-center gap-2 text-muted">
-            <CSpinner size="sm" />
-            A carregar o seu horário semanal...
-          </CCardBody>
-        </CCard>
+        <StatePanel state="loading" title="A carregar o seu horário semanal…" />
       </div>
     )
   }
@@ -217,15 +229,17 @@ function MySchedules() {
       roleEntries={roleEntries}
       rolesLoading={Boolean(rolesLoading)}
       rolesError={Boolean(rolesLoadError)}
+      fitViewport
     />
   )
 
   if (!isLoadingWeek && !rolesLoading && !rolesLoadError && weekSlots.length === 0 && roleEntries.length === 0) {
     weekContent = (
-      <div className="text-center p-5 text-muted">
-        <CIcon icon={cilCalendar} style={{ fontSize: '2rem', opacity: 0.35 }} />
-        <div className="mt-2">Não existem blocos planeados para a semana selecionada.</div>
-      </div>
+      <StatePanel
+        state="empty"
+        compact
+        title="Não existem blocos planeados para a semana selecionada."
+      />
     )
   }
 
@@ -246,23 +260,15 @@ function MySchedules() {
   return (
     <div>
       {pageHeader}
-      <CCard className="border-0 shadow-sm mb-4" role="region" aria-label="Horário semanal">
-        <CCardHeader className="bg-light border-0 d-flex justify-content-between align-items-center flex-wrap gap-3">
+      <CCard className="mb-4" role="region" aria-label="Horário semanal">
+        <CCardHeader className="d-flex justify-content-between align-items-center flex-wrap gap-3">
           <div className="d-flex gap-2 align-items-center flex-wrap">
-          <div className="fw-semibold">Semana: {formatWeekRange(weekStart)}</div>
-          {horizon?.active_generation_id ? (
-            <CBadge color="success" className="px-3 py-2">
-              Horário publicado
-            </CBadge>
-          ) : (
-            <CBadge color="secondary" className="px-3 py-2">
-              Ainda sem horário publicado
-            </CBadge>
-          )}
+            <div className="fw-semibold">Semana: {formatWeekRange(weekStart)}</div>
+            {!horizon?.active_generation_id && (
+              <CBadge color="secondary">Ainda sem horário publicado</CBadge>
+            )}
           </div>
-        </CCardHeader>
-        <CCardBody>
-          <fieldset className="d-flex gap-2 align-items-center justify-content-end flex-wrap mb-3 border-0 p-0" aria-label="Navegar entre semanas">
+          <fieldset className="d-flex gap-2 align-items-center flex-wrap border-0 p-0 m-0" aria-label="Navegar entre semanas">
             <CButton color="secondary" variant="outline" size="sm" onClick={handlePrevWeek}>
               <CIcon icon={cilArrowLeft} className="me-1" />
               Semana anterior
@@ -275,6 +281,8 @@ function MySchedules() {
               <CIcon icon={cilArrowRight} className="ms-1" />
             </CButton>
           </fieldset>
+        </CCardHeader>
+        <CCardBody>
           <div className="small text-muted mb-3">
             Limite de navegação: {minWeekStart ? `de ${formatDate(minWeekStart)} ` : ''}até {formatDate(hardEndDate)}.
           </div>

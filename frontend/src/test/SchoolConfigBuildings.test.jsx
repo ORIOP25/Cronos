@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import apiClient from '../apiClient'
@@ -115,7 +115,7 @@ const mockGet = (routes) => {
   })
 }
 
-const renderSchedules = () => renderWithProviders(<MySchedules />)
+const renderSchedules = () => renderWithRouter(<MySchedules />)
 
 const WEEK_SLOT = {
   id: 'week-lesson-1',
@@ -170,7 +170,7 @@ describe('S12 buildings — one building hides Edifício everywhere', () => {
 
   it('shows only Criar edifício on the config grid and no building param requests', async () => {
     mockGet(schoolConfigRoutes(ONE_BUILDING))
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.getByRole('button', { name: 'Criar edifício' })).toBeInTheDocument()
@@ -276,7 +276,7 @@ describe('S12 buildings — multiple buildings show controls', () => {
 
   it('scopes the config grid, tabs and travel time by building', async () => {
     mockGet(schoolConfigRoutes(THREE_BUILDINGS))
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.getByRole('button', { name: 'Criar edifício' })).toBeInTheDocument()
@@ -329,7 +329,7 @@ describe('S12 buildings — multiple buildings show controls', () => {
         })
         : Promise.resolve({ message: 'Grelha configurada e regenerada com sucesso.' })
     ))
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     fireEvent.change(screen.getByLabelText('Tempo de viagem entre edifícios (minutos)'), { target: { value: '25' } })
@@ -351,7 +351,7 @@ describe('S12 buildings — multiple buildings show controls', () => {
       { id: 3, name: 'Piscina', code: 'PISC', has_own_grid: false, sort_order: 1 },
     ]
     mockGet(schoolConfigRoutes(buildingsWithVenue))
-    renderWithProviders(<SchoolConfig />)
+    renderWithRouter(<SchoolConfig />)
     await openGridTab()
 
     expect(screen.queryByRole('tablist', { name: 'Edifícios' })).not.toBeInTheDocument()
@@ -389,7 +389,7 @@ describe('S12 buildings — multiple buildings show controls', () => {
       },
     })
 
-    renderWithProviders(<SchoolConfig />, { withToaster: true })
+    renderWithRouter(<SchoolConfig />, { withToaster: true })
     await openGridTab()
 
     fireEvent.click(screen.getByRole('button', { name: 'Criar edifício' }))
@@ -422,6 +422,35 @@ describe('S12 buildings — multiple buildings show controls', () => {
 
     await waitFor(() => expect(apiClient.delete).toHaveBeenCalledWith('/buildings/3'))
     expect(await screen.findByText(/não pode ser removido/i)).toBeInTheDocument()
+  })
+
+  it('guards the building form while saving', async () => {
+    let resolveSave
+    mockGet(schoolConfigRoutes(THREE_BUILDINGS))
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/buildings/') return new Promise((resolve) => { resolveSave = resolve })
+      return Promise.resolve({ message: 'Grelha configurada e regenerada com sucesso.' })
+    })
+    renderWithRouter(<SchoolConfig />)
+    await openGridTab()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar edifício' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Nome'), { target: { value: 'Anexo' } })
+    fireEvent.change(within(dialog).getByLabelText('Código'), { target: { value: 'AN' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Criar edifício' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/buildings/', {
+      name: 'Anexo', code: 'AN', has_own_grid: true,
+    }))
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'A guardar…' })).toBeDisabled()
+
+    await act(async () => {
+      resolveSave({ id: 4, name: 'Anexo', code: 'AN', has_own_grid: true, sort_order: 3 })
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
   it('shows the Edifício column and selector in Rooms and sends building_id', async () => {

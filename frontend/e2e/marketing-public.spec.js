@@ -79,10 +79,10 @@ test.describe('public marketing site', () => {
     await expect(page.getByRole('button', { name: 'Abrir menu de navegação' })).toHaveAttribute('aria-expanded', 'false')
   })
 
-  test('contact questionnaire starts with the five-step promise', async ({ page }) => {
+  test('contact questionnaire opens directly on the first question', async ({ page }) => {
     await page.goto('/contacto')
     await expect(page.getByText('5 passos, cerca de 1 minuto')).toBeVisible()
-    await page.getByRole('button', { name: 'Começar' }).click()
+    await expect(page.getByRole('button', { name: 'Começar' })).toHaveCount(0)
     await expect(page.getByText('Qual é o principal desafio da sua escola?')).toBeVisible()
   })
 

@@ -1,77 +1,39 @@
 import { useMemo } from 'react'
-import PageHeader from '../components/PageHeader'
-import FeedbackBanner from '../components/FeedbackBanner'
-import { CBadge, CCard, CCardBody, CSpinner } from '@coreui/react'
+import { CProgress } from '@coreui/react'
 import CIcon from '@coreui/icons-react'
 import { cilBook, cilEducation } from '@coreui/icons'
+import PageHeader from '../components/PageHeader'
+import FeedbackBanner from '../components/FeedbackBanner'
+import StatePanel from '../components/StatePanel'
 import { useCurrentMember } from '../features/members/data'
 import { useTeacherProgress } from '../features/operations/data'
+import { formatGradeLevel } from '../utils/presentation'
 
 function SubjectRow({ subject }) {
-  const isLow = subject.overall_percentage < 50
-  const barColor = isLow ? 'var(--brand-500)' : 'var(--rs-teal)'
+  const clamped = Math.min(Math.max(Number(subject.overall_percentage) || 0, 0), 100)
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '10px 0',
-        borderBottom: '1px solid var(--color-border-default)',
-      }}
-    >
-      <div style={{ flex: 2, minWidth: 0 }}>
-        <div
-          style={{
-            fontSize: 'var(--cronos-text-body)',
-            fontWeight: 600,
-            color: 'var(--brand-950)',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <CIcon icon={cilBook} className="me-1" style={{ opacity: 0.6 }} />
+    <div className="progress-subject-row">
+      <div className="progress-subject-row__info">
+        <div className="fw-semibold text-truncate">
+          <CIcon icon={cilBook} className="me-1 text-muted" aria-hidden="true" />
           {subject.subject_name}
         </div>
-        <div style={{ fontSize: 'var(--cronos-text-small)', color: 'var(--rs-muted)' }}>
+        <div className="small text-muted">
           {subject.completed_hours}h / {subject.total_hours}h
         </div>
       </div>
-      <div style={{ flex: 1 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <div
-            style={{
-              flex: 1,
-              height: 6,
-              borderRadius: 3,
-              background: 'var(--color-bg-surface-strong)',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                width: `${Math.min(subject.overall_percentage, 100)}%`,
-                height: '100%',
-                borderRadius: 3,
-                background: barColor,
-                transition: 'width 0.6s ease',
-              }}
-            />
-          </div>
-          <span
-            style={{
-              fontSize: 'var(--cronos-text-small)',
-              fontWeight: 600,
-              color: isLow ? 'var(--brand-600)' : 'var(--rs-teal)',
-              minWidth: 34,
-              textAlign: 'right',
-            }}
-          >
-            {subject.overall_percentage}%
-          </span>
-        </div>
+      <div className="progress-subject-row__bar">
+        <CProgress
+          value={clamped}
+          color={clamped < 50 ? 'warning' : 'success'}
+          height={6}
+          className="flex-grow-1"
+          aria-label={`Progresso de ${subject.subject_name}`}
+        />
+        <span className="progress-subject-row__pct">
+          {subject.overall_percentage}%
+        </span>
       </div>
     </div>
   )
@@ -91,33 +53,28 @@ function ClassCard({ classData }) {
     <details className="compact-disclosure">
       <summary>
         <div className="d-flex align-items-center gap-2">
-          <CIcon icon={cilEducation} style={{ opacity: 0.7 }} />
+          <CIcon icon={cilEducation} className="text-muted" aria-hidden="true" />
           <div>
-            <div className="fw-semibold" style={{ fontSize: 'var(--cronos-text-body)' }}>
-              {classData.class_name}
-            </div>
-            <div style={{ fontSize: 'var(--cronos-text-small)', color: 'var(--rs-muted)' }}>
-              {classData.course_name || '—'} · {classData.grade_level}º ano
+            <div className="fw-semibold">{classData.class_name}</div>
+            <div className="small text-muted d-flex flex-wrap gap-2">
+              <span>{classData.course_name || '—'}</span>
+              <span>{formatGradeLevel(classData.grade_level)}</span>
             </div>
           </div>
         </div>
-        <div className="d-flex align-items-center gap-2">
-          <CBadge color={avg < 50 ? 'warning' : 'success'} className="px-2 py-1">
-            Média: {avg}%
-          </CBadge>
-        </div>
+        <span className="small fw-semibold text-muted">Média: {avg}%</span>
       </summary>
-        <div className="compact-disclosure__body">
-          {classData.subjects && classData.subjects.length > 0 ? (
-            classData.subjects.map((subject) => (
-              <SubjectRow key={subject.subject_id} subject={subject} />
-            ))
-          ) : (
-            <div className="text-center py-3 text-muted" style={{ fontSize: 'var(--cronos-text-small)' }}>
-              Sem disciplinas atribuídas nesta turma.
-            </div>
-          )}
-        </div>
+      <div className="compact-disclosure__body">
+        {classData.subjects && classData.subjects.length > 0 ? (
+          classData.subjects.map((subject) => (
+            <SubjectRow key={subject.subject_id} subject={subject} />
+          ))
+        ) : (
+          <div className="text-center py-3 small text-muted">
+            Sem disciplinas atribuídas nesta turma.
+          </div>
+        )}
+      </div>
     </details>
   )
 }
@@ -129,64 +86,38 @@ function MyProgress() {
     enabled: Boolean(teacherId),
   })
 
-  if (!teacherId) {
-    return (
-      <div>
-        <FeedbackBanner tone="danger">
-          Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
-        </FeedbackBanner>
-      </div>
-    )
-  }
-
-  if (isLoading) {
-    return (
-      <div>
-        <CCard className="border-0 shadow-sm">
-          <CCardBody className="py-4 d-flex align-items-center gap-2 text-muted">
-            <CSpinner size="sm" />
-            A carregar o seu progresso curricular...
-          </CCardBody>
-        </CCard>
-      </div>
-    )
-  }
-
-  if (isError) {
-    return (
-      <div>
-        <FeedbackBanner tone="danger">
-          {error?.response?.status === 403
-            ? 'Sem permissões para consultar o progresso curricular.'
-            : 'Não foi possível carregar o progresso. Tente novamente em alguns minutos.'}
-        </FeedbackBanner>
-      </div>
-    )
-  }
-
   const classes = progressData || []
+  let content
+  if (!teacherId) {
+    content = (
+      <FeedbackBanner tone="danger">
+        Conta de professor sem perfil associado. Contacte a administração para associar o perfil docente.
+      </FeedbackBanner>
+    )
+  } else if (isLoading) {
+    content = <StatePanel state="loading" title="A carregar o seu progresso curricular…" />
+  } else if (isError) {
+    content = (
+      <FeedbackBanner tone="danger">
+        {error?.response?.status === 403
+          ? 'Sem permissões para consultar o progresso curricular.'
+          : 'Não foi possível carregar o progresso. Tente novamente em alguns minutos.'}
+      </FeedbackBanner>
+    )
+  } else if (classes.length === 0) {
+    content = <StatePanel state="empty" compact title="Não está atribuído a nenhuma turma ou disciplina." />
+  } else {
+    content = (
+      <div className="compact-list">
+        {classes.map((classData) => <ClassCard key={classData.class_id} classData={classData} />)}
+      </div>
+    )
+  }
 
   return (
     <div>
       <PageHeader title="Meu progresso" />
-      <div className="d-flex justify-content-end mb-4">
-        <CBadge color="info" className="px-3 py-2">
-          {classes.length} turma{classes.length === 1 ? '' : 's'}
-        </CBadge>
-      </div>
-
-      {classes.length === 0 ? (
-        <CCard className="border-0 shadow-sm">
-          <CCardBody className="text-center py-5 text-muted">
-            <CIcon icon={cilEducation} style={{ fontSize: '2rem', opacity: 0.35 }} />
-            <div className="mt-2">Não está atribuído a nenhuma turma/disciplina.</div>
-          </CCardBody>
-        </CCard>
-      ) : (
-        <div className="compact-list">
-          {classes.map((classData) => <ClassCard key={classData.class_id} classData={classData} />)}
-        </div>
-      )}
+      {content}
     </div>
   )
 }
