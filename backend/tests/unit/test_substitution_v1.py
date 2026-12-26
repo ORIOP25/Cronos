@@ -8,24 +8,36 @@ import pytest
 
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.role_capacity import TeacherMeeting
-from app.scheduler.domain.rule_primitives import RoomChoice
+from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
+from app.scheduler.domain.school_rules import RuleKind, RuleTarget, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     LessonFact,
     RoomFact,
     SubjectFact,
     SubstituteRoomRequest,
     SubstituteWeekFacts,
+    TeacherFact,
+    WeekGridBlock,
+    common_lesson_minutes,
     exclusion,
     is_activity,
     pick_substitute_room,
+    role_margin,
+    role_meeting_exclusions,
+    school_days,
+    school_rule_exclusions,
     substitute_room_request,
+    teacher_limit_exclusions,
     teacher_week_meetings,
 )
+from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
 
 TZ = "Europe/Lisbon"
 MONDAY = date(2026, 9, 21)  # Monday of ISO week 39
 TUESDAY = MONDAY + timedelta(days=1)
+WEEK = tuple(MONDAY + timedelta(days=offset) for offset in range(5))
 HARD = date(2026, 10, 9)
+TEACHER = 201
 
 
 def _week(**changes) -> SubstituteWeekFacts:
@@ -178,6 +190,163 @@ def test_substitute_room_is_none_when_no_eligible_room_is_free() -> None:
     choice = RoomChoice(0, allowed=frozenset({302}), sentence="Sem sala compatível.")
 
     assert pick_substitute_room(week, request, choice) == (None, "Sem sala compatível.")
+
+
+def _rule(kind, params=None, *, teacher_id=TEACHER, **when) -> SchoolRule:
+    return SchoolRule(
+        kind=kind,
+        targets=(RuleTarget(TargetKind.TEACHER, teacher_id),),
+        target_count=1,
+        params=params or {},
+        **when,
+    )
+
+
+def _school_effects(week: SubstituteWeekFacts, lesson: LessonFact):
+    return translate_rules(
+        week.school_rules,
+        RuleScope(
+            timezone_name=week.timezone_name,
+            dates=(lesson.school_date,),
+            assignments=(LessonScope(0, TEACHER, 101, (10,)),),
+            building_on=lambda class_id, day: None,
+            has_buildings=week.has_buildings,
+        ),
+    )
+
+
+def _teacher_limit_school_rules(
+    week: SubstituteWeekFacts, lesson: LessonFact
+) -> SchoolRuleSet | None:
+    rules = [
+        rule
+        for rule in week.school_rules
+        if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
+    ]
+    return translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=week.timezone_name,
+            dates=school_days(week),
+            assignments=(),
+            building_on=lambda class_id, day: None,
+            has_buildings=False,
+            lesson_minutes=common_lesson_minutes(week, lesson),
+        ),
+    ).school_rules
+
+
+def _role_margin_school_rules(week: SubstituteWeekFacts, teacher_id: int) -> SchoolRuleSet | None:
+    rules = [rule for rule in week.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
+    return translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=week.timezone_name,
+            dates=tuple(week.monday + timedelta(days=offset) for offset in range(5)),
+            assignments=(LessonScope(0, teacher_id, None, ()),),
+            building_on=lambda class_id, day: None,
+            has_buildings=week.has_buildings,
+        ),
+    ).school_rules
+
+
+def test_f5_r15_a_protected_role_slot_excludes_the_hour() -> None:
+    week = _week(slot_templates_by_teacher={TEACHER: ((1, MONDAY.weekday(), time(9), time(10)),)})
+    teacher = TeacherFact(TEACHER, False, None)
+    excluded = role_meeting_exclusions(
+        week,
+        teacher,
+        _lesson(MONDAY, time(9), time(10)),
+        swapped_days={},
+        unavailable=(),
+        school_rules=None,
+    )
+    later = role_meeting_exclusions(
+        week,
+        teacher,
+        _lesson(MONDAY, time(10), time(11)),
+        swapped_days={},
+        unavailable=(),
+        school_rules=None,
+    )
+
+    assert [(row["code"], row["message"]) for row in excluded] == [
+        ("role", "O professor tem um cargo protegido neste horário.")
+    ]
+    assert later == []
+
+
+def test_f5_r16_a_rule_with_dates_excludes_only_its_date() -> None:
+    holiday = TUESDAY
+    after = holiday + timedelta(days=1)
+    week = _week(
+        school_rules=(
+            _rule(RuleKind.UNAVAILABLE, dates=(holiday,), start_time=time(9), end_time=time(10)),
+        )
+    )
+    results = []
+    for day in (holiday, after):
+        lesson = _lesson(day, time(9), time(10))
+        effects = _school_effects(week, lesson)
+        exclusions = school_rule_exclusions(
+            week, lesson, school_rules=effects.school_rules, unavailable=effects.unavailable
+        )
+        results.append([(row["code"], row["message"]) for row in exclusions])
+
+    assert results == [
+        [("school_rule", "Uma regra da escola não permite esta substituição neste horário.")],
+        [],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("taught", "expected"),
+    [
+        pytest.param(
+            120,
+            [
+                (
+                    "school_rule",
+                    "Uma regra da escola limita as horas ou os dias de aulas deste professor.",
+                )
+            ],
+            id="at-maximum",
+        ),
+        pytest.param(60, [], id="one-lesson-below"),
+    ],
+)
+def test_f5_r17_a_teacher_at_the_weekly_maximum_is_excluded(taught, expected) -> None:
+    week = _week(
+        school_rules=(_rule(RuleKind.TEACHER_HOURS, {"max_minutes": 120}),),
+        grid_by_day={
+            day: (WeekGridBlock(day.weekday() + 1, None, day.weekday(), 540, 600),) for day in WEEK
+        },
+        teaching_by_teacher={TEACHER: (((10,), MONDAY, taught, time(9)),)},
+    )
+    lesson = _lesson(TUESDAY, time(9), time(10))
+
+    exclusions = teacher_limit_exclusions(
+        week,
+        TeacherFact(TEACHER, False, None),
+        lesson,
+        (10,),
+        school_rules=_teacher_limit_school_rules(week, lesson),
+    )
+
+    assert [(row["code"], row["message"]) for row in exclusions] == expected
+
+
+def test_role_margin_uses_the_rule_margin_or_the_school_default() -> None:
+    default = _week(margin_percent=50)
+    ruled = _week(
+        margin_percent=50,
+        school_rules=(_rule(RuleKind.ROLE_MARGIN, {"margin_percent": 100}),),
+    )
+
+    assert role_margin(default, TEACHER, school_rules=None) == 50
+    assert (
+        role_margin(ruled, TEACHER, school_rules=_role_margin_school_rules(ruled, TEACHER)) == 100
+    )
 
 
 def test_marked_cell_uses_the_swapped_day_and_its_timeslot() -> None:

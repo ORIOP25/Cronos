@@ -9,11 +9,10 @@ the subject actually taught, and reversal revises the debt and revokes the log.
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from fractions import Fraction
 from functools import partial
 from zoneinfo import ZoneInfo
 
@@ -53,17 +52,10 @@ from app.scheduler.domain.projection import (
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
-    ProtectedRoleSlot,
     TeacherRole,
     iso_week_of,
-    non_yielding_minutes,
-    period_forbidden,
-    union_minutes,
 )
-from app.scheduler.domain.role_capacity import (
-    available_minutes as role_available_minutes,
-)
-from app.scheduler.domain.rule_primitives import RoomChoice
+from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
 from app.scheduler.domain.substitution import (
     GroupLessonFact,
@@ -72,14 +64,18 @@ from app.scheduler.domain.substitution import (
     SubjectFact,
     SubstituteRoomRequest,
     SubstituteWeekFacts,
+    TeacherFact,
     WeekGridBlock,
+    common_lesson_minutes,
     exclusion,
     is_activity,
     pick_substitute_room,
+    role_meeting_exclusions,
+    school_days,
+    school_rule_exclusions,
     substitute_room_request,
-    teacher_week_meetings,
+    teacher_limit_exclusions,
 )
-from app.scheduler.domain.teacher_limits import TeacherWeeks
 from app.scheduler.domain.travel import teacher_day_lunch_complies, travel_violation_for_placements
 from app.scheduler.infrastructure.group_lessons import read_group_lessons
 from app.scheduler.infrastructure.models import (
@@ -2070,99 +2066,28 @@ async def _substitute_week_context(
     )
 
 
-def _school_rule_exclusions(
-    week_context: SubstituteWeekFacts,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    subject_id: int,
-    class_ids: Sequence[int],
-    zone: ZoneInfo,
-) -> list[dict]:
-    """A school rule forbids this teacher or this subject at the time of the lesson."""
-    # A class-only unavailability is about the lesson itself, not about who gives it.
-    effects = _rule_effects(
-        week_context,
-        (
-            rule
-            for rule in week_context.school_rules
-            if rule.kind is not RuleKind.UNAVAILABLE or rule.ids(TargetKind.TEACHER)
-        ),
-        LessonScope(0, teacher.id, subject_id, tuple(class_ids)),
-        (lesson.school_date,),
-    )
-    period = normalize_period(
-        lesson.school_date, *local_times(lesson, zone), week_context.timezone_name
-    )
-    blocked = effects.school_rules is not None and effects.school_rules.blocks(0, period)
-    if not blocked and not any(row.overlaps(period) for row in effects.unavailable):
-        return []
-    return [
-        exclusion(
-            "school_rule",
-            "Uma regra da escola não permite esta substituição neste horário.",
-            "availability",
-        )
-    ]
-
-
-def _teacher_limit_exclusions(
-    week_context: SubstituteWeekFacts,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    class_ids: Sequence[int],
-) -> list[dict]:
-    """The lesson must not take the teacher above the week's hours or days (W11)."""
+def _teacher_limit_school_rules(
+    week: SubstituteWeekFacts, lesson: LessonFact
+) -> SchoolRuleSet | None:
+    """The translated teacher hours and days limits of the week (W11)."""
     rules = [
         rule
-        for rule in week_context.school_rules
+        for rule in week.school_rules
         if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
     ]
     if not rules:
-        return []
-    school_days = tuple(
-        day
-        for day, blocks in week_context.grid_by_day.items()
-        if blocks
-        and day.weekday() < 5
-        and day not in week_context.blocked_dates
-        and week_context.week_start <= day <= week_context.week_end
-    )
-    minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
-    # Proportional values round to the school's common lesson length, as the snapshot does.
-    lengths = Counter(
-        block.end_minute - block.start_minute
-        for blocks in week_context.grid_by_day.values()
-        for block in blocks
-    )
-    start = lesson.starts_at.astimezone(ZoneInfo(week_context.timezone_name)).time()
-    effects = translate_rules(
+        return None
+    return translate_rules(
         rules,
         RuleScope(
-            timezone_name=week_context.timezone_name,
-            dates=school_days,
+            timezone_name=week.timezone_name,
+            dates=school_days(week),
             assignments=(),
             building_on=lambda class_id, day: None,
             has_buildings=False,
-            lesson_minutes=lengths.most_common(1)[0][0] if lengths else minutes,
+            lesson_minutes=common_lesson_minutes(week, lesson),
         ),
-    )
-    weeks = TeacherWeeks.of(effects.school_rules)
-    if weeks is None:
-        return []
-    for classes, day, taught, begins in week_context.teaching_by_teacher.get(teacher.id, ()):
-        # The block of this very lesson: confirming it again adds nothing.
-        if (day, begins) == (lesson.school_date, start) and set(classes) & set(class_ids):
-            continue
-        weeks.add(teacher.id, classes, day, taught)
-    if weeks.refusing(teacher.id, tuple(class_ids), lesson.school_date, minutes) is None:
-        return []
-    return [
-        exclusion(
-            "school_rule",
-            "Uma regra da escola limita as horas ou os dias de aulas deste professor.",
-            "availability",
-        )
-    ]
+    ).school_rules
 
 
 async def _published_lessons_before(
@@ -2382,173 +2307,6 @@ async def _subject_rule_exclusions(
                     )
                 ]
     return []
-
-
-def _role_margin(week_context: SubstituteWeekFacts, teacher_id: int) -> int | Fraction:
-    """The margin of the teacher's roles this week, as the snapshot computes it."""
-    rules = [rule for rule in week_context.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
-    if not rules:
-        return week_context.margin_percent
-    effects = _rule_effects(
-        week_context,
-        rules,
-        LessonScope(0, teacher_id, None, ()),
-        tuple(week_context.monday + timedelta(days=offset) for offset in range(5)),
-    )
-    if effects.school_rules is None:
-        return week_context.margin_percent
-    return effects.school_rules.margin_percent(
-        teacher_id, week_context.iso_year, week_context.iso_week, week_context.margin_percent
-    )
-
-
-def _role_meeting_exclusions(
-    week_context: SubstituteWeekFacts,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    zone: ZoneInfo,
-) -> list[dict]:
-    """Exclude a candidate over a protected role slot, a meeting or the weekly cap (W22)."""
-    local_start, local_end = local_times(lesson, zone)
-    lesson_period = normalize_period(
-        lesson.school_date, local_start, local_end, week_context.timezone_name
-    )
-    role_rows = week_context.role_rows_by_teacher.get(teacher.id, ())
-    slot_templates = week_context.slot_templates_by_teacher.get(teacher.id, ())
-    slots = tuple(
-        ProtectedRoleSlot(
-            teacher_id=teacher.id,
-            weekday=weekday,
-            start_local=start_time,
-            end_local=end_time,
-            week=week,
-            alternation_start=teacher.availability_alternation_start,
-        )
-        for week, weekday, start_time, end_time in slot_templates
-    )
-    meetings = teacher_week_meetings(week_context, teacher.id)
-    exclusions: list[dict] = []
-    if any(meeting.overlaps(lesson_period) for meeting in meetings):
-        exclusions.append(
-            exclusion(
-                "meeting",
-                "O professor participa numa reunião neste horário.",
-                "availability",
-            )
-        )
-    role_blocked = False
-    if period_forbidden(teacher.id, lesson_period, slots=slots):
-        role_blocked = True
-        exclusions.append(
-            exclusion(
-                "role",
-                "O professor tem um cargo protegido neste horário.",
-                "availability",
-            )
-        )
-    if not role_rows or role_blocked:
-        return exclusions
-    reserved = non_yielding_minutes(
-        teacher.id,
-        role_rows,
-        meetings,
-        week_context.iso_year,
-        week_context.iso_week,
-        weeks_per_year=week_context.weeks_per_year,
-        margin_percent=_role_margin(week_context, teacher.id),
-    )
-    if reserved is None:
-        return exclusions
-    grid_by_weekday: dict[int, tuple[tuple[int, int, int | None], ...]] = {}
-    for offset in range(7):
-        day = week_context.monday + timedelta(days=offset)
-        grid_by_weekday[day.weekday()] = tuple(
-            (block.start_minute, block.end_minute, block.building_id)
-            for block in week_context.grid_by_day.get(day, ())
-        )
-    availability_marks = week_context.availability_by_teacher.get(teacher.id, frozenset())
-    lunch_preferences = week_context.lunch_preferences_by_teacher.get(teacher.id, {})
-    forbidden_by_day: dict[date, tuple[tuple[int, int, int | None], ...]] = {}
-    effects = _rule_effects(
-        week_context,
-        week_context.school_rules,
-        LessonScope(0, teacher.id, None, ()),
-        tuple(week_context.monday + timedelta(days=offset) for offset in range(7)),
-    )
-    for offset in range(7):
-        day = week_context.monday + timedelta(days=offset)
-        week = alternation_week(day, teacher.availability_alternation_start)
-        blocks = week_context.grid_by_day.get(day, ())
-        intervals: list[tuple[int, int, int | None]] = []
-        if teacher.availability_submitted:
-            for block in blocks:
-                mark_day, timeslot_id = week_context.marked_cell(
-                    effects.swapped_days, teacher.id, day, block.timeslot_id, block.building_id
-                )
-                mark_week = alternation_week(mark_day, teacher.availability_alternation_start)
-                if (mark_week, timeslot_id) not in availability_marks:
-                    intervals.append((block.start_minute, block.end_minute, block.building_id))
-        if week_context.lunch_minimum is not None:
-            lunch_start = lunch_preferences.get((day.weekday(), week))
-            if lunch_start is not None:
-                start_minutes = lunch_start.hour * 60 + lunch_start.minute
-                if start_minutes + week_context.lunch_minimum <= 24 * 60:
-                    intervals.append(
-                        (start_minutes, start_minutes + week_context.lunch_minimum, None)
-                    )
-        intervals.extend(
-            (slot.interval[0], slot.interval[1], None) for slot in slots if slot.applies_on(day)
-        )
-        intervals.extend(
-            (meeting.interval[0], meeting.interval[1], None)
-            for meeting in meetings
-            if meeting.school_date == day
-        )
-        intervals.extend(
-            (
-                row.period.start_local.hour * 60 + row.period.start_local.minute,
-                row.period.end_local.hour * 60 + row.period.end_local.minute,
-                None,
-            )
-            for row in effects.unavailable
-            if row.period.school_date == day
-        )
-        forbidden_by_day[day] = tuple(intervals)
-    available = role_available_minutes(
-        week_context.iso_year,
-        week_context.iso_week,
-        grid_intervals_by_weekday=grid_by_weekday,
-        blocked_dates=week_context.blocked_dates,
-        origin=week_context.week_start,
-        hard_end_date=week_context.week_end,
-        forbidden_intervals=lambda day: forbidden_by_day.get(day, ()),
-    )
-    cap = max(0, available - reserved)
-    intervals_by_day: dict[date, list[tuple[int, int]]] = defaultdict(list)
-    for day, start_minute, end_minute in week_context.published_intervals_by_teacher.get(
-        teacher.id, ()
-    ):
-        intervals_by_day[day].append((start_minute, end_minute))
-    for day, start_minute, end_minute in week_context.block_intervals_by_teacher.get(
-        teacher.id, ()
-    ):
-        intervals_by_day[day].append((start_minute, end_minute))
-    intervals_by_day[lesson.school_date].append(
-        (
-            local_start.hour * 60 + local_start.minute,
-            local_end.hour * 60 + local_end.minute,
-        )
-    )
-    spent = sum(union_minutes(rows) for rows in intervals_by_day.values())
-    if spent > cap:
-        exclusions.append(
-            exclusion(
-                "role",
-                "As horas de aulas semanais do professor excedem a capacidade reservada para cargos.",
-                "availability",
-            )
-        )
-    return exclusions
 
 
 @dataclass(frozen=True)
@@ -2850,6 +2608,9 @@ async def _substitute_exclusions(
             [exclusion("teacher_unknown", "O docente não pertence a esta organização.", "teacher")],
             None,
         )
+    teacher_fact = TeacherFact(
+        teacher.id, teacher.availability_submitted, teacher.availability_alternation_start
+    )
     class_ids = week_context.joint_member_class_ids or (item["class_id"],)
     if len(class_ids) == 1:
         assignment = await db.scalar(
@@ -2907,10 +2668,34 @@ async def _substitute_exclusions(
             db, organization_id, teacher, lesson, item, zone, week_context
         )
     )
-    exclusions.extend(
-        _school_rule_exclusions(week_context, teacher, lesson, subject_id, class_ids, zone)
+    # A class-only unavailability is about the lesson itself, not about who gives it.
+    school_effects = _rule_effects(
+        week_context,
+        (
+            rule
+            for rule in week_context.school_rules
+            if rule.kind is not RuleKind.UNAVAILABLE or rule.ids(TargetKind.TEACHER)
+        ),
+        LessonScope(0, teacher_fact.id, subject_id, tuple(class_ids)),
+        (lesson_fact.school_date,),
     )
-    exclusions.extend(_teacher_limit_exclusions(week_context, teacher, lesson, class_ids))
+    exclusions.extend(
+        school_rule_exclusions(
+            week_context,
+            lesson_fact,
+            school_rules=school_effects.school_rules,
+            unavailable=school_effects.unavailable,
+        )
+    )
+    exclusions.extend(
+        teacher_limit_exclusions(
+            week_context,
+            teacher_fact,
+            lesson_fact,
+            class_ids,
+            school_rules=_teacher_limit_school_rules(week_context, lesson_fact),
+        )
+    )
     exclusions.extend(
         await _subject_rule_exclusions(
             db,
@@ -2922,7 +2707,33 @@ async def _substitute_exclusions(
             candidate_assignments,
         )
     )
-    exclusions.extend(_role_meeting_exclusions(week_context, teacher, lesson, zone))
+    margin_rules = [rule for rule in week_context.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
+    margin_effects = (
+        _rule_effects(
+            week_context,
+            margin_rules,
+            LessonScope(0, teacher_fact.id, None, ()),
+            tuple(week_context.monday + timedelta(days=offset) for offset in range(5)),
+        )
+        if margin_rules
+        else None
+    )
+    role_effects = _rule_effects(
+        week_context,
+        week_context.school_rules,
+        LessonScope(0, teacher_fact.id, None, ()),
+        tuple(week_context.monday + timedelta(days=offset) for offset in range(7)),
+    )
+    exclusions.extend(
+        role_meeting_exclusions(
+            week_context,
+            teacher_fact,
+            lesson_fact,
+            swapped_days=role_effects.swapped_days,
+            unavailable=role_effects.unavailable,
+            school_rules=margin_effects.school_rules if margin_effects is not None else None,
+        )
+    )
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import date, time, timedelta
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -41,11 +40,14 @@ from app.scheduler.domain.serialization import (
     snapshot_to_dict,
 )
 from app.scheduler.domain.substitution import (
+    LessonFact,
     SubstituteWeekFacts,
+    TeacherFact,
     WeekGridBlock,
+    role_meeting_exclusions,
 )
 from app.scheduler.domain.teacher_presence import PresenceLesson, teacher_day_complies
-from app.scheduler.infrastructure.occurrences import _role_meeting_exclusions
+from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
 
 TZ = "Europe/Lisbon"
 ORIGIN = date(2026, 9, 21)  # Monday
@@ -940,12 +942,24 @@ def test_substitute_capacity_counts_an_unavailable_rule_in_every_building() -> N
         },
     )
     hour = _period(tuesday, time(8, 30), time(9, 30))
+    effects = translate_rules(
+        week.school_rules,
+        RuleScope(
+            timezone_name=week.timezone_name,
+            dates=tuple(week.monday + timedelta(days=offset) for offset in range(7)),
+            assignments=(LessonScope(0, 201, None, ()),),
+            building_on=lambda class_id, day: None,
+            has_buildings=week.has_buildings,
+        ),
+    )
 
-    exclusions = _role_meeting_exclusions(
+    exclusions = role_meeting_exclusions(
         week,
-        SimpleNamespace(id=201, availability_alternation_start=None, availability_submitted=False),
-        SimpleNamespace(school_date=tuesday, starts_at=hour.start_utc, ends_at=hour.end_utc),
-        ZoneInfo(TZ),
+        TeacherFact(201, False, None),
+        LessonFact(tuesday, hour.start_utc, hour.end_utc, time(8, 30), time(9, 30), 301),
+        swapped_days=effects.swapped_days,
+        unavailable=effects.unavailable,
+        school_rules=None,
     )
 
     assert [row["code"] for row in exclusions] == ["role"]
