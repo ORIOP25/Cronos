@@ -368,4 +368,38 @@ describe('Occurrences active tab ownership', () => {
     expect(alert).toHaveClass('feedback-banner--danger')
     expect(alert).toHaveTextContent(/Atualize os dados e tente novamente/)
   })
+
+  it('clears the page-level error banner when switching between Histórico and Decisões Pendentes', async () => {
+    hooks.occurrences.mockReturnValue({
+      data: {
+        items: [{
+          id: 55,
+          date: '2026-10-12',
+          status: 'GAP',
+          operational_state: 'DECIDED_GAP',
+          decided_at: '2026-10-12T12:00:00Z',
+          class_name: '10.º A',
+          subject_name: 'Programação',
+          version: 3,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+    hooks.cancel.mockImplementation((_vars, options) => {
+      options.onError({ response: { status: 409, data: { detail: 'Ocorrência desatualizada.' } } })
+    })
+
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=historical'] })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reverter' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reverter', exact: true }))
+    expect(await screen.findByRole('alert')).toHaveClass('feedback-banner--danger')
+
+    fireEvent.click(screen.getByRole('tab', { name: /decisões pendentes/i }))
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
 })

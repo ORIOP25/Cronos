@@ -84,7 +84,7 @@ function ClassCard({ classData }) {
     const totalHours = subjects.reduce((sum, s) => sum + (Number(s.total_hours) || 0), 0)
     if (totalHours <= 0) return 0
     const completedHours = subjects.reduce((sum, s) => sum + (Number(s.completed_hours) || 0), 0)
-    return Math.round((completedHours / totalHours) * 100)
+    return Math.min(100, Math.round((completedHours / totalHours) * 100))
   }, [classData.subjects])
 
   return (

@@ -32,6 +32,7 @@ Other client responses stay in context.
 | Review schedule proposal | Constructive priorities were not followed | `priorities_followed: false` | Warning in the proposal: "Não foi possível seguir as prioridades definidas pela escola nesta proposta. Experimente baixar alguns critérios e gerar outra proposta." | `DraftPanel` | Lower some priorities and generate another proposal |
 | Save availability | Success | — | Toast, 4 s | `MyAvailability` | — |
 | Save availability | Transient failure | Network, 429, 5xx | Toast, 6 s | `MyAvailability` | Draft stays, retry |
+| Save availability | Non-transient client failure | 400, 403, 404 | Inline `FeedbackBanner` above the grid | `MyAvailability` | Draft stays, fix or refresh |
 | Save availability | Context changed before the response | — | No feedback | `useAttemptScope` guard | Retry in the new context |
 | Save class availability | Success | — | Toast, 4 s | `ClassAvailabilityModal` | — |
 | Save class availability | Transient failure | Network, 429, 5xx | Toast, 6 s | `ClassAvailabilityModal` | Draft stays, retry |
@@ -101,6 +102,7 @@ Other client responses stay in context.
 | Decide or revert an occurrence | Success | — | Toast, 4 s | `Occurrences` | — |
 | Decide or revert an occurrence | Transient failure | Network, 429, 5xx | Toast, 6 s | `Occurrences` | Retry |
 | Decide an occurrence | Server conflict | 409 | Banner in the modal | `Occurrences` | Refresh the data |
+| Revert row or decide inline joint class | Non-transient failure (modal closed) | 400, 403, 404, 409 | Page-level `FeedbackBanner` scoped to the active tab | `Occurrences` | Refresh the data and retry |
 | Request generation | Accepted | — | Toast, 4 s | `Schedules` | Follow the panel |
 | Preview the pending proposal in the week grid | Preview on | — | Info banner above the week grid: "Está a ver a proposta pendente. Nada muda no horário publicado até a aprovar." | `Schedules` | Choose "Horário publicado" or decide the proposal |
 | Show a proposal's home-room misses | Metric reported | — | Metrics row: "{N} aula fora da sala da turma" for 1, otherwise "{N} aulas fora da sala da turma" | `DraftPanel` | — |

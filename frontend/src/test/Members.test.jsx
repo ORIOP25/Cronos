@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach } from 'vitest'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithRouter } from './testUtils'
 import Members from '../pages/Members'
 
@@ -411,9 +412,23 @@ describe('Members empty-state colSpan, SPA import navigation, and PT-PT label', 
   })
 
   it('navigates to CSV import via SPA router instead of a full-page link', () => {
-    renderWithRouter(<Members />)
+    function ImportsDestination() {
+      const location = useLocation()
+      return <div data-testid="imports-destination">{`${location.pathname}${location.search}`}</div>
+    }
+
+    renderWithRouter(
+      <Routes>
+        <Route path="/members" element={<Members />} />
+        <Route path="/imports" element={<ImportsDestination />} />
+      </Routes>,
+      { initialEntries: ['/members'] },
+    )
+
     const importBtn = screen.getByRole('button', { name: 'Importar CSV' })
     expect(importBtn.tagName).toBe('BUTTON')
+    fireEvent.click(importBtn)
+    expect(screen.getByTestId('imports-destination')).toHaveTextContent('/imports?resource=teachers')
   })
 
   it('uses the accented PT-PT label "Com acesso à plataforma" in the member form', async () => {

@@ -674,7 +674,8 @@ const OccurrencesPanel = ({
   filtersValid = true,
 }) => {
   const [editingOccurrence, setEditingOccurrence] = useState(null)
-  const [saveErrorMessage, setSaveErrorMessage] = useState('')
+  const [saveError, setSaveError] = useState(null)
+  const saveErrorMessage = saveError?.mode === mode ? saveError.message : ''
   const focusedOccurrenceIdRef = useRef(null)
   const [revertingId, setRevertingId] = useState(null)
   const [revertConfirmation, setRevertConfirmation] = useState(null)
@@ -724,7 +725,7 @@ const OccurrencesPanel = ({
     if (!stillExists) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setEditingOccurrence(null)
-      setSaveErrorMessage('')
+      setSaveError(null)
     }
   }, [editingOccurrence, occurrences])
 
@@ -750,14 +751,14 @@ const OccurrencesPanel = ({
 
   const closeEditModal = () => {
     setEditingOccurrence(null)
-    setSaveErrorMessage('')
+    setSaveError(null)
   }
 
   const openEditModal = (occurrence) => {
     if (!canDecide) return
     if (getOperationalState(occurrence) === 'REVOKED') return
     setEditingOccurrence(occurrence)
-    setSaveErrorMessage('')
+    setSaveError(null)
   }
 
   const handleRevert = (occurrence) => {
@@ -769,7 +770,7 @@ const OccurrencesPanel = ({
     if (!revertConfirmation || !canRevert) return
     const occurrence = revertConfirmation
     const hasSubstituteLog = occurrence.status === 'SUBSTITUTED'
-    setSaveErrorMessage('')
+    setSaveError(null)
     setRevertingId(occurrence.id)
     cancelMutation.mutate({
       id: occurrence.id,
@@ -787,14 +788,14 @@ const OccurrencesPanel = ({
         setRevertConfirmation(null)
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
 
   const handleSave = (payload) => {
     if (!canDecide) return
-    setSaveErrorMessage('')
+    setSaveError(null)
     updateMutation.mutate(payload, attemptScope.guard({
       onSuccess: () => {
         closeEditModal()
@@ -803,14 +804,14 @@ const OccurrencesPanel = ({
       onError: (error) => {
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
 
   const decideClass = (occurrence, classItem, status) => {
     if (!canDecide) return
-    setSaveErrorMessage('')
+    setSaveError(null)
     // The backend group operation takes the version of the clicked line. Send
     // the target class's own row id with its own version. The card representative
     // is only a safe fallback when the class entry has no own id (tutorial/mocks),
@@ -826,7 +827,7 @@ const OccurrencesPanel = ({
       onError: (error) => {
         const message = buildUpdateErrorMessage(error)
         if (isApiErrorTransient(error)) toast.error(message)
-        else setSaveErrorMessage(message)
+        else setSaveError({ mode, message })
       },
     }))
   }
