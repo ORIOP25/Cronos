@@ -38,6 +38,7 @@ UNIT_PATHS: tuple[str, ...] = (
     "tests/unit/test_scheduler_candidate_contracts.py",
     "tests/unit/test_scheduler_school_rules_v1.py",
     "tests/unit/test_scheduler_day_swap_v1.py",
+    "tests/unit/test_substitution_v1.py",
     "tests/unit/test_scheduler_class_hours_validation_v1.py",
     "tests/unit/test_scheduler_blocks_v1.py",
     "tests/unit/test_scheduler_subject_rules_v1.py",
@@ -79,6 +80,7 @@ DB_PATHS: tuple[str, ...] = (
     "tests/integration/transactional/test_scheduler_state_service.py",
     "tests/integration/committed/test_scheduler_tenant_isolation.py",
     "tests/integration/committed/test_scheduler_v1_occurrences.py",
+    "tests/integration/committed/test_substitute_facts.py",
     "tests/integration/committed/test_privacy_maintenance.py",
     "tests/integration/committed/test_privacy_administrative_erasure.py",
 )
@@ -108,6 +110,7 @@ CRITICAL_SOURCES: tuple[str, ...] = (
     "app/scheduler/domain/demand.py",
     "app/scheduler/domain/lesson_time.py",
     "app/scheduler/domain/projection.py",
+    "app/scheduler/domain/substitution.py",
     "app/scheduler/infrastructure/task_dispatcher.py",
     "app/services/privacy_maintenance_service.py",
     "app/services/session_bootstrap_service.py",

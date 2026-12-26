@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
-from types import SimpleNamespace
 
 import pytest
 
@@ -42,9 +41,16 @@ from app.scheduler.domain.school_rules import (
     rule_conflicts,
     rule_sentence,
 )
+from app.scheduler.domain.substitution import (
+    LessonFact,
+    SubstituteWeekFacts,
+    TeacherFact,
+    WeekGridBlock,
+    teacher_limit_exclusions,
+)
 from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.infrastructure.constructive import construct_schedule
-from app.scheduler.infrastructure.occurrences import _teacher_limit_exclusions
+from app.scheduler.infrastructure.occurrences import _teacher_limit_school_rules
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_class_hours_construction_v1 import (
@@ -482,21 +488,46 @@ def test_the_hours_already_had_break_the_week_limit_and_survive_serialization() 
 def test_the_substitute_rounds_with_the_common_lesson_length_of_the_school() -> None:
     """250 minutes over 4 of 5 days is 200: 180 in 60-minute lessons, 240 in 120-minute ones."""
     days = [MONDAY + timedelta(days=offset) for offset in range(4)]
-    context = SimpleNamespace(
-        school_rules=(_rule(RuleKind.TEACHER_HOURS, {"max_minutes": 250, "proportional": True}),),
-        grid_by_day={day: [SimpleNamespace(start_minute=540, end_minute=600)] for day in days},
-        blocked_dates=frozenset(),
+    rule = _rule(RuleKind.TEACHER_HOURS, {"max_minutes": 250, "proportional": True})
+    context = SubstituteWeekFacts(
+        monday=MONDAY,
+        sunday=MONDAY + timedelta(days=6),
+        iso_year=MONDAY.isocalendar().year,
+        iso_week=MONDAY.isocalendar().week,
+        timezone_name="Europe/Lisbon",
         week_start=MONDAY,
         week_end=MONDAY + timedelta(days=6),
-        timezone_name="Europe/Lisbon",
+        weeks_per_year=1,
+        margin_percent=0,
+        lunch_minimum=None,
+        grid_by_day={
+            day: (WeekGridBlock(day.weekday() + 1, None, day.weekday(), 540, 600),) for day in days
+        },
+        blocked_dates=frozenset(),
+        meetings=(),
+        role_rows_by_teacher={},
+        slot_templates_by_teacher={},
+        availability_by_teacher={},
+        lunch_preferences_by_teacher={},
+        published_intervals_by_teacher={},
+        block_intervals_by_teacher={},
+        school_rules=(rule,),
+        has_buildings=False,
+        class_building_ids={},
+        class_building_days=(),
+        timeslot_keys={},
+        timeslot_by_key={},
         teaching_by_teacher={SHARED: (((1,), MONDAY, 120, time(9)),)},
     )
     starts = datetime.combine(days[1], time(9), tzinfo=UTC)
-    lesson = SimpleNamespace(
-        school_date=days[1], starts_at=starts, ends_at=starts + timedelta(minutes=120)
+    lesson = LessonFact(days[1], starts, starts + timedelta(minutes=120), time(10), time(12), 301)
+    exclusions = teacher_limit_exclusions(
+        context,
+        TeacherFact(SHARED, False, None),
+        lesson,
+        [1],
+        school_rules=_teacher_limit_school_rules(context, lesson),
     )
-
-    exclusions = _teacher_limit_exclusions(context, SimpleNamespace(id=SHARED), lesson, [1])
 
     assert [row["code"] for row in exclusions] == ["school_rule"]
 

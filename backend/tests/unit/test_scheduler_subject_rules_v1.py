@@ -1251,10 +1251,8 @@ async def test_a_limit_leaves_the_replaced_lesson_out_but_counts_another_lesson(
     assignment = SimpleNamespace(id=1, class_id=10)
     teacher = SimpleNamespace(id=5)
 
-    async def excluded(intervals):
-        return await _subject_rule_exclusions(
-            None,
-            1,
+    def excluded(intervals):
+        return _subject_rule_exclusions(
             week(intervals),
             teacher,
             lesson,
@@ -1262,9 +1260,9 @@ async def test_a_limit_leaves_the_replaced_lesson_out_but_counts_another_lesson(
             (assignment,),
         )
 
-    assert await excluded([("replaced", 540, 600)]) == []
-    assert await excluded([("replaced", 540, 600), ("replaced", 540, 600)]) == []
-    conflict = await excluded([("replaced", 540, 600), ("other", 540, 600)])
+    assert excluded([("replaced", 540, 600)]) == []
+    assert excluded([("replaced", 540, 600), ("replaced", 540, 600)]) == []
+    conflict = excluded([("replaced", 540, 600), ("other", 540, 600)])
     assert [row["code"] for row in conflict] == ["school_rule"]
 
 

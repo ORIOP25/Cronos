@@ -385,10 +385,10 @@ async def test_occurrence_requirements_ignore_a_retired_module(db_session):
     await _select(db_session, seed, [module_b.id])
     await db_session.commit()
 
-    modules = await occurrences_v1._requirements(
-        db_session, seed.organization.id, seed.assignment.id
+    planning, _ = await occurrences_v1.load_planning_requirements(
+        db_session, seed.organization.id, [seed.assignment.id]
     )
-    assert [module.module_id for module in modules] == [module_b.id]
+    assert [module.module_id for module in planning[seed.assignment.id]] == [module_b.id]
 
 
 async def test_year_reset_settlement_does_not_credit_a_retired_module(db_session):

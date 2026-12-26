@@ -9,30 +9,21 @@ the subject actually taught, and reversal revises the debt and revokes the log.
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from fractions import Fraction
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
-from app.scheduler.domain.availability_marks import AvailabilityMark, alternation_week, mark_at
-from app.scheduler.domain.calendar import (
-    INTERNSHIP_FLOW_EVENT_TYPE,
-    event_dates,
-    normalize_period,
-)
-from app.scheduler.domain.candidate import (
-    ClassBuildingDayRule,
-    LunchRule,
-    building_of_class_on,
-)
+from app.scheduler.domain.availability_marks import alternation_week
+from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import building_of_class_on
 from app.scheduler.domain.debt import (
     DebtOrigin,
     debt_to_annul_for_retired_modules,
@@ -44,33 +35,33 @@ from app.scheduler.domain.demand import (
     frontier_credit,
     remaining_minutes,
 )
-from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
-from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.lesson_time import execution_allowed
-from app.scheduler.domain.projection import (
-    FutureLesson,
-    ModuleRequirement,
-    project_module_slices,
-)
-from app.scheduler.domain.role_capacity import (
-    DEFAULT_ROLE_MARGIN_PERCENT,
-    DEFAULT_ROLE_WEEKS_PER_YEAR,
-    ProtectedRoleSlot,
-    TeacherMeeting,
-    TeacherRole,
-    iso_week_of,
-    non_yielding_minutes,
-    period_forbidden,
-    union_minutes,
-)
-from app.scheduler.domain.role_capacity import (
-    available_minutes as role_available_minutes,
-)
-from app.scheduler.domain.room_eligibility import assess_room_eligibility
+from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
+from app.scheduler.domain.rule_primitives import RoomChoice, SchoolRuleSet
 from app.scheduler.domain.school_rules import RuleKind, SchoolRule, TargetKind
-from app.scheduler.domain.teacher_limits import TeacherWeeks
-from app.scheduler.domain.travel import teacher_day_lunch_complies, travel_violation_for_placements
-from app.scheduler.infrastructure.group_lessons import StoredGroupLesson, read_group_lessons
+from app.scheduler.domain.substitution import (
+    LessonFact,
+    SubjectFact,
+    SubstituteRoomRequest,
+    SubstituteWeekFacts,
+    TeacherFact,
+    availability_exclusions,
+    class_grid_building,
+    common_lesson_minutes,
+    exclusion,
+    is_activity,
+    joint_residual_minutes,
+    lesson_module_ids,
+    next_residual_is_joint,
+    pick_substitute_room,
+    role_meeting_exclusions,
+    school_days,
+    school_rule_exclusions,
+    subject_rule_exclusions,
+    substitute_room_request,
+    teacher_limit_exclusions,
+    travel_exclusions,
+)
 from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
     CurricularAssignment,
@@ -88,7 +79,6 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.operations import (
     LESSON_OCCURRENCE_ORIGIN,
     SUBSTITUTION_LIKE,
-    class_grid_building_id,
     class_grid_timeslot_ids,
     grid_timeslot_ids,
     lesson_context,
@@ -115,15 +105,14 @@ from app.scheduler.infrastructure.rule_translation import (
     LessonScope,
     RuleEffects,
     RuleScope,
-    SwappedDays,
-    load_school_rules,
-    load_target_directory,
     translate_rules,
 )
-from app.scheduler.infrastructure.snapshot import (
-    lesson_not_taught,
-    load_class_building_days,
-    load_shared_room_ids,
+from app.scheduler.infrastructure.substitute_facts import (
+    LessonFacts,
+    load_class_candidates,
+    load_earlier_lessons,
+    load_lesson_facts,
+    load_school_facts,
 )
 
 OCCURRENCE_NOT_FOUND = "Ocorrência não encontrada"
@@ -191,6 +180,7 @@ async def _log_rows(
     class_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    occurrence_id: int | None = None,
 ):
     year, version, _ = context
     query = (
@@ -272,6 +262,8 @@ async def _log_rows(
             SchedulerLessonLogV1.id,
         )
     )
+    if occurrence_id is not None:
+        query = query.where(SchedulerLessonLogV1.id == occurrence_id)
     if class_id is not None:
         query = query.where(CurricularAssignment.class_id == class_id)
     if date_from is not None:
@@ -549,12 +541,19 @@ async def _items(
     class_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    occurrence_id: int | None = None,
     now_utc: datetime | None = None,
 ) -> list[dict]:
     _, _, zone = context
     moment = now_utc or datetime.now(UTC)
     rows = await _log_rows(
-        db, organization_id, context, class_id=class_id, date_from=date_from, date_to=date_to
+        db,
+        organization_id,
+        context,
+        class_id=class_id,
+        date_from=date_from,
+        date_to=date_to,
+        occurrence_id=occurrence_id,
     )
     if not rows:
         return []
@@ -792,10 +791,10 @@ async def _find_item(
     context = await _active_context(db, organization_id)
     if context is None:
         return None
-    items = await _items(db, organization_id, context, now_utc=now_utc)
-    match = next((item for item in items if item["id"] == occurrence_id), None)
-    if match is None:
+    items = await _items(db, organization_id, context, occurrence_id=occurrence_id, now_utc=now_utc)
+    if not items:
         return None
+    match = items[0]
     match.pop("_group_key", None)
     return match, context[0], context[1]
 
@@ -1010,187 +1009,74 @@ async def _year_id_for_assignment(
     return year_id
 
 
-async def _requirements(
-    db: AsyncSession, organization_id: int, assignment_id: int
-) -> tuple[ModuleRequirement, ...]:
-    planning, _ = await load_planning_requirements(db, organization_id, [assignment_id])
-    return planning.get(assignment_id, ())
-
-
-def _substitution_exclusion(code: str, message: str, setup: str) -> dict:
-    return {"code": code, "message": message, "setup": setup}
-
-
-_ROOM_RULE_KINDS = frozenset(
-    {
-        RuleKind.ROOM_REQUIRED,
-        RuleKind.ROOM_PREFERRED,
-        RuleKind.ROOM_RESERVED,
-        RuleKind.ROOM_FORBIDDEN,
-        RuleKind.ROOM_EXCEPTION,
-    }
-)
-
-
-def _is_activity(
-    lesson: SchedulerLessonV1,
-    class_ids: Sequence[int],
-    week_context: _SubstituteWeekContext,
-) -> bool:
-    """A lesson outside the class building that is no ordinary lesson of its room (S20).
-
-    Its room is not of the type of the planned subject, or it is the room of a place that
-    another published lesson uses at the same time.
-    """
-    if not week_context.has_buildings:
-        return False
-    room = next((row for row in week_context.rooms if row.id == lesson.room_id), None)
-    homes = {
-        building_of_class_on(
-            week_context.class_building_days,
-            week_context.class_building_ids,
-            class_id,
-            lesson.school_date,
-        )
-        for class_id in class_ids
-    }
-    if room is None or room.building_id is None or None in homes or room.building_id in homes:
-        return False
-    return room.room_type_id != week_context.planned_room_type_id or (
-        room.id in week_context.shared_room_ids & week_context.occupied_rooms
-    )
-
-
-def _substitute_room(
-    item: Mapping,
-    lesson: SchedulerLessonV1,
-    subject: models.Subject,
-    class_ids: Sequence[int],
+def _room_choice(
+    week: SubstituteWeekFacts,
+    request: SubstituteRoomRequest,
     teacher_id: int,
-    week_context: _SubstituteWeekContext,
-    *,
-    member_log_ids: Sequence[int],
-) -> tuple[int | None, str]:
-    """The room the substitute lesson may use on its date, or None and the rule sentence."""
-    # An activity stays where it is, whatever the room type (S20).
-    if _is_activity(lesson, class_ids, week_context):
-        return lesson.room_id, ""
-    original = next((room for room in week_context.rooms if room.id == lesson.room_id), None)
-    home_ids = {
-        week_context.class_home_rooms[class_id]
-        for class_id in class_ids
-        if class_id in week_context.class_home_rooms
-    }
-    subject_is_normal = subject.room_type_id in week_context.normal_room_types
-    original_fits = original is not None and (
-        original.room_type_id == subject.room_type_id
-        or (subject_is_normal and original.id in home_ids)
+) -> RoomChoice | None:
+    """The room rules translated for the rooms the request must judge."""
+    ruled_rooms = frozenset(
+        request.eligible | ({request.lesson.room_id} if request.original_fits else frozenset())
     )
-    if not week_context.room_rules and not subject.requires_computers:
-        # No room rule and no computers: keep the old room judgment unchanged (F4-R42).
-        if original is None:
-            return lesson.room_id, ""
-        if original.room_type_id == subject.room_type_id or (
-            subject_is_normal and original.id in home_ids
-        ):
-            return lesson.room_id, ""
-        return None, ""
-    if any(class_id not in week_context.class_sizes for class_id in class_ids):
-        return lesson.room_id, ""
-    active_rooms = tuple(room for room in week_context.rooms if not room.archived)
-    eligibility = assess_room_eligibility(
-        [(room.id, room.room_type_id, room.capacity) for room in active_rooms],
-        required_room_type=subject.room_type_id,
-        required_capacity=sum(week_context.class_sizes[class_id] for class_id in class_ids),
-        home_room_ids=[
-            week_context.class_home_rooms[class_id]
-            for class_id in class_ids
-            if class_id in week_context.class_home_rooms
-        ],
-        subject_is_normal=subject_is_normal,
-    )
-    eligible = eligibility.eligible_room_ids
-    ruled_rooms = frozenset(eligible | ({original.id} if original_fits else frozenset()))
     scope = RuleScope(
-        timezone_name=week_context.timezone_name,
-        dates=(lesson.school_date,),
+        timezone_name=week.timezone_name,
+        dates=(request.lesson.school_date,),
         assignments=(
             LessonScope(
                 0,
                 teacher_id,
-                subject.id,
-                tuple(class_ids),
+                request.subject.id,
+                request.class_ids,
                 ruled_rooms,
             ),
         ),
         building_on=partial(
             building_of_class_on,
-            week_context.class_building_days,
-            week_context.class_building_ids,
+            week.class_building_days,
+            week.class_building_ids,
         ),
-        has_buildings=week_context.has_buildings,
-        names=dict(week_context.rule_names),
-        class_sizes=week_context.class_sizes,
-        class_courses=week_context.class_courses,
-        technological_subjects=frozenset({subject.id} if subject.is_technological else ()),
-        computer_subjects=frozenset({subject.id} if subject.requires_computers else ()),
-        room_capacities={room.id: room.capacity for room in active_rooms},
-        room_computers={room.id: room.computers for room in active_rooms},
-        room_courses=week_context.room_courses,
-    )
-    translated = translate_rules(week_context.room_rules, scope).school_rules
-    choice = translated.rooms_on(0, lesson.school_date) if translated is not None else None
-    sentence = choice.sentence if choice is not None else ""
-    buildings = {
-        building_of_class_on(
-            week_context.class_building_days,
-            week_context.class_building_ids,
-            class_id,
-            lesson.school_date,
-        )
-        for class_id in class_ids
-    }
-    known = {building for building in buildings if building is not None}
-    if len(known) > 1:
-        return None, sentence
-    if week_context.has_buildings and None not in buildings and known:
-        room_buildings = {
-            room.id: room.building_id for room in active_rooms if room.building_id is not None
-        }
-        if room_buildings:
-            building_id = next(iter(known))
-            eligible = frozenset(
-                room_id for room_id in eligible if room_buildings.get(room_id) == building_id
-            )
-    allowed = eligible
-    if choice is not None and choice.allowed is not None:
-        allowed = allowed & choice.allowed
-    excluded_logs = set(member_log_ids)
-    excluded_logs.add(item["id"])
-    occupied = set(week_context.occupied_rooms)
-    occupied.update(
-        room_id
-        for timeslot_id, room_id, source_log_id in week_context.lesson_blocks
-        if timeslot_id == item["timeslot_id"]
-        and (source_log_id is None or source_log_id not in excluded_logs)
-    )
-    if (
-        original_fits
-        and (choice is None or choice.allowed is None or lesson.room_id in choice.allowed)
-        and lesson.room_id not in occupied
-    ):
-        return lesson.room_id, ""
-    free = [room_id for room_id in allowed if room_id not in occupied]
-    if not free:
-        return None, sentence
-    chosen = min(
-        free,
-        key=lambda room_id: (
-            room_choice_rank(week_context.class_home_rooms, class_ids, room_id, choice),
-            room_id,
+        has_buildings=week.has_buildings,
+        names=dict(week.rule_names),
+        class_sizes=week.class_sizes,
+        class_courses=week.class_courses,
+        technological_subjects=frozenset(
+            {request.subject.id} if request.subject.is_technological else ()
         ),
+        computer_subjects=frozenset(
+            {request.subject.id} if request.subject.requires_computers else ()
+        ),
+        room_capacities={room.id: room.capacity for room in request.active_rooms},
+        room_computers={room.id: room.computers for room in request.active_rooms},
+        room_courses=week.room_courses,
     )
-    return chosen, ""
+    translated = translate_rules(week.room_rules, scope).school_rules
+    return translated.rooms_on(0, request.lesson.school_date) if translated is not None else None
+
+
+def _substitute_room(
+    item: Mapping,
+    lesson: LessonFact,
+    subject: SubjectFact,
+    class_ids: Sequence[int],
+    teacher_id: int,
+    week_context: SubstituteWeekFacts,
+    *,
+    member_log_ids: Sequence[int],
+) -> tuple[int | None, str]:
+    """The room the substitute lesson may use on its date, or None and the rule sentence."""
+    decided = substitute_room_request(
+        week_context,
+        item["id"],
+        item["timeslot_id"],
+        lesson,
+        subject,
+        class_ids,
+        member_log_ids=member_log_ids,
+    )
+    if not isinstance(decided, SubstituteRoomRequest):
+        return decided
+    choice = _room_choice(week_context, decided, teacher_id)
+    return pick_substitute_room(week_context, decided, choice)
 
 
 async def _class_ids_for_item(
@@ -1211,1287 +1097,77 @@ async def _class_ids_for_item(
     return class_ids or (item["class_id"],)
 
 
-async def _link_class_rows(
-    db: AsyncSession, organization_id: int, subject_id: int, class_ids: Sequence[int]
-) -> list:
-    rows = await db.execute(
-        select(models.ClassSubjectLink.id, models.ClassSubjectLink.class_id)
-        .join(
-            models.Class,
-            and_(
-                models.Class.organization_id == organization_id,
-                models.Class.id == models.ClassSubjectLink.class_id,
+def _rule_effects(
+    week: SubstituteWeekFacts,
+    rules: Iterable[SchoolRule],
+    lesson: LessonScope,
+    dates: tuple[date, ...],
+) -> RuleEffects:
+    """The school rules applied to one hypothetical lesson, as the snapshot does."""
+    return translate_rules(
+        rules,
+        RuleScope(
+            timezone_name=week.timezone_name,
+            dates=dates,
+            assignments=(lesson,),
+            building_on=partial(
+                building_of_class_on, week.class_building_days, week.class_building_ids
             ),
-        )
-        .where(
-            models.ClassSubjectLink.organization_id == organization_id,
-            models.ClassSubjectLink.subject_id == subject_id,
-            models.ClassSubjectLink.class_id.in_(sorted(set(class_ids))),
-            models.ClassSubjectLink.grade_level == models.Class.grade_level,
-        )
-    )
-    return rows.all()
-
-
-async def _joint_group_modules(db: AsyncSession, organization_id: int, group_id: int) -> set[int]:
-    rows = await db.scalars(
-        select(models.joint_lesson_group_module.c.module_id).where(
-            models.joint_lesson_group_module.c.organization_id == organization_id,
-            models.joint_lesson_group_module.c.group_id == group_id,
-        )
-    )
-    return set(rows.all())
-
-
-async def _joint_group_for_classes(
-    db: AsyncSession, organization_id: int, subject_id: int, class_ids: Sequence[int]
-) -> int | None:
-    """A joint group of the subject with exactly these member classes (J14)."""
-    link_rows = await _link_class_rows(db, organization_id, subject_id, class_ids)
-    link_class = {row.id: row.class_id for row in link_rows}
-    if not link_class:
-        return None
-    member_rows = (
-        await db.execute(
-            select(
-                models.joint_lesson_group_member.c.group_id,
-                models.joint_lesson_group_member.c.class_subject_link_id,
-            ).where(
-                models.joint_lesson_group_member.c.organization_id == organization_id,
-                models.joint_lesson_group_member.c.class_subject_link_id.in_(list(link_class)),
-            )
-        )
-    ).all()
-    groups: dict[int, set[int]] = defaultdict(set)
-    for group_id, link_id in member_rows:
-        groups[group_id].add(link_class[link_id])
-    target = set(class_ids)
-    for group_id, classes in groups.items():
-        if classes != target:
-            continue
-        group = await db.get(models.JointLessonGroup, group_id)
-        if (
-            group is not None
-            and group.organization_id == organization_id
-            and group.subject_id == subject_id
-        ):
-            return group_id
-    return None
-
-
-async def _joint_group_containing_class(
-    db: AsyncSession, organization_id: int, subject_id: int, class_id: int
-) -> int | None:
-    """A joint group of the subject that contains this class (J15)."""
-    link_rows = await _link_class_rows(db, organization_id, subject_id, (class_id,))
-    link_class = {row.id: row.class_id for row in link_rows}
-    if not link_class:
-        return None
-    member_rows = (
-        await db.execute(
-            select(models.joint_lesson_group_member.c.group_id).where(
-                models.joint_lesson_group_member.c.organization_id == organization_id,
-                models.joint_lesson_group_member.c.class_subject_link_id.in_(list(link_class)),
-            )
-        )
-    ).all()
-    for (group_id,) in member_rows:
-        group = await db.get(models.JointLessonGroup, group_id)
-        if (
-            group is not None
-            and group.organization_id == organization_id
-            and group.subject_id == subject_id
-        ):
-            return group_id
-    return None
-
-
-async def _next_residual_is_joint(
-    db: AsyncSession,
-    organization_id: int,
-    year_id: int,
-    subject_id: int,
-    class_id: int,
-    teacher_id: int,
-    joint_module_ids: set[int],
-) -> bool:
-    """True when the next module with missing minutes of this teacher in the class is joint.
-
-    A class subject has one assignment per teacher, and a substitute takes the
-    minutes of its own assignment only.
-    """
-    assignment = await db.scalar(
-        select(CurricularAssignment).where(
-            CurricularAssignment.organization_id == organization_id,
-            CurricularAssignment.school_year_id == year_id,
-            CurricularAssignment.class_id == class_id,
-            CurricularAssignment.subject_id == subject_id,
-            CurricularAssignment.teacher_id == teacher_id,
-        )
-    )
-    if assignment is None:
-        return False
-    planning, executed = await load_planning_requirements(db, organization_id, [assignment.id])
-    modules = planning.get(assignment.id, ())
-    completed = executed.get(assignment.id, {})
-    target = next(
-        (
-            module.module_id
-            for module in modules
-            if completed.get(module.module_id, 0) < module.required_minutes
+            has_buildings=week.has_buildings,
         ),
-        None,
-    )
-    return target is not None and target in joint_module_ids
-
-
-async def _joint_residual_minutes(
-    db: AsyncSession,
-    organization_id: int,
-    year_id: int,
-    subject_id: int,
-    class_ids: Sequence[int],
-    teacher_id: int,
-    joint_module_ids: set[int],
-) -> int:
-    """Joint residual of the group: requirement minus the joint progress (J14).
-
-    Only the assignments of the substitute teacher count, one per member class.
-    """
-    assignments = (
-        await db.scalars(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year_id,
-                CurricularAssignment.class_id.in_(sorted(set(class_ids))),
-                CurricularAssignment.subject_id == subject_id,
-                CurricularAssignment.teacher_id == teacher_id,
-            )
-        )
-    ).all()
-    if not assignments:
-        return 0
-    planning, executed = await load_planning_requirements(
-        db, organization_id, [assignment.id for assignment in assignments]
-    )
-    required: dict[int, int] = {}
-    for assignment in assignments:
-        for module in planning.get(assignment.id, ()):
-            if module.module_id in joint_module_ids:
-                required.setdefault(module.module_id, module.required_minutes)
-    progress = {
-        module_id: max(
-            (executed.get(assignment.id, {}).get(module_id, 0) for assignment in assignments),
-            default=0,
-        )
-        for module_id in joint_module_ids
-    }
-    return sum(
-        max(0, required.get(module_id, 0) - progress.get(module_id, 0))
-        for module_id in joint_module_ids
     )
 
 
-async def _availability_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    item: Mapping,
-    zone: ZoneInfo,
-    week_context: _SubstituteWeekContext,
-) -> list[dict]:
-    """A submitted teacher is excluded on a blank cell or over their own lunch (W06, W08).
-
-    Adicionais and Cargos do not exclude, and a teacher who did not submit is free.
-    """
-    week = alternation_week(lesson.school_date, teacher.availability_alternation_start)
-    swapped_days = week_context.rule_effects(
-        week_context.school_rules,
-        LessonScope(0, teacher.id, None, ()),
-        (lesson.school_date,),
-    ).swapped_days
-    building_id = next(
-        (
-            block.building_id
-            for block in week_context.grid_by_day.get(lesson.school_date, ())
-            if block.timeslot_id == item["timeslot_id"]
-        ),
-        None,
-    )
-    mark_day, mark_timeslot_id = week_context.marked_cell(
-        swapped_days, teacher.id, lesson.school_date, item["timeslot_id"], building_id
-    )
-    score = await db.scalar(
-        select(models.Availability.score).where(
-            models.Availability.organization_id == organization_id,
-            models.Availability.teacher_id == teacher.id,
-            models.Availability.timeslot_id == mark_timeslot_id,
-            models.Availability.week
-            == alternation_week(mark_day, teacher.availability_alternation_start),
-        )
-    )
-    exclusions: list[dict] = []
-    if mark_at(teacher.availability_submitted, score) is AvailabilityMark.BLANK:
-        exclusions.append(
-            _substitution_exclusion(
-                "unavailable",
-                "O professor deixou este bloco em branco na sua disponibilidade.",
-                "availability",
-            )
-        )
-    lunch_start = await db.scalar(
-        select(models.TeacherLunchPreference.start_time).where(
-            models.TeacherLunchPreference.organization_id == organization_id,
-            models.TeacherLunchPreference.teacher_id == teacher.id,
-            models.TeacherLunchPreference.weekday == lesson.school_date.weekday(),
-            models.TeacherLunchPreference.week == week,
-        )
-    )
-    minimum = await _school_lunch_minimum(db, organization_id)
-    if lunch_start is not None and minimum is not None:
-        local_start, local_end = local_times(lesson, zone)
-        begin = lunch_start.hour * 60 + lunch_start.minute
-        if (
-            local_start.hour * 60 + local_start.minute < begin + minimum
-            and begin < local_end.hour * 60 + local_end.minute
-        ):
-            exclusions.append(
-                _substitution_exclusion(
-                    "teacher_lunch",
-                    "A aula sobrepõe-se ao almoço escolhido pelo professor.",
-                    "availability",
-                )
-            )
-    return exclusions
-
-
-async def _school_lunch_minimum(db: AsyncSession, organization_id: int) -> int | None:
-    """The school lunch rule's minimum, or None when the rule is off."""
-    row = (
-        await db.execute(
-            select(
-                models.OrganizationGridSettings.lunch_window_start,
-                models.OrganizationGridSettings.lunch_window_end,
-                models.OrganizationGridSettings.lunch_min_duration_minutes,
-            ).where(models.OrganizationGridSettings.organization_id == organization_id)
-        )
-    ).first()
-    if row is None or any(value is None for value in row):
-        return None
-    return row.lunch_min_duration_minutes
-
-
-async def _week_blocked_dates(
-    db: AsyncSession,
-    organization_id: int,
-    year: models.SchedulerSchoolYear,
-    monday: date,
-    sunday: date,
-) -> frozenset[date]:
-    events = (
-        await db.scalars(
-            select(models.SchoolCalendarEvent).where(
-                models.SchoolCalendarEvent.organization_id == organization_id,
-                models.SchoolCalendarEvent.end_date >= monday,
-                models.SchoolCalendarEvent.start_date <= sunday,
-                models.SchoolCalendarEvent.applies_to_school_year(year.start_date.year),
-            )
-        )
-    ).all()
-    blocked: set[date] = set()
-    for event in events:
-        if str(getattr(event.event_type, "value", event.event_type)) == (
-            INTERNSHIP_FLOW_EVENT_TYPE
-        ):
-            continue
-        blocked.update(
-            day
-            for day in event_dates({"start_date": event.start_date, "end_date": event.end_date})
-            if monday <= day <= sunday
-        )
-    return frozenset(blocked)
-
-
-@dataclass(frozen=True)
-class _WeekGridBlock:
-    timeslot_id: int
-    building_id: int | None
-    day_of_week: int
-    start_minute: int
-    end_minute: int
-
-
-@dataclass(frozen=True)
-class _RoomFact:
-    id: int
-    room_type_id: int
-    capacity: int
-    computers: int
-    building_id: int | None
-    archived: bool
-
-
-@dataclass(frozen=True)
-class _SubstituteWeekContext:
-    """Week-level data loaded once for every candidate of one substitute lookup."""
-
-    monday: date
-    sunday: date
-    iso_year: int
-    iso_week: int
-    timezone_name: str
-    week_start: date
-    week_end: date
-    weeks_per_year: int
-    margin_percent: int
-    lunch_minimum: int | None
-    grid_by_day: Mapping[date, tuple[_WeekGridBlock, ...]]
-    blocked_dates: frozenset[date]
-    meetings: tuple[tuple[date, time, time, int | None, str, frozenset[int]], ...]
-    role_rows_by_teacher: Mapping[int, tuple[TeacherRole, ...]]
-    slot_templates_by_teacher: Mapping[int, tuple[tuple[int, int, time, time], ...]]
-    availability_by_teacher: Mapping[int, frozenset[tuple[int, int]]]
-    lunch_preferences_by_teacher: Mapping[int, Mapping[tuple[int, int], time]]
-    published_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
-    block_intervals_by_teacher: Mapping[int, tuple[tuple[date, int, int], ...]]
-    school_rules: tuple[SchoolRule, ...]
-    has_buildings: bool
-    class_building_ids: Mapping[int, int]
-    class_building_days: tuple[ClassBuildingDayRule, ...]
-    # id -> (grid version, start, end), and (grid version, weekday, start, end) -> id.
-    timeslot_keys: Mapping[int, tuple[int | None, time, time]]
-    timeslot_by_key: Mapping[tuple[int | None, int, time, time], int]
-    # teacher -> (class ids, date, minutes, local start) of each lesson of the week (W11).
-    teaching_by_teacher: Mapping[int, tuple[tuple[tuple[int, ...], date, int, time], ...]] = field(
-        default_factory=dict
-    )
-    # Candidate-independent room facts loaded once per request (S14b).
-    rooms: tuple[_RoomFact, ...] = ()
-    room_courses: Mapping[int, frozenset[int]] = field(default_factory=dict)
-    class_sizes: Mapping[int, int] = field(default_factory=dict)
-    class_courses: Mapping[int, int] = field(default_factory=dict)
-    class_home_rooms: Mapping[int, int] = field(default_factory=dict)
-    normal_room_types: frozenset[int] = frozenset()
-    room_rules: tuple[SchoolRule, ...] = ()
-    rule_names: Mapping[tuple[TargetKind, int], str] = field(default_factory=dict)
-    occupied_rooms: frozenset[int] = frozenset()
-    group_lessons: tuple[StoredGroupLesson, ...] = ()
-    shared_room_ids: frozenset[int] = frozenset()
-    # The room type of the subject that the published lesson was planned for.
-    planned_room_type_id: int | None = None
-    lesson_blocks: tuple[tuple[int, int, int | None], ...] = ()
-    joint_member_log_ids: tuple[int, ...] = ()
-    joint_member_class_ids: tuple[int, ...] = ()
-    # (subject, date) -> (stable key, local start minute, local end minute) of its lessons.
-    subject_intervals_by_day: Mapping[tuple[int, date], tuple[tuple[str | None, int, int], ...]] = (
-        field(default_factory=dict)
-    )
-    version_id: int = 0
-
-    def rule_effects(
-        self, rules: Iterable[SchoolRule], lesson: LessonScope, dates: tuple[date, ...]
-    ) -> RuleEffects:
-        """The school rules applied to one hypothetical lesson, as the snapshot does."""
-        return translate_rules(
-            rules,
-            RuleScope(
-                timezone_name=self.timezone_name,
-                dates=dates,
-                assignments=(lesson,),
-                building_on=partial(
-                    building_of_class_on, self.class_building_days, self.class_building_ids
-                ),
-                has_buildings=self.has_buildings,
-            ),
-        )
-
-    def marked_cell(
-        self,
-        swapped_days: SwappedDays,
-        teacher_id: int,
-        day: date,
-        timeslot_id: int,
-        building_id: int | None,
-    ) -> tuple[date, int | None]:
-        """Date and timeslot whose availability mark counts for ``timeslot_id`` on ``day``."""
-        source = swapped_days.get(
-            (teacher_id, day, building_id), swapped_days.get((teacher_id, day, None))
-        )
-        if source is None:
-            return day, timeslot_id
-        key = self.timeslot_keys.get(timeslot_id)
-        if key is None:
-            return source, None
-        grid_version_id, start, end = key
-        return source, self.timeslot_by_key.get((grid_version_id, source.weekday(), start, end))
-
-
-async def _substitute_week_context(
-    db: AsyncSession,
-    organization_id: int,
-    context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
-    lesson: SchedulerLessonV1,
-) -> _SubstituteWeekContext:
-    year, version, zone = context
-    iso_year, iso_week = iso_week_of(lesson.school_date)
-    monday = date.fromisocalendar(iso_year, iso_week, 1)
-    sunday = monday + timedelta(days=6)
-    buildings = (
-        await db.scalars(
-            select(models.SchoolBuilding)
-            .where(models.SchoolBuilding.organization_id == organization_id)
-            .order_by(models.SchoolBuilding.sort_order, models.SchoolBuilding.id)
-        )
-    ).all()
-    grid_versions = (
-        await db.scalars(
-            select(models.GridVersion)
-            .where(models.GridVersion.organization_id == organization_id)
-            .order_by(models.GridVersion.effective_date, models.GridVersion.id)
-        )
-    ).all()
-    timeslots = (
-        await db.scalars(
-            select(models.Timeslot)
-            .where(models.Timeslot.organization_id == organization_id)
-            .order_by(models.Timeslot.day_of_week, models.Timeslot.start_time, models.Timeslot.id)
-        )
-    ).all()
-    settings = await db.scalar(
-        select(models.OrganizationGridSettings).where(
-            models.OrganizationGridSettings.organization_id == organization_id
-        )
-    )
-    weeks_per_year = (
-        DEFAULT_ROLE_WEEKS_PER_YEAR if settings is None else settings.role_weeks_per_year
-    )
-    margin_percent = (
-        DEFAULT_ROLE_MARGIN_PERCENT if settings is None else settings.role_margin_percent
-    )
-    lunch_minimum = (
-        settings.lunch_min_duration_minutes
-        if settings is not None
-        and settings.lunch_window_start is not None
-        and settings.lunch_window_end is not None
-        and settings.lunch_min_duration_minutes is not None
-        else None
-    )
-    slots_by_version: dict[int, list[models.Timeslot]] = defaultdict(list)
-    for slot in timeslots:
-        if slot.grid_version_id is not None:
-            slots_by_version[slot.grid_version_id].append(slot)
-    legacy_slots = [slot for slot in timeslots if slot.grid_version_id is None]
-    references_by_building: dict[int, list[GridVersionRef]] = defaultdict(list)
-    version_by_id = {row.id: row for row in grid_versions}
-    for row in grid_versions:
-        if row.building_id is not None:
-            references_by_building[row.building_id].append(
-                GridVersionRef(
-                    id=row.id,
-                    effective_date=row.effective_date,
-                    state=row.state.value,
-                )
-            )
-
-    def active_version(building_id: int, day: date) -> models.GridVersion | None:
-        selected_id = select_effective_grid_version(
-            references_by_building.get(building_id, ()), day
-        )
-        return version_by_id.get(selected_id) if selected_id is not None else None
-
-    def blocks_for_day(day: date) -> tuple[_WeekGridBlock, ...]:
-        chosen: list[tuple[models.Timeslot, int | None]] = []
-        if len(buildings) <= 1:
-            building = buildings[0] if buildings else None
-            version_row = active_version(building.id, day) if building is not None else None
-            version_slots = (
-                slots_by_version.get(version_row.id, []) if version_row is not None else []
-            )
-            for slot in version_slots or legacy_slots:
-                chosen.append((slot, None))
-        else:
-            for index, building in enumerate(buildings):
-                if not building.has_own_grid:
-                    continue
-                version_row = active_version(building.id, day)
-                version_slots = (
-                    slots_by_version.get(version_row.id, []) if version_row is not None else []
-                )
-                if not version_slots and index == 0:
-                    version_slots = legacy_slots
-                chosen.extend((slot, building.id) for slot in version_slots)
-        return tuple(
-            _WeekGridBlock(
-                timeslot_id=slot.id,
-                building_id=building_id,
-                day_of_week=slot.day_of_week,
-                start_minute=slot.start_time.hour * 60 + slot.start_time.minute,
-                end_minute=slot.end_time.hour * 60 + slot.end_time.minute,
-            )
-            for slot, building_id in chosen
-            if slot.day_of_week == day.weekday()
-        )
-
-    grid_by_day = {
-        monday + timedelta(days=offset): blocks_for_day(monday + timedelta(days=offset))
-        for offset in range(7)
-    }
-    blocked_dates = await _week_blocked_dates(db, organization_id, year, monday, sunday)
-    meeting_rows = (
-        await db.scalars(
-            select(models.SchoolMeeting)
-            .where(
-                models.SchoolMeeting.organization_id == organization_id,
-                models.SchoolMeeting.date >= monday,
-                models.SchoolMeeting.date <= sunday,
-            )
-            .order_by(
-                models.SchoolMeeting.date,
-                models.SchoolMeeting.start_time,
-                models.SchoolMeeting.id,
-            )
-        )
-    ).all()
-    listed_by_meeting: dict[int, set[int]] = defaultdict(set)
-    if meeting_rows:
-        attendee_rows = (
-            await db.execute(
-                select(
-                    models.SchoolMeetingTeacher.meeting_id,
-                    models.SchoolMeetingTeacher.teacher_id,
-                ).where(
-                    models.SchoolMeetingTeacher.organization_id == organization_id,
-                    models.SchoolMeetingTeacher.meeting_id.in_([row.id for row in meeting_rows]),
-                )
-            )
-        ).all()
-        for meeting_id, teacher_id in attendee_rows:
-            listed_by_meeting[meeting_id].add(teacher_id)
-    meetings = tuple(
-        (
-            row.date,
-            row.start_time,
-            row.end_time,
-            row.role_type_id,
-            row.participant_mode,
-            frozenset(listed_by_meeting.get(row.id, set())),
-        )
-        for row in meeting_rows
-    )
-    role_rows = (
-        await db.scalars(
-            select(models.TeacherRole)
-            .where(models.TeacherRole.organization_id == organization_id)
-            .order_by(models.TeacherRole.id)
-        )
-    ).all()
-    role_rows_by_teacher: dict[int, list[TeacherRole]] = defaultdict(list)
-    for row in role_rows:
-        role_rows_by_teacher[row.teacher_id].append(
-            TeacherRole(
-                teacher_id=row.teacher_id,
-                role_type_id=row.role_type_id,
-                annual_minutes=row.annual_minutes,
-                protected=row.protected,
-            )
-        )
-    slot_rows = (
-        (
-            await db.execute(
-                select(
-                    models.TeacherRole.teacher_id,
-                    models.TeacherRoleSlot.week,
-                    models.Timeslot.day_of_week,
-                    models.Timeslot.start_time,
-                    models.Timeslot.end_time,
-                )
-                .join(
-                    models.TeacherRole,
-                    and_(
-                        models.TeacherRole.organization_id == organization_id,
-                        models.TeacherRole.id == models.TeacherRoleSlot.teacher_role_id,
-                    ),
-                )
-                .join(
-                    models.Timeslot,
-                    and_(
-                        models.Timeslot.organization_id == organization_id,
-                        models.Timeslot.id == models.TeacherRoleSlot.timeslot_id,
-                    ),
-                )
-                .where(
-                    models.TeacherRoleSlot.organization_id == organization_id,
-                    models.TeacherRole.protected.is_(True),
-                )
-                .order_by(models.TeacherRoleSlot.id)
-            )
-        ).all()
-        if role_rows
-        else []
-    )
-    slot_templates_by_teacher: dict[int, list[tuple[int, int, time, time]]] = defaultdict(list)
-    for teacher_id, week, weekday, start_time, end_time in slot_rows:
-        slot_templates_by_teacher[teacher_id].append((week, weekday, start_time, end_time))
-    availability_rows = (
-        await db.execute(
-            select(
-                models.Availability.teacher_id,
-                models.Availability.week,
-                models.Availability.timeslot_id,
-            ).where(models.Availability.organization_id == organization_id)
-        )
-    ).all()
-    availability_by_teacher: dict[int, set[tuple[int, int]]] = defaultdict(set)
-    for teacher_id, week, timeslot_id in availability_rows:
-        availability_by_teacher[teacher_id].add((week, timeslot_id))
-    lunch_rows = (
-        await db.execute(
-            select(
-                models.TeacherLunchPreference.teacher_id,
-                models.TeacherLunchPreference.weekday,
-                models.TeacherLunchPreference.week,
-                models.TeacherLunchPreference.start_time,
-            ).where(models.TeacherLunchPreference.organization_id == organization_id)
-        )
-    ).all()
-    lunch_preferences_by_teacher: dict[int, dict[tuple[int, int], time]] = defaultdict(dict)
-    for teacher_id, weekday, week, start_time in lunch_rows:
-        lunch_preferences_by_teacher[teacher_id][(weekday, week)] = start_time
-    class_rows = (
-        await db.execute(
-            select(
-                models.Class.id,
-                models.Class.building_id,
-                models.Class.size,
-                models.Class.course_id,
-                models.Class.home_room_id,
-            ).where(models.Class.organization_id == organization_id)
-        )
-    ).all()
-    class_building_ids = {
-        row.id: row.building_id for row in class_rows if row.building_id is not None
-    }
-    class_sizes = {row.id: row.size for row in class_rows}
-    class_courses = {row.id: row.course_id for row in class_rows if row.course_id is not None}
-    class_home_rooms = {
-        row.id: row.home_room_id for row in class_rows if row.home_room_id is not None
-    }
-    room_rows = (
-        await db.scalars(
-            select(models.Room)
-            .where(models.Room.organization_id == organization_id)
-            .order_by(models.Room.id)
-        )
-    ).all()
-    rooms = tuple(
-        _RoomFact(
-            row.id,
-            row.room_type_id,
-            row.capacity,
-            row.computers,
-            row.building_id,
-            row.is_archived,
-        )
-        for row in room_rows
-    )
-    room_course_rows = (
-        await db.execute(
-            select(models.RoomCourse.room_id, models.RoomCourse.course_id).where(
-                models.RoomCourse.organization_id == organization_id
-            )
-        )
-    ).all()
-    room_course_map: dict[int, set[int]] = defaultdict(set)
-    for room_id, course_id in room_course_rows:
-        room_course_map[room_id].add(course_id)
-    room_courses = {room_id: frozenset(values) for room_id, values in room_course_map.items()}
-    normal_room_types = frozenset(
-        (
-            await db.scalars(
-                select(models.SchoolRoomType.id).where(
-                    models.SchoolRoomType.organization_id == organization_id,
-                    models.SchoolRoomType.is_normal.is_(True),
-                )
-            )
-        ).all()
-    )
-    joint_members = (
-        await _joint_members_for_keys(db, organization_id, year.id, version.id, {lesson.stable_key})
-    ).get(lesson.stable_key, [])
-    joint_member_log_ids = tuple(
-        member["log"].id for member in joint_members if member["log"] is not None
-    )
-    joint_member_class_ids = tuple(sorted({member["class_id"] for member in joint_members}))
-    school_rules = await load_school_rules(db, organization_id)
-    room_rules = tuple(rule for rule in school_rules if rule.kind in _ROOM_RULE_KINDS)
-    rule_names = (
-        {
-            key: info.name
-            for key, info in (await load_target_directory(db, organization_id, room_rules)).items()
-        }
-        if room_rules
-        else {}
-    )
-    group_lessons = await read_group_lessons(
-        db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
-    )
-    occupied_rooms = frozenset(
-        row.room_id
-        for row in group_lessons
-        if row.starts_at < lesson.ends_at and row.ends_at > lesson.starts_at
-    ) | frozenset(
-        (
-            await db.scalars(
-                select(SchedulerLessonV1.room_id).where(
-                    SchedulerLessonV1.organization_id == organization_id,
-                    SchedulerLessonV1.version_id == version.id,
-                    SchedulerLessonV1.school_date == lesson.school_date,
-                    SchedulerLessonV1.starts_at < lesson.ends_at,
-                    SchedulerLessonV1.ends_at > lesson.starts_at,
-                    SchedulerLessonV1.stable_key != lesson.stable_key,
-                )
-            )
-        ).all()
-    )
-    planned_room_type_id = await db.scalar(
-        select(models.Subject.room_type_id)
-        .join(CurricularAssignment, CurricularAssignment.subject_id == models.Subject.id)
-        .where(
-            models.Subject.organization_id == organization_id,
-            CurricularAssignment.organization_id == organization_id,
-            CurricularAssignment.id == lesson.assignment_id,
-        )
-    )
-    lesson_block_rows = (
-        await db.execute(
-            select(
-                models.OperationalScheduleBlock.timeslot_id,
-                models.OperationalScheduleBlock.room_id,
-                models.OperationalScheduleBlock.source_v1_lesson_log_id,
-            ).where(
-                models.OperationalScheduleBlock.organization_id == organization_id,
-                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-                models.OperationalScheduleBlock.date == lesson.school_date,
-            )
-        )
-    ).all()
-    lesson_blocks = tuple(
-        (row.timeslot_id, row.room_id, row.source_v1_lesson_log_id) for row in lesson_block_rows
-    )
-    withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
-        SchedulerLessonLogV1.organization_id == organization_id,
-        SchedulerLessonLogV1.withdrawn_at.is_not(None),
-    )
-    substituted_stable_keys = (
-        select(SchedulerLessonV1.stable_key)
-        .join(
-            SchedulerLessonLogV1,
-            and_(
-                SchedulerLessonLogV1.organization_id == organization_id,
-                or_(
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
-                ),
-            ),
-        )
-        .join(
-            models.OperationalScheduleBlock,
-            and_(
-                models.OperationalScheduleBlock.organization_id == organization_id,
-                models.OperationalScheduleBlock.source_v1_lesson_log_id == SchedulerLessonLogV1.id,
-            ),
-        )
-        .where(
-            SchedulerLessonV1.organization_id == organization_id,
-            SchedulerLessonV1.school_year_id == year.id,
-            SchedulerLessonV1.version_id == version.id,
-            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-        )
-    )
-    lesson_rows = (
-        await db.execute(
-            select(
-                SchedulerLessonV1.stable_key,
-                SchedulerLessonV1.teacher_id,
-                SchedulerLessonV1.school_date,
-                SchedulerLessonV1.starts_at,
-                SchedulerLessonV1.ends_at,
-                CurricularAssignment.subject_id,
-                CurricularAssignment.class_id,
-            )
-            .join(
-                CurricularAssignment,
-                and_(
-                    CurricularAssignment.organization_id == organization_id,
-                    CurricularAssignment.id == SchedulerLessonV1.assignment_id,
-                ),
-            )
-            .where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.school_year_id == year.id,
-                SchedulerLessonV1.version_id == version.id,
-                SchedulerLessonV1.school_date >= monday,
-                SchedulerLessonV1.school_date <= sunday,
-                SchedulerLessonV1.id.not_in(withdrawn),
-                SchedulerLessonV1.stable_key.not_in(substituted_stable_keys),
-                ~lesson_not_taught(organization_id),
-            )
-        )
-    ).all()
-    published_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
-    seen_stable_keys: set[str] = set()
-    classes_by_key: dict[str, set[int]] = defaultdict(set)
-    for stable_key, *_, class_id in lesson_rows:
-        classes_by_key[stable_key].add(class_id)
-    teaching_by_teacher: dict[int, list[tuple[tuple[int, ...], date, int]]] = defaultdict(list)
-    subject_intervals_by_day: dict[tuple[int, date], list[tuple[str | None, int, int]]] = (
-        defaultdict(list)
-    )
-    for (
-        stable_key,
-        teacher_id,
-        school_date,
-        starts_at,
-        ends_at,
-        subject_id,
-        _class_id,
-    ) in lesson_rows:
-        if stable_key in seen_stable_keys:
-            continue
-        seen_stable_keys.add(stable_key)
-        start_local = starts_at.astimezone(zone)
-        end_local = ends_at.astimezone(zone)
-        teaching_by_teacher[teacher_id].append(
-            (
-                tuple(sorted(classes_by_key[stable_key])),
-                school_date,
-                int((ends_at - starts_at).total_seconds() // 60),
-                start_local.time(),
-            )
-        )
-        published_intervals_by_teacher[teacher_id].append(
-            (
-                school_date,
-                start_local.hour * 60 + start_local.minute,
-                end_local.hour * 60 + end_local.minute,
-            )
-        )
-        subject_intervals_by_day[(subject_id, school_date)].append(
-            (
-                stable_key,
-                start_local.hour * 60 + start_local.minute,
-                end_local.hour * 60 + end_local.minute,
-            )
-        )
-    block_rows = (
-        await db.execute(
-            select(
-                models.OperationalScheduleBlock.teacher_id,
-                models.OperationalScheduleBlock.subject_id,
-                models.OperationalScheduleBlock.date,
-                models.Timeslot.start_time,
-                models.Timeslot.end_time,
-                models.OperationalScheduleBlock.class_id,
-                SchedulerLessonV1.stable_key,
-            )
-            .join(
-                models.Timeslot,
-                and_(
-                    models.Timeslot.organization_id == organization_id,
-                    models.Timeslot.id == models.OperationalScheduleBlock.timeslot_id,
-                ),
-            )
-            .outerjoin(
-                SchedulerLessonLogV1,
-                and_(
-                    SchedulerLessonLogV1.organization_id == organization_id,
-                    SchedulerLessonLogV1.id
-                    == models.OperationalScheduleBlock.source_v1_lesson_log_id,
-                ),
-            )
-            .outerjoin(
-                SchedulerLessonV1,
-                and_(
-                    SchedulerLessonV1.organization_id == organization_id,
-                    SchedulerLessonV1.id == SchedulerLessonLogV1.lesson_id,
-                ),
-            )
-            .where(
-                models.OperationalScheduleBlock.organization_id == organization_id,
-                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-                models.OperationalScheduleBlock.date >= monday,
-                models.OperationalScheduleBlock.date <= sunday,
-            )
-        )
-    ).all()
-    block_intervals_by_teacher: dict[int, list[tuple[date, int, int]]] = defaultdict(list)
-    # A joint substitution has one block per class and counts once.
-    block_classes: dict[tuple[int, int, date, time, time, str | None], set[int]] = defaultdict(set)
-    for (
-        teacher_id,
-        subject_id,
-        block_date,
-        start_time,
-        end_time,
-        class_id,
-        stable_key,
-    ) in block_rows:
-        block_classes[(teacher_id, subject_id, block_date, start_time, end_time, stable_key)].add(
-            class_id
-        )
-    for (
-        teacher_id,
-        subject_id,
-        block_date,
-        start_time,
-        end_time,
-        stable_key,
-    ), classes in block_classes.items():
-        teaching_by_teacher[teacher_id].append(
-            (
-                tuple(sorted(classes)),
-                block_date,
-                (end_time.hour - start_time.hour) * 60 + end_time.minute - start_time.minute,
-                start_time,
-            )
-        )
-        interval = (
-            start_time.hour * 60 + start_time.minute,
-            end_time.hour * 60 + end_time.minute,
-        )
-        block_intervals_by_teacher[teacher_id].append((block_date, *interval))
-        subject_intervals_by_day[(subject_id, block_date)].append((stable_key, *interval))
-    # A group lesson counts for its teacher and its subject like any other lesson.
-    for row in group_lessons:
-        start_local, end_local = row.starts_at.astimezone(zone), row.ends_at.astimezone(zone)
-        school_date = start_local.date()
-        interval = (
-            start_local.hour * 60 + start_local.minute,
-            end_local.hour * 60 + end_local.minute,
-        )
-        teaching_by_teacher[row.teacher_id].append(
-            (row.class_ids, school_date, interval[1] - interval[0], start_local.time())
-        )
-        published_intervals_by_teacher[row.teacher_id].append((school_date, *interval))
-        if row.subject_id is not None:
-            subject_intervals_by_day[(row.subject_id, school_date)].append(
-                (row.stable_key, *interval)
-            )
-    return _SubstituteWeekContext(
-        group_lessons=tuple(group_lessons),
-        teaching_by_teacher={key: tuple(rows) for key, rows in teaching_by_teacher.items()},
-        subject_intervals_by_day={
-            key: tuple(rows) for key, rows in subject_intervals_by_day.items()
-        },
-        version_id=version.id,
-        monday=monday,
-        sunday=sunday,
-        iso_year=iso_year,
-        iso_week=iso_week,
-        timezone_name=year.timezone,
-        week_start=year.start_date,
-        week_end=year.hard_end_date,
-        weeks_per_year=weeks_per_year,
-        margin_percent=margin_percent,
-        lunch_minimum=lunch_minimum,
-        grid_by_day=grid_by_day,
-        blocked_dates=blocked_dates,
-        meetings=meetings,
-        role_rows_by_teacher={
-            teacher_id: tuple(rows) for teacher_id, rows in role_rows_by_teacher.items()
-        },
-        slot_templates_by_teacher={
-            teacher_id: tuple(rows) for teacher_id, rows in slot_templates_by_teacher.items()
-        },
-        availability_by_teacher={
-            teacher_id: frozenset(rows) for teacher_id, rows in availability_by_teacher.items()
-        },
-        lunch_preferences_by_teacher={
-            teacher_id: dict(rows) for teacher_id, rows in lunch_preferences_by_teacher.items()
-        },
-        published_intervals_by_teacher={
-            key: tuple(rows) for key, rows in published_intervals_by_teacher.items()
-        },
-        block_intervals_by_teacher={
-            key: tuple(rows) for key, rows in block_intervals_by_teacher.items()
-        },
-        school_rules=school_rules,
-        has_buildings=len(buildings) > 1,
-        class_building_ids=class_building_ids,
-        class_building_days=await load_class_building_days(db, organization_id),
-        rooms=rooms,
-        room_courses=room_courses,
-        class_sizes=class_sizes,
-        class_courses=class_courses,
-        class_home_rooms=class_home_rooms,
-        normal_room_types=normal_room_types,
-        room_rules=room_rules,
-        rule_names=rule_names,
-        occupied_rooms=occupied_rooms,
-        shared_room_ids=await load_shared_room_ids(db, organization_id),
-        planned_room_type_id=planned_room_type_id,
-        lesson_blocks=lesson_blocks,
-        joint_member_log_ids=joint_member_log_ids,
-        joint_member_class_ids=joint_member_class_ids,
-        timeslot_keys={
-            slot.id: (slot.grid_version_id, slot.start_time, slot.end_time) for slot in timeslots
-        },
-        timeslot_by_key={
-            (slot.grid_version_id, slot.day_of_week, slot.start_time, slot.end_time): slot.id
-            for slot in timeslots
-        },
+def _role_rule_effects(
+    week: SubstituteWeekFacts, teacher_id: int
+) -> tuple[SchoolRuleSet | None, RuleEffects]:
+    """The role margin rules and the week's rule effects; only a teacher with roles needs them."""
+    if not week.role_rows_by_teacher.get(teacher_id):
+        return None, RuleEffects((), None, {})
+    scope = LessonScope(0, teacher_id, None, ())
+    days = tuple(week.monday + timedelta(days=offset) for offset in range(7))
+    margins = [rule for rule in week.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
+    return (
+        _rule_effects(week, margins, scope, days[:5]).school_rules if margins else None,
+        _rule_effects(week, week.school_rules, scope, days),
     )
 
 
-def _teacher_week_meetings(
-    week_context: _SubstituteWeekContext, teacher_id: int
-) -> tuple[TeacherMeeting, ...]:
-    meetings: list[TeacherMeeting] = []
-    for (
-        school_date,
-        start_time,
-        end_time,
-        role_type_id,
-        participant_mode,
-        listed,
-    ) in week_context.meetings:
-        if participant_mode == "ALL":
-            participates = True
-        elif participant_mode == "LISTED":
-            participates = teacher_id in listed
-        elif participant_mode == "ALL_EXCEPT":
-            participates = teacher_id not in listed
-        else:
-            participates = False
-        if participates:
-            meetings.append(
-                TeacherMeeting(
-                    teacher_id=teacher_id,
-                    school_date=school_date,
-                    start_local=start_time,
-                    end_local=end_time,
-                    role_type_id=role_type_id,
-                )
-            )
-    return tuple(meetings)
-
-
-def _school_rule_exclusions(
-    week_context: _SubstituteWeekContext,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    subject_id: int,
-    class_ids: Sequence[int],
-    zone: ZoneInfo,
-) -> list[dict]:
-    """A school rule forbids this teacher or this subject at the time of the lesson."""
-    # A class-only unavailability is about the lesson itself, not about who gives it.
-    effects = week_context.rule_effects(
-        (
-            rule
-            for rule in week_context.school_rules
-            if rule.kind is not RuleKind.UNAVAILABLE or rule.ids(TargetKind.TEACHER)
-        ),
-        LessonScope(0, teacher.id, subject_id, tuple(class_ids)),
-        (lesson.school_date,),
-    )
-    period = normalize_period(
-        lesson.school_date, *local_times(lesson, zone), week_context.timezone_name
-    )
-    blocked = effects.school_rules is not None and effects.school_rules.blocks(0, period)
-    if not blocked and not any(row.overlaps(period) for row in effects.unavailable):
-        return []
-    return [
-        _substitution_exclusion(
-            "school_rule",
-            "Uma regra da escola não permite esta substituição neste horário.",
-            "availability",
-        )
-    ]
-
-
-def _teacher_limit_exclusions(
-    week_context: _SubstituteWeekContext,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    class_ids: Sequence[int],
-) -> list[dict]:
-    """The lesson must not take the teacher above the week's hours or days (W11)."""
+def _teacher_limit_school_rules(
+    week: SubstituteWeekFacts, lesson: LessonFact
+) -> SchoolRuleSet | None:
+    """The translated teacher hours and days limits of the week (W11)."""
     rules = [
         rule
-        for rule in week_context.school_rules
+        for rule in week.school_rules
         if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
     ]
     if not rules:
-        return []
-    school_days = tuple(
-        day
-        for day, blocks in week_context.grid_by_day.items()
-        if blocks
-        and day.weekday() < 5
-        and day not in week_context.blocked_dates
-        and week_context.week_start <= day <= week_context.week_end
-    )
-    minutes = int((lesson.ends_at - lesson.starts_at).total_seconds() // 60)
-    # Proportional values round to the school's common lesson length, as the snapshot does.
-    lengths = Counter(
-        block.end_minute - block.start_minute
-        for blocks in week_context.grid_by_day.values()
-        for block in blocks
-    )
-    start = lesson.starts_at.astimezone(ZoneInfo(week_context.timezone_name)).time()
-    effects = translate_rules(
+        return None
+    return translate_rules(
         rules,
         RuleScope(
-            timezone_name=week_context.timezone_name,
-            dates=school_days,
+            timezone_name=week.timezone_name,
+            dates=school_days(week),
             assignments=(),
             building_on=lambda class_id, day: None,
             has_buildings=False,
-            lesson_minutes=lengths.most_common(1)[0][0] if lengths else minutes,
+            lesson_minutes=common_lesson_minutes(week, lesson),
         ),
-    )
-    weeks = TeacherWeeks.of(effects.school_rules)
-    if weeks is None:
-        return []
-    for classes, day, taught, begins in week_context.teaching_by_teacher.get(teacher.id, ()):
-        # The block of this very lesson: confirming it again adds nothing.
-        if (day, begins) == (lesson.school_date, start) and set(classes) & set(class_ids):
-            continue
-        weeks.add(teacher.id, classes, day, taught)
-    if weeks.refusing(teacher.id, tuple(class_ids), lesson.school_date, minutes) is None:
-        return []
-    return [
-        _substitution_exclusion(
-            "school_rule",
-            "Uma regra da escola limita as horas ou os dias de aulas deste professor.",
-            "availability",
-        )
-    ]
+    ).school_rules
 
 
-async def _published_lessons_before(
-    db: AsyncSession,
-    organization_id: int,
-    version_id: int,
-    assignment_id: int,
-    lesson: SchedulerLessonV1,
-) -> tuple[tuple[int, int | None, date, datetime, datetime, int], ...]:
-    """Published lessons of an assignment before the replaced lesson, not yet executed."""
-    if not version_id:
-        return ()
-    rows = (
-        await db.execute(
-            select(
-                SchedulerLessonV1.id,
-                SchedulerLessonV1.source_lesson_id,
-                SchedulerLessonV1.school_date,
-                SchedulerLessonV1.starts_at,
-                SchedulerLessonV1.ends_at,
-                SchedulerLessonV1.credit_minutes,
-            ).where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.version_id == version_id,
-                SchedulerLessonV1.assignment_id == assignment_id,
-                or_(
-                    SchedulerLessonV1.school_date < lesson.school_date,
-                    and_(
-                        SchedulerLessonV1.school_date == lesson.school_date,
-                        SchedulerLessonV1.starts_at < lesson.starts_at,
-                    ),
-                ),
-            )
-        )
-    ).all()
-    if not rows:
-        return ()
-    lineage = {row[0] for row in rows} | {row[1] for row in rows if row[1] is not None}
-    settled = set(
-        await db.scalars(
-            select(SchedulerLessonLogV1.lesson_id).where(
-                SchedulerLessonLogV1.organization_id == organization_id,
-                SchedulerLessonLogV1.lesson_id.in_(lineage),
-                or_(
-                    SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
-                    SchedulerLessonLogV1.withdrawn_at.is_not(None),
-                ),
-            )
-        )
-    )
-    return tuple(
-        row for row in rows if row[0] not in settled and (row[1] is None or row[1] not in settled)
-    )
-
-
-def _future_lesson_from_row(
-    lesson_id: int,
-    school_date: date,
-    starts_at: datetime,
-    ends_at: datetime,
-    credit_minutes: int,
-    zone: ZoneInfo,
-) -> FutureLesson:
-    start_local = starts_at.astimezone(zone)
-    return FutureLesson(
-        lesson_id,
-        school_date,
-        start_local.hour * 60 + start_local.minute,
-        int((ends_at - starts_at).total_seconds() // 60),
-        credit_minutes,
-    )
-
-
-async def _lesson_module_ids(
-    db: AsyncSession,
-    organization_id: int,
-    version_id: int,
-    timezone_name: str,
-    assignment_id: int,
-    lesson: SchedulerLessonV1,
-    modules: Sequence[ModuleRequirement],
-    executed: Mapping[int, int],
-) -> tuple[int, ...]:
-    """Modules a substitute lesson gives, after executed and earlier published credit."""
-    zone = ZoneInfo(timezone_name)
-    earlier = await _published_lessons_before(
-        db, organization_id, version_id, assignment_id, lesson
-    )
-    futures = [
-        _future_lesson_from_row(row[0], row[2], row[3], row[4], row[5], zone)
-        for row in earlier
-        if row[5] > 0
-    ]
-    futures.append(
-        _future_lesson_from_row(
-            lesson.id,
-            lesson.school_date,
-            lesson.starts_at,
-            lesson.ends_at,
-            lesson.credit_minutes,
-            zone,
-        )
-    )
-    try:
-        slices = project_module_slices(
-            modules,
-            completed_minutes=executed,
-            lessons=tuple(futures),
-            require_complete=False,
-        )
-    except ValueError:
-        return ()
-    return tuple(row.module_id for row in slices if row.lesson_id == lesson.id)
-
-
-async def _subject_rule_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    week_context: _SubstituteWeekContext,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
+def _subject_rule_exclusions(
+    week_context: SubstituteWeekFacts,
+    teacher: TeacherFact,
+    lesson,
     subject_id: int,
-    assignments: Sequence[CurricularAssignment],
+    assignments: Sequence,
+    *,
+    planning: Mapping[int, Sequence[ModuleRequirement]] | None = None,
+    executed: Mapping[int, Mapping[int, int]] | None = None,
+    earlier_lessons: Mapping[int, Sequence[FutureLesson]] | None = None,
+    lesson_future: FutureLesson | None = None,
 ) -> list[dict]:
     """A substitute neither teaches a held module nor breaks a simultaneous limit."""
     rules = [
@@ -2521,498 +1197,50 @@ async def _subject_rule_exclusions(
     translated = effects.school_rules
     if translated is None:
         return []
-    if translated.module_holds:
-        required, executed_by_assignment = await load_planning_requirements(
-            db, organization_id, [row.id for row in assignments]
+    lesson_fact = getattr(lesson, "fact", None)
+    if lesson_fact is None:
+        start_local, end_local = local_times(lesson, ZoneInfo(week_context.timezone_name))
+        lesson_fact = LessonFact(
+            lesson.school_date,
+            lesson.starts_at,
+            lesson.ends_at,
+            start_local,
+            end_local,
+            getattr(lesson, "room_id", 0),
         )
-        for row in assignments:
-            modules = required.get(row.id, ())
-            if not modules:
-                continue
-            holds = [
-                hold
-                for hold in translated.module_holds
-                if hold.assignment_id == row.id and lesson.school_date in hold.days
-            ]
-            if not holds:
-                continue
-            module_ids = await _lesson_module_ids(
-                db,
-                organization_id,
-                week_context.version_id,
-                week_context.timezone_name,
-                row.id,
-                lesson,
-                modules,
-                executed_by_assignment.get(row.id, {}),
-            )
-            if any(hold.module_id in module_ids for hold in holds):
-                return [
-                    _substitution_exclusion(
-                        "school_rule",
-                        "Uma regra da escola não permite dar este módulo neste dia.",
-                        "availability",
-                    )
-                ]
-    local_start, local_end = local_times(lesson, ZoneInfo(week_context.timezone_name))
-    start_minute = local_start.hour * 60 + local_start.minute
-    end_minute = local_end.hour * 60 + local_end.minute
-    for limit in translated.simultaneous_limits:
-        if not limit.assignment_ids:
-            continue
-        # MAX_SIMULTANEOUS reaches every assignment of the subject in the
-        # organization, and a joint lesson counts once in the week map.
-        intervals = [
-            (start, end)
-            for stable_key, start, end in week_context.subject_intervals_by_day.get(
-                (subject_id, lesson.school_date), ()
-            )
-            if stable_key != lesson.stable_key
-        ]
-        overlapping = [
-            (start, end) for start, end in intervals if start < end_minute and start_minute < end
-        ]
-        points = {
-            start_minute,
-            *(start for start, _end in overlapping if start > start_minute),
-        }
-        for point in sorted(points):
-            count = 1 + sum(1 for start, end in overlapping if start <= point < end)
-            if count > limit.maximum:
-                return [
-                    _substitution_exclusion(
-                        "school_rule",
-                        "Uma regra da escola limita o número de professores desta "
-                        "disciplina em simultâneo.",
-                        "availability",
-                    )
-                ]
-    return []
-
-
-def _role_margin(week_context: _SubstituteWeekContext, teacher_id: int) -> int | Fraction:
-    """The margin of the teacher's roles this week, as the snapshot computes it."""
-    rules = [rule for rule in week_context.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
-    if not rules:
-        return week_context.margin_percent
-    effects = week_context.rule_effects(
-        rules,
-        LessonScope(0, teacher_id, None, ()),
-        tuple(week_context.monday + timedelta(days=offset) for offset in range(5)),
-    )
-    if effects.school_rules is None:
-        return week_context.margin_percent
-    return effects.school_rules.margin_percent(
-        teacher_id, week_context.iso_year, week_context.iso_week, week_context.margin_percent
+    if lesson_future is None:
+        lesson_future = FutureLesson(
+            lesson.id,
+            lesson.school_date,
+            lesson_fact.start_local.hour * 60 + lesson_fact.start_local.minute,
+            int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
+            lesson.credit_minutes,
+        )
+    return subject_rule_exclusions(
+        translated,
+        week_context,
+        lesson_fact,
+        stable_key=lesson.stable_key,
+        subject_id=subject_id,
+        assignments=assignments,
+        modules_by_assignment=planning or {},
+        completed_by_assignment=executed or {},
+        earlier_lessons=earlier_lessons or {},
+        lesson_future=lesson_future,
     )
 
 
-def _role_meeting_exclusions(
-    week_context: _SubstituteWeekContext,
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    zone: ZoneInfo,
-) -> list[dict]:
-    """Exclude a candidate over a protected role slot, a meeting or the weekly cap (W22)."""
-    local_start, local_end = local_times(lesson, zone)
-    lesson_period = normalize_period(
-        lesson.school_date, local_start, local_end, week_context.timezone_name
-    )
-    role_rows = week_context.role_rows_by_teacher.get(teacher.id, ())
-    slot_templates = week_context.slot_templates_by_teacher.get(teacher.id, ())
-    slots = tuple(
-        ProtectedRoleSlot(
-            teacher_id=teacher.id,
-            weekday=weekday,
-            start_local=start_time,
-            end_local=end_time,
-            week=week,
-            alternation_start=teacher.availability_alternation_start,
-        )
-        for week, weekday, start_time, end_time in slot_templates
-    )
-    meetings = _teacher_week_meetings(week_context, teacher.id)
-    exclusions: list[dict] = []
-    if any(meeting.overlaps(lesson_period) for meeting in meetings):
-        exclusions.append(
-            _substitution_exclusion(
-                "meeting",
-                "O professor participa numa reunião neste horário.",
-                "availability",
-            )
-        )
-    role_blocked = False
-    if period_forbidden(teacher.id, lesson_period, slots=slots):
-        role_blocked = True
-        exclusions.append(
-            _substitution_exclusion(
-                "role",
-                "O professor tem um cargo protegido neste horário.",
-                "availability",
-            )
-        )
-    if not role_rows or role_blocked:
-        return exclusions
-    reserved = non_yielding_minutes(
-        teacher.id,
-        role_rows,
-        meetings,
-        week_context.iso_year,
-        week_context.iso_week,
-        weeks_per_year=week_context.weeks_per_year,
-        margin_percent=_role_margin(week_context, teacher.id),
-    )
-    if reserved is None:
-        return exclusions
-    grid_by_weekday: dict[int, tuple[tuple[int, int, int | None], ...]] = {}
-    for offset in range(7):
-        day = week_context.monday + timedelta(days=offset)
-        grid_by_weekday[day.weekday()] = tuple(
-            (block.start_minute, block.end_minute, block.building_id)
-            for block in week_context.grid_by_day.get(day, ())
-        )
-    availability_marks = week_context.availability_by_teacher.get(teacher.id, frozenset())
-    lunch_preferences = week_context.lunch_preferences_by_teacher.get(teacher.id, {})
-    forbidden_by_day: dict[date, tuple[tuple[int, int, int | None], ...]] = {}
-    effects = week_context.rule_effects(
-        week_context.school_rules,
-        LessonScope(0, teacher.id, None, ()),
-        tuple(week_context.monday + timedelta(days=offset) for offset in range(7)),
-    )
-    for offset in range(7):
-        day = week_context.monday + timedelta(days=offset)
-        week = alternation_week(day, teacher.availability_alternation_start)
-        blocks = week_context.grid_by_day.get(day, ())
-        intervals: list[tuple[int, int, int | None]] = []
-        if teacher.availability_submitted:
-            for block in blocks:
-                mark_day, timeslot_id = week_context.marked_cell(
-                    effects.swapped_days, teacher.id, day, block.timeslot_id, block.building_id
-                )
-                mark_week = alternation_week(mark_day, teacher.availability_alternation_start)
-                if (mark_week, timeslot_id) not in availability_marks:
-                    intervals.append((block.start_minute, block.end_minute, block.building_id))
-        if week_context.lunch_minimum is not None:
-            lunch_start = lunch_preferences.get((day.weekday(), week))
-            if lunch_start is not None:
-                start_minutes = lunch_start.hour * 60 + lunch_start.minute
-                if start_minutes + week_context.lunch_minimum <= 24 * 60:
-                    intervals.append(
-                        (start_minutes, start_minutes + week_context.lunch_minimum, None)
-                    )
-        intervals.extend(
-            (slot.interval[0], slot.interval[1], None) for slot in slots if slot.applies_on(day)
-        )
-        intervals.extend(
-            (meeting.interval[0], meeting.interval[1], None)
-            for meeting in meetings
-            if meeting.school_date == day
-        )
-        intervals.extend(
-            (
-                row.period.start_local.hour * 60 + row.period.start_local.minute,
-                row.period.end_local.hour * 60 + row.period.end_local.minute,
-                None,
-            )
-            for row in effects.unavailable
-            if row.period.school_date == day
-        )
-        forbidden_by_day[day] = tuple(intervals)
-    available = role_available_minutes(
-        week_context.iso_year,
-        week_context.iso_week,
-        grid_intervals_by_weekday=grid_by_weekday,
-        blocked_dates=week_context.blocked_dates,
-        origin=week_context.week_start,
-        hard_end_date=week_context.week_end,
-        forbidden_intervals=lambda day: forbidden_by_day.get(day, ()),
-    )
-    cap = max(0, available - reserved)
-    intervals_by_day: dict[date, list[tuple[int, int]]] = defaultdict(list)
-    for day, start_minute, end_minute in week_context.published_intervals_by_teacher.get(
-        teacher.id, ()
-    ):
-        intervals_by_day[day].append((start_minute, end_minute))
-    for day, start_minute, end_minute in week_context.block_intervals_by_teacher.get(
-        teacher.id, ()
-    ):
-        intervals_by_day[day].append((start_minute, end_minute))
-    intervals_by_day[lesson.school_date].append(
-        (
-            local_start.hour * 60 + local_start.minute,
-            local_end.hour * 60 + local_end.minute,
-        )
-    )
-    spent = sum(union_minutes(rows) for rows in intervals_by_day.values())
-    if spent > cap:
-        exclusions.append(
-            _substitution_exclusion(
-                "role",
-                "As horas de aulas semanais do professor excedem a capacidade reservada para cargos.",
-                "availability",
-            )
-        )
-    return exclusions
-
-
-@dataclass(frozen=True)
-class _TravelSnapshot:
-    """The slice of a planning snapshot the travel rules read (F3-R20)."""
-
-    travel_minutes: int
-    lunch_rule: LunchRule | None
-    lunch_dispensed_teacher_ids: frozenset[int] = frozenset()
-    teacher_lunch_days: frozenset[tuple[int, date]] = frozenset()
-    own_lunch: tuple[tuple[int, int], ...] = ()
-
-    def teacher_lunch_intervals(
-        self, teacher_id: int, school_date: date
-    ) -> tuple[tuple[int, int], ...]:
-        return self.own_lunch
-
-
-async def _travel_rule_settings(
-    db: AsyncSession, organization_id: int
-) -> tuple[int, LunchRule | None]:
-    """The school travel minutes and lunch rule, or the defaults when absent."""
-    row = (
-        await db.execute(
-            select(
-                models.OrganizationGridSettings.travel_minutes,
-                models.OrganizationGridSettings.lunch_window_start,
-                models.OrganizationGridSettings.lunch_window_end,
-                models.OrganizationGridSettings.lunch_min_duration_minutes,
-            ).where(models.OrganizationGridSettings.organization_id == organization_id)
-        )
-    ).first()
-    if row is None:
-        return 30, None
-    travel_value, window_start, window_end, minimum = row
-    travel_minutes = 30 if travel_value is None else int(travel_value)
-    if window_start is None or window_end is None or minimum is None:
-        return travel_minutes, None
-    try:
-        return travel_minutes, LunchRule(window_start, window_end, minimum)
-    except ValueError:
-        return travel_minutes, None
-
-
-def _lesson_has_active_substitution(organization_id: int):
-    """A lesson replaced by an active substitute block no longer uses its teacher."""
-    return exists(
-        select(1)
-        .select_from(models.OperationalScheduleBlock)
-        .join(
-            SchedulerLessonLogV1,
-            and_(
-                SchedulerLessonLogV1.organization_id
-                == models.OperationalScheduleBlock.organization_id,
-                SchedulerLessonLogV1.id == models.OperationalScheduleBlock.source_v1_lesson_log_id,
-            ),
-        )
-        .where(
-            models.OperationalScheduleBlock.organization_id == organization_id,
-            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-            SchedulerLessonLogV1.organization_id == organization_id,
-            SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
-        )
-    )
-
-
-async def _travel_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
-    teacher: models.Teacher,
-    lesson: SchedulerLessonV1,
-    item: Mapping,
-    zone: ZoneInfo,
-    *,
-    member_log_ids: Sequence[int],
-    room_id: int | None = None,
-    group_lessons: Sequence[StoredGroupLesson] = (),
-) -> list[dict]:
-    """Exclude a substitute whose day with this lesson breaks the travel rule (F3-R20)."""
-    year, version, _ = context
-    school_date = lesson.school_date
-    travel_minutes, lunch_rule = await _travel_rule_settings(db, organization_id)
-    withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
-        SchedulerLessonLogV1.organization_id == organization_id,
-        SchedulerLessonLogV1.withdrawn_at.is_not(None),
-    )
-    rows = (
-        await db.execute(
-            select(SchedulerLessonV1, models.Room.building_id)
-            .join(
-                CurricularAssignment,
-                and_(
-                    CurricularAssignment.organization_id == SchedulerLessonV1.organization_id,
-                    CurricularAssignment.school_year_id == SchedulerLessonV1.school_year_id,
-                    CurricularAssignment.id == SchedulerLessonV1.assignment_id,
-                ),
-            )
-            .outerjoin(
-                models.Room,
-                and_(
-                    models.Room.organization_id == organization_id,
-                    models.Room.id == SchedulerLessonV1.room_id,
-                ),
-            )
-            .where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.school_year_id == year.id,
-                SchedulerLessonV1.version_id == version.id,
-                LESSON_TEACHER_ID == teacher.id,
-                SchedulerLessonV1.school_date == school_date,
-                SchedulerLessonV1.id.not_in(withdrawn),
-                ~_lesson_has_active_substitution(organization_id),
-            )
-        )
-    ).all()
-    placements = []
-    for existing, room_building_id in rows:
-        start_local, end_local = local_times(existing, zone)
-        period = normalize_period(school_date, start_local, end_local, year.timezone)
-        placements.append((period, room_building_id))
-    for group_lesson in group_lessons:
-        start_local, end_local = local_times(group_lesson, zone)
-        period = normalize_period(school_date, start_local, end_local, year.timezone)
-        placements.append((period, group_lesson.room_building_id))
-    class_building_cache: dict[int, int | None] = {}
-    block_rows = (
-        await db.execute(
-            select(
-                models.OperationalScheduleBlock,
-                models.Timeslot.start_time,
-                models.Timeslot.end_time,
-                models.Room.building_id,
-            )
-            .join(
-                models.Timeslot,
-                and_(
-                    models.Timeslot.organization_id == organization_id,
-                    models.Timeslot.id == models.OperationalScheduleBlock.timeslot_id,
-                ),
-            )
-            .outerjoin(
-                models.Room,
-                and_(
-                    models.Room.organization_id == organization_id,
-                    models.Room.id == models.OperationalScheduleBlock.room_id,
-                ),
-            )
-            .where(
-                models.OperationalScheduleBlock.organization_id == organization_id,
-                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-                models.OperationalScheduleBlock.teacher_id == teacher.id,
-                models.OperationalScheduleBlock.date == school_date,
-                or_(
-                    models.OperationalScheduleBlock.source_v1_lesson_log_id.is_(None),
-                    models.OperationalScheduleBlock.source_v1_lesson_log_id.not_in(member_log_ids),
-                ),
-            )
-        )
-    ).all()
-    block_placements = []
-    for block, slot_start, slot_end, room_building_id in block_rows:
-        building_id = room_building_id
-        if building_id is None:
-            if block.class_id not in class_building_cache:
-                class_building_cache[block.class_id] = await class_grid_building_id(
-                    db, organization_id, block.class_id, school_date
-                )
-            building_id = class_building_cache[block.class_id]
-        period = normalize_period(school_date, slot_start, slot_end, year.timezone)
-        placements.append((period, building_id))
-        block_placements.append((period, building_id))
-    proposed_building_id = await db.scalar(
-        select(models.Room.building_id).where(
-            models.Room.organization_id == organization_id,
-            models.Room.id == (lesson.room_id if room_id is None else room_id),
-        )
-    )
-    if proposed_building_id is None:
-        proposed_building_id = await class_grid_building_id(
-            db, organization_id, item["class_id"], school_date
-        )
-    start_local, end_local = local_times(lesson, zone)
-    proposed_period = normalize_period(
-        school_date,
-        start_local,
-        end_local,
-        year.timezone,
-        building_id=proposed_building_id,
-    )
-    if any(period.overlaps(proposed_period) for period, _building_id in block_placements):
-        return [
-            _substitution_exclusion(
-                "operational_conflict",
-                "Candidato em conflito com uma substituição já planeada.",
-                "availability",
-            )
-        ]
-    placements.append((proposed_period, proposed_building_id))
-    distinct_buildings = {
-        building_id for _period, building_id in placements if building_id is not None
-    }
-    if len(distinct_buildings) <= 1:
-        return []
-    own_lunch: tuple[tuple[int, int], ...] = ()
-    lunch_days: frozenset[tuple[int, date]] = frozenset()
-    if lunch_rule is not None:
-        week = alternation_week(school_date, teacher.availability_alternation_start)
-        lunch_start = await db.scalar(
-            select(models.TeacherLunchPreference.start_time).where(
-                models.TeacherLunchPreference.organization_id == organization_id,
-                models.TeacherLunchPreference.teacher_id == teacher.id,
-                models.TeacherLunchPreference.weekday == school_date.weekday(),
-                models.TeacherLunchPreference.week == week,
-            )
-        )
-        if lunch_start is not None:
-            start_minutes = lunch_start.hour * 60 + lunch_start.minute
-            end_minutes = start_minutes + lunch_rule.minimum_minutes
-            if end_minutes <= 24 * 60:
-                own_lunch = ((start_minutes, end_minutes),)
-                lunch_days = frozenset({(teacher.id, school_date)})
-    snapshot = _TravelSnapshot(
-        travel_minutes=travel_minutes,
-        lunch_rule=lunch_rule,
-        lunch_dispensed_teacher_ids=(
-            frozenset() if teacher.lunch_required else frozenset({teacher.id})
-        ),
-        teacher_lunch_days=lunch_days,
-        own_lunch=own_lunch,
-    )
-    if travel_violation_for_placements(snapshot, placements) is None and teacher_day_lunch_complies(
-        snapshot, teacher.id, school_date, placements
-    ):
-        return []
-    return [
-        _substitution_exclusion(
-            "travel",
-            "O candidato não tem tempo para viajar entre edifícios.",
-            "travel",
-        )
-    ]
-
-
-async def _substitute_exclusions(
-    db: AsyncSession,
-    organization_id: int,
-    context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
-    item: Mapping,
-    *,
+def _substitute_exclusions(
+    facts: LessonFacts,
     teacher_id: int,
     subject_id: int,
-    week_context: _SubstituteWeekContext | None = None,
 ) -> tuple[list[dict], int | None]:
     """The candidate's exclusions and the room chosen when it is offered."""
-    year, version, zone = context
+    item = facts.item
     if teacher_id == item["planned_teacher_id"]:
         return (
             [
-                _substitution_exclusion(
+                exclusion(
                     "same_teacher",
                     "O docente previsto não pode ser confirmado como substituto.",
                     "teacher",
@@ -3023,7 +1251,7 @@ async def _substitute_exclusions(
     if subject_id == item["subject_id"]:
         return (
             [
-                _substitution_exclusion(
+                exclusion(
                     "same_subject",
                     "A disciplina substituta não pode ser igual à planeada.",
                     "assignment",
@@ -3031,44 +1259,31 @@ async def _substitute_exclusions(
             ],
             None,
         )
-    lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
-    if lesson is None:
+    if facts.lesson is None or facts.week is None:
         return (
-            [_substitution_exclusion("lesson_missing", OCCURRENCE_WITHOUT_LESSON, "assignment")],
+            [exclusion("lesson_missing", OCCURRENCE_WITHOUT_LESSON, "assignment")],
             None,
         )
-    if week_context is None:
-        week_context = await _substitute_week_context(db, organization_id, context, lesson)
-    teacher = await db.scalar(
-        select(models.Teacher).where(
-            models.Teacher.organization_id == organization_id,
-            models.Teacher.id == teacher_id,
-        )
-    )
-    if teacher is None:
+    week_context = facts.week
+    zone = ZoneInfo(week_context.timezone_name)
+    lesson = facts.lesson
+    lesson_fact = lesson.fact
+    teacher_fact = facts.teachers.get(teacher_id)
+    if teacher_fact is None:
         return (
-            [
-                _substitution_exclusion(
-                    "teacher_unknown", "O docente não pertence a esta organização.", "teacher"
-                )
-            ],
+            [exclusion("teacher_unknown", "O docente não pertence a esta organização.", "teacher")],
             None,
         )
-    class_ids = week_context.joint_member_class_ids or (item["class_id"],)
+    class_ids = facts.class_ids
+    found_assignments = list(facts.assignments.get((teacher_id, subject_id), ()))
     if len(class_ids) == 1:
-        assignment = await db.scalar(
-            select(CurricularAssignment).where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.subject_id == subject_id,
-                CurricularAssignment.teacher_id == teacher_id,
-            )
+        assignment = next(
+            (row for row in found_assignments if row.class_id == item["class_id"]), None
         )
         if assignment is None:
             return (
                 [
-                    _substitution_exclusion(
+                    exclusion(
                         "not_assigned",
                         "O docente não está associado a esta turma e disciplina no ano letivo.",
                         "assignment",
@@ -3078,22 +1293,14 @@ async def _substitute_exclusions(
             )
         candidate_assignments = [assignment]
     else:
-        member_assignments = (
-            await db.scalars(
-                select(CurricularAssignment).where(
-                    CurricularAssignment.organization_id == organization_id,
-                    CurricularAssignment.school_year_id == year.id,
-                    CurricularAssignment.class_id.in_(class_ids),
-                    CurricularAssignment.subject_id == subject_id,
-                    CurricularAssignment.teacher_id == teacher_id,
-                )
-            )
-        ).all()
-        by_class = {row.class_id: row for row in member_assignments}
-        if len(by_class) != len(class_ids):
+        class_set = set(class_ids)
+        by_class = {row.class_id: row for row in found_assignments if row.class_id in class_set}
+        if len(by_class) != len(class_ids) or any(
+            class_id not in by_class for class_id in class_ids
+        ):
             return (
                 [
-                    _substitution_exclusion(
+                    exclusion(
                         "not_assigned",
                         "O docente não está associado a estas turmas e disciplina no ano letivo.",
                         "assignment",
@@ -3106,134 +1313,200 @@ async def _substitute_exclusions(
     if item["id"] not in member_log_ids:
         member_log_ids.append(item["id"])
     exclusions: list[dict] = []
+    availability_swaps = _rule_effects(
+        week_context,
+        week_context.school_rules,
+        LessonScope(0, teacher_fact.id, None, ()),
+        (lesson_fact.school_date,),
+    ).swapped_days
     exclusions.extend(
-        await _availability_exclusions(
-            db, organization_id, teacher, lesson, item, zone, week_context
+        availability_exclusions(
+            week_context,
+            teacher_fact,
+            lesson_fact,
+            timeslot_id=item["timeslot_id"],
+            swapped_days=availability_swaps,
+        )
+    )
+    # A class-only unavailability is about the lesson itself, not about who gives it.
+    school_effects = _rule_effects(
+        week_context,
+        (
+            rule
+            for rule in week_context.school_rules
+            if rule.kind is not RuleKind.UNAVAILABLE or rule.ids(TargetKind.TEACHER)
+        ),
+        LessonScope(0, teacher_fact.id, subject_id, tuple(class_ids)),
+        (lesson_fact.school_date,),
+    )
+    exclusions.extend(
+        school_rule_exclusions(
+            week_context,
+            lesson_fact,
+            school_rules=school_effects.school_rules,
+            unavailable=school_effects.unavailable,
         )
     )
     exclusions.extend(
-        _school_rule_exclusions(week_context, teacher, lesson, subject_id, class_ids, zone)
-    )
-    exclusions.extend(_teacher_limit_exclusions(week_context, teacher, lesson, class_ids))
-    exclusions.extend(
-        await _subject_rule_exclusions(
-            db,
-            organization_id,
+        teacher_limit_exclusions(
             week_context,
-            teacher,
+            teacher_fact,
+            lesson_fact,
+            class_ids,
+            school_rules=_teacher_limit_school_rules(week_context, lesson_fact),
+        )
+    )
+    exclusions.extend(
+        _subject_rule_exclusions(
+            week_context,
+            teacher_fact,
             lesson,
             subject_id,
             candidate_assignments,
+            planning=facts.planning,
+            executed=facts.executed,
+            earlier_lessons=facts.earlier_lessons,
+            lesson_future=facts.lesson_future,
         )
     )
-    exclusions.extend(_role_meeting_exclusions(week_context, teacher, lesson, zone))
-    withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
-        SchedulerLessonLogV1.organization_id == organization_id,
-        SchedulerLessonLogV1.withdrawn_at.is_not(None),
-    )
-    schedule_conflict = await db.scalar(
-        select(SchedulerLessonV1.id)
-        .join(
-            CurricularAssignment,
-            and_(
-                CurricularAssignment.organization_id == SchedulerLessonV1.organization_id,
-                CurricularAssignment.school_year_id == SchedulerLessonV1.school_year_id,
-                CurricularAssignment.id == SchedulerLessonV1.assignment_id,
-            ),
+    margin_rules, role_effects = _role_rule_effects(week_context, teacher_fact.id)
+    exclusions.extend(
+        role_meeting_exclusions(
+            week_context,
+            teacher_fact,
+            lesson_fact,
+            swapped_days=role_effects.swapped_days,
+            unavailable=role_effects.unavailable,
+            school_rules=margin_rules,
         )
-        .where(
-            SchedulerLessonV1.organization_id == organization_id,
-            SchedulerLessonV1.school_year_id == year.id,
-            SchedulerLessonV1.version_id == version.id,
-            LESSON_TEACHER_ID == teacher_id,
-            SchedulerLessonV1.school_date == lesson.school_date,
-            SchedulerLessonV1.starts_at < lesson.ends_at,
-            lesson.starts_at < SchedulerLessonV1.ends_at,
-            SchedulerLessonV1.id.not_in(withdrawn),
-            ~_lesson_has_active_substitution(organization_id),
-        )
-        .limit(1)
     )
+    day_lessons = facts.day_lessons.get(teacher_id, ())
     own_group_lessons = tuple(
         row
         for row in week_context.group_lessons
         if row.teacher_id == teacher_id
         and row.starts_at.astimezone(zone).date() == lesson.school_date
     )
-    if schedule_conflict is not None or any(
+    if any(
+        row.period.start_utc < lesson_fact.ends_at and lesson_fact.starts_at < row.period.end_utc
+        for row in day_lessons
+    ) or any(
         row.starts_at < lesson.ends_at and row.ends_at > lesson.starts_at
         for row in own_group_lessons
     ):
         exclusions.append(
-            _substitution_exclusion(
+            exclusion(
                 "schedule_conflict",
                 "Candidato em conflito de horário com aulas publicadas.",
                 "availability",
             )
         )
-    subject = await db.scalar(
-        select(models.Subject).where(
-            models.Subject.id == subject_id,
-            models.Subject.organization_id == organization_id,
-        )
-    )
+    subject_fact = facts.subjects.get(subject_id)
     chosen_room = lesson.room_id
     room_sentence = ""
-    if subject is not None:
+    if subject_fact is not None:
         chosen_room, room_sentence = _substitute_room(
             item,
-            lesson,
-            subject,
+            lesson_fact,
+            subject_fact,
             class_ids,
             teacher_id,
             week_context,
             member_log_ids=member_log_ids,
         )
+    group_placements = []
+    for row in own_group_lessons:
+        start_local = row.starts_at.astimezone(zone)
+        end_local = row.ends_at.astimezone(zone)
+        group_placements.append(
+            (
+                normalize_period(
+                    lesson_fact.school_date,
+                    time(start_local.hour, start_local.minute),
+                    time(end_local.hour, end_local.minute),
+                    week_context.timezone_name,
+                ),
+                row.room_building_id,
+            )
+        )
+    block_placements = []
+    for block in facts.active_blocks:
+        if block.teacher_id != teacher_id:
+            continue
+        if block.source_log_id is not None and block.source_log_id in member_log_ids:
+            continue
+        building_id = block.room_building_id
+        if building_id is None:
+            building_id = class_grid_building(
+                facts.school.class_building_ids,
+                facts.school.class_building_days_by_id,
+                facts.school.building_has_own_grid,
+                block.class_id,
+                lesson_fact.school_date,
+            )
+        block_placements.append(
+            (
+                normalize_period(
+                    lesson_fact.school_date,
+                    block.start_time,
+                    block.end_time,
+                    week_context.timezone_name,
+                ),
+                building_id,
+            )
+        )
+    proposed_room_id = lesson.room_id if chosen_room is None else chosen_room
+    proposed_building_id = facts.school.room_building_ids.get(proposed_room_id)
+    if proposed_building_id is None:
+        proposed_building_id = class_grid_building(
+            facts.school.class_building_ids,
+            facts.school.class_building_days_by_id,
+            facts.school.building_has_own_grid,
+            item["class_id"],
+            lesson_fact.school_date,
+        )
+    lunch_start = None
+    if facts.school.lunch_rule is not None:
+        lunch_week = alternation_week(
+            lesson_fact.school_date, teacher_fact.availability_alternation_start
+        )
+        lunch_start = week_context.lunch_preferences_by_teacher.get(teacher_id, {}).get(
+            (lesson_fact.school_date.weekday(), lunch_week)
+        )
     exclusions.extend(
-        await _travel_exclusions(
-            db,
-            organization_id,
-            context,
-            teacher,
-            lesson,
-            item,
-            zone,
-            member_log_ids=member_log_ids,
-            room_id=chosen_room,
-            group_lessons=own_group_lessons,
+        travel_exclusions(
+            lesson_fact,
+            teacher_fact,
+            timezone_name=week_context.timezone_name,
+            travel_minutes=facts.school.travel_minutes,
+            lunch_rule=facts.school.lunch_rule,
+            lunch_start=lunch_start,
+            published_placements=[(row.period, row.room_building_id) for row in day_lessons],
+            group_placements=group_placements,
+            block_placements=block_placements,
+            proposed_building_id=proposed_building_id,
         )
     )
     wanted_room = lesson.room_id if chosen_room is None else chosen_room
     # The room of an activity in a place is never taken by another block (S20).
-    room_taken = (
-        []
-        if wanted_room in week_context.shared_room_ids
-        and subject is not None
-        and _is_activity(lesson, class_ids, week_context)
-        else [models.OperationalScheduleBlock.room_id == wanted_room]
+    room_is_taken = not (
+        wanted_room in week_context.shared_room_ids
+        and subject_fact is not None
+        and is_activity(lesson_fact, class_ids, week_context)
     )
-    block_conflict = await db.scalar(
-        select(models.OperationalScheduleBlock.id)
-        .where(
-            models.OperationalScheduleBlock.organization_id == organization_id,
-            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
-            models.OperationalScheduleBlock.date == lesson.school_date,
-            models.OperationalScheduleBlock.timeslot_id == item["timeslot_id"],
-            or_(
-                models.OperationalScheduleBlock.source_v1_lesson_log_id.is_(None),
-                models.OperationalScheduleBlock.source_v1_lesson_log_id.not_in(member_log_ids),
-            ),
-            or_(
-                models.OperationalScheduleBlock.teacher_id == teacher_id,
-                *room_taken,
-                models.OperationalScheduleBlock.class_id.in_(class_ids),
-            ),
+    block_conflict = any(
+        block.timeslot_id == item["timeslot_id"]
+        and (block.source_log_id is None or block.source_log_id not in member_log_ids)
+        and (
+            block.teacher_id == teacher_id
+            or (room_is_taken and block.room_id == wanted_room)
+            or block.class_id in class_ids
         )
-        .limit(1)
+        for block in facts.active_blocks
     )
-    if block_conflict is not None:
+    if block_conflict:
         exclusions.append(
-            _substitution_exclusion(
+            exclusion(
                 "operational_conflict",
                 "Candidato em conflito com uma substituição já planeada.",
                 "availability",
@@ -3243,26 +1516,20 @@ async def _substitute_exclusions(
         message = "A sala da aula não é compatível com a disciplina substituta."
         if room_sentence:
             message = f"{message} {room_sentence}"
-        exclusions.append(_substitution_exclusion("room_mismatch", message, "room"))
+        exclusions.append(exclusion("room_mismatch", message, "room"))
     if len(class_ids) == 1:
         # J15: a single-class substitute cannot give a subject the class is
         # taking jointly, or the other classes would fall behind.
-        joint_group_id = await _joint_group_containing_class(
-            db, organization_id, subject_id, item["class_id"]
-        )
+        joint_group_id = facts.joint_group_containing.get((subject_id, item["class_id"]))
         if joint_group_id is not None:
-            joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
-            if await _next_residual_is_joint(
-                db,
-                organization_id,
-                year.id,
-                subject_id,
-                item["class_id"],
-                teacher_id,
+            joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
+            if next_residual_is_joint(
+                facts.planning.get(assignment.id, ()),
+                facts.executed.get(assignment.id, {}),
                 joint_modules,
             ):
                 exclusions.append(
-                    _substitution_exclusion(
+                    exclusion(
                         "joint_in_progress",
                         "A turma tem esta disciplina em conjunto. "
                         "A substituição deixaria as outras turmas para trás.",
@@ -3271,25 +1538,22 @@ async def _substitute_exclusions(
                 )
         # Planning view: a retired module is closed, so it never counts as
         # substitute capacity.
-        requirements, executed_by_assignment = await load_planning_requirements(
-            db, organization_id, [assignment.id]
-        )
-        modules = requirements.get(assignment.id, ())
+        modules = facts.planning.get(assignment.id, ())
         if not modules:
             exclusions.append(
-                _substitution_exclusion(
+                exclusion(
                     "no_modules",
                     "A disciplina substituta não tem módulos configurados.",
                     "capacity",
                 )
             )
         else:
-            executed = executed_by_assignment.get(assignment.id, {})
+            executed = facts.executed.get(assignment.id, {})
             try:
                 frontier_credit(modules, executed, lesson.credit_minutes)
             except ValueError:
                 exclusions.append(
-                    _substitution_exclusion(
+                    exclusion(
                         "no_capacity",
                         "A disciplina substituta não tem minutos curriculares disponíveis.",
                         "capacity",
@@ -3297,38 +1561,45 @@ async def _substitute_exclusions(
                 )
         return exclusions, chosen_room
     # J14: a joint substitute gives another subject jointly to the same classes.
-    joint_group_id = await _joint_group_for_classes(db, organization_id, subject_id, class_ids)
+    joint_group_id = facts.joint_group_for_classes.get((subject_id, tuple(class_ids)))
     if joint_group_id is None:
         exclusions.append(
-            _substitution_exclusion(
+            exclusion(
                 "joint_classes_mismatch",
                 "O docente não dá esta disciplina em conjunto a estas turmas.",
                 "assignment",
             )
         )
         return exclusions, chosen_room
-    joint_modules = await _joint_group_modules(db, organization_id, joint_group_id)
+    joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
     next_flags = [
-        await _next_residual_is_joint(
-            db, organization_id, year.id, subject_id, class_id, teacher_id, joint_modules
+        next_residual_is_joint(
+            facts.planning.get(row.id, ()),
+            facts.executed.get(row.id, {}),
+            joint_modules,
         )
-        for class_id in class_ids
+        for row in candidate_assignments
     ]
     if not next_flags or not all(next_flags):
         exclusions.append(
-            _substitution_exclusion(
+            exclusion(
                 "joint_not_in_progress",
                 "As turmas não estão na parte conjunta desta disciplina.",
                 "assignment",
             )
         )
         return exclusions, chosen_room
-    residual = await _joint_residual_minutes(
-        db, organization_id, year.id, subject_id, class_ids, teacher_id, joint_modules
+    class_set = set(class_ids)
+    residual_assignments = [row for row in found_assignments if row.class_id in class_set]
+    residual = joint_residual_minutes(
+        [row.id for row in residual_assignments],
+        facts.planning,
+        facts.executed,
+        joint_modules,
     )
     if residual < lesson.credit_minutes:
         exclusions.append(
-            _substitution_exclusion(
+            exclusion(
                 "no_capacity",
                 "A disciplina substituta não tem minutos curriculares disponíveis.",
                 "capacity",
@@ -3896,15 +2167,20 @@ async def _plan_substitution(
     lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
     if lesson is None:
         raise _error(404, OCCURRENCE_WITHOUT_LESSON)
-    week_context = await _substitute_week_context(db, organization_id, context, lesson)
-    exclusions, chosen_room = await _substitute_exclusions(
+    school_facts = await load_school_facts(db, organization_id)
+    facts = await load_lesson_facts(
         db,
         organization_id,
         context,
+        school_facts,
+        lesson,
         item,
-        teacher_id=payload.substitute_teacher_id,
-        subject_id=payload.substitute_subject_id,
-        week_context=week_context,
+        ((payload.substitute_teacher_id, payload.substitute_subject_id),),
+    )
+    exclusions, chosen_room = _substitute_exclusions(
+        facts,
+        payload.substitute_teacher_id,
+        payload.substitute_subject_id,
     )
     if exclusions:
         first = exclusions[0]
@@ -3916,7 +2192,7 @@ async def _plan_substitution(
             "no_capacity": 422,
         }
         raise _error(status_by_code.get(first["code"], 409), first["message"])
-    year, version, zone = context
+    _, version, zone = context
     assignment = await db.scalar(
         select(CurricularAssignment).where(
             CurricularAssignment.organization_id == organization_id,
@@ -3933,15 +2209,14 @@ async def _plan_substitution(
     modules = planning.get(assignment.id, ())
     if not modules:
         raise _error(422, "A disciplina substituta não tem módulos configurados.")
-    module_ids = await _lesson_module_ids(
-        db,
-        organization_id,
-        version.id,
-        year.timezone,
-        assignment.id,
-        lesson,
+    earlier = await load_earlier_lessons(
+        db, organization_id, version.id, [assignment.id], lesson, zone
+    )
+    module_ids = lesson_module_ids(
         modules,
         executed_by_assignment.get(assignment.id, {}),
+        facts.lesson_future,
+        earlier.get(assignment.id, ()),
     )
     module_id = module_ids[0] if module_ids else modules[0].module_id
     timeslots = await _timeslot_ids(
@@ -4372,48 +2647,15 @@ async def get_substitute_recommendations(
     item, year, version = found
     context = (year, version, ZoneInfo(year.timezone))
     occurrence_lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
-    week_context = (
-        await _substitute_week_context(db, organization_id, context, occurrence_lesson)
-        if occurrence_lesson is not None
-        else None
+    rows = await load_class_candidates(db, organization_id, year.id, item)
+    candidates = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
+    school_facts = await load_school_facts(db, organization_id)
+    facts = await load_lesson_facts(
+        db, organization_id, context, school_facts, occurrence_lesson, item, candidates
     )
-    rows = (
-        await db.execute(
-            select(models.Teacher, models.Subject, CurricularAssignment)
-            .join(
-                models.Teacher,
-                and_(
-                    models.Teacher.organization_id == organization_id,
-                    models.Teacher.id == CurricularAssignment.teacher_id,
-                ),
-            )
-            .join(
-                models.Subject,
-                and_(
-                    models.Subject.organization_id == organization_id,
-                    models.Subject.id == CurricularAssignment.subject_id,
-                ),
-            )
-            .where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.teacher_id != item["planned_teacher_id"],
-                CurricularAssignment.subject_id != item["subject_id"],
-            )
-        )
-    ).all()
     recommendations: list[dict] = []
     for teacher, subject, _assignment in rows:
-        exclusions, _chosen_room = await _substitute_exclusions(
-            db,
-            organization_id,
-            context,
-            item,
-            teacher_id=teacher.id,
-            subject_id=subject.id,
-            week_context=week_context,
-        )
+        exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         if exclusions:
             continue
         recommendations.append(
@@ -4444,48 +2686,15 @@ async def get_substitute_diagnostics(
     item, year, version = found
     context = (year, version, ZoneInfo(year.timezone))
     occurrence_lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
-    week_context = (
-        await _substitute_week_context(db, organization_id, context, occurrence_lesson)
-        if occurrence_lesson is not None
-        else None
+    rows = await load_class_candidates(db, organization_id, year.id, item)
+    candidate_pairs = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
+    school_facts = await load_school_facts(db, organization_id)
+    facts = await load_lesson_facts(
+        db, organization_id, context, school_facts, occurrence_lesson, item, candidate_pairs
     )
-    rows = (
-        await db.execute(
-            select(models.Teacher, models.Subject, CurricularAssignment)
-            .join(
-                models.Teacher,
-                and_(
-                    models.Teacher.organization_id == organization_id,
-                    models.Teacher.id == CurricularAssignment.teacher_id,
-                ),
-            )
-            .join(
-                models.Subject,
-                and_(
-                    models.Subject.organization_id == organization_id,
-                    models.Subject.id == CurricularAssignment.subject_id,
-                ),
-            )
-            .where(
-                CurricularAssignment.organization_id == organization_id,
-                CurricularAssignment.school_year_id == year.id,
-                CurricularAssignment.class_id == item["class_id"],
-                CurricularAssignment.teacher_id != item["planned_teacher_id"],
-                CurricularAssignment.subject_id != item["subject_id"],
-            )
-        )
-    ).all()
     candidates: list[dict] = []
     for teacher, subject, _assignment in rows:
-        exclusions, _chosen_room = await _substitute_exclusions(
-            db,
-            organization_id,
-            context,
-            item,
-            teacher_id=teacher.id,
-            subject_id=subject.id,
-            week_context=week_context,
-        )
+        exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         candidates.append(
             {
                 "teacher_id": teacher.id,
