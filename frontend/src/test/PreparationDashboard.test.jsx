@@ -130,7 +130,7 @@ describe('PreparationDashboard tutorial entry points', () => {
 
     const level = screen.getByTestId('preparation-level-TEACHERS')
     expect(level).toHaveTextContent('3. Pelo menos um professor ativo registado')
-    expect(level).toHaveTextContent('A Realizar')
+    expect(level).toHaveTextContent('A realizar')
     expect(level.querySelector('a')).toHaveAttribute('href', '/members')
     expect(level).not.toHaveTextContent(/competên/i)
     expect(screen.queryByTestId('preparation-level-CLASS_SUBJECTS')).not.toBeInTheDocument()
@@ -154,6 +154,41 @@ describe('PreparationDashboard tutorial entry points', () => {
     const level = screen.getByTestId('preparation-level-TEACHER_ASSIGNMENT')
     expect(level).toHaveTextContent('4. Professor competente atribuído à disciplina da turma')
     expect(level.querySelector('a')).toHaveAttribute('href', '/courses/7/classes/3/subjects')
+  })
+
+  it('uses a level-two heading for the summary card below the page title', () => {
+    renderWithRouter(
+      <PreparationDashboard
+        orgId="org_test"
+        userId="user_test"
+        organizationName="Escola Teste"
+        bases={bases}
+        autoStartGuide={false}
+      />,
+    )
+
+    const headings = screen.getAllByRole('heading')
+    expect(headings[0]).toHaveTextContent('Preparação da escola')
+    expect(headings[0].tagName).toBe('H1')
+    expect(screen.getByRole('heading', { level: 2, name: 'Preparação da escola: 0%' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Passos de preparação' })).toBeInTheDocument()
+  })
+
+  it('keeps the summary description readable on the primary surface', () => {
+    renderWithRouter(<PreparationDashboard bases={bases} autoStartGuide={false} />)
+
+    const description = screen.getByText('Complete o próximo passo pendente na lista abaixo para avançar.')
+    expect(description).not.toHaveClass('text-white-50')
+    expect(description).toHaveClass('preparation-dashboard__description')
+  })
+
+  it('uses sentence case actions and step states without decorative arrows', () => {
+    renderWithRouter(<PreparationDashboard bases={bases} autoStartGuide={false} />)
+
+    const firstLevel = screen.getByTestId('preparation-level-ACTIVE_CLASSES')
+    expect(within(firstLevel).getByText('A realizar')).toBeInTheDocument()
+    expect(within(firstLevel).getByRole('link', { name: 'Configurar' })).toHaveAttribute('href', '/config')
+    expect(screen.getByRole('button', { name: 'Gerar horário' })).toBeInTheDocument()
   })
 
   it('keeps preparation summary labels concise', () => {
