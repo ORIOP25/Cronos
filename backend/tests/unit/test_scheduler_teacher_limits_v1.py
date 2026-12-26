@@ -46,12 +46,11 @@ from app.scheduler.domain.substitution import (
     SubstituteWeekFacts,
     TeacherFact,
     WeekGridBlock,
-    common_lesson_minutes,
-    school_days,
     teacher_limit_exclusions,
 )
 from app.scheduler.domain.teacher_limits import remaining_limits
 from app.scheduler.infrastructure.constructive import construct_schedule
+from app.scheduler.infrastructure.occurrences import _teacher_limit_school_rules
 from app.scheduler.infrastructure.recovery_construction import construct_recovery
 from app.scheduler.infrastructure.rule_translation import RuleScope, translate_rules
 from tests.unit.test_scheduler_class_hours_construction_v1 import (
@@ -522,24 +521,12 @@ def test_the_substitute_rounds_with_the_common_lesson_length_of_the_school() -> 
     )
     starts = datetime.combine(days[1], time(9), tzinfo=UTC)
     lesson = LessonFact(days[1], starts, starts + timedelta(minutes=120), time(10), time(12), 301)
-    effects = translate_rules(
-        context.school_rules,
-        RuleScope(
-            timezone_name=context.timezone_name,
-            dates=school_days(context),
-            assignments=(),
-            building_on=lambda class_id, day: None,
-            has_buildings=False,
-            lesson_minutes=common_lesson_minutes(context, lesson),
-        ),
-    )
-
     exclusions = teacher_limit_exclusions(
         context,
         TeacherFact(SHARED, False, None),
         lesson,
         [1],
-        school_rules=effects.school_rules,
+        school_rules=_teacher_limit_school_rules(context, lesson),
     )
 
     assert [row["code"] for row in exclusions] == ["school_rule"]

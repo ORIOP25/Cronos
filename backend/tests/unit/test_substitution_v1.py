@@ -18,18 +18,17 @@ from app.scheduler.domain.substitution import (
     SubstituteWeekFacts,
     TeacherFact,
     WeekGridBlock,
-    common_lesson_minutes,
     exclusion,
     is_activity,
     pick_substitute_room,
     role_margin,
     role_meeting_exclusions,
-    school_days,
     school_rule_exclusions,
     substitute_room_request,
     teacher_limit_exclusions,
     teacher_week_meetings,
 )
+from app.scheduler.infrastructure.occurrences import _role_rule_effects, _teacher_limit_school_rules
 from app.scheduler.infrastructure.rule_translation import LessonScope, RuleScope, translate_rules
 
 TZ = "Europe/Lisbon"
@@ -215,27 +214,6 @@ def _school_effects(week: SubstituteWeekFacts, lesson: LessonFact):
     )
 
 
-def _teacher_limit_school_rules(
-    week: SubstituteWeekFacts, lesson: LessonFact
-) -> SchoolRuleSet | None:
-    rules = [
-        rule
-        for rule in week.school_rules
-        if rule.kind in (RuleKind.TEACHER_HOURS, RuleKind.TEACHER_DAYS)
-    ]
-    return translate_rules(
-        rules,
-        RuleScope(
-            timezone_name=week.timezone_name,
-            dates=school_days(week),
-            assignments=(),
-            building_on=lambda class_id, day: None,
-            has_buildings=False,
-            lesson_minutes=common_lesson_minutes(week, lesson),
-        ),
-    ).school_rules
-
-
 def _role_margin_school_rules(week: SubstituteWeekFacts, teacher_id: int) -> SchoolRuleSet | None:
     rules = [rule for rule in week.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
     return translate_rules(
@@ -347,6 +325,14 @@ def test_role_margin_uses_the_rule_margin_or_the_school_default() -> None:
     assert (
         role_margin(ruled, TEACHER, school_rules=_role_margin_school_rules(ruled, TEACHER)) == 100
     )
+
+
+def test_only_a_teacher_with_roles_has_the_rules_of_the_week_translated() -> None:
+    """A rule at 01:30 does not exist on the Sunday the clock changes, and nobody needs it."""
+    rule = _rule(RuleKind.UNAVAILABLE, start_time=time(1, 30), end_time=time(1, 45))
+    week = _week(monday=date(2026, 3, 23), sunday=date(2026, 3, 29), school_rules=(rule,))
+
+    assert _role_rule_effects(week, TEACHER) == (None, ((), None, {}, ()))
 
 
 def test_marked_cell_uses_the_swapped_day_and_its_timeslot() -> None:

@@ -2066,6 +2066,21 @@ async def _substitute_week_context(
     )
 
 
+def _role_rule_effects(
+    week: SubstituteWeekFacts, teacher_id: int
+) -> tuple[SchoolRuleSet | None, RuleEffects]:
+    """The role margin rules and the week's rule effects; only a teacher with roles needs them."""
+    if not week.role_rows_by_teacher.get(teacher_id):
+        return None, RuleEffects((), None, {})
+    scope = LessonScope(0, teacher_id, None, ())
+    days = tuple(week.monday + timedelta(days=offset) for offset in range(7))
+    margins = [rule for rule in week.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
+    return (
+        _rule_effects(week, margins, scope, days[:5]).school_rules if margins else None,
+        _rule_effects(week, week.school_rules, scope, days),
+    )
+
+
 def _teacher_limit_school_rules(
     week: SubstituteWeekFacts, lesson: LessonFact
 ) -> SchoolRuleSet | None:
@@ -2707,23 +2722,7 @@ async def _substitute_exclusions(
             candidate_assignments,
         )
     )
-    margin_rules = [rule for rule in week_context.school_rules if rule.kind is RuleKind.ROLE_MARGIN]
-    margin_effects = (
-        _rule_effects(
-            week_context,
-            margin_rules,
-            LessonScope(0, teacher_fact.id, None, ()),
-            tuple(week_context.monday + timedelta(days=offset) for offset in range(5)),
-        )
-        if margin_rules
-        else None
-    )
-    role_effects = _rule_effects(
-        week_context,
-        week_context.school_rules,
-        LessonScope(0, teacher_fact.id, None, ()),
-        tuple(week_context.monday + timedelta(days=offset) for offset in range(7)),
-    )
+    margin_rules, role_effects = _role_rule_effects(week_context, teacher_fact.id)
     exclusions.extend(
         role_meeting_exclusions(
             week_context,
@@ -2731,7 +2730,7 @@ async def _substitute_exclusions(
             lesson_fact,
             swapped_days=role_effects.swapped_days,
             unavailable=role_effects.unavailable,
-            school_rules=margin_effects.school_rules if margin_effects is not None else None,
+            school_rules=margin_rules,
         )
     )
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
