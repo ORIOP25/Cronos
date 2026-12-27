@@ -1,6 +1,6 @@
 ---
 name: cronos-frontend-designer
-description: Cronos visual design skill. Use when editing CSS, design tokens, page layouts, visual branding, or the marketing site styles.
+description: Cronos visual design skill. Use when building, restyling, reviewing, or cleaning up any screen, component, form, table, chart, or UI copy, when editing CSS or design tokens, or when asked to "deslop" a screen.
 ---
 
 # cronos-frontend-designer (adapter)
