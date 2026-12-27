@@ -155,7 +155,7 @@ Caminhos relativos a `backend/app/`, `backend/tests/` e `frontend/src/`. Testes 
 | 6 | S21 → S22 → S23. Os formulários do S23 podem começar com o S21 | `I/snapshot.py`: S21 antes de S22 |
 | 7 | S24 → S25. O verificador do S26 começa ao lado do S24 | `snapshot.py`: só S24 |
 
-Os slices `[MOTOR]` têm dois revisores (ver [Review](../../.agents/skills/cronos-plan-execution/SKILL.md#6-review)). O modelo dos agentes vem na mensagem de arranque do grupo. Se `node scripts/ci-minutes.mjs` previr mais de 2 700 minutos no mês, juntar S1 com S2, S3 com S4, S5 com S6 e S19 com S20.
+Os slices `[MOTOR]` têm dois revisores (ver [Review](../../.agents/skills/cronos-review/SKILL.md)). O modelo dos agentes vem na mensagem de arranque do grupo. Se `node scripts/ci-minutes.mjs` previr mais de 2 700 minutos no mês, juntar S1 com S2, S3 com S4, S5 com S6 e S19 com S20.
 
 ## Pull requests
 

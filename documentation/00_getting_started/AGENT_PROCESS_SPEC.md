@@ -35,7 +35,7 @@ Fechadas a 26 e 27 de dezembro de 2026. Não se voltam a perguntar.
 | D07 | Uma regra de processo só muda à segunda ocorrência do problema. Há uma revisão a cada cinco funcionalidades. |
 | D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes continuam a usar a conta do responsável. |
 | D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
-| D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend-designer/ui-rules.md). |
+| D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend/ui-rules.md). |
 | D11 | O agente light é sempre o DeepSeek, também no Antigravity. Se estiver indisponível, usa-se o Sonnet com o Opus, ou o Helium com o Neon. |
 | D12 | Um plano aprovado corre numa só conversa, do princípio ao fim. O responsável não abre uma conversa por entrega. |
 | D13 | A aprovação desta especificação cobre todas as mudanças que ela descreve, também no núcleo protegido, e a limpeza com as regras da E1. |
@@ -356,7 +356,7 @@ Nada disto bloqueia as entregas:
 ## Source Map
 
 - [Regras atuais](../../AGENTS.md) e [skills](../../.agents/README.md)
-- [Skill de execução atual](../../.agents/skills/cronos-plan-execution/SKILL.md)
+- [Skill de implementação](../../.agents/skills/cronos-implement/SKILL.md)
 - [CI](../../.github/workflows/ci.yml) e [execução noturna](../../.github/workflows/nightly.yml)
 - [Plano da fase 5](../10_school_adaptation_program/PHASE_5_DAILY_OPERATIONS_WBS.md)
 

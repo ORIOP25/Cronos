@@ -20,7 +20,7 @@ Run `node scripts/test.mjs doctor --profile fast` to check them.
 - Commit messages use Conventional Commits with an imperative description, for example `fix: update RLS policy for occurrences`.
 - Never force-push `main`, skip hooks, or merge a red or pending pull request.
 
-[AGENTS.md](../../AGENTS.md#git-ci-and-delivery) gives agents the standing authorization for this workflow.
+[AGENTS.md](../../AGENTS.md#limits) gives agents the standing authorization for this workflow.
 
 ## Code Standards and Tooling
 

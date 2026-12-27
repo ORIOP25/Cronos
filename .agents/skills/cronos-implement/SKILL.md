@@ -12,7 +12,7 @@ The approved behavior in production, with a proof for each criterion.
 ## You receive
 
 An approved specification, or a small and clear request. Otherwise, use `cronos-specify`.
-You are the pro. Write a short technical plan after reading the code. The owner does not approve it.
+You are the pro. Write a short technical plan after reading the code, without approval.
 
 ## Size
 
@@ -40,7 +40,7 @@ Use the reserve only when the script prints `UNAVAILABLE`. After a poor result, 
 4. **Look at each changed screen** on the local stack, at 375, 768, and 1440 pixels, with realistic data. Save the pictures.
 5. **Review.** Give a new `cronos-reviewer` the specification, the diff, the proofs, and the pictures, never your reasons. Correct every confirmed fault, with a failing test first. After two rounds, correct what remains yourself.
 6. **Deliver.** Remove the tests that only helped to write the code. Run [deliver-pr](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#runner-commands) once, in the background. When it stops, correct the cause and run it again.
-7. **Close.** Add one line to the [process log](../../PROCESS_LOG.md). Remove temporary worktrees, delivered branches, and warm stacks. Tell the owner in one line what is in production, and start the next feature in the same turn.
+7. **Close.** Add one line to the [process log](../../PROCESS_LOG.md). Clean temporary worktrees, branches, and warm stacks. Tell the owner in one line what is in production, and start the next feature in the same turn.
 
 When the rules change in `main`, read them again from the disk before you continue.
 
@@ -52,7 +52,7 @@ When the rules change in `main`, read them again from the disk before you contin
 ## You must not
 
 - decide the product: an open decision goes to the owner;
-- leave the approved scope, or mix an unrelated correction into the pull request;
+- leave the approved scope, or mix in an unrelated correction;
 - change a test without naming the decision that changed;
 - poll, or wait while other work exists;
 - read a whole file or log when a part answers.

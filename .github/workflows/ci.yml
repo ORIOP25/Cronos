@@ -36,7 +36,7 @@ jobs:
   # Chooses the jobs and browser journeys that the change needs, with
   # `scripts/test-plan.mjs`. A file that no area owns runs everything, and a
   # red nightly run on `main` makes every pull request run everything until a
-  # nightly run passes again. A failed plan job also runs every job.
+  # nightly run passes again. A plan step that fails has no outputs, and every job runs.
   # On `main`, a squash merge whose tree equals a green pull request head was
   # already tested: the suites are skipped and only the deployment is checked.
   plan:
@@ -131,10 +131,14 @@ jobs:
           if [ -n "$base" ]; then git fetch --no-tags --depth=1 origin "$base" || base=""; fi
           node scripts/test-plan.mjs --base "$base" --head HEAD --nightly-green "$nightly_green"
           scheduled_only
+      # A change of rules or guides runs no other job, so its check lives here.
+      # A failure keeps the plan above: it does not make the other jobs run.
+      - name: Check the rules of the agents
+        run: node --test scripts/agent-rules.test.mjs
 
   backend:
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.backend == 'true') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.backend != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -269,7 +273,7 @@ jobs:
 
   frontend:
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.frontend == 'true') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.frontend != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -335,7 +339,7 @@ jobs:
   e2e-browser:
     needs: plan
     if: >-
-      !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.browser == 'true') &&
+      !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.browser != 'false') &&
       github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
@@ -565,7 +569,7 @@ jobs:
   # 48-class validation the fast critical job deliberately does not run.
   e2e-runtime:
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.runtime == 'true') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.runtime != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:

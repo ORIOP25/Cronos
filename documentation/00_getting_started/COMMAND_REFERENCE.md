@@ -58,6 +58,8 @@ One reference prevents agents from following stale procedures.
 | Clean warm stacks | `node scripts/test.mjs clean` | Docker | Removes idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks. Keeps the local `cronos` stack and its volumes intact. | No orphan warm containers or networks remain. |
 | Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
 | Deliver a pull request | `node scripts/deliver-pr.mjs --worktree <path> --branch <name> --title <title> --body-file <path>` | `gh` signed in; a clean branch that contains `origin/main` | Pushes, opens or reuses the pull request, squash-merges it, and so deploys to production | CI is green for the merged commit and its `Deploy check` passed. Stops on everything else, and on a change to the protected core (`PROTECTED_CORE` in the script) until `--owner-approval "<the owner's words>"` records the yes in the pull request. After the merge, the main folder follows `main`. |
+| Give a brief to the light agent | `node scripts/delegate-opencode.mjs --worktree <path> --brief <file.md> [--session <id>]` | The `opencode` program, signed in | DeepSeek works and commits in that worktree. `report.md` and `log.txt` go to `.agents/ai-orchestration/runs/` | `OK`, `FAILED`, `TIMEOUT`, or `UNAVAILABLE` after two attempts without any answer. `--session` continues a run for a first, small correction. |
+| Check the rules of the agents | `node --test scripts/agent-rules.test.mjs` | None | None | Word limits, links, paths, and adapters of `AGENTS.md`, the skills, and the guides. |
 | CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
@@ -145,12 +147,21 @@ The audits read `DATABASE_URL`, which is the RLS-bound `cronos_app` role. CI the
 
 After a frontend change, run `docker compose up -d --build frontend` so the local container serves the new build.
 
+### Work in a worktree
+
+The main folder stays on `main`, because new conversations read their rules from it. Work happens in worktrees, one writer in each.
+
+1. Reuse `.claude/worktrees/program-runner` when it is free: `git fetch origin main`, then `git switch -c <branch> origin/main`. It has a real `frontend/node_modules`. Create another worktree only for parallel work.
+2. Run `git config core.fsmonitor false` in it.
+3. Prepare it once with `node scripts/test.mjs setup --scope <scope>`.
+4. After the delivery, remove a temporary worktree that has no unsaved work (`git worktree remove <path>`), delete the delivered branch, and run `git worktree prune` and `node scripts/test.mjs clean`.
+
+A squash merge does not mark a branch as merged. Its proof is a merged pull request at the same commit.
+Before you remove a worktree on Windows, look for folder links: Git follows them and deletes the target.
+
 ### Local stack in a worktree
 
-The main folder stays on `main`, because new conversations read their rules from it. Work happens in worktrees.
-
 `docker-compose.yml` sets the project name `cronos` and fixed ports. One local stack runs at a time, and it serves the last checkout that built it.
-Reuse `.claude/worktrees/program-runner` across slices and groups, and run `git config core.fsmonitor false` in Windows worktrees.
 
 1. Copy `.env` and `backend/.env` from the main checkout into the worktree. The main checkout is the first line of `git worktree list`. Git ignores these files. Never commit or print them.
 2. Run `docker compose up -d --build` from the worktree that holds the change.
@@ -161,12 +172,13 @@ For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose
 
 Run the narrowest proof during the TDD cycle. Before the push, run format and lint, the `-k <area>` proofs, and the browser scenarios that you added or changed.
 Start the unfiltered `fast` and `integration` proofs as soon as the first version is committed, beside the review. CI on a pull request runs the critical core, not the full corpora.
+Give each long command a time limit, for example `timeout 1200 node scripts/test.mjs ...`. Run at most two heavy commands at once, and never while somebody edits the same worktree.
 Open the pull request when the change is complete and these proofs passed: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
 `fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs the 48-class cases, and the weekly `slow-solver` job runs all of them. Pass `-m slow_solver` only to diagnose a failure of one of those jobs.
 
 | Change | Local proof before the pull request |
 | :--- | :--- |
-| Documentation or skills only | Link check (see [Verification Procedure](#verification-procedure)) and `git diff --check`. |
+| Documentation or skills only | `node --test scripts/agent-rules.test.mjs` and `git diff --check`. |
 | Backend pure logic | `fast --scope backend -- -k <area>`. |
 | Backend endpoint, service, or query | `fast --scope backend`, then `integration -- -k <area>`. |
 | Migration | `integration`, then the migration drift and audit checks above. |

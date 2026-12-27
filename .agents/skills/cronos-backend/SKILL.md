@@ -43,7 +43,7 @@ Keep the endpoint thin: authorize with an actor dependency, call one service fun
 - Static routes such as `/me/...` must stay above `/{id}/...` routes in the same router.
 - Two error styles exist: `AppError` directly, and domain errors translated in the endpoint (for example `OperationsError` in `schedule.py`). Follow the style of the file you edit.
 - New frontend-visible endpoints may need an entry in `frontend/src/features/tutorial/tutorialApiAdapter.js`.
-- Stale `.pyc` files under `backend/alembic/versions/__pycache__/` can mislead text search. Only `.py` files are revisions.
+- Stale `.pyc` files in the `__pycache__` folder of the migrations can mislead text search. Only `.py` files are revisions.
 
 ## Done when
 

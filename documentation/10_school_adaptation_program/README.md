@@ -9,8 +9,8 @@ Este documento é comum às 6 fases. Cada fase tem o seu próprio documento.
 
 ## Intended Reader
 
-- O orquestrador de cada fase, que lê este documento e o da sua fase.
-- Os implementadores, que recebem do orquestrador só as partes de que precisam.
+- O pro que implementa cada fase, que lê este documento e o da sua fase.
+- Os agentes light, que recebem do pro só as partes de que precisam.
 - O responsável de produto, que decide o comportamento e não lê código.
 
 ## Prerequisites
@@ -159,38 +159,10 @@ Servem para provar cada fase com os dados reais. Foram medidos nos ficheiros do 
 | Regras | 77 (71 ativas), de 20 tipos; 37 regras de salas |
 | Salas | 39; 27 com cursos associados, 9 com computadores |
 
-### Papéis
+### Como se trabalha
 
-| Papel | Modelo e esforço | Faz | Não faz |
-| :--- | :--- | :--- | :--- |
-| Responsável | — | Decide o comportamento, experimenta o resultado | Ler código |
-| Planeador (1 por fase, conversa própria) | Neon, High | Escreve o WBS e mostra-o ao responsável | Escrever código |
-| Orquestrador (1 por grupo, conversa própria) | Neon, Medium (High em grupos só `[MOTOR]`) | Distribui lanes, revê, entrega, reporta | Escrever o código das lanes |
-| Leitor (subagente, 1 por pergunta) | Helium, Medium (ou tier `flash` / `research`) | Procura ficheiros, leitores e escritores. Corre testes. Devolve um resumo | Decidir, programar, rever |
-| Implementador (subagente novo, 1 por slice) | Helium, Medium (ou tier `flash`) | Testes, código, prova e correções do seu slice | Mudar decisões, limites ou asserções |
-| Implementador de motor (slices `[MOTOR]`) | Helium, High (ou tier `flash`) | O mesmo, em `backend/app/scheduler/` | O mesmo |
-| Revisor do plano (subagente novo, 1 por fase) | Neon, High (ou tier `pro` / `inherit`) | Procura falhas no WBS antes de haver código | Corrigir |
-| Revisor do pull request (subagente novo, 1 por pull request) | Neon, High (ou tier `pro` / `inherit`) | Revê o diff completo contra os riscos `R` | Corrigir |
-
-Em Antigravity, abrir a conversa principal diretamente com **Neon** (sem modo `Orchestrator`, para o coordenador não passar para o executor durante o grupo).
-Quando a conversa arranca com `/swarm`, o coordenador consulta os modelos disponíveis e fixa `Helium` nos leitores e implementadores e `Neon` nos revisores, com `workspace: "share"` (ou `"branch"`) para isolar cada escritor.
-Sem `/swarm`, usa `invoke_subagent` com `Model: "flash"` (ou subagente `research`) para leitores e implementadores e `Model: "pro"` (ou `"inherit"`) para revisores, com `Workspace: "share"` (ou uma `git worktree` dedicada) para cada escritor; `invoke_subagent` não tem parâmetro separado de esforço.
-O revisor é sempre um agente novo. Quem escreveu o plano ou distribuiu o trabalho não chega como única revisão.
-Esta tabela prevalece sobre um WBS que diga outra coisa.
-
-### Consumo de tokens
-
-Cada resposta volta a ler a conversa inteira. Por isso, uma conversa longa gasta mais do que o modelo ou o esforço.
-Medição da fase 1, a 15 de dezembro de 2026: a conversa principal chegou a 436 mil tokens antes de distribuir as lanes, e gastou metade da fase até aí.
-Medição do grupo 3, a 16 de dezembro de 2026: cinco slices gastaram um pouco mais do que uma janela de uso. O grupo parou a meio até à reposição do limite.
-
-Medição do grupo 4 da fase 3, a 21 de dezembro de 2026: 57 minutos e 77 respostas do orquestrador. Cerca de metade dos tokens foi para diffs lidos por inteiro e para respostas que só esperavam ou acompanhavam o CI.
-
-Medição do grupo 5 da fase 3, a 22 de dezembro de 2026: a aceitação com dados reais, corrida logo na primeira versão, encontrou cinco defeitos que os testes e as revisões anteriores não viram. Um slice que muda uma dimensão do domínio (dia, semana, edifício) precisa de testes em que essa dimensão varia.
-
-Medição do grupo 5 da fase 4, a 24 de dezembro de 2026: 33,9 milhões de tokens ponderados e 5 h 20 até produção. As correções e as revisões gastaram 58% dos tokens dos agentes. Três quartos do texto que entrou na conversa principal eram código e diffs. Uma verificação aleatória encontrou, numa correção do motor, um erro que duas revisões por leitura não viram.
-
-As regras estão só em [Context budget](../../.agents/skills/cronos-plan-execution/SKILL.md#context-budget). Aplicam-se também à conversa de planeamento.
+As regras de trabalho estão só em [AGENTS.md](../../AGENTS.md) e nas skills `cronos-specify`, `cronos-implement` e `cronos-review`. Prevalecem sobre um WBS que diga outra coisa.
+As medições das fases anteriores estão no [registo do processo](../../.agents/PROCESS_LOG.md).
 
 ## Data or Request Flow
 
@@ -235,24 +207,13 @@ Uma mudança em `backend/railway/*.json` não tem efeito na Railway. Qualquer es
 
 ### Trabalho de uma fase
 
-Uma fase usa uma conversa para planear (passos 1 a 4) e uma conversa nova para cada grupo (passo 5).
-O último grupo inclui os passos 6 e 7.
+1. **Ler.** Este documento, o da fase, as secções do handover indicadas e o estado real de `main`. Confirmar no código os contratos que a fase anterior promete.
+2. **Especificar.** Uma especificação por fase, com `cronos-specify`: critérios, riscos e a divisão em funcionalidades. O responsável aprova-a.
+3. **Implementar.** Uma só conversa, funcionalidade a funcionalidade, com `cronos-implement`. Cada funcionalidade é um pull request. Num WBS já escrito, os slices são passos internos.
+4. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local, a primeira vez logo na primeira versão.
+5. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
 
-Um **grupo** é um conjunto de até quatro slices, para caber numa janela de uso do plano. Cada slice é um pull request pequeno, que entra sozinho em produção.
-Cada linha da secção "Divisão proposta" de uma fase é um grupo, mesmo onde o documento diz PR. Quando uma linha passa de quatro slices, o WBS divide-a em dois grupos.
-O responsável abre cada grupo numa conversa própria. Um grupo não arranca a partir de outra conversa.
-Reutilizar a worktree permanente `.claude/worktrees/program-runner` (`git config core.fsmonitor false`) a partir de `origin/main` atualizado após cada merge; qualquer worktree auxiliar temporária sai logo após o squash-merge, deixando 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks warm órfãs (`node scripts/test.mjs clean`).
-As regras estão em [Delivery](../../.agents/skills/cronos-plan-execution/SKILL.md#7-delivery).
-
-1. **Ler.** Este documento, o da fase, as secções do handover indicadas e o estado real de `main`.
-2. **Confirmar a passagem.** Verificar que os contratos que a fase anterior promete existem mesmo no código.
-3. **Escrever o WBS.** Criar `PHASE_<n>_<NOME>_WBS.md` nesta pasta, com o modelo da skill `cronos-planning`. Atualizar o inventário de ficheiros, porque as fases anteriores mudaram o código.
-4. **Mostrar ao responsável.** Uma mensagem curta, em português simples: o que muda em cada ecrã e as propostas marcadas `(T)` que se veem. Esperar pelo sim. Depois, juntar o WBS a `main`, num pull request só de documentação, e acabar a conversa.
-5. **Executar.** Seguir a skill `cronos-plan-execution`: lanes, stop rule, orçamento de testes, revisão e entrega. A revisão e as provas completas começam ao mesmo tempo, logo que o slice tem a primeira versão. O pull request só abre quando as duas acabam. Na descrição do último pull request do grupo, escrever o que a conversa seguinte precisa de saber.
-6. **Provar com dados reais.** Correr a [Aceitação](#verification-procedure) da fase no ambiente local. Quando o slice muda o script de aceitação, a primeira corrida começa logo que o slice tem a primeira versão, ao lado da revisão. As falhas corrigem-se junto com os achados da revisão. Na fase 2, se a corrida falhar, o relatório JSON guarda o passo e as medições até à falha.
-7. **Fechar.** Atualizar os guias, escrever a nota de passagem e entregar ao responsável para experimentar.
-
-O WBS não vem feito de propósito. Um WBS escrito agora para a fase 4 estaria errado depois das fases 1 a 3.
+A especificação de uma fase escreve-se só quando a fase anterior está em `main`, porque o código muda.
 
 ### Nota de passagem
 
@@ -263,7 +224,7 @@ Cada fase termina com uma secção `## Passagem para a fase seguinte` no seu doc
 - Riscos que ficaram abertos.
 - Tempos e memória medidos do gerador.
 
-O orquestrador seguinte lê esta nota antes do código.
+Quem especifica a fase seguinte lê esta nota antes do código.
 
 ## Contracts and Invariants
 
@@ -333,8 +294,8 @@ A fase seguinte só começa com a anterior `fechada`.
 | Um contrato `C` da fase anterior não existe ou tem outro sentido | Parar e dizer ao responsável. Não o refazer por conta própria. |
 | O handover contraria uma decisão G ou D | Seguir a decisão. Mencionar no relatório. |
 | Falta uma resposta do professor | Ver as [perguntas em aberto](#perguntas-em-aberto). Avançar com o valor proposto, se houver. |
-| Um slice demora o dobro do previsto | Stop rule da skill `cronos-plan-execution`. |
-| Uma proposta `(T)` mostra-se errada no código | O orquestrador muda-a, escreve porquê no WBS e avisa se o ecrã mudar. |
+| Um slice demora o dobro do previsto | Mudar a abordagem, como diz `cronos-implement`. |
+| Uma proposta `(T)` mostra-se errada no código | O pro muda-a, escreve porquê na especificação e avisa se o ecrã mudar. |
 | O gerador passa o tempo ou a memória atuais com dados reais | Parar a fase. Medir, propor alternativas e esperar decisão. |
 
 ### Perguntas em aberto
@@ -370,62 +331,6 @@ Depois da fase 6, numa conversa nova:
 2. Gerar o ano no Cronos. O professor compara com a ferramenta dele.
 3. Rever as notas de passagem e fechar ou registar cada risco aberto.
 4. Rever os textos, o glossário e os guias como um todo.
-
-### Orçamento de CI
-
-O repositório tem 3 000 minutos de GitHub Actions por mês. Um pull request com backend e browser gasta cerca de 30.
-Seis por dia útil cabem no mês. Acima de 2 700 minutos previstos, juntar slices. Ver [Testing and CI](../08_security_quality/TESTING_AND_CI.md).
-
-### Mensagem de arranque de uma fase
-
-Cada conversa acaba com a mensagem da conversa seguinte já preenchida. O responsável só a copia.
-
-**Para planear a fase**, o responsável abre uma conversa nova diretamente com **Neon High** (sem modo `Orchestrator`):
-
-```text
-És o planeador da fase <N> do programa de adaptação às escolas. Não escrevas código.
-
-Lê, por esta ordem:
-1. AGENTS.md
-2. documentation/10_school_adaptation_program/README.md
-3. documentation/10_school_adaptation_program/PHASE_<N>_<NOME>.md
-4. As secções do handover que o documento da fase indica. Pasta: <caminho>
-
-Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false).
-Segue as regras de "Context budget" da skill cronos-plan-execution.
-Para ler código, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, subagente research ou invoke_subagent com Model "flash"). Abre tu só as linhas que decidem alguma coisa.
-
-Confirma a passagem da fase anterior e escreve o WBS.
-Pede a revisão do WBS a um subagente novo em Neon High (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
-Depois explica-me em português simples o que muda em cada ecrã e espera pelo meu sim.
-Com o meu sim, junta o WBS a main num pull request só de documentação e fecha com 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs (node scripts/test.mjs clean).
-Acaba com a mensagem de arranque do grupo 1 já preenchida.
-```
-
-**Para cada grupo**, o responsável abre outra conversa nova diretamente com **Neon Medium** (ou **Neon High** num grupo só `[MOTOR]`, sem modo `Orchestrator`). Para fixar `Neon` e `Helium` por nome e isolar lanes paralelas automaticamente, pode iniciar a mensagem com `/swarm`. Deve começá-la no início de uma janela de uso do plano:
-
-```text
-És o orquestrador do grupo <G> da fase <N> do programa de adaptação às escolas.
-O plano já está aprovado. Faz só este grupo, com um pull request por slice.
-
-Lê, por esta ordem:
-1. AGENTS.md
-2. Em documentation/10_school_adaptation_program/README.md: "Papéis", "Consumo de tokens" e "Trabalho de uma fase"
-3. documentation/10_school_adaptation_program/PHASE_<N>_<NOME>_WBS.md: as decisões, os slices e as lanes deste grupo
-4. A descrição do último pull request do grupo anterior: <número>
-Reutiliza a worktree permanente .claude/worktrees/program-runner a partir de origin/main atualizado (com git config core.fsmonitor false). Pasta do handover: <caminho>
-
-Segue a skill cronos-plan-execution, em especial "Context budget" e "Delivery".
-Para ler código e correr testes, usa subagentes em Helium (com /swarm, modelo Helium; sem /swarm, research ou invoke_subagent com Model "flash").
-Implementa através de subagentes em Helium (com /swarm, modelo Helium; sem /swarm, invoke_subagent com Model "flash" e Workspace "share" ou worktree própria). Nos slices [MOTOR], usa esforço High quando disponível.
-Cada slice tem um implementador novo. Quando um slice tem a primeira versão, começa logo três coisas ao mesmo tempo: o slice seguinte da lane, as provas completas que o WBS pede e uma revisão independente em Neon High sobre o diff final completo (com /swarm, modelo Neon; sem /swarm, invoke_subagent com Model "pro" ou "inherit").
-Corrige tudo de uma vez, corre a formatação, os testes da área e os cenários de browser novos, e só depois entrega cada pull request com node scripts/deliver-pr.mjs.
-Na aceitação local da fase, corre backend/scripts/school_acceptance.py --handover-dir <caminho> --phase <N>. Se o slice muda esse script, corre-o logo na primeira versão, ao lado da revisão.
-Após cada merge e no fecho do grupo, garante 0 worktrees temporárias, 0 ramos locais já fundidos e 0 stacks cronos-test-warm-* / cronos-e2e-warm-* órfãs com node scripts/test.mjs clean.
-
-Diz-me numa linha cada parte que entra em produção. No fim, diz-me em português simples o que mudou e o que posso experimentar.
-Acaba com a mensagem de arranque da conversa seguinte já preenchida. Não comeces o grupo seguinte.
-```
 
 ## Source Map
 

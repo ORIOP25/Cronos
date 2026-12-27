@@ -32,10 +32,12 @@ Short, controlled sentences reduce ambiguity during development, release, and in
 | Program plans | `documentation/10_school_adaptation_program/` | Describe planned behavior. Update the guides when a phase ships. |
 | Cronos agent guidance | `AGENTS.md`, `.agents/skills/cronos-*/` | Describe current engineering contracts. |
 | Claude Code adapters | `.claude/skills/*/` | Repeat the source frontmatter and point to `.agents/skills/`. |
-| Imported skills | `.agents/skills/clerk*`, `grill-me`, `ponytail`, and others | Do not modify. |
+| Agent profiles | `.claude/agents/` | Describe what a light agent and a reviewer do. |
+| Agent measurements | `.agents/PROCESS_LOG.md` | The only place for measurements and discoveries about the agents. |
+| Imported skills | `.agents/skills/clerk*` and others | Do not modify. |
 | Commands | [Command Reference](COMMAND_REFERENCE.md) | The only place that defines commands. Other documents link to it. |
 
-Git tracks `.agents/skills/cronos-*`, `.agents/skills/ponytail/`, and agent guidance.
+Git tracks `.agents/skills/cronos-*` and agent guidance.
 Other imported skill directories are ignored and require local installation.
 
 ## Data or Request Flow

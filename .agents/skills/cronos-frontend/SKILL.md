@@ -59,7 +59,7 @@ Drop the tutorial props (`allowedActions`, `readOnly`, `data-tutorial-target`) u
 - The contact form uses native `fetch` in `frontend/src/features/contact/data.js`, not `apiClient`.
 - Read only the section that you need of `SchoolConfigSections.jsx`, `Occurrences.jsx`, and `index.css`.
 - Page tests that mock the data hooks cannot see a wrong endpoint. Cover new hooks in `frontend/src/test/featureDataHooks.test.jsx` or with MSW in the `dom-network` project.
-- Run Vitest in a worktree with a real `frontend/node_modules`, not a Windows junction.
+- Run Vitest in a worktree with a real `node_modules` folder, not a Windows junction.
 
 ## Done when
 

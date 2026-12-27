@@ -151,17 +151,37 @@ The first values are provisional: recalibrate them, only downwards, after 10 run
 
 `node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute, reruns included, Dependabot update jobs excluded because GitHub does not bill them), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
 
-### Rules for new tests
+### Rules for tests
 
-Choose the first kind of test that can prove the behavior:
+1. Each approved criterion has one lasting test, of the cheapest kind that really proves it.
+2. Each real error gets a test that fails before the correction.
+3. Tests that only helped to write the code leave before the delivery.
+4. A test changes only when the specification changes. The pull request names the decision.
+5. To remove a test, plant the errors that it should catch. If the other tests miss one, the test stays.
+6. A screen test proves what the user can do. It does not check colors, symbols, or texts that no longer exist.
+7. A browser test that fails twice without a cause is corrected, or removed with the proof of rule 5.
+8. The scheduler is proven at the real load, about 1 050 hours per class.
+9. Growth is limited by time: the budgets of `scripts/ci-budget.mjs` only go down.
+
+Choose the first kind that can prove the behavior:
 
 1. A browser journey through the real stack, in the area folder of `frontend/e2e/`.
 2. An HTTP request to the API against real PostgreSQL (`backend/tests/integration/`).
-3. A realistic scheduler scenario at the real annual load (about 1 050 hours per class), marked `slow_solver` when it is long.
-4. A unit test, only for a pure domain rule without I/O.
+3. A realistic scheduler scenario, marked `slow_solver` when it is long.
+4. A unit test, only for a pure rule without I/O.
 
 A test that mocks the database or the HTTP client to assert internal calls is not accepted.
-Add a new browser spec to its area in `scripts/test-plan.mjs`. Put a slow cross-area spec in the nightly-only list instead.
+A test that waits for a child process, a thread, or a future sets a time limit on that wait.
+Add a new browser spec and a new application file to its area in `scripts/test-plan.mjs`, in the same pull request.
+
+### When the minutes end
+
+A private repository includes 3 000 minutes a month. The spending limit is zero: Cronos never pays for more.
+Only a refusal of GitHub to run the checks means that the minutes ended. The local count can be too high, because it includes periods when the repository was public.
+
+1. Stop the deliveries. Nothing enters `main` without its checks.
+2. Tell the owner, with the result of the public-repository check. The owner chooses between the first day of the next month and a public repository.
+3. Never change the visibility yourself.
 
 ### Secrets and variables
 

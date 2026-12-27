@@ -7,13 +7,13 @@ A direção resolve os imprevistos no próprio dia, sem gerar o ano outra vez: r
 
 ## Intended Reader
 
-O orquestrador da fase 5.
+O pro que implementa a fase 5.
 
 ## Prerequisites
 
 - Fase 4 fechada. C02, C07, C08 e C09 confirmados em `a1489ef6`: ver [Passagem da fase 4](PHASE_5_DAILY_OPERATIONS_WBS.md#passagem-da-fase-4). As substituições ainda não usam C09.
 - Ler antes: [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md), [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Public Class Timetable](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md), [Repository Map](../00_getting_started/REPOSITORY_MAP.md#lesson-logs-occurrences-and-substitutions).
-- Skills: `cronos-operations`, `cronos-backend`, `cronos-scheduler`, `cronos-frontend`, `cronos-frontend-designer`.
+- Skills: `cronos-operations`, `cronos-backend`, `cronos-scheduler`, `cronos-frontend`.
 
 ### Leitura do handover
 
