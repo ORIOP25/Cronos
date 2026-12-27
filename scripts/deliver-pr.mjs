@@ -31,7 +31,7 @@ export const PROTECTED_CORE = [
 ]
 // These files also hold ordinary settings, so only their limits are protected.
 const LIMIT_FILES = ['backend/pyproject.toml', 'backend/tests/critical_selection.py', 'frontend/vitest.config.js', 'scripts/test.mjs']
-const LIMIT_LINE = /^[+-](?![+-]{2} ).*(fail_?under|(statements|branches|functions|lines): *\d)/i
+const LIMIT_LINE = /^[+-](?![+-]{2} ).*(fail_?under|coverage_min|\.py["'], *\d|(statements|branches|functions|lines): *\d)/i
 
 export function protectedChanges(paths, limitDiff) {
   return [
@@ -141,10 +141,10 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar, 
   }
 
   const requireOwnerApproval = async (head) => {
-    const paths = (await git('diff', '--name-only', `origin/main...${head}`)).split(/\r?\n/).filter(Boolean)
+    const paths = (await git('diff', '--no-renames', '--name-only', `origin/main...${head}`)).split(/\r?\n/).filter(Boolean)
     const limits = await git('diff', '--unified=0', `origin/main...${head}`, '--', ...LIMIT_FILES)
     const changes = protectedChanges(paths, limits)
-    if (changes.length && !ownerApproval) {
+    if (changes.length && !ownerApproval?.trim()) {
       throw new Error(`this branch changes the protected core. Show the owner in plain Portuguese what changes, and run again with --owner-approval "<their words>" only after a yes:\n${changes.join('\n')}`)
     }
     return changes
@@ -164,6 +164,7 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar, 
   }
 
   const confirmDeployment = async (pullRequest) => {
+    await updateMainFolder()
     const sha = pullRequest.mergeCommit.oid
     const { latest, jobs } = await waitForRun({
       workflow: 'deploy-check.yml', query: `head_sha=${sha}`, label: 'Deploy check', deadlineMs: DEPLOY_DEADLINE_MS,
@@ -226,7 +227,6 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar, 
   const result = JSON.parse(await gh('pr', 'view', String(pullRequest.number), '--json', PR_FIELDS))
   if (result.state !== 'MERGED') throw new Error(`pull request ${pullRequest.number} is ${result.state} after the merge command`)
   log(`pull request ${result.number}: merged, waiting for the Deploy check`)
-  await updateMainFolder()
   return confirmDeployment(result)
 }
 
