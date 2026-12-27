@@ -7,11 +7,15 @@ import {
   emptyResult,
   exitCode,
   findText,
+  hidePrivatePaths,
+  historyReader,
   keyKind,
   knownValues,
   missingTools,
   parseArgs,
   privateWords,
+  requireLists,
+  runLogs,
   summary,
   workflowRisks,
 } from './public-check.mjs'
@@ -60,8 +64,8 @@ test('knownValues keeps secret values and drops short, test and local ones', () 
   ])
 })
 
-test('privateWords trims, drops short lines and removes duplicates ignoring case and accents', () => {
-  const words = privateWords('  Escola Secundária  \n\nsó\nESCOLA SECUNDARIA\nescola secundária\n  Árvore Grande  \narvore grande\n')
+test('privateWords trims, drops empty lines and removes duplicates ignoring case and accents', () => {
+  const words = privateWords('  Escola Secundária  \n\nESCOLA SECUNDARIA\nescola secundária\n  Árvore Grande  \narvore grande\n')
   assert.deepEqual(words, ['Escola Secundária', 'Árvore Grande'])
 })
 
@@ -181,4 +185,52 @@ test('a finding names its setting, and many equal findings become one line', () 
     '- Ficheiros guardados pelo CI: artefacto 1, b jwt',
     '- Ficheiros guardados pelo CI: artefacto 2, b jwt',
   ])
+})
+
+test('a short private word counts only alone, and a comment is not part of a secret', () => {
+  assert.equal(findText('A escola AEX abre.', { words: ['AEX'] }).length, 1)
+  assert.equal(findText('caexa', { words: ['AEX'] }).length, 0)
+  assert.throws(() => privateWords('AE'), /menos de 3 letras/)
+  assert.deepEqual(knownValues('API_KEY=abcdefghijklmno # prod\nB_KEY="abcdefghijkl#1" # x'), [
+    { name: 'API_KEY', value: 'abcdefghijklmno' },
+    { name: 'B_KEY', value: 'abcdefghijkl#1' },
+  ])
+})
+
+test('the history reader looks at messages, names, merges and binary files', () => {
+  const found = []
+  const read = historyReader({ values: [], words: ['Segredo'], add: (item) => found.push(`${item.commit[0]} ${item.file} ${item.kind}`) })
+  const [a, b, c] = ['a', 'b', 'c'].map((letter) => letter.repeat(40))
+  for (const line of [
+    `commit:${a}`, 'fix: segredo', '', 'diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1 +1 @@', '-segredo', ' segredo', '+nada',
+    `commit:${b}`, 'merge', 'diff --combined y', '--- a/y', '+++ b/y', '@@@ -1,1 -1,1 +1,1 @@@', '++segredo', '- segredo', ' +nada',
+    `commit:${c}`, 'feat: x', 'diff --git a/d.xlsx b/d.xlsx', 'Binary files /dev/null and b/d.xlsx differ',
+    'diff --git a/i.png b/i.png', 'Binary files a/i.png and b/i.png differ', 'diff --git a/segredo.csv b/segredo.csv', '+++ b/segredo.csv',
+  ]) read(line)
+  assert.deepEqual(found, [
+    'a mensagem private word',
+    'b y private word',
+    'c d.xlsx ficheiro binário por ver à mão',
+    'c segredo.csv private word',
+  ])
+})
+
+test('a repeated run gives the log of each attempt', () => {
+  assert.deepEqual(runLogs([{ id: 7, run_attempt: 2 }, { id: 8, run_attempt: 1 }]).map(({ path }) => path),
+    ['7/logs', '7/attempts/1/logs', '8/logs'])
+})
+
+test('a missing list is never OK, and the name of a file does not show a private word', () => {
+  const result = emptyResult()
+  requireLists(result, { values: [{ name: 'A_KEY', value: 'abcdefghijkl' }], words: [] })
+  assert.equal(exitCode(result), 2)
+  assert.match(summary(result), /Pull requests e comentários: não verificado: falta a lista de palavras privadas/)
+  result.sections.history.findings.push({ commit: 'abc', file: 'dados/Segredo.csv', kind: 'private word', index: 0 })
+  hidePrivatePaths(result, { values: [], words: ['segredo'] })
+  assert.doesNotMatch(summary(result), /segredo/i)
+})
+
+test('a secret at the level of the workflow is a risk', () => {
+  const text = 'on: pull_request\nenv:\n  A: ${{ secrets.A }}\njobs:\n  a:\n    runs-on: x\n'
+  assert.deepEqual(workflowRisks([{ path: 'x.yml', text }]), [{ path: 'x.yml', kind: 'secrets' }])
 })

@@ -55,6 +55,9 @@ export function parseArgs(argv) {
   return options
 }
 
+const UNREAD_BINARY = 'ficheiro binário por ver à mão'
+const HARMLESS_BINARY = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|webm|mp4)$/i
+
 // Cloudflare publishes these keys for tests.
 const TURNSTILE_TEST_KEY = /^[123]x0{10}/
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', 'db', 'redis', 'postgres'])
@@ -78,10 +81,9 @@ export function knownValues(envText) {
     if (separator <= 0) continue
     const name = line.slice(0, separator).trim()
     if (!/(KEY|SECRET|TOKEN|PASSWORD|DSN|URL)/i.test(name)) continue
-    let value = line.slice(separator + 1).trim()
-    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
-      value = value.slice(1, -1)
-    }
+    const raw = line.slice(separator + 1).trim()
+    const quoted = /^(["'])(.*?)\1/.exec(raw)
+    const value = quoted ? quoted[2] : raw.replace(/\s+#.*$/, '')
     if (value.length < 12) continue
     if (value.startsWith('pk_test_') || TURNSTILE_TEST_KEY.test(value)) continue
     if (isLocalUrl(value)) continue
@@ -101,12 +103,23 @@ function normalizedWord(word) {
   return normalizedWords.get(word)
 }
 
+// A short word also appears inside other words: it counts only when it stands alone.
+function hasWord(text, word) {
+  if (word.length >= 5) return text.includes(word)
+  const letter = /[\p{L}\p{N}]/u
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+    if (!letter.test(text[at - 1] ?? '') && !letter.test(text[at + word.length] ?? '')) return true
+  }
+  return false
+}
+
 export function privateWords(text) {
   const seen = new Set()
   const words = []
   for (const line of text.split(/\r?\n/)) {
     const word = line.trim()
-    if (!word || word.length < 5) continue
+    if (!word) continue
+    if (word.length < 3) throw new Error('uma palavra privada tem menos de 3 letras')
     const key = normalize(word)
     if (seen.has(key)) continue
     seen.add(key)
@@ -122,7 +135,7 @@ export function findText(text, { values = [], words = [] } = {}) {
   }
   const normalizedText = words.length ? normalize(text) : ''
   words.forEach((word, index) => {
-    if (normalizedText.includes(normalizedWord(word))) findings.push({ kind: 'private word', index })
+    if (hasWord(normalizedText, normalizedWord(word))) findings.push({ kind: 'private word', index })
   })
   return findings
 }
@@ -251,7 +264,9 @@ export function workflowRisks(files) {
     const jobs = jobBlocks(text)
     if (jobs.some(hasSelfHosted)) risks.push({ path, kind: 'self-hosted' })
     const guarded = (job) => jobCondition(job).includes('head.repo.full_name == github.repository')
-    if (/\bpull_request\b/.test(trigger) && jobs.some((job) => usesSecrets(job) && !guarded(job))) {
+    const beforeJobs = { lines: linesOf(text.split(/^jobs\s*:/m)[0]) }
+    if (/\bpull_request\b/.test(trigger)
+      && (usesSecrets(beforeJobs) || jobs.some((job) => usesSecrets(job) && !guarded(job)))) {
       risks.push({ path, kind: 'secrets' })
     }
   }
@@ -300,6 +315,7 @@ export function summary(result) {
       for (const finding of shown) lines.push(`- ${label}: ${placeOf(key, finding)}${total}`)
     }
   }
+  if (result.expired) lines.push(`Registos que o GitHub já apagou: ${result.expired}`)
   lines.push('Depois de tornar público, exigir aprovação para todos os testes de pessoas de fora (Settings > Actions > General).')
   lines.push('Qualquer pessoa passa a ver o código, o histórico e o email dos commits. Uma cópia feita nesse período não se apaga.')
   return lines.join('\n')
@@ -358,56 +374,76 @@ function setError(result, key, reason) {
   if (!section.error) section.error = reason
 }
 
-function streamGitHistory({ root, values, words, result }) {
+// Reads `git log -p -c`: messages, file names, added lines, and the lines that a merge wrote.
+export function historyReader({ values, words, add }) {
+  let commit = null
+  let file = null
+  let prefix = 0
+  let inMessage = false
+  const look = (text, place) => {
+    for (const found of findText(text, { values, words })) add({ commit, file: place, ...found })
+  }
+  return (line) => {
+    if (/^commit:[0-9a-f]{40}$/.test(line)) {
+      commit = line.slice('commit:'.length)
+      file = null
+      prefix = 0
+      inMessage = true
+    } else if (/^diff --(git|combined|cc) /.test(line)) {
+      file = null
+      prefix = 0
+      inMessage = false
+    } else if (inMessage) {
+      look(line, 'mensagem')
+    } else if (/^Binary files .* differ$/.test(line)) {
+      const path = /(?: and| ) b\/(.*) differ$/.exec(line)?.[1]
+      if (path && !HARMLESS_BINARY.test(path)) add({ commit, file: path, kind: UNREAD_BINARY })
+    } else if (!prefix && line.startsWith('+++ ')) {
+      const path = line.slice(4).trim().replace(/\t.*$/, '').replace(/^"|"$/g, '')
+      file = path === '/dev/null' ? null : path.replace(/^b\//, '')
+      if (file) look(file, file)
+    } else if (/^@@+ /.test(line)) {
+      prefix = line.match(/^@+/)[0].length - 1
+    } else if (prefix && file && line.slice(0, prefix).includes('+')) {
+      look(line.slice(prefix), file)
+    }
+  }
+}
+
+function streamGitHistory({ mirror, values, words, result }) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn('git', ['log', '-p', '--all', '--no-color', '--format=commit:%H'], { cwd: root })
+    const child = spawn('git', ['-C', mirror, '-c', 'core.quotepath=off', 'log', '-p', '-c', '--all', '--no-color', '--format=commit:%H%n%B'])
     const seen = new Set()
-    let commit = null
-    let file = null
-    let inHunk = false
+    const read = historyReader({
+      values,
+      words,
+      add: (finding) => {
+        const key = `${finding.commit}|${finding.file}|${finding.kind}|${finding.index}`
+        if (seen.has(key)) return
+        seen.add(key)
+        result.sections.history.findings.push(finding)
+      },
+    })
     child.stderr.resume()
     child.on('error', () => reject(new Error('git log falhou')))
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-    lines.on('line', (line) => {
-      if (line.startsWith('commit:')) {
-        commit = line.slice('commit:'.length).trim()
-        file = null
-        inHunk = false
-        return
-      }
-      if (line.startsWith('diff --git ')) {
-        file = null
-        inHunk = false
-        return
-      }
-      if (!inHunk && line.startsWith('+++ ')) {
-        const path = line.slice(4).trim().replace(/\t.*$/, '')
-        file = path === '/dev/null' ? null : path.replace(/^b\//, '').replace(/^"|"$/g, '')
-        return
-      }
-      if (line.startsWith('@@')) {
-        inHunk = true
-        return
-      }
-      if (!inHunk || !line.startsWith('+') || !file || !commit) return
-      for (const found of findText(line.slice(1), { values, words })) {
-        const key = `${commit}|${file}|${found.kind}|${found.index}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        result.sections.history.findings.push({
-          section: 'history',
-          commit,
-          file,
-          kind: found.kind,
-          index: found.index,
-        })
-      }
-    })
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', read)
     child.on('close', (code) => {
       if (code === 0) resolvePromise()
       else reject(new Error('git log falhou'))
     })
   })
+}
+
+// GitHub also keeps the commits of every pull request: the local clone does not have them.
+function mirrorOf({ root, out, run }) {
+  const mirror = join(out, 'github.git')
+  const origin = run('git', ['remote', 'get-url', 'origin'], { cwd: root })
+  if (!succeeded(origin)) throw new Error('repositório GitHub desconhecido')
+  const copied = existsSync(mirror)
+    ? run('git', ['-C', mirror, 'fetch', '--prune', '--quiet', 'origin'], {})
+    : run('git', ['clone', '--mirror', '--quiet', origin.stdout.trim(), mirror], {})
+  if (!succeeded(copied)) throw new Error('a cópia do GitHub falhou')
+  return mirror
 }
 
 function gitleaksRun({ mode, source, out, reportName, run }) {
@@ -436,15 +472,7 @@ function gitleaksRun({ mode, source, out, reportName, run }) {
   }
 }
 
-function scanHistoryKeys({ root, out, result, run }) {
-  const mirror = join(out, 'mirror.git')
-  if (!existsSync(mirror)) {
-    const clone = run('git', ['clone', '--mirror', '--quiet', root, mirror], {})
-    if (!succeeded(clone)) throw new Error('git clone --mirror falhou')
-  } else {
-    const update = run('git', ['-C', mirror, 'fetch', '--all', '--prune', '--quiet'], {})
-    if (!succeeded(update)) throw new Error('git clone --mirror falhou')
-  }
+function scanHistoryKeys({ mirror, out, result, run }) {
   const report = gitleaksRun({ mode: 'git', source: mirror, out, reportName: 'gitleaks-history.json', run })
   const seen = new Set()
   for (const item of report) {
@@ -473,25 +501,8 @@ function scanSavedFilesKeys({ out, result, run }) {
     const key = `${file}|${kind}|${item.StartLine}`
     if (seen.has(key)) continue
     seen.add(key)
-    const parts = file.split('/')
-    if (parts[0] === 'logs') {
-      result.sections.ciLogs.findings.push({
-        section: 'ciLogs',
-        run: parts[1],
-        file: parts.slice(2).join('/'),
-        line: item.StartLine,
-        kind,
-      })
-    } else {
-      const isArtifact = parts[0] === 'artifacts'
-      result.sections.ciArtifacts.findings.push({
-        section: 'ciArtifacts',
-        artifact: isArtifact ? parts[1] : undefined,
-        file: isArtifact ? parts.slice(2).join('/') : file,
-        line: item.StartLine,
-        kind,
-      })
-    }
+    const place = savedFilePlace(file)
+    result.sections[place.section].findings.push({ ...place, line: item.StartLine, kind })
   }
 }
 
@@ -566,38 +577,32 @@ function filesUnder(folder) {
   return files
 }
 
+function savedFilePlace(path) {
+  const [folder, id, ...inner] = path.split('/')
+  if (folder === 'logs') return { section: 'ciLogs', run: id, file: inner.join('/') }
+  return { section: 'ciArtifacts', artifact: id, file: inner.join('/') }
+}
+
 function scanExtracted({ out, values, words, result }) {
   const extracted = join(out, 'extracted')
   for (const file of filesUnder(extracted)) {
+    const place = savedFilePlace(relative(extracted, file).replaceAll('\\', '/'))
     const buffer = readFileSync(file)
-    if (buffer.indexOf(0) !== -1) continue
-    const relPath = relative(extracted, file).replaceAll('\\', '/')
-    const parts = relPath.split('/')
-    if (parts[0] !== 'logs' && parts[0] !== 'artifacts') continue
-    const founds = findText(buffer.toString('utf8'), { values, words })
-    if (!founds.length) continue
-    const id = parts[1]
-    const inner = parts.slice(2).join('/')
-    for (const found of founds) {
-      if (parts[0] === 'logs') {
-        result.sections.ciLogs.findings.push({
-          section: 'ciLogs',
-          run: id,
-          file: inner,
-          kind: found.kind,
-          index: found.index,
-        })
-      } else {
-        result.sections.ciArtifacts.findings.push({
-          section: 'ciArtifacts',
-          artifact: id,
-          file: inner,
-          kind: found.kind,
-          index: found.index,
-        })
-      }
-    }
+    const binary = buffer.indexOf(0) !== -1
+    const founds = findText(binary ? place.file : `${place.file}\n${buffer.toString('utf8')}`, { values, words })
+    if (binary && !HARMLESS_BINARY.test(file)) founds.push({ kind: UNREAD_BINARY })
+    for (const found of founds) result.sections[place.section].findings.push({ ...place, ...found })
   }
+}
+
+// A repeated run keeps the log of each attempt.
+export function runLogs(runs) {
+  return runs.flatMap(({ id, run_attempt: last = 1 }) => [
+    { id: String(id), path: `${id}/logs` },
+    ...Array.from({ length: last - 1 }, (_, index) => (
+      { id: `${id}-${index + 1}`, path: `${id}/attempts/${index + 1}/logs` }
+    )),
+  ])
 }
 
 async function collectCi({ root, out, options, values, words, result, run }) {
@@ -609,7 +614,10 @@ async function collectCi({ root, out, options, values, words, result, run }) {
   } catch {
     setError(result, 'ciLogs', 'gh falhou')
   }
-  const selected = options.maxRuns === null ? runs : runs.slice(0, options.maxRuns)
+  if (options.maxRuns !== null && options.maxRuns < runs.length) {
+    setError(result, 'ciLogs', `só ${options.maxRuns} de ${runs.length} execuções`)
+  }
+  const selected = runLogs(options.maxRuns === null ? runs : runs.slice(0, options.maxRuns))
   const runResults = new Array(selected.length)
   await pool(selected, PARALLEL_DOWNLOADS, async (item, index) => {
     const zip = join(out, 'logs', `${item.id}.zip`)
@@ -617,7 +625,7 @@ async function collectCi({ root, out, options, values, words, result, run }) {
     let expired = false
     try {
       if (!existsSync(zip)) {
-        const download = await downloadZip({ path: `repos/${repo}/actions/runs/${item.id}/logs`, file: zip })
+        const download = await downloadZip({ path: `repos/${repo}/actions/runs/${item.path}`, file: zip })
         if (!download.ok) {
           if (download.expired) expired = true
           else throw new Error('gh falhou')
@@ -663,6 +671,24 @@ async function collectCi({ root, out, options, values, words, result, run }) {
   scanExtracted({ out, values, words, result })
 }
 
+const REVIEWS_QUERY = `query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number reviews(first: 100) { totalCount nodes { body } } }
+    }
+  }
+}`
+
+function reviewTexts({ repo, run }) {
+  const [owner, name] = repo.split('/')
+  const answer = run('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${REVIEWS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`], {})
+  if (!succeeded(answer)) throw new Error('gh falhou')
+  const pulls = JSON.parse(answer.stdout).flatMap((page) => page.data.repository.pullRequests.nodes)
+  if (pulls.some(({ reviews }) => reviews.totalCount > reviews.nodes.length)) throw new Error('um pull request tem mais de 100 revisões')
+  return pulls.flatMap(({ number, reviews }) => reviews.nodes.map(({ body }) => ({ number, body })))
+}
+
 function collectGitHubText({ root, values, words, result, run }) {
   const repo = repository(root, run)
   const seen = new Set()
@@ -702,6 +728,24 @@ function collectGitHubText({ root, values, words, result, run }) {
       add(where, comment.body)
     }
   }
+  for (const { number, body } of reviewTexts({ repo, run })) add(`PR #${number} revisão`, body)
+}
+
+// The name of a file can hold the private word itself.
+export function hidePrivatePaths(result, { values, words }) {
+  for (const { findings } of Object.values(result.sections)) {
+    for (const finding of findings) {
+      if (finding.file && findText(finding.file, { values, words }).length) finding.file = '[nome escondido]'
+    }
+  }
+}
+
+// Without these lists, nobody looked for the school data or for the secrets in use.
+export function requireLists(result, { values, words }) {
+  for (const key of ['history', 'ciLogs', 'ciArtifacts', 'pullRequests']) {
+    if (!words.length) setError(result, key, 'falta a lista de palavras privadas (--private-words)')
+    if (!values.length) setError(result, key, 'faltam os segredos em uso (--env-file)')
+  }
 }
 
 async function main(argv) {
@@ -715,8 +759,12 @@ async function main(argv) {
   const missing = missingTools()
   const run = runSync
   const check = (sections, tool, work) => attempt(result, sections, tool, work)
-  await check(['history'], null, () => streamGitHistory({ root: ROOT, values, words, result }))
-  await check(['history'], missing.docker, () => scanHistoryKeys({ root: ROOT, out, result, run }))
+  requireLists(result, { values, words })
+  await check(['history'], null, async () => {
+    const mirror = mirrorOf({ root: ROOT, out, run })
+    await streamGitHistory({ mirror, values, words, result })
+    await check(['history'], missing.docker, () => scanHistoryKeys({ mirror, out, result, run }))
+  })
   await check(['ciLogs', 'ciArtifacts'], missing.gh, () => collectCi({ root: ROOT, out, options, values, words, result, run }))
   await check(['ciLogs', 'ciArtifacts'], missing.docker, () => scanSavedFilesKeys({ out, result, run }))
   await check(['pullRequests'], missing.gh, () => collectGitHubText({ root: ROOT, values, words, result, run }))
@@ -727,6 +775,7 @@ async function main(argv) {
     for (const risk of workflowRisks(files)) result.sections.workflows.findings.push({ file: risk.path, kind: risk.kind })
   })
 
+  hidePrivatePaths(result, { values, words })
   const text = summary(result)
   writeFileSync(join(out, 'resultado.txt'), text)
   console.log(text)

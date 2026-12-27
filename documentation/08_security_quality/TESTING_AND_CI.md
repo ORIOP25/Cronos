@@ -131,7 +131,7 @@ Playwright always runs the dependency projects of a selected spec in full. The `
 `.github/workflows/weekly.yml` runs on Sundays at 02:00 UTC and calls `ci.yml` with `suite: weekly`: `e2e-browser` with every project and the capacity smoke, `full-backend`, `full-frontend` and `slow-solver`.
 It ends without suites when `main` has not changed since the last green run, unless `force` is set.
 
-A red `Weekly` run makes every pull request run its complete plan until a run passes. Correct it before other work, and start a new run as soon as the correction is in `main`: `gh workflow run weekly.yml`. Do not wait for the next Sunday.
+A red `Weekly` run, or none in the last 9 days, makes every pull request run its complete plan until a run passes. Correct it before other work, and start a new run as soon as the correction is in `main`: `gh workflow run weekly.yml`. Do not wait for the next Sunday.
 
 ### Brake on the minutes
 

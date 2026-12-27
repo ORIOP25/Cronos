@@ -101,11 +101,13 @@ jobs:
             echo "::error::Travão de minutos ativo: esta atualização do Dependabot fica parada até a previsão do mês descer."
             exit 1
           fi
-          # No weekly run yet, or an API error, counts as red: the plan is complete.
-          conclusion=$(gh api "repos/$REPO/actions/workflows/weekly.yml/runs?branch=main&status=completed&per_page=1" \
-            --jq '.workflow_runs[0].conclusion // empty') || conclusion=""
+          # No weekly run in the last 9 days, or an API error, counts as red: the plan is complete.
+          conclusion=""; finished=""
+          read -r conclusion finished < <(gh api "repos/$REPO/actions/workflows/weekly.yml/runs?branch=main&status=completed&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.conclusion) \(.updated_at)"') || true
+          finished=$(date -d "$finished" +%s 2>/dev/null) || finished=0
           weekly_green=false
-          [ "$conclusion" = success ] && weekly_green=true
+          [ "$conclusion" = success ] && [ "$finished" -gt $(( $(date +%s) - 9 * 86400 )) ] && weekly_green=true
           base="$PR_BASE"
           if [ -n "$base" ]; then git fetch --no-tags --depth=1 origin "$base" || base=""; fi
           node scripts/test-plan.mjs --base "$base" --head HEAD --weekly-green "$weekly_green"
