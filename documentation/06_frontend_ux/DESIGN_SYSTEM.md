@@ -92,6 +92,6 @@ Run `npm run lint` and `npm run test` inside `frontend/`, then review the change
 - Route Metadata: `frontend/src/features/marketing/content/metadata.js`
 
 ## Related Documents
-- [UI Rules](../../.agents/skills/cronos-frontend-designer/ui-rules.md): what to leave out of a screen
+- [UI Rules](../../.agents/skills/cronos-frontend/ui-rules.md): what to leave out of a screen
 - [Frontend Architecture](FRONTEND_ARCHITECTURE.md)
 - [Accessibility](ACCESSIBILITY.md)

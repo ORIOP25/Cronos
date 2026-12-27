@@ -28,6 +28,8 @@ export const PROTECTED_CORE = [
   '.agents/skills/cronos-specify/', '.agents/skills/cronos-implement/', '.agents/skills/cronos-review/',
   '.agents/skills/cronos-planning/', '.agents/skills/cronos-plan-execution/',
   'scripts/deliver-pr.mjs', 'scripts/test-plan.mjs', 'scripts/ci-budget.mjs',
+  // They hold the limits of the rules and of the screens.
+  'scripts/agent-rules.test.mjs', 'scripts/ui-rules.test.mjs',
 ]
 // These files also hold ordinary settings, so only their limits are protected.
 const LIMIT_FILES = ['backend/pyproject.toml', 'backend/tests/critical_selection.py', 'frontend/vitest.config.js', 'scripts/test.mjs']

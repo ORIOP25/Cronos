@@ -9,7 +9,7 @@ Este WBS confirma a passagem da fase 4, regista as medições que decidiram o de
 
 ## Intended Reader
 
-O orquestrador de cada grupo, os implementadores e o revisor de cada slice.
+O pro que implementa, os agentes light e o revisor.
 
 ## Prerequisites
 
@@ -153,11 +153,11 @@ Caminhos relativos a `backend/app/`, `backend/tests/` e `frontend/src/`; `endpoi
 | 4 | A: S12 → S13. B: S14 | `WeekGrid.jsx`, `Schedules.jsx`: só A |
 | 5 | A: S15. B: S16 → S17. S18 no fim | `test-plan.mjs`, `schemas.py`: só B |
 
-Os slices `[MOTOR]` têm dois revisores: um lê o diff, o outro corre uma verificação aleatória ([Review](../../.agents/skills/cronos-plan-execution/SKILL.md#6-review)). A 26 de dezembro o mês já ia em 3 224 minutos de CI para um limite de 3 000. O grupo 1 lê a previsão de `node scripts/ci-minutes.mjs` antes do primeiro pull request. Acima de 2 700 minutos, juntar S1 com S2, S12 com S13 e S16 com S17.
+Os slices são passos internos: cada funcionalidade junta até quatro e é um pull request, como diz [cronos-implement](../../.agents/skills/cronos-implement/SKILL.md). A primeira é S5 com S6, a falta de vários dias.
 
-## Pull requests
+## Provas por slice
 
-| PR | Merge sozinho porque | Prova local antes do PR | Cenário E2E |
+| Slice | Seguro em produção porque | Prova local antes do PR | Cenário E2E |
 | :--- | :--- | :--- | :--- |
 | S1, S2 | As mesmas respostas, com menos consultas | `integration -- -k "occurrences or joint_lesson or roles_meetings or school_rules"`; `critical --scope backend` | — |
 | S3 | Só acrescenta candidatos e muda a ordem | A mesma | `operations/weekly-operations.spec.js`: aceitar um colega da mesma disciplina e ler a razão |

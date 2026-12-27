@@ -1,6 +1,6 @@
 ---
 name: cronos-frontend
-description: Cronos frontend skill. Use for React 19 pages, routes and guards, TanStack Query data hooks, Clerk UI flows, forms, components, the tutorial, the marketing site, and frontend tests.
+description: Cronos frontend and visual design skill. Use for React 19 pages, routes and guards, TanStack Query data hooks, Clerk UI flows, forms, components, CSS, design tokens, UI copy, the tutorial, the marketing site, and frontend tests, and when asked to "deslop" a screen.
 ---
 
 # cronos-frontend (adapter)

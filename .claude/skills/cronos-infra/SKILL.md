@@ -1,6 +1,6 @@
 ---
 name: cronos-infra
-description: Cronos infrastructure and release skill. Use for Docker and Compose, the test runner, GitHub Actions CI, pull request delivery, Railway, Cloudflare Pages and DNS, Clerk dashboard configuration, Hostinger mail, Resend, deploy verification, and production diagnosis.
+description: Cronos infrastructure skill. Use for Docker and Compose, the test runner, GitHub Actions CI, Railway, Cloudflare Pages and DNS, Clerk dashboard configuration, Hostinger mail, Resend, deploy verification, and production diagnosis.
 ---
 
 # cronos-infra (adapter)

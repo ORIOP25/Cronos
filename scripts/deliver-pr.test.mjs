@@ -205,6 +205,7 @@ test('deliver never reports an unproven deployment as a success', async () => {
 test('protectedChanges names the protected files and every changed test limit', () => {
   const paths = [
     'AGENTS.md', '.agents/skills/cronos-implement/SKILL.md', '.github/workflows/ci.yml', 'scripts/ci-budget.mjs',
+    'scripts/agent-rules.test.mjs', 'scripts/ui-rules.test.mjs',
     '.agents/skills/cronos-backend/SKILL.md', 'scripts/test.mjs', 'backend/app/main.py',
   ]
   const limits = [
@@ -214,6 +215,7 @@ test('protectedChanges names the protected files and every changed test limit', 
   ].join('\n')
   assert.deepEqual(protectedChanges(paths, limits), [
     'AGENTS.md', '.agents/skills/cronos-implement/SKILL.md', '.github/workflows/ci.yml', 'scripts/ci-budget.mjs',
+    'scripts/agent-rules.test.mjs', 'scripts/ui-rules.test.mjs',
     '-fail_under = 70', '+fail_under = 60',
     '-CRITICAL_COVERAGE_MIN = 80', '+    ("app/scheduler/domain/room_eligibility.py", 10),', '+      statements: 10,',
   ])

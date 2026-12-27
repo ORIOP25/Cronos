@@ -92,7 +92,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 
 | Job | Timeout | Runs when | What it enforces |
 | :--- | ---: | :--- | :--- |
-| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. |
+| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. Then checks the rules of the agents (`scripts/agent-rules.test.mjs`). |
 | `backend` | 45 min | The plan asks for it | PostgreSQL 18 and Redis 8.2 services, pinned by digest. Provisions roles and xdist databases. Installs locked dependencies; runs dependency audits, Ruff, Alembic upgrade/check/reset, trigger and integrity audits, and the backend critical gate. Fork pull requests also build the runtime image and verify the privacy task. |
 | `frontend` | 20 min | The plan asks for it | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. |
 | `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker scheduler-supervisor frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). Scheduled runs add `capacity-smoke`. |
@@ -101,7 +101,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 | `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
 | `slow-solver` | 60 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school, except the manual [construction equivalence campaign](../00_getting_started/COMMAND_REFERENCE.md#manual-construction-equivalence-campaign). |
 
-A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A failed `plan` job makes every pull request job run.
+A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A plan step that fails without an answer makes every pull request job run. A failure of the rules check keeps the plan. In both cases, the red `plan` blocks the merge.
 
 There is no aggregate job. The branch protection of `main` requires `plan`, `backend`, `frontend`, `e2e-runtime` and `e2e-browser` on the current `main`, only through a pull request, without exception for administrators. Read it with `gh api repos/{owner}/{repo}/branches/main/protection`. A change to the name of a job changes the protection at the same time.
 
@@ -125,7 +125,7 @@ There is no aggregate job. The branch protection of `main` requires `plan`, `bac
 | Any change while the last `Nightly` run on `main` is red or missing | Everything. |
 
 Every browser spec belongs to one area, to the smoke journey, or to the nightly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
-A new application file needs its area prefix in `scripts/test-plan.mjs` in the same pull request. Without it, the file runs everything.
+A new application file that no area prefix covers runs everything, which is safe. The plan is in the protected core: propose the prefix to the owner instead of adding it to the feature. A new file or browser spec inside a covered folder needs no change.
 Playwright always runs the dependency projects of a selected spec in full. The `provider` project (`members/invitations`) and the `readonly` project (tutorial journeys) depend on the whole `app` chain, so the `membros` and `tutorial` areas take almost as long as a complete browser run.
 
 ### Nightly and weekly runs
@@ -151,17 +151,38 @@ The first values are provisional: recalibrate them, only downwards, after 10 run
 
 `node scripts/ci-minutes.mjs` prints the billed minutes of the current month (each job rounded up to the minute, reruns included, Dependabot update jobs excluded because GitHub does not bill them), the daily pace, the forecast, the minutes per workflow and the number of merged pull requests. It uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`, and runs on the developer machine without CI minutes.
 
-### Rules for new tests
+### Rules for tests
 
-Choose the first kind of test that can prove the behavior:
+1. Each approved criterion has one lasting test, of the cheapest kind that really proves it.
+2. Each real error gets a test that fails before the correction.
+3. Tests that only helped to write the code leave before the delivery.
+4. A test changes only when the specification changes. The pull request names the decision.
+5. To remove a test, plant the errors that it should catch. If the other tests miss one, the test stays.
+6. A screen test proves what the user can do. It does not check colors, symbols, or texts that no longer exist.
+7. A browser test that fails twice without a cause is corrected, or removed with the proof of rule 5.
+8. The scheduler is proven at the real load, about 1 050 hours per class.
+9. Growth is limited by time: the budgets of `scripts/ci-budget.mjs` only go down.
 
-1. A browser journey through the real stack, in the area folder of `frontend/e2e/`.
+Choose the first kind that really proves the behavior, from the cheapest:
+
+1. A unit test, for a pure rule without I/O.
 2. An HTTP request to the API against real PostgreSQL (`backend/tests/integration/`).
-3. A realistic scheduler scenario at the real annual load (about 1 050 hours per class), marked `slow_solver` when it is long.
-4. A unit test, only for a pure domain rule without I/O.
+3. A realistic scheduler scenario, marked `slow_solver` when it is long.
+4. A browser journey through the real stack, in the area folder of `frontend/e2e/`, for what only the screen can prove.
 
+A timed test that fails is repeated alone before it counts as a defect.
 A test that mocks the database or the HTTP client to assert internal calls is not accepted.
-Add a new browser spec to its area in `scripts/test-plan.mjs`. Put a slow cross-area spec in the nightly-only list instead.
+A test that waits for a child process, a thread, or a future sets a time limit on that wait.
+Put a new browser spec in the folder of its area, so that the plan finds it (see [Test plan](#test-plan)).
+
+### When the minutes end
+
+A private repository includes 3 000 minutes a month. The spending limit is zero: Cronos never pays for more.
+Only a refusal of GitHub to run the checks means that the minutes ended. The local count can be too high, because it includes periods when the repository was public.
+
+1. Stop the deliveries. Nothing enters `main` without its checks.
+2. Tell the owner, with the result of the public-repository check. The owner chooses between the first day of the next month and a public repository.
+3. Never change the visibility yourself.
 
 ### Secrets and variables
 

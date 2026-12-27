@@ -7,14 +7,14 @@ A direção publica as próximas semanas, passa-as para o eSchooling e imprime o
 
 ## Intended Reader
 
-O orquestrador da fase 6.
+O pro que implementa a fase 6.
 
 ## Prerequisites
 
 - Fase 5 fechada.
 - Pergunta A01: o modelo oficial do eSchooling. Sem ele, o PR 3 não começa. Os PR 1 e 2 avançam.
 - Ler antes: [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md), [Public Class Timetable](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md), [Design System](../06_frontend_ux/DESIGN_SYSTEM.md).
-- Skills: `cronos-backend`, `cronos-scheduler`, `cronos-frontend`, `cronos-frontend-designer`.
+- Skills: `cronos-backend`, `cronos-scheduler`, `cronos-frontend`.
 
 ### Leitura do handover
 

@@ -1,0 +1,39 @@
+# Registo do processo
+
+Medições e descobertas sobre a forma como os agentes trabalham. As regras vivem em [AGENTS.md](../AGENTS.md) e nas skills de processo, nunca aqui.
+As decisões estão na [especificação do processo](../documentation/00_getting_started/AGENT_PROCESS_SPEC.md).
+
+## Como se usa
+
+1. No fim de cada funcionalidade, o pro acrescenta uma linha à tabela e até três descobertas, com prova.
+2. À primeira ocorrência, uma descoberta fica só registada. À segunda, age-se. Segurança, dados e produção tratam-se logo.
+3. A correção segue esta ordem: código ou ferramenta, teste automático, regra existente, regra nova.
+4. A cada cinco funcionalidades, um agente novo propõe poucas mudanças, e um `cronos-reviewer` novo avalia-as. Mudar uma regra pede o sim do responsável.
+5. Se as três funcionalidades seguintes não mostrarem melhoria clara, a mudança é revertida. Uma poupança que deixa escapar mais erros é sempre revertida.
+
+## Funcionalidades
+
+"Tokens" são milhões de tokens ponderados do pro e dos agentes Claude; o DeepSeek conta em dólares. "Escaparam" são os erros vistos depois da entrega.
+
+| Data | Funcionalidade | Slices | Tokens | Tempo | Rondas de revisão | Minutos de CI | Escaparam |
+| :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
+
+**Próxima revisão periódica:** à quinta linha desta tabela. Confirma também que nenhum erro grave apareceu nos sete dias depois da experiência.
+
+## Descobertas
+
+| Data | Descoberta | Prova | Vezes | Destino |
+| :--- | :--- | :--- | ---: | :--- |
+| 27 dez 2026 | Uma lista de ficheiros do Git esconde o nome antigo de um ficheiro mudado de sítio | Revisão do pull request 381: `AGENTS.md` mudado de pasta passava a paragem | 1 | Corrigido com teste em `scripts/deliver-pr.mjs` |
+
+## Antes do processo novo
+
+| Trabalho | Slices | Tokens | Tempo até produção | O que ensinou |
+| :--- | ---: | ---: | :--- | :--- |
+| Fase 1, grupo 3 | 5 | mais de uma janela de uso | 1 h 56 ativas | Parou a meio, no limite de uso |
+| Fase 3, grupo 4 | 4 | — | 57 min do pro | Metade dos tokens foi para diffs lidos por inteiro e para esperar pelo CI |
+| Fase 3, grupo 5 | 4 | — | — | A corrida com dados reais, logo na primeira versão, encontrou cinco defeitos que testes e revisões não viram |
+| Fase 4, grupo 4 | 4 | 9,5, mais 5,55 dólares de DeepSeek | 5 h 46 | Um pedido novo e fechado gasta menos do que uma conversa longa com o agente |
+| Fase 4, grupo 5 | 4 | 33,9 | 5 h 20 | 58% dos tokens dos agentes foram correções e revisões; uma verificação aleatória viu o que duas leituras não viram |
+| Fase 4, grupo 6 | 3 | 16 | 3 h 20 | Agentes com poucas ferramentas e verificação aleatória escrita pelo revisor |
+| Fase 4 inteira | 26 | 152 | 40 h | 25 pull requests e cerca de 1 100 minutos de CI |

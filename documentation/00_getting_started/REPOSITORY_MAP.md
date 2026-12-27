@@ -22,7 +22,7 @@ Cronos organizes source into backend, frontend, documentation, workflow, and age
 MeuProjeto/
 ├── .agents/                      # AI agent skills and configuration
 │   ├── README.md                 # Agent suite documentation
-│   └── skills/                   # Skill sources: Cronos skills, tracked ponytail, ignored imported skills
+│   └── skills/                   # Skill sources: Cronos skills and ignored imported skills
 ├── .claude/
 │   └── skills/                   # Claude Code adapters that point to .agents/skills
 ├── .github/                      # GitHub Action workflows and agent definitions
@@ -107,7 +107,7 @@ MeuProjeto/
 | `backend/` | Python | Handles data persistence, authentication checks, business logic, and solver computation. |
 | `frontend/` | JavaScript, JSX, CSS | Handles user interfaces, client routing, API requests, and state management. |
 | `documentation/` | Markdown | Maintains technical guides following ASD-STE100 rules. |
-| `.agents/`, `.claude/` | Markdown | Define agent skills; `.claude/skills/` only points to `.agents/skills/`. |
+| `.agents/`, `.claude/` | Markdown | Define agent skills and the process log; `.claude/skills/` only points to `.agents/skills/`, and `.claude/agents/` holds the agent profiles. |
 
 ## Feature Change Paths
 

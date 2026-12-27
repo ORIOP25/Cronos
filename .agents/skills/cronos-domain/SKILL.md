@@ -5,8 +5,6 @@ description: Cronos domain skill for Portuguese Professional Education (Ensino P
 
 # Cronos Domain
 
-Load `cronos-base` and `ponytail` first.
-
 ## Invariants
 
 - **Modules**: subjects contain ordered modules (*Módulos*) with positive `required_minutes`. Order is contiguous from 0 in the API and database, and from 1 in CSV files.

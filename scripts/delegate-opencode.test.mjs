@@ -254,6 +254,8 @@ test('buildExecutorPrompt prepends leaf-executor directive without dropping brie
   assert.ok(prompt.startsWith(LEAF_EXECUTOR_DIRECTIVE))
   assert.match(LEAF_EXECUTOR_DIRECTIVE, /leaf executor/i)
   assert.match(LEAF_EXECUTOR_DIRECTIVE, /do not/i)
+  assert.match(prompt, /You do one closed brief[\s\S]*BLOCKED:/)
+  assert.doesNotMatch(prompt, /^tools:/m)
   assert.ok(prompt.endsWith('# Slice S5\nImplement W01.'))
 })
 
@@ -321,6 +323,36 @@ test('CLI timeout preserves streamed log, session ID, and partial reply in repor
     assert.match(report, /Edits done, running tests\.\.\./)
     const log = readFileSync(join(outDir, 'log.txt'), 'utf8')
     assert.match(log, /ses_partial_9/)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('CLI reports UNAVAILABLE only after a second attempt without any answer of the model', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'cronos-delegate-off-'))
+  try {
+    const briefPath = join(temp, 'brief.md')
+    const attempts = join(temp, 'attempts')
+    writeFileSync(briefPath, '# Slice S2\n', 'utf8')
+    const refusal = `process.stdout.write(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'overloaded' } } }) + '\\n'); process.exit(1)`
+    const count = `import { appendFileSync, readFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(attempts)}, 'x')\n`
+    const run = (body, ...options) => {
+      writeFileSync(attempts, '')
+      const fakeBin = writeFakeOpencode(temp, count + body)
+      return spawnSync(process.execPath, [SCRIPT_PATH, '--worktree', temp, '--brief', briefPath, '--out', join(temp, 'out'), '--opencode-bin', fakeBin, ...options], { encoding: 'utf8' })
+    }
+    const down = run(refusal)
+    assert.match(down.stdout, /^UNAVAILABLE \| exit=1 /)
+    assert.notEqual(down.status, 0)
+    assert.equal(readFileSync(attempts, 'utf8'), 'xx')
+    const back = run(`if (readFileSync(${JSON.stringify(attempts)}, 'utf8') === 'x') { ${refusal} }\nprocess.stdout.write(JSON.stringify({ type: 'text', part: { text: 'DONE' } }) + '\\n')`)
+    assert.match(back.stdout, /^OK \|/)
+    const poor = run(`process.stdout.write(JSON.stringify({ type: 'text', part: { text: 'I could not do it' } }) + '\\n'); process.exitCode = 1`)
+    assert.match(poor.stdout, /^FAILED \|/)
+    assert.equal(readFileSync(attempts, 'utf8'), 'x')
+    // An attempt that ends by time is not repeated.
+    run('setInterval(() => {}, 1000)', '--timeout-ms', '1500')
+    assert.equal(readFileSync(attempts, 'utf8'), 'x')
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

@@ -18,8 +18,21 @@ export const LEAF_EXECUTOR_DIRECTIVE = [
   'Give each test command a 180-second limit. When a test hangs, do not run it again with a longer limit: look for an open transaction, lock, or child process in the test.',
 ].join(' ')
 
+const WORKER_PROFILE = join(ROOT, '.claude', 'agents', 'cronos-worker.md')
+
+// The light agent has one profile, whichever program runs it: the text after the frontmatter.
+export function workerRules(profile = readFileSync(WORKER_PROFILE, 'utf8')) {
+  return profile.replace(/^---[\s\S]*?\n---\r?\n/, '').trim()
+}
+
 export function buildExecutorPrompt(briefText) {
-  return `${LEAF_EXECUTOR_DIRECTIVE}\n\n${briefText.trim()}`
+  return `${LEAF_EXECUTOR_DIRECTIVE}\n\n${workerRules()}\n\n# Brief\n\n${briefText.trim()}`
+}
+
+// DeepSeek is unavailable when the run ends before the model answers anything:
+// the program does not start, or the service refuses. A poor or late result is not that.
+export function isUnavailable({ code, error, stdout }) {
+  return (Boolean(error) || code !== 0) && !/"type"\s*:\s*"(step_finish|text|tool_use)"/.test(stdout)
 }
 
 const GIT_EXECUTABLE = process.platform === 'win32'
@@ -403,7 +416,7 @@ async function main() {
   }
 
   const startedAt = Date.now()
-  const result = await runOpencodeProcess({
+  const attempt = () => runOpencodeProcess({
     opencodeBin: args.opencodeBin,
     opencodeArgs,
     worktree,
@@ -411,6 +424,9 @@ async function main() {
     timeoutMs: args.timeoutMs,
     logPath,
   })
+  let result = await attempt()
+  // OpenCode already retries inside an attempt, so one that ended by time is not repeated.
+  if (isUnavailable(result) && !result.timedOut) result = await attempt()
   const durationMs = Date.now() - startedAt
   const headAfter = runGit(worktree, ['rev-parse', 'HEAD'])
   const newCommits = countNewCommits(worktree, headBefore, headAfter)
@@ -421,7 +437,7 @@ async function main() {
       : result.error.message
     writeFileSync(logPath, `${message}\n`, 'utf8')
     const report = formatReport({
-      status: 'ERROR',
+      status: 'UNAVAILABLE',
       exitCode: 127,
       durationMs,
       sessionId: args.session,
@@ -437,18 +453,16 @@ async function main() {
       reply: message,
     })
     writeFileSync(reportPath, report, 'utf8')
-    console.log(`ERROR | exit=127 | session=${args.session || 'none'} | report=${normalizePathForReport(reportPath)}`)
+    console.log(`UNAVAILABLE | exit=127 | session=${args.session || 'none'} | report=${normalizePathForReport(reportPath)}`)
     process.exitCode = 1
     return
   }
 
   const { sessionId, reply } = extractSessionAndReply(result.stdout)
   const exitCode = result.timedOut ? 124 : result.code
-  const status = result.timedOut
-    ? 'TIMEOUT'
-    : exitCode === 0
-      ? 'OK'
-      : 'FAILED'
+  let status = exitCode === 0 ? 'OK' : 'FAILED'
+  if (result.timedOut) status = 'TIMEOUT'
+  if (isUnavailable(result)) status = 'UNAVAILABLE'
 
   const report = formatReport({
     status,

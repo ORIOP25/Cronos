@@ -52,7 +52,7 @@ Um `integration` com `-k` não corre `contracts/`: inclua os contratos tocados n
 
 Os comandos estão na [Command Reference](../00_getting_started/COMMAND_REFERENCE.md) (`node scripts/test.mjs <perfil>`).
 As provas de migração são as de [Backend checks outside the runner](../00_getting_started/COMMAND_REFERENCE.md#backend-checks-outside-the-runner).
-A reconstrução do contentor do frontend é a do [AGENTS.md](../../AGENTS.md#mandatory-practices-on-every-task).
+A reconstrução do contentor do frontend é a do [AGENTS.md](../../AGENTS.md#code).
 
 ## Why the Behavior Exists
 
@@ -146,7 +146,7 @@ Se a fixture de 48 turmas com 14 salas Normais mostrar muitas mudanças evitáve
 
 ## Verification Procedure
 
-Cada slice passa a sua prova antes do commit. Cada pull request passa os checks obrigatórios da CI antes do merge (ver [AGENTS.md](../../AGENTS.md#git-ci-and-delivery)).
+Cada slice passa a sua prova antes do commit. Cada pull request passa os checks obrigatórios da CI antes do merge (ver [AGENTS.md](../../AGENTS.md#limits)).
 Atualize a tabela de estado nas fronteiras de pull request.
 
 ## Related Documents
