@@ -1247,6 +1247,13 @@ async def test_card_states_come_from_the_existing_logs_before_recording(
             "KEPT_ABSENCE",
         ),
         ("submitted", {"status": "SUBMITTED"}, {}, "KEPT_GIVEN"),
+        ("rejected", {"status": "REJECTED"}, {}, "NEW"),
+        (
+            "gap_reverted_submitted_then_rejected",
+            {"status": "REJECTED", "decision": "GAP", "decided_at": _at(MONDAY, 9)},
+            {},
+            "KEPT_ABSENCE",
+        ),
         (
             "gap_reverted_then_given",
             {"status": "COMPLETED", "decision": "GAP", "decided_at": _at(MONDAY, 9)},

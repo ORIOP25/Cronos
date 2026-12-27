@@ -94,7 +94,7 @@ def row_state(log) -> str:
         return NEW
     if log.withdrawn_at is not None:
         return KEPT_ABSENCE
-    if log.status in ("REVOKED", "REJECTED"):
+    if log.status == "REVOKED" or (log.status == "REJECTED" and log.decision is None):
         return NEW
     if log.status == "COMPLETED" and log.counted_automatically and log.decision is None:
         return NEW
