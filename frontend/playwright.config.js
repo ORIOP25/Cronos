@@ -19,6 +19,10 @@ const providerMatch = /e2e[\\/]members[\\/]invitations\.spec\.js/
 const isolatedMatch = [
   /e2e[\\/]config[\\/].*\.spec\.js/,
   /e2e[\\/]foundation[\\/](?:foundation|foundation-24h-time|foundation-conflict-recovery|internship-flow|onboarding-foundation-10steps|first-schedule-approval-dashboard|operational-gate-409)\.spec\.js/,
+  /e2e[\\/](?:availability|progression|roles)[\\/].*\.spec\.js/,
+  /e2e[\\/]operations[\\/]absence-period\.spec\.js/,
+  /e2e[\\/]readiness[\\/](?:class-availability|opening-hours-import|school-plan-import)\.spec\.js/,
+  /e2e[\\/]scheduler[\\/](?:partial-and-authorization|priorities)\.spec\.js/,
 ]
 // Tutorial/localStorage-only journeys: no business writes; they assert only on
 // per-context storage, so they never race the shared-organization chain.
@@ -88,7 +92,7 @@ export default defineConfig({
       name: 'isolated',
       testMatch: isolatedMatch,
       use: { ...devices['Desktop Chrome'] },
-      workers: 1,
+      workers: 2,
       dependencies: ['auth-state'],
     },
     {
