@@ -20,3 +20,5 @@ test('a job without a budget is a failure, so every guarded job must declare one
 test('every pull request job has a budget', () => {
   for (const job of ['backend', 'frontend', 'e2e-runtime', 'e2e-browser']) assert.ok(BUDGETS[job] > 0, job)
 })
+
+test('deliberately red: proves that GitHub refuses this merge', () => { assert.fail('red on purpose') })
