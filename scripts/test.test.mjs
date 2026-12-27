@@ -458,9 +458,9 @@ test('the frontend fast macro stays narrow and the frontend job owns the whole-s
     assert.ok(block.includes('        working-directory: frontend'), `${name} runs in the frontend directory`)
     assert.equal(block.some((line) => /^        if:/.test(line)), false, `${name} step must stay unconditional`)
   }
-  // The job runs when the plan asks for it, or for every change when the plan failed.
+  // The job runs when the plan asks for it, or when the plan step failed and gave no answer.
   assert.deepEqual(job.filter((line) => /^    if:/.test(line)), [
-    "    if: ${{ !cancelled() && (needs.plan.result == 'failure' || needs.plan.outputs.frontend == 'true') }}",
+    "    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.frontend != 'false') }}",
   ])
 })
 
