@@ -1,19 +1,15 @@
-name: Nightly
+name: Weekly
 
 # Runs what pull requests leave out: every browser journey, the capacity
-# smoke and the full backend and frontend corpora every night, plus the long
-# CP-SAT proofs on Sundays. A red run makes every pull request run its
-# complete plan (see the `plan` job in ci.yml) until a run passes again.
+# smoke, the full backend and frontend corpora, and the long CP-SAT proofs.
+# A red run makes every pull request run its complete plan (see the `frontend`
+# job in ci.yml) until a run passes again. The correction starts one at once:
+# `gh workflow run weekly.yml`.
 on:
   schedule:
-    - cron: "0 2 * * 1-6"
     - cron: "0 2 * * 0"
   workflow_dispatch:
     inputs:
-      weekly:
-        description: Also run the long CP-SAT proofs
-        type: boolean
-        default: false
       force:
         description: Run even when main has not changed since the last green run
         type: boolean
@@ -22,17 +18,16 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  checks: read
   actions: read
 
 concurrency:
-  group: nightly
+  group: weekly
   cancel-in-progress: false
 
 jobs:
   suites:
     uses: ./.github/workflows/ci.yml
     with:
-      suite: ${{ (github.event.schedule == '0 2 * * 0' || inputs.weekly) && 'weekly' || 'nightly' }}
+      suite: weekly
       force: ${{ inputs.force == true }}
     secrets: inherit
