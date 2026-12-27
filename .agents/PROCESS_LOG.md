@@ -17,6 +17,9 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 
 | Data | Funcionalidade | Slices | Tokens | Tempo | Rondas de revisão | Minutos de CI | Escaparam |
 | :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
+| 27 dez 2026 | Falta de vários dias, fase 5 S5 e S6 (pull request 390) | 2 | 5,7 a 9,2, mais 0,50 dólares de DeepSeek | 1 h 35 | 2 | 24 | Nenhum até à entrega |
+
+Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
 **Próxima revisão periódica:** à quinta linha desta tabela. Confirma também que nenhum erro grave apareceu nos sete dias depois da experiência.
 
@@ -24,6 +27,10 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 
 | Data | Descoberta | Prova | Vezes | Destino |
 | :--- | :--- | :--- | ---: | :--- |
+| 27 dez 2026 | Sem minutos, o GitHub recusa o `Deploy check` e o Railway pode saltar um serviço. A API ficou na versão nova e o `worker` na anterior | Pull request 390: "Skipped - CI check suite failed" | 1 | Passo escrito em [Cloud Operations](../documentation/09_ops_observability/CLOUD_OPERATIONS.md#data-or-request-flow) |
+| 27 dez 2026 | Um teste do ecrã com um servidor simulado aceitava uma resposta que o servidor real recusa. Escondia um ecrã preso | Primeira revisão do pull request 390 | 1 | Corrigido com teste |
+| 27 dez 2026 | Só a medição com um ano realista mostrou que 32 aulas demoravam 42 s. Os testes pequenos passavam todos | Pull request 390: 6,7 s depois da correção | 1 | Corrigido |
+| 27 dez 2026 | Uma prova longa do gerador falhava desde 26 de dezembro sem ninguém ver, porque só a execução semanal a corre. O defeito era do teste, não do gerador | Pull request 376 e execução completa neste computador | 1 | Teste corrigido |
 | 27 dez 2026 | Uma lista de ficheiros do Git esconde o nome antigo de um ficheiro mudado de sítio | Revisão do pull request 381: `AGENTS.md` mudado de pasta passava a paragem | 1 | Corrigido com teste em `scripts/deliver-pr.mjs` |
 
 ## Antes do processo novo
