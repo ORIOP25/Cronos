@@ -804,6 +804,66 @@ async def test_a_substitution_credits_the_substitute_subject_and_keeps_the_debt(
     assert debts["total_gaps"] == 0
 
 
+async def test_a_completed_by_hand_substitution_refuses_a_change_to_gap(db_session):
+    from app.scheduler.infrastructure import operations
+
+    seed = await _school(db_session, suffix="_completed_sub")
+    await db_session.commit()
+    await seed_published_baseline(db_session, seed)
+    lesson = (await _lessons(db_session, seed))[0]
+    subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)
+    await _occurrence(db_session, seed, lesson)
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+    decided = await _decide(
+        db_session,
+        seed,
+        item,
+        models.LessonOccurrenceStatus.SUBSTITUTED,
+        now=MOMENT,
+        substitute_teacher_id=teacher.id,
+        substitute_subject_id=subject.id,
+    )
+    await operations.record_operational_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        operational_block_id=decided["substitute_block_id"],
+        payload=schemas.LessonLogCreate(
+            status=models.LessonLogStatus.COMPLETED, summary="Substituição dada.", notes=None
+        ),
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == item["id"],
+        )
+    )
+    assert block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
+
+    with pytest.raises(AppError) as locked:
+        await occurrences_v1.update_occurrence(
+            db_session,
+            seed.organization.id,
+            item["id"],
+            schemas.LessonOccurrenceUpdate(
+                status=models.LessonOccurrenceStatus.GAP, version=decided["version"]
+            ),
+            decided_by_membership_id=seed.membership.id,
+            now_utc=MOMENT,
+        )
+
+    assert locked.value.kind == "conflict"
+    after = await occurrences_v1.get_occurrence(
+        db_session, seed.organization.id, item["id"], MOMENT
+    )
+    assert after["status"] == "SUBSTITUTED"
+    await db_session.refresh(block)
+    assert block.status == models.OperationalBlockStatus.ACTIVE
+    assert block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
+
+
 async def test_open_debts_aggregate_occurrence_claims(db_session, monkeypatch):
     seed = await _school(db_session, suffix="_debts")
     await db_session.commit()
