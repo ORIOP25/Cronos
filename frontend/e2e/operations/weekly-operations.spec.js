@@ -177,7 +177,7 @@ test('teacher records an occurrence in advance and the admin decides it once and
         .first()).toBeVisible()
     })
 
-    await test.step('admin reverts the decision and the lesson is planned again', async () => {
+    await test.step('admin reverts the decision and the teacher can open the lesson record again', async () => {
       await goTo(page, '/absences?tab=historical')
       const line = page.locator('tr').filter({ hasText: formatDate(lesson.date) }).filter({ hasText: 'CI: falta prevista.' })
         .filter({ hasText: 'Furo' })
@@ -193,7 +193,7 @@ test('teacher records an occurrence in advance and the admin decides it once and
 
       await teacherPage.reload()
       await openTeacherWeek(teacherPage, horizon, week.weekStart)
-      const planned = await openLessonRecord(teacherPage, lesson, 'Planeado')
+      const planned = await openLessonRecord(teacherPage, lesson, 'Revertida')
       await planned.getByRole('button', { name: 'Cancelar', exact: true }).click()
     })
   } finally {
