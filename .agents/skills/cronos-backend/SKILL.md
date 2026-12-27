@@ -5,8 +5,6 @@ description: Cronos backend skill. Use for FastAPI endpoints, services, Pydantic
 
 # Cronos Backend
 
-Load `cronos-base` and `ponytail` first.
-
 ## Start here
 
 - Router wiring: `backend/app/api/api.py` (mounted under `/api/v1` in `backend/app/main.py`).
@@ -38,6 +36,9 @@ Keep the endpoint thin: authorize with an actor dependency, call one service fun
 
 ## Pitfalls
 
+- Register a new unit test of a file in `CRITICAL_SOURCES` in `backend/tests/critical_selection.py`, and generate `critical_manifest.json` again. Without it, the coverage gate fails.
+- Run `tests/unit/test_backend_foundation_contracts.py` before each push: filtered runs skip it.
+- When a schema, constraint, or label changes its name, search `backend/tests/`, `frontend/src/test/`, and `frontend/e2e/` for old fixtures.
 - `models.py`, `schemas.py`, and `services/member_service.py` are each about 2,000 lines. Read only the class or function you need; search by name.
 - Static routes such as `/me/...` must stay above `/{id}/...` routes in the same router.
 - Two error styles exist: `AppError` directly, and domain errors translated in the endpoint (for example `OperationsError` in `schedule.py`). Follow the style of the file you edit.
@@ -46,8 +47,7 @@ Keep the endpoint thin: authorize with an actor dependency, call one service fun
 
 ## Done when
 
-- A failing test existed first and now passes, at the right level (unit for rules, integration for queries and endpoints).
-- The proof above passed and is named in the pull request.
+- The proof above passed at the right level: unit for rules, integration for queries and endpoints.
 - The relevant guide under `documentation/05_backend_api/` or the feature guide is updated.
 
 ## Documentation

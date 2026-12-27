@@ -5,7 +5,7 @@ description: Cronos operational workflows skill. Use for lesson logs (Sumários)
 
 # Cronos Operations
 
-Load `cronos-base`, `ponytail`, and `cronos-backend` or `cronos-frontend` first.
+Load `cronos-backend` or `cronos-frontend` too, for the side that you change.
 
 ## Start here
 

@@ -5,7 +5,7 @@ description: Cronos scheduler engine skill. Use for OR-Tools CP-SAT models, sche
 
 # Cronos Scheduler
 
-Load `cronos-base`, `ponytail`, and `cronos-backend` first.
+Load `cronos-backend` too.
 Read the [Scheduler V1 Tech Spec](../../../documentation/03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md) before changing behavior. It holds the product decisions.
 
 ## Start here
@@ -28,6 +28,13 @@ Read the [Scheduler V1 Tech Spec](../../../documentation/03_scheduler_engine/SCH
 - Domain rules: `node scripts/test.mjs fast --scope backend -- -k "scheduler and (policy or validation or debt or progress)"`.
 - Solver changes: `node scripts/test.mjs fast --scope backend -- -k scheduler`. Real CP-SAT tests run for minutes.
 - Jobs, proposals, or API: `node scripts/test.mjs integration -- -k scheduler`. CI does not run `test_scheduler_v1_api.py` or `test_scheduler_v1_lifecycle.py`, so this local run is the only proof.
+
+## Proof lessons
+
+- Prove at the real annual load, about 1 050 hours per class. A smaller fixture hides the faults: print its size before you write an assertion.
+- After the first version of a construction, repair, or compaction pass, run a seeded random check of its invariants, before the review.
+- Compare the timetable before and after on a captured problem before you trust a speed change. Compare time only with a run made alone.
+- When a change touches `backend/scripts/school_acceptance.py`, run that script on the first version: unit tests alone did not prove it.
 
 ## Boundaries
 
