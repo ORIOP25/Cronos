@@ -36,6 +36,7 @@ Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
 | D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes continuam a usar a conta do responsável. |
 | D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
 | D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend-designer/ui-rules.md). |
+| D11 | O agente light é sempre o DeepSeek, também no Antigravity. Se estiver indisponível, usa-se o Sonnet com o Opus, ou o Helium com o Neon. |
 
 ### O processo
 
@@ -116,7 +117,12 @@ A correspondência entre nível e modelo fica só em `cronos-implement`:
 | Nível | Claude Code | Antigravity |
 | :--- | :--- | :--- |
 | Pro | Opus | Neon |
-| Light | DeepSeek, por `scripts/delegate-opencode.mjs` | Helium |
+| Light | DeepSeek, por `scripts/delegate-opencode.mjs` | DeepSeek, pelo mesmo script |
+| Light de reserva | Sonnet | Helium |
+
+A reserva só entra quando o DeepSeek está indisponível: o serviço recusa ou não arranca, também à segunda tentativa.
+Um pedido mal resolvido não conta como indisponível. O pro corrige o pedido ou assume o trabalho.
+O pro diz no relatório final quando usou a reserva, e o pedido seguinte volta a tentar o DeepSeek.
 
 Os dados reais da escola nunca vão para um agente light, nem para código, commits ou pull requests.
 
@@ -305,6 +311,7 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 | A12 | Termino a experiência | Recebo uma tabela com o antes e o depois, e uma recomendação | E6 |
 | A13 | Peço um ecrã novo | Escolho entre cerca de três desenhos diferentes, antes de haver código | E5 |
 | A14 | Um agente usa maiúsculas forçadas, barra lateral de cor, emojis ou `·` num ecrã que alterou | O teste automático falha. O que o teste não vê, o revisor bloqueia | E2 |
+| A15 | O DeepSeek está indisponível | O trabalho continua com o Sonnet ou o Helium, conforme o pro que estou a usar, e o relatório diz isso | E2 |
 
 ## O que só o responsável pode fazer
 
