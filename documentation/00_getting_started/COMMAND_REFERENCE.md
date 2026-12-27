@@ -57,7 +57,7 @@ One reference prevents agents from following stale procedures.
 | Timing baseline | `node scripts/test.mjs benchmark --profile fast` | `setup` | Repeats a profile | Median durations only. |
 | Clean warm stacks | `node scripts/test.mjs clean` | Docker | Removes idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks. Keeps the local `cronos` stack and its volumes intact. | No orphan warm containers or networks remain. |
 | Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
-| Deliver a pull request | `node scripts/deliver-pr.mjs --worktree <path> --branch <name> --title <title> --body-file <path>` | `gh` signed in; a clean branch that contains `origin/main` | Pushes, opens or reuses the pull request, squash-merges it, and so deploys to production | CI is green for the merged commit and its `Deploy check` passed. Stops on everything else. |
+| Deliver a pull request | `node scripts/deliver-pr.mjs --worktree <path> --branch <name> --title <title> --body-file <path>` | `gh` signed in; a clean branch that contains `origin/main` | Pushes, opens or reuses the pull request, squash-merges it, and so deploys to production | CI is green for the merged commit and its `Deploy check` passed. Stops on everything else, and on a change to the protected core (`PROTECTED_CORE` in the script) until `--owner-approval "<the owner's words>"` records the yes in the pull request. After the merge, the main folder follows `main`. |
 | CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
@@ -146,6 +146,8 @@ The audits read `DATABASE_URL`, which is the RLS-bound `cronos_app` role. CI the
 After a frontend change, run `docker compose up -d --build frontend` so the local container serves the new build.
 
 ### Local stack in a worktree
+
+The main folder stays on `main`, because new conversations read their rules from it. Work happens in worktrees.
 
 `docker-compose.yml` sets the project name `cronos` and fixed ports. One local stack runs at a time, and it serves the last checkout that built it.
 Reuse `.claude/worktrees/program-runner` across slices and groups, and run `git config core.fsmonitor false` in Windows worktrees.
