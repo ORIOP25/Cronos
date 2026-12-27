@@ -1,6 +1,6 @@
 import { createClerkClient } from '@clerk/backend'
 import { expect, test } from '@playwright/test'
-import { formatDateLong } from '../../src/utils/formatUtils.js'
+import { formatDate, formatDateLong } from '../../src/utils/formatUtils.js'
 import { getLessonLogStatus } from '../../src/utils/presentation.js'
 import {
   allowApiFailure,
@@ -90,7 +90,7 @@ async function decideGap(page, occurrence) {
   await expect(page.getByText('Decisão registada.', { exact: true })).toBeVisible()
 }
 
-test('teacher records an occurrence in advance and the admin decides it once', async ({ page, browser }) => {
+test('teacher records an occurrence in advance and the admin decides it once and reverts it', async ({ page, browser }) => {
   test.setTimeout(300_000)
   attachRuntimeGuards(page)
   allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
@@ -175,6 +175,26 @@ test('teacher records an occurrence in advance and the admin decides it once', a
       await expect(teacherPage.getByRole('table', { name: 'Grelha semanal de horários', exact: true })
         .getByRole('gridcell', { name: `${lesson.subject.name}, ${lesson.class_info.name}, ${lesson.room.name}, ${getLessonLogStatus('OCCURRENCE').label}`, exact: true })
         .first()).toBeVisible()
+    })
+
+    await test.step('admin reverts the decision and the lesson is planned again', async () => {
+      await goTo(page, '/absences?tab=historical')
+      const line = page.locator('tr').filter({ hasText: formatDate(lesson.date) }).filter({ hasText: 'CI: falta prevista.' })
+        .filter({ hasText: 'Furo' })
+      await line.getByRole('button', { name: 'Reverter', exact: true }).click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByText(/^Reverter esta ocorrência\?/)).toBeVisible()
+      const reverted = page.waitForResponse((response) => isApi(response, `occurrences/${occurrence.id}/cancel`, 'POST'))
+      await dialog.getByRole('button', { name: 'Reverter', exact: true }).click()
+      expect((await reverted).status()).toBe(200)
+      await expect(page.getByText('Ocorrência revertida.', { exact: true })).toBeVisible()
+      await expect(dialog).toBeHidden()
+      expect(await apiRequest(page, 'GET', '/occurrences/debts')).toEqual(debtsBefore)
+
+      await teacherPage.reload()
+      await openTeacherWeek(teacherPage, horizon, week.weekStart)
+      const planned = await openLessonRecord(teacherPage, lesson, 'Planeado')
+      await planned.getByRole('button', { name: 'Cancelar', exact: true }).click()
     })
   } finally {
     await teacherContext.close()

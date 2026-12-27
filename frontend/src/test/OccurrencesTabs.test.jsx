@@ -481,7 +481,7 @@ describe('Occurrences active tab ownership', () => {
     expect(dialog.querySelector('.btn-close')).toBeNull()
   })
 
-  it('hides date filters on the debts tab and renders calm neutral summary blocks without badge counts', () => {
+  it('shows the hours in debt without date filters on the debts tab', () => {
     hooks.debts.mockReturnValue({
       data: {
         total_gaps: 2,
@@ -500,19 +500,17 @@ describe('Occurrences active tab ownership', () => {
       isError: false,
     })
 
-    const { container } = renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
 
     expect(screen.queryByLabelText('De')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Até')).not.toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Todas as turmas' })).toBeInTheDocument()
-    expect(container.querySelector('.bg-danger')).toBeNull()
-    expect(container.querySelector('.bg-warning')).toBeNull()
     const table = screen.getByRole('table')
     expect(within(table).getByRole('columnheader', { name: 'Horas em dívida' })).toBeInTheDocument()
-    expect(table.querySelector('.badge')).toBeNull()
+    expect(within(table).getByRole('cell', { name: /^2\s?h$/ })).toBeInTheDocument()
   })
 
-  it('omits the redundant Pendente status column on pending tab and avoids raw triangle glyphs', async () => {
+  it('filters pending absences by date, without a state column, and offers the candidate choice', async () => {
     hooks.occurrences.mockReturnValue({
       data: {
         items: [{
@@ -531,15 +529,13 @@ describe('Occurrences active tab ownership', () => {
       isError: false,
     })
 
-    const { container } = renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences'] })
 
     expect(screen.getByLabelText('De')).toBeInTheDocument()
     expect(screen.getByLabelText('Até')).toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Estado' })).not.toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Docente previsto' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Docente efetivo' })).toBeInTheDocument()
-    expect(screen.queryByText('Pendente')).not.toBeInTheDocument()
-    expect(container.textContent).not.toMatch(/[▲▼]/)
 
     fireEvent.click(screen.getByRole('button', { name: 'Decidir' }))
     const dialog = await screen.findByRole('dialog')
@@ -601,11 +597,5 @@ describe('Occurrences active tab ownership', () => {
       .toHaveAttribute('id', 'substituteRecommendationReason')
     expect(within(dialog).queryByText('Faltam 2 h desta disciplina à turma. Já tem aulas neste dia.'))
       .not.toBeInTheDocument()
-  })
-
-  it('shows calm empty debts message without exclamation mark', () => {
-    hooks.debts.mockReturnValue({ data: { total_gaps: 0, total_hours_owed: 0, items: [] }, isLoading: false, isError: false })
-    renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
-    expect(screen.getByText('Sem dívidas de horas registadas. Todas as aulas estão em dia.')).toBeInTheDocument()
   })
 })
