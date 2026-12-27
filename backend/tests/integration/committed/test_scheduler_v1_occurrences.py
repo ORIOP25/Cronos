@@ -1946,13 +1946,6 @@ async def test_a_new_substitute_room_must_seat_the_classes(db_session):
 
 async def test_a_new_substitute_room_follows_the_home_room_before_preferred(db_session):
     seed = await _school(db_session, suffix="_room_rank_home")
-    home = models.Room(
-        organization_id=seed.organization.id,
-        name="Sala Casa",
-        capacity=30,
-        room_type_id=seed.subject.room_type_id,
-        building_id=seed.room.building_id,
-    )
     preferred = models.Room(
         organization_id=seed.organization.id,
         name="Sala Preferida",
@@ -1960,8 +1953,18 @@ async def test_a_new_substitute_room_follows_the_home_room_before_preferred(db_s
         room_type_id=seed.subject.room_type_id,
         building_id=seed.room.building_id,
     )
-    db_session.add_all((home, preferred))
+    db_session.add(preferred)
     await db_session.flush()
+    home = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Casa",
+        capacity=30,
+        room_type_id=seed.subject.room_type_id,
+        building_id=seed.room.building_id,
+    )
+    db_session.add(home)
+    await db_session.flush()
+    assert preferred.id < home.id
     await seed_published_baseline(db_session, seed)
     lesson = (await _lessons(db_session, seed))[0]
     subject, _module, teacher, _assignment = await _second_assignment(db_session, seed)

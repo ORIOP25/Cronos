@@ -699,6 +699,17 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
         )
     )
     await db_session.flush()
+    other_class = models.Class(
+        name="B GB",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+        building_id=polo.id,
+    )
+    db_session.add(other_class)
     db_session.add_all(
         (
             models.ClassBuildingDay(
@@ -717,32 +728,20 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
     )
     await db_session.commit()
 
-    async def both(day: date) -> tuple[int | None, int | None]:
+    async def both(day: date, class_id: int = seed.class_.id) -> tuple[int | None, int | None]:
         facts = await load_school_facts(db_session, seed.organization.id)
         pure = class_grid_building(
             facts.class_building_ids,
             facts.class_building_days_by_id,
             facts.building_has_own_grid,
-            seed.class_.id,
+            class_id,
             day,
         )
         stored = await operations.class_grid_building_id(
-            db_session, seed.organization.id, seed.class_.id, day
+            db_session, seed.organization.id, class_id, day
         )
         return pure, stored
 
     assert await both(monday) == (polo.id, polo.id)
     assert await both(tuesday) == (sede.id, sede.id)
-    missing_class_id = seed.class_.id + 1_000_000
-    facts = await load_school_facts(db_session, seed.organization.id)
-    pure = class_grid_building(
-        facts.class_building_ids,
-        facts.class_building_days_by_id,
-        facts.building_has_own_grid,
-        missing_class_id,
-        wednesday,
-    )
-    stored = await operations.class_grid_building_id(
-        db_session, seed.organization.id, missing_class_id, wednesday
-    )
-    assert (pure, stored) == (None, None)
+    assert await both(wednesday, other_class.id) == (polo.id, polo.id)
