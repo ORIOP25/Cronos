@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import PageHeader from '../components/PageHeader'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   CCard, CCardBody, CCol, CRow, CBadge, CSpinner,
   CButton, CFormSelect, CFormLabel, CTabs, CTabList, CTab,
@@ -22,6 +22,7 @@ import { TXT, OPERATIONAL_STATE_LABELS, OPERATIONAL_STATE_COLORS } from '../util
 import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
 import PortugueseDateInput from '../components/PortugueseDateInput'
+import AbsencePeriod from '../features/operations/AbsencePeriod'
 import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -1170,6 +1171,7 @@ const Occurrences = ({
   navigationDisabled = false,
 } = {}) => {
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
 
   const classFilter = searchParams.get('class_id') ?? ''
   const dateFrom = searchParams.get('date_from') ?? ''
@@ -1199,6 +1201,10 @@ const Occurrences = ({
 
   const { data: classes = EMPTY_ARRAY } = useClasses()
   const invalidDateRange = Boolean(dateFrom && dateTo && isAfterDate(dateFrom, dateTo))
+  const isTutorial = Array.isArray(allowedActions)
+  const isRegistration = searchParams.get('register') === '1' && !readOnly && !isTutorial
+
+  if (isRegistration) return <AbsencePeriod />
 
   return (
     <div
@@ -1206,7 +1212,17 @@ const Occurrences = ({
       data-tutorial-navigation-disabled={navigationDisabled || undefined}
     >
       {/* Cabeçalho */}
-      <PageHeader title="Faltas e Ocorrências" />
+      <PageHeader title="Faltas e Ocorrências">
+        {!readOnly && !isTutorial && (
+          <CButton
+            type="button"
+            color="primary"
+            onClick={() => navigate('/absences?register=1')}
+          >
+            Registar falta
+          </CButton>
+        )}
+      </PageHeader>
 
       {/* Filtros globais */}
       <div className="mb-4">
