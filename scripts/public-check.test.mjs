@@ -7,6 +7,7 @@ import {
   emptyResult,
   exitCode,
   findText,
+  keyKind,
   knownValues,
   missingTools,
   parseArgs,
@@ -166,4 +167,18 @@ test('a check with its tool runs, and counts as verified', async () => {
   await attempt(result, ['history'], missing.docker, () => result.sections.history.findings.push({ kind: 'x' }))
   assert.equal(result.sections.history.findings.length, 1)
   assert.equal(exitCode(result), 1)
+})
+
+test('a finding names its setting, and many equal findings become one line', () => {
+  assert.equal(keyKind({ RuleID: 'generic-api-key', Match: 'CI_APP_PASSWORD: REDACTED' }), 'generic-api-key CI_APP_PASSWORD')
+  assert.equal(keyKind({ RuleID: 'jwt', Match: 'REDACTED' }), 'jwt')
+  const result = emptyResult()
+  result.sections.ciLogs.findings = Array.from({ length: 11 }, (_, index) => ({ run: index + 1, file: 'a.txt', kind: 'jwt' }))
+  result.sections.ciArtifacts.findings = [{ artifact: 1, file: 'b', kind: 'jwt' }, { artifact: 2, file: 'b', kind: 'jwt' }]
+  const lines = summary(result).split('\n').filter((line) => line.startsWith('- '))
+  assert.deepEqual(lines, [
+    '- Registos do CI: run 1, a.txt jwt (11 vezes, esta é a primeira)',
+    '- Ficheiros guardados pelo CI: artefacto 1, b jwt',
+    '- Ficheiros guardados pelo CI: artefacto 2, b jwt',
+  ])
 })

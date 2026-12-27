@@ -17,6 +17,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_OUT = join(ROOT, '.test-artifacts', 'public-check')
 const GITLEAKS_IMAGE = 'zricethezav/gitleaks:v8.28.0'
 const PARALLEL_DOWNLOADS = 8
+// The same kind of finding repeats in each CI log: more places than this become one line.
+const MAX_PLACES = 10
 // The list of every run of the repository is larger than the 1 MiB that Node accepts.
 const MAX_OUTPUT = 512 * 1024 * 1024
 // Windows has a tar that reads zip files. The tar of Git Bash does not.
@@ -256,6 +258,12 @@ export function workflowRisks(files) {
   return risks
 }
 
+// The rule and the name of the setting. gitleaks already hid the value.
+export function keyKind({ RuleID, Match }) {
+  const name = /([A-Za-z_][\w.-]{2,39})["']?\s*[:=]/.exec(Match ?? '')
+  return [RuleID || 'known secret', name?.[1]].filter(Boolean).join(' ')
+}
+
 function indexLabel(finding) {
   return finding.index === undefined ? '' : ` #${finding.index}`
 }
@@ -285,8 +293,11 @@ export function summary(result) {
     else lines.push(`${label}: ${section.findings?.length ? section.findings.length : 'OK'}`)
   }
   for (const [key, label] of SECTION_LABELS) {
-    for (const finding of result.sections?.[key]?.findings ?? []) {
-      lines.push(`- ${label}: ${placeOf(key, finding)}`)
+    const groups = Map.groupBy(result.sections?.[key]?.findings ?? [], (finding) => `${finding.kind}${indexLabel(finding)}`)
+    for (const findings of groups.values()) {
+      const shown = findings.length > MAX_PLACES ? findings.slice(0, 1) : findings
+      const total = shown.length < findings.length ? ` (${findings.length} vezes, esta é a primeira)` : ''
+      for (const finding of shown) lines.push(`- ${label}: ${placeOf(key, finding)}${total}`)
     }
   }
   lines.push('Depois de tornar público, exigir aprovação para todos os testes de pessoas de fora (Settings > Actions > General).')
@@ -437,7 +448,7 @@ function scanHistoryKeys({ root, out, result, run }) {
   const report = gitleaksRun({ mode: 'git', source: mirror, out, reportName: 'gitleaks-history.json', run })
   const seen = new Set()
   for (const item of report) {
-    const kind = String(item.RuleID || 'known secret')
+    const kind = keyKind(item)
     const key = `${item.Commit}|${item.File}|${kind}|${item.StartLine}`
     if (seen.has(key)) continue
     seen.add(key)
@@ -458,7 +469,7 @@ function scanSavedFilesKeys({ out, result, run }) {
   const seen = new Set()
   for (const item of report) {
     const file = String(item.File ?? '').replaceAll('\\', '/').replace(/^\/?data\//, '')
-    const kind = String(item.RuleID || 'known secret')
+    const kind = keyKind(item)
     const key = `${file}|${kind}|${item.StartLine}`
     if (seen.has(key)) continue
     seen.add(key)
