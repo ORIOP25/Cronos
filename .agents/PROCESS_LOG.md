@@ -36,6 +36,7 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 27 dez 2026 | O teste no browser esperava por uma fila de que nove ficheiros não precisavam. Fora da fila, desceu de 10 para 6,7 minutos de média | Pull request 394: três corridas, 110 testes em 110 | 1 | Regra em [Testing and CI](../documentation/08_security_quality/TESTING_AND_CI.md#frontend-suites) |
 | 27 dez 2026 | Um relatório de teste guarda a mesma sessão em vários sítios. A limpeza só conhecia um | Pull request 393, com relatórios reais | 1 | Corrigido com teste |
 | 27 dez 2026 | Uma lista de ficheiros do Git esconde o nome antigo de um ficheiro mudado de sítio | Revisão do pull request 381: `AGENTS.md` mudado de pasta passava a paragem | 1 | Corrigido com teste em `scripts/deliver-pr.mjs` |
+| 27 dez 2026 | A decisão antiga de uma falta revertida ficava no registo e bloqueava a aprovação da aula dada com `409 occurrence_active` | Teste de integração `test_a_lesson_given_after_a_reverted_absence_is_approved_and_counts_once`: falhou com 409 antes da correção e passou depois | 1 | Corrigido com teste |
 
 ## Antes do processo novo
 
