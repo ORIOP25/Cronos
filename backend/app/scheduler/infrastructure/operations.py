@@ -1153,14 +1153,26 @@ def _resolve_absent_classes(
     return frozenset(ordered)
 
 
+def _decision_applies(log: SchedulerLessonLogV1 | None, status: str) -> bool:
+    """Whether a stored decision still belongs to the log once it has ``status``.
+
+    A decision applies only in the state that produced it: a decided absence on
+    ``OCCURRENCE`` or a given decision on ``COMPLETED``. Decisions left on
+    ``REVOKED``, ``SUBMITTED``, ``REJECTED`` or another ``COMPLETED`` row come
+    from a reverted cycle and are stale.
+    """
+    if log is None or log.decision is None or log.status != status:
+        return False
+    return status == "OCCURRENCE" or (status == "COMPLETED" and log.decision == "GIVEN")
+
+
 def _ensure_log_writable(
     log: SchedulerLessonLogV1 | None, status: str, *, allow_decision_override: bool
 ) -> None:
     """Reject a conflicting active decision before any sibling ledger write."""
     if (
         log is not None
-        and log.status != "REVOKED"
-        and log.decision is not None
+        and _decision_applies(log, log.status)
         and status != log.status
         and not allow_decision_override
     ):
@@ -1314,18 +1326,7 @@ async def _apply_lesson_log(
     only the class that changed, so the ledger stays append-only (J12).
     """
     previous_status = log.status if log is not None else None
-    if (
-        log is not None
-        and log.status != "REVOKED"
-        and log.decision is not None
-        and status != log.status
-        and not allow_decision_override
-    ):
-        raise OperationsError(
-            "occurrence_active",
-            "Esta aula tem uma ocorrência ativa. Gira a decisão em Faltas e Ocorrências.",
-            status_code=409,
-        )
+    _ensure_log_writable(log, status, allow_decision_override=allow_decision_override)
     if (
         log is not None
         and log.status == status
@@ -1333,8 +1334,8 @@ async def _apply_lesson_log(
         and (log.notes or None) == (notes or None)
     ):
         return 0, log.revision
-    if log is not None and previous_status == "REVOKED" and status == "OCCURRENCE":
-        # A new occurrence cycle starts; the revocation audit stays on the row.
+    if log is not None and log.decision is not None and not _decision_applies(log, status):
+        # A new cycle clears the old decision; the revocation audit stays on the row.
         log.decision = None
         log.decided_at = None
         log.decided_by_membership_id = None

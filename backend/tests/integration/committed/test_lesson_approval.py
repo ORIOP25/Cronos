@@ -31,7 +31,7 @@ from app.scheduler.infrastructure.operations import (
     record_lesson_log,
     record_operational_lesson_log,
 )
-from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.scheduler.infrastructure.queries import scheduler_status
 from app.scheduler.infrastructure.snapshot import load_version_lessons, split_version_history
 from app.services import lesson_approval_service
@@ -700,3 +700,201 @@ async def test_grid_change_waits_while_a_lesson_awaits_approval(db_session):
             now_utc=NOW,
         )
     assert blocked.value.code == "pending_reviews"
+
+
+async def test_a_lesson_given_after_a_reverted_absence_is_approved_and_counts_once(
+    db_session, async_client
+):
+    seed, version = await _seed_school(db_session, prefix="revaprov")
+    lesson = await _add_past_lesson(db_session, seed, version, key="2101")
+    admin = _headers("revaprov_admin")
+    teacher = _headers("revaprov_teacher")
+
+    reported = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson.id}/log",
+        json={"status": "OCCURRENCE", "summary": "Falta comunicada.", "notes": None},
+        headers=teacher,
+    )
+    assert reported.status_code == 200, reported.text
+    listed = await async_client.get("/api/v1/occurrences/", headers=admin)
+    assert listed.status_code == 200, listed.text
+    [occurrence] = listed.json()["items"]
+    decided = await async_client.patch(
+        f"/api/v1/occurrences/{occurrence['id']}",
+        json={"status": "GAP", "version": occurrence["version"]},
+        headers=admin,
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["operational_state"] == "DECIDED_GAP"
+    await db_session.commit()
+    debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(debt.values()) == lesson.credit_minutes
+
+    cancelled = await async_client.post(
+        f"/api/v1/occurrences/{occurrence['id']}/cancel",
+        json={"version": decided.json()["version"], "cancel_completed_substitute_log": False},
+        headers=admin,
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    reverted = await _log_of(db_session, lesson.id)
+    assert reverted.status == "REVOKED"
+    assert reverted.revoked_by_membership_id == seed.membership.id
+    assert reverted.revoked_at is not None
+    assert reverted.revoked_reason == "ADMINISTRATIVE_REVERSAL"
+    revoked_at = reverted.revoked_at
+    debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(debt.values()) == 0
+
+    submitted = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson.id}/log",
+        json={"status": "COMPLETED", "summary": "Aula dada.", "notes": None},
+        headers=teacher,
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["status"] == "SUBMITTED"
+    assert submitted.json()["credited_minutes"] == 0
+
+    approved = await _decide_over_http(
+        async_client, "revaprov_admin", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json() == {"decided": 1}
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "COMPLETED"
+    assert log.decision is None
+    assert log.decided_at is None
+    assert log.decided_by_membership_id is None
+    assert log.revoked_by_membership_id == seed.membership.id
+    assert log.revoked_at == revoked_at
+    assert log.revoked_reason == "ADMINISTRATIVE_REVERSAL"
+    assert log.reviewed_by_membership_id == seed.membership.id
+    assert log.logged_by_membership_id == await _teacher_membership_id(db_session, seed)
+    executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
+    assert await _execution_count(db_session) == 1
+    debt, _ = await load_open_debt(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(debt.values()) == 0
+
+    again = await _decide_over_http(
+        async_client, "revaprov_admin", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["code"] == "lesson_not_pending"
+    assert await _execution_count(db_session) == 1
+
+
+async def test_an_existing_submitted_row_with_a_reverted_decision_can_be_approved(
+    db_session, async_client
+):
+    seed, version = await _seed_school(db_session, prefix="presasub")
+    lesson = await _add_past_lesson(db_session, seed, version, key="2201")
+    teacher_membership_id = await _teacher_membership_id(db_session, seed)
+    revoked_at = lesson.ends_at + timedelta(minutes=30)
+    logged_at = lesson.ends_at + timedelta(hours=1)
+    db_session.add(
+        SchedulerLessonLogV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            status="SUBMITTED",
+            decision="GAP",
+            decided_at=lesson.ends_at,
+            decided_by_membership_id=seed.membership.id,
+            revoked_at=revoked_at,
+            revoked_by_membership_id=seed.membership.id,
+            revoked_reason="Reversão administrativa",
+            summary="Aula dada.",
+            notes=None,
+            revision=4,
+            logged_by_membership_id=teacher_membership_id,
+            logged_at=logged_at,
+            created_at=lesson.ends_at,
+            updated_at=logged_at,
+        )
+    )
+    await db_session.commit()
+
+    approved = await _decide_over_http(
+        async_client, "presasub_admin", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+
+    assert approved.status_code == 200, approved.text
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "COMPLETED"
+    assert log.decision is None
+    assert log.decided_at is None
+    assert log.decided_by_membership_id is None
+    assert log.revoked_at == revoked_at
+    assert log.revoked_by_membership_id == seed.membership.id
+    assert log.revoked_reason == "Reversão administrativa"
+    assert log.reviewed_by_membership_id == seed.membership.id
+    assert log.logged_by_membership_id == teacher_membership_id
+    executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
+    assert await _execution_count(db_session) == 1
+
+
+async def test_an_existing_rejected_row_with_a_reverted_decision_can_be_resubmitted_and_approved(
+    db_session, async_client
+):
+    seed, version = await _seed_school(db_session, prefix="presarej")
+    lesson = await _add_past_lesson(db_session, seed, version, key="2301")
+    teacher_membership_id = await _teacher_membership_id(db_session, seed)
+    revoked_at = lesson.ends_at + timedelta(minutes=30)
+    logged_at = lesson.ends_at + timedelta(hours=1)
+    db_session.add(
+        SchedulerLessonLogV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            status="REJECTED",
+            decision="GAP",
+            decided_at=lesson.ends_at,
+            decided_by_membership_id=seed.membership.id,
+            revoked_at=revoked_at,
+            revoked_by_membership_id=seed.membership.id,
+            revoked_reason="Reversão administrativa",
+            summary="Aula dada.",
+            notes=None,
+            revision=5,
+            logged_by_membership_id=teacher_membership_id,
+            logged_at=logged_at,
+            rejection_reason="Falta o sumário.",
+            reviewed_at=logged_at,
+            reviewed_by_membership_id=seed.membership.id,
+            created_at=lesson.ends_at,
+            updated_at=logged_at,
+        )
+    )
+    await db_session.commit()
+
+    submitted = await async_client.put(
+        f"/api/v1/schedule/lessons/{lesson.id}/log",
+        json={"status": "COMPLETED", "summary": "Sumário completo.", "notes": None},
+        headers=_headers("presarej_teacher"),
+    )
+
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["status"] == "SUBMITTED"
+    resubmitted = await _log_of(db_session, lesson.id)
+    assert resubmitted.status == "SUBMITTED"
+    assert resubmitted.decision is None
+    assert resubmitted.decided_at is None
+    assert resubmitted.decided_by_membership_id is None
+    assert resubmitted.revoked_by_membership_id == seed.membership.id
+    assert resubmitted.revoked_at == revoked_at
+    assert resubmitted.revoked_reason == "Reversão administrativa"
+
+    approved = await _decide_over_http(
+        async_client, "presarej_admin", decision="APPROVE", items=[("lesson", lesson.id)]
+    )
+
+    assert approved.status_code == 200, approved.text
+    log = await _log_of(db_session, lesson.id)
+    assert log.status == "COMPLETED"
+    assert log.revoked_by_membership_id == seed.membership.id
+    assert log.revoked_reason == "Reversão administrativa"
+    executed = await load_executed_minutes(db_session, seed.organization.id, [seed.assignment.id])
+    assert sum(executed[seed.assignment.id].values()) == lesson.credit_minutes
+    assert await _execution_count(db_session) == 1

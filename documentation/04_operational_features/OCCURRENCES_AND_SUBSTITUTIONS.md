@@ -78,10 +78,11 @@ Limits: a teacher who is absent on the same days, but free at that hour, can sti
 - Completing the substitute block credits only the substitute curricular assignment.
 - Reversing a completed substitute block requires explicit confirmation.
 - A reported absence without a decision blocks schedule generation (`409 pending_reviews`).
-- The normal summary route cannot change the state of a lesson with an active occurrence decision. Text edits keep the decision.
+- The normal summary route cannot change the state of a lesson with an active decision: `OCCURRENCE` with `GAP` or `SUBSTITUTED`, or `COMPLETED` with `GIVEN`. Text edits keep the decision.
 - `GIVEN → GAP` and `GIVEN → SUBSTITUTED` compensate the original execution in the same transaction.
 - A gap compensated by `GIVEN` creates a new debt claim on the next `GAP` cycle.
-- A revoked occurrence can start a new pending cycle. The revocation audit stays on the row.
+- A later lesson log starts a new cycle on a revoked occurrence: `OCCURRENCE`, `SUBMITTED` or `COMPLETED`. The new cycle clears the old `decision`, `decided_at` and `decided_by_membership_id`, and keeps the revocation audit (`revoked_at`, `revoked_by_membership_id`, `revoked_reason`) on the row.
+- A stale decision left on `SUBMITTED`, `REJECTED`, `REVOKED` or another `COMPLETED` row does not block approval, resubmission or a new log; the next write clears it. No data migration is needed.
 - The weekly projection reports a revoked lesson log as `PENDING`, with its occurrence state preserved as `REVOKED`.
 - Premature historical `COMPLETED` logs appear as `GIVEN` when `logged_at` precedes the lesson end.
 - This projection does not invent a historical decision or change the ledger.
@@ -120,7 +121,7 @@ A completed substitution can only be re-decided through a confirmed reversal.
 - A completed substitute block without confirmation returns `409 SUBSTITUTE_LOG_LOCKED`.
 - An invalid or unavailable substitute returns `409` with the first exclusion reason.
 - No eligible substitute returns an empty recommendation list and a diagnostic with reasons.
-- A summary route that tries to change a decided occurrence returns `409 occurrence_active`.
+- A summary route that tries to change a lesson with an active decision returns `409 occurrence_active`.
 
 ## Solver Integration
 

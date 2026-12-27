@@ -72,6 +72,10 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - A joint substitution sends only the present blocks. Approval cancels the absent blocks, as a direct completion does.
 - Generation and grid changes return `409 pending_reviews` while a lesson is `SUBMITTED` or a reported absence has no decision. `GET /api/v1/scheduler/status` shows the blocker `PENDING_REVIEWS` (`count_pending_reviews` filters `ACTIVE` timetable versions and active substitute blocks for the school year).
 - Missing lesson logs on the dashboard count lessons without a log, revoked logs, and rejected logs.
+- A later lesson log starts a new cycle on a revoked absence: `OCCURRENCE`, `SUBMITTED` or `COMPLETED`. The new cycle clears the old `decision`, `decided_at` and `decided_by_membership_id`, and keeps the revocation audit (`revoked_at`, `revoked_by_membership_id`, `revoked_reason`).
+- A teacher's "Aula dada" on a revoked absence becomes `SUBMITTED` without the old decision. Administrator approval then succeeds and credits the hours once.
+- A decision left on `SUBMITTED`, `REJECTED`, `REVOKED` or another `COMPLETED` row is stale from a reverted cycle. It does not block approval, resubmission or a new log; the next write clears it. No data migration is needed.
+- The active decision guard blocks a status change through the normal summary route with `409 occurrence_active`. An active decision is `GAP` or `SUBSTITUTED` on `OCCURRENCE`, or `GIVEN` on `COMPLETED`. Text edits on an active occurrence keep its decision.
 - Ledger entries require non-zero deltas and unique idempotency keys.
 - A lesson approved after its module moved to another teacher still credits its own module on the teacher of the lesson, while the class has hours left in that module. The new owner then plans that many minutes less. When the module has no hours left, the credit goes to the planning frontier of the teacher of the lesson.
 - Both switches default to on. A school without a settings row behaves as both on (`operations.lesson_switches`).
@@ -94,11 +98,11 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 
 | From | To | Actor |
 | :--- | :--- | :--- |
-| no log, `REJECTED`, `OCCURRENCE` without decision | `SUBMITTED` | teacher ("Aula dada") |
-| `SUBMITTED` | `SUBMITTED` | teacher (correction) |
-| `SUBMITTED`, `REJECTED`, no log | `COMPLETED` | administrator (approval or "Aula dada") |
+| no log, `REJECTED`, `REVOKED`, `OCCURRENCE` without decision | `SUBMITTED` | teacher ("Aula dada"; clears a stale decision) |
+| `SUBMITTED` | `SUBMITTED` | teacher (correction; clears a stale decision) |
+| `SUBMITTED`, `REJECTED`, `REVOKED`, no log | `COMPLETED` | administrator (approval or "Aula dada"; clears a stale decision) |
 | `SUBMITTED` | `REJECTED` | administrator (rejection) |
-| no log, `SUBMITTED`, `REJECTED` | `OCCURRENCE` | teacher or administrator (absence) |
+| no log, `SUBMITTED`, `REJECTED`, `REVOKED` | `OCCURRENCE` | teacher or administrator (absence; clears a stale decision) |
 | `COMPLETED` counted automatically | `OCCURRENCE` | teacher or administrator (late absence, any switches) |
 | `OCCURRENCE` with decision | `REVOKED` | administrator (cancellation) |
 | `REVOKED` | `COMPLETED` automatically | settlement, once the lesson has ended |
