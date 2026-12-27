@@ -317,16 +317,16 @@ async def test_f5_r02_error_on_the_eighth_lesson_leaves_nothing_saved(
     assert preview.status_code == 200, preview.text
     fingerprint = preview.json()["fingerprint"]
 
-    original = occurrences_v1.update_occurrence
+    original = occurrences_v1.decide_occurrence
     calls = {"count": 0}
 
-    async def failing_update(*args, **kwargs):
+    async def failing_decision(*args, **kwargs):
         calls["count"] += 1
         if calls["count"] == 8:
             raise RuntimeError("falha forçada na oitava aula")
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(occurrences_v1, "update_occurrence", failing_update)
+    monkeypatch.setattr(occurrences_v1, "decide_occurrence", failing_decision)
     before_revisions = await _state_revisions(db_session, seed.state.id)
 
     with pytest.raises(RuntimeError, match="falha forçada na oitava aula"):
