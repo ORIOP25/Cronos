@@ -373,7 +373,7 @@ Run these checks when you change onboarding behavior:
 
 CI runs the critical selections, the native runtime proof, and the browser E2E journeys.
 It does not run the full backend corpus.
-Playwright keeps a trace on failure, retains screenshots on failure, and publishes `playwright-report` and `test-results` even when the E2E job fails.
+When the E2E job fails, CI publishes the pictures and the failure notes, without traces. See [how to read them](../09_ops_observability/OBSERVABILITY_AND_RECOVERY.md).
 Retries remain disabled (`retries: 0`) so a failed test remains visible.
 
 ## Source Map

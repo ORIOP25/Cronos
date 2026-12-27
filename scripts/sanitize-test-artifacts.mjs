@@ -2,9 +2,14 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const TEXT_EXTENSIONS = new Set(['.json', '.xml', '.txt', '.log', '.html', '.trace'])
+export const TEXT_EXTENSIONS = new Set(['.json', '.xml', '.txt', '.log', '.html', '.trace', '.md'])
 const AUTH_STATE_NAME = /(?:storage[-_]?state|auth[-_]?state|\.auth)/i
-const PLAYWRIGHT_TRACE_NAME = /^trace\.zip$/i
+// A trace holds cookies and tokens. The HTML report copies each one as `data/<hash>.zip`.
+const PLAYWRIGHT_TRACE_NAME = /\.zip$/i
+// The HTML report embeds its own data as a zip that text redaction cannot reach.
+const EMBEDDED_ZIP = 'data:application/zip;base64,'
+// Credentials that no variable holds: signed tickets, and the token of a browser in Clerk development.
+const SESSION_TOKEN = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|dvb_\w+/g
 const SECRET_NAME = /(?:SECRET|TOKEN|PASSWORD|KEY|AUTHORIZATION|COOKIE|DATABASE_URL)/i
 
 export function redactSecrets(content, secrets) {
@@ -39,12 +44,23 @@ export async function sanitizeDirectory(directory, secrets) {
     if (entry.isDirectory()) return sanitizeDirectory(path, secrets)
     if (!TEXT_EXTENSIONS.has(extname(entry.name).toLowerCase())) return
     const before = await readFile(path, 'utf8')
-    const after = redactSecrets(before, secrets)
+    if (before.includes(EMBEDDED_ZIP)) {
+      await rm(path, { force: true })
+      return
+    }
+    const after = redactSecrets(before, secrets).replace(SESSION_TOKEN, '[REDACTED]')
     if (after !== before) await writeFile(path, after)
   }))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const secrets = configuredSecrets(process.env)
-  await Promise.all(process.argv.slice(2).map((directory) => sanitizeDirectory(directory, secrets)))
+  const directories = process.argv.slice(2)
+  try {
+    await Promise.all(directories.map((directory) => sanitizeDirectory(directory, secrets)))
+  } catch (error) {
+    // CI uploads after a failure too, so a half-clean directory must not survive.
+    await Promise.all(directories.map((directory) => rm(directory, { force: true, recursive: true })))
+    throw error
+  }
 }

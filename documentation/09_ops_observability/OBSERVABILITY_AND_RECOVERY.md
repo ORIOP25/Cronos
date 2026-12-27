@@ -145,8 +145,8 @@ When a Foundation completion appears successful but the UI shows the previous st
 4. confirm that the organization has generated at least one timeslot;
 5. repeat only after identifying the stale boundary.
 
-When an E2E onboarding test fails in CI, download `playwright-report` and `test-results`.
-Playwright retains a trace on failure and CI uploads both artifacts even when the suite fails.
+When an E2E onboarding test fails in CI, read the error in the job log, then download the `playwright-artifacts` file for the pictures and `error-context.md`.
+CI uploads no trace and no HTML report, because they hold sessions of the test users and the files of a public repository are public. For a trace, repeat the test on this computer.
 Retries are disabled, so the first failure is the diagnostic signal.
 
 ## Related Documents
