@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  checkTools,
+  exitCode,
+  findText,
+  knownValues,
+  parseArgs,
+  privateWords,
+  summary,
+  workflowRisks,
+} from './public-check.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+test('parseArgs reads the options, repeats --env-file and rejects an unknown option', () => {
+  const options = parseArgs([
+    '--private-words', 'C:/words.txt',
+    '--env-file', 'C:/one.env',
+    '--env-file', 'C:/two.env',
+    '--out', 'C:/out',
+    '--max-runs', '12',
+  ])
+  assert.deepEqual(options, {
+    privateWords: 'C:/words.txt',
+    envFiles: ['C:/one.env', 'C:/two.env'],
+    out: 'C:/out',
+    maxRuns: 12,
+  })
+  assert.equal(parseArgs([]).out, join(root, '.test-artifacts', 'public-check'))
+  assert.throws(() => parseArgs(['--unknown']), /desconhecida/)
+})
+
+test('knownValues keeps secret values and drops short, test and local ones', () => {
+  const good = 'abc' + 'def' + '1234567'
+  const quoted = 'quoted' + '1234567890'
+  const digits = '123' + '456' + '789' + '012'
+  const env = [
+    `API_KEY=${good}`,
+    `PASSWORD="${quoted}"`,
+    `DB_PASSWORD='${digits}'`,
+    `PUBLIC_URL=https://example.com/${'abcdefghijkl'}`,
+    'DATABASE_URL=postgresql://user:pass@db:5432/app',
+    'CACHE_URL=redis://redis:6379/0',
+    'LOCAL_URL=http://localhost:8000/abcdefghijkl',
+    'IP_URL=http://127.0.0.1:8000/abcdefghijkl',
+    'CLERK_PUBLISHABLE_KEY=pk_test_abcdefghijkl',
+    'API_SECRET=short',
+    'NAME=abcdefghijklmno',
+  ].join('\n')
+  assert.deepEqual(knownValues(env), [good, quoted, digits, `https://example.com/${'abcdefghijkl'}`])
+})
+
+test('privateWords trims, drops short lines and removes duplicates ignoring case and accents', () => {
+  const words = privateWords('  Escola Secundária  \n\nsó\nESCOLA SECUNDARIA\nescola secundária\n  Árvore Grande  \narvore grande\n')
+  assert.deepEqual(words, ['Escola Secundária', 'Árvore Grande'])
+})
+
+test('findText identifies the kind and the index and never returns the text', () => {
+  const secret = 'S3cr' + '3tValue12345'
+  const found = findText(`segredo ${secret} e escola secundaria`, {
+    values: [secret, 'otherValue12345'],
+    words: ['Escola Secundária', 'Professor'],
+  })
+  assert.deepEqual(found, [
+    { kind: 'known secret', index: 0 },
+    { kind: 'private word', index: 0 },
+  ])
+  const encoded = JSON.stringify(found)
+  assert.equal(encoded.includes(secret), false)
+  assert.equal(encoded.toLowerCase().includes('escola'), false)
+})
+
+test('workflowRisks finds risky triggers, self-hosted runners and unguarded secrets', () => {
+  const files = [
+    { path: '.github/workflows/a.yml', text: 'on:\n  pull_request_target:\n' },
+    { path: '.github/workflows/b.yml', text: 'on:\n  workflow_run:\n' },
+    {
+      path: '.github/workflows/c.yml',
+      text: 'on: pull_request\njobs:\n  build:\n    runs-on: [self-hosted, linux]\n    steps:\n      - run: echo hi\n',
+    },
+    {
+      path: '.github/workflows/d.yml',
+      text: 'on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ secrets.DEPLOY_KEY }}\n',
+    },
+    {
+      path: '.github/workflows/e.yml',
+      text: 'on: pull_request\njobs:\n  build:\n    if: github.event.pull_request.head.repo.full_name == github.repository\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ secrets.DEPLOY_KEY }}\n',
+    },
+    {
+      path: '.github/workflows/f.yml',
+      text: 'on: push\njobs:\n  call:\n    uses: org/repo/.github/workflows/x.yml@main\n    secrets: inherit\n',
+    },
+    {
+      path: '.github/workflows/g.yml',
+      text: 'on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ secrets.GITHUB_TOKEN }}\n',
+    },
+  ]
+  assert.deepEqual(workflowRisks(files), [
+    { path: '.github/workflows/a.yml', kind: 'pull_request_target' },
+    { path: '.github/workflows/b.yml', kind: 'workflow_run' },
+    { path: '.github/workflows/c.yml', kind: 'self-hosted' },
+    { path: '.github/workflows/d.yml', kind: 'secrets' },
+  ])
+})
+
+test('summary gives OK or the number of findings and always the two warnings', () => {
+  const empty = {
+    sections: {
+      history: { findings: [] },
+      ciLogs: { findings: [] },
+      ciArtifacts: { findings: [] },
+      pullRequests: { findings: [] },
+      workflows: { findings: [] },
+    },
+  }
+  assert.equal(exitCode(empty), 0)
+  const result = {
+    sections: {
+      ...empty.sections,
+      history: {
+        findings: [{ section: 'history', commit: 'abc123', file: 'a.txt', kind: 'known secret', index: 0 }],
+      },
+    },
+  }
+  const lines = summary(result).split('\n')
+  assert.equal(lines[0], 'Ficheiros e histórico: 1')
+  assert.equal(lines[1], 'Registos do CI: OK')
+  assert.equal(lines[2], 'Ficheiros guardados pelo CI: OK')
+  assert.equal(lines[3], 'Pull requests e comentários: OK')
+  assert.equal(lines[4], 'Testes de pessoas de fora: OK')
+  assert.match(lines[5], /a\.txt/)
+  assert.match(lines[5], /abc123/)
+  assert.match(lines[5], /known secret/)
+  assert.equal(lines.at(-2), 'Depois de tornar público, exigir aprovação para todos os testes de pessoas de fora (Settings > Actions > General).')
+  assert.equal(lines.at(-1), 'Qualquer pessoa passa a ver o código, o histórico e o email dos commits. Uma cópia feita nesse período não se apaga.')
+  assert.equal(exitCode(result), 1)
+})
+
+test('a check that could not run says não verificado and gives exit code 2', () => {
+  const run = () => ({ status: 1, stdout: '', stderr: '' })
+  const tools = checkTools({ run })
+  assert.equal(tools.docker, 'Docker indisponível')
+  assert.equal(tools.gh, 'gh indisponível')
+  const result = {
+    sections: {
+      history: { findings: [], error: tools.docker },
+      ciLogs: { findings: [], error: tools.gh },
+      ciArtifacts: { findings: [], error: tools.gh },
+      pullRequests: { findings: [], error: tools.gh },
+      workflows: { findings: [] },
+    },
+  }
+  const text = summary(result)
+  assert.match(text, /^Ficheiros e histórico: não verificado: Docker indisponível$/m)
+  assert.match(text, /^Registos do CI: não verificado: gh indisponível$/m)
+  assert.equal(exitCode(result), 2)
+})
