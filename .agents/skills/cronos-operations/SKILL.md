@@ -25,7 +25,7 @@ Load `cronos-backend` or `cronos-frontend` too, for the side that you change.
 
 - `node scripts/test.mjs fast --scope backend -- -k "debt or progress or lesson_time"` for rules.
 - `node scripts/test.mjs integration -- -k "occurrences or lesson_approval or progress"` for service changes.
-- `node scripts/test.mjs e2e --project app` covers `frontend/e2e/operations/weekly-operations.spec.js`.
+- `node scripts/test.mjs e2e --project app` covers `frontend/e2e/operations/weekly-operations.spec.js`; `--project isolated` covers `absence-period.spec.js`.
 
 ## Invariants
 

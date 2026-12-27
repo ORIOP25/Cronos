@@ -9,10 +9,8 @@ import {
 import { apiRequest, seedMinimalSchedulerInputs } from '../utils/scheduler-fixtures.js'
 import { cleanupFreshFounder, createFreshFounder } from '../utils/fresh-founder.js'
 
-// This journey lives in the `app` Playwright project: the readiness folder is
-// not part of `isolatedMatch` and the global grouping is left unchanged. Its
-// data isolation comes from a fresh Clerk organization that the spec creates
-// and deletes itself, so it never reads or writes the shared organization.
+// This journey creates and deletes its own Clerk organization, so it never reads
+// or writes the shared one and runs in the `isolated` Playwright project.
 const SECOND_CLASS_NAME = 'E2E Availability Class B'
 
 function nextSchoolDates() {

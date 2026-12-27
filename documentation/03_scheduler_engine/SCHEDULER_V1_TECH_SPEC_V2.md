@@ -742,6 +742,7 @@ node scripts/test.mjs fast --scope all
 node scripts/test.mjs critical --scope backend
 node scripts/test.mjs integration
 node scripts/test.mjs e2e --project app
+node scripts/test.mjs e2e --project isolated
 node scripts/test.mjs capacity-smoke
 node scripts/test.mjs all --scope all
 ```
