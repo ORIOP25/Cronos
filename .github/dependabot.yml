@@ -1,29 +1,48 @@
 version: 2
 # Monthly and grouped: each Dependabot pull request runs CI, and the
 # 3 000 monthly minutes of a private repository are shared with features.
+# - Security corrections do not wait for the month, and come in one group. CI
+#   knows them by the `-security` name, and pauses every other update when the
+#   forecast of minutes is too high (see the `frontend` job in ci.yml).
+# - No automatic rebase: each one would run CI again after every merge.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    rebase-strategy: disabled
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /backend
     schedule:
       interval: monthly
+    rebase-strategy: disabled
   - package-ecosystem: docker
     directory: /frontend
     schedule:
       interval: monthly
+    rebase-strategy: disabled
   # Compose files pin Postgres and Redis; CI services pin the same digests by hand.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: monthly
+    rebase-strategy: disabled
   - package-ecosystem: npm
     directory: /frontend
     schedule:
       interval: monthly
+    rebase-strategy: disabled
     groups:
+      frontend-security:
+        applies-to: security-updates
+        patterns: ["*"]
       frontend-production:
         dependency-type: production
       frontend-development:
@@ -32,7 +51,11 @@ updates:
     directory: /backend
     schedule:
       interval: monthly
+    rebase-strategy: disabled
     groups:
+      backend-security:
+        applies-to: security-updates
+        patterns: ["*"]
       backend-production:
         dependency-type: production
       backend-development:

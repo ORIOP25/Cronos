@@ -8,7 +8,7 @@ const MERGE = 'b'.repeat(40)
 const PR = { number: 7, state: 'OPEN', headRefOid: HEAD, isDraft: false, mergeCommit: null }
 const GREEN_RUN = { id: 1, status: 'completed', conclusion: 'success' }
 const jobsWith = (overrides = {}) => Object.entries({
-  plan: 'success', backend: 'success', frontend: 'success', 'e2e-runtime': 'skipped', 'e2e-browser': 'success', ...overrides,
+  backend: 'success', frontend: 'success', 'e2e-runtime': 'skipped', 'e2e-browser': 'success', ...overrides,
 }).filter(([, conclusion]) => conclusion).map(([name, conclusion], id) => ({ id, name, conclusion }))
 
 test('parseArgs requires the worktree and the branch, and accepts the pull request text and the Sonar judgement', () => {
@@ -26,9 +26,9 @@ test('missingProof never takes a skipped, cancelled or missing gate for a green 
   assert.equal(missingProof(GREEN_RUN, jobsWith()), null)
   const allSkipped = { backend: 'skipped', frontend: 'skipped', 'e2e-runtime': 'skipped', 'e2e-browser': 'skipped' }
   for (const [name, run, jobs, reason] of [
-    ['plan cancelled', GREEN_RUN, jobsWith({ ...allSkipped, plan: 'cancelled' }), /plan/],
-    ['plan skipped (draft)', GREEN_RUN, jobsWith({ ...allSkipped, plan: 'skipped' }), /plan/],
-    ['plan missing', GREEN_RUN, jobsWith({ plan: null }), /plan/],
+    ['job with the plan cancelled', GREEN_RUN, jobsWith({ ...allSkipped, frontend: 'cancelled' }), /frontend/],
+    ['every job skipped (draft)', GREEN_RUN, jobsWith(allSkipped), /frontend/],
+    ['job with the plan missing', GREEN_RUN, jobsWith({ frontend: null }), /frontend/],
     ['required job missing', GREEN_RUN, jobsWith({ 'e2e-browser': null }), /e2e-browser/],
     ['required job failed', { ...GREEN_RUN, conclusion: 'failure' }, jobsWith({ backend: 'failure' }), /backend/],
     ['Dependabot, whose browser job never runs', { ...GREEN_RUN, actor: { login: 'dependabot[bot]' } }, jobsWith({ 'e2e-browser': 'skipped' }), /Dependabot/],
@@ -172,6 +172,18 @@ test('deliver prints the last lines of a failed job', async () => {
   const printed = lines.join('\n').split('\n').filter((line) => line.startsWith('line '))
   assert.equal(printed.length, 40)
   assert.equal(printed.at(-1), 'line 99')
+})
+
+test('deliver says when GitHub refused to start the jobs', async () => {
+  const message = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.'
+  const { promise, lines, calls } = scenario({
+    [CI_RUNS]: [{ workflow_runs: [{ ...GREEN_RUN, conclusion: 'failure' }] }],
+    'gh api repos/{owner}/{repo}/actions/runs/1/jobs': [{ jobs: [{ id: 5, name: 'frontend', conclusion: 'failure', steps: [] }] }],
+    'gh api repos/{owner}/{repo}/check-runs/5/annotations': [[{ message }]],
+  })
+  await assert.rejects(promise)
+  assert.match(lines.join('\n'), /GitHub did not start this job[\s\S]*spending limit/)
+  assert.equal(merged(calls), false)
 })
 
 test('deliver merges over a Sonar failure only when the coordinator accepted it', async () => {

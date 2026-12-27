@@ -7,10 +7,9 @@ After every push to `main`, the separate Deploy check workflow confirms that pro
 There is no separate production test campaign.
 
 Cronos runs backend, frontend, and end-to-end suites through one root runner.
-GitHub Actions runs on every pull request that is ready for review and on every push to `main`.
+GitHub Actions runs on every pull request that is ready for review.
 A pull request runs only the jobs and browser journeys that its changed files need (see [Test plan](#test-plan)).
-The `Nightly` workflow runs everything a pull request can leave out, every night that `main` changed (see [Nightly and weekly runs](#nightly-and-weekly-runs)).
-A push to `main` skips the suites when its merged pull request head has the same tree and its CI run succeeded. Any other push to `main` runs the plan of its own diff.
+The `Weekly` workflow runs everything a pull request can leave out, once a week (see [Weekly run](#weekly-run)).
 A draft pull request runs no job. Marking it ready for review runs the plan once.
 A branch pushed without a pull request has no automatic CI and requires an explicit manual `workflow_dispatch` checkpoint.
 The [CI Test Budget](CI_TEST_BUDGET_TECH_SPEC.md) plan keeps the monthly use within the 3 000 GitHub Actions minutes of a private repository.
@@ -88,33 +87,32 @@ A user without an active organization has a pending Clerk task. The choice ends 
 
 ## CI gates
 
-`.github/workflows/ci.yml` runs on pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, manual `workflow_dispatch`, and `workflow_call` from `nightly.yml`. Concurrent runs of the same ref cancel the older one. Runs of different branches never wait for each other: browser jobs share the two fixed CI users, but each job creates and deletes its own Clerk organization. Permissions are `contents: read`. Python is 3.14 and Node is 24.
+`.github/workflows/ci.yml` runs on pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), manual `workflow_dispatch`, and `workflow_call` from `weekly.yml`. A push to `main` runs only the [production check](#production-deployment-check): `main` accepts only an up-to-date and green pull request, so the merged tree is already tested. Concurrent runs of the same ref cancel the older one. Runs of different branches never wait for each other: browser jobs share the two fixed CI users, but each job creates and deletes its own Clerk organization. Permissions are `contents: read`. Python is 3.14 and Node is 24.
 
 | Job | Timeout | Runs when | What it enforces |
 | :--- | ---: | :--- | :--- |
-| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. Then checks the rules of the agents (`scripts/agent-rules.test.mjs`). |
+| `frontend` | 20 min | Always, except on a draft pull request | Holds the plan: reads the changed files and the last `Weekly` result, calls `scripts/test-plan.mjs`, and writes the plan to the run summary. When the plan asks for its own checks: `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. Otherwise it only checks the rules of the agents. |
 | `backend` | 45 min | The plan asks for it | PostgreSQL 18 and Redis 8.2 services, pinned by digest. Provisions roles and xdist databases. Installs locked dependencies; runs dependency audits, Ruff, Alembic upgrade/check/reset, trigger and integrity audits, and the backend critical gate. Fork pull requests also build the runtime image and verify the privacy task. |
-| `frontend` | 20 min | The plan asks for it | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. |
-| `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker scheduler-supervisor frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). Scheduled runs add `capacity-smoke`. |
+| `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker scheduler-supervisor frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). The weekly run adds `capacity-smoke`. |
 | `e2e-runtime` | 25 min | The plan asks for it | Native PostgreSQL/Redis. Runs `test_worker_process_recovery.py` and the 48-class CP-SAT cases. A script fails the job if fewer than 10 cases were collected, if any case was skipped or failed, or if one of the required case names is missing. |
-| `full-backend` | 60 min | Scheduled runs | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit (without `slow_solver`), integration and contract corpus with the 70 percent coverage gate. |
-| `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
-| `slow-solver` | 60 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school, except the manual [construction equivalence campaign](../00_getting_started/COMMAND_REFERENCE.md#manual-construction-equivalence-campaign). |
+| `full-backend` | 60 min | Weekly run | `node scripts/test.mjs setup --scope backend`, then `all --scope backend`: the whole unit (without `slow_solver`), integration and contract corpus with the 70 percent coverage gate. |
+| `full-frontend` | 30 min | Weekly run | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
+| `slow-solver` | 60 min | Weekly run | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school, except the manual [construction equivalence campaign](../00_getting_started/COMMAND_REFERENCE.md#manual-construction-equivalence-campaign). |
 
-A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A plan step that fails without an answer makes every pull request job run. A failure of the rules check keeps the plan. In both cases, the red `plan` blocks the merge.
+A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. The other jobs wait for `frontend`, and run even when one of its checks fails. Without a plan they are skipped, and the red `frontend` blocks the merge. The plan has no job of its own, because GitHub bills a whole minute for a job of a few seconds.
 
-There is no aggregate job. The branch protection of `main` requires `plan`, `backend`, `frontend`, `e2e-runtime` and `e2e-browser` on the current `main`, only through a pull request, without exception for administrators. Read it with `gh api repos/{owner}/{repo}/branches/main/protection`. A change to the name of a job changes the protection at the same time.
+There is no aggregate job. The branch protection of `main` requires `backend`, `frontend`, `e2e-runtime` and `e2e-browser` on the current `main`, only through a pull request, without exception for administrators. Read it with `gh api repos/{owner}/{repo}/branches/main/protection`. A change to the name of a job changes the protection at the same time.
 
 `frontend` starts with the fast gate: `verify:critical:fast` runs the legal-version contract, the marketing-build tests, the edge worker test, the marketing asset audit and the critical Vitest coverage.
 
 ### Test plan
 
 `scripts/test-plan.mjs` owns the area map and the rules; `scripts/test-plan.test.mjs` proves them.
-`planFor({ changedPaths, nightlyGreen })` returns which of `backend`, `frontend`, `runtime` and `browser` run, the browser spec files, and a reason in Portuguese.
+`planFor({ changedPaths, weeklyGreen })` returns which of `backend`, `frontend`, `runtime` and `browser` run, the browser spec files, and a reason in Portuguese.
 
 | Changed | Plan |
 | :--- | :--- |
-| Only `documentation/`, `.agents/`, `.claude/` or `*.md` | No job. |
+| Only `documentation/`, `.agents/`, `.claude/` or `*.md` | Only the rules check, in `frontend`. |
 | A file of one area (for example `frontend/src/pages/LessonApprovals.jsx`) | The `frontend` or `backend` job of that side, the browser specs of the area and `e2e/smoke/real-stack.spec.js`. Backend files of the `horarios` area also run `e2e-runtime`. |
 | `backend/app/scheduler/`, or a backend test about the scheduler or workers | `backend` and `e2e-runtime`. |
 | Another backend test, a frontend unit test or a script test | `backend` or `frontend` only. |
@@ -122,29 +120,35 @@ There is no aggregate job. The branch protection of `main` requires `plan`, `bac
 | A shared stylesheet in `frontend/src/styles/` or `index.css` | `frontend` and the smoke journey, which opens every admin and teacher route. |
 | The privacy maintenance task | `backend` and the browser job, which proves the task in the production image. |
 | Any other file (shared code, CI, scripts, Docker, dependencies, migrations) | Everything. |
-| Any change while the last `Nightly` run on `main` is red or missing | Everything. |
+| Any change while the last `Weekly` run on `main` is red or missing | Everything. |
 
-Every browser spec belongs to one area, to the smoke journey, or to the nightly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
+Every browser spec belongs to one area, to the smoke journey, or to the weekly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
 A new application file that no area prefix covers runs everything, which is safe. The plan is in the protected core: propose the prefix to the owner instead of adding it to the feature. A new file or browser spec inside a covered folder needs no change.
 Playwright always runs the dependency projects of a selected spec in full. The `provider` project (`members/invitations`) and the `readonly` project (tutorial journeys) depend on the whole `app` chain, so the `membros` and `tutorial` areas take almost as long as a complete browser run.
 
-### Nightly and weekly runs
+### Weekly run
 
-`.github/workflows/nightly.yml` runs at 02:00 UTC and calls `ci.yml` with `suite: nightly`, or `suite: weekly` on Sundays.
-`workflow_dispatch` accepts `weekly` and `force`.
-The `plan` job ends the run without suites when `main` has not changed since the last green `Nightly` run, unless `force` is set.
-A nightly run executes `e2e-browser` with every project and the capacity smoke, `full-backend` and `full-frontend`. A weekly run adds `slow-solver`.
+`.github/workflows/weekly.yml` runs on Sundays at 02:00 UTC and calls `ci.yml` with `suite: weekly`: `e2e-browser` with every project and the capacity smoke, `full-backend`, `full-frontend` and `slow-solver`.
+It ends without suites when `main` has not changed since the last green run, unless `force` is set.
 
-`plan` calls `node scripts/ci-minutes.mjs --decide`. For a private repository, when the month forecast exceeds 2 700 minutes, the run keeps only the full browser suite until the end of the month and says so in the run summary. Public repositories never throttle, because their standard runners are free.
+A red `Weekly` run, or none in the last 9 days, makes every pull request run its complete plan until a run passes. Correct it before other work, and start a new run as soon as the correction is in `main`: `gh workflow run weekly.yml`. Do not wait for the next Sunday.
 
-A red `Nightly` run makes every pull request run its complete plan until a `Nightly` run passes. Fix a red nightly run before other work.
+### Brake on the minutes
+
+`node scripts/ci-minutes.mjs --decide` compares the forecast of the month with 2 700 minutes. Above it, on a private repository:
+
+- a Dependabot pull request that is not a security correction stops in the plan, before any suite. Run it again when the forecast goes down;
+- the weekly run keeps only the full browser suite.
+
+Public repositories have no brake, because their standard runners are free.
+`.github/dependabot.yml` groups the monthly updates and the security corrections. The name of a security group ends in `-security`: the plan knows it by that name. Dependabot does not rebase its pull requests by itself, because each rebase runs CI again.
 
 ### Job budgets
 
 Each pull request job starts a clock in its first step and ends with `node scripts/ci-budget.mjs <job>`.
 `scripts/ci-budget.mjs` owns the budget of each job, in minutes, sized for a complete plan.
 A job over its budget fails with the real and the allowed minutes, and the run summary shows the time of every job.
-Lower a budget when runs get faster; never raise one. Speed up the slowest step, or move a slow test to the nightly run.
+Lower a budget when runs get faster; never raise one. Speed up the slowest step, or move a slow test to the weekly run.
 The first values are provisional: recalibrate them, only downwards, after 10 runs on the private 2-core runners.
 
 ### Minutes report
@@ -178,10 +182,10 @@ Put a new browser spec in the folder of its area, so that the plan finds it (see
 ### When the minutes end
 
 A private repository includes 3 000 minutes a month. The spending limit is zero: Cronos never pays for more.
-Only a refusal of GitHub to run the checks means that the minutes ended. The local count can be too high, because it includes periods when the repository was public.
+Only a refusal of GitHub to run the checks means that the minutes ended: `deliver-pr.mjs` prints "GitHub did not start this job" with the reason. The local count can be too high, because it includes periods when the repository was public.
 
 1. Stop the deliveries. Nothing enters `main` without its checks.
-2. Tell the owner, with the result of the public-repository check. The owner chooses between the first day of the next month and a public repository.
+2. Tell the owner, with the result of the public-repository check (`node scripts/public-check.mjs`, see [Runner commands](../00_getting_started/COMMAND_REFERENCE.md#runner-commands)). The owner chooses between the first day of the next month and a public repository.
 3. Never change the visibility yourself.
 
 ### Secrets and variables
@@ -205,9 +209,9 @@ Automatic analysis does not import coverage reports. CI coverage gates remain au
 | Selection | Backend | Frontend | Coverage |
 | :--- | :--- | :--- | :--- |
 | Critical (required in CI) | the `unit` and `db` groups of `critical_manifest.json` | the files in `criticalSelection.js` (`vitest run --mode critical`) | declared backend sources at 80 percent, `room_eligibility.py` at 100 and `candidate_validation.py` at 90; frontend critical sources at 45/40/35/45 |
-| Full (nightly `full-backend` and `full-frontend`) | whole unit, integration and contract corpus | `vitest run` | whole application: 70 percent backend, 45/40/35/45 frontend |
+| Full (weekly `full-backend` and `full-frontend`) | whole unit, integration and contract corpus | `vitest run` | whole application: 70 percent backend, 45/40/35/45 frontend |
 
-The full corpus is deselected from the pull request gates, never deleted. The nightly run executes it; locally, use `node scripts/test.mjs all --scope all` or `npm run verify`.
+The full corpus is deselected from the pull request gates, never deleted. The weekly run executes it; locally, use `node scripts/test.mjs all --scope all` or `npm run verify`.
 Neither command equals the CI gates. The [Command Reference](../00_getting_started/COMMAND_REFERENCE.md#what-each-profile-proves) lists the differences. Skipped tests, retries, missing artifacts and migration drift are release failures.
 
 ## Production deployment check

@@ -380,21 +380,36 @@ test('critical pytest arguments keep every manifest path as a separate native ar
   )
 })
 
-test('root CI runs on main, on ready pull requests, by hand and from the nightly workflow', () => {
+test('root CI runs on ready pull requests, by hand and from the weekly workflow', () => {
   const lines = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8').split(/\r?\n/)
   const start = lines.indexOf('on:')
   assert.notEqual(start, -1, 'ci.yml must declare an on: trigger block')
   const end = lines.findIndex((line, index) => index > start && line !== '' && !/^\s/.test(line))
   const triggers = lines.slice(start + 1, end).filter((line) => !/^\s*#/.test(line)).join('\n').trimEnd()
   assert.equal(triggers, [
-    '  push:', '    branches: [main]',
     '  pull_request:', '    types: [opened, synchronize, reopened, ready_for_review]',
     '  workflow_dispatch:',
     '  workflow_call:', '    inputs:', '      suite:', '        type: string', '        required: true',
     '      force:', '        type: boolean', '        default: false',
   ].join('\n'))
-  // A draft pull request runs no job: the plan job is skipped and every suite needs it.
+  // Only the job with the plan starts by itself. A draft skips it, and every suite needs it.
+  const jobs = lines.slice(lines.indexOf('jobs:')).join('\n').split(/\n(?= {2}[a-z0-9-]+:\n)/).slice(1)
+  const starters = jobs.filter((job) => !job.includes('\n    needs: frontend\n'))
+  assert.deepEqual(starters.map((job) => job.trim().split(':')[0]), ['frontend'])
   assert.ok(lines.includes("    if: github.event_name != 'pull_request' || !github.event.pull_request.draft"))
+})
+
+test('the complete run is weekly, and the monthly updates of Dependabot are grouped', () => {
+  const weekly = readFileSync(join(ROOT, '.github/workflows/weekly.yml'), 'utf8')
+  assert.equal(weekly.match(/- cron:/g).length, 1)
+  assert.match(weekly, /cron: "\d+ \d+ \* \* \d"/)
+  const updates = readFileSync(join(ROOT, '.github/dependabot.yml'), 'utf8').split('- package-ecosystem: ').slice(1)
+  for (const update of updates) {
+    assert.match(update, /interval: monthly/)
+    assert.match(update, /rebase-strategy: disabled/)
+    // CI recognises a security group by its name.
+    if (/^(npm|pip|github-actions)/.test(update)) assert.match(update, /-security:\s+applies-to: security-updates/)
+  }
 })
 
 test('the e2e-browser job prepares a disposable own Clerk organization and passes its id to the browser', () => {
@@ -457,11 +472,11 @@ test('the frontend fast macro stays narrow and the frontend job owns the whole-s
     assert.ok(install !== -1 && install < runLine, `${name} runs after the frontend install`)
     const block = stepBlock(runLine)
     assert.ok(block.includes('        working-directory: frontend'), `${name} runs in the frontend directory`)
-    assert.equal(block.some((line) => /^        if:/.test(line)), false, `${name} step must stay unconditional`)
+    assert.deepEqual(block.filter((line) => /^        if:/.test(line)), ["        if: steps.plan.outputs.frontend == 'true'"], `${name} depends only on the plan`)
   }
-  // The job runs when the plan asks for it, or when the plan step failed and gave no answer.
+  // The job runs in every run, because it holds the plan of the others.
   assert.deepEqual(job.filter((line) => /^    if:/.test(line)), [
-    "    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.frontend != 'false') }}",
+    "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft",
   ])
   // Nothing else checks a change that has only rules of the agents.
   assert.ok(lines.includes('        run: node --test scripts/agent-rules.test.mjs'))
