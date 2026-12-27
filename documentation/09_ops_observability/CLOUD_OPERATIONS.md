@@ -77,6 +77,10 @@ The [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#secrets-and-environment) lists th
 3. The `Deploy check` workflow waits up to 20 minutes for the expected revision.
 4. It checks readiness, revision, `/`, and `/login` in Chromium.
 
+When the included minutes run out, GitHub refuses the `Deploy check`, and Railway can skip a service with `Skipped - CI check suite failed`.
+Then run `scripts/verify-production-deploy.mjs` with `EXPECTED_REVISION`, and `frontend/scripts/verify-production-browser.mjs`, on this computer.
+Compare the revision of each service in `railway status --json`. A skipped service keeps the previous revision until the next deployment or an approved redeploy.
+
 The Deploy check proves the API, PostgreSQL, Redis, the site, and the login page.
 It does not prove solver execution, supervisor recovery, member reconciliation, or privacy maintenance.
 For those, read the service logs:
