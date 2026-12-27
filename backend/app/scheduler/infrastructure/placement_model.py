@@ -866,11 +866,15 @@ def _build_scope_state(
         _add_assignment_credit(state, assignment_id, row)
     _add_conflicts(state)
     _add_role_capacity(state, role_usage or {})
-    _add_class_hours(state, class_usage or {})
+    needs_lunch_rows = snapshot.lunch_rule is not None or (
+        snapshot.school_rules is not None and snapshot.school_rules.class_hours is not None
+    )
+    lunch_rows = _lunch_resource_rows(state) if needs_lunch_rows else None
+    _add_class_hours(state, class_usage or {}, lunch_rows)
     if teacher_weeks is not None:
         _add_teacher_limits(state, teacher_weeks)
     travel_options_by_day = _travel_building_options(state)
-    lunch_options_by_resource = _add_lunch(state, travel_options_by_day)
+    lunch_options_by_resource = _add_lunch(state, travel_options_by_day, lunch_rows)
     _add_travel_constraints(state, travel_options_by_day, lunch_options_by_resource)
     _add_class_travel(state)
     _add_teacher_presence(state, lunch_options_by_resource)
@@ -989,14 +993,17 @@ def _add_role_capacity(
 
 
 def _add_class_hours(
-    state: _ScopeState, class_usage: Mapping[tuple[int, tuple[int, int]], int]
+    state: _ScopeState,
+    class_usage: Mapping[tuple[int, tuple[int, int]], int],
+    lunch_rows=None,
 ) -> None:
     """Class day and ISO week caps and lunch turns (W08, W10)."""
     gate = ClassHourGate.of(state.snapshot)
     if gate is None:
         return
+    by_resource = _lunch_resource_rows(state) if lunch_rows is None else lunch_rows
     weeks: dict[tuple[int, tuple[int, int]], list[tuple[int, Any]]] = defaultdict(list)
-    for (kind, class_id, school_date), rows in sorted(_lunch_resource_rows(state).items()):
+    for (kind, class_id, school_date), rows in sorted(by_resource.items()):
         if kind != "class":
             continue
         add_day_rules(state.model, gate, class_id, school_date, rows)
@@ -1658,6 +1665,7 @@ def _add_resource_lunch(
 def _add_lunch(
     state: _ScopeState,
     options_by_day: Mapping[tuple[int, date], list[_BuildingOption]],
+    by_resource=None,
 ) -> dict[tuple[str, int, date], list[tuple[Any, int, int]]]:
     """Require one continuous lunch window per class and teacher on active days.
 
@@ -1673,7 +1681,8 @@ def _add_lunch(
     if rule is None:
         return {}
     dispensed = snapshot.lunch_dispensed_teacher_ids
-    by_resource = _lunch_resource_rows(state)
+    if by_resource is None:
+        by_resource = _lunch_resource_rows(state)
     lunch_options_by_resource: dict[tuple[str, int, date], list[tuple[Any, int, int]]] = {}
     gate = ClassHourGate.of(snapshot)
     for (kind, resource_id, school_date), rows in sorted(by_resource.items()):
@@ -2016,24 +2025,29 @@ def _add_teacher_presence(
 
 def _add_completion_measure(state: _ScopeState) -> None:
     model = state.model
-    if not state.scope.completing_classes:
+    completing_classes = state.scope.completing_classes
+    if not completing_classes:
         return
+    completing = set(completing_classes)
     values: set[int] = {0, *state.scope.protected_days.values()}
-    for assignment_id, period in state.x.keys():
-        if set(state.assignment_by_id[assignment_id].class_ids) & set(
-            state.scope.completing_classes
-        ):
-            values.add((period.school_date - state.snapshot.origin).days)
+    terms_by_class: dict[int, list[Any]] = {class_id: [] for class_id in completing_classes}
+    for (assignment_id, period), variable in state.x.items():
+        assignment = state.assignment_by_id[assignment_id]
+        matched = [class_id for class_id in assignment.class_ids if class_id in completing]
+        if not matched:
+            continue
+        day = (period.school_date - state.snapshot.origin).days
+        values.add(day)
+        term = day * variable
+        for class_id in matched:
+            terms_by_class[class_id].append(term)
     upper = max(values)
-    for class_id in state.scope.completing_classes:
-        terms = [
-            (period.school_date - state.snapshot.origin).days * variable
-            for (assignment_id, period), variable in state.x.items()
-            if class_id in state.assignment_by_id[assignment_id].class_ids
-        ]
-        day = model.NewIntVar(0, upper, f"day_{class_id}")
-        model.AddMaxEquality(day, [*terms, state.scope.protected_days.get(class_id, 0)])
-        state.days[class_id] = day
+    for class_id in completing_classes:
+        day_var = model.NewIntVar(0, upper, f"day_{class_id}")
+        model.AddMaxEquality(
+            day_var, [*terms_by_class[class_id], state.scope.protected_days.get(class_id, 0)]
+        )
+        state.days[class_id] = day_var
     for value in sorted(values):
         if value <= 0:
             continue
@@ -3004,6 +3018,7 @@ def solve_placement(
                     for class_id in assignment.class_ids:
                         class_usage[(class_id, week)] += period.duration_minutes
 
+    lunch_salt = _lunch_cache_salt(snapshot, cache_salt)
     try:
         for index, scope in enumerate(ordered_scopes):
             if should_cancel is not None and should_cancel():
@@ -3023,7 +3038,7 @@ def solve_placement(
                 incomplete = True
                 break
             window_deadline = now + remaining / (len(ordered_scopes) - index)
-            scope_salt = _lunch_cache_salt(snapshot, cache_salt)
+            scope_salt = lunch_salt
             if has_role_cap:
                 scope_weeks = {
                     (row.assignment.teacher_id, iso_week_of(period.school_date))

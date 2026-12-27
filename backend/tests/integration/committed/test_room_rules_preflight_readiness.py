@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import event
 
 from app import models
 from app.scheduler.domain.school_rules import RuleKind, rule_sentence
@@ -182,6 +183,40 @@ async def test_preflight_warns_with_the_rule_sentence_when_the_required_room_is_
         for issue in warnings
     )
     assert all(issue.severity == "WARNING" and issue.route == "/rooms" for issue in warnings)
+
+
+async def test_preflight_reads_school_rule_table_once_with_an_active_rule(db_session):
+    seed = await _school(db_session, "single_rule_read")
+    await _add_rule(
+        db_session,
+        seed,
+        "ROOM_REQUIRED",
+        rooms=(seed.room.id,),
+        teachers=(seed.assignment.teacher_id,),
+    )
+    await db_session.commit()
+    statements: list[str] = []
+    engine = db_session.get_bind()
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await PreflightService(db_session).evaluate(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            resolve_fingerprint=False,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    rule_reads = [
+        statement
+        for statement in statements
+        if statement.lstrip().lower().startswith("select school_rule.")
+    ]
+    assert len(rule_reads) == 1
 
 
 async def test_readiness_keeps_type_seats_and_home_room_when_computers_are_missing(db_session):

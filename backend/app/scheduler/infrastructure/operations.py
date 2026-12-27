@@ -526,8 +526,10 @@ async def week_schedule(
             )
     lesson_ids = [row[0].id for row in rows]
     assignment_ids = sorted({row[0].assignment_id for row in rows})
-    executed = await load_executed_minutes(db, organization_id, assignment_ids)
     requirements = await _requirements_for_assignments(db, organization_id, assignment_ids)
+    executed = await load_executed_minutes(
+        db, organization_id, assignment_ids, requirements=requirements
+    )
     module_names = dict(
         (
             await db.execute(

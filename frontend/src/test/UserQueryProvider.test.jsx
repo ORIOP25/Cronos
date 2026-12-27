@@ -31,6 +31,14 @@ describe('createQueryClient', () => {
   it('keeps mutation retries disabled', () => {
     expect(createQueryClient().getDefaultOptions().mutations.retry).toBe(false)
   })
+
+  it('keeps query data fresh for 30 seconds by default without changing retries', () => {
+    const defaults = createQueryClient().getDefaultOptions()
+
+    expect(defaults.queries.staleTime).toBe(30_000)
+    expect(defaults.queries.retry).toBeTypeOf('function')
+    expect(defaults.mutations.retry).toBe(false)
+  })
 })
 
 describe('UserQueryProvider', () => {

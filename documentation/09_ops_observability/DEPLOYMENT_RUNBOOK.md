@@ -119,6 +119,15 @@ Unknown paths keep the `404` status and negotiate the same preference.
 Asset lookups remove query parameters before calling the Pages asset binding.
 Versioned image URLs therefore resolve the same physical files.
 The browser keeps the original URL and its query parameters.
+Hashed `/assets/*` files and public images (`/logo.png`, `/logo-white.png`, `/og-cronos.png`, `/favicon.*`, `/marketing/*`) with a non-empty `v` query value are served by `public/_worker.js` with `Cache-Control: public, max-age=31536000, immutable`.
+The same public images without `v`, with a blank `v`, keep `no-cache, max-age=0, must-revalidate`.
+`public/_headers` matches paths only and cannot read the query string, so it keeps public images on `no-cache, max-age=0, must-revalidate`; the Worker response header prevails.
+HTML pages, `index.html`, `app-shell.html`, `llms.txt`, 404 responses, and unclassified assets use `Cache-Control: no-store`.
+When any public image or other file referenced through `publicAsset` changes, bump `PUBLIC_ASSET_REVISION` in `frontend/src/utils/publicAsset.js`, update the literal `?v=` values in `frontend/index.html`, and rebuild the HTML so every reference receives the new `v` value.
+Without that bump, browsers and the Worker keep the old immutable bytes.
+The local and CI Nginx fallback (`frontend/nginx.conf`, `frontend/nginx.ci.conf`) compresses text, JSON, JavaScript, CSS, SVG, and Markdown above 1000 bytes with gzip level 5 and sends `Vary: Accept, Accept-Encoding`.
+It serves `/assets/` as immutable, public images as `no-cache, max-age=0, must-revalidate`, and everything else (HTML, 404, `llms.txt`, unknown files) as `no-store` through the server-level `map $uri $cache_control` and `add_header` rules.
+Do not add `add_header` inside an Nginx `location`, because that drops the inherited security headers.
 Conditional requests with `If-None-Match` or `If-Modified-Since` keep the `304 Not Modified` status and its validators for existing public pages and static assets.
 Missing files still return `404` with `Cache-Control: no-store`.
 Unknown HTML routes fetch the canonical `/404` asset and preserve the HTTP `404` status.

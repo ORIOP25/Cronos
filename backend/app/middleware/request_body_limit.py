@@ -57,10 +57,14 @@ class RequestBodyLimitMiddleware:
             return
 
         messages = result.messages
+        next_message = 0
 
         async def replay() -> Message:
-            if messages:
-                return messages.pop(0)
+            nonlocal next_message
+            if next_message < len(messages):
+                message = messages[next_message]
+                next_message += 1
+                return message
             return {"type": "http.request", "body": b"", "more_body": False}
 
         await self.app(scope, replay, send)

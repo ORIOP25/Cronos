@@ -6,7 +6,13 @@ import { renderWithProviders } from './testUtils'
 import {
   useAvailabilityHeatmap,
   useCalendarEvents,
+  useClassHourSettings,
   useCreateCalendarEvent,
+  useGridChangePending,
+  useGridConfiguration,
+  useGridSettings,
+  usePublicTimetable,
+  useSchedulePriorities,
   useSchoolSettings,
   useSoftResetSchoolYear,
 } from '../features/schoolConfig/data'
@@ -34,6 +40,19 @@ function SchoolConfigDataProbe() {
       {heatmap.data?.[0]?.organization}
     </output>
   )
+}
+
+function SchoolConfigOptionsProbe() {
+  useCalendarEvents()
+  useSchoolSettings()
+  useSchedulePriorities()
+  useClassHourSettings()
+  usePublicTimetable()
+  useGridSettings()
+  useGridConfiguration()
+  useGridChangePending()
+  useAvailabilityHeatmap()
+  return null
 }
 
 function SoftResetProbe() {
@@ -87,6 +106,18 @@ describe('school configuration data hooks', () => {
       '/school/calendar-events/',
       '/analytics/availability-heatmap',
     ])
+  })
+
+  it('keeps semi-static school configuration reads fresh for five minutes without refetching on focus', async () => {
+    const { queryClient } = renderWithProviders(<SchoolConfigOptionsProbe />)
+
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(9))
+    const queries = queryClient.getQueryCache().getAll()
+    expect(queries).toHaveLength(9)
+    for (const query of queries) {
+      expect(query.options.staleTime, String(query.queryKey)).toBe(300_000)
+      expect(query.options.refetchOnWindowFocus, String(query.queryKey)).toBe(false)
+    }
   })
 
   it('does not request organization data until an organization is active', async () => {

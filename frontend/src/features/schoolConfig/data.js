@@ -38,6 +38,11 @@ const GRID_DEPENDENCIES = [
   'scheduler-current-draft',
 ]
 
+const SEMI_STATIC_OPTS = {
+  staleTime: 1000 * 60 * 5,
+  refetchOnWindowFocus: false,
+}
+
 function useOrganizationId() {
   return useOrganization().organization?.id
 }
@@ -48,6 +53,7 @@ export function useCalendarEvents() {
     queryKey: orgQueryKey(RESOURCES.calendar, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/school/calendar-events/'),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -99,6 +105,7 @@ export function useSchoolSettings() {
     queryKey: orgQueryKey(RESOURCES.settings, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/school/settings/'),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -108,6 +115,7 @@ export function useSchedulePriorities() {
     queryKey: orgQueryKey(RESOURCES.schedulePriorities, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/school/settings/schedule-priorities'),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -130,6 +138,7 @@ export function useClassHourSettings() {
     queryKey: orgQueryKey(RESOURCES.classHours, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/school/settings/class-hours'),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -152,6 +161,7 @@ export function usePublicTimetable() {
     queryKey: orgQueryKey(RESOURCES.publicTimetable, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/school/settings/public-timetable'),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -240,6 +250,7 @@ export function useGridSettings(buildingId) {
         throw error
       }
     },
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -253,6 +264,7 @@ export function useGridConfiguration(buildingId) {
         ? apiClient.get('/school/grid-configuration/', { params: { building_id: buildingId } })
         : apiClient.get('/school/grid-configuration/')
     ),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -266,6 +278,7 @@ export function useGridChangePending(buildingId) {
         ? apiClient.get('/school/grid-changes/pending', { params: { building_id: buildingId } })
         : apiClient.get('/school/grid-changes/pending')
     ),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -318,5 +331,6 @@ export function useAvailabilityHeatmap() {
     queryKey: orgQueryKey(RESOURCES.heatmap, orgId),
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/analytics/availability-heatmap'),
+    ...SEMI_STATIC_OPTS,
   })
 }

@@ -422,8 +422,7 @@ async def load_snapshot(
             .options(
                 selectinload(models.Teacher.organization_membership).selectinload(
                     models.OrganizationMembership.account
-                ),
-                selectinload(models.Teacher.subjects),
+                )
             )
         )
     ).all()

@@ -176,12 +176,14 @@ const DiagnosticLine = ({ diagnostic }) => {
 
 const GenerationStatusPanel = ({ jobId }) => {
   const { data: job, isLoading, isError, error, refetch } = useScheduleTaskStatus(jobId)
+  const jobStatus = job?.status
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
+    if (jobStatus !== 'QUEUED') return undefined
     const timer = globalThis.setInterval(() => setNow(Date.now()), 5000)
     return () => globalThis.clearInterval(timer)
-  }, [])
+  }, [jobStatus])
 
   if (isLoading || (!job && !isError)) {
     return (
@@ -209,7 +211,7 @@ const GenerationStatusPanel = ({ jobId }) => {
       />
     )
   }
-  const status = job.status ?? ''
+  const status = jobStatus ?? ''
   const isActive = ACTIVE_STATUSES.has(status)
   if (status === 'SUCCEEDED') {
     const isPartial = job.result_code === 'PARTIAL'

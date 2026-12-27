@@ -1008,9 +1008,9 @@ def _run_partial_construction(
             dict(phase_totals),
         )
     planning = (
-        snapshot
-        if (not profile.adaptive or snapshot.baseline_lessons)
-        else replace(snapshot, baseline_lessons=profile.baseline.lessons)
+        replace(snapshot, baseline_lessons=profile.baseline.lessons)
+        if profile.adaptive and snapshot.baseline_lessons != profile.baseline.lessons
+        else snapshot
     )
     phase_start = monotonic()
     phase_started("CONSTRUCTIVE_PARTIAL")
@@ -1373,7 +1373,11 @@ def search_adaptive_schedule(
     if stop_at_first_complete:
         start = monotonic()
         deadline = start + time_limit_seconds
-        planning = replace(snapshot, baseline_lessons=baseline.lessons)
+        planning = (
+            snapshot
+            if snapshot.baseline_lessons == baseline.lessons
+            else replace(snapshot, baseline_lessons=baseline.lessons)
+        )
         if should_cancel is not None and should_cancel():
             return _cancelled(start, "The request was cancelled before repair.")
         if has_inactive_residual(snapshot):

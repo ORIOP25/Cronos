@@ -9,15 +9,25 @@ window's model must be released before the next window is built.
 from __future__ import annotations
 
 import gc
+import hashlib
 import itertools
 import weakref
+from dataclasses import replace
 from datetime import date, time, timedelta
 from math import comb
 
 from ortools.sat.python import cp_model
 
 from app.scheduler.domain.calendar import normalize_period
-from app.scheduler.domain.candidate import SchedulingStrategy
+from app.scheduler.domain.candidate import (
+    Assignment,
+    GridSlot,
+    LunchRule,
+    PlanningSnapshot,
+    SchedulingStrategy,
+)
+from app.scheduler.domain.projection import ModuleRequirement
+from app.scheduler.domain.rule_primitives import ClassHourRules, SchoolRuleSet
 from app.scheduler.infrastructure import placement_model
 from app.scheduler.infrastructure.annual_model import QuotaDistribution, plan_annual_quotas
 from app.scheduler.lab.fixtures import AssignmentSpec, FixtureSpec, build_snapshot
@@ -129,6 +139,199 @@ def _enumerate(state, keys):
     status = solver.Solve(state.model, collector)
     assert status == cp_model.OPTIMAL
     return collector.solutions
+
+
+class _CountingItems(dict):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.items_calls = 0
+        self.keys_calls = 0
+
+    def items(self):
+        self.items_calls += 1
+        return super().items()
+
+    def keys(self):
+        self.keys_calls += 1
+        return super().keys()
+
+
+def _completion_model_and_state(counted: bool):
+    assignments = (
+        Assignment(
+            1,
+            (1,),
+            1,
+            1,
+            frozenset({500}),
+            (ModuleRequirement(1, 1, 120),),
+        ),
+        Assignment(
+            2,
+            (2,),
+            2,
+            2,
+            frozenset({500}),
+            (ModuleRequirement(2, 1, 120),),
+        ),
+        Assignment(
+            3,
+            (1, 2),
+            3,
+            3,
+            frozenset({500}),
+            (ModuleRequirement(3, 1, 120),),
+        ),
+    )
+    periods = tuple(
+        normalize_period(ORIGIN + timedelta(days=offset), time(9), time(10), TZ)
+        for offset in (1, 2, 3)
+    )
+    snapshot = PlanningSnapshot(
+        strategy=SchedulingStrategy.COMPLETE_GENERATION,
+        origin=ORIGIN,
+        preferred_end_date=ORIGIN + timedelta(days=30),
+        hard_end_date=ORIGIN + timedelta(days=60),
+        timezone_name=TZ,
+        grid_slots=(GridSlot(0, time(9), time(10)),),
+        assignments=assignments,
+        executed_minutes={},
+        blocked_dates=frozenset(),
+        unavailable=(),
+    )
+    scope = placement_model._WindowScope(
+        week=None,
+        periods=periods,
+        assignments={},
+        completing_classes=(2, 1),
+        protected_days={1: 5, 2: 0},
+    )
+    model = cp_model.CpModel()
+    state = placement_model._ScopeState(model=model, snapshot=snapshot, scope=scope)
+    state.assignment_by_id = {row.assignment_id: row for row in snapshot.assignments}
+    mapping = _CountingItems() if counted else {}
+    state.x = mapping
+    for assignment_id, period in (
+        (1, periods[0]),
+        (2, periods[0]),
+        (1, periods[1]),
+        (3, periods[1]),
+        (2, periods[2]),
+    ):
+        mapping[(assignment_id, period)] = model.NewBoolVar(
+            f"x_{assignment_id}_{period.start_utc.isoformat()}"
+        )
+    return model, state
+
+
+def test_completion_measure_keeps_the_same_proto_and_terms_in_one_pass():
+    model_new, state_new = _completion_model_and_state(counted=True)
+    model_ref, state_ref = _completion_model_and_state(counted=False)
+
+    placement_model._add_completion_measure(state_new)
+
+    values = {0, *state_ref.scope.protected_days.values()}
+    completing = set(state_ref.scope.completing_classes)
+    for assignment_id, period in state_ref.x.keys():
+        if set(state_ref.assignment_by_id[assignment_id].class_ids) & completing:
+            values.add((period.school_date - state_ref.snapshot.origin).days)
+    upper = max(values)
+    for class_id in state_ref.scope.completing_classes:
+        terms = [
+            (period.school_date - state_ref.snapshot.origin).days * variable
+            for (assignment_id, period), variable in state_ref.x.items()
+            if class_id in state_ref.assignment_by_id[assignment_id].class_ids
+        ]
+        day = model_ref.NewIntVar(0, upper, f"day_{class_id}")
+        model_ref.AddMaxEquality(day, [*terms, state_ref.scope.protected_days.get(class_id, 0)])
+        state_ref.days[class_id] = day
+    for value in sorted(values):
+        if value <= 0:
+            continue
+        flags = []
+        for class_id, day in sorted(state_ref.days.items()):
+            flag = model_ref.NewBoolVar(f"ge_{class_id}_{value}")
+            model_ref.Add(day >= value).OnlyEnforceIf(flag)
+            model_ref.Add(day <= value - 1).OnlyEnforceIf(flag.Not())
+            flags.append(flag)
+        count = model_ref.NewIntVar(0, len(state_ref.days), f"count_ge_{value}")
+        model_ref.Add(count == sum(flags))
+        state_ref.threshold_counts[value] = count
+
+    assert list(state_new.days) == [2, 1]
+    assert sorted(state_new.threshold_counts) == [1, 2, 3, 5]
+    assert str(model_new.Proto()) == str(model_ref.Proto())
+    assert (
+        hashlib.sha256(str(model_new.Proto()).encode()).hexdigest()
+        == hashlib.sha256(str(model_ref.Proto()).encode()).hexdigest()
+    )
+    assert state_new.x.items_calls == 1
+    assert state_new.x.keys_calls == 0
+
+
+def test_scope_state_builds_lunch_rows_once_for_lunch_and_class_hours(monkeypatch):
+    rows = (
+        (ORIGIN, time(9), time(10)),
+        (ORIGIN + timedelta(days=7), time(9), time(10)),
+    )
+    snapshot = replace(
+        _snapshot(rows, (120,)),
+        lunch_rule=LunchRule(time(12), time(14), 60),
+        school_rules=SchoolRuleSet.of((), ClassHourRules(max_day_minutes=420)),
+    )
+    periods = _periods(rows)
+    scope = placement_model._unrestricted_scope(snapshot, periods)
+    real = placement_model._lunch_resource_rows
+    calls = []
+
+    def counted(state):
+        calls.append(1)
+        return real(state)
+
+    monkeypatch.setattr(placement_model, "_lunch_resource_rows", counted)
+
+    state = placement_model._build_scope_state(snapshot, scope)
+
+    assert state.model is not None
+    assert len(calls) == 1
+    calls.clear()
+    plain = _snapshot(rows, (120,))
+    placement_model._build_scope_state(plain, placement_model._unrestricted_scope(plain, periods))
+    assert calls == []
+
+
+def test_lunch_cache_salt_is_built_once_for_all_windows(monkeypatch):
+    rows = (
+        (ORIGIN, time(9), time(10)),
+        (ORIGIN + timedelta(days=7), time(9), time(10)),
+    )
+    snapshot = _snapshot(rows, (120,))
+    periods = _periods(rows)
+    distribution = QuotaDistribution(
+        counts={(1, 0, 60): 1, (1, 1, 60): 1},
+        final_groups={1: (1, 60)},
+    )
+    real = placement_model._lunch_cache_salt
+    calls = []
+
+    def counted(snapshot_value, salt):
+        calls.append(salt)
+        return real(snapshot_value, salt)
+
+    monkeypatch.setattr(placement_model, "_lunch_cache_salt", counted)
+
+    outcome = placement_model.solve_placement(
+        snapshot,
+        periods,
+        distribution=distribution,
+        time_limit_seconds=10,
+        num_workers=1,
+    )
+
+    assert outcome.status == "COMPLETE"
+    assert outcome.candidate is not None
+    assert len(outcome.candidate.lessons) == 2
+    assert calls == [""]
 
 
 def test_final_lesson_encoding_grows_linearly_with_eligible_periods():

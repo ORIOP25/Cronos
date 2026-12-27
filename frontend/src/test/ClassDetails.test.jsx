@@ -174,6 +174,24 @@ describe('ClassDetails composition', () => {
     expect(mutation.mutate).toHaveBeenCalledWith({ classId: 11, progress: [{ module_id: 21, hours_completed: 10 }] }, expect.any(Object))
   })
 
+  it('keeps other disciplines and module values intact while editing a module', () => {
+    renderClassDetails()
+    const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const algoritmos = within(progressCard).getByText('Algoritmos').closest('details')
+    fireEvent.click(algoritmos.querySelector('summary'))
+    expect(algoritmos).toHaveAttribute('open')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar progresso' }))
+    const zeta = within(progressCard).getByText('Zeta').closest('details')
+    const zetaInputs = within(zeta).getAllByRole('spinbutton')
+    fireEvent.change(zetaInputs[0], { target: { value: '10' } })
+
+    expect(zetaInputs[0]).toHaveValue(10)
+    expect(zetaInputs[1]).toHaveValue(25)
+    expect(algoritmos).toHaveAttribute('open')
+    expect(within(algoritmos).getByRole('spinbutton', { name: /Horas de Introdução/ })).toHaveValue(null)
+  })
+
   it('names each module hours input and lets the header stats wrap on narrow screens', () => {
     renderClassDetails()
     const header = screen.getByRole('heading', { name: '10.º A' }).closest('.card')

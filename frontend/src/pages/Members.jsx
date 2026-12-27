@@ -279,10 +279,10 @@ const Members = ({ readOnly = false, allowedActions }) => {
   }
   const { data, isLoading, isError, error, refetch } = useMembers({ includeArchived })
   const { data: subjects = [] } = useSubjects()
-  const { data: teachers = [] } = useTeachers()
   const availabilityTeacherId = Number.parseInt(searchParams.get('teacher_id') ?? '', 10)
   const showAvailability = searchParams.get('panel') === 'availability'
     && !Number.isNaN(availabilityTeacherId)
+  const { data: teachers = [], isLoading: teachersLoading } = useTeachers({ enabled: showAvailability })
   const availabilityTeacher = useMemo(() => {
     if (!showAvailability) return null
     const member = data?.items?.find((item) => item.teacher_id === availabilityTeacherId)
@@ -437,7 +437,7 @@ const Members = ({ readOnly = false, allowedActions }) => {
         </div>
       )}
       {actionError && <div className="mb-3"><FeedbackBanner tone="danger">{actionError}</FeedbackBanner></div>}
-      {showAvailability && !isLoading && !isError && !availabilityTeacher && (
+      {showAvailability && !isLoading && !isError && !teachersLoading && !availabilityTeacher && (
         <div className="mb-3"><FeedbackBanner tone="warning"
           action={<CButton color="link" className="p-0" onClick={closeAvailability}>Fechar</CButton>}>
           Professor não encontrado. Abra a disponibilidade através da equipa.

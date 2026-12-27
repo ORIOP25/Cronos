@@ -7,6 +7,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LOCAL_FRONTEND_ORIGIN = "http://localhost:5173"
 
+_COMPUTED_CACHE_KEYS = {
+    "CORS_ORIGINS": ("_cors_origins_list_cache",),
+    "ENVIRONMENT": ("_cors_origins_list_cache", "_clerk_authorized_parties_list_cache"),
+    "FRONTEND_URL": ("_cors_origins_list_cache", "_clerk_authorized_parties_list_cache"),
+    "CLERK_AUTHORIZED_PARTIES": ("_clerk_authorized_parties_list_cache",),
+    "TURNSTILE_ALLOWED_HOSTNAMES": ("_turnstile_allowed_hostnames_list_cache",),
+    "TRUSTED_PROXY_IPS": ("_trusted_proxy_networks_cache",),
+}
+_MISSING = object()
+
 
 def _normalize_http_origin(value: str, field_name: str) -> str:
     candidate = value.strip().rstrip("/")
@@ -65,26 +75,49 @@ class Settings(BaseSettings):
     # Lista separada por virgulas (ex: "https://app.exemplo.com,https://admin.exemplo.com")
     CORS_ORIGINS: str = ""
 
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        for key in _COMPUTED_CACHE_KEYS.get(name, ()):
+            self.__dict__.pop(key, None)
+
+    def _cached_list(self, key: str):
+        cached = self.__dict__.get(key, _MISSING)
+        if cached is _MISSING:
+            return None
+        return cached
+
+    def _store_cached_list(self, key: str, value: list) -> list:
+        self.__dict__[key] = value
+        return value
+
     @computed_field(return_type=list[str])
     def CORS_ORIGINS_LIST(self) -> list[str]:
+        cached = self._cached_list("_cors_origins_list_cache")
+        if cached is not None:
+            return cached
         if self.CORS_ORIGINS:
-            return [
+            value = [
                 _normalize_http_origin(origin, "CORS_ORIGINS")
                 for origin in self.CORS_ORIGINS.split(",")
                 if origin.strip()
             ]
-        if self.ENVIRONMENT == "local":
-            return [
+        elif self.ENVIRONMENT == "local":
+            value = [
                 LOCAL_FRONTEND_ORIGIN,
                 "http://127.0.0.1:5173",
                 "http://localhost:3000",
                 "http://localhost",
             ]
-        # Production: fallback to FRONTEND_URL so CORS never breaks
-        return [self.FRONTEND_URL] if self.FRONTEND_URL else []
+        else:
+            # Production: fallback to FRONTEND_URL so CORS never breaks
+            value = [self.FRONTEND_URL] if self.FRONTEND_URL else []
+        return self._store_cached_list("_cors_origins_list_cache", value)
 
     @computed_field(return_type=list[str])
     def CLERK_AUTHORIZED_PARTIES_LIST(self) -> list[str]:
+        cached = self._cached_list("_clerk_authorized_parties_list_cache")
+        if cached is not None:
+            return cached
         source = self.CLERK_AUTHORIZED_PARTIES or self.FRONTEND_URL
         origins = [
             _normalize_http_origin(value, "CLERK_AUTHORIZED_PARTIES")
@@ -96,7 +129,8 @@ class Settings(BaseSettings):
             "127.0.0.1",
         }:
             origins.extend([LOCAL_FRONTEND_ORIGIN, "http://127.0.0.1:5173"])
-        return list(dict.fromkeys(origins))
+        value = list(dict.fromkeys(origins))
+        return self._store_cached_list("_clerk_authorized_parties_list_cache", value)
 
     # --- Infraestrutura (Redis & Celery) ---
     # Se não definires no .env, assume o default do Docker
@@ -114,21 +148,29 @@ class Settings(BaseSettings):
 
     @computed_field(return_type=list[str])
     def TURNSTILE_ALLOWED_HOSTNAMES_LIST(self) -> list[str]:
-        return list(
+        cached = self._cached_list("_turnstile_allowed_hostnames_list_cache")
+        if cached is not None:
+            return cached
+        value = list(
             dict.fromkeys(
                 hostname.strip().lower()
                 for hostname in self.TURNSTILE_ALLOWED_HOSTNAMES.split(",")
                 if hostname.strip()
             )
         )
+        return self._store_cached_list("_turnstile_allowed_hostnames_list_cache", value)
 
     @computed_field(return_type=list[IPv4Network | IPv6Network])
     def TRUSTED_PROXY_NETWORKS(self) -> list[IPv4Network | IPv6Network]:
-        return [
+        cached = self._cached_list("_trusted_proxy_networks_cache")
+        if cached is not None:
+            return cached
+        value = [
             ip_network(value.strip(), strict=False)
             for value in self.TRUSTED_PROXY_IPS.split(",")
             if value.strip()
         ]
+        return self._store_cached_list("_trusted_proxy_networks_cache", value)
 
     # --- Celery ---
     # Permitimos que seja None para não obrigar a ter no .env

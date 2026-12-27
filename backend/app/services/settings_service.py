@@ -188,6 +188,32 @@ async def get_preferred_end_date(db: AsyncSession, organization_id: int) -> date
     )
 
 
+async def get_settings_with_preferred_end_date(
+    db: AsyncSession, organization_id: int
+) -> tuple[models.OrganizationSettings | None, date | None]:
+    """School settings and the active year's preferred end date in one tenant read."""
+    row = (
+        await db.execute(
+            select(
+                models.OrganizationSettings,
+                models.SchedulerSchoolYear.preferred_end_date,
+            )
+            .outerjoin(
+                models.SchedulerSchoolYear,
+                and_(
+                    models.SchedulerSchoolYear.organization_id
+                    == models.OrganizationSettings.organization_id,
+                    models.SchedulerSchoolYear.is_active.is_(True),
+                ),
+            )
+            .where(models.OrganizationSettings.organization_id == organization_id)
+        )
+    ).first()
+    if row is None:
+        return None, None
+    return row[0], row[1]
+
+
 # ==========================================
 #  ORGANIZATION SETTINGS
 # ==========================================

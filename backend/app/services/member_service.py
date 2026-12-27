@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import delete, func, insert, or_, select, text, union_all
+from sqlalchemy import delete, func, insert, inspect, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -391,6 +391,20 @@ async def _load_member(
     return await db.scalar(query)
 
 
+def _expire_member_for_reload(db: AsyncSession, member: models.OrganizationMembership) -> None:
+    """Expire the loaded member so the next eager load reads fresh rows.
+
+    ``populate_existing`` on the eager load can leave ``account`` expired for a
+    later lazy access in async code. Expiring first keeps the eager selectin
+    loads responsible for all three relations: account, teacher profile and its
+    subjects (which a direct link update does not refresh).
+    """
+    teacher = member.teacher_profile
+    db.expire(member)
+    if teacher is not None and inspect(teacher).persistent:
+        db.expire(teacher, ["subjects"])
+
+
 def _module_owners(organization_id: int, teacher_ids: list[int], *, live_only: bool = False):
     """Teachers chosen for a module of a class, the same reference as a class link teacher.
 
@@ -650,10 +664,7 @@ async def _sync_teacher_profile(
             models.Teacher.organization_id == member.organization_id,
             models.Teacher.organization_membership_id == member.id,
         )
-        .options(
-            selectinload(models.Teacher.subjects),
-            selectinload(models.Teacher.availabilities),
-        )
+        .options(selectinload(models.Teacher.subjects))
     )
     teacher_was_created = False
     before_subjects: list[int] = []
@@ -669,10 +680,18 @@ async def _sync_teacher_profile(
         teacher_was_created = True
     elif not wants_teacher and teacher is not None:
         before_subjects = sorted(teacher.subject_ids)
-        scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
-            db, member.organization_id, [teacher.id]
+        has_availability = (
+            await db.scalar(
+                select(models.Availability.id)
+                .where(
+                    models.Availability.organization_id == member.organization_id,
+                    models.Availability.teacher_id == teacher.id,
+                )
+                .limit(1)
+            )
+            is not None
         )
-        has_history = bool(teacher.availabilities) or bool(
+        has_history = has_availability or bool(
             await resource_removal.group_names(
                 db, member.organization_id, models.StudentGroup.teacher_id == teacher.id
             )
@@ -680,6 +699,9 @@ async def _sync_teacher_profile(
         if not has_history:
             await db.delete(teacher)
         if record_change and previous_can_teach is not False:
+            scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
+                db, member.organization_id, [teacher.id]
+            )
             await _record_teacher_scheduler_change(
                 db,
                 member.organization_id,
@@ -697,9 +719,6 @@ async def _sync_teacher_profile(
             await _set_process_number(db, member, teacher, process_number)
         if not teacher_was_created:
             before_subjects = sorted(teacher.subject_ids)
-            scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
-                db, member.organization_id, [teacher.id]
-            )
         after_subjects = await _replace_teacher_competencies(
             db, member.organization_id, teacher.id, subject_ids, before_subjects
         )
@@ -708,6 +727,10 @@ async def _sync_teacher_profile(
             or (previous_can_teach is not None and previous_can_teach is not True)
             or before_subjects != after_subjects
         )
+        if record_change and changed and not teacher_was_created:
+            scheduler_relevant = teacher.id in await _teacher_ids_with_scheduler_references(
+                db, member.organization_id, [teacher.id]
+            )
         if record_change and changed:
             await _record_teacher_scheduler_change(
                 db,
@@ -1590,7 +1613,6 @@ async def update_member(
         ),
     )
     await db.flush()
-    member = await _load_member(db, organization_id, member.id)
     member.updated_by_membership_id = current_admin.membership_id
     member.lock_version += 1
 
@@ -1631,7 +1653,9 @@ async def update_member(
             )
 
     await db.flush()
-    updated = await _load_member(db, organization_id, member.id)
+    member_id = member.id
+    _expire_member_for_reload(db, member)
+    updated = await _load_member(db, organization_id, member_id)
     return _to_read(updated)
 
 

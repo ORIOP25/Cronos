@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, time, timedelta
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
+    GridSlot,
     ScheduledLesson,
     SchedulingStrategy,
 )
@@ -190,3 +192,67 @@ def test_class_without_lessons_is_complete_at_the_origin():
     metrics = measure_initial_quality(snapshot, candidate)
 
     assert metrics.completion_dates == {1: DAY, 2: DAY}
+
+
+@pytest.mark.parametrize("slot_building", (None, 1, 2))
+@pytest.mark.parametrize("period_building", (None, 1, 2))
+def test_measure_quality_counts_an_on_grid_day_by_building(slot_building, period_building):
+    snapshot = replace(
+        _snapshot(),
+        grid_slots=(
+            GridSlot(0, time(9), time(10), slot_building),
+            GridSlot(0, time(10), time(11), slot_building),
+            GridSlot(0, time(11), time(12), slot_building),
+        ),
+    )
+    lessons = tuple(
+        ScheduledLesson(
+            lesson_id,
+            1,
+            normalize_period(DAY, time(hour), time(hour + 1), TZ, building_id=period_building),
+            500,
+            60,
+            (),
+        )
+        for lesson_id, hour in ((1, 9), (2, 11))
+    )
+    expected = 60 if snapshot.on_grid(lessons[0].period) else 0
+
+    metrics = measure_initial_quality(snapshot, CandidateSchedule(lessons))
+
+    assert (metrics.class_gap_minutes, metrics.teacher_gap_minutes) == (
+        expected,
+        expected,
+    )
+
+
+def test_measure_quality_follows_the_grid_for_wrong_minutes_and_weekdays():
+    snapshot = replace(
+        _snapshot(),
+        grid_slots=(
+            GridSlot(0, time(9), time(10)),
+            GridSlot(0, time(10), time(11)),
+            GridSlot(0, time(11), time(12)),
+        ),
+    )
+    cases = (
+        (DAY, time(11), time(12), True),
+        (DAY, time(11, 30), time(12, 30), False),
+        (date(2026, 9, 22), time(11), time(12), False),
+    )
+
+    for day, start, end, expected_on_grid in cases:
+        period = normalize_period(day, start, end, TZ)
+        assert snapshot.on_grid(period) is expected_on_grid
+        candidate = CandidateSchedule(
+            (
+                _lesson(1, 1, 9),
+                ScheduledLesson(2, 1, period, 500, 60, ()),
+            )
+        )
+        expected_gap = 60 if expected_on_grid else 0
+        metrics = measure_initial_quality(snapshot, candidate)
+        assert (metrics.class_gap_minutes, metrics.teacher_gap_minutes) == (
+            expected_gap,
+            expected_gap,
+        )

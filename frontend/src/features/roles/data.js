@@ -42,6 +42,11 @@ const MEETING_DEPENDENCIES = [
   'scheduler-current-draft',
 ]
 
+const SEMI_STATIC_OPTS = {
+  staleTime: 1000 * 60 * 5,
+  refetchOnWindowFocus: false,
+}
+
 function useOrganizationId() {
   return useOrganization().organization?.id
 }
@@ -65,6 +70,7 @@ export function useRoleTypes({ enabled = true } = {}) {
     queryKey: orgQueryKey(RESOURCES.roleTypes, orgId),
     queryFn: () => apiClient.get('/role-types'),
     enabled: Boolean(orgId) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -93,6 +99,7 @@ export function useRoleSettings({ enabled = true } = {}) {
     queryKey: orgQueryKey(RESOURCES.roleSettings, orgId),
     queryFn: () => apiClient.get('/role-settings'),
     enabled: Boolean(orgId) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -117,6 +124,7 @@ export function useTeacherRoles(teacherId, { enabled = true } = {}) {
     queryKey: orgQueryKey(RESOURCES.teacherRoles, orgId, teacherId),
     queryFn: () => apiClient.get(`/teachers/${teacherId}/roles`),
     enabled: Boolean(orgId) && Boolean(teacherId) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -153,6 +161,7 @@ export function useTeacherRoleWeek(teacherId, weekStart, { enabled = true } = {}
       params: { week_start: weekStart },
     }),
     enabled: Boolean(orgId) && Boolean(teacherId) && Boolean(weekStart) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -163,6 +172,7 @@ export function useMeetings({ enabled = true } = {}) {
     queryKey: orgQueryKey(RESOURCES.meetings, orgId),
     queryFn: () => apiClient.get('/meetings'),
     enabled: Boolean(orgId) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 

@@ -117,6 +117,20 @@ async def _rows(db: AsyncSession, organization_id: int) -> list[models.SchoolRul
     return list(rows.all())
 
 
+async def load_rule_rows(db: AsyncSession, organization_id: int) -> list[models.SchoolRule]:
+    """Every stored rule of one school, ordered by id with its targets loaded."""
+    return await _rows(db, organization_id)
+
+
+def active_rules_from_rows(rows: Sequence[models.SchoolRule]) -> tuple[SchoolRule, ...]:
+    """The effectively active rules, without reading the table again."""
+    return tuple(
+        rule
+        for rule in (school_rule_from_row(row) for row in rows if row.status == RuleStatus.ACTIVE)
+        if effective_status(rule) is RuleStatus.ACTIVE
+    )
+
+
 async def _row(
     db: AsyncSession, organization_id: int, rule_id: int, *, for_update: bool = False
 ) -> models.SchoolRule:
@@ -978,10 +992,14 @@ def _warning(code: str, message: str, **context: int) -> schemas.PreflightIssue:
 
 
 async def preflight_warnings(
-    db: AsyncSession, organization_id: int
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    rows: Sequence[models.SchoolRule] | None = None,
 ) -> list[schemas.PreflightIssue]:
     """Contradictions and rules to confirm (F4-R36, F4-R47). Never a blocker."""
-    rules = [school_rule_from_row(row) for row in await _rows(db, organization_id)]
+    stored_rows = await _rows(db, organization_id) if rows is None else rows
+    rules = [school_rule_from_row(row) for row in stored_rows]
     if not rules:
         return []
     today = await school_today(db, organization_id)

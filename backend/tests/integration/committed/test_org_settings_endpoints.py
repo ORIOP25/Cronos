@@ -2,8 +2,10 @@ from datetime import date, time
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event, select
 
-from app import schemas
+from app import models, schemas
+from app.api.v1.endpoints import org_settings as org_settings_endpoint
 from app.services import settings_service
 
 
@@ -389,6 +391,119 @@ async def test_upsert_grid_settings_rejects_partial_update_that_breaks_existing_
     )
 
     assert response.status_code == 422
+
+
+async def test_settings_read_loads_preferred_end_date_in_one_query(db_session, monkeypatch):
+    organization = models.Organization(name="Settings Read", plan_status="active")
+    db_session.add(organization)
+    await db_session.flush()
+    settings_row = models.OrganizationSettings(
+        organization_id=organization.id,
+        school_start_date=date(2025, 9, 1),
+        school_hard_end_date=date(2026, 7, 31),
+    )
+    db_session.add(settings_row)
+    db_session.add(
+        models.SchedulerSchoolYear(
+            organization_id=organization.id,
+            label="2025/2026",
+            start_date=date(2025, 9, 1),
+            hard_end_date=date(2026, 7, 31),
+            preferred_end_date=date(2026, 6, 30),
+            is_active=True,
+        )
+    )
+    await db_session.commit()
+
+    async def unexpected(*_args, **_kwargs):
+        raise AssertionError("The settings read must not call get_preferred_end_date separately.")
+
+    monkeypatch.setattr(settings_service, "get_preferred_end_date", unexpected)
+    statements: list[str] = []
+    engine = db_session.get_bind()
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        read = await org_settings_endpoint._settings_read(db_session, organization.id, settings_row)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert read.preferred_end_date == date(2026, 6, 30)
+    assert len(statements) == 1
+
+
+async def test_get_settings_returns_preferred_end_date_from_the_active_year(
+    async_client, clerk_admin_headers, db_session
+):
+    organization = await db_session.scalar(
+        select(models.Organization).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=organization.id,
+            school_start_date=date(2025, 9, 15),
+            school_hard_end_date=date(2026, 7, 31),
+        )
+    )
+    db_session.add(
+        models.SchedulerSchoolYear(
+            organization_id=organization.id,
+            label="2025/2026",
+            start_date=date(2025, 9, 15),
+            hard_end_date=date(2026, 7, 31),
+            preferred_end_date=date(2026, 6, 30),
+            is_active=True,
+        )
+    )
+    await db_session.commit()
+
+    response = await async_client.get("/api/v1/school/settings/", headers=clerk_admin_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["preferred_end_date"] == "2026-06-30"
+
+
+async def test_get_settings_without_an_active_year_has_no_preferred_end_date(
+    async_client, clerk_admin_headers, db_session
+):
+    organization = await db_session.scalar(
+        select(models.Organization).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=organization.id,
+            school_start_date=date(2025, 9, 15),
+            school_hard_end_date=date(2026, 7, 31),
+        )
+    )
+    db_session.add(
+        models.SchedulerSchoolYear(
+            organization_id=organization.id,
+            label="2024/2025",
+            start_date=date(2024, 9, 15),
+            hard_end_date=date(2025, 7, 31),
+            preferred_end_date=date(2025, 6, 30),
+            is_active=False,
+        )
+    )
+    await db_session.commit()
+
+    response = await async_client.get("/api/v1/school/settings/", headers=clerk_admin_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["preferred_end_date"] is None
+
+
+async def test_get_settings_without_a_settings_row_still_returns_not_found(
+    async_client, clerk_admin_headers
+):
+    response = await async_client.get("/api/v1/school/settings/", headers=clerk_admin_headers)
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "settings_not_found"
 
 
 async def test_settings_service_validates_combined_partial_date_update(monkeypatch):

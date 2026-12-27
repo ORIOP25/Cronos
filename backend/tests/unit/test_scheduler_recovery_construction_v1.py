@@ -115,6 +115,42 @@ def test_joint_recovery_weekly_score_ignores_a_different_lesson_in_each_class(mo
     assert captured[(3, 103)][1] == 0
 
 
+def test_recovery_construction_reuses_rooms_for_in_weighted_options(monkeypatch):
+    import app.scheduler.infrastructure.recovery_construction as recovery_module
+    from app.scheduler.domain import capacity
+
+    periods = (period(0, 9),)
+    row = assignment(1, 1, 1, {101}, 60)
+    target = replace(plan(periods, [row]), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
+    real_capacity = capacity.rooms_for
+    real_recovery = recovery_module.rooms_for
+    calls = Counter()
+
+    def counted_capacity(snapshot, assignment, period, *args, **kwargs):
+        calls[(assignment.assignment_id, period)] += 1
+        return real_capacity(snapshot, assignment, period, *args, **kwargs)
+
+    def counted_recovery(snapshot, assignment, period, *args, **kwargs):
+        calls[(assignment.assignment_id, period)] += 1
+        return real_recovery(snapshot, assignment, period, *args, **kwargs)
+
+    monkeypatch.setattr(capacity, "rooms_for", counted_capacity)
+    monkeypatch.setattr(recovery_module, "rooms_for", counted_recovery)
+
+    candidate = construct_recovery(
+        target,
+        periods,
+        deadline=monotonic() + 20,
+        weights=PriorityWeights(DEFAULT_LEVELS),
+    )
+
+    assert candidate is not None
+    assert {(row.assignment_id, row.period, row.room_id) for row in candidate.lessons} == {
+        (1, periods[0], 101)
+    }
+    assert calls[(1, periods[0])] == 2
+
+
 def test_recovery_weekly_reference_is_the_empty_previous_teaching_day_not_an_older_lesson(
     monkeypatch,
 ):

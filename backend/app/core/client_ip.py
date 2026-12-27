@@ -6,8 +6,10 @@ from fastapi import Request
 
 from app.config import settings
 
+_CLIENT_IP_STATE_KEY = "_cronos_client_ip"
 
-def get_client_ip(request: Request) -> str | None:
+
+def _resolve_client_ip(request: Request) -> str | None:
     if request.client is None:
         return None
     peer = request.client.host
@@ -35,6 +37,20 @@ def get_client_ip(request: Request) -> str | None:
         if not any(candidate in network for network in settings.TRUSTED_PROXY_NETWORKS):
             return str(candidate)
     return str(peer_address)
+
+
+def get_client_ip(request: Request) -> str | None:
+    scope = getattr(request, "scope", None)
+    state = scope.get("state") if isinstance(scope, dict) else None
+    if isinstance(state, dict) and _CLIENT_IP_STATE_KEY in state:
+        return state[_CLIENT_IP_STATE_KEY]
+    client_ip = _resolve_client_ip(request)
+    if isinstance(scope, dict):
+        if not isinstance(state, dict):
+            state = {}
+            scope["state"] = state
+        state[_CLIENT_IP_STATE_KEY] = client_ip
+    return client_ip
 
 
 def trusted_remote_address(request: Request) -> str:

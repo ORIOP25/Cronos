@@ -1120,6 +1120,7 @@ class _ConstructionPass:
         period: Period,
         pending: Mapping[tuple, list[Period]],
         planned: Sequence[tuple[Assignment, int]] = (),
+        eligible_rooms: Iterable[int] | None = None,
     ) -> tuple[int, ...]:
         """Rooms where the assignment may teach the period, empty when a rule blocks it.
 
@@ -1199,7 +1200,9 @@ class _ConstructionPass:
             return ()
         rooms = tuple(
             room
-            for room in available_rooms(self.snapshot, assignment, period)
+            for room in available_rooms(
+                self.snapshot, assignment, period, eligible_rooms=eligible_rooms
+            )
             if not any(
                 period.overlaps(occupied) for occupied in booked(("room", room, school_date))
             )
@@ -1686,7 +1689,7 @@ class _ConstructionPass:
             )
         )
 
-    def rooms_for_option(self, assignment, period, signature):
+    def rooms_for_option(self, assignment, period, signature, eligible_rooms=None):
         preferred = self.weekly_preferred(assignment, signature)
         preferred_room = (
             preferred[1]
@@ -1695,7 +1698,7 @@ class _ConstructionPass:
         )
         return tuple(
             sorted(
-                self.open_rooms(assignment, period, {}),
+                self.open_rooms(assignment, period, {}, (), eligible_rooms),
                 key=lambda room: (room != preferred_room, self.room_pressure[room], room),
             )
         )
@@ -1719,13 +1722,16 @@ class _ConstructionPass:
         ):
             if not self.admits_class_days(assignment, period):
                 continue
-            rooms = self.rooms_for_option(assignment, period, signature)
+            eligible = rooms_for(self.snapshot, assignment, period)
+            rooms = self.rooms_for_option(assignment, period, signature, eligible)
             if not rooms or self.presence_run(assignment, period, rooms[0]) is None:
                 continue
             if self.weights is None:
                 options.append((assignment, rooms))
                 continue
-            admitted = self.weighted_rooms(assignment, period, rooms, scores)
+            admitted = self.weighted_rooms(
+                assignment, period, rooms, scores, eligible_rooms=eligible
+            )
             if admitted:
                 options.append((assignment, admitted))
         if scores is not None:
@@ -1756,15 +1762,17 @@ class _ConstructionPass:
         ):
             return ()
         with leaving_no_trace(self):
+            eligible = rooms_for(self.snapshot, assignment, period)
             rooms = self.rooms_for_option(
                 assignment,
                 period,
                 (period.school_date.weekday(), period.start_local, period.end_local),
+                eligible,
             )
             if rooms and self.presence_run(assignment, period, rooms[0]) is None:
                 rooms = ()
             if rooms and self.weights is not None:
-                rooms = self.weighted_rooms(assignment, period, rooms, {})
+                rooms = self.weighted_rooms(assignment, period, rooms, {}, eligible_rooms=eligible)
         return rooms
 
     def place_period(self, period, options, scores):
@@ -1865,7 +1873,7 @@ class _ConstructionPass:
             identity,
         )
 
-    def weighted_rooms(self, assignment, period, rooms, scores):
+    def weighted_rooms(self, assignment, period, rooms, scores, eligible_rooms=None):
         """Admit rooms using necessity, scarcity, school values and pass policy."""
         identity = assignment.assignment_id
         necessary = self.wants(assignment, period) or self._ledger.is_necessary(
@@ -1905,7 +1913,11 @@ class _ConstructionPass:
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)
-        option_rooms = rooms_for(self.snapshot, assignment, period)
+        option_rooms = (
+            rooms_for(self.snapshot, assignment, period)
+            if eligible_rooms is None
+            else eligible_rooms
+        )
         for room in rooms:
             value = _room_value(
                 base_value,

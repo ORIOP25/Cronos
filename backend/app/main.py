@@ -5,6 +5,7 @@ import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from redis import asyncio as aioredis
 
@@ -343,6 +344,76 @@ async def security_headers(request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+class _MeasureBeforeGZip:
+    """Let GZipMiddleware apply minimum_size to streamed responses."""
+
+    def __init__(self, app, minimum_size):
+        self.app = app
+        self.minimum_size = minimum_size
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        start = None
+        buffered = bytearray()
+        released = False
+
+        async def send_measured(message):
+            nonlocal start, released
+            if released:
+                await send(message)
+                return
+            if message["type"] == "http.response.start":
+                start = message
+                return
+            if message["type"] != "http.response.body":
+                if start is not None:
+                    await send(start)
+                released = True
+                await send(message)
+                return
+            buffered.extend(message.get("body", b""))
+            more_body = message.get("more_body", False)
+            # ponytail: no streaming endpoint exists; buffer only up to minimum_size.
+            if more_body and len(buffered) < self.minimum_size:
+                return
+            if start is None:
+                await send(message)
+                return
+            released = True
+            await send(start)
+            # The final small body is sent as one non-streaming message so
+            # GZipMiddleware can measure it and leave it uncompressed.
+            await send(
+                {
+                    "type": "http.response.body",
+                    "body": bytes(buffered),
+                    "more_body": more_body,
+                }
+            )
+
+        await self.app(scope, receive, send_measured)
+
+
+class _ResponseGZipMiddleware(GZipMiddleware):
+    """Outermost gzip that still respects minimum_size through BaseHTTPMiddleware."""
+
+    def __init__(self, app, *, minimum_size=1000, compresslevel=6, **kwargs):
+        super().__init__(
+            _MeasureBeforeGZip(app, minimum_size),
+            minimum_size=minimum_size,
+            compresslevel=compresslevel,
+            **kwargs,
+        )
+
+
+# Registered last so compression wraps security headers, request context, CORS,
+# body limit, and rate limit while keeping their headers on the response.
+app.add_middleware(_ResponseGZipMiddleware, minimum_size=1000, compresslevel=6)
 
 
 # ==========================================

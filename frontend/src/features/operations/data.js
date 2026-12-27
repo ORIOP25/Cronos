@@ -311,7 +311,7 @@ export const useSaveAvailability = () => {
         orgQueryKey('my-availability', orgId, ...(buildingId ? [buildingId] : [])),
         { ...payload, submitted: true },
       )
-      void invalidateOrgQueries(queryClient, orgId, ['my-availability', 'teacher-role-week'])
+      void invalidateOrgQueries(queryClient, orgId, ['my-availability', 'teacher-role-week', 'heatmap'])
       void invalidatePreparationQueries(queryClient, orgId)
     },
   })
@@ -377,6 +377,7 @@ export const useSaveTeacherAvailability = () => {
         'dashboard',
         'teacher-progress',
         'teacher-role-week',
+        'heatmap',
       ])
       void invalidatePreparationQueries(queryClient, orgId)
     },

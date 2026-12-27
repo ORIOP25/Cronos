@@ -66,6 +66,9 @@ React Query manages server state while component state handles form and view sta
 - Class header edits use the course-scoped mutation in [catalog data hooks](../../frontend/src/features/catalog/data.js).
 - Mutations do not retry.
 - Queries retry at most twice for network, `408`, `429`, and `5xx` errors.
+- Queries keep data fresh for 30 s by default ([queryClient.js](../../frontend/src/queryClient.js)). Session, legal and foundation gate queries keep `staleTime: 0`; the current member keeps 60 s. Semi-static catalog, school configuration and roles reads keep 5 min without refetch on window focus. Mutations that change those views invalidate `heatmap`, `classes`, `class-subjects` or `courses` as applicable.
+- The teacher schedule horizon polls every 30 s only while the window is active ([scheduling data hooks](../../frontend/src/features/scheduling/data.js)).
+- Foundation draft autosave reconciles `foundation-status` only while the cached status is absent or `NOT_STARTED`. Completion still invalidates every dependent cache ([foundationData.js](../../frontend/src/features/foundation/foundationData.js)).
 - Teacher routes require a teacher capability and linked profile.
 - Pages and components must not import TanStack hooks or `apiClient` directly.
   They compose feature data hooks. The ESLint configuration enforces this rule.

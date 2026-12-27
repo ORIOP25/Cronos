@@ -92,6 +92,64 @@ def _rooms_by_lesson(candidate: CandidateSchedule) -> dict[int, int]:
     return {row.lesson_id: row.room_id for row in candidate.lessons}
 
 
+def test_available_rooms_uses_given_eligible_rooms_without_recomputing(monkeypatch):
+    from app.scheduler.domain import capacity
+
+    snapshot = _snapshot([_assignment(1, (1,), {NORMAL_1, NORMAL_2})])
+    assignment = snapshot.assignments[0]
+    period = normalize_period(ORIGIN, time(9), time(10), TZ)
+    real_rooms_for = capacity.rooms_for
+    calls = []
+
+    def counted(snapshot, assignment, period, *args, **kwargs):
+        calls.append((assignment.assignment_id, period))
+        return real_rooms_for(snapshot, assignment, period, *args, **kwargs)
+
+    monkeypatch.setattr(capacity, "rooms_for", counted)
+
+    assert capacity.available_rooms(snapshot, assignment, period) == (NORMAL_1, NORMAL_2)
+    assert calls == [(1, period)]
+    calls.clear()
+    assert capacity.available_rooms(
+        snapshot, assignment, period, eligible_rooms=frozenset({NORMAL_2})
+    ) == (NORMAL_2,)
+    assert calls == []
+
+
+def test_room_choice_reuses_rooms_for_once_per_lesson(monkeypatch):
+    from app.scheduler.domain import capacity
+
+    snapshot = _snapshot([_assignment(1, (1,), {NORMAL_1, NORMAL_2})])
+    lesson = _lesson(1, 1, NORMAL_1, 9)
+    context = room_module._PassContext(
+        snapshot=snapshot,
+        assignments={row.assignment_id: row for row in snapshot.assignments},
+        homes={},
+        published={},
+        policy=None,
+        prior_changes=frozenset(),
+    )
+    real_room_rooms_for = room_module.rooms_for
+    real_capacity_rooms_for = capacity.rooms_for
+    calls = []
+
+    def counted_room(snapshot, assignment, period, *args, **kwargs):
+        calls.append((assignment.assignment_id, period))
+        return real_room_rooms_for(snapshot, assignment, period, *args, **kwargs)
+
+    def counted_capacity(snapshot, assignment, period, *args, **kwargs):
+        calls.append((assignment.assignment_id, period))
+        return real_capacity_rooms_for(snapshot, assignment, period, *args, **kwargs)
+
+    monkeypatch.setattr(room_module, "rooms_for", counted_room)
+    monkeypatch.setattr(capacity, "rooms_for", counted_capacity)
+
+    chosen = room_module._choose_rooms(context, room_module.RoomHabits(), [lesson])
+
+    assert chosen == {1: NORMAL_1}
+    assert calls == [(1, lesson.period)]
+
+
 def test_r17_a_home_room_wins_the_morning_alternative_at_the_same_hour():
     """❌ R17: A tem sala N1; B usou N1 de manhã; ambas Normal às 10h: A fica em N1."""
     snapshot = _snapshot(

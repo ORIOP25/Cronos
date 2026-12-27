@@ -3,7 +3,7 @@ import json
 import pytest
 from httpx import ASGITransport, AsyncByteStream, AsyncClient
 
-from app.middleware.request_body_limit import RequestBodyLimitMiddleware
+from app.middleware.request_body_limit import BodyReadResult, RequestBodyLimitMiddleware
 
 
 class ChunkedBody(AsyncByteStream):
@@ -145,6 +145,116 @@ async def test_path_override_applies_only_to_the_configured_route():
     assert ordinary.status_code == 200
     assert ordinary.json() == {"size": 17}
     assert probe.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_replay_uses_index_instead_of_mutating_with_pop(monkeypatch):
+    class NoPopList(list):
+        def pop(self, *args, **kwargs):
+            raise AssertionError("The buffered body must not be shifted with pop(0).")
+
+    probe = ProbeApp()
+    middleware = RequestBodyLimitMiddleware(probe, default_max_bytes=100)
+    messages = NoPopList(
+        [
+            {"type": "http.request", "body": b"ab", "more_body": True},
+            {"type": "http.request", "body": b"cd", "more_body": False},
+        ]
+    )
+
+    async def fake_read_body(_receive, _max_bytes):
+        return BodyReadResult(messages)
+
+    monkeypatch.setattr(middleware, "_read_body", fake_read_body)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/api/data", "headers": []}, receive, send
+    )
+
+    assert probe.received == b"abcd"
+    assert len(messages) == 2
+
+
+class DetailedProbeApp:
+    def __init__(self):
+        self.bodies = []
+        self.more_body = []
+        self.extra_messages = []
+
+    async def __call__(self, scope, receive, send):
+        while True:
+            message = await receive()
+            self.bodies.append(message.get("body", b""))
+            more_body = message.get("more_body", False)
+            self.more_body.append(more_body)
+            if not more_body:
+                break
+        self.extra_messages = [await receive(), await receive()]
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+
+@pytest.mark.asyncio
+async def test_chunked_body_is_replayed_in_order_and_stays_empty_after_end():
+    app = DetailedProbeApp()
+    middleware = RequestBodyLimitMiddleware(app, default_max_bytes=100)
+    chunks = iter(
+        [
+            {"type": "http.request", "body": b"one", "more_body": True},
+            {"type": "http.request", "body": b"two", "more_body": True},
+            {"type": "http.request", "body": b"thr", "more_body": False},
+        ]
+    )
+    sent = []
+
+    async def receive():
+        return next(chunks)
+
+    async def send(message):
+        sent.append(message)
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/api/data", "headers": []}, receive, send
+    )
+
+    assert app.bodies == [b"one", b"two", b"thr"]
+    assert app.more_body == [True, True, False]
+    assert app.extra_messages == [
+        {"type": "http.request", "body": b"", "more_body": False},
+        {"type": "http.request", "body": b"", "more_body": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_empty_body_is_replayed_as_one_final_message():
+    app = DetailedProbeApp()
+    middleware = RequestBodyLimitMiddleware(app, default_max_bytes=100)
+    chunks = iter([{"type": "http.request", "body": b"", "more_body": False}])
+    sent = []
+
+    async def receive():
+        return next(chunks)
+
+    async def send(message):
+        sent.append(message)
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/api/data", "headers": []}, receive, send
+    )
+
+    assert app.bodies == [b""]
+    assert app.more_body == [False]
+    assert app.extra_messages == [
+        {"type": "http.request", "body": b"", "more_body": False},
+        {"type": "http.request", "body": b"", "more_body": False},
+    ]
 
 
 def test_availability_proposal_routes_allow_eight_mib():

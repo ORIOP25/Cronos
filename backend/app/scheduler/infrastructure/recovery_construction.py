@@ -761,6 +761,17 @@ class _RecoveryPass:
         return self._weekly_cap_cache[key]
 
     def free_rooms(self, assignment: Assignment, period: Period) -> tuple[int, ...]:
+        rooms, eligible = self._free_rooms_with_eligible(assignment, period)
+        self._last_eligible_rooms = (assignment.assignment_id, period, eligible)
+        return rooms
+
+    def _eligible_rooms_for_option(self, assignment: Assignment, period: Period) -> frozenset[int]:
+        last = getattr(self, "_last_eligible_rooms", None)
+        if last is not None and last[0] == assignment.assignment_id and last[1] == period:
+            return last[2]
+        return rooms_for(self.snapshot, assignment, period)
+
+    def _free_rooms_with_eligible(self, assignment: Assignment, period: Period):
         school_date = period.school_date
         lunch = self.snapshot.lunch_rule
         gate = self.block_gate
@@ -772,50 +783,51 @@ class _RecoveryPass:
             or gate.refuses(assignment, period)
         ):
             self.held_back.add(assignment.assignment_id)
-            return ()
+            return (), frozenset()
         if self.subject_gate is not None and self.subject_gate.refuses(assignment, period):
             self.held_back.add(assignment.assignment_id)
-            return ()
+            return (), frozenset()
         for class_id in assignment.class_ids:
             key = ("class", class_id, school_date)
             if any(
                 period.start_utc < row.end_utc and row.start_utc < period.end_utc
                 for row in self.busy[key]
             ):
-                return ()
+                return (), frozenset()
             gate = self.class_gate
             if gate is not None and gate.refuses(class_id, period, self.occupancy[key]):
-                return ()
+                return (), frozenset()
             if (
                 lunch is not None and (gate is None or not gate.has_turns(class_id, school_date))
             ) and (
                 continuous_break_minutes((*self.occupancy[key], _local_interval(period)), lunch)
                 < lunch.minimum_minutes
             ):
-                return ()
+                return (), frozenset()
         teacher_key = ("teacher", assignment.teacher_id, school_date)
         if any(
             period.start_utc < row.end_utc and row.start_utc < period.end_utc
             for row in self.busy[teacher_key]
         ):
-            return ()
+            return (), frozenset()
         cap = self.teaching_cap(assignment.teacher_id, period)
         if cap is not None and (
             self._teacher_week_minutes[(assignment.teacher_id, iso_week_of(school_date))]
             + period.duration_minutes
             > cap
         ):
-            return ()
+            return (), frozenset()
         if self.teacher_weeks is not None and self.teacher_weeks.refusing(
             assignment.teacher_id,
             assignment.class_ids,
             school_date,
             period.duration_minutes,
         ):
-            return ()
+            return (), frozenset()
         teacher_day = list(self.teacher_day_buildings[teacher_key])
+        eligible = rooms_for(self.snapshot, assignment, period)
         allowed_rooms = []
-        for room in available_rooms(self.snapshot, assignment, period):
+        for room in available_rooms(self.snapshot, assignment, period, eligible_rooms=eligible):
             if any(
                 period.start_utc < row.end_utc and row.start_utc < period.end_utc
                 for row in self.busy[("room", room, school_date)]
@@ -839,7 +851,10 @@ class _RecoveryPass:
         preferred = self.patterns.get(
             (assignment.assignment_id, school_date.weekday(), period.start_local)
         )
-        return tuple(sorted(allowed_rooms, key=lambda room: (room != preferred, room)))
+        return (
+            tuple(sorted(allowed_rooms, key=lambda room: (room != preferred, room))),
+            eligible,
+        )
 
     def retain(self, assignment: Assignment, period: Period, room: int) -> _Booking:
         identity = assignment.assignment_id
@@ -1181,21 +1196,32 @@ class _RecoveryPass:
         )
 
     def period_options(self, period, served=None):
-        options = [
-            (row, rooms)
-            for row in self.options_by_period[period]
-            if self.remaining[row.assignment_id] > 0
-            and (served is None or not served.isdisjoint(row.class_ids))
-            and self.ready(row.assignment_id, period)
-            and (rooms := self.free_rooms(row, period))
-            and self.admits_class_days(row, period)
-            and self.allows(row, period)
-        ]
+        options = []
+        eligible_by_assignment: dict[int, frozenset[int]] = {}
+        for row in self.options_by_period[period]:
+            if self.remaining[row.assignment_id] <= 0:
+                continue
+            if served is not None and served.isdisjoint(row.class_ids):
+                continue
+            if not self.ready(row.assignment_id, period):
+                continue
+            rooms = self.free_rooms(row, period)
+            if not rooms:
+                continue
+            if not self.admits_class_days(row, period):
+                continue
+            if not self.allows(row, period):
+                continue
+            if self.weights is not None:
+                eligible_by_assignment[row.assignment_id] = self._eligible_rooms_for_option(
+                    row, period
+                )
+            options.append((row, rooms))
         scores = {} if self.weights is not None else None
         if self.weights is None:
             self.sort_unweighted_options(options, period)
         else:
-            options = self.weighted_options(options, period, scores)
+            options = self.weighted_options(options, period, scores, eligible_by_assignment)
         if self.teacher_weeks is not None or pins_at(self.snapshot, period):
             options.sort(key=lambda item: not self.wants(item[0], period))
         options = give_way_to_later_lessons(
@@ -1230,7 +1256,13 @@ class _RecoveryPass:
             ):
                 rooms = ()
             if rooms and self.weights is not None:
-                option = self.weighted_option(assignment, rooms, period, {})
+                option = self.weighted_option(
+                    assignment,
+                    rooms,
+                    period,
+                    {},
+                    eligible_rooms=self._eligible_rooms_for_option(assignment, period),
+                )
                 rooms = option[1][1] if option is not None else ()
             if rooms and not self.would_book(assignment, period, rooms[0]):
                 rooms = ()
@@ -1246,10 +1278,17 @@ class _RecoveryPass:
         self.weekly_history = history
         return bool(booked)
 
-    def weighted_options(self, options, period, scores):
+    def weighted_options(self, options, period, scores, eligible_by_assignment=None):
         weighted = []
         for assignment, rooms in options:
-            option = self.weighted_option(assignment, rooms, period, scores)
+            eligible_rooms = (
+                None
+                if eligible_by_assignment is None
+                else eligible_by_assignment.get(assignment.assignment_id)
+            )
+            option = self.weighted_option(
+                assignment, rooms, period, scores, eligible_rooms=eligible_rooms
+            )
             if option is not None:
                 key, item = option
                 if self.allow_partial:
@@ -1336,7 +1375,7 @@ class _RecoveryPass:
             )
         )
 
-    def weighted_option(self, assignment, rooms, period, scores):
+    def weighted_option(self, assignment, rooms, period, scores, eligible_rooms=None):
         """Keep recovery's value-first room and assignment ordering explicit."""
         identity = assignment.assignment_id
         necessary = self.wants(assignment, period) or self._ledger.is_necessary(
@@ -1376,7 +1415,11 @@ class _RecoveryPass:
         )
         same_room_value = option_value(self.weights, {"class_same_room": -credit})
         preference_value = _preference_value(self.weights, measures)
-        option_rooms = rooms_for(self.snapshot, assignment, period)
+        option_rooms = (
+            rooms_for(self.snapshot, assignment, period)
+            if eligible_rooms is None
+            else eligible_rooms
+        )
         for room in rooms:
             value = _room_value(
                 base_value,

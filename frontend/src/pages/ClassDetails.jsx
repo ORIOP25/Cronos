@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, memo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import {
@@ -130,7 +130,7 @@ const moduleTeacherText = (module) => {
   return module.teacher_name || ''
 }
 
-const ModuleRow = ({ module, isEditing, editValue, onChangeHours, beforeCronosUntil }) => {
+const ModuleRow = memo(function ModuleRow({ module, isEditing, editValue, onChangeHours, beforeCronosUntil }) {
   // Quando editValue é 0, mostramos string vazia para UX limpa
   const rawEditValue = editValue === 0 ? '' : editValue
   const numericValue = editValue || 0
@@ -214,13 +214,30 @@ const ModuleRow = ({ module, isEditing, editValue, onChangeHours, beforeCronosUn
       </CProgress>
     </div>
   )
-}
+})
 
 // ==========================================
 //  SUB-COMPONENT: Card de disciplina com accordion
 // ==========================================
-const SubjectCard = ({ subject, isEditing, editMap, onChangeHours, beforeCronosUntil }) => {
+const subjectCardPropsEqual = (previous, next) => {
+  if (
+    previous.subject !== next.subject
+    || previous.isEditing !== next.isEditing
+    || previous.onChangeHours !== next.onChangeHours
+    || previous.beforeCronosUntil !== next.beforeCronosUntil
+  ) return false
+  if (!next.isEditing) return true
+  return next.subject.modules.every(
+    (module) => previous.editMap?.[module.id] === next.editMap?.[module.id],
+  )
+}
+
+const SubjectCard = memo(function SubjectCard({ subject, isEditing, editMap, onChangeHours, beforeCronosUntil }) {
   const pct = Math.round(subject.overall_percentage)
+  const sortedModules = useMemo(
+    () => [...subject.modules].sort((a, b) => a.order - b.order),
+    [subject.modules],
+  )
 
   return (
     <details className="compact-disclosure" open={isEditing || undefined}>
@@ -251,18 +268,16 @@ const SubjectCard = ({ subject, isEditing, editMap, onChangeHours, beforeCronosU
         </div>
       </summary>
       <div className="compact-disclosure__body">
-        {[...subject.modules]
-          .sort((a, b) => a.order - b.order)
-          .map(mod => (
-            <ModuleRow
-              key={mod.id}
-              module={mod}
-              isEditing={isEditing}
-              editValue={editMap[mod.id] ?? mod.hours_completed}
-              onChangeHours={onChangeHours}
-              beforeCronosUntil={beforeCronosUntil}
-            />
-          ))}
+        {sortedModules.map(mod => (
+          <ModuleRow
+            key={mod.id}
+            module={mod}
+            isEditing={isEditing}
+            editValue={editMap[mod.id] ?? mod.hours_completed}
+            onChangeHours={onChangeHours}
+            beforeCronosUntil={beforeCronosUntil}
+          />
+        ))}
         {subject.modules.length === 0 && (
           <p className="text-muted text-center py-2 mb-0" style={{ fontSize: 'var(--cronos-text-small)' }}>
             Nenhum módulo selecionado para esta turma.
@@ -271,7 +286,7 @@ const SubjectCard = ({ subject, isEditing, editMap, onChangeHours, beforeCronosU
       </div>
     </details>
   )
-}
+}, subjectCardPropsEqual)
 
 // ==========================================
 //  COMPONENT PRINCIPAL: ClassDetails
@@ -519,6 +534,46 @@ const ClassDetails = () => {
     }
   }
 
+  // --- MEMOIZED: Valores derivados para o header e a lista de disciplinas ---
+  const classSize = classData?.size
+  const homeRoom = classData?.home_room
+  const classSubjectsList = classData?.subjects
+  const directorTeacherId = classData?.director_teacher_id
+
+  const sortedSubjects = useMemo(() => (
+    classSubjectsList
+      ? [...classSubjectsList].sort((a, b) => a.name.localeCompare(b.name))
+      : []
+  ), [classSubjectsList])
+
+  const roomChoices = useMemo(() => {
+    const typedSize = Number.parseInt(headerForm.size, 10)
+    return homeRoomChoices(rooms, {
+      classSize: Number.isNaN(typedSize) || typedSize <= 0 ? (classSize ?? 0) : typedSize,
+      currentHomeRoom: homeRoom,
+    })
+  }, [rooms, headerForm.size, classSize, homeRoom])
+
+  const directorOptions = useMemo(() => {
+    const options = teachers
+      .filter((teacher) => teacher.is_active !== false)
+      .sort((left, right) => left.name.localeCompare(right.name))
+    if (directorTeacherId != null && !options.some((teacher) => teacher.id === directorTeacherId)) {
+      const currentDirector = teachers.find((teacher) => teacher.id === directorTeacherId)
+      options.push(currentDirector ?? {
+        id: directorTeacherId,
+        name: `Professor ${directorTeacherId}`,
+      })
+    }
+    return options
+  }, [teachers, directorTeacherId])
+
+  const directorName = useMemo(() => {
+    if (directorTeacherId == null) return null
+    return teachers.find((teacher) => teacher.id === directorTeacherId)?.name
+      ?? `Professor ${directorTeacherId}`
+  }, [teachers, directorTeacherId])
+
   // ==========================================
   //  RENDER: Loading / Error
   // ==========================================
@@ -545,30 +600,7 @@ const ClassDetails = () => {
   }
 
   const yearLabel = `${classData.start_year}/${classData.end_year}`
-  const homeRoom = classData.home_room
   const homeRoomTooSmall = Boolean(homeRoom) && homeRoom.capacity < classData.size
-  const typedSize = Number.parseInt(headerForm.size, 10)
-  const roomChoices = homeRoomChoices(rooms, {
-    classSize: Number.isNaN(typedSize) || typedSize <= 0 ? classData.size : typedSize,
-    currentHomeRoom: homeRoom,
-  })
-  const directorOptions = teachers
-    .filter((teacher) => teacher.is_active !== false)
-    .sort((left, right) => left.name.localeCompare(right.name))
-  if (
-    classData.director_teacher_id != null
-    && !directorOptions.some((teacher) => teacher.id === classData.director_teacher_id)
-  ) {
-    const currentDirector = teachers.find((teacher) => teacher.id === classData.director_teacher_id)
-    directorOptions.push(currentDirector ?? {
-      id: classData.director_teacher_id,
-      name: `Professor ${classData.director_teacher_id}`,
-    })
-  }
-  const directorName = classData.director_teacher_id == null
-    ? null
-    : teachers.find((teacher) => teacher.id === classData.director_teacher_id)?.name
-      ?? `Professor ${classData.director_teacher_id}`
 
   // ==========================================
   //  RENDER: Page
@@ -1036,18 +1068,16 @@ const ClassDetails = () => {
                 </small>
               </div>
               <div className="compact-list">
-              {[...classData.subjects]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map(subject => (
-                  <SubjectCard
-                    key={subject.id}
-                    subject={subject}
-                    isEditing={editingProgress}
-                    editMap={progressEdit}
-                    onChangeHours={handleChangeHours}
-                    beforeCronosUntil={classData.before_cronos_until}
-                  />
-                ))}
+              {sortedSubjects.map(subject => (
+                <SubjectCard
+                  key={subject.id}
+                  subject={subject}
+                  isEditing={editingProgress}
+                  editMap={progressEdit}
+                  onChangeHours={handleChangeHours}
+                  beforeCronosUntil={classData.before_cronos_until}
+                />
+              ))}
               </div>
             </>
           )}

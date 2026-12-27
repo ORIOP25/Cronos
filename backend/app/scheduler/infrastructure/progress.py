@@ -1070,8 +1070,17 @@ async def load_execution_entries_by_assignment(
     if not identifiers:
         return {}
     stored = (
-        await db.scalars(
-            select(CurricularExecution)
+        await db.execute(
+            select(
+                CurricularExecution.id,
+                CurricularExecution.assignment_id,
+                CurricularExecution.origin,
+                CurricularExecution.revision,
+                CurricularExecution.author_membership_id,
+                CurricularExecution.reason,
+                CurricularExecution.recorded_at,
+                CurricularExecution.reversal_of_id,
+            )
             .where(
                 CurricularExecution.organization_id == organization_id,
                 CurricularExecution.assignment_id.in_(identifiers),
@@ -1082,8 +1091,12 @@ async def load_execution_entries_by_assignment(
     credits_by_execution: dict[int, list[CurricularExecutionCredit]] = defaultdict(list)
     if stored:
         credits = (
-            await db.scalars(
-                select(CurricularExecutionCredit)
+            await db.execute(
+                select(
+                    CurricularExecutionCredit.execution_id,
+                    CurricularExecutionCredit.module_id,
+                    CurricularExecutionCredit.delta_minutes,
+                )
                 .where(
                     CurricularExecutionCredit.organization_id == organization_id,
                     CurricularExecutionCredit.execution_id.in_([row.id for row in stored]),
@@ -1145,8 +1158,17 @@ async def load_executed_minutes(
     if requirements is None:
         requirements = await _load_assignment_requirements(db, organization_id, identifiers)
     stored = (
-        await db.scalars(
-            select(CurricularExecution)
+        await db.execute(
+            select(
+                CurricularExecution.id,
+                CurricularExecution.assignment_id,
+                CurricularExecution.origin,
+                CurricularExecution.revision,
+                CurricularExecution.author_membership_id,
+                CurricularExecution.reason,
+                CurricularExecution.recorded_at,
+                CurricularExecution.reversal_of_id,
+            )
             .where(
                 CurricularExecution.organization_id == organization_id,
                 CurricularExecution.assignment_id.in_(identifiers),
@@ -1157,8 +1179,12 @@ async def load_executed_minutes(
     credits_by_execution: dict[int, list[CurricularExecutionCredit]] = defaultdict(list)
     if stored:
         credits = (
-            await db.scalars(
-                select(CurricularExecutionCredit)
+            await db.execute(
+                select(
+                    CurricularExecutionCredit.execution_id,
+                    CurricularExecutionCredit.module_id,
+                    CurricularExecutionCredit.delta_minutes,
+                )
                 .where(
                     CurricularExecutionCredit.organization_id == organization_id,
                     CurricularExecutionCredit.execution_id.in_([row.id for row in stored]),

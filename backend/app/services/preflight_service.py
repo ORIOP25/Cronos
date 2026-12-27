@@ -43,6 +43,8 @@ from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.progression_service import get_progression
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
 from app.services.scheduler_state_service import SchedulerStateService
+from app.services.school_rule_service import active_rules_from_rows
+from app.services.school_rule_service import load_rule_rows as load_school_rule_rows
 from app.services.school_rule_service import preflight_warnings as school_rule_warnings
 
 COURSES_ROUTE = "/courses"
@@ -103,11 +105,9 @@ async def _get_latest_settings_with_dates(
     return first[0], (first[1], first[2], first[3]), buildings
 
 
-async def _get_generation_workload_counts(
-    db: AsyncSession, organization_id: int
-) -> tuple[int, int]:
-    class_subject_count = await db.scalar(
-        sa_select(func.count(models.ClassSubjectLink.id))
+async def _has_generation_allocations(db: AsyncSession, organization_id: int) -> bool:
+    class_subject_id = await db.scalar(
+        sa_select(models.ClassSubjectLink.id)
         .join(models.Class, models.ClassSubjectLink.class_id == models.Class.id)
         .where(
             models.Class.organization_id == organization_id,
@@ -115,9 +115,9 @@ async def _get_generation_workload_counts(
             models.Class.is_archived == False,  # noqa: E712
             models.ClassSubjectLink.grade_level == models.Class.grade_level,
         )
+        .limit(1)
     )
-    count = class_subject_count or 0
-    return count, count
+    return class_subject_id is not None
 
 
 def _module_teacher():
@@ -860,13 +860,11 @@ async def _room_warning_issues(
     today: date | None,
     school_hard_end_date: date | None,
     school_year_id: int | None,
+    active_rules: tuple | None = None,
 ) -> list[schemas.PreflightIssue]:
     """Warnings for computers and room rules; they never create a blocker."""
-    room_rules = [
-        rule
-        for rule in await load_school_rules(db, organization_id)
-        if rule.kind in ROOM_RULE_KINDS
-    ]
+    rules = await load_school_rules(db, organization_id) if active_rules is None else active_rules
+    room_rules = [rule for rule in rules if rule.kind in ROOM_RULE_KINDS]
     computer_subjects = {row.subject_id for row in rows if row.requires_computers}
     if not room_rules and not computer_subjects:
         return []
@@ -1044,6 +1042,7 @@ async def _validate_room_requirements(
     today: date | None = None,
     school_hard_end_date: date | None = None,
     school_year_id: int | None = None,
+    rule_rows: Sequence[models.SchoolRule] | None = None,
 ) -> list[schemas.PreflightIssue]:
     """One structured NO_ELIGIBLE_ROOM diagnosis per active class/subject pair.
 
@@ -1165,6 +1164,7 @@ async def _validate_room_requirements(
                 today=today,
                 school_hard_end_date=school_hard_end_date,
                 school_year_id=school_year_id,
+                active_rules=(None if rule_rows is None else active_rules_from_rows(rule_rows)),
             )
         )
         return issues
@@ -1243,6 +1243,7 @@ async def _validate_room_requirements(
             today=today,
             school_hard_end_date=school_hard_end_date,
             school_year_id=school_year_id,
+            active_rules=None if rule_rows is None else active_rules_from_rows(rule_rows),
         )
     )
     return issues
@@ -1474,11 +1475,9 @@ class PreflightService:
                 )
             )
 
-        class_subject_count, lesson_count = await _get_generation_workload_counts(
-            self.db, organization_id
-        )
-        allocations_ready = (class_subject_count > 0) or (lesson_count > 0)
+        allocations_ready = await _has_generation_allocations(self.db, organization_id)
         assignment_rows: list = []
+        school_rule_rows = await load_school_rule_rows(self.db, organization_id)
         if not allocations_ready:
             issues.append(
                 schemas.PreflightIssue(
@@ -1514,6 +1513,7 @@ class PreflightService:
                         None if org_settings is None else org_settings.school_hard_end_date
                     ),
                     school_year_id=school_year_id,
+                    rule_rows=school_rule_rows,
                 )
             )
 
@@ -1677,7 +1677,7 @@ class PreflightService:
                 )
             )
 
-        issues.extend(await school_rule_warnings(self.db, organization_id))
+        issues.extend(await school_rule_warnings(self.db, organization_id, rows=school_rule_rows))
 
         teacher_ids = await _collect_generation_teacher_ids(self.db, organization_id)
         teacher_blank = await blank_slots_by_resource(

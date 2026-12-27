@@ -10,6 +10,11 @@ const STATIC_OPTS = {
   refetchOnWindowFocus: false,
 }
 
+const SEMI_STATIC_OPTS = {
+  staleTime: 1000 * 60 * 5,
+  refetchOnWindowFocus: false,
+}
+
 export const useRooms = () => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
@@ -91,6 +96,7 @@ export const useTimeslots = ({ onDate, buildingId, enabled = true } = {}) => {
       return apiClient.get('/timeslots/', { params })
     },
     enabled: Boolean(orgId) && isLoaded && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -106,6 +112,7 @@ export const useWeekGridVersions = (weekStart) => {
       })
     },
     enabled: Boolean(orgId) && isLoaded && Boolean(weekStart),
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -224,6 +231,7 @@ export const useClassBuildingDays = (classId, { enabled = true } = {}) => {
     queryKey: orgQueryKey('class-building-days', orgId, classId),
     queryFn: async () => apiClient.get(`/classes/${classId}/building-days/`),
     enabled: Boolean(orgId) && Boolean(classId) && enabled,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -261,11 +269,11 @@ export const useDeleteClassBuildingDay = () => {
 }
 
 export const useCreateRoom = () => useCreateEntity('rooms', ['room-types'])
-export const useUpdateRoom = () => useUpdateEntity('rooms', ['room-types'])
-export const useDeleteRoom = () => useDeleteEntity('rooms', ['room-types'])
+export const useUpdateRoom = () => useUpdateEntity('rooms', ['room-types', 'classes'])
+export const useDeleteRoom = () => useDeleteEntity('rooms', ['room-types', 'classes'])
 export const useCreateRoomType = () => useCreateEntity('room-types', ['rooms', 'subjects'])
-export const useUpdateRoomType = () => useUpdateEntity('room-types', ['rooms', 'subjects'])
-export const useDeleteRoomType = () => useDeleteEntity('room-types', ['rooms', 'subjects'])
+export const useUpdateRoomType = () => useUpdateEntity('room-types', ['rooms', 'subjects', 'classes'])
+export const useDeleteRoomType = () => useDeleteEntity('room-types', ['rooms', 'subjects', 'classes'])
 
 export const useMergeRoomType = () => {
   const apiClient = useApiClient()
@@ -281,6 +289,7 @@ export const useMergeRoomType = () => {
         'room-types',
         'rooms',
         'subjects',
+        'classes',
         'class-subjects',
         'scheduler-current-draft',
       ])
@@ -290,8 +299,8 @@ export const useMergeRoomType = () => {
 }
 
 export const useCreateSubject = () => useCreateEntity('subjects', ['courses', 'room-types'])
-export const useUpdateSubject = () => useUpdateEntity('subjects', ['courses', 'room-types'])
-export const useDeleteSubject = () => useDeleteEntity('subjects', ['courses', 'room-types'])
+export const useUpdateSubject = () => useUpdateEntity('subjects', ['courses', 'room-types', 'classes', 'class-subjects'])
+export const useDeleteSubject = () => useDeleteEntity('subjects', ['courses', 'room-types', 'classes', 'class-subjects'])
 export const useCreateCourse = () => useCreateEntity('courses')
 
 /** One request changes the same block settings in several subjects. */
@@ -335,8 +344,7 @@ export const useCourseDetails = (courseId) => {
       return apiClient.get(`/courses/${courseId}`)
     },
     enabled: Boolean(orgId) && Boolean(courseId),
-    staleTime: 0,
-    refetchOnWindowFocus: true,
+    ...SEMI_STATIC_OPTS,
   })
 }
 
@@ -365,7 +373,7 @@ export const useUpdateCourse = () => {
       return apiClient.patch(`/courses/${courseId}`, data)
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['courses'])
+      void invalidateOrgQueries(queryClient, orgId, ['courses', 'classes'])
     }
   })
 }
@@ -484,8 +492,7 @@ export const useClassDetails = (classId) => {
       return apiClient.get(`/classes/${classId}`)
     },
     enabled: Boolean(orgId) && Boolean(classId),
-    staleTime: 0,
-    refetchOnWindowFocus: true,
+    ...SEMI_STATIC_OPTS,
   })
 }
 

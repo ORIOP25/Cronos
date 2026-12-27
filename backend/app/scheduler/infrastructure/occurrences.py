@@ -84,7 +84,6 @@ from app.scheduler.infrastructure.models import (
 )
 from app.scheduler.infrastructure.operations import (
     LESSON_OCCURRENCE_ORIGIN,
-    SUBSTITUTION_LIKE,
     class_grid_timeslot_ids,
     grid_timeslot_ids,
     lesson_context,
@@ -329,18 +328,21 @@ async def _executions_for_occurrences(
 ) -> tuple[list[CurricularExecution], dict[int, dict[int, int]]]:
     if not occurrence_ids:
         return [], {}
-    conditions = [
-        CurricularExecution.origin.like(SUBSTITUTION_LIKE.format(occurrence_id=occurrence_id))
-        for occurrence_id in occurrence_ids
-    ]
-    executions = (
-        await db.scalars(
-            select(CurricularExecution).where(
-                CurricularExecution.organization_id == organization_id,
-                or_(*conditions),
+    prefixes = tuple(
+        f"substitution:{occurrence_id}:" for occurrence_id in dict.fromkeys(occurrence_ids)
+    )
+    executions = [
+        row
+        for row in (
+            await db.scalars(
+                select(CurricularExecution).where(
+                    CurricularExecution.organization_id == organization_id,
+                    CurricularExecution.origin.like("substitution:%"),
+                )
             )
-        )
-    ).all()
+        ).all()
+        if row.origin.startswith(prefixes)
+    ]
     if not executions:
         return [], {}
     execution_credits = (
@@ -362,7 +364,7 @@ def _substitution_summary(
     credits_by_execution: Mapping[int, Mapping[int, int]],
 ) -> dict[int, dict]:
     """Net substitution credits per occurrence, keyed by the log identity."""
-    net: dict[tuple[int, int], int] = defaultdict(int)
+    net_by_occurrence: dict[int, int] = defaultdict(int)
     teacher_by_occurrence: dict[int, int] = {}
     assignment_by_occurrence: dict[int, int] = {}
     for execution in executions:
@@ -376,14 +378,10 @@ def _substitution_summary(
         execution_total = sum(credits_by_execution.get(execution.id, {}).values())
         if execution_total > 0:
             assignment_by_occurrence[occurrence_id] = execution.assignment_id
-        net[(occurrence_id, execution.assignment_id)] += execution_total
+        net_by_occurrence[occurrence_id] += execution_total
     result: dict[int, dict] = {}
     for occurrence_id, teacher_id in teacher_by_occurrence.items():
-        minutes = sum(
-            value
-            for (_occurrence, _assignment), value in net.items()
-            if _occurrence == occurrence_id
-        )
+        minutes = net_by_occurrence[occurrence_id]
         if minutes <= 0:
             continue
         result[occurrence_id] = {
