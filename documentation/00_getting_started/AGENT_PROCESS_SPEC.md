@@ -33,7 +33,7 @@ Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
 | D05 | Um teste duradouro por critério aprovado e um por erro real. Nenhum teste sai sem prova. Não há meta de quantidade. |
 | D06 | A execução completa do CI passa a semanal. Não há pagamentos extra. Na pior das hipóteses, o responsável torna o repositório público. |
 | D07 | Uma regra de processo só muda à segunda ocorrência do problema. Há uma revisão a cada cinco funcionalidades. |
-| D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes passam a usar uma conta GitHub própria. |
+| D08 | O núcleo protegido só muda com a aprovação do responsável. Os agentes continuam a usar a conta do responsável. |
 | D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
 | D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend-designer/ui-rules.md). |
 
@@ -214,11 +214,11 @@ O estado vive no pull request e no registo, não nesta especificação.
 
 ## Entregas
 
-Cada entrega é uma funcionalidade: um pull request, exceto a E1, que não muda código.
+Cada entrega é uma funcionalidade: um pull request. Na E1, o código muda só no script de entrega.
 
 | ID | Entrega | Depende de | Precisa do responsável |
 | :--- | :--- | :--- | :--- |
-| E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Aprovar a lista do que se apaga; criar a conta dos agentes |
+| E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Aprovar a lista do que se apaga |
 | E2 | **Regras novas.** `AGENTS.md`, nove skills, regras de design, dois perfis, registo e verificação automática | E1 | Ler e aprovar os textos novos |
 | E3 | **CI novo.** As mudanças da tabela CI e a verificação para tornar público | E1 | Confirmar que o limite de gasto está em zero |
 | E4 | **Testes das faltas e substituições.** A lista abaixo | E2 | — |
@@ -232,8 +232,8 @@ Cada entrega é uma funcionalidade: um pull request, exceto a E1, que não muda 
 - O Git não reconhece como entregue um ramo fundido por squash. A prova é o conteúdo, não o aviso do Git.
 - Nada se apaga sem o sim do responsável a essa lista. O stack local `cronos` e os seus dados não se tocam.
 - A proteção de `main` exige os jobs `plan`, `backend`, `frontend`, `e2e-runtime` e `e2e-browser`, sem exceção para administradores.
-- A aprovação obrigatória do núcleo só se liga depois de a conta dos agentes existir. Antes disso, o responsável não conseguiria aprovar mudanças feitas com a sua própria conta.
-- A primeira entrega feita com a conta nova tem de provar que a publicação em produção continua a funcionar.
+- O script de entrega para quando um pull request muda o núcleo protegido. Só continua com o sim do responsável na conversa, que fica escrito no pull request.
+- Esta paragem evita enganos, mas um agente podia contorná-la, porque usa uma conta de administrador. Uma conta própria só volta a ser proposta se isso acontecer ou se entrar outra pessoa no projeto.
 
 ### E4: lista da auditoria
 
@@ -293,7 +293,7 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 | :--- | :--- | :--- | :--- |
 | A01 | Abro uma conversa nova na pasta principal | O agente carrega as regras atuais de `main` | E1 |
 | A02 | Alguém tenta publicar em `main` com um teste vermelho, ou sem pull request | O GitHub recusa | E1 |
-| A03 | Um agente altera o núcleo protegido | O pull request fica bloqueado até eu aprovar | E1 |
+| A03 | Um agente altera o núcleo protegido | A entrega para e o agente mostra-me, em português simples, o que muda. Só continua com o meu sim | E1 |
 | A04 | Peço a lista das cópias antigas | Cada uma diz o que contém e o que se perde. Só saem as que aprovei | E1 |
 | A05 | Leio as regras | Cada regra existe num só sítio e nenhuma contradiz outra | E2 |
 | A06 | Uma skill passa o limite ou aponta para um ficheiro que não existe | A verificação automática falha | E2 |
@@ -308,11 +308,8 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 
 ## O que só o responsável pode fazer
 
-1. **Conta GitHub dos agentes:** criá-la e convidá-la para o repositório com permissão de escrita, nunca de administração.
-2. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. Dizer também em que dia o repositório voltou a privado, para corrigir o contador.
-3. **Limpeza:** aprovar a lista da E1.
-
-Se a conta dos agentes atrasar, as entregas E2 a E5 avançam. Só o critério A03 fica à espera.
+1. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. Dizer também em que dia o repositório voltou a privado, para corrigir o contador.
+2. **Limpeza:** aprovar a lista da E1.
 
 ## Failure Modes
 
