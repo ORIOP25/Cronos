@@ -336,10 +336,10 @@ test('CLI reports UNAVAILABLE only after a second attempt without any answer of 
     writeFileSync(briefPath, '# Slice S2\n', 'utf8')
     const refusal = `process.stdout.write(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'overloaded' } } }) + '\\n'); process.exit(1)`
     const count = `import { appendFileSync, readFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(attempts)}, 'x')\n`
-    const run = (body) => {
+    const run = (body, ...options) => {
       writeFileSync(attempts, '')
       const fakeBin = writeFakeOpencode(temp, count + body)
-      return spawnSync(process.execPath, [SCRIPT_PATH, '--worktree', temp, '--brief', briefPath, '--out', join(temp, 'out'), '--opencode-bin', fakeBin], { encoding: 'utf8' })
+      return spawnSync(process.execPath, [SCRIPT_PATH, '--worktree', temp, '--brief', briefPath, '--out', join(temp, 'out'), '--opencode-bin', fakeBin, ...options], { encoding: 'utf8' })
     }
     const down = run(refusal)
     assert.match(down.stdout, /^UNAVAILABLE \| exit=1 /)
@@ -349,6 +349,9 @@ test('CLI reports UNAVAILABLE only after a second attempt without any answer of 
     assert.match(back.stdout, /^OK \|/)
     const poor = run(`process.stdout.write(JSON.stringify({ type: 'text', part: { text: 'I could not do it' } }) + '\\n'); process.exitCode = 1`)
     assert.match(poor.stdout, /^FAILED \|/)
+    assert.equal(readFileSync(attempts, 'utf8'), 'x')
+    // An attempt that ends by time is not repeated.
+    run('setInterval(() => {}, 1000)', '--timeout-ms', '1500')
     assert.equal(readFileSync(attempts, 'utf8'), 'x')
   } finally {
     rmSync(temp, { recursive: true, force: true })

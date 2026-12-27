@@ -55,12 +55,13 @@ function brokenLinks(root, path) {
 const LOCAL_ONLY = /^\.agents\/ai-orchestration\//
 function missingPaths(root, path) {
   // A path counts alone and inside a command, in a code span or in a code block.
+  // A test name (`file.py::test`) or the punctuation after a path is not part of it.
   const code = [...read(root, path).matchAll(/^```[\s\S]*?^```|`[^`\n]+`/gm)].map(([span]) => span).join('\n')
   const named = [...code.matchAll(/(?<![\w./<>-])(?:backend|frontend|scripts|documentation|\.agents|\.claude|\.github)\/[^`\s"')]*/g)].map(([name]) => name)
   return named.flatMap((name) => {
     const [, before, options, after] = /^(.*)\{(.+)\}(.*)$/.exec(name) ?? [null, name, '', '']
     return options.split(',').map((option) => `${before}${option}${after}`)
-  }).filter((name) => !/[<*]/.test(name) && !LOCAL_ONLY.test(name) && !existsSync(join(root, name.replace(/:\d+$/, ''))))
+  }).filter((name) => !/[<*]/.test(name) && !LOCAL_ONLY.test(name) && !existsSync(join(root, name.replace(/(:.*|[,;.]+)$/, ''))))
     .map((name) => `${path}: ${name} does not exist`)
 }
 
@@ -110,6 +111,11 @@ test('each broken rule is found', () => {
       else writeFileSync(join(copy, path), '')
     }
     assert.deepEqual(ruleProblems(copy), [])
+    const domain = read(copy, '.agents/skills/cronos-domain/SKILL.md')
+    const valid = '`pytest backend/app/main.py::test_x` `backend/app/main.py:app` `cat scripts/test.mjs; ls` `scripts/test.mjs, scripts/ci-budget.mjs`'
+    writeFileSync(join(copy, '.agents/skills/cronos-domain/SKILL.md'), `${domain}\n${valid}\n`)
+    assert.deepEqual(ruleProblems(copy), [])
+    writeFileSync(join(copy, '.agents/skills/cronos-domain/SKILL.md'), domain)
     const long = 'word '.repeat(1001)
     for (const [path, addition, expected] of [
       ['AGENTS.md', long, /AGENTS\.md: \d+ words, the limit is 1000/],
@@ -123,6 +129,9 @@ test('each broken rule is found', () => {
       ['.agents/skills/cronos-domain/SKILL.md', '```\nnode scripts/missing.mjs\n```', /scripts\/missing\.mjs does not exist/],
       ['.agents/skills/cronos-domain/SKILL.md', '[a](../missing.md "title")', /broken link \.\.\/missing\.md/],
       ['.claude/agents/cronos-worker.md', '`scripts/missing.mjs`', /scripts\/missing\.mjs does not exist/],
+      ['AGENTS.md', '[a](MISSING.md)', /AGENTS\.md: broken link MISSING\.md/],
+      ['.agents/README.md', '[a](MISSING.md)', /README\.md: broken link MISSING\.md/],
+      ['.agents/PROCESS_LOG.md', '[a](MISSING.md)', /PROCESS_LOG\.md: broken link MISSING\.md/],
       ['README.md', '[a](MISSING.md)', /broken link MISSING\.md/],
       ['.github/agents/Agent_Cronos.md', '[a](MISSING.md)', /broken link MISSING\.md/],
       ['.claude/skills/cronos-domain/SKILL.md', 'changed', /not equal to its skill/],

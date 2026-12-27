@@ -34,7 +34,7 @@ Use the reserve only when the script prints `UNAVAILABLE`. After `FAILED`, `TIME
 
 ## Steps
 
-1. **Prepare.** Correct a red [complete run](../../../documentation/08_security_quality/TESTING_AND_CI.md#ci-gates) of `main` first. Update a free worktree to `origin/main` ([how](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#work-in-a-worktree)). Keep the plan, progress, decisions, and proofs in `.agents/ai-orchestration/progress.md` of the main folder. After a pause, read it and GitHub.
+1. **Prepare.** Correct a red [complete run](../../../documentation/08_security_quality/TESTING_AND_CI.md#nightly-and-weekly-runs) of `main` first. Update a free worktree to `origin/main` ([how](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#work-in-a-worktree)). Keep the plan, progress, decisions, and proofs in `.agents/ai-orchestration/progress.md` of the main folder. After a pause, read it and GitHub.
 2. **Delegate.** Each piece goes to a new `cronos-worker` with a closed brief: goal, files that it may change, limits, criteria with exact results, proof command, and what the previous piece delivered. Shared files (models, schemas, migrations) go first, alone. One writer per worktree.
 3. **Prove by machine.** Tests, types, format, and build pass before any agent reviews. Use the [proof for the change](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#verification-by-change-type). Start long proofs early, in the background. Never repeat a proof on the same commit.
 4. **Look at each changed screen** on the local stack, at 375, 768, and 1440 pixels, with realistic data.
