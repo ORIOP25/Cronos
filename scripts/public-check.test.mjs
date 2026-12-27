@@ -215,7 +215,7 @@ test('a secret at the level of the workflow is a risk', () => {
 })
 
 // A small real repository in the place of GitHub, and a false `gh`, `docker` and `tar`.
-function publicCheck(t, { runs, args = [], lists = true }) {
+function publicCheck(t, { runs, args = [], lists = true, morePushes = false }) {
   const folder = mkdtempSync(join(tmpdir(), 'cronos-public-check-'))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   t.mock.method(console, 'log', () => {})
@@ -259,8 +259,8 @@ function publicCheck(t, { runs, args = [], lists = true }) {
   const pulls = (fields) => [{ data: { repository: { pullRequests: { nodes: [{ number: 1, ...fields }] } } } }]
   const gh = (rest) => {
     const call = rest.join(' ')
-    if (call.includes('HEAD_REF_FORCE_PUSHED_EVENT')) return pulls({ timelineItems: { totalCount: 1, nodes: [{ beforeCommit: { oid: old } }] } })
-    if (call.includes('reviews(')) return pulls({ reviews: { totalCount: 1, nodes: [{ body: 'Segredo' }] } })
+    if (call.includes('HEAD_REF_FORCE_PUSHED_EVENT')) return pulls({ timelineItems: { totalCount: 250, pageInfo: { hasNextPage: morePushes }, nodes: [{ beforeCommit: { oid: old } }] } })
+    if (call.includes('reviews(')) return pulls({ reviews: { pageInfo: { hasNextPage: false }, nodes: [{ body: 'Segredo' }] } })
     if (call.includes('actions/runs')) return [{ workflow_runs: runs }]
     return []
   }
@@ -313,7 +313,9 @@ test('a run in progress, a cut list of runs or a missing list is not verified', 
   assert.match(running.text, /^Registos do CI: não verificado: há execuções por acabar$/m)
   const cut = await publicCheck(t, { runs: [{ id: 7, status: 'completed' }], args: ['--max-runs', '0'] })
   assert.match(cut.text, /^Registos do CI: não verificado: só 0 de 1 execuções$/m)
+  const long = await publicCheck(t, { runs: [], morePushes: true })
+  assert.match(long.text, /^Ficheiros e histórico: não verificado: um pull request tem mais de 100 entradas$/m)
   const without = await publicCheck(t, { runs: [], lists: false })
   assert.match(without.text, /^Ficheiros e histórico: não verificado: falta a lista de palavras privadas/m)
-  assert.deepEqual([running.code, cut.code, without.code], [2, 2, 2])
+  assert.deepEqual([running.code, cut.code, long.code, without.code], [2, 2, 2, 2])
 })

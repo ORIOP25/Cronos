@@ -532,9 +532,9 @@ const pullRequestsQuery = (fields) => `query($owner: String!, $name: String!, $e
     }
   }
 }`
-const REVIEWS_QUERY = pullRequestsQuery('reviews(first: 100) { totalCount nodes { body } }')
+const REVIEWS_QUERY = pullRequestsQuery('reviews(first: 100) { pageInfo { hasNextPage } nodes { body } }')
 const FORCED_PUSHES_QUERY = pullRequestsQuery(
-  'timelineItems(first: 100, itemTypes: HEAD_REF_FORCE_PUSHED_EVENT) { totalCount nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } }',
+  'timelineItems(first: 100, itemTypes: HEAD_REF_FORCE_PUSHED_EVENT) { pageInfo { hasNextPage } nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } }',
 )
 
 function pullRequestNodes({ root, run, query }) {
@@ -544,8 +544,9 @@ function pullRequestNodes({ root, run, query }) {
   return JSON.parse(answer.stdout).flatMap((page) => page.data.repository.pullRequests.nodes)
 }
 
-function complete({ totalCount, nodes }) {
-  if (totalCount > nodes.length) throw new Error('um pull request tem mais de 100 entradas')
+// `totalCount` of a filtered timeline counts every event, so it says nothing here.
+function complete({ pageInfo, nodes }) {
+  if (pageInfo.hasNextPage) throw new Error('um pull request tem mais de 100 entradas')
   return nodes
 }
 
