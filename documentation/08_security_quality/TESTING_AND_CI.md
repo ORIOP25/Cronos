@@ -125,7 +125,7 @@ There is no aggregate job. The branch protection of `main` requires `plan`, `bac
 | Any change while the last `Nightly` run on `main` is red or missing | Everything. |
 
 Every browser spec belongs to one area, to the smoke journey, or to the nightly-only list (`capacity`, `uiux/qa-regressions`). The planner test fails on a spec that has no owner.
-A new application file needs its area prefix in `scripts/test-plan.mjs` in the same pull request. Without it, the file runs everything.
+A new application file that no area prefix covers runs everything, which is safe. The plan is in the protected core: propose the prefix to the owner instead of adding it to the feature. A new file or browser spec inside a covered folder needs no change.
 Playwright always runs the dependency projects of a selected spec in full. The `provider` project (`members/invitations`) and the `readonly` project (tutorial journeys) depend on the whole `app` chain, so the `membros` and `tutorial` areas take almost as long as a complete browser run.
 
 ### Nightly and weekly runs
@@ -172,7 +172,7 @@ Choose the first kind that can prove the behavior:
 
 A test that mocks the database or the HTTP client to assert internal calls is not accepted.
 A test that waits for a child process, a thread, or a future sets a time limit on that wait.
-Add a new browser spec and a new application file to its area in `scripts/test-plan.mjs`, in the same pull request.
+Put a new browser spec in the folder of its area, so that the plan finds it (see [Test plan](#test-plan)).
 
 ### When the minutes end
 

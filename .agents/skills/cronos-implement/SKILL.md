@@ -30,17 +30,17 @@ One feature is one branch and one pull request, complete: code, tests, guides.
 | Light | DeepSeek, `scripts/delegate-opencode.mjs` | DeepSeek, same script |
 | Light, in reserve | Sonnet | Helium |
 
-Use the reserve only when the script prints `UNAVAILABLE`. After a poor result, correct the brief or take the work over. The next brief tries DeepSeek again. The final report says when the reserve worked.
+Use the reserve only when the script prints `UNAVAILABLE`. After `FAILED`, `TIMEOUT`, or a poor result, correct the brief or take the work over. The next brief tries DeepSeek again. The final report says when the reserve worked.
 
 ## Steps
 
 1. **Prepare.** Update a free worktree to `origin/main` ([how](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#work-in-a-worktree)). Keep the plan, progress, decisions, and proofs in `.agents/ai-orchestration/progress.md` of the main folder. After a pause, read it and GitHub, and continue.
 2. **Delegate.** Each piece goes to a new `cronos-worker` with a closed brief: goal, files that it may change, limits, criteria with exact results, proof command, and what the previous piece delivered. Shared files (`models.py`, `schemas.py`, migrations) go first, alone. One writer per worktree.
-3. **Prove by machine.** Tests, types, format, and build pass before any agent reviews. Use the [proof for the type of change](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#verification-by-change-type). Start long proofs early, in the background. Do not repeat a proof that passed on the same commit.
+3. **Prove by machine.** Tests, types, format, and build pass before any agent reviews. Use the [proof for the change](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#verification-by-change-type). Start long proofs early, in the background. Never repeat a proof on the same commit.
 4. **Look at each changed screen** on the local stack, at 375, 768, and 1440 pixels, with realistic data. Save the pictures.
-5. **Review.** Give a new `cronos-reviewer` the specification, the diff, the proofs, and the pictures, never your reasons. Correct every confirmed fault, with a failing test first. After two rounds, correct what remains yourself.
+5. **Review.** Give a new `cronos-reviewer` the specification, the diff, the proofs, and the pictures, never your reasons. Correct every confirmed fault, with a failing test first. After two rounds, correct the rest yourself, with machine proofs.
 6. **Deliver.** Remove the tests that only helped to write the code. Run [deliver-pr](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#runner-commands) once, in the background. When it stops, correct the cause and run it again.
-7. **Close.** Add one line to the [process log](../../PROCESS_LOG.md). Clean temporary worktrees, branches, and warm stacks. Tell the owner in one line what is in production, and start the next feature in the same turn.
+7. **Close.** Add one line to the [process log](../../PROCESS_LOG.md). Clean temporary worktrees, branches, and stacks. Tell the owner in one line what is in production, and start the next feature.
 
 When the rules change in `main`, read them again from the disk before you continue.
 
@@ -55,12 +55,12 @@ When the rules change in `main`, read them again from the disk before you contin
 - leave the approved scope, or mix in an unrelated correction;
 - change a test without naming the decision that changed;
 - poll, or wait while other work exists;
-- read a whole file or log when a part answers.
+- read a whole file when a part answers.
 
 ## When to stop
 
-- **Ask the owner** only for a product decision that the specification does not cover, or for something irreversible: real data, costs, security, visibility, unsaved work. First do all the work that does not depend on the answer.
+- **Ask the owner** only for a product decision that the specification does not cover, or for something irreversible: real data, costs, security, visibility, unsaved work, the protected core. First do all the work that does not depend on the answer.
 - **GitHub refuses to run the tests:** follow [When the minutes end](../../../documentation/08_security_quality/TESTING_AND_CI.md#when-the-minutes-end).
 - **A piece takes twice the expected time:** change the approach.
 - **A delivery is blocked:** continue with the others, and report it at the end.
-- **Finished** when all the features of the plan are in production. The last message has, in plain Portuguese: what changed, the proof of each criterion, what remains, and what the owner can try.
+- **Finished** when all the features of the plan are in production. The last message says, in plain Portuguese: what changed, the proof of each criterion, what remains, and what the owner can try.
