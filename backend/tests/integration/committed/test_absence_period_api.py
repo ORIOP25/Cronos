@@ -14,6 +14,7 @@ from sqlalchemy import event, func, select
 from app import models, schemas
 from app.config import settings
 from app.core.exceptions import AppError
+from app.scheduler.domain.serialization import payload_digest
 from app.scheduler.infrastructure import absence_period
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
@@ -670,7 +671,12 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
     second_preview = await async_client.post(PREVIEW, json=body, headers=headers)
     assert second_preview.status_code == 200, second_preview.text
     assert first_preview.json() == second_preview.json()
-    fingerprint = first_preview.json()["fingerprint"]
+    preview_payload = first_preview.json()
+    fingerprint = preview_payload["fingerprint"]
+    without_fingerprint = {
+        key: value for key, value in preview_payload.items() if key != "fingerprint"
+    }
+    assert payload_digest(without_fingerprint) == fingerprint
 
     after_preview = (
         await _count(
