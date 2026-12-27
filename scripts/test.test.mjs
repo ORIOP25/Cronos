@@ -584,21 +584,40 @@ test('removes the trace copies of the HTML report and the page that embeds its d
   }
 })
 
-test('redacts sign-in tickets that no variable holds, also from the failure notes', async () => {
+test('redacts sign-in tickets and browser tokens that no variable holds, also from the failure notes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cronos-artifact-test-'))
   try {
     const ticket = ['eyJhbGciOiJSUzI1NiJ9', 'eyJzdCI6InNpZ25faW5fdG9rZW4ifQ', 'c2lnbmF0dXJl_-x'].join('.')
     for (const name of ['error-context.md', 'e2e-all.xml']) {
-      writeFileSync(join(root, name), `goto /sign-in?__clerk_ticket=${ticket}&next=1 failed`)
+      writeFileSync(join(root, name), `goto /sign-in?__clerk_ticket=${ticket}&__clerk_db_jwt=dvb_2abcDEF345&next=1 failed`)
     }
 
     await sanitizeDirectory(root, [])
 
     for (const name of ['error-context.md', 'e2e-all.xml']) {
-      assert.equal(readFileSync(join(root, name), 'utf8'), 'goto /sign-in?__clerk_ticket=[REDACTED]&next=1 failed')
+      assert.equal(readFileSync(join(root, name), 'utf8'), 'goto /sign-in?__clerk_ticket=[REDACTED]&__clerk_db_jwt=[REDACTED]&next=1 failed')
     }
   } finally {
     rmSync(root, { force: true, recursive: true })
+  }
+})
+
+test('the sanitizer CLI leaves nothing to upload when it cannot finish', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'cronos-cli-sanitize-'))
+  try {
+    const good = join(parent, 'report')
+    const broken = join(parent, 'not-a-directory')
+    mkdirSync(good)
+    writeFileSync(join(good, 'picture.png'), 'x')
+    writeFileSync(broken, 'x')
+    const result = spawnSync(process.execPath, [join(ROOT, 'scripts/sanitize-test-artifacts.mjs'), good, broken], {
+      windowsHide: true, encoding: 'utf8',
+    })
+    assert.notEqual(result.status, 0)
+    assert.equal(existsSync(good), false)
+    assert.equal(existsSync(broken), false)
+  } finally {
+    rmSync(parent, { force: true, recursive: true })
   }
 })
 

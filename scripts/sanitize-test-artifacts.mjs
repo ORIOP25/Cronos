@@ -8,8 +8,8 @@ const AUTH_STATE_NAME = /(?:storage[-_]?state|auth[-_]?state|\.auth)/i
 const PLAYWRIGHT_TRACE_NAME = /\.zip$/i
 // The HTML report embeds its own data as a zip that text redaction cannot reach.
 const EMBEDDED_ZIP = 'data:application/zip;base64,'
-// Sign-in and invitation tickets are signed tokens that no variable holds.
-const SIGNED_TOKEN = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+/g
+// Credentials that no variable holds: signed tickets, and the token of a browser in Clerk development.
+const SESSION_TOKEN = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|dvb_\w+/g
 const SECRET_NAME = /(?:SECRET|TOKEN|PASSWORD|KEY|AUTHORIZATION|COOKIE|DATABASE_URL)/i
 
 export function redactSecrets(content, secrets) {
@@ -48,12 +48,19 @@ export async function sanitizeDirectory(directory, secrets) {
       await rm(path, { force: true })
       return
     }
-    const after = redactSecrets(before, secrets).replace(SIGNED_TOKEN, '[REDACTED]')
+    const after = redactSecrets(before, secrets).replace(SESSION_TOKEN, '[REDACTED]')
     if (after !== before) await writeFile(path, after)
   }))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const secrets = configuredSecrets(process.env)
-  await Promise.all(process.argv.slice(2).map((directory) => sanitizeDirectory(directory, secrets)))
+  const directories = process.argv.slice(2)
+  try {
+    await Promise.all(directories.map((directory) => sanitizeDirectory(directory, secrets)))
+  } catch (error) {
+    // CI uploads after a failure too, so a half-clean directory must not survive.
+    await Promise.all(directories.map((directory) => rm(directory, { force: true, recursive: true })))
+    throw error
+  }
 }
