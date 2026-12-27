@@ -21,7 +21,9 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
-**Próxima revisão periódica:** à quinta linha desta tabela. Confirma também que nenhum erro grave apareceu nos sete dias depois da experiência.
+**Decisão do responsável, 27 dez 2026:** o processo novo fica. Falta só confirmar, a 3 de janeiro de 2027, que nenhum erro grave da experiência apareceu.
+
+**Próxima revisão periódica:** à quinta linha desta tabela.
 
 ## Descobertas
 
