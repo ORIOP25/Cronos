@@ -3,10 +3,12 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  checkTools,
+  attempt,
+  emptyResult,
   exitCode,
   findText,
   knownValues,
+  missingTools,
   parseArgs,
   privateWords,
   summary,
@@ -47,10 +49,14 @@ test('knownValues keeps secret values and drops short, test and local ones', () 
     'LOCAL_URL=http://localhost:8000/abcdefghijkl',
     'IP_URL=http://127.0.0.1:8000/abcdefghijkl',
     'CLERK_PUBLISHABLE_KEY=pk_test_abcdefghijkl',
+    `TURNSTILE_SECRET_KEY=1x${'0'.repeat(31)}AA`,
     'API_SECRET=short',
     'NAME=abcdefghijklmno',
   ].join('\n')
-  assert.deepEqual(knownValues(env), [good, quoted, digits, `https://example.com/${'abcdefghijkl'}`])
+  assert.deepEqual(knownValues(env), [
+    { name: 'API_KEY', value: good }, { name: 'PASSWORD', value: quoted }, { name: 'DB_PASSWORD', value: digits },
+    { name: 'PUBLIC_URL', value: `https://example.com/${'abcdefghijkl'}` },
+  ])
 })
 
 test('privateWords trims, drops short lines and removes duplicates ignoring case and accents', () => {
@@ -58,14 +64,14 @@ test('privateWords trims, drops short lines and removes duplicates ignoring case
   assert.deepEqual(words, ['Escola Secundária', 'Árvore Grande'])
 })
 
-test('findText identifies the kind and the index and never returns the text', () => {
+test('findText names the setting or the line of the word, and never returns the text', () => {
   const secret = 'S3cr' + '3tValue12345'
   const found = findText(`segredo ${secret} e escola secundaria`, {
-    values: [secret, 'otherValue12345'],
+    values: [{ name: 'API_KEY', value: secret }, { name: 'OTHER', value: 'otherValue12345' }],
     words: ['Escola Secundária', 'Professor'],
   })
   assert.deepEqual(found, [
-    { kind: 'known secret', index: 0 },
+    { kind: 'known secret API_KEY' },
     { kind: 'private word', index: 0 },
   ])
   const encoded = JSON.stringify(found)
@@ -139,22 +145,25 @@ test('summary gives OK or the number of findings and always the two warnings', (
   assert.equal(exitCode(result), 1)
 })
 
-test('a check that could not run says não verificado and gives exit code 2', () => {
-  const run = () => ({ status: 1, stdout: '', stderr: '' })
-  const tools = checkTools({ run })
-  assert.equal(tools.docker, 'Docker indisponível')
-  assert.equal(tools.gh, 'gh indisponível')
-  const result = {
-    sections: {
-      history: { findings: [], error: tools.docker },
-      ciLogs: { findings: [], error: tools.gh },
-      ciArtifacts: { findings: [], error: tools.gh },
-      pullRequests: { findings: [], error: tools.gh },
-      workflows: { findings: [] },
-    },
-  }
+test('a check without its tool, or that fails, is never OK', async () => {
+  const missing = missingTools({ run: () => ({ status: 1 }) })
+  const result = emptyResult()
+  let ran = 0
+  await attempt(result, ['history'], missing.docker, () => { ran += 1 })
+  await attempt(result, ['ciLogs', 'ciArtifacts'], missing.gh, () => { ran += 1 })
+  assert.equal(ran, 0)
+  await attempt(result, ['pullRequests'], null, () => { throw new Error('gh falhou') })
   const text = summary(result)
   assert.match(text, /^Ficheiros e histórico: não verificado: Docker indisponível$/m)
   assert.match(text, /^Registos do CI: não verificado: gh indisponível$/m)
+  assert.match(text, /^Pull requests e comentários: não verificado: gh falhou$/m)
   assert.equal(exitCode(result), 2)
+})
+
+test('a check with its tool runs, and counts as verified', async () => {
+  const missing = missingTools({ run: () => ({ status: 0 }) })
+  const result = emptyResult()
+  await attempt(result, ['history'], missing.docker, () => result.sections.history.findings.push({ kind: 'x' }))
+  assert.equal(result.sections.history.findings.length, 1)
+  assert.equal(exitCode(result), 1)
 })

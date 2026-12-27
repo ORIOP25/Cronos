@@ -17,6 +17,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_OUT = join(ROOT, '.test-artifacts', 'public-check')
 const GITLEAKS_IMAGE = 'zricethezav/gitleaks:v8.28.0'
 const PARALLEL_DOWNLOADS = 8
+// The list of every run of the repository is larger than the 1 MiB that Node accepts.
+const MAX_OUTPUT = 512 * 1024 * 1024
+// Windows has a tar that reads zip files. The tar of Git Bash does not.
+const WINDOWS_TAR = join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'tar.exe')
 export const DOCKER_UNAVAILABLE = 'Docker indisponível'
 export const GH_UNAVAILABLE = 'gh indisponível'
 
@@ -49,6 +53,8 @@ export function parseArgs(argv) {
   return options
 }
 
+// Cloudflare publishes these keys for tests.
+const TURNSTILE_TEST_KEY = /^[123]x0{10}/
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', 'db', 'redis', 'postgres'])
 
 function isLocalUrl(value) {
@@ -75,15 +81,22 @@ export function knownValues(envText) {
       value = value.slice(1, -1)
     }
     if (value.length < 12) continue
-    if (value.startsWith('pk_test_')) continue
+    if (value.startsWith('pk_test_') || TURNSTILE_TEST_KEY.test(value)) continue
     if (isLocalUrl(value)) continue
-    values.push(value)
+    values.push({ name, value })
   }
   return values
 }
 
 function normalize(text) {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
+const normalizedWords = new Map()
+// The history has millions of lines: each word is normalized once.
+function normalizedWord(word) {
+  if (!normalizedWords.has(word)) normalizedWords.set(word, normalize(word))
+  return normalizedWords.get(word)
 }
 
 export function privateWords(text) {
@@ -102,14 +115,12 @@ export function privateWords(text) {
 
 export function findText(text, { values = [], words = [] } = {}) {
   const findings = []
-  values.forEach((value, index) => {
-    if (value && text.includes(value)) findings.push({ kind: 'known secret', index })
-  })
-  const normalizedText = normalize(text)
+  for (const { name, value } of values) {
+    if (text.includes(value)) findings.push({ kind: `known secret ${name}` })
+  }
+  const normalizedText = words.length ? normalize(text) : ''
   words.forEach((word, index) => {
-    if (word && normalizedText.includes(normalize(word))) {
-      findings.push({ kind: 'private word', index })
-    }
+    if (normalizedText.includes(normalizedWord(word))) findings.push({ kind: 'private word', index })
   })
   return findings
 }
@@ -291,14 +302,15 @@ export function exitCode(result) {
 }
 
 function runSync(command, args, options = {}) {
-  return spawnSync(command, args, { encoding: 'utf8', ...options })
+  return spawnSync(command, args, { encoding: 'utf8', maxBuffer: MAX_OUTPUT, ...options })
 }
 
 function succeeded(result) {
   return Boolean(result) && !result.error && result.status === 0
 }
 
-export function checkTools({ run = runSync } = {}) {
+// The reason why each tool cannot run, or null.
+export function missingTools({ run = runSync } = {}) {
   const ok = (command, args) => {
     try {
       return succeeded(run(command, args, {}))
@@ -312,10 +324,21 @@ export function checkTools({ run = runSync } = {}) {
   }
 }
 
-function emptyResult() {
+export function emptyResult() {
   return {
     sections: Object.fromEntries(SECTION_LABELS.map(([key]) => [key, { findings: [] }])),
     expired: 0,
+  }
+}
+
+// A check without its tool, or that fails, leaves its sections as not verified.
+export async function attempt(result, sections, missingTool, work) {
+  const fail = (reason) => sections.forEach((key) => setError(result, key, reason))
+  if (missingTool) return fail(missingTool)
+  try {
+    await work()
+  } catch (error) {
+    fail(error.message)
   }
 }
 
@@ -434,7 +457,7 @@ function scanSavedFilesKeys({ out, result, run }) {
   const report = gitleaksRun({ mode: 'dir', source: extracted, out, reportName: 'gitleaks-artifacts.json', run })
   const seen = new Set()
   for (const item of report) {
-    const file = String(item.File ?? '').replaceAll('\\', '/')
+    const file = String(item.File ?? '').replaceAll('\\', '/').replace(/^\/?data\//, '')
     const kind = String(item.RuleID || 'known secret')
     const key = `${file}|${kind}|${item.StartLine}`
     if (seen.has(key)) continue
@@ -501,7 +524,7 @@ function extractZip({ zip, folder, run }) {
   mkdirSync(folder, { recursive: true })
   const windows = process.platform === 'win32'
   const result = windows
-    ? run('tar', ['-xf', zip, '-C', folder], {})
+    ? run(WINDOWS_TAR, ['-xf', zip, '-C', folder], {})
     : run('unzip', ['-q', zip, '-d', folder], {})
   if (!succeeded(result)) {
     rmSync(folder, { recursive: true, force: true })
@@ -674,80 +697,24 @@ async function main(argv) {
   const options = parseArgs(argv)
   const out = resolve(options.out)
   mkdirSync(out, { recursive: true })
-  const values = []
-  const seenValues = new Set()
-  for (const file of options.envFiles) {
-    for (const value of knownValues(readFileSync(file, 'utf8'))) {
-      if (seenValues.has(value)) continue
-      seenValues.add(value)
-      values.push(value)
-    }
-  }
+  const values = options.envFiles.flatMap((file) => knownValues(readFileSync(file, 'utf8')))
+    .filter(({ value }, index, all) => all.findIndex((other) => other.value === value) === index)
   const words = options.privateWords ? privateWords(readFileSync(options.privateWords, 'utf8')) : []
   const result = emptyResult()
-  const tools = checkTools()
+  const missing = missingTools()
   const run = runSync
-
-  try {
-    await streamGitHistory({ root: ROOT, values, words, result })
-  } catch (error) {
-    setError(result, 'history', error.message)
-  }
-  if (tools.docker) {
-    try {
-      scanHistoryKeys({ root: ROOT, out, result, run })
-    } catch (error) {
-      setError(result, 'history', error.message)
-    }
-  } else {
-    setError(result, 'history', DOCKER_UNAVAILABLE)
-  }
-
-  if (tools.gh) {
-    try {
-      await collectCi({ root: ROOT, out, options, values, words, result, run })
-    } catch (error) {
-      setError(result, 'ciLogs', error.message)
-      setError(result, 'ciArtifacts', error.message)
-    }
-    try {
-      collectGitHubText({ root: ROOT, values, words, result, run })
-    } catch (error) {
-      setError(result, 'pullRequests', error.message)
-    }
-  } else {
-    setError(result, 'ciLogs', GH_UNAVAILABLE)
-    setError(result, 'ciArtifacts', GH_UNAVAILABLE)
-    setError(result, 'pullRequests', GH_UNAVAILABLE)
-  }
-
-  if (tools.docker) {
-    try {
-      scanSavedFilesKeys({ out, result, run })
-    } catch (error) {
-      setError(result, 'ciLogs', error.message)
-      setError(result, 'ciArtifacts', error.message)
-    }
-  } else {
-    setError(result, 'ciLogs', DOCKER_UNAVAILABLE)
-    setError(result, 'ciArtifacts', DOCKER_UNAVAILABLE)
-  }
-
-  try {
+  const check = (sections, tool, work) => attempt(result, sections, tool, work)
+  await check(['history'], null, () => streamGitHistory({ root: ROOT, values, words, result }))
+  await check(['history'], missing.docker, () => scanHistoryKeys({ root: ROOT, out, result, run }))
+  await check(['ciLogs', 'ciArtifacts'], missing.gh, () => collectCi({ root: ROOT, out, options, values, words, result, run }))
+  await check(['ciLogs', 'ciArtifacts'], missing.docker, () => scanSavedFilesKeys({ out, result, run }))
+  await check(['pullRequests'], missing.gh, () => collectGitHubText({ root: ROOT, values, words, result, run }))
+  await check(['workflows'], null, () => {
     const folder = join(ROOT, '.github', 'workflows')
-    const files = []
-    if (existsSync(folder)) {
-      for (const name of readdirSync(folder).filter((item) => item.endsWith('.yml')).sort()) {
-        const path = `.github/workflows/${name}`
-        files.push({ path, text: readFileSync(join(folder, name), 'utf8') })
-      }
-    }
-    for (const risk of workflowRisks(files)) {
-      result.sections.workflows.findings.push({ section: 'workflows', file: risk.path, kind: risk.kind })
-    }
-  } catch (error) {
-    setError(result, 'workflows', error.message)
-  }
+    const files = readdirSync(folder).filter((name) => /\.ya?ml$/.test(name)).sort()
+      .map((name) => ({ path: `.github/workflows/${name}`, text: readFileSync(join(folder, name), 'utf8') }))
+    for (const risk of workflowRisks(files)) result.sections.workflows.findings.push({ file: risk.path, kind: risk.kind })
+  })
 
   const text = summary(result)
   writeFileSync(join(out, 'resultado.txt'), text)
