@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas
 from app.api import deps
 from app.core.exceptions import AppError
-from app.core.ratelimit import limiter
+from app.core.ratelimit import limiter, school_key
 from app.scheduler.application.contracts import SchedulerTaskDispatcher
 from app.scheduler.infrastructure import queries
 from app.scheduler.infrastructure.jobs import (
@@ -69,7 +69,7 @@ async def get_scheduler_status(
     response_model=schemas.SchedulerV1GenerateResponse,
     status_code=202,
 )
-@limiter.limit("5/minute")
+@limiter.limit("5/minute", key_func=school_key)
 async def generate_schedule(
     request: Request,
     payload: schemas.SchedulerV1GenerateRequest,
