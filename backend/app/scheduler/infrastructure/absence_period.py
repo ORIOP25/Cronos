@@ -92,18 +92,17 @@ def row_state(log) -> str:
     """Operational card state of one class row from its v1 lesson log."""
     if log is None:
         return NEW
+    if log.withdrawn_at is not None:
+        return KEPT_ABSENCE
     if log.status in ("REVOKED", "REJECTED"):
         return NEW
     if log.status == "COMPLETED" and log.counted_automatically and log.decision is None:
         return NEW
-    if (
-        log.status == "OCCURRENCE"
-        or log.withdrawn_at is not None
-        or log.decision in ("GAP", "SUBSTITUTED")
-    ):
-        return KEPT_ABSENCE
+    # A lesson given after a reverted absence still holds the old decision.
     if log.status in ("COMPLETED", "SUBMITTED") or log.decision == "GIVEN":
         return KEPT_GIVEN
+    if log.status == "OCCURRENCE" or log.decision in ("GAP", "SUBSTITUTED"):
+        return KEPT_ABSENCE
     return NEW
 
 
@@ -542,7 +541,8 @@ async def _run_absence_period(
         recommendations, facts = await occurrences_v1.rank_substitutes(
             db, organization_id, item, year, version, school_facts
         )
-        candidates = _candidate_payload(recommendations)
+        # A substitution needs a block of the grid: without one, every choice is refused.
+        candidates = _candidate_payload(recommendations) if item["timeslot_id"] else []
         decision = decide_card(choices.get(card.lesson_id), candidates, payload.without_choice)
         await _apply_card_decision(
             db,

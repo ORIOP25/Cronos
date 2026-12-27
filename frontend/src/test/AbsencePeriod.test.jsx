@@ -105,6 +105,15 @@ function createApi({ previewHandler, saveHandler } = {}) {
   return { client, calls }
 }
 
+function changedError() {
+  return {
+    response: {
+      status: 409,
+      data: { detail: { code: 'absence_period_changed', message: 'A lista mudou.' } },
+    },
+  }
+}
+
 function LocationProbe() {
   const location = useLocation()
   return <output data-testid="location-probe">{location.pathname}{location.search}</output>
@@ -500,29 +509,21 @@ describe('absence period screen', () => {
             ],
           })
         }
-        if (index === 3) {
-          expect(body.choices).toHaveLength(2)
-          return preview({
-            fingerprint: 'fp-new',
-            lessons: [lesson({
-              lesson_id: 1,
-              decision: 'GAP',
-              substitute_teacher_id: null,
-              substitute_subject_id: null,
-            })],
-          })
-        }
-        throw new Error(`Unexpected preview ${index}`)
+        // Somebody else registered lesson 2: the server refuses a choice for it.
+        if (body.choices.some((choice) => choice.lesson_id === 2)) throw changedError()
+        const chosen = body.choices.length === 1
+        return preview({
+          fingerprint: chosen ? 'fp-new' : 'fp-plain',
+          lessons: [
+            chosen
+              ? lesson({ lesson_id: 1, decision: 'GAP', substitute_teacher_id: null, substitute_subject_id: null })
+              : first,
+            { ...second, state: 'KEPT_ABSENCE', decision: null, candidates: [] },
+          ],
+        })
       },
       saveHandler: (_body, index) => {
-        if (index === 0) {
-          throw {
-            response: {
-              status: 409,
-              data: { detail: { code: 'absence_period_changed', message: 'A lista mudou.' } },
-            },
-          }
-        }
+        if (index === 0) throw changedError()
         return { ok: true }
       },
     })
@@ -539,7 +540,7 @@ describe('absence period screen', () => {
     fireEvent.click(saveButton)
 
     expect(await screen.findByText('A lista de aulas mudou. Veja a lista atualizada.')).toBeInTheDocument()
-    await waitFor(() => expect(api.calls.preview).toHaveLength(4))
+    expect(await screen.findByText('Falta já registada')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('combobox', { name: '09:30 a 10:20, 1.º TGPSI' })).not.toBeInTheDocument())
     expect(screen.getByRole('combobox', { name: '08:30 a 09:20, 1.º TGPSI' })).toHaveValue('gap')
     expect(screen.getByText('A lista de aulas mudou. Veja a lista atualizada.')).toBeInTheDocument()
@@ -563,6 +564,16 @@ describe('absence period screen', () => {
       }],
       fingerprint: 'fp-new',
     })
+  })
+
+  it('counts the days that it shows and hides the decision buttons when nothing is left to decide', async () => {
+    const group = lesson({ state: 'GROUP', decision: null, candidates: [] })
+    const api = createApi({ previewHandler: () => preview({ lessons: [group], class_days: 0 }) })
+    renderRegister({ api, url: '/absences?register=1&teacher_id=7&from=2027-03-08&to=2027-03-12' })
+
+    expect(await screen.findByText('1 aula em 1 dia')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aceitar sugestões' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Todas por repor' })).not.toBeInTheDocument()
   })
 
   it('never lets an older answer replace a newer one and shows one loading state while waiting', async () => {

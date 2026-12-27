@@ -189,7 +189,6 @@ function AbsencePeriod() {
   const previewMutateRef = useRef(previewMutation.mutate)
   const seqRef = useRef(0)
   const lastFormKeyRef = useRef('')
-  const skipAutoPreviewRef = useRef(false)
   const staleRetryRef = useRef('')
   const previewBodyRef = useRef(null)
 
@@ -232,7 +231,6 @@ function AbsencePeriod() {
   useEffect(() => {
     if (!previewBodyRef.current) {
       seqRef.current += 1
-      skipAutoPreviewRef.current = false
       const formChanged = lastFormKeyRef.current !== formKey
       if (formChanged) {
         lastFormKeyRef.current = formKey
@@ -246,10 +244,6 @@ function AbsencePeriod() {
         if (previous.status === 'idle' && previous.formKey === formKey) return previous
         return { status: 'idle', formKey, bodyKey: '', data: null, error: null }
       })
-      return undefined
-    }
-    if (skipAutoPreviewRef.current) {
-      skipAutoPreviewRef.current = false
       return undefined
     }
 
@@ -276,49 +270,44 @@ function AbsencePeriod() {
       }))
     }
 
+    const showError = (error) => {
+      if (seqRef.current !== seq) return
+      setPreviewState((previous) => ({
+        status: 'error',
+        formKey,
+        bodyKey,
+        data: previous.formKey === formKey ? previous.data : null,
+        error,
+      }))
+    }
     previewMutateRef.current(body, {
       onSuccess: (data) => {
         if (seqRef.current !== seq) return
         staleRetryRef.current = ''
-        let nextBodyKey = bodyKey
-        const currentManual = manualStateRef.current
-        if (currentManual.formKey === formKey) {
-          const filtered = filterAbsenceChoices(currentManual.choices, data.lessons)
-          if (filtered !== currentManual.choices) {
-            const nextPayload = buildAbsencePeriodPayload({
-              teacherId,
-              dateFrom,
-              dateTo,
-              startTime: normalizedFromTime,
-              endTime: normalizedToTime,
-              withoutChoice,
-              choices: orderAbsenceChoices(filtered),
-            })
-            nextBodyKey = JSON.stringify(nextPayload)
-            skipAutoPreviewRef.current = true
-            manualStateRef.current = { formKey, choices: filtered }
-            setManualState(manualStateRef.current)
-          }
-        }
-        setPreviewState({ status: 'ready', formKey, bodyKey: nextBodyKey, data, error: null })
+        setPreviewState({ status: 'ready', formKey, bodyKey, data, error: null })
       },
       onError: (error) => {
         if (seqRef.current !== seq) return
         if (getApiErrorCode(error) === 'absence_period_changed') {
           setStaleNotice(STALE_MESSAGE)
+          // The server refuses a choice for a lesson that is no longer new:
+          // read the list without choices, and keep those that still apply.
           if (staleRetryRef.current !== bodyKey) {
             staleRetryRef.current = bodyKey
-            setPreviewNonce((value) => value + 1)
+            previewMutateRef.current({ ...body, choices: [] }, {
+              onSuccess: (data) => {
+                if (seqRef.current !== seq) return
+                const choices = filterAbsenceChoices(manualStateRef.current.choices, data.lessons)
+                manualStateRef.current = { formKey, choices }
+                setManualState(manualStateRef.current)
+                setPreviewNonce((value) => value + 1)
+              },
+              onError: showError,
+            })
             return
           }
         }
-        setPreviewState((previous) => ({
-          status: 'error',
-          formKey,
-          bodyKey,
-          data: previous.formKey === formKey ? previous.data : null,
-          error,
-        }))
+        showError(error)
       },
     })
 
@@ -466,7 +455,7 @@ function AbsencePeriod() {
 
   const lessons = displayData?.lessons ?? EMPTY_ARRAY
   const groupedLessons = useMemo(() => groupAbsenceLessonsByDay(lessons), [lessons])
-  const classDays = Number(displayData?.class_days ?? groupedLessons.length)
+  const shownDays = groupedLessons.length
   const substituted = Number(displayData?.substituted ?? 0)
   const gaps = Number(displayData?.gaps ?? 0)
   const pending = Number(displayData?.pending ?? 0)
@@ -481,7 +470,7 @@ function AbsencePeriod() {
   const showSkeleton = Boolean(previewBody) && !displayData && !(sameBody && previewState.status === 'error')
   const showEmpty = Boolean(displayData) && lessons.length === 0
   const showBar = Boolean(displayData) && lessons.length > 0 && newCount > 0
-  const loadingLabel = `${lessons.length} ${lessons.length === 1 ? 'aula' : 'aulas'} em ${classDays} ${classDays === 1 ? 'dia' : 'dias'}`
+  const loadingLabel = `${lessons.length} ${lessons.length === 1 ? 'aula' : 'aulas'} em ${shownDays} ${shownDays === 1 ? 'dia' : 'dias'}`
 
   return (
     <div className="absence-period">
@@ -608,7 +597,7 @@ function AbsencePeriod() {
         <>
           <div className="absence-period__summary">
             <p className="absence-period__count">{loadingLabel}</p>
-            <CButtonGroup role="group" aria-label="Decisão para as aulas sem escolha">
+            {newCount > 0 && <CButtonGroup role="group" aria-label="Decisão para as aulas sem escolha">
               <CButton
                 type="button"
                 color="secondary"
@@ -629,7 +618,7 @@ function AbsencePeriod() {
               >
                 Todas por repor
               </CButton>
-            </CButtonGroup>
+            </CButtonGroup>}
           </div>
 
           <div className="absence-period__days">
@@ -644,7 +633,7 @@ function AbsencePeriod() {
                 </h2>
                 {group.lessons.map((lesson) => (
                   <AbsenceLessonRow
-                    key={lesson.lesson_id}
+                    key={`${lesson.state}-${lesson.lesson_id}`}
                     lesson={lesson}
                     manualChoice={activeChoices[String(lesson.lesson_id)]}
                     onSelect={handleLessonSelect}

@@ -106,7 +106,9 @@ export function orderAbsenceChoices(choicesByLesson = {}) {
 }
 
 export function filterAbsenceChoices(choicesByLesson, lessons = []) {
-  const existing = new Set((lessons ?? []).map((lesson) => String(lesson.lesson_id)))
+  const existing = new Set((lessons ?? [])
+    .filter((lesson) => lesson.state === 'NEW')
+    .map((lesson) => String(lesson.lesson_id)))
   const entries = Object.entries(choicesByLesson ?? {})
   if (entries.every(([lessonId]) => existing.has(lessonId))) return choicesByLesson
   return Object.fromEntries(entries.filter(([lessonId]) => existing.has(lessonId)))

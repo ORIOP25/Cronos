@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
-from joint_lesson_support import add_joint_lesson, seed_joint_pair
+from joint_lesson_support import add_joint_lesson, add_joint_subject, seed_joint_pair
 from pydantic import ValidationError
 from sqlalchemy import event, func, select
 
@@ -405,6 +405,81 @@ async def test_f5_r03_joint_lesson_absence_is_one_card_and_both_classes_match(
     assert {row.lesson_id for row in logs} == {lesson_a.id, lesson_b.id}
     assert {row.decision for row in logs} == {"GAP"}
     assert {row.status for row in logs} == {"OCCURRENCE"}
+
+
+async def test_a_joint_lesson_takes_one_substitute_for_both_classes(
+    async_client: AsyncClient, db_session
+):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="absence_joint_sub", clerk_org_id="absence_joint_sub_org"
+    )
+    seed.year.timezone = "UTC"
+    version = await add_version(db_session, seed, status="ACTIVE")
+    await add_joint_lesson(
+        db_session,
+        seed,
+        assignment_b,
+        version,
+        stable_key="absence-joint-sub",
+        school_date=JOINT_DATE,
+        start=_at(JOINT_DATE, 10),
+        minutes=60,
+    )
+    await _timeslot(db_session, seed, JOINT_DATE, 10)
+    subject, teacher, _module, _assignments = await add_joint_subject(
+        db_session, seed, class_b, name="Inglês"
+    )
+    await db_session.commit()
+    headers = _headers("absence_joint_sub")
+    body = _body(seed, date_from=JOINT_DATE, date_to=JOINT_DATE)
+
+    preview = await async_client.post(PREVIEW, json=body, headers=headers)
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    card = data["lessons"][0]
+    assert (data["substituted"], card["substitute_teacher_id"], card["substitute_subject_id"]) == (
+        1,
+        teacher.id,
+        subject.id,
+    )
+    record = await async_client.post(
+        RECORD, json={**body, "fingerprint": data["fingerprint"]}, headers=headers
+    )
+    assert record.status_code == 200, record.text
+
+    blocks = (
+        await db_session.scalars(
+            select(models.OperationalScheduleBlock).where(
+                models.OperationalScheduleBlock.organization_id == seed.organization.id
+            )
+        )
+    ).all()
+    assert {(row.class_id, row.teacher_id, row.subject_id) for row in blocks} == {
+        (seed.class_.id, teacher.id, subject.id),
+        (class_b.id, teacher.id, subject.id),
+    }
+    logs = await _log_rows(db_session, seed.organization.id)
+    assert [row.decision for row in logs] == ["SUBSTITUTED", "SUBSTITUTED"]
+
+
+async def test_a_lesson_outside_the_grid_has_no_substitute_and_keeps_the_period(
+    async_client: AsyncClient, db_session
+):
+    seed = await _school(db_session, "off_grid")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    await _lesson(db_session, seed, version, key="off-grid", day=MONDAY, hour=10)
+    await _timeslot(db_session, seed, MONDAY, 11)
+    await _add_substitute(db_session, seed, name="Livre")
+    await db_session.commit()
+
+    preview = await async_client.post(
+        PREVIEW,
+        json=_body(seed, date_from=MONDAY, date_to=MONDAY),
+        headers=_headers("absence_off_grid"),
+    )
+    assert preview.status_code == 200, preview.text
+    card = preview.json()["lessons"][0]
+    assert (card["state"], card["decision"], card["candidates"]) == ("NEW", "GAP", [])
 
 
 async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
@@ -1165,7 +1240,19 @@ async def test_card_states_come_from_the_existing_logs_before_recording(
             {},
             "KEPT_GIVEN",
         ),
+        (
+            "withdrawn_then_reverted",
+            {"status": "REVOKED", "revoked_at": _at(MONDAY, 9), "withdrawn_at": _at(MONDAY, 9)},
+            {},
+            "KEPT_ABSENCE",
+        ),
         ("submitted", {"status": "SUBMITTED"}, {}, "KEPT_GIVEN"),
+        (
+            "gap_reverted_then_given",
+            {"status": "COMPLETED", "decision": "GAP", "decided_at": _at(MONDAY, 9)},
+            {},
+            "KEPT_GIVEN",
+        ),
         (
             "given",
             {"status": "COMPLETED", "decision": "GIVEN", "decided_at": _at(MONDAY, 9)},
