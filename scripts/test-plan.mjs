@@ -5,14 +5,14 @@ import { fileURLToPath } from 'node:url'
 
 // Which CI jobs and browser journeys a change needs. The rule is safe by
 // default: a path that no rule below knows (a shared file, CI, scripts,
-// Docker, dependencies, migrations) runs everything. The nightly run on
+// Docker, dependencies, migrations) runs everything. The weekly run on
 // `main` runs everything anyway, so a selection only moves a test in time.
 
 const FRONTEND_DIR = fileURLToPath(new URL('../frontend/', import.meta.url))
 
 // Auto-discover specs inside single-owner directories so adding a new spec there
 // does not require editing this shared file (which triggers a full CI run).
-// Uses readdirSync (not fs.globSync) so CI's `plan` job works on any Node version
+// Uses readdirSync (not fs.globSync) so the plan step of CI works on any Node version
 // without `actions/setup-node` and fails fast if a directory is renamed.
 export const specsIn = (dir) => readdirSync(join(FRONTEND_DIR, dir), { withFileTypes: true })
   .filter((entry) => entry.isFile() && entry.name.endsWith('.spec.js'))
@@ -20,8 +20,8 @@ export const specsIn = (dir) => readdirSync(join(FRONTEND_DIR, dir), { withFileT
   .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
 export const SMOKE_SPEC = 'e2e/smoke/real-stack.spec.js'
-// Cross-area and load journeys: the nightly run owns them.
-export const NIGHTLY_ONLY_SPECS = ['e2e/capacity/capacity.spec.js', 'e2e/uiux/qa-regressions.spec.js']
+// Cross-area and load journeys: the weekly run owns them.
+export const WEEKLY_ONLY_SPECS = ['e2e/capacity/capacity.spec.js', 'e2e/uiux/qa-regressions.spec.js']
 
 const LOCAL_TOOLS = ['scripts/delegate-opencode.mjs', 'scripts/deliver-pr.mjs']
 const FRONTEND = 'frontend/src/'
@@ -179,7 +179,7 @@ const RULES = [
     specs: () => area.specs,
   })),
   // Shared styles change how pages look, not what they do: the smoke journey
-  // opens every admin and teacher route, and the nightly run covers the rest.
+  // opens every admin and teacher route, and the weekly run covers the rest.
   {
     label: 'estilos partilhados',
     matches: (path) => path.startsWith(`${FRONTEND}styles/`) || path === `${FRONTEND}index.css`,
@@ -212,8 +212,8 @@ function full(reason) {
   return { ...FULL_PLAN, reason: `tudo: ${reason}` }
 }
 
-export function planFor({ changedPaths, nightlyGreen = true }) {
-  if (!nightlyGreen) return full('a última execução noturna em main falhou')
+export function planFor({ changedPaths, weeklyGreen = true }) {
+  if (!weeklyGreen) return full('a última execução semanal em main falhou')
   if (!changedPaths.length) return full('não foi possível ler os ficheiros alterados')
   const jobs = new Set()
   const specs = new Set()
@@ -255,7 +255,7 @@ function parseFlags(argv) {
   return flags
 }
 
-// CI: `--base <sha> --head <sha> --nightly-green true|false` compares two
+// CI: `--base <sha> --head <sha> --weekly-green true|false` compares two
 // commits of a shallow checkout. Locally, `--base origin/main` alone also
 // counts uncommitted and untracked files since the branch point. A missing
 // base or an unreadable diff gives the complete plan.
@@ -269,7 +269,7 @@ function main(argv) {
   } catch (error) {
     console.error(`::warning::diff unavailable: ${error.message}`)
   }
-  const plan = planFor({ changedPaths, nightlyGreen: flags['nightly-green'] !== 'false' })
+  const plan = planFor({ changedPaths, weeklyGreen: flags['weekly-green'] !== 'false' })
   const specs = plan.browserSpecs === 'all' ? 'all' : plan.browserSpecs.join(' ')
   const lines = [
     `backend=${plan.backend}`, `frontend=${plan.frontend}`, `runtime=${plan.runtime}`,

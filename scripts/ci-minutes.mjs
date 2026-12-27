@@ -49,7 +49,7 @@ export function shouldThrottle({ projected, isPrivate }) {
 }
 
 // Workflow names come from the API. The report only prints these fixed labels.
-const WORKFLOWS = ['CI', 'Deploy check', 'Nightly']
+const WORKFLOWS = ['CI', 'Deploy check', 'Weekly', 'Nightly']
 export function workflowLabel({ name, path }) {
   if (path?.startsWith('dynamic/dependabot/')) return 'Dependabot'
   return WORKFLOWS.find((known) => known === name) ?? 'Outro'

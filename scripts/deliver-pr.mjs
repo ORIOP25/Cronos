@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 // It never decides for the coordinator: review findings, broad proofs, rebases,
 // CI reruns and the judgement of a Sonar failure happen outside.
 
-const REQUIRED_JOBS = ['backend', 'frontend', 'e2e-runtime', 'e2e-browser']
+const PLANNED_JOBS = ['backend', 'e2e-runtime', 'e2e-browser']
 const API = 'repos/{owner}/{repo}' // `gh` fills both from the repository of the worktree.
 const MINUTE = 60_000
 const POLL_MS = 30_000
@@ -62,16 +62,16 @@ export function parseArgs(argv) {
   return parsed
 }
 
-// Four skipped jobs are green only when `plan` succeeded: a draft pull request
-// or a cancelled plan skips them all without any proof. Returns why a completed
+// Skipped jobs are green only when `frontend` succeeded: its plan step skips
+// them. A draft pull request skips them all without any proof. Returns why a completed
 // run proves too little, or null when it is green.
 export function missingProof(run, jobs) {
   // The workflow skips `e2e-browser` for Dependabot, whatever the plan says.
   if (run.actor?.login === 'dependabot[bot]') return 'Dependabot runs have no browser proof'
   const conclusionOf = (name) => jobs.find((job) => job.name === name)?.conclusion ?? 'missing'
   const unproven = [
-    ...(conclusionOf('plan') === 'success' ? [] : ['plan']),
-    ...REQUIRED_JOBS.filter((name) => !['success', 'skipped'].includes(conclusionOf(name))),
+    ...(conclusionOf('frontend') === 'success' ? [] : ['frontend']),
+    ...PLANNED_JOBS.filter((name) => !['success', 'skipped'].includes(conclusionOf(name))),
   ]
   if (unproven.length) return unproven.map((name) => `${name}: ${conclusionOf(name)}`).join(', ')
   return run.conclusion === 'success' ? null : `CI run ${run.conclusion}`
@@ -137,6 +137,12 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar, 
 
   const printFailedJobs = async (jobs) => {
     for (const job of jobs.filter((item) => item.conclusion === 'failure')) {
+      // GitHub refuses to start a job without included minutes or after a failed payment.
+      if (job.steps?.length === 0) {
+        const notes = await api(`check-runs/${job.id}/annotations`)
+        log(`--- ${job.name}: GitHub did not start this job. ${notes.map((note) => note.message).join(' ')}`)
+        continue
+      }
       const text = await gh('run', 'view', '--job', String(job.id), '--log-failed').catch((error) => error.message)
       log(`--- ${job.name} (last ${FAILED_LOG_LINES} lines)\n${text.trimEnd().split(/\r?\n/).slice(-FAILED_LOG_LINES).join('\n')}`)
     }

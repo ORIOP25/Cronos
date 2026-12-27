@@ -5,7 +5,7 @@ import { BUDGETS, budgetFailure } from './ci-budget.mjs'
 test('a job over its budget fails with the real and allowed minutes', () => {
   assert.equal(
     budgetFailure({ job: 'e2e-browser', elapsedSeconds: 432, budgets: { 'e2e-browser': 6 } }),
-    'Orçamento de e2e-browser: 7,2 min de 6 min. Acelere o passo mais lento ou mova o teste para a execução noturna; nunca suba o orçamento.',
+    'Orçamento de e2e-browser: 7,2 min de 6 min. Acelere o passo mais lento ou mova o teste para a execução semanal; nunca suba o orçamento.',
   )
 })
 
