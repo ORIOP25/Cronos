@@ -46,8 +46,8 @@ def _generate_in_child(class_count: int):
         allow_partial=True,
         time_limit_seconds=float(settings.SCHEDULER_V1_JOB_TIMEOUT_SECONDS),
     )
-    # The quality metrics hold a mappingproxy, which does not pickle; the proof does not read them.
-    return monotonic() - started, replace(result, quality=None)
+    # Both fields hold a mappingproxy, which does not pickle; the proof does not read them.
+    return monotonic() - started, replace(result, quality=None, explanation=None)
 
 
 def _class_minutes(shape: PilotShape) -> dict[int, int]:
