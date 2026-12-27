@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 // Takes one finished branch to production: push, pull request, CI, squash merge
-// and Deploy check. `main` has no branch protection, so this script is the gate:
-// everything that is not proven green stops it. Run it again after a fix.
+// and Deploy check. Everything that is not proven green stops it. GitHub also
+// refuses a red or direct push to `main` (branch protection). Run it again after a fix.
 //
 // It never decides for the coordinator: review findings, broad proofs, rebases,
 // CI reruns and the judgement of a Sonar failure happen outside.
@@ -21,9 +21,28 @@ const DEPLOY_DEADLINE_MS = 35 * MINUTE
 const COMMAND_TIMEOUT_MS = 5 * MINUTE
 const FAILED_LOG_LINES = 40
 
+// The protected core changes only with the owner's approval in the conversation.
+// `--owner-approval "<what the owner said>"` records it in the pull request.
+export const PROTECTED_CORE = [
+  'AGENTS.md', '.github/', 'documentation/00_getting_started/AGENT_PROCESS_SPEC.md',
+  '.agents/skills/cronos-specify/', '.agents/skills/cronos-implement/', '.agents/skills/cronos-review/',
+  '.agents/skills/cronos-planning/', '.agents/skills/cronos-plan-execution/',
+  'scripts/deliver-pr.mjs', 'scripts/test-plan.mjs', 'scripts/ci-budget.mjs',
+]
+// These files also hold ordinary settings, so only their limits are protected.
+const LIMIT_FILES = ['backend/pyproject.toml', 'backend/tests/critical_selection.py', 'frontend/vitest.config.js', 'scripts/test.mjs']
+const LIMIT_LINE = /^[+-](?![+-]{2} ).*(fail_?under|coverage_min|\.py["'], *\d|(statements|branches|functions|lines): *\d)/i
+
+export function protectedChanges(paths, limitDiff) {
+  return [
+    ...paths.filter((path) => PROTECTED_CORE.some((prefix) => path.startsWith(prefix))),
+    ...limitDiff.split(/\r?\n/).filter((line) => LIMIT_LINE.test(line)),
+  ]
+}
+
 export function parseArgs(argv) {
-  const parsed = { worktree: null, branch: null, title: null, bodyFile: null, acceptSonar: false }
-  const options = { '--worktree': 'worktree', '--branch': 'branch', '--title': 'title', '--body-file': 'bodyFile' }
+  const parsed = { worktree: null, branch: null, title: null, bodyFile: null, acceptSonar: false, ownerApproval: null }
+  const options = { '--worktree': 'worktree', '--branch': 'branch', '--title': 'title', '--body-file': 'bodyFile', '--owner-approval': 'ownerApproval' }
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
     if (flag === '--accept-sonar') {
@@ -64,7 +83,7 @@ export function judgeSonar(checkRuns, accepted) {
   return { blocks: result === 'failure' && !accepted, result }
 }
 
-export async function deliver({ worktree, branch, title, bodyFile, acceptSonar }, { run, log, now, sleep }) {
+export async function deliver({ worktree, branch, title, bodyFile, acceptSonar, ownerApproval }, { run, log, now, sleep }) {
   const git = (...args) => run('git', args, { cwd: worktree })
   const gh = (...args) => run('gh', args, { cwd: worktree })
   const api = async (path) => JSON.parse(await gh('api', `${API}/${path}`))
@@ -121,7 +140,31 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar }
     }
   }
 
+  const requireOwnerApproval = async (head) => {
+    const paths = (await git('diff', '--no-renames', '--name-only', `origin/main...${head}`)).split(/\r?\n/).filter(Boolean)
+    const limits = await git('diff', '--unified=0', `origin/main...${head}`, '--', ...LIMIT_FILES)
+    const changes = protectedChanges(paths, limits)
+    if (changes.length && !ownerApproval?.trim()) {
+      throw new Error(`this branch changes the protected core. Show the owner in plain Portuguese what changes, and run again with --owner-approval "<their words>" only after a yes:\n${changes.join('\n')}`)
+    }
+    return changes
+  }
+
+  // New conversations start in the main folder, so it follows every merge.
+  const updateMainFolder = async () => {
+    try {
+      const [first] = (await git('worktree', 'list', '--porcelain')).split(/\r?\n\r?\n/)
+      const folder = /^worktree (.+)$/m.exec(first)[1]
+      if (!/^branch refs\/heads\/main$/m.test(first)) return log(`${folder} is not on main: new conversations read old rules`)
+      await git('fetch', 'origin', 'main')
+      await run('git', ['merge', '--ff-only', 'origin/main'], { cwd: folder })
+    } catch (error) {
+      log(`the main folder was not updated: ${error.message}`)
+    }
+  }
+
   const confirmDeployment = async (pullRequest) => {
+    await updateMainFolder()
     const sha = pullRequest.mergeCommit.oid
     const { latest, jobs } = await waitForRun({
       workflow: 'deploy-check.yml', query: `head_sha=${sha}`, label: 'Deploy check', deadlineMs: DEPLOY_DEADLINE_MS,
@@ -148,11 +191,16 @@ export async function deliver({ worktree, branch, title, bodyFile, acceptSonar }
   if (!pullRequest && (!title || !bodyFile)) throw new Error('a new pull request needs --title and --body-file')
 
   await requireCurrentMain(head)
+  const approvedChanges = await requireOwnerApproval(head)
   await git('push', '-u', 'origin', `${head}:refs/heads/${branch}`)
   if (!pullRequest) {
     await gh('pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body-file', bodyFile)
     pullRequest = await findPullRequest(head)
     if (!pullRequest) throw new Error('GitHub does not list the new pull request yet: run again')
+  }
+  if (approvedChanges.length) {
+    await gh('pr', 'comment', String(pullRequest.number), '--body',
+      `Núcleo protegido alterado em ${head.slice(0, 8)} com a aprovação do responsável: ${ownerApproval}\n\n${approvedChanges.map((change) => `- \`${change}\``).join('\n')}`)
   }
   log(`pull request ${pullRequest.number}: waiting for CI of ${head.slice(0, 8)}`)
 

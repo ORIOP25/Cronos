@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { deliver, judgeSonar, missingProof, parseArgs } from './deliver-pr.mjs'
+import { deliver, judgeSonar, missingProof, parseArgs, protectedChanges } from './deliver-pr.mjs'
 
 const HEAD = 'a'.repeat(40)
 const MERGE = 'b'.repeat(40)
@@ -13,8 +13,8 @@ const jobsWith = (overrides = {}) => Object.entries({
 
 test('parseArgs requires the worktree and the branch, and accepts the pull request text and the Sonar judgement', () => {
   assert.deepEqual(
-    parseArgs(['--worktree', 'C:/wt', '--branch', 'feat/x', '--title', 'feat: x', '--body-file', 'C:/b.md', '--accept-sonar']),
-    { worktree: 'C:/wt', branch: 'feat/x', title: 'feat: x', bodyFile: 'C:/b.md', acceptSonar: true },
+    parseArgs(['--worktree', 'C:/wt', '--branch', 'feat/x', '--title', 'feat: x', '--body-file', 'C:/b.md', '--accept-sonar', '--owner-approval', 'D13']),
+    { worktree: 'C:/wt', branch: 'feat/x', title: 'feat: x', bodyFile: 'C:/b.md', acceptSonar: true, ownerApproval: 'D13' },
   )
   assert.throws(() => parseArgs(['--branch', 'feat/x']), /--worktree/)
   assert.throws(() => parseArgs(['--worktree', 'C:/wt']), /--branch/)
@@ -62,11 +62,16 @@ function scenario(overrides = {}, args = {}) {
     'git rev-parse HEAD': HEAD,
     'git fetch origin main': '',
     [ANCESTOR]: '',
+    'git diff --no-renames --name-only': 'backend/app/main.py',
+    'git diff --unified=0': '',
+    'git worktree list': 'worktree C:/main\nHEAD abc\nbranch refs/heads/main\n\nworktree C:/wt\n',
+    'git merge --ff-only origin/main': '',
     'git push': '',
     'gh pr list': [PR],
     'gh pr create': '',
     'gh pr view': [{ ...PR, state: 'MERGED', mergeCommit: { oid: MERGE } }],
     'gh pr merge': '',
+    'gh pr comment': '',
     [CI_RUNS]: [{ workflow_runs: [GREEN_RUN] }],
     'gh api repos/{owner}/{repo}/actions/runs/1/jobs': [{ jobs: jobsWith() }],
     [CHECK_RUNS]: [{ check_runs: [] }],
@@ -78,9 +83,11 @@ function scenario(overrides = {}, args = {}) {
   const calls = []
   const lines = []
   let clock = 0
-  const run = async (command, commandArgs) => {
+  const folders = {}
+  const run = async (command, commandArgs, { cwd }) => {
     const line = [command, ...commandArgs].join(' ')
     calls.push(line)
+    folders[line] = cwd
     const key = Object.keys(answers).filter((prefix) => line.startsWith(prefix)).sort((a, b) => b.length - a.length)[0]
     if (!key) throw new Error(`unexpected command: ${line}`)
     let answer = answers[key]
@@ -90,10 +97,10 @@ function scenario(overrides = {}, args = {}) {
     return typeof answer === 'string' ? answer : JSON.stringify(answer)
   }
   const promise = deliver(
-    { worktree: 'C:/wt', branch: 'feat/x', title: 'feat: x', bodyFile: 'C:/b.md', acceptSonar: false, ...args },
+    { worktree: 'C:/wt', branch: 'feat/x', title: 'feat: x', bodyFile: 'C:/b.md', acceptSonar: false, ownerApproval: null, ...args },
     { run, log: (line) => lines.push(line), now: () => clock, sleep: async (ms) => { clock += ms } },
   )
-  return { promise, calls, lines }
+  return { promise, calls, lines, folders }
 }
 
 const merged = (calls) => calls.some((line) => line.startsWith('gh pr merge'))
@@ -193,4 +200,53 @@ test('deliver never reports an unproven deployment as a success', async () => {
     'gh api repos/{owner}/{repo}/actions/runs/2/jobs': [{ jobs: [{ id: 9, name: 'production', conclusion: 'failure' }] }],
   })
   await assert.rejects(failed.promise, /merged.*Deploy check.*failure/)
+})
+
+test('protectedChanges names the protected files and every changed test limit', () => {
+  const paths = [
+    'AGENTS.md', '.agents/skills/cronos-implement/SKILL.md', '.github/workflows/ci.yml', 'scripts/ci-budget.mjs',
+    '.agents/skills/cronos-backend/SKILL.md', 'scripts/test.mjs', 'backend/app/main.py',
+  ]
+  const limits = [
+    '--- a/backend/pyproject.toml', '+++ b/backend/pyproject.toml', '-fail_under = 70', '+fail_under = 60',
+    '-CRITICAL_COVERAGE_MIN = 80', '+    ("app/scheduler/domain/room_eligibility.py", 10),', '+    "app/new.py",',
+    '+++ b/frontend/vitest.config.js', "+  'src/new.js',", '+      statements: 10,',
+  ].join('\n')
+  assert.deepEqual(protectedChanges(paths, limits), [
+    'AGENTS.md', '.agents/skills/cronos-implement/SKILL.md', '.github/workflows/ci.yml', 'scripts/ci-budget.mjs',
+    '-fail_under = 70', '+fail_under = 60',
+    '-CRITICAL_COVERAGE_MIN = 80', '+    ("app/scheduler/domain/room_eligibility.py", 10),', '+      statements: 10,',
+  ])
+  assert.deepEqual(protectedChanges(['backend/app/main.py'], ''), [])
+})
+
+test('deliver stops on the protected core until the owner agrees, and writes the approval in the pull request', async () => {
+  const core = { 'git diff --no-renames --name-only': 'AGENTS.md\nbackend/app/main.py' }
+  const stopped = scenario(core)
+  await assert.rejects(stopped.promise, /--owner-approval[\s\S]*AGENTS\.md/)
+  assert.equal(stopped.calls.some((line) => line.startsWith('git push')), false)
+  const limitOnly = scenario({ 'git diff --unified=0': '-fail_under = 70' }, { ownerApproval: ' ' })
+  await assert.rejects(limitOnly.promise, /fail_under = 70/)
+  const approved = scenario(core, { ownerApproval: 'sim, dito a 27 de dezembro (D13)' })
+  assert.match(await approved.promise, /^DELIVERED/)
+  const comment = approved.calls.findIndex((line) => line.startsWith('gh pr comment 7 ') && line.includes('(D13)') && line.includes('AGENTS.md'))
+  assert.ok(comment > -1 && comment < approved.calls.findIndex((line) => line.startsWith('gh pr merge')))
+})
+
+test('deliver moves the main folder to the merged main, and only reports when it cannot', async () => {
+  const moved = scenario()
+  await moved.promise
+  const update = moved.calls.indexOf('git merge --ff-only origin/main')
+  assert.equal(moved.calls[update - 1], 'git fetch origin main')
+  assert.equal(moved.folders['git merge --ff-only origin/main'], 'C:/main')
+  const resumed = scenario({ 'gh pr list': [{ ...PR, state: 'MERGED', mergeCommit: { oid: MERGE } }] })
+  await resumed.promise
+  assert.ok(resumed.calls.includes('git merge --ff-only origin/main'))
+  const elsewhere = scenario({ 'git worktree list': 'worktree C:/main\nHEAD abc\nbranch refs/heads/feat/y\n' })
+  assert.match(await elsewhere.promise, /^DELIVERED/)
+  assert.equal(elsewhere.calls.some((line) => line.startsWith('git merge --ff-only')), false)
+  assert.match(elsewhere.lines.join('\n'), /C:\/main/)
+  const blocked = scenario({ 'git merge --ff-only origin/main': [new Error('local changes')] })
+  assert.match(await blocked.promise, /^DELIVERED/)
+  assert.match(blocked.lines.join('\n'), /local changes/)
 })

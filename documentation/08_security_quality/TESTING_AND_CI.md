@@ -103,7 +103,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 
 A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A failed `plan` job makes every pull request job run.
 
-There is no aggregate job; the four required suite checks are `backend`, `frontend`, `e2e-runtime` and `e2e-browser`.
+There is no aggregate job. The branch protection of `main` requires `plan`, `backend`, `frontend`, `e2e-runtime` and `e2e-browser` on the current `main`, only through a pull request, without exception for administrators. Read it with `gh api repos/{owner}/{repo}/branches/main/protection`. A change to the name of a job changes the protection at the same time.
 
 `frontend` starts with the fast gate: `verify:critical:fast` runs the legal-version contract, the marketing-build tests, the edge worker test, the marketing asset audit and the critical Vitest coverage.
 
