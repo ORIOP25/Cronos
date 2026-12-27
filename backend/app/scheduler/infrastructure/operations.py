@@ -319,6 +319,7 @@ async def week_schedule(
     week_start: date,
     class_id: int | None,
     teacher_id: int | None,
+    room_id: int | None = None,
     today: date | None = None,
     now_utc: datetime | None = None,
     proposal_id: int | None = None,
@@ -394,6 +395,8 @@ async def week_schedule(
         lessons_query = lessons_query.where(CurricularAssignment.class_id == class_id)
     if teacher_id is not None:
         lessons_query = lessons_query.where(LESSON_TEACHER_ID == teacher_id)
+    if room_id is not None:
+        lessons_query = lessons_query.where(SchedulerLessonV1.room_id == room_id)
     withdrawn = select(SchedulerLessonLogV1.lesson_id).where(
         SchedulerLessonLogV1.organization_id == organization_id,
         SchedulerLessonLogV1.withdrawn_at.is_not(None),
@@ -421,6 +424,7 @@ async def week_schedule(
         dates=(week_start, week_end, zone),
         class_id=class_id,
         teacher_id=teacher_id,
+        room_id=room_id,
     )
     if not rows and not block_models and not group_rows:
         return []
@@ -502,7 +506,10 @@ async def week_schedule(
     # The original lesson leaves every active view, not only the substitute's.
     hidden_lesson_ids = {lesson.id for _block, lesson, *_rest in all_block_rows}
     block_rows = [
-        row for row in all_block_rows if teacher_id is None or row[0].teacher_id == teacher_id
+        row
+        for row in all_block_rows
+        if (teacher_id is None or row[0].teacher_id == teacher_id)
+        and (room_id is None or row[0].room_id == room_id)
     ]
     # Every member block of the displayed joint substitutions, including the
     # cancelled ones, so the weekly metadata carries each class's block (J18).
@@ -894,8 +901,8 @@ async def week_schedule(
                 row["operational_block_id"] or 0,
             )
         )
-    # Teacher view: a joint lesson is one block, not one per member class (J17).
-    if class_id is None and teacher_id is not None:
+    # Teacher and room views: a joint lesson is one block, not one per member class (J17).
+    if class_id is None and (teacher_id is not None or room_id is not None):
         seen: set[str] = set()
         deduped: list[dict] = []
         for slot in slots:
