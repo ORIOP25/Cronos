@@ -945,4 +945,69 @@ describe('Schedules scheduler flow', () => {
     await waitFor(() => expect(mocks.gridProps).toHaveBeenCalled())
     expect(mocks.gridProps.mock.lastCall[0].rolesLoading).toBe(true)
   })
+
+  it('opens Registar falta for the teacher week with today as the first day when the week holds today', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-11T12:00:00'))
+    try {
+      mocks.status = proposalStatus({ pending_proposal: null })
+      mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+      renderWithRouter(<><Schedules /><LocationProbe /></>, {
+        initialEntries: ['/schedules?teacherId=7&weekStart=2026-03-09'],
+      })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Registar falta' }))
+
+      const locationText = screen.getByTestId('location-probe').textContent
+      expect(locationText.startsWith('/absences?')).toBe(true)
+      const params = new URLSearchParams(locationText.split('?')[1])
+      expect(params.get('register')).toBe('1')
+      expect(params.get('teacher_id')).toBe('7')
+      expect(params.get('from')).toBe('2026-03-11')
+      expect(params.get('to')).toBe('2026-03-13')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens Registar falta for the Monday to Friday of a future teacher week', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+    renderWithRouter(<><Schedules /><LocationProbe /></>, {
+      initialEntries: ['/schedules?teacherId=7&weekStart=2026-03-16'],
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Registar falta' }))
+
+    const locationText = screen.getByTestId('location-probe').textContent
+    expect(locationText.startsWith('/absences?')).toBe(true)
+    const params = new URLSearchParams(locationText.split('?')[1])
+    expect(params.get('register')).toBe('1')
+    expect(params.get('teacher_id')).toBe('7')
+    expect(params.get('from')).toBe('2026-03-16')
+    expect(params.get('to')).toBe('2026-03-20')
+  })
+
+  it('hides Registar falta without a chosen teacher, in the class view, in the tutorial and when read-only', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.teachers = [{ id: 7, name: 'Ana Silva' }]
+
+    const noTeacher = renderWithRouter(<Schedules />)
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
+    noTeacher.unmount()
+
+    const classView = renderWithRouter(<Schedules />, { initialEntries: ['/schedules?classId=5'] })
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
+    classView.unmount()
+
+    const readOnly = renderWithRouter(<Schedules readOnly />, { initialEntries: ['/schedules?teacherId=7'] })
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
+    readOnly.unmount()
+
+    renderWithRouter(
+      <Schedules allowedActions={['GENERATE_SCHEDULE']} />,
+      { initialEntries: ['/schedules?teacherId=7'] },
+    )
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
+  })
 })
