@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   currentDraftRefetch: vi.fn(),
   weekRefetch: vi.fn(),
   weekRequest: vi.fn(),
+  weekLessons: [],
   gridProps: vi.fn(),
   member: { teacher_id: null },
   teachers: [],
@@ -62,7 +63,7 @@ vi.mock('../features/scheduling/data', () => ({
   useRevokeDeadlineAuthorization: () => ({ mutateAsync: mocks.revokeDeadlineAuthorization, isPending: false }),
   useWeekSchedule: (...args) => {
     mocks.weekRequest(...args)
-    return { data: [], isFetching: false, isError: false, refetch: mocks.weekRefetch }
+    return { data: mocks.weekLessons, isFetching: false, isError: false, refetch: mocks.weekRefetch }
   },
 }))
 
@@ -175,6 +176,7 @@ describe('Schedules scheduler flow', () => {
     mocks.currentDraftRefetch.mockReset()
     mocks.weekRefetch.mockReset()
     mocks.weekRequest.mockReset()
+    mocks.weekLessons = []
     mocks.gridProps.mockReset()
     mocks.member = { teacher_id: null }
     mocks.teachers = []
@@ -901,11 +903,12 @@ describe('Schedules scheduler flow', () => {
       { kind: 'protected_role', role_type_name: 'Direção de turma', day_of_week: 0, start_time: '08:00', end_time: '09:00', week: 1 },
       { kind: 'meeting', meeting_id: 3, title: 'Conselho de turma', date: '2026-05-05', day_of_week: 1, start_time: '10:00', end_time: '11:00', week: 1 },
     ]
+    mocks.weekLessons = [{ id: 1, lesson_log_status: 'OCCURRENCE' }]
     renderWithRouter(<Schedules />, { initialEntries: ['/schedules?teacherId=7'] })
 
     await waitFor(() => expect(mocks.gridProps.mock.lastCall?.[0]?.roleEntries).toHaveLength(2))
     expect(mocks.gridProps.mock.lastCall[0].roleEntries).toEqual(mocks.roleEntries)
-    expect(mocks.gridProps.mock.lastCall[0].slots).toEqual([])
+    expect(mocks.gridProps.mock.lastCall[0].slots).toEqual(mocks.weekLessons)
     expect(mocks.roleWeekRequest).toHaveBeenLastCalledWith(7, expect.any(String), { enabled: true })
   })
 

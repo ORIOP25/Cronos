@@ -199,6 +199,66 @@ async def test_a_joint_subject_candidate_must_match_the_member_classes(db_sessio
     assert "joint_classes_mismatch" in codes
 
 
+async def test_a_joint_candidate_outside_the_joint_part_is_excluded(db_session):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="joint_nip", clerk_org_id="joint_nip_org"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson_a, _lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="occ-nip"
+    )
+    ingles, ingles_teacher, _module, _assignments = await add_joint_subject(
+        db_session, seed, class_b, name="Inglês"
+    )
+    extra = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=ingles.id,
+        name="Módulo Não Conjunto",
+        required_minutes=100,
+        order=0,
+    )
+    db_session.add(extra)
+    await db_session.flush()
+    links = (
+        await db_session.scalars(
+            select(models.ClassSubjectLink).where(
+                models.ClassSubjectLink.organization_id == seed.organization.id,
+                models.ClassSubjectLink.subject_id == ingles.id,
+            )
+        )
+    ).all()
+    for link in links:
+        await db_session.execute(
+            models.class_subject_module.insert().values(
+                organization_id=seed.organization.id,
+                class_subject_link_id=link.id,
+                module_id=extra.id,
+            )
+        )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson_a.id,
+        status="OCCURRENCE",
+        summary="Falta.",
+        notes=None,
+        now_utc=MOMENT,
+    )
+    await db_session.commit()
+    item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
+
+    diagnostics = await occurrences_v1.get_substitute_diagnostics(
+        db_session, seed.organization.id, item["id"]
+    )
+
+    candidate = next(
+        row for row in diagnostics["candidates"] if row["teacher_id"] == ingles_teacher.id
+    )
+    assert candidate["eligible"] is False
+    assert {exclusion["code"] for exclusion in candidate["exclusions"]} == {"joint_not_in_progress"}
+
+
 async def test_a_single_class_substitute_cannot_give_a_joint_subject(db_session):
     seed = await seed_v1_assignment(
         db_session, clerk_user_id="joint_single_sub", clerk_org_id="joint_single_sub_org"

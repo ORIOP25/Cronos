@@ -70,7 +70,7 @@ The line can differ from the "Hoje" total below it, because the total also inclu
 - `frontend/src/pages/Dashboard.jsx`
 - `frontend/src/components/dashboard/`
 - `frontend/src/features/dashboard/insights.js`
-- Tests: `backend/tests/unit/test_dashboard_insights_rule.py`, `backend/tests/integration/committed/test_scheduler_v1_occurrences.py`, `backend/tests/integration/committed/test_query_budgets.py`, `frontend/src/test/Dashboard.test.jsx`, `frontend/src/test/dashboardInsights.test.js`
+- Tests: `backend/tests/unit/test_dashboard_insights_rule.py`, `backend/tests/integration/committed/test_dashboard_lessons.py`, `backend/tests/integration/committed/test_query_budgets.py`, `frontend/src/test/Dashboard.test.jsx`, `frontend/src/test/dashboardInsights.test.js`
 
 ## Related Documents
 

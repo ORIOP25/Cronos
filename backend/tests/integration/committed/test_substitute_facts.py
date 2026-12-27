@@ -49,7 +49,12 @@ async def _lessons(db_session, seed: V1Seed) -> list[SchedulerLessonV1]:
 
 
 async def _candidate(
-    db_session, seed: V1Seed, index: int, *, label: str = ""
+    db_session,
+    seed: V1Seed,
+    index: int,
+    *,
+    label: str = "",
+    class_id: int | None = None,
 ) -> tuple[models.Subject, models.Module, models.Teacher, CurricularAssignment]:
     subject = models.Subject(
         name=f"Cand {index} {label}",
@@ -73,7 +78,7 @@ async def _candidate(
     assignment = CurricularAssignment(
         organization_id=seed.organization.id,
         school_year_id=seed.year.id,
-        class_id=seed.class_.id,
+        class_id=class_id or seed.class_.id,
         subject_id=subject.id,
         teacher_id=teacher.id,
     )
@@ -507,6 +512,150 @@ async def test_substitute_facts_refresh_after_a_substitution_in_another_class(db
     assert "operational_conflict" in {row["code"] for row in after}
 
 
+@pytest.mark.parametrize("shared", ["room", "class"])
+async def test_a_substitute_conflicts_with_another_planned_substitution_on_room_or_class(
+    db_session, shared
+):
+    seed = await seed_generatable_school(
+        db_session,
+        clerk_user_id=f"subfacts_conflict_{shared}",
+        clerk_org_id=f"subfacts_conflict_org_{shared}",
+    )
+    await db_session.commit()
+    version = await seed_published_baseline(db_session, seed)
+    lesson = (await _lessons(db_session, seed))[0]
+    cand_subject, _cand_module, cand_teacher, _cand_assignment = await _candidate(
+        db_session, seed, 0, label=shared
+    )
+    if shared == "room":
+        other_class = models.Class(
+            name="B Conflito",
+            size=20,
+            start_year=2026,
+            end_year=2029,
+            grade_level=10,
+            course_id=seed.course.id,
+            organization_id=seed.organization.id,
+        )
+        db_session.add(other_class)
+        await db_session.flush()
+        target_class = other_class
+    else:
+        target_class = seed.class_
+    _other_subject, other_module, _other_teacher, other_assignment = await _candidate(
+        db_session, seed, 1, label=shared, class_id=target_class.id
+    )
+    sub_subject, _sub_module, sub_teacher, _sub_assignment = await _candidate(
+        db_session, seed, 2, label=shared, class_id=target_class.id
+    )
+    if shared == "room":
+        room_id = lesson.room_id
+    else:
+        other_room = models.Room(
+            organization_id=seed.organization.id,
+            name="Sala Outra Conflito",
+            capacity=30,
+            room_type_id=seed.subject.room_type_id,
+            building_id=seed.room.building_id,
+        )
+        db_session.add(other_room)
+        await db_session.flush()
+        room_id = other_room.id
+    other_lesson = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key=f"conflict-{shared}",
+        school_date=lesson.school_date,
+        start=lesson.starts_at,
+        end=lesson.ends_at,
+        credit_minutes=lesson.credit_minutes,
+        room_id=room_id,
+        assignment_id=other_assignment.id,
+    )
+    db_session.add(
+        SchedulerLessonSliceV1(
+            organization_id=seed.organization.id,
+            school_year_id=seed.year.id,
+            lesson_id=other_lesson.id,
+            module_id=other_module.id,
+            offset_minutes=0,
+            minutes=lesson.credit_minutes,
+        )
+    )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=other_lesson.id,
+        status="OCCURRENCE",
+        summary="Falta do outro bloco.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="OCCURRENCE",
+        summary="Falta.",
+        notes=None,
+        now_utc=MOMENT,
+        planning_relevant=True,
+    )
+    await db_session.commit()
+    page = await occurrences_v1.list_occurrences(db_session, seed.organization.id)
+    item = next(row for row in page["items"] if row["lesson_db_id"] == lesson.id)
+    other_item = next(row for row in page["items"] if row["lesson_db_id"] == other_lesson.id)
+    await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        other_item["id"],
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=other_item["version"],
+            substitute_teacher_id=sub_teacher.id,
+            substitute_subject_id=sub_subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=MOMENT,
+    )
+    await db_session.commit()
+    block = await db_session.scalar(
+        select(models.OperationalScheduleBlock).where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.source_v1_lesson_log_id == other_item["id"],
+        )
+    )
+    assert block is not None
+    assert block.teacher_id == sub_teacher.id
+    assert block.teacher_id != cand_teacher.id
+    if shared == "room":
+        assert block.room_id == lesson.room_id
+        assert block.class_id != seed.class_.id
+    else:
+        assert block.class_id == seed.class_.id
+        assert block.room_id != lesson.room_id
+    school_facts = await load_school_facts(db_session, seed.organization.id)
+    context = (seed.year, version, ZoneInfo(seed.year.timezone))
+    facts = await load_lesson_facts(
+        db_session,
+        seed.organization.id,
+        context,
+        school_facts,
+        lesson,
+        item,
+        ((cand_teacher.id, cand_subject.id),),
+    )
+    exclusions, _room = occurrences_v1._substitute_exclusions(
+        facts, cand_teacher.id, cand_subject.id
+    )
+
+    assert {row["code"] for row in exclusions} == {"operational_conflict"}
+
+
 async def test_class_grid_building_matches_the_database_function_on_three_cases(db_session):
     seed = await seed_generatable_school(
         db_session,
@@ -540,7 +689,6 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
     seed.class_.building_id = sede.id
     monday = date(2026, 9, 21)
     tuesday = monday + timedelta(days=1)
-    wednesday = monday + timedelta(days=2)
     db_session.add(
         models.ClassBuildingDay(
             organization_id=seed.organization.id,
@@ -550,6 +698,17 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
         )
     )
     await db_session.flush()
+    other_class = models.Class(
+        name="B GB",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+        building_id=sede.id,
+    )
+    db_session.add(other_class)
     db_session.add_all(
         (
             models.ClassBuildingDay(
@@ -568,32 +727,20 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
     )
     await db_session.commit()
 
-    async def both(day: date) -> tuple[int | None, int | None]:
+    async def both(day: date, class_id: int = seed.class_.id) -> tuple[int | None, int | None]:
         facts = await load_school_facts(db_session, seed.organization.id)
         pure = class_grid_building(
             facts.class_building_ids,
             facts.class_building_days_by_id,
             facts.building_has_own_grid,
-            seed.class_.id,
+            class_id,
             day,
         )
         stored = await operations.class_grid_building_id(
-            db_session, seed.organization.id, seed.class_.id, day
+            db_session, seed.organization.id, class_id, day
         )
         return pure, stored
 
     assert await both(monday) == (polo.id, polo.id)
     assert await both(tuesday) == (sede.id, sede.id)
-    missing_class_id = seed.class_.id + 1_000_000
-    facts = await load_school_facts(db_session, seed.organization.id)
-    pure = class_grid_building(
-        facts.class_building_ids,
-        facts.class_building_days_by_id,
-        facts.building_has_own_grid,
-        missing_class_id,
-        wednesday,
-    )
-    stored = await operations.class_grid_building_id(
-        db_session, seed.organization.id, missing_class_id, wednesday
-    )
-    assert (pure, stored) == (None, None)
+    assert await both(monday, other_class.id) == (sede.id, sede.id)
