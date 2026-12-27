@@ -120,18 +120,14 @@ def test_grid_weekdays_are_derived_from_concrete_slots():
 
 
 def test_snapshot_caches_lunch_dispensed_teachers_and_recomputes_on_replace():
-    snapshot = _snapshot(
-        teacher_presence=(TeacherPresenceRule(100, lunch_required=False),)
-    )
+    snapshot = _snapshot(teacher_presence=(TeacherPresenceRule(100, lunch_required=False),))
 
     assert snapshot.lunch_dispensed_teacher_ids is snapshot.lunch_dispensed_teacher_ids
     assert snapshot.lunch_dispensed_teacher_ids == frozenset({100})
 
     replaced = replace(
         snapshot,
-        teacher_presence=(
-            TeacherPresenceRule(100, minimum_minutes=60, max_gap_minutes=30),
-        ),
+        teacher_presence=(TeacherPresenceRule(100, minimum_minutes=60, max_gap_minutes=30),),
     )
 
     assert replaced.lunch_dispensed_teacher_ids == frozenset()

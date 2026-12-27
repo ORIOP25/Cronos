@@ -243,9 +243,7 @@ def test_completion_measure_keeps_the_same_proto_and_terms_in_one_pass():
             if class_id in state_ref.assignment_by_id[assignment_id].class_ids
         ]
         day = model_ref.NewIntVar(0, upper, f"day_{class_id}")
-        model_ref.AddMaxEquality(
-            day, [*terms, state_ref.scope.protected_days.get(class_id, 0)]
-        )
+        model_ref.AddMaxEquality(day, [*terms, state_ref.scope.protected_days.get(class_id, 0)])
         state_ref.days[class_id] = day
     for value in sorted(values):
         if value <= 0:
@@ -263,9 +261,10 @@ def test_completion_measure_keeps_the_same_proto_and_terms_in_one_pass():
     assert list(state_new.days) == [2, 1]
     assert sorted(state_new.threshold_counts) == [1, 2, 3, 5]
     assert str(model_new.Proto()) == str(model_ref.Proto())
-    assert hashlib.sha256(str(model_new.Proto()).encode()).hexdigest() == hashlib.sha256(
-        str(model_ref.Proto()).encode()
-    ).hexdigest()
+    assert (
+        hashlib.sha256(str(model_new.Proto()).encode()).hexdigest()
+        == hashlib.sha256(str(model_ref.Proto()).encode()).hexdigest()
+    )
     assert state_new.x.items_calls == 1
     assert state_new.x.keys_calls == 0
 
@@ -297,9 +296,7 @@ def test_scope_state_builds_lunch_rows_once_for_lunch_and_class_hours(monkeypatc
     assert len(calls) == 1
     calls.clear()
     plain = _snapshot(rows, (120,))
-    placement_model._build_scope_state(
-        plain, placement_model._unrestricted_scope(plain, periods)
-    )
+    placement_model._build_scope_state(plain, placement_model._unrestricted_scope(plain, periods))
     assert calls == []
 
 

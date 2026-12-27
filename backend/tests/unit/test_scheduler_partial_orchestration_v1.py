@@ -192,9 +192,7 @@ def _lesson(
 
 
 def test_partial_construction_reuses_snapshot_when_baseline_lessons_are_equal(monkeypatch):
-    snap = _snapshot(
-        (_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
-    )
+    snap = _snapshot((_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
     profile = search_module._SearchProfile(CandidateSchedule(()), POLICY)
     real_replace = search_module.replace
     replaced = []
@@ -265,9 +263,9 @@ def test_partial_construction_replaces_a_different_baseline(monkeypatch):
 
     assert replaced == [baseline.lessons]
     assert outcome.candidate is not None
-    assert 200 in {
-        row.lesson_id for row in outcome.candidate.lessons
-    } | {row.source_lesson_id for row in outcome.candidate.lessons}
+    assert 200 in {row.lesson_id for row in outcome.candidate.lessons} | {
+        row.source_lesson_id for row in outcome.candidate.lessons
+    }
 
 
 def test_adaptive_search_avoids_replacing_an_equal_baseline(monkeypatch):
@@ -315,9 +313,7 @@ def test_adaptive_search_avoids_replacing_an_equal_baseline(monkeypatch):
 
 def test_adaptive_search_replaces_a_different_baseline(monkeypatch):
     published = _lesson(2, 1, ORIGIN, time(9), time(10), 1, 1, 0)
-    snap = _snapshot(
-        (_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
-    )
+    snap = _snapshot((_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY)
     baseline = CandidateSchedule((published,))
     real_replace = search_module.replace
     replaced = []
@@ -349,10 +345,9 @@ def test_adaptive_search_replaces_a_different_baseline(monkeypatch):
     assert replaced == [baseline.lessons]
     assert captured and captured[0].baseline_lessons == baseline.lessons
     assert outcome.candidate is not None
-    assert published.lesson_id in {
-        row.lesson_id for row in outcome.candidate.lessons
-    } | {row.source_lesson_id for row in outcome.candidate.lessons}
-
+    assert published.lesson_id in {row.lesson_id for row in outcome.candidate.lessons} | {
+        row.source_lesson_id for row in outcome.candidate.lessons
+    }
 
 
 def test_f2_r01_and_w13_overloaded_class_returns_partial_with_payload_metrics() -> None:

@@ -209,9 +209,7 @@ def test_measure_quality_counts_an_on_grid_day_by_building(slot_building, period
         ScheduledLesson(
             lesson_id,
             1,
-            normalize_period(
-                DAY, time(hour), time(hour + 1), TZ, building_id=period_building
-            ),
+            normalize_period(DAY, time(hour), time(hour + 1), TZ, building_id=period_building),
             500,
             60,
             (),

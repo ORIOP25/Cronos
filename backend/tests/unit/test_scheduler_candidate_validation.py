@@ -527,17 +527,15 @@ def test_lesson_grid_check_matches_slot_matching_for_building_matrix(
             GridSlot(0, time(10), time(11), slot_building),
         )
     )
-    period = normalize_period(
-        MONDAY, time(9), time(10), TZ, building_id=period_building
-    )
+    period = normalize_period(MONDAY, time(9), time(10), TZ, building_id=period_building)
     lesson = _lesson(period=period)
     expected = any(slot.matches(period) for slot in snapshot.grid_slots)
 
     assert snapshot.on_grid(period) is expected
     violations = lesson_violations(snapshot, lesson)
-    assert any(
-        row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
-    ) is (not expected)
+    assert any(row.code is ValidationViolationCode.NOT_IN_GRID for row in violations) is (
+        not expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -550,16 +548,14 @@ def test_lesson_grid_check_uses_every_slot_at_the_same_time(period_building, exp
             GridSlot(0, time(9), time(10), 2),
         )
     )
-    period = normalize_period(
-        MONDAY, time(9), time(10), TZ, building_id=period_building
-    )
+    period = normalize_period(MONDAY, time(9), time(10), TZ, building_id=period_building)
     lesson = _lesson(period=period)
 
     assert snapshot.on_grid(period) is expected
     violations = lesson_violations(snapshot, lesson)
-    assert any(
-        row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
-    ) is (not expected)
+    assert any(row.code is ValidationViolationCode.NOT_IN_GRID for row in violations) is (
+        not expected
+    )
 
 
 def test_lesson_grid_check_rejects_wrong_minutes_and_weekday_with_multiple_slots():
@@ -579,9 +575,9 @@ def test_lesson_grid_check_rejects_wrong_minutes_and_weekday_with_multiple_slots
         lesson = _lesson(period=period)
         assert snapshot.on_grid(period) is expected
         violations = lesson_violations(snapshot, lesson)
-        assert any(
-            row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
-        ) is (not expected)
+        assert any(row.code is ValidationViolationCode.NOT_IN_GRID for row in violations) is (
+            not expected
+        )
 
 
 def test_lesson_violations_keep_order_and_protected_ids_skip_the_grid_check():

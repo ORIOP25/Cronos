@@ -1772,9 +1772,7 @@ class _ConstructionPass:
             if rooms and self.presence_run(assignment, period, rooms[0]) is None:
                 rooms = ()
             if rooms and self.weights is not None:
-                rooms = self.weighted_rooms(
-                    assignment, period, rooms, {}, eligible_rooms=eligible
-                )
+                rooms = self.weighted_rooms(assignment, period, rooms, {}, eligible_rooms=eligible)
         return rooms
 
     def place_period(self, period, options, scores):

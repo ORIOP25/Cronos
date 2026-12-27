@@ -275,9 +275,7 @@ def build_diff(
                         "after": after_slices,
                     }
                 )
-    for index in sorted(
-        remaining, key=lambda i: (base[i].period.start_utc, base[i].lesson_id)
-    ):
+    for index in sorted(remaining, key=lambda i: (base[i].period.start_utc, base[i].lesson_id)):
         lesson = base[index]
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:

@@ -163,9 +163,7 @@ def test_gzip_middleware_is_registered_outermost_with_expected_settings():
 @pytest.mark.asyncio
 async def test_already_compressed_response_is_not_recompressed_and_keeps_vary():
     body = gzip.compress(json.dumps({"data": "x" * 3000}).encode())
-    gzip_item = next(
-        item for item in app.user_middleware if issubclass(item.cls, GZipMiddleware)
-    )
+    gzip_item = next(item for item in app.user_middleware if issubclass(item.cls, GZipMiddleware))
 
     async def inner(scope, receive, send):
         await send(

@@ -1132,9 +1132,7 @@ class PlanningSnapshot:
         object.__setattr__(
             self,
             "_lunch_dispensed_teacher_ids",
-            frozenset(
-                rule.teacher_id for rule in self.teacher_presence if not rule.lunch_required
-            ),
+            frozenset(rule.teacher_id for rule in self.teacher_presence if not rule.lunch_required),
         )
         object.__setattr__(
             self, "class_building_ids", MappingProxyType(dict(self.class_building_ids))

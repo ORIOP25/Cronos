@@ -533,9 +533,7 @@ def test_diff_prefers_source_lesson_id_over_the_lesson_identity():
         "modular_updates": 0,
         "group_changes": 0,
     }
-    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
-        ("REMOVED", 1)
-    ]
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [("REMOVED", 1)]
 
 
 def test_diff_same_position_tie_consumes_the_first_base_lesson():
@@ -550,28 +548,20 @@ def test_diff_same_position_tie_consumes_the_first_base_lesson():
     assert diff["counts"]["modular_updates"] == 1
     assert diff["counts"]["removed"] == 1
     assert diff["modular"][0]["lesson_id"] == 10
-    assert diff["modular"][0]["before"] == [
-        {"module_id": 1, "offset_minutes": 0, "minutes": 50}
-    ]
-    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
-        ("REMOVED", 2)
-    ]
+    assert diff["modular"][0]["before"] == [{"module_id": 1, "offset_minutes": 0, "minutes": 50}]
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [("REMOVED", 2)]
 
 
 def test_diff_does_not_consume_a_base_lesson_for_an_unknown_candidate_assignment():
     baseline = (_lesson(1, date(2026, 9, 7)),)
-    ghost = replace(
-        _lesson(9, date(2026, 9, 8)), assignment_id=99, source_lesson_id=1
-    )
+    ghost = replace(_lesson(9, date(2026, 9, 8)), assignment_id=99, source_lesson_id=1)
 
     diff = build_diff(_snapshot(baseline), CandidateSchedule((ghost,)))
 
     assert diff["counts"]["removed"] == 1
     assert diff["counts"]["added"] == 0
     assert diff["counts"]["moved"] == 0
-    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
-        ("REMOVED", 1)
-    ]
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [("REMOVED", 1)]
 
 
 def test_diff_ignores_protected_and_compares_relocated_lessons_from_the_published_place():
@@ -626,9 +616,7 @@ def test_diff_orders_physical_and_modular_rows_by_class_subject_and_lesson():
         )
     )
 
-    snapshot = replace(
-        _snapshot(()), assignments=(ASSIGNMENT, second), baseline_lessons=baseline
-    )
+    snapshot = replace(_snapshot(()), assignments=(ASSIGNMENT, second), baseline_lessons=baseline)
     diff = build_diff(snapshot, candidate)
 
     assert [
@@ -639,9 +627,10 @@ def test_diff_orders_physical_and_modular_rows_by_class_subject_and_lesson():
         (1, 1, 5, "MOVED"),
         (2, 1, 3, "MOVED"),
     ]
-    assert [
-        (row["class_id"], row["subject_id"], row["lesson_id"]) for row in diff["modular"]
-    ] == [(1, 1, 5), (2, 1, 3)]
+    assert [(row["class_id"], row["subject_id"], row["lesson_id"]) for row in diff["modular"]] == [
+        (1, 1, 5),
+        (2, 1, 3),
+    ]
 
 
 def test_diff_matches_same_position_through_the_index_without_same_position_scan(monkeypatch):

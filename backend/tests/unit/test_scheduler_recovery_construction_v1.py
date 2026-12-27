@@ -116,8 +116,8 @@ def test_joint_recovery_weekly_score_ignores_a_different_lesson_in_each_class(mo
 
 
 def test_recovery_construction_reuses_rooms_for_in_weighted_options(monkeypatch):
-    from app.scheduler.domain import capacity
     import app.scheduler.infrastructure.recovery_construction as recovery_module
+    from app.scheduler.domain import capacity
 
     periods = (period(0, 9),)
     row = assignment(1, 1, 1, {101}, 60)

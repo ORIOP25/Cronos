@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import delete, func, insert, or_, select, text, union_all
+from sqlalchemy import delete, func, insert, inspect, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -372,7 +372,6 @@ async def _load_member(
     member_id: int,
     *,
     for_update: bool = False,
-    populate_existing: bool = False,
 ) -> models.OrganizationMembership | None:
     query = (
         select(models.OrganizationMembership)
@@ -389,9 +388,21 @@ async def _load_member(
     )
     if for_update:
         query = query.with_for_update()
-    if populate_existing:
-        query = query.execution_options(populate_existing=True)
     return await db.scalar(query)
+
+
+def _expire_member_for_reload(db: AsyncSession, member: models.OrganizationMembership) -> None:
+    """Expire the loaded member so the next eager load reads fresh rows.
+
+    ``populate_existing`` on the eager load can leave ``account`` expired for a
+    later lazy access in async code. Expiring first keeps the eager selectin
+    loads responsible for all three relations: account, teacher profile and its
+    subjects (which a direct link update does not refresh).
+    """
+    teacher = member.teacher_profile
+    db.expire(member)
+    if teacher is not None and inspect(teacher).persistent:
+        db.expire(teacher, ["subjects"])
 
 
 def _module_owners(organization_id: int, teacher_ids: list[int], *, live_only: bool = False):
@@ -1642,7 +1653,9 @@ async def update_member(
             )
 
     await db.flush()
-    updated = await _load_member(db, organization_id, member.id, populate_existing=True)
+    member_id = member.id
+    _expire_member_for_reload(db, member)
+    updated = await _load_member(db, organization_id, member_id)
     return _to_read(updated)
 
 

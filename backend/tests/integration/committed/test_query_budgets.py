@@ -358,7 +358,174 @@ async def test_update_member_returns_fresh_subjects_without_an_intermediate_sele
     assert updated.lock_version == initial_lock_version + 1
 
 
-async def test_load_member_populate_existing_sees_a_removed_teacher_profile(db_session):
+async def test_update_member_with_account_returns_it_loaded_in_the_response(db_session):
+    (
+        organization,
+        admin_user,
+        admin,
+        member,
+        teacher,
+        _subject_a,
+        subject_b,
+    ) = await _teacher_with_own_membership(db_session, "account_update")
+    account = models.User(
+        email="prof.account@example.com",
+        name="Prof Account",
+        clerk_user_id="user_prof_account",
+    )
+    db_session.add(account)
+    await db_session.flush()
+    member.account_id = account.id
+    member.access_status = models.MembershipAccessStatus.active
+    member.clerk_membership_id = "mem_account_update"
+    member.teacher_access_mode = models.TeacherAccessMode.platform
+    await db_session.commit()
+    actor = SimpleNamespace(
+        membership_id=admin.id,
+        account_id=admin_user.id,
+        organization_id=organization.id,
+        can_admin=True,
+        can_teach=False,
+        teacher_id=None,
+    )
+
+    updated = await member_service.update_member(
+        db_session,
+        member.id,
+        schemas.MemberUpdate(
+            capabilities=["teacher"],
+            teacher_access_mode="platform",
+            subject_ids=[subject_b.id],
+            lock_version=member.lock_version,
+        ),
+        organization_id=organization.id,
+        current_admin=actor,
+    )
+
+    assert updated.email == "prof.account@example.com"
+    assert updated.clerk_user_id == "user_prof_account"
+    assert updated.subject_ids == [subject_b.id]
+    assert updated.teacher_id == teacher.id
+
+
+async def test_patch_member_endpoint_returns_the_linked_account_without_lazy_loading(
+    async_client, clerk_admin_headers, db_session
+):
+    organization = await db_session.scalar(
+        select(models.Organization).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    account = models.User(
+        email="patch.account@example.com",
+        name="Patch Account",
+        clerk_user_id="user_patch_account",
+    )
+    db_session.add(account)
+    await db_session.flush()
+    member = models.OrganizationMembership(
+        organization_id=organization.id,
+        account_id=account.id,
+        organization_display_name="Patch Account",
+        lifecycle_status=models.MembershipLifecycleStatus.active,
+        access_status=models.MembershipAccessStatus.active,
+        teacher_access_mode=models.TeacherAccessMode.platform,
+        can_admin=False,
+        can_teach=True,
+        clerk_membership_id="mem_patch_account",
+    )
+    db_session.add(member)
+    await db_session.flush()
+    room_type_id = await get_school_room_type_id(db_session, organization.id, "Normal")
+    subject_a = models.Subject(
+        organization_id=organization.id, name="Patch A", room_type_id=room_type_id
+    )
+    subject_b = models.Subject(
+        organization_id=organization.id, name="Patch B", room_type_id=room_type_id
+    )
+    db_session.add_all((subject_a, subject_b))
+    await db_session.flush()
+    teacher = await create_teacher_profile(
+        db_session,
+        organization_id=organization.id,
+        organization_membership_id=member.id,
+        subject_ids=[subject_a.id],
+    )
+    lock_version = member.lock_version
+    await db_session.commit()
+
+    response = await async_client.patch(
+        f"/api/v1/members/{member.id}",
+        headers=clerk_admin_headers,
+        json={
+            "capabilities": ["teacher"],
+            "teacher_access_mode": "platform",
+            "subject_ids": [subject_b.id],
+            "lock_version": lock_version,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["email"] == "patch.account@example.com"
+    assert body["clerk_user_id"] == "user_patch_account"
+    assert body["subject_ids"] == [subject_b.id]
+    assert body["teacher_id"] == teacher.id
+
+
+async def test_patch_founder_adding_teacher_returns_the_linked_account(
+    async_client, clerk_admin_headers, db_session
+):
+    organization = await db_session.scalar(
+        select(models.Organization).where(models.Organization.clerk_org_id == "org_test_001")
+    )
+    account = models.User(
+        email="founder.patch@example.com",
+        name="Founder Patch",
+        clerk_user_id="user_founder_patch",
+    )
+    db_session.add(account)
+    await db_session.flush()
+    founder = models.OrganizationMembership(
+        organization_id=organization.id,
+        account_id=account.id,
+        organization_display_name="Founder Patch",
+        lifecycle_status=models.MembershipLifecycleStatus.active,
+        access_status=models.MembershipAccessStatus.active,
+        teacher_access_mode=None,
+        can_admin=True,
+        can_teach=False,
+        clerk_membership_id="mem_founder_patch",
+    )
+    db_session.add(founder)
+    await db_session.flush()
+    subject = models.Subject(
+        organization_id=organization.id,
+        name="Founder Subject",
+        room_type_id=await get_school_room_type_id(db_session, organization.id, "Normal"),
+    )
+    db_session.add(subject)
+    lock_version = founder.lock_version
+    await db_session.commit()
+
+    response = await async_client.patch(
+        f"/api/v1/members/{founder.id}",
+        headers=clerk_admin_headers,
+        json={
+            "capabilities": ["admin", "teacher"],
+            "teacher_access_mode": "platform",
+            "subject_ids": [subject.id],
+            "lock_version": lock_version,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["email"] == "founder.patch@example.com"
+    assert body["clerk_user_id"] == "user_founder_patch"
+    assert body["teacher_id"] is not None
+    assert body["subject_ids"] == [subject.id]
+
+
+async def test_load_member_after_expire_sees_a_removed_teacher_profile(db_session):
     (
         organization,
         _admin_user,
@@ -383,9 +550,9 @@ async def test_load_member_populate_existing_sees_a_removed_teacher_profile(db_s
         record_change=False,
     )
     await db_session.flush()
-    refreshed = await member_service._load_member(
-        db_session, organization.id, member.id, populate_existing=True
-    )
+    member_id = loaded.id
+    member_service._expire_member_for_reload(db_session, loaded)
+    refreshed = await member_service._load_member(db_session, organization.id, member_id)
 
     assert refreshed.teacher_profile is None
 

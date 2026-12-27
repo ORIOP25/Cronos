@@ -765,9 +765,7 @@ class _RecoveryPass:
         self._last_eligible_rooms = (assignment.assignment_id, period, eligible)
         return rooms
 
-    def _eligible_rooms_for_option(
-        self, assignment: Assignment, period: Period
-    ) -> frozenset[int]:
+    def _eligible_rooms_for_option(self, assignment: Assignment, period: Period) -> frozenset[int]:
         last = getattr(self, "_last_eligible_rooms", None)
         if last is not None and last[0] == assignment.assignment_id and last[1] == period:
             return last[2]
@@ -829,9 +827,7 @@ class _RecoveryPass:
         teacher_day = list(self.teacher_day_buildings[teacher_key])
         eligible = rooms_for(self.snapshot, assignment, period)
         allowed_rooms = []
-        for room in available_rooms(
-            self.snapshot, assignment, period, eligible_rooms=eligible
-        ):
+        for room in available_rooms(self.snapshot, assignment, period, eligible_rooms=eligible):
             if any(
                 period.start_utc < row.end_utc and row.start_utc < period.end_utc
                 for row in self.busy[("room", room, school_date)]
@@ -1225,9 +1221,7 @@ class _RecoveryPass:
         if self.weights is None:
             self.sort_unweighted_options(options, period)
         else:
-            options = self.weighted_options(
-                options, period, scores, eligible_by_assignment
-            )
+            options = self.weighted_options(options, period, scores, eligible_by_assignment)
         if self.teacher_weeks is not None or pins_at(self.snapshot, period):
             options.sort(key=lambda item: not self.wants(item[0], period))
         options = give_way_to_later_lessons(
