@@ -222,3 +222,46 @@
 @media (max-width: 767px) {
   .calendar-event-editor__header { align-items: flex-start; flex-direction: column; }
 }
+
+.absence-period { padding-bottom: 8px; }
+.absence-period__form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cronos-space-row); margin-bottom: 24px; }
+.absence-period__field { display: flex; flex-direction: column; min-width: 0; }
+.absence-period__field--teacher { flex: 1 1 260px; max-width: 320px; }
+.absence-period__field--date { flex: 0 1 160px; min-width: 152px; }
+.absence-period__field--partial { flex: 0 0 auto; }
+.absence-period__field--teacher .form-select { width: 100%; }
+.absence-period__times { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: var(--cronos-space-row); }
+.absence-period__field--time { flex: 1 1 160px; max-width: 220px; }
+.absence-period__notice { margin-bottom: 16px; }
+.absence-period__summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 4px; }
+.absence-period__count { margin: 0; font-size: 1.05rem; font-weight: 600; color: var(--cronos-ink); }
+.absence-period__choice-button[aria-pressed='true'] { border-color: var(--cronos-ink); box-shadow: inset 0 0 0 1px var(--cronos-ink); }
+.absence-period__day { margin-top: 20px; }
+.absence-period__day-title { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--cronos-border); color: var(--cronos-ink); font-size: 1rem; font-weight: 600; }
+.absence-period__lesson { display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(280px, 48%); align-items: start; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--cronos-border); }
+.absence-period__hours { font-weight: 600; white-space: nowrap; }
+.absence-period__lesson-info { min-width: 0; }
+.absence-period__classes { font-weight: 600; overflow-wrap: anywhere; }
+.absence-period__meta { overflow-wrap: anywhere; }
+.absence-period__choice { min-width: 0; }
+.absence-period__choice .form-select { width: 100%; }
+.absence-period__state { padding-top: 2px; }
+.absence-period__help { overflow-wrap: anywhere; }
+.absence-period__pending { margin: 16px 0 0; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
+.absence-period__bar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 24px; padding: 12px 0; border-top: 1px solid var(--cronos-border); background: var(--cronos-bg); }
+.absence-period__bar-summary { margin: 0; font-weight: 600; color: var(--cronos-ink); }
+.absence-period__loading { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
+.absence-period__loading-day { width: 180px; height: 20px; }
+.absence-period__loading-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(280px, 48%); align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--cronos-border); }
+.absence-period__loading-hours { width: 80%; height: 18px; }
+.absence-period__loading-info { width: 70%; height: 18px; }
+.absence-period__loading-choice { width: 100%; height: 44px; }
+
+@media (max-width: 767px) {
+  .absence-period__field--teacher { max-width: none; }
+  .absence-period__lesson,
+  .absence-period__loading-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .absence-period__state { padding-top: 0; }
+  .absence-period__bar { flex-direction: column; align-items: stretch; }
+  .absence-period__bar .btn { width: 100%; }
+}

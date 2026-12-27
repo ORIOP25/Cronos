@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Occurrences from '../pages/Occurrences'
 import { renderWithRouter } from './testUtils'
@@ -16,6 +17,8 @@ vi.mock('../features/operations/data', () => ({
   useCancelOccurrence: () => ({ isPending: hooks.cancelPending, mutate: hooks.cancel }),
   useDebts: (filters) => hooks.debts(filters),
   useOccurrences: (filters) => hooks.occurrences(filters),
+  usePreviewAbsencePeriod: () => ({ mutate: vi.fn() }),
+  useSaveAbsencePeriod: () => ({ isPending: false, mutate: vi.fn() }),
   useSubstituteDiagnostics: () => ({ data: { candidates: [], setup_actions: [] } }),
   useSubstituteRecommendations: () => ({ data: hooks.recommendations }),
   useUpdateOccurrence: () => ({ isPending: false, mutate: hooks.update }),
@@ -29,6 +32,16 @@ vi.mock('../features/catalog/data', () => ({
 vi.mock('../features/members/data', () => ({
   useTeachers: () => ({ data: [{ id: 1, name: 'Prof. António Silva' }, { id: 2, name: 'Prof.ª Maria Santos' }] }),
 }))
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location-probe">{location.pathname}{location.search}</output>
+}
+
+function HistoryBackButton() {
+  const navigate = useNavigate()
+  return <button type="button" onClick={() => navigate(-1)}>Voltar histórico</button>
+}
 
 describe('Occurrences active tab ownership', () => {
   beforeEach(() => {
@@ -45,6 +58,32 @@ describe('Occurrences active tab ownership', () => {
     hooks.update.mockReset()
     hooks.debts.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
     hooks.occurrences.mockReset().mockReturnValue({ data: { items: [] }, isLoading: false, isError: false })
+  })
+
+  it('opens the absence period screen from the Faltas header and browser back returns to the list', async () => {
+    renderWithRouter(
+      <><Occurrences /><LocationProbe /><HistoryBackButton /></>,
+      { initialEntries: ['/absences'] },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Registar falta' }))
+
+    expect(await screen.findByRole('heading', { name: 'Registar falta' })).toBeInTheDocument()
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/absences?register=1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar histórico' }))
+
+    expect(await screen.findByRole('heading', { name: 'Faltas e Ocorrências' })).toBeInTheDocument()
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/absences')
+  })
+
+  it('hides Registar falta in the tutorial and in read-only mode', () => {
+    const tutorial = renderWithRouter(<Occurrences allowedActions={[]} />, { initialEntries: ['/absences'] })
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
+    tutorial.unmount()
+
+    renderWithRouter(<Occurrences readOnly />, { initialEntries: ['/absences'] })
+    expect(screen.queryByRole('button', { name: 'Registar falta' })).not.toBeInTheDocument()
   })
 
   it.each(['scheduler_v1', 'admin'])('reconciles only supported revoked occurrences (%s)', async (creationSource) => {

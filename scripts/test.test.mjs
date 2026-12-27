@@ -104,6 +104,7 @@ test('e2e --changed selects the browser specs of the local changes', () => {
   assert.throws(() => parseArgs(['fast', '--scope', 'all', '--changed']), /--changed is only valid for e2e/)
   assert.throws(() => parseArgs(['e2e', '--changed', '--project', 'app']), /--changed replaces --project/)
   assert.deepEqual(changedE2eArgs(['frontend/src/pages/Timesheets.jsx']), [
+    'e2e/operations/absence-period.spec.js',
     'e2e/operations/planned-credit.spec.js',
     'e2e/operations/weekly-operations.spec.js',
     'e2e/smoke/real-stack.spec.js',

@@ -2614,6 +2614,117 @@ class SubstituteDiagnosticsRead(BaseModel):
     setup_actions: list[str]
 
 
+class AbsenceChoice(BaseModel):
+    """Decisão pedida para uma aula da falta de vários dias."""
+
+    lesson_id: int = Field(..., gt=0)
+    decision: Literal["SUBSTITUTED", "GAP", "PENDING"]
+    substitute_teacher_id: int | None = Field(None, gt=0)
+    substitute_subject_id: int | None = Field(None, gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def check_substitute_pair(self) -> Self:
+        if self.decision == "SUBSTITUTED":
+            if self.substitute_teacher_id is None or self.substitute_subject_id is None:
+                raise ValueError(
+                    "substitute_teacher_id e substitute_subject_id são obrigatórios "
+                    "quando decision=SUBSTITUTED"
+                )
+            return self
+        if self.substitute_teacher_id is not None or self.substitute_subject_id is not None:
+            raise ValueError(
+                "substitute_teacher_id e substitute_subject_id só podem ser enviados "
+                "com decision=SUBSTITUTED"
+            )
+        return self
+
+
+class AbsencePeriodRequest(BaseModel):
+    """Pedido de falta de um professor durante vários dias."""
+
+    teacher_id: int = Field(..., gt=0)
+    date_from: date
+    date_to: date
+    start_time: time | None = None
+    end_time: time | None = None
+    without_choice: Literal["SUGGESTED", "GAP"] = "SUGGESTED"
+    choices: list[AbsenceChoice] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def check_period(self) -> Self:
+        if self.date_to < self.date_from:
+            raise ValueError("O último dia não pode ser antes do primeiro.")
+        if (self.date_to - self.date_from).days + 1 > 31:
+            raise ValueError("Uma falta tem no máximo 31 dias.")
+        if (
+            self.date_from == self.date_to
+            and self.start_time is not None
+            and self.end_time is not None
+            and self.end_time <= self.start_time
+        ):
+            raise ValueError("A hora de fim tem de ser depois da hora de início.")
+        seen: set[int] = set()
+        for choice in self.choices:
+            if choice.lesson_id in seen:
+                raise ValueError("Cada aula só pode aparecer uma vez na lista de decisões.")
+            seen.add(choice.lesson_id)
+        return self
+
+
+class AbsencePeriodRecordRequest(AbsencePeriodRequest):
+    """Pedido de gravação da falta, confirmando a pré-visualização."""
+
+    fingerprint: str = Field(..., min_length=64, max_length=64)
+
+
+class AbsencePeriodClassRead(BaseModel):
+    id: int
+    name: str
+
+
+class AbsencePeriodCandidateRead(BaseModel):
+    teacher_id: int
+    teacher_name: str
+    subject_id: int
+    subject_name: str
+    justification: str
+
+
+class AbsenceLessonRead(BaseModel):
+    lesson_id: int
+    date: date
+    start_time: time
+    end_time: time
+    subject_name: str
+    room_name: str
+    classes: list[AbsencePeriodClassRead]
+    state: Literal["NEW", "KEPT_ABSENCE", "KEPT_GIVEN", "GROUP"]
+    decision: Literal["SUBSTITUTED", "GAP", "PENDING"] | None = None
+    substitute_teacher_id: int | None = None
+    substitute_subject_id: int | None = None
+    candidates: list[AbsencePeriodCandidateRead] = Field(default_factory=list)
+    choice_refused: bool = False
+
+
+class AbsencePeriodRead(BaseModel):
+    teacher_id: int
+    teacher_name: str
+    date_from: date
+    date_to: date
+    class_days: int
+    suggest_dated_rule: bool
+    fingerprint: str
+    substituted: int
+    gaps: int
+    pending: int
+    kept: int
+    lessons: list[AbsenceLessonRead]
+
+
 # ==========================================
 #  VISUALIZAÇÃO SEMANAL
 # ==========================================

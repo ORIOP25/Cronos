@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react'
 import { toast } from 'react-hot-toast'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   CCard, CCardBody, CCardHeader, CAlert, CBadge, CSpinner,
   CButton, CButtonGroup, CFormSelect, CFormLabel, CRow, CCol,
@@ -22,6 +22,7 @@ import { useCalendarEvents } from '../features/schoolConfig/data'
 import { useCurrentMember, useTeachers } from '../features/members/data'
 import { useTeacherRoleWeek } from '../features/roles/data'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
+import { buildTeacherAbsenceUrl } from '../features/operations/absencePeriodModel'
 import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import LessonLogModal from '../components/LessonLogModal'
@@ -155,6 +156,7 @@ function PrevalidationIssueList({ issues }) {
 // ---------------------------------------------------------------------------
 const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, readOnly = false, allowedActions, referenceDate }) => {
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
   const { organization } = useOrganization()
   const orgId = organization?.id ?? null
   const isTutorial = Array.isArray(allowedActions)
@@ -520,6 +522,10 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const isGenerating = ['QUEUED', 'RUNNING', 'VALIDATING'].includes(jobData?.status)
   const isCancelling = cancelGenerationMutation.isPending || Boolean(jobData?.cancellation_requested)
   const hasSelection = Boolean(classId || teacherId)
+  const canRegisterAbsence = !readOnly && !isTutorial && viewMode === 'teacher' && Boolean(selectedTeacherId)
+  const registerAbsenceUrl = canRegisterAbsence
+    ? buildTeacherAbsenceUrl({ teacherId: selectedTeacherId, weekStart })
+    : null
 
   const openCreateOccurrenceModal = (slot) => {
     setAdminLessonLogSlot(slot)
@@ -596,6 +602,17 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       >
         {/* Status-driven generation controls */}
         <div className="d-flex align-items-center gap-2 flex-wrap">
+                {canRegisterAbsence && (
+                  <CButton
+                    type="button"
+                    color="secondary"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(registerAbsenceUrl)}
+                  >
+                    Registar falta
+                  </CButton>
+                )}
                 {warningsDismissed && (
                   <CButton
                     type="button"

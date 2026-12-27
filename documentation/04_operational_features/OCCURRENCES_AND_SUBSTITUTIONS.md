@@ -30,13 +30,14 @@ Planning a substitution must not anticipate curricular execution.
 | :--- | :--- |
 | API | `backend/app/api/v1/endpoints/occurrences.py` |
 | Scheduler v1 consumer | `backend/app/scheduler/infrastructure/occurrences.py` |
+| Absence of several days | `backend/app/scheduler/infrastructure/absence_period.py`, `frontend/src/features/operations/AbsencePeriod.jsx` |
 | Substitute execution | `backend/app/scheduler/infrastructure/operations.py` |
 | Models | `SchedulerLessonLogV1`, `OperationalScheduleBlock`, and the v1 curricular ledger |
 | UI | `frontend/src/pages/Occurrences.jsx` |
 
 Routes under `/api/v1/occurrences`: `GET /` (list), `GET /debts`, `GET /{id}`, `PATCH /{id}` (decision), and `POST /{id}/cancel`.
 Substitute routes are `GET /{id}/substitutes/recommendations` and `GET /{id}/substitutes/diagnostics`.
-Create a v1 occurrence through the scheduled lesson workflow. There is no standalone create or general substitute listing route.
+Create a v1 occurrence through the scheduled lesson workflow, or for a whole absence through [the absence of several days](#absence-of-several-days). There is no standalone create or general substitute listing route.
 
 ## Data or Request Flow
 
@@ -48,6 +49,20 @@ Create a v1 occurrence through the scheduled lesson workflow. There is no standa
 6. The substitute or an administrator concludes the operational block.
 7. The conclusion credits only the substitute subject. The original debt remains.
 8. A reversal compensates only the effects of the occurrence.
+
+## Absence of Several Days
+
+The direction chooses the teacher, the first day and the last day, sees every lesson with a suggested substitute, and confirms once.
+The button **Registar falta** opens the screen from Faltas (`/absences?register=1`) and from the timetable of a teacher.
+
+- `POST /absence-period/preview` runs the real registration inside a savepoint and always undoes it. Each suggestion counts with the earlier ones.
+- `POST /absence-period` repeats the calculation. It saves everything, or nothing: when the `fingerprint` of the preview no longer matches, it returns `409 absence_period_changed`.
+- Each new lesson ends as substituted, `GAP`, or pending. A pending lesson blocks the generation until somebody decides it.
+- A lesson with an absence or already given stays as it is. A group lesson appears without a decision.
+- An optional start time applies only to the first day, and an end time only to the last day.
+- A period has at most 31 days. Above 5 days with lessons, the screen suggests a rule with dates, which rebuilds the timetable instead of asking for a substitute in each lesson.
+
+Limits: a teacher who is absent on the same days, but free at that hour, can still be suggested. Lessons where the absent teacher is the substitute of somebody else are not in the list.
 
 ## Contracts and Invariants
 

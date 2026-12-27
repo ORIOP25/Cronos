@@ -205,9 +205,9 @@ Invariants: one solver at a time; lock school state before job or proposal; appr
 | Pages | `pages/Occurrences.jsx` (`/absences`), `MySchedules.jsx`; `components/LessonLogModal.jsx`, `WeekGrid.jsx` |
 | Hooks | `useOccurrences`, `useUpdateOccurrence`, `useCancelOccurrence`, `useUpsertLessonLog`, `useDebts` in `features/operations/data.js` |
 | Endpoints | `api/v1/endpoints/occurrences.py`; lesson log routes in `schedule.py` |
-| Services | `scheduler/infrastructure/occurrences.py`, `operations.py`, `progress.py`; pure rule `scheduler/domain/lesson_time.py` |
+| Services | `scheduler/infrastructure/occurrences.py`, `absence_period.py`, `operations.py`, `progress.py`; pure rule `scheduler/domain/lesson_time.py` |
 | Persistence | `scheduler_lesson_log_v1` (the occurrence row), `operational_schedule_block`, `lesson_log`, `curricular_debt` |
-| Tests | `integration/committed/test_scheduler_v1_occurrences.py`, `test_scheduler_v1_operations.py`; `unit/test_lesson_time_rule.py`; `frontend/src/test/OccurrencesTabs.test.jsx`, `LessonLogModal.test.jsx`; `frontend/e2e/operations/weekly-operations.spec.js` |
+| Tests | `integration/committed/test_scheduler_v1_occurrences.py`, `test_absence_period_api.py`, `test_scheduler_v1_operations.py`; `unit/test_lesson_time_rule.py`; `frontend/src/test/OccurrencesTabs.test.jsx`, `LessonLogModal.test.jsx`; `frontend/e2e/operations/weekly-operations.spec.js` |
 | Guides | [Lesson Execution](../04_operational_features/LESSON_EXECUTION.md), [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md), [Occurrence Reconciliation](../09_ops_observability/OCCURRENCE_RECONCILIATION.md) |
 
 Invariants: only `GAP` or `SUBSTITUTED` creates debt; execution only after the lesson ends; a `SUBMITTED` lesson is not executed until an administrator approves it.

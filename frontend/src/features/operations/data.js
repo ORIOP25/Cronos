@@ -63,6 +63,8 @@ export const useSubstituteRecommendations = ({ occurrenceId } = {}) => {
   })
 }
 
+const OCCURRENCE_QUERY_ROOTS = ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-recommendations', 'substitute-diagnostics', 'dashboard', 'teacher-progress']
+
 /**
  * Mutation para registar falta (GAP) ou substituição (SUBSTITUTED).
  */
@@ -83,7 +85,34 @@ export const useUpdateOccurrence = () => {
       return apiClient.patch(`/occurrences/${id}`, payload)
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-recommendations', 'substitute-diagnostics', 'dashboard', 'teacher-progress'])
+      void invalidateOrgQueries(queryClient, orgId, OCCURRENCE_QUERY_ROOTS)
+    },
+  })
+}
+
+/**
+ * Pré-visualiza uma falta de vários dias sem gravar nada.
+ */
+export const usePreviewAbsencePeriod = () => {
+  const apiClient = useApiClient()
+
+  return useMutation({
+    mutationFn: (payload) => apiClient.post('/occurrences/absence-period/preview', payload),
+  })
+}
+
+/**
+ * Grava uma falta de vários dias. O lote é tudo ou nada no servidor.
+ */
+export const useSaveAbsencePeriod = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: (payload) => apiClient.post('/occurrences/absence-period', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, OCCURRENCE_QUERY_ROOTS)
     },
   })
 }
