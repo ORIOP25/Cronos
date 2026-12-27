@@ -39,7 +39,7 @@ from app.scheduler.infrastructure.operations import (
     lock_school_year_state,
     record_lesson_log,
 )
-from app.scheduler.infrastructure.substitute_facts import SchoolFacts, load_school_facts
+from app.scheduler.infrastructure.substitute_facts import LessonFacts, load_school_facts
 
 NEW = "NEW"
 KEPT_ABSENCE = "KEPT_ABSENCE"
@@ -466,10 +466,11 @@ async def _apply_card_decision(
     card: CardSource,
     log: SchedulerLessonLogV1,
     decision: CardDecision,
+    found: tuple[Mapping, models.SchedulerSchoolYear, SchedulerVersionV1],
     *,
     membership_id: int,
     moment: datetime,
-    school_facts: SchoolFacts | None,
+    facts: LessonFacts,
 ) -> None:
     if decision.decision == "PENDING":
         return
@@ -480,14 +481,15 @@ async def _apply_card_decision(
         substitute_subject_id=decision.substitute_subject_id,
         class_ids=[row.class_model.id for row in card.members] if len(card.members) > 1 else None,
     )
-    await occurrences_v1.update_occurrence(
+    await occurrences_v1.decide_occurrence(
         db,
         organization_id,
         log.id,
         payload,
+        found,
+        moment,
         decided_by_membership_id=membership_id,
-        now_utc=moment,
-        school_facts=school_facts,
+        facts=facts,
     )
 
 
@@ -537,11 +539,10 @@ async def _run_absence_period(
             moment=moment,
         )
         item = await occurrences_v1.get_occurrence(db, organization_id, log.id, moment)
-        candidates = _candidate_payload(
-            await occurrences_v1.rank_substitutes(
-                db, organization_id, item, year, version, school_facts
-            )
+        recommendations, facts = await occurrences_v1.rank_substitutes(
+            db, organization_id, item, year, version, school_facts
         )
+        candidates = _candidate_payload(recommendations)
         decision = decide_card(choices.get(card.lesson_id), candidates, payload.without_choice)
         await _apply_card_decision(
             db,
@@ -549,9 +550,10 @@ async def _run_absence_period(
             card,
             log,
             decision,
+            (item, year, version),
             membership_id=membership_id,
             moment=moment,
-            school_facts=school_facts,
+            facts=facts,
         )
         lessons.append(
             {

@@ -1219,18 +1219,10 @@ async def load_lesson_facts(
                 room_building_id,
             )
         )
-    substituted_stable_keys = (
-        select(SchedulerLessonV1.stable_key)
-        .join(
-            SchedulerLessonLogV1,
-            and_(
-                SchedulerLessonLogV1.organization_id == organization_id,
-                or_(
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
-                    SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
-                ),
-            ),
-        )
+    # From the few active blocks to the lessons of this week: the other way round
+    # reads the whole year once for every block.
+    substituted_lesson_ids = (
+        select(SchedulerLessonLogV1.lesson_id)
         .join(
             models.OperationalScheduleBlock,
             and_(
@@ -1239,11 +1231,19 @@ async def load_lesson_facts(
             ),
         )
         .where(
-            SchedulerLessonV1.organization_id == organization_id,
-            SchedulerLessonV1.school_year_id == year.id,
-            SchedulerLessonV1.version_id == version.id,
+            SchedulerLessonLogV1.organization_id == organization_id,
             models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
         )
+    )
+    substituted_stable_keys = select(SchedulerLessonV1.stable_key).where(
+        SchedulerLessonV1.organization_id == organization_id,
+        SchedulerLessonV1.school_year_id == year.id,
+        SchedulerLessonV1.version_id == version.id,
+        SchedulerLessonV1.school_date.between(monday, sunday),
+        or_(
+            SchedulerLessonV1.id.in_(substituted_lesson_ids),
+            SchedulerLessonV1.source_lesson_id.in_(substituted_lesson_ids),
+        ),
     )
     lesson_rows = (
         await db.execute(

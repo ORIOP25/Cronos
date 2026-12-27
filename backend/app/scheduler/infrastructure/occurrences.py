@@ -2210,7 +2210,7 @@ async def _plan_substitution(
     membership_id: int,
     now_utc: datetime,
     revision: int,
-    school_facts: SchoolFacts | None = None,
+    facts: LessonFacts | None = None,
 ) -> models.OperationalScheduleBlock:
     """Plan the substitute lesson without crediting execution."""
     if payload.substitute_teacher_id is None or payload.substitute_subject_id is None:
@@ -2218,17 +2218,17 @@ async def _plan_substitution(
     lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
     if lesson is None:
         raise _error(404, OCCURRENCE_WITHOUT_LESSON)
-    if school_facts is None:
-        school_facts = await load_school_facts(db, organization_id)
-    facts = await load_lesson_facts(
-        db,
-        organization_id,
-        context,
-        school_facts,
-        lesson,
-        item,
-        ((payload.substitute_teacher_id, payload.substitute_subject_id),),
-    )
+    # The facts of another class of a joint lesson only lend the school part.
+    if facts is None or facts.item is not item:
+        facts = await load_lesson_facts(
+            db,
+            organization_id,
+            context,
+            facts.school if facts else await load_school_facts(db, organization_id),
+            lesson,
+            item,
+            ((payload.substitute_teacher_id, payload.substitute_subject_id),),
+        )
     exclusions, chosen_room = _substitute_exclusions(
         facts,
         payload.substitute_teacher_id,
@@ -2319,13 +2319,39 @@ async def update_occurrence(
     *,
     decided_by_membership_id: int | None = None,
     now_utc: datetime | None = None,
-    school_facts: SchoolFacts | None = None,
 ) -> dict:
     """Register an occurrence decision, optionally across member classes (J13)."""
     moment = now_utc or datetime.now(UTC)
     found = await _find_item(db, organization_id, occurrence_id, moment)
     if found is None:
         raise _error(404, OCCURRENCE_NOT_FOUND)
+    await decide_occurrence(
+        db,
+        organization_id,
+        occurrence_id,
+        payload,
+        found,
+        moment,
+        decided_by_membership_id=decided_by_membership_id,
+    )
+    return await get_occurrence(db, organization_id, occurrence_id, moment)
+
+
+async def decide_occurrence(
+    db: AsyncSession,
+    organization_id: int,
+    occurrence_id: int,
+    payload: schemas.LessonOccurrenceUpdate,
+    found: tuple[Mapping, models.SchedulerSchoolYear, SchedulerVersionV1],
+    moment: datetime,
+    *,
+    decided_by_membership_id: int | None = None,
+    facts: LessonFacts | None = None,
+) -> None:
+    """Apply the decision to an occurrence that the caller has just read.
+
+    ``facts`` are the ones that ranked the substitutes of the same item.
+    """
     item, year, version = found
     # Lock the school-year state row before any mutable log row (state -> logs).
     await lock_school_year_state(db, organization_id, year.id)
@@ -2345,7 +2371,7 @@ async def update_occurrence(
                     update={"class_ids": [member["class_id"] for member in members]}
                 )
     if payload.class_ids:
-        return await _decide_joint(
+        await _decide_joint(
             db,
             organization_id,
             occurrence_id,
@@ -2355,9 +2381,10 @@ async def update_occurrence(
             version,
             moment,
             decided_by_membership_id,
-            school_facts=school_facts,
+            facts=facts,
         )
-    return await _decide_line(
+        return
+    await _decide_line(
         db,
         organization_id,
         occurrence_id,
@@ -2367,7 +2394,7 @@ async def update_occurrence(
         version,
         moment,
         decided_by_membership_id,
-        school_facts=school_facts,
+        facts=facts,
     )
 
 
@@ -2382,8 +2409,8 @@ async def _decide_joint(
     moment: datetime,
     decided_by_membership_id: int | None,
     *,
-    school_facts: SchoolFacts | None = None,
-) -> dict:
+    facts: LessonFacts | None = None,
+) -> None:
     """Apply one decision to the selected member classes of a joint lesson.
 
     ``class_ids`` must name member classes and the payload version references
@@ -2449,9 +2476,8 @@ async def _decide_joint(
             line_version,
             moment,
             decided_by_membership_id,
-            school_facts=school_facts,
+            facts=facts,
         )
-    return await get_occurrence(db, organization_id, occurrence_id, moment)
 
 
 async def _completed_by_hand(
@@ -2479,8 +2505,8 @@ async def _decide_line(
     moment: datetime,
     decided_by_membership_id: int | None,
     *,
-    school_facts: SchoolFacts | None = None,
-) -> dict:
+    facts: LessonFacts | None = None,
+) -> None:
     if item["status"] == "REVOKED":
         raise _error(409, "Ocorrência já revertida")
     log = await db.scalar(
@@ -2497,7 +2523,7 @@ async def _decide_line(
         raise _error(409, "A aula foi retirada por fluxo de estágio.")
     membership_id = decided_by_membership_id or log.logged_by_membership_id
     if _is_repeated_v1_decision(item, log, payload):
-        return item
+        return
     if payload.version != log.revision:
         raise _error(409, "OCCURRENCE_STALE_VERSION")
     target = payload.status.value
@@ -2578,7 +2604,7 @@ async def _decide_line(
                 membership_id=membership_id,
                 now_utc=moment,
                 revision=log.revision,
-                school_facts=school_facts,
+                facts=facts,
             )
             claim_reason = "Substituição planeada"
         else:
@@ -2600,7 +2626,6 @@ async def _decide_line(
     log.updated_at = moment
     log.counted_automatically = False
     await db.flush()
-    return await get_occurrence(db, organization_id, occurrence_id, moment)
 
 
 async def cancel_occurrence(
@@ -2706,8 +2731,8 @@ async def rank_substitutes(
     year: models.SchedulerSchoolYear,
     version: SchedulerVersionV1,
     school_facts: SchoolFacts,
-) -> list[dict]:
-    """Eligible substitutes for one occurrence item in today's ranked order."""
+) -> tuple[list[dict], LessonFacts]:
+    """Eligible substitutes for one occurrence item in today's ranked order, and their facts."""
     context = (year, version, ZoneInfo(year.timezone))
     occurrence_lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
     rows = await load_class_candidates(db, organization_id, year.id, item)
@@ -2759,7 +2784,7 @@ async def rank_substitutes(
                 "justification": justification,
             }
         )
-    return recommendations
+    return recommendations, facts
 
 
 async def get_substitute_recommendations(
@@ -2770,7 +2795,10 @@ async def get_substitute_recommendations(
         raise _error(404, OCCURRENCE_NOT_FOUND)
     item, year, version = found
     school_facts = await load_school_facts(db, organization_id)
-    return await rank_substitutes(db, organization_id, item, year, version, school_facts)
+    recommendations, _facts = await rank_substitutes(
+        db, organization_id, item, year, version, school_facts
+    )
+    return recommendations
 
 
 async def get_substitute_diagnostics(
