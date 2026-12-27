@@ -156,6 +156,7 @@ The main folder stays on `main`, because new conversations read their rules from
 3. Prepare it once with `node scripts/test.mjs setup --scope <scope>`.
 4. After the delivery, remove a temporary worktree that has no unsaved work (`git worktree remove <path>`), delete the delivered branch, and run `git worktree prune` and `node scripts/test.mjs clean`.
 
+After a rebase with conflicts, compare both versions of the branch with `git range-diff`.
 A squash merge does not mark a branch as merged. Its proof is a merged pull request at the same commit.
 Before you remove a worktree on Windows, look for folder links: Git follows them and deletes the target.
 

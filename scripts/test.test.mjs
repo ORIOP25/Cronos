@@ -462,6 +462,8 @@ test('the frontend fast macro stays narrow and the frontend job owns the whole-s
   assert.deepEqual(job.filter((line) => /^    if:/.test(line)), [
     "    if: ${{ !cancelled() && (needs.plan.result != 'skipped' && needs.plan.outputs.frontend != 'false') }}",
   ])
+  // Nothing else checks a change that has only rules of the agents.
+  assert.ok(lines.includes('        run: node --test scripts/agent-rules.test.mjs'))
 })
 
 test('preserves paths and arguments containing spaces as separate child arguments', () => {

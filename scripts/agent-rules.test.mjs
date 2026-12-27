@@ -39,7 +39,7 @@ function anchorsOf(text) {
 
 function brokenLinks(root, path) {
   const problems = []
-  for (const [, target] of withoutCode(read(root, path)).matchAll(/\]\(([^)\s]+)\)/g)) {
+  for (const [, target] of withoutCode(read(root, path)).matchAll(/\]\(([^)\s]+)(?: "[^"]*")?\)/g)) {
     if (/^[a-z]+:/i.test(target)) continue
     const [file, anchor] = decodeURIComponent(target).split('#')
     const linked = file ? join(root, dirname(path), file) : join(root, path)
@@ -54,8 +54,10 @@ function brokenLinks(root, path) {
 // `backend/app/{a,b}.py` names two files. A path with `<` or `*` is a pattern, not a file.
 const LOCAL_ONLY = /^\.agents\/ai-orchestration\//
 function missingPaths(root, path) {
-  const quoted = [...read(root, path).matchAll(/`((?:backend|frontend|scripts|documentation|\.agents|\.claude|\.github)\/[^`\s]*)`/g)].map(([, name]) => name)
-  return quoted.flatMap((name) => {
+  // A path counts alone and inside a command, in a code span or in a code block.
+  const code = [...read(root, path).matchAll(/^```[\s\S]*?^```|`[^`\n]+`/gm)].map(([span]) => span).join('\n')
+  const named = [...code.matchAll(/(?<![\w./<>-])(?:backend|frontend|scripts|documentation|\.agents|\.claude|\.github)\/[^`\s"')]*/g)].map(([name]) => name)
+  return named.flatMap((name) => {
     const [, before, options, after] = /^(.*)\{(.+)\}(.*)$/.exec(name) ?? [null, name, '', '']
     return options.split(',').map((option) => `${before}${option}${after}`)
   }).filter((name) => !/[<*]/.test(name) && !LOCAL_ONLY.test(name) && !existsSync(join(root, name.replace(/:\d+$/, ''))))
@@ -88,7 +90,7 @@ export function ruleProblems(root) {
   limit(ANNEX.path, ANNEX.words)
   const agentFiles = ['AGENTS.md', '.agents/README.md', '.agents/PROCESS_LOG.md', ...skillFiles, ...markdownIn(root, '.claude/agents'), ...markdownIn(root, '.claude/skills')]
   for (const path of agentFiles) problems.push(...brokenLinks(root, path), ...missingPaths(root, path))
-  for (const path of markdownIn(root, 'documentation')) problems.push(...brokenLinks(root, path))
+  for (const path of ['README.md', '.github/agents/Agent_Cronos.md', ...markdownIn(root, 'documentation')]) problems.push(...brokenLinks(root, path))
   return problems
 }
 
@@ -117,6 +119,12 @@ test('each broken rule is found', () => {
       ['.agents/skills/cronos-domain/SKILL.md', '[a](../missing.md)', /broken link \.\.\/missing\.md/],
       ['.agents/skills/cronos-domain/SKILL.md', '[a](../../../AGENTS.md#nothing)', /no heading for/],
       ['.agents/skills/cronos-domain/SKILL.md', '`backend/app/missing.py`', /backend\/app\/missing\.py does not exist/],
+      ['.agents/skills/cronos-domain/SKILL.md', '`node scripts/missing.mjs --all`', /scripts\/missing\.mjs does not exist/],
+      ['.agents/skills/cronos-domain/SKILL.md', '```\nnode scripts/missing.mjs\n```', /scripts\/missing\.mjs does not exist/],
+      ['.agents/skills/cronos-domain/SKILL.md', '[a](../missing.md "title")', /broken link \.\.\/missing\.md/],
+      ['.claude/agents/cronos-worker.md', '`scripts/missing.mjs`', /scripts\/missing\.mjs does not exist/],
+      ['README.md', '[a](MISSING.md)', /broken link MISSING\.md/],
+      ['.github/agents/Agent_Cronos.md', '[a](MISSING.md)', /broken link MISSING\.md/],
       ['.claude/skills/cronos-domain/SKILL.md', 'changed', /not equal to its skill/],
       ['documentation/00_getting_started/GLOSSARY.md', '[a](MISSING.md)', /broken link MISSING\.md/],
     ]) {
@@ -127,7 +135,12 @@ test('each broken rule is found', () => {
     }
     mkdirSync(join(copy, '.agents/skills/cronos-extra'))
     writeFileSync(join(copy, '.agents/skills/cronos-extra/SKILL.md'), '---\nname: cronos-extra\n---\n')
-    assert.match(ruleProblems(copy).join('\n'), /7 knowledge skills/)
+    writeFileSync(join(copy, '.agents/skills/cronos-domain/more.md'), 'text')
+    mkdirSync(join(copy, '.claude/skills/cronos-old'))
+    const found = ruleProblems(copy).join('\n')
+    assert.match(found, /7 knowledge skills/)
+    assert.match(found, /cronos-domain\/more\.md: only the UI rules may be an annex/)
+    assert.match(found, /\.claude\/skills\/cronos-old: no skill has this name/)
   } finally {
     rmSync(copy, { recursive: true, force: true })
   }

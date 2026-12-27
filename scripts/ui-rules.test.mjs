@@ -15,7 +15,7 @@ const DOT_ALLOWED = /^(components\/WeekGrid\.jsx|utils\/weekGridModel\.js)$/
 
 const RULES = {
   'forced capitals': /text-transform:\s*(uppercase|capitalize)|textTransform:|\btext-(uppercase|capitalize)\b/g,
-  'colored side bar': /border-(left|right|inline-start|inline-end)(-width)?:\s*([2-9]|\d\d)(\.\d+)?px|border-(left|right|inline-start|inline-end)(-width)?:\s*0?\.\d+r?em|\bborder(Left|Right|InlineStart|InlineEnd)(Width)?:|\bborder-(start|end)-[2-5]\b|box-shadow:\s*inset\s+-?[2-9]px\s+0/g,
+  'colored side bar': /border-(left|right|inline-start|inline-end)(-width)?:[^;}\n]*?(?<![\w.])((?:[2-9]|\d\d)(?:\.\d+)?px|\d*\.\d+r?em|\dr?em|var\([^)]*\)\s+(?:solid|dashed|double))|border-width:\s*0(?:px)?\s+(?:0(?:px)?\s+0(?:px)?\s+[2-9]|[2-9]\w*\s+0(?:px)?\s+0\b)|\bborder(Left|Right|InlineStart|InlineEnd)(Width)?:|\bborder-(start|end)-[2-5]\b|box-shadow:\s*inset\s+-?[2-9]px\s+0/g,
   emoji: /\p{Extended_Pictographic}(?<![©®™↔↕↩↪])/gu,
   'dot between facts': /·|&middot;|\\u00b7/gi,
 }
@@ -50,7 +50,8 @@ const OLD_DOTS = {
   'routeGuards.jsx': 2,
 }
 
-const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1')
+// A quoted text such as "image/*" opens no comment.
+const withoutComments = (text) => text.replace(/("[^"\n]*"|'[^'\n]*')|\/\*[\s\S]*?\*\//g, '$1').replace(/(^|\s)\/\/.*$/gm, '$1')
 
 export function uiProblems(path, text, oldDots = OLD_DOTS) {
   if (OUT_OF_SCOPE.test(path)) return []
@@ -79,6 +80,10 @@ test('each visible violation is found, and ordinary code is not', () => {
     ['<p className="small text-uppercase">', 'forced capitals'],
     ['.a { border-left: 4px solid var(--accent); }', 'colored side bar'],
     ['.a { border-left: 0.25rem solid red; }', 'colored side bar'],
+    ['.a { border-left: solid 4px red; }', 'colored side bar'],
+    ['.a { border-left: var(--w) solid red; }', 'colored side bar'],
+    ['.a { border-width: 0 0 0 4px; }', 'colored side bar'],
+    ['<input accept="image/*" /><p>a · b</p>{/* x */}', 'dot between facts'],
     ['<div style={{ borderLeft: `4px solid ${color}` }}>', 'colored side bar'],
     ['<div className="border-start border-start-4">', 'colored side bar'],
     ['.a { box-shadow: inset 3px 0 0 red; }', 'colored side bar'],
@@ -90,7 +95,7 @@ test('each visible violation is found, and ordinary code is not', () => {
     assert.match(uiProblems('pages/New.jsx', text).join(), new RegExp(rule), text)
     assert.deepEqual(uiProblems('features/marketing/Hero.jsx', text), [], text)
   }
-  for (const text of ['.a { border-left: 1px solid var(--line); }', '// Sala · Sede', 'name.toUpperCase()', '<p>Março, 3.º ano © 2026</p>']) {
+  for (const text of ['.a { border-left: 1px solid var(--line); }', '.a { border-left: 0; }', '.a { border-left: solid 1px red; }', '/* a · b */', '// Sala · Sede', 'name.toUpperCase()', '<p>Março, 3.º ano © 2026</p>']) {
     assert.deepEqual(uiProblems('pages/New.jsx', text), [], text)
   }
   assert.deepEqual(uiProblems('pages/Old.jsx', '<p>a · b</p>', { 'pages/Old.jsx': 1 }), [])

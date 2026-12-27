@@ -425,7 +425,8 @@ async function main() {
     logPath,
   })
   let result = await attempt()
-  if (isUnavailable(result)) result = await attempt()
+  // OpenCode already retries inside an attempt, so one that ended by time is not repeated.
+  if (isUnavailable(result) && !result.timedOut) result = await attempt()
   const durationMs = Date.now() - startedAt
   const headAfter = runGit(worktree, ['rev-parse', 'HEAD'])
   const newCommits = countNewCommits(worktree, headBefore, headAfter)

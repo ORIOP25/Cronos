@@ -92,7 +92,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 
 | Job | Timeout | Runs when | What it enforces |
 | :--- | ---: | :--- | :--- |
-| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. |
+| `plan` | 5 min | Always, except on a draft pull request | Reads the changed files and the last `Nightly` result, and calls `scripts/test-plan.mjs`. On a push to `main`, skips every suite when the merged pull request head has the same Git tree and its CI run concluded `success`. On a `workflow_call`, plans the nightly or weekly suites. Writes the plan to the run summary. Then checks the rules of the agents (`scripts/agent-rules.test.mjs`). |
 | `backend` | 45 min | The plan asks for it | PostgreSQL 18 and Redis 8.2 services, pinned by digest. Provisions roles and xdist databases. Installs locked dependencies; runs dependency audits, Ruff, Alembic upgrade/check/reset, trigger and integrity audits, and the backend critical gate. Fork pull requests also build the runtime image and verify the privacy task. |
 | `frontend` | 20 min | The plan asks for it | `npm ci --ignore-scripts`, `npm run verify:critical:fast`, then the whole-source lint, the production dependency audit, `test:scripts`, both Knip runs, the production build and `node scripts/loc-report.mjs`. |
 | `e2e-browser` | 30 min | The plan asks for it; skipped for Dependabot and fork pull requests (it needs Clerk) | Builds `docker-compose.ci.yml`, verifies the production image and the privacy task, starts `db` and `redis`, provisions roles with the `provision-db` service, migrates with `db-maintenance`, starts `backend worker scheduler-supervisor frontend`, prepares the Clerk test state, then runs `node scripts/test.mjs e2e` with the planned spec files (every project when the plan says `all`). Scheduled runs add `capacity-smoke`. |
@@ -101,7 +101,7 @@ A user without an active organization has a pending Clerk task. The choice ends 
 | `full-frontend` | 30 min | Scheduled runs | `node scripts/test.mjs all --scope frontend`: ESLint, both Knip runs, the marketing checks, the whole Vitest corpus with coverage, the build and the production audit. |
 | `slow-solver` | 60 min | Weekly runs | Every `slow_solver` case in `backend/tests/unit/`, including the realistic pilot school, except the manual [construction equivalence campaign](../00_getting_started/COMMAND_REFERENCE.md#manual-construction-equivalence-campaign). |
 
-A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A failed `plan` job makes every pull request job run.
+A job that the plan skips through its `if` condition reports as skipped, and a skipped required check does not block a merge. A plan step that fails without an answer makes every pull request job run. A failure of the rules check keeps the plan. In both cases, the red `plan` blocks the merge.
 
 There is no aggregate job. The branch protection of `main` requires `plan`, `backend`, `frontend`, `e2e-runtime` and `e2e-browser` on the current `main`, only through a pull request, without exception for administrators. Read it with `gh api repos/{owner}/{repo}/branches/main/protection`. A change to the name of a job changes the protection at the same time.
 
@@ -163,13 +163,14 @@ The first values are provisional: recalibrate them, only downwards, after 10 run
 8. The scheduler is proven at the real load, about 1 050 hours per class.
 9. Growth is limited by time: the budgets of `scripts/ci-budget.mjs` only go down.
 
-Choose the first kind that can prove the behavior:
+Choose the first kind that really proves the behavior, from the cheapest:
 
-1. A browser journey through the real stack, in the area folder of `frontend/e2e/`.
+1. A unit test, for a pure rule without I/O.
 2. An HTTP request to the API against real PostgreSQL (`backend/tests/integration/`).
 3. A realistic scheduler scenario, marked `slow_solver` when it is long.
-4. A unit test, only for a pure rule without I/O.
+4. A browser journey through the real stack, in the area folder of `frontend/e2e/`, for what only the screen can prove.
 
+A timed test that fails is repeated alone before it counts as a defect.
 A test that mocks the database or the HTTP client to assert internal calls is not accepted.
 A test that waits for a child process, a thread, or a future sets a time limit on that wait.
 Put a new browser spec in the folder of its area, so that the plan finds it (see [Test plan](#test-plan)).
