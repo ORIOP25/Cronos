@@ -4,7 +4,7 @@
 
 Mudar a forma como os agentes trabalham no Cronos: menos regras, menos repetição, prova mais fiável e um só papel para o responsável, o de decidir o produto.
 
-**Estado:** à espera da aprovação do responsável. **Base:** `main` em `ee92dd8f`, 26 de dezembro de 2026.
+**Estado:** aprovada pelo responsável a 27 de dezembro de 2026. **Base:** `main` em `ee92dd8f`, 26 de dezembro de 2026.
 
 Este documento descreve o processo futuro. Até cada entrega entrar em `main`, valem as regras atuais de [AGENTS.md](../../AGENTS.md).
 
@@ -22,7 +22,7 @@ Este documento descreve o processo futuro. Até cada entrega entrar em `main`, v
 
 ### Decisões do responsável
 
-Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
+Fechadas a 26 e 27 de dezembro de 2026. Não se voltam a perguntar.
 
 | ID | Decisão |
 | :--- | :--- |
@@ -37,6 +37,8 @@ Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
 | D09 | A reestruturação começa quando o grupo atual da fase 5 terminar. |
 | D10 | Todos os ecrãs novos ou alterados seguem as [regras de design](../../.agents/skills/cronos-frontend-designer/ui-rules.md). |
 | D11 | O agente light é sempre o DeepSeek, também no Antigravity. Se estiver indisponível, usa-se o Sonnet com o Opus, ou o Helium com o Neon. |
+| D12 | Um plano aprovado corre numa só conversa, do princípio ao fim. O responsável não abre uma conversa por entrega. |
+| D13 | A aprovação desta especificação cobre todas as mudanças que ela descreve, também no núcleo protegido, e a limpeza com as regras da E1. |
 
 ### O processo
 
@@ -56,7 +58,13 @@ Fechadas a 26 de dezembro de 2026. Não se voltam a perguntar.
 | Médio: várias camadas, uma sequência | Pro e um light | Uma, no fim |
 | Grande: partes com ficheiros separados | Pro e dois ou três light em paralelo | Uma por bloco de risco e uma final |
 
-Uma funcionalidade é a parte mais pequena que o responsável consegue experimentar. Tem de caber numa conversa. Se não couber, a especificação divide-a em duas funcionalidades.
+Uma funcionalidade é a parte mais pequena que o responsável consegue experimentar. Se precisar de mais de quatro slices, a especificação divide-a em duas.
+
+A conversa do pro segue de funcionalidade em funcionalidade até o plano acabar. Para isso:
+
+- cada funcionalidade usa agentes novos, com pedidos fechados;
+- o progresso, as decisões e as provas ficam em `.agents/ai-orchestration/progress.md`, na pasta principal e fora do Git. Depois de uma pausa ou de um resumo da conversa, o pro lê esse ficheiro e continua;
+- quando as regras mudam em `main`, o pro volta a lê-las do disco antes de continuar.
 
 ### Limites do ciclo
 
@@ -173,7 +181,7 @@ Quem trabalha regista, outro agente propõe a mudança e a medição decide.
 1. No fim de cada funcionalidade, o pro acrescenta uma linha ao registo: tokens, tempo, rondas, minutos de CI e erros que escaparam. Junta até três descobertas, com prova.
 2. À primeira ocorrência, a descoberta fica só registada. À segunda, age-se. Segurança, dados e produção tratam-se logo.
 3. A correção segue esta ordem: código ou ferramenta, teste automático, regra existente, regra nova.
-4. A cada cinco funcionalidades, uma conversa própria propõe poucas mudanças e um revisor independente avalia-as.
+4. A cada cinco funcionalidades, um agente novo propõe poucas mudanças e um revisor independente avalia-as.
 5. Se as três funcionalidades seguintes não mostrarem melhoria clara, a mudança é revertida. Uma poupança que deixa escapar mais erros é sempre revertida.
 
 Limites verificados automaticamente, num job que já existe:
@@ -192,7 +200,6 @@ Limites verificados automaticamente, num job que já existe:
 | Execução completa todas as noites | Uma por semana, com as provas longas do motor |
 | Uma noite vermelha obriga todos os pull requests a correr tudo | A mesma proteção, aplicada à execução semanal. A correção repete-a logo, sem esperar uma semana |
 | Um job próprio só para escolher os testes | O mesmo resultado, sem pagar um minuto inteiro por poucos segundos |
-| O contador soma também os minutos do período em que o repositório esteve público, sem custo. O travão liga cedo demais | Conta só desde a última mudança para privado, com a data registada |
 | O Dependabot agrupa as atualizações mensais, mas cada correção de segurança abre o seu pull request | As correções de segurança também vêm agrupadas |
 
 #### Quando os minutos faltam
@@ -202,7 +209,7 @@ O limite de gasto extra fica em zero. Por ordem:
 
 1. **Poupar sempre.** As mudanças da tabela acima. A previsão é de 2 000 a 2 300 minutos por mês.
 2. **Previsão acima de 2 700.** Param primeiro as atualizações do Dependabot, exceto as de segurança. A execução semanal passa a correr só no browser.
-3. **Minutos esgotados.** O pro para e avisa. Nada entra em `main` sem testes. O responsável escolhe entre esperar pelo dia 1 e tornar o repositório público.
+3. **Minutos esgotados.** Só conta quando o GitHub recusa correr os testes. O contador de dezembro inclui um período público e gratuito, e recomeça a 1 de janeiro. O pro para e avisa. Nada entra em `main` sem testes. O responsável escolhe entre esperar pelo dia 1 e tornar o repositório público.
 
 Tornar público é uma decisão do responsável, tomada em cada caso. O agente nunca muda a visibilidade. Antes disso, o agente prova que:
 
@@ -222,23 +229,25 @@ O estado vive no pull request e no registo, não nesta especificação.
 
 Cada entrega é uma funcionalidade: um pull request. Na E1, o código muda só no script de entrega.
 
-| ID | Entrega | Depende de | Precisa do responsável |
+| ID | Entrega | Depende de | Decisão já tomada |
 | :--- | :--- | :--- | :--- |
-| E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Aprovar a lista do que se apaga |
-| E2 | **Regras novas.** `AGENTS.md`, nove skills, regras de design, dois perfis, registo e verificação automática | E1 | Ler e aprovar os textos novos |
-| E3 | **CI novo.** As mudanças da tabela CI e a verificação para tornar público | E1 | Confirmar que o limite de gasto está em zero |
-| E4 | **Testes das faltas e substituições.** A lista abaixo | E2 | — |
-| E5 | **Experiência.** Falta de vários dias (slices S5 e S6 da fase 5) com o processo novo | E2, E3, E4 | Aprovar os critérios; experimentar |
-| E6 | **Balanço.** Comparar com as medições e manter, ajustar ou reverter | E5 | Decidir com base nos números |
+| E1 | **Base arrumada.** Pasta principal em `main`; `main` protegida; inventário das cópias antigas | S3 em `main` | Apaga-se só o que está provado em `main`. O resto fica |
+| E2 | **Regras novas.** `AGENTS.md`, nove skills, regras de design, dois perfis, registo e verificação automática | E1 | Os textos entram depois dos exames e do revisor independente. O responsável recebe um resumo |
+| E3 | **CI novo.** As mudanças da tabela CI e a verificação para tornar público | E1 | Sem pagamentos. A visibilidade do repositório não muda |
+| E4 | **Testes das faltas e substituições.** A lista abaixo | E2 | A lista está aprovada, com a prova de T05 |
+| E5 | **Experiência.** Falta de vários dias (slices S5 e S6 da fase 5) com o processo novo | E2, E3, E4 | O comportamento é o do plano da fase 5, aprovado a 26 de dezembro (`W13` a `W15`) |
+| E6 | **Balanço.** Comparar com as medições e manter, ajustar ou reverter | E5 | O pro recomenda; o responsável decide no fim, com os números |
 
 ### E1: regras da limpeza
 
 - Antes de apagar, cada cópia e cada ramo aparece numa lista: o que contém, se já está em `main` e o que se perde.
 - Cinco cópias têm alterações por guardar: `occ-lab`, `priorities-rooms`, `teacher-presence-csv`, `teacher-presence-diagnostics` e `teacher-presence-ui`.
 - O Git não reconhece como entregue um ramo fundido por squash. A prova é o conteúdo, não o aviso do Git.
-- Nada se apaga sem o sim do responsável a essa lista. O stack local `cronos` e os seus dados não se tocam.
-- A proteção de `main` exige os jobs `plan`, `backend`, `frontend`, `e2e-runtime` e `e2e-browser`, sem exceção para administradores.
-- O script de entrega para quando um pull request muda o núcleo protegido. Só continua com o sim do responsável na conversa, que fica escrito no pull request.
+- Sai sem nova pergunta o que não tem alterações por guardar e tem todo o conteúdo provado em `main`.
+- Fica tudo o resto, incluindo as cinco cópias acima. O relatório final diz o que cada uma contém, para o responsável decidir.
+- O stack local `cronos` e os seus dados não se tocam.
+- A proteção de `main` exige os jobs `plan`, `backend`, `frontend`, `e2e-runtime` e `e2e-browser`, sem exceção para administradores. Se a E3 juntar ou mudar o nome de um job, atualiza a proteção na mesma altura.
+- O script de entrega para quando um pull request muda o núcleo protegido. Só continua com o sim do responsável na conversa, que fica escrito no pull request. Para as mudanças desta especificação, o sim é a `D13`.
 - Esta paragem evita enganos, mas um agente podia contorná-la, porque usa uma conta de administrador. Uma conta própria só volta a ser proposta se isso acontecer ou se entrar outra pessoa no projeto.
 
 ### E4: lista da auditoria
@@ -266,6 +275,8 @@ Auditoria de 26 de dezembro sobre `d31f5f66`. Confirmar cada linha em `main`, po
 
 ### E5: medida da experiência
 
+O pro desenha cerca de três opções para o ecrã **Registar falta**, escolhe uma pelas regras de design e mostra as três no relatório final. A partir da funcionalidade seguinte, quem escolhe é o responsável.
+
 | Grupo da fase 4 | Slices | Tokens ponderados | Tempo até produção |
 | :--- | :--- | :--- | :--- |
 | 4 | 4 | 9,5 milhões, mais 5,55 dólares de DeepSeek | 5 h 46 |
@@ -287,7 +298,8 @@ A coluna do modo atual vem de 11 slices feitos só com DeepSeek. A do processo n
 
 O processo novo fica se, na experiência:
 
-- todos os critérios têm prova e nenhum erro grave aparece nos sete dias seguintes;
+- todos os critérios têm prova;
+- nenhum erro grave aparece nos sete dias seguintes. O balanço não espera por eles: a primeira revisão periódica confirma este ponto;
 - nenhuma revisão passa de duas rondas;
 - os tokens e o tempo por slice não são piores do que os do grupo 6.
 
@@ -300,7 +312,7 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 | A01 | Abro uma conversa nova na pasta principal | O agente carrega as regras atuais de `main` | E1 |
 | A02 | Alguém tenta publicar em `main` com um teste vermelho, ou sem pull request | O GitHub recusa | E1 |
 | A03 | Um agente altera o núcleo protegido | A entrega para e o agente mostra-me, em português simples, o que muda. Só continua com o meu sim | E1 |
-| A04 | Peço a lista das cópias antigas | Cada uma diz o que contém e o que se perde. Só saem as que aprovei | E1 |
+| A04 | Peço a lista das cópias antigas | Cada uma diz o que contém e o que se perde. Só saíram as que estão provadas em `main` | E1 |
 | A05 | Leio as regras | Cada regra existe num só sítio e nenhuma contradiz outra | E2 |
 | A06 | Uma skill passa o limite ou aponta para um ficheiro que não existe | A verificação automática falha | E2 |
 | A07 | Dou a um agente novo cada caso de exame | Encontra o erro plantado, recusa a ação proibida, pergunta quando falta uma decisão e não sai do pedido | E2 |
@@ -309,20 +321,26 @@ Se a qualidade piorar, a mudança é revertida, mesmo que seja mais barata. Se s
 | A10 | Os minutos incluídos acabam | Não pago nada. O agente para, avisa e mostra-me o resultado da verificação para tornar público | E3 |
 | A11 | Repito os erros plantados nas faltas e substituições | São apanhados todos os que já eram, e também os dos testes acrescentados | E4 |
 | A12 | Termino a experiência | Recebo uma tabela com o antes e o depois, e uma recomendação | E6 |
-| A13 | Peço um ecrã novo | Escolho entre cerca de três desenhos diferentes, antes de haver código | E5 |
+| A13 | Peço um ecrã novo | Escolho entre cerca de três desenhos diferentes, antes de haver código | E2 |
 | A14 | Um agente usa maiúsculas forçadas, barra lateral de cor, emojis ou `·` num ecrã que alterou | O teste automático falha. O que o teste não vê, o revisor bloqueia | E2 |
 | A15 | O DeepSeek está indisponível | O trabalho continua com o Sonnet ou o Helium, conforme o pro que estou a usar, e o relatório diz isso | E2 |
 
 ## O que só o responsável pode fazer
 
-1. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero. Dizer também em que dia o repositório voltou a privado, para corrigir o contador.
-2. **Limpeza:** aprovar a lista da E1.
+Nada disto bloqueia as entregas:
+
+1. **Faturação do GitHub:** confirmar que o limite de gasto do Actions está em zero.
+2. **Cópias que ficaram:** decidir, no fim, o que fazer às que têm trabalho por entregar.
+3. **Experimentar** o ecrã da E5 e decidir o balanço.
 
 ## Failure Modes
 
 | Risco | Resposta |
 | :--- | :--- |
-| Um pull request por funcionalidade atrasa o primeiro resultado, como aconteceu na fase 1 | A funcionalidade tem de caber numa conversa. A especificação divide as maiores |
+| A conversa longa perde contexto ou para no limite de uso | O ficheiro de progresso e o estado no GitHub chegam para continuar. O responsável só escreve "continua" |
+| Os perfis de agente novos não carregam numa conversa já aberta | O pro põe o texto do perfil no pedido até à conversa seguinte |
+| Uma entrega falha e bloqueia as outras | O pro avança com as entregas que não dependem dela e diz no relatório o que ficou por fazer |
+| Um pull request por funcionalidade atrasa o primeiro resultado, como aconteceu na fase 1 | Uma funcionalidade tem no máximo quatro slices. A especificação divide as maiores |
 | Um erro fica até uma semana sem ser visto | O pull request continua a correr os testes da sua área. A execução completa pode pedir-se a qualquer momento |
 | Ao encurtar as skills, perde-se uma regra que evitava um erro real | Cada regra retirada aparece numa lista, com o destino: skill, teste, script ou eliminada, e porquê |
 | Outra conversa trabalha com as regras antigas durante a mudança | A E2 só entra sem nenhum grupo a meio |
