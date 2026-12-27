@@ -689,7 +689,6 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
     seed.class_.building_id = sede.id
     monday = date(2026, 9, 21)
     tuesday = monday + timedelta(days=1)
-    wednesday = monday + timedelta(days=2)
     db_session.add(
         models.ClassBuildingDay(
             organization_id=seed.organization.id,
@@ -707,7 +706,7 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
         grade_level=10,
         course_id=seed.course.id,
         organization_id=seed.organization.id,
-        building_id=polo.id,
+        building_id=sede.id,
     )
     db_session.add(other_class)
     db_session.add_all(
@@ -744,4 +743,4 @@ async def test_class_grid_building_matches_the_database_function_on_three_cases(
 
     assert await both(monday) == (polo.id, polo.id)
     assert await both(tuesday) == (sede.id, sede.id)
-    assert await both(wednesday, other_class.id) == (polo.id, polo.id)
+    assert await both(monday, other_class.id) == (sede.id, sede.id)

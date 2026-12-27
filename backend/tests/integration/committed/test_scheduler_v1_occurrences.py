@@ -703,6 +703,7 @@ async def test_a_completed_by_hand_substitution_refuses_a_change_to_gap(db_sessi
         )
 
     assert locked.value.kind == "conflict"
+    assert locked.value.detail.startswith("A substituição já tem execução concluída.")
     after = await occurrences_v1.get_occurrence(
         db_session, seed.organization.id, item["id"], MOMENT
     )

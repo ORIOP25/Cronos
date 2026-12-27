@@ -598,4 +598,9 @@ describe('Occurrences active tab ownership', () => {
     expect(within(dialog).queryByText('Faltam 2 h desta disciplina à turma. Já tem aulas neste dia.'))
       .not.toBeInTheDocument()
   })
+  it('says that there are no debts instead of an empty table', () => {
+    hooks.debts.mockReturnValue({ data: { total_gaps: 0, total_hours_owed: 0, items: [] }, isLoading: false, isError: false })
+    renderWithRouter(<Occurrences />, { initialEntries: ['/absences?tab=debts'] })
+    expect(screen.getByText('Sem dívidas de horas registadas. Todas as aulas estão em dia.')).toBeInTheDocument()
+  })
 })
