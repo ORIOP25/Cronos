@@ -31,6 +31,8 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 27 dez 2026 | Um teste do ecrã com um servidor simulado aceitava uma resposta que o servidor real recusa. Escondia um ecrã preso | Primeira revisão do pull request 390 | 1 | Corrigido com teste |
 | 27 dez 2026 | Só a medição com um ano realista mostrou que 32 aulas demoravam 42 s. Os testes pequenos passavam todos | Pull request 390: 6,7 s depois da correção | 1 | Corrigido |
 | 27 dez 2026 | Uma prova longa do gerador falhava desde 26 de dezembro sem ninguém ver, porque só a execução semanal a corre. O defeito era do teste, não do gerador | Pull request 376 e execução completa neste computador | 1 | Teste corrigido |
+| 27 dez 2026 | O teste no browser esperava por uma fila de que nove ficheiros não precisavam. Fora da fila, desceu de 10 para 6,7 minutos de média | Pull request 394: três corridas, 110 testes em 110 | 1 | Regra em [Testing and CI](../documentation/08_security_quality/TESTING_AND_CI.md#frontend-suites) |
+| 27 dez 2026 | Um relatório de teste guarda a mesma sessão em vários sítios. A limpeza só conhecia um | Pull request 393, com relatórios reais | 1 | Corrigido com teste |
 | 27 dez 2026 | Uma lista de ficheiros do Git esconde o nome antigo de um ficheiro mudado de sítio | Revisão do pull request 381: `AGENTS.md` mudado de pasta passava a paragem | 1 | Corrigido com teste em `scripts/deliver-pr.mjs` |
 
 ## Antes do processo novo

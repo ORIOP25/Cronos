@@ -27,9 +27,9 @@ export const WARM_E2E_PROJECT_PREFIX = 'cronos-e2e-warm-'
 const WARM_IDLE_MS = 3 * 60 * 60 * 1000
 const WARM_E2E_SERVICES = ['db', 'redis', 'backend', 'worker', 'scheduler-supervisor', 'frontend']
 const E2E_WARM_STATE_FILE = join(ARTIFACTS, 'e2e-warm-state.json')
-// Global fan-out for independent E2E projects. The shared-organization chain,
-// the fresh-organization chain and the readonly chain keep one worker each.
-// Restored to 2 after the 4-worker run failed on a 2-vCPU runner.
+// Total browser workers: one for the chain of the shared school and two for the
+// journeys that own their school (`isolated`). A run with 4 failed on a 2-vCPU
+// runner; 3 is proven on the 4-vCPU runners of a public repository.
 export const E2E_WORKERS = 3
 export const E2E_PORT = 5174
 
