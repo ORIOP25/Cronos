@@ -24,7 +24,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerGroupLessonV1,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
-    SchedulerLessonV1,
+    SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.operations import record_lesson_log
 from app.scheduler.infrastructure.planned_credit import settle_past_lessons
@@ -118,9 +118,19 @@ async def _timeslot(db_session, seed, day: date, hour: int, minutes: int = 60) -
 
 
 async def _count(db_session, model, *conditions) -> int:
-    return await db_session.scalar(
-        select(func.count()).select_from(model).where(*conditions)
-    )
+    return await db_session.scalar(select(func.count()).select_from(model).where(*conditions))
+
+
+async def _state_revisions(db_session, state_id: int) -> tuple[int, int]:
+    row = (
+        await db_session.execute(
+            select(
+                models.SchedulerSchoolYearState.input_revision,
+                models.SchedulerSchoolYearState.planning_revision,
+            ).where(models.SchedulerSchoolYearState.id == state_id)
+        )
+    ).one()
+    return int(row[0]), int(row[1])
 
 
 async def _log_rows(db_session, organization_id: int) -> list[SchedulerLessonLogV1]:
@@ -282,11 +292,14 @@ async def test_f5_r01_five_day_absence_previews_then_records_only_the_new_lesson
     for field in ("substituted", "gaps", "pending", "kept", "class_days"):
         assert recorded[field] == data[field]
 
-    db_session.expire_all()
     logs = await _log_rows(db_session, seed.organization.id)
     assert len(logs) == 11
     old_kept = next(row for row in logs if row.lesson_id == lessons[0].id)
-    assert (old_kept.revision, old_kept.status, old_kept.decision) == (old_revision, "OCCURRENCE", None)
+    assert (old_kept.revision, old_kept.status, old_kept.decision) == (
+        old_revision,
+        "OCCURRENCE",
+        None,
+    )
     new_logs = [row for row in logs if row.lesson_id != lessons[0].id]
     assert {row.status for row in new_logs} == {"OCCURRENCE"}
     assert {row.decision for row in new_logs} == {"GAP"}
@@ -313,35 +326,37 @@ async def test_f5_r02_error_on_the_eighth_lesson_leaves_nothing_saved(
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(occurrences_v1, "update_occurrence", failing_update)
-    db_session.expire_all()
-    before_state = await db_session.get(models.SchedulerSchoolYearState, seed.state.id)
-    before_revisions = (before_state.input_revision, before_state.planning_revision)
+    before_revisions = await _state_revisions(db_session, seed.state.id)
 
-    response = await async_client.post(
-        RECORD, json={**body, "fingerprint": fingerprint}, headers=headers
-    )
-    assert response.status_code == 500, response.text
+    with pytest.raises(RuntimeError, match="falha forçada na oitava aula"):
+        await async_client.post(RECORD, json={**body, "fingerprint": fingerprint}, headers=headers)
     assert calls["count"] == 8
 
-    db_session.expire_all()
-    assert await _count(
-        db_session,
-        SchedulerLessonLogV1,
-        SchedulerLessonLogV1.organization_id == seed.organization.id,
-    ) == 1
-    assert await _count(
-        db_session,
-        CurricularDebt,
-        CurricularDebt.organization_id == seed.organization.id,
-    ) == 0
-    assert await _count(
-        db_session,
-        models.OperationalScheduleBlock,
-        models.OperationalScheduleBlock.organization_id == seed.organization.id,
-    ) == 0
-    state = await db_session.get(models.SchedulerSchoolYearState, seed.state.id)
-    await db_session.refresh(state)
-    assert (state.input_revision, state.planning_revision) == before_revisions
+    assert (
+        await _count(
+            db_session,
+            SchedulerLessonLogV1,
+            SchedulerLessonLogV1.organization_id == seed.organization.id,
+        )
+        == 1
+    )
+    assert (
+        await _count(
+            db_session,
+            CurricularDebt,
+            CurricularDebt.organization_id == seed.organization.id,
+        )
+        == 0
+    )
+    assert (
+        await _count(
+            db_session,
+            models.OperationalScheduleBlock,
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+        )
+        == 0
+    )
+    assert await _state_revisions(db_session, seed.state.id) == before_revisions
 
 
 async def test_f5_r03_joint_lesson_absence_is_one_card_and_both_classes_match(
@@ -385,7 +400,6 @@ async def test_f5_r03_joint_lesson_absence_is_one_card_and_both_classes_match(
     assert record.status_code == 200, record.text
     assert record.json()["gaps"] == 1
 
-    db_session.expire_all()
     logs = await _log_rows(db_session, seed.organization.id)
     assert {row.lesson_id for row in logs} == {lesson_a.id, lesson_b.id}
     assert {row.decision for row in logs} == {"GAP"}
@@ -404,12 +418,8 @@ async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
         )
     )
     version = await add_version(db_session, seed, status="ACTIVE")
-    automatic = await _lesson(
-        db_session, seed, version, key="auto", day=JOINT_DATE, hour=9
-    )
-    given = await _lesson(
-        db_session, seed, version, key="given", day=JOINT_DATE, hour=10
-    )
+    automatic = await _lesson(db_session, seed, version, key="auto", day=JOINT_DATE, hour=9)
+    given = await _lesson(db_session, seed, version, key="given", day=JOINT_DATE, hour=10)
     await record_lesson_log(
         db_session,
         seed.organization.id,
@@ -428,7 +438,6 @@ async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
     await db_session.commit()
     assert (settled.lessons, settled.minutes) == (1, 60)
 
-    db_session.expire_all()
     executed_before = await load_executed_minutes(
         db_session, seed.organization.id, [seed.assignment.id]
     )
@@ -452,7 +461,6 @@ async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
     assert cards["10:00:00"]["state"] == "KEPT_GIVEN"
     assert preview.json()["kept"] == 1
 
-    db_session.expire_all()
     executed_after_preview = await load_executed_minutes(
         db_session, seed.organization.id, [seed.assignment.id]
     )
@@ -466,7 +474,6 @@ async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
     assert record.status_code == 200, record.text
     assert record.json()["kept"] == 1
 
-    db_session.expire_all()
     executed_after = await load_executed_minutes(
         db_session, seed.organization.id, [seed.assignment.id]
     )
@@ -487,9 +494,7 @@ async def test_f5_r37_automatic_credit_is_reverted_once_and_given_lesson_kept(
     assert reversals == 1
 
 
-async def test_f5_r38_group_lesson_is_a_card_without_record(
-    async_client: AsyncClient, db_session
-):
+async def test_f5_r38_group_lesson_is_a_card_without_record(async_client: AsyncClient, db_session):
     seed = await _school(db_session, "r38")
     version = await add_version(db_session, seed, status="ACTIVE")
     normal = await _lesson(db_session, seed, version, key="normal", day=JOINT_DATE, hour=9)
@@ -552,7 +557,6 @@ async def test_f5_r38_group_lesson_is_a_card_without_record(
     assert record.status_code == 200, record.text
     assert {card["state"] for card in record.json()["lessons"]} == {"NEW", "GROUP"}
 
-    db_session.expire_all()
     logs = await _log_rows(db_session, seed.organization.id)
     assert [row.lesson_id for row in logs] == [normal.id]
 
@@ -580,12 +584,8 @@ async def test_f5_r39_a_substitute_used_once_is_no_longer_a_candidate(
     for day in (MONDAY, TUESDAY, WEDNESDAY):
         await _timeslot(db_session, seed, day, 11)
     version = await add_version(db_session, seed, status="ACTIVE")
-    first = await _lesson(
-        db_session, seed, version, key="absence-tue", day=TUESDAY, hour=11
-    )
-    second = await _lesson(
-        db_session, seed, version, key="absence-wed", day=WEDNESDAY, hour=11
-    )
+    first = await _lesson(db_session, seed, version, key="absence-tue", day=TUESDAY, hour=11)
+    second = await _lesson(db_session, seed, version, key="absence-wed", day=WEDNESDAY, hour=11)
     await _lesson(
         db_session,
         seed,
@@ -605,9 +605,7 @@ async def test_f5_r39_a_substitute_used_once_is_no_longer_a_candidate(
     data = preview.json()
     assert [card["lesson_id"] for card in data["lessons"]] == [first.id, second.id]
     first_card, second_card = data["lessons"]
-    assert [row["teacher_id"] for row in first_card["candidates"]] == [
-        substitute.teacher.id
-    ]
+    assert [row["teacher_id"] for row in first_card["candidates"]] == [substitute.teacher.id]
     assert first_card["decision"] == "SUBSTITUTED"
     assert first_card["substitute_teacher_id"] == substitute.teacher.id
     assert first_card["substitute_subject_id"] == substitute.subject.id
@@ -621,7 +619,6 @@ async def test_f5_r39_a_substitute_used_once_is_no_longer_a_candidate(
     assert record.status_code == 200, record.text
     assert (record.json()["substituted"], record.json()["gaps"]) == (1, 1)
 
-    db_session.expire_all()
     logs = {row.lesson_id: row for row in await _log_rows(db_session, seed.organization.id)}
     assert logs[first.id].decision == "SUBSTITUTED"
     assert logs[second.id].decision == "GAP"
@@ -643,15 +640,12 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
 ):
     seed = await _school(db_session, "preview")
     version = await add_version(db_session, seed, status="ACTIVE")
-    first = await _lesson(db_session, seed, version, key="preview-1", day=MONDAY, hour=9)
+    await _lesson(db_session, seed, version, key="preview-1", day=MONDAY, hour=9)
     second = await _lesson(db_session, seed, version, key="preview-2", day=TUESDAY, hour=9)
     await db_session.commit()
     headers = _headers("absence_preview")
     body = _body(seed, date_from=MONDAY, date_to=TUESDAY)
 
-    db_session.expire_all()
-    state_before = await db_session.get(models.SchedulerSchoolYearState, seed.state.id)
-    await db_session.refresh(state_before)
     before = (
         await _count(
             db_session,
@@ -668,7 +662,7 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
             models.OperationalScheduleBlock,
             models.OperationalScheduleBlock.organization_id == seed.organization.id,
         ),
-        (state_before.input_revision, state_before.planning_revision),
+        await _state_revisions(db_session, seed.state.id),
     )
 
     first_preview = await async_client.post(PREVIEW, json=body, headers=headers)
@@ -678,9 +672,6 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
     assert first_preview.json() == second_preview.json()
     fingerprint = first_preview.json()["fingerprint"]
 
-    db_session.expire_all()
-    state_after_preview = await db_session.get(models.SchedulerSchoolYearState, seed.state.id)
-    await db_session.refresh(state_after_preview)
     after_preview = (
         await _count(
             db_session,
@@ -697,7 +688,7 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
             models.OperationalScheduleBlock,
             models.OperationalScheduleBlock.organization_id == seed.organization.id,
         ),
-        (state_after_preview.input_revision, state_after_preview.planning_revision),
+        await _state_revisions(db_session, seed.state.id),
     )
     assert after_preview == before
 
@@ -714,7 +705,6 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
         planning_relevant=True,
     )
     await db_session.commit()
-    db_session.expire_all()
     counts_before_conflict = (
         await _count(
             db_session,
@@ -738,7 +728,6 @@ async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
     )
     assert conflict.status_code == 409, conflict.text
     assert conflict.json()["detail"]["code"] == "absence_period_changed"
-    db_session.expire_all()
     counts_after_conflict = (
         await _count(
             db_session,
@@ -787,15 +776,17 @@ async def test_without_choice_gap_and_one_explicit_pending_choice(
         RECORD, json={**body, "fingerprint": data["fingerprint"]}, headers=headers
     )
     assert record.status_code == 200, record.text
-    db_session.expire_all()
     logs = {row.lesson_id: row for row in await _log_rows(db_session, seed.organization.id)}
     assert logs[first.id].decision == "GAP"
     assert (logs[second.id].status, logs[second.id].decision) == ("OCCURRENCE", None)
-    assert await _count(
-        db_session,
-        CurricularDebt,
-        CurricularDebt.organization_id == seed.organization.id,
-    ) == 1
+    assert (
+        await _count(
+            db_session,
+            CurricularDebt,
+            CurricularDebt.organization_id == seed.organization.id,
+        )
+        == 1
+    )
 
 
 async def test_a_refused_substitute_choice_is_flagged_then_conflicts_on_record(
@@ -834,12 +825,14 @@ async def test_a_refused_substitute_choice_is_flagged_then_conflicts_on_record(
     )
     assert record.status_code == 409, record.text
     assert record.json()["detail"]["code"] == "absence_period_changed"
-    db_session.expire_all()
-    assert await _count(
-        db_session,
-        SchedulerLessonLogV1,
-        SchedulerLessonLogV1.organization_id == seed.organization.id,
-    ) == 0
+    assert (
+        await _count(
+            db_session,
+            SchedulerLessonLogV1,
+            SchedulerLessonLogV1.organization_id == seed.organization.id,
+        )
+        == 0
+    )
 
 
 async def test_a_choice_for_a_lesson_that_is_not_new_is_a_conflict(
@@ -928,11 +921,12 @@ async def test_31_days_pass_32_are_refused_and_thirty_two_days_of_rule(
     assert refused.status_code == 422, refused.text
 
     version = await db_session.scalar(
-        select(models.SchedulerVersionV1).where(
-            models.SchedulerVersionV1.organization_id == seed.organization.id,
-            models.SchedulerVersionV1.status == "ACTIVE",
+        select(SchedulerVersionV1).where(
+            SchedulerVersionV1.organization_id == seed.organization.id,
+            SchedulerVersionV1.status == "ACTIVE",
         )
     )
+    assert version is not None
     for index, day in enumerate((MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY)):
         await _lesson(db_session, seed, version, key=f"limit-{index}", day=day, hour=9)
     await db_session.commit()
@@ -1028,9 +1022,7 @@ async def test_unknown_foreign_teacher_and_teacher_role(
     )
     assert foreign.status_code == 404, foreign.text
 
-    teacher_role = await async_client.post(
-        PREVIEW, json=body, headers=clerk_teacher_headers
-    )
+    teacher_role = await async_client.post(PREVIEW, json=body, headers=clerk_teacher_headers)
     assert teacher_role.status_code == 403, teacher_role.text
 
     with pytest.raises(AppError) as missing_teacher:
@@ -1059,14 +1051,15 @@ async def test_no_published_timetable_raises_the_lesson_context_error(
     assert response.json()["detail"]["code"] == "scheduler_not_published"
 
 
-async def test_empty_period_and_period_without_new_lessons(
-    async_client: AsyncClient, db_session
-):
+async def test_empty_period_and_period_without_new_lessons(async_client: AsyncClient, db_session):
     seed = await _school(db_session, "empty")
     version = await add_version(db_session, seed, status="ACTIVE")
     await db_session.commit()
+    org_id = seed.organization.id
+    membership_id = seed.membership.id
     headers = _headers("absence_empty")
     body = _body(seed, date_from=MONDAY, date_to=MONDAY)
+    empty_body = _body(seed, date_from=TUESDAY, date_to=TUESDAY)
 
     preview = await async_client.post(PREVIEW, json=body, headers=headers)
     assert preview.status_code == 200, preview.text
@@ -1103,28 +1096,26 @@ async def test_empty_period_and_period_without_new_lessons(
     )
     assert kept_record.status_code == 422, kept_record.text
 
+    empty_preview = await async_client.post(PREVIEW, json=empty_body, headers=headers)
     with pytest.raises(AppError) as no_new:
         await absence_period.record_absence_period(
             db_session,
-            seed.organization.id,
+            org_id,
             schemas.AbsencePeriodRecordRequest(
                 **body, fingerprint=kept_preview.json()["fingerprint"]
             ),
-            membership_id=seed.membership.id,
+            membership_id=membership_id,
             now_utc=_at(MONDAY, 8),
         )
     assert no_new.value.detail == "Não há aulas novas para registar."
-
-    empty_body = _body(seed, date_from=TUESDAY, date_to=TUESDAY)
-    empty_preview = await async_client.post(PREVIEW, json=empty_body, headers=headers)
     with pytest.raises(AppError) as no_lessons:
         await absence_period.record_absence_period(
             db_session,
-            seed.organization.id,
+            org_id,
             schemas.AbsencePeriodRecordRequest(
                 **empty_body, fingerprint=empty_preview.json()["fingerprint"]
             ),
-            membership_id=seed.membership.id,
+            membership_id=membership_id,
             now_utc=_at(MONDAY, 8),
         )
     assert no_lessons.value.detail == "Não há aulas nesses dias."
@@ -1171,7 +1162,7 @@ async def test_card_states_come_from_the_existing_logs_before_recording(
         ("submitted", {"status": "SUBMITTED"}, {}, "KEPT_GIVEN"),
         (
             "given",
-            {"status": "OCCURRENCE", "decision": "GIVEN", "decided_at": _at(MONDAY, 9)},
+            {"status": "COMPLETED", "decision": "GIVEN", "decided_at": _at(MONDAY, 9)},
             {},
             "KEPT_GIVEN",
         ),
@@ -1238,6 +1229,53 @@ def test_joint_card_state_keeps_the_whole_card():
     assert absence_period.card_state(["NEW", "KEPT_ABSENCE"]) == "KEPT_ABSENCE"
 
 
+def test_a_refused_choice_falls_back_to_the_first_candidate():
+    candidates = [
+        {"teacher_id": 5, "subject_id": 7},
+        {"teacher_id": 6, "subject_id": 8},
+    ]
+    refused = absence_period.decide_card(
+        schemas.AbsenceChoice(
+            lesson_id=1,
+            decision="SUBSTITUTED",
+            substitute_teacher_id=9,
+            substitute_subject_id=9,
+        ),
+        candidates,
+        "SUGGESTED",
+    )
+    assert (
+        refused.decision,
+        refused.substitute_teacher_id,
+        refused.substitute_subject_id,
+        refused.choice_refused,
+    ) == ("SUBSTITUTED", 5, 7, True)
+    accepted = absence_period.decide_card(
+        schemas.AbsenceChoice(
+            lesson_id=1,
+            decision="SUBSTITUTED",
+            substitute_teacher_id=6,
+            substitute_subject_id=8,
+        ),
+        candidates,
+        "GAP",
+    )
+    assert (
+        accepted.decision,
+        accepted.substitute_teacher_id,
+        accepted.substitute_subject_id,
+        accepted.choice_refused,
+    ) == ("SUBSTITUTED", 6, 8, False)
+    no_candidate = absence_period.decide_card(None, [], "SUGGESTED")
+    assert (no_candidate.decision, no_candidate.choice_refused) == ("GAP", False)
+    forced_gap = absence_period.decide_card(None, candidates, "GAP")
+    assert (forced_gap.decision, forced_gap.substitute_teacher_id) == ("GAP", None)
+    pending = absence_period.decide_card(
+        schemas.AbsenceChoice(lesson_id=1, decision="PENDING"), candidates, "SUGGESTED"
+    )
+    assert pending.decision == "PENDING"
+
+
 async def test_preview_locks_the_school_year_state_before_reading_lessons(db_session):
     seed = await _school(db_session, "lock")
     version = await add_version(db_session, seed, status="ACTIVE")
@@ -1269,9 +1307,7 @@ async def test_preview_locks_the_school_year_state_before_reading_lessons(db_ses
         if "scheduler_school_year_state" in sql and "FOR UPDATE" in sql
     )
     lesson_index = next(
-        index
-        for index, sql in enumerate(statements)
-        if "FROM scheduler_lesson_v1" in sql
+        index for index, sql in enumerate(statements) if "FROM scheduler_lesson_v1" in sql
     )
     assert lock_index < lesson_index
 
@@ -1283,17 +1319,20 @@ async def test_contract_error_messages_and_fingerprint_conflict_detail(
     version = await add_version(db_session, seed, status="ACTIVE")
     lesson = await _lesson(db_session, seed, version, key="messages-1", day=MONDAY, hour=9)
     await db_session.commit()
+    org_id = seed.organization.id
+    membership_id = seed.membership.id
+    lesson_id = lesson.id
     body = _body(
         seed,
         date_from=MONDAY,
         date_to=MONDAY,
-        choices=[{"lesson_id": lesson.id, "decision": "GAP"}],
+        choices=[{"lesson_id": lesson_id, "decision": "GAP"}],
     )
     preview = await absence_period.preview_absence_period(
         db_session,
-        seed.organization.id,
+        org_id,
         schemas.AbsencePeriodRequest(**body),
-        membership_id=seed.membership.id,
+        membership_id=membership_id,
         now_utc=_at(MONDAY, 8),
     )
     await db_session.commit()
@@ -1301,9 +1340,9 @@ async def test_contract_error_messages_and_fingerprint_conflict_detail(
     with pytest.raises(AppError) as conflict:
         await absence_period.record_absence_period(
             db_session,
-            seed.organization.id,
+            org_id,
             stale,
-            membership_id=seed.membership.id,
+            membership_id=membership_id,
             now_utc=_at(MONDAY, 8),
         )
     assert (conflict.value.kind, conflict.value.code, conflict.value.detail) == (
@@ -1313,18 +1352,18 @@ async def test_contract_error_messages_and_fingerprint_conflict_detail(
     )
     assert preview["fingerprint"] != stale.fingerprint
 
-    stale_choice = _body(
-        seed,
-        date_from=MONDAY,
-        date_to=MONDAY,
-        choices=[{"lesson_id": lesson.id, "decision": "GAP"}],
-    )
+    stale_choice = {
+        "teacher_id": body["teacher_id"],
+        "date_from": MONDAY.isoformat(),
+        "date_to": MONDAY.isoformat(),
+        "choices": [{"lesson_id": lesson_id, "decision": "GAP"}],
+    }
     # The lesson is still NEW because the refused record rolled back.
     await record_lesson_log(
         db_session,
-        seed.organization.id,
-        membership_id=seed.membership.id,
-        lesson_id=lesson.id,
+        org_id,
+        membership_id=membership_id,
+        lesson_id=lesson_id,
         status="OCCURRENCE",
         summary="Falta.",
         notes=None,
@@ -1335,9 +1374,9 @@ async def test_contract_error_messages_and_fingerprint_conflict_detail(
     with pytest.raises(AppError) as changed_list:
         await absence_period.preview_absence_period(
             db_session,
-            seed.organization.id,
+            org_id,
             schemas.AbsencePeriodRequest(**stale_choice),
-            membership_id=seed.membership.id,
+            membership_id=membership_id,
             now_utc=_at(MONDAY, 8),
         )
     assert (changed_list.value.code, changed_list.value.detail) == (

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Query
 
 from app import schemas
 from app.api import deps
+from app.scheduler.infrastructure import absence_period as absence_period_v1
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 
 # Constante reutilizada (SonarQube S1192)
@@ -78,6 +79,53 @@ async def list_debts(
     organization_id = current_user.organization_id
 
     return await occurrences_v1.get_debts(db, organization_id, class_id=class_id)
+
+
+@router.post(
+    "/absence-period/preview",
+    response_model=schemas.AbsencePeriodRead,
+    summary="Pré-visualizar falta de vários dias",
+    responses={
+        404: {"description": "Professor não encontrado."},
+        409: {"description": "A lista de aulas mudou. Veja a lista atualizada."},
+    },
+)
+async def preview_absence_period(
+    payload: schemas.AbsencePeriodRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+):
+    """Calcula as aulas e decisões da falta sem gravar nada."""
+    return await absence_period_v1.preview_absence_period(
+        db,
+        current_user.organization_id,
+        payload,
+        membership_id=current_user.membership_id,
+    )
+
+
+@router.post(
+    "/absence-period",
+    response_model=schemas.AbsencePeriodRead,
+    summary="Registar falta de vários dias",
+    responses={
+        404: {"description": "Professor não encontrado."},
+        409: {"description": "A lista de aulas mudou. Veja a lista atualizada."},
+        422: {"description": "Não há aulas nesses dias ou não há aulas novas para registar."},
+    },
+)
+async def record_absence_period(
+    payload: schemas.AbsencePeriodRecordRequest,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+):
+    """Grava a falta de vários dias toda ou nada."""
+    return await absence_period_v1.record_absence_period(
+        db,
+        current_user.organization_id,
+        payload,
+        membership_id=current_user.membership_id,
+    )
 
 
 @router.get(
