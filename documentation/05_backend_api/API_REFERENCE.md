@@ -262,7 +262,7 @@ A group with stored group lessons cannot be deleted (`409` `resource_in_use`).
 
 | Method | Route | Access |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/scheduler/generate` | Admin; rate limit `5/minute`; returns `202` |
+| `POST` | `/api/v1/scheduler/generate` | Admin; rate limit `5/minute` per school; returns `202` |
 | `GET` | `/api/v1/scheduler/status` | Active |
 | `GET` | `/api/v1/scheduler/jobs/{job_id}` | Active |
 | `POST` | `/api/v1/scheduler/jobs/{job_id}/cancel` | Admin |
@@ -516,7 +516,7 @@ storage fails. Endpoint-specific limits are:
 | `POST /api/v1/contact` | `20/day` and `5/hour` |
 | `POST /api/v1/client-errors` | `5/minute` |
 | `PUT /api/v1/teachers/me/availability` | `30/minute` |
-| `POST /api/v1/scheduler/generate` | `5/minute` |
+| `POST /api/v1/scheduler/generate` | `5/minute` per school, from any address |
 | `GET /api/v1/schedule/week` | `60/minute` and `600/hour` |
 | `GET /api/v1/schedule/me/horizon` | `300/hour` |
 | `GET /api/v1/public/timetables/{token}` and `.../week` | `300/minute` (a school can share one IP) |

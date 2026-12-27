@@ -30,7 +30,7 @@ const E2E_WARM_STATE_FILE = join(ARTIFACTS, 'e2e-warm-state.json')
 // Global fan-out for independent E2E projects. The shared-organization chain,
 // the fresh-organization chain and the readonly chain keep one worker each.
 // Restored to 2 after the 4-worker run failed on a 2-vCPU runner.
-export const E2E_WORKERS = 2
+export const E2E_WORKERS = 3
 export const E2E_PORT = 5174
 
 export function resolveE2eBaseUrl({ externalStack = false, baseUrl } = {}) {

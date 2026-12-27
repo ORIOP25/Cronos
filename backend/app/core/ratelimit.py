@@ -32,6 +32,11 @@ limiter = Limiter(
 limiter.enabled = settings.RATELIMIT_ENABLED
 
 
+def school_key(request: Request) -> str:
+    """Count by school. Only for an endpoint whose dependencies resolve the actor first."""
+    return f"school:{request.state.current_organization_id}"
+
+
 class FailClosedSlowAPIMiddleware(SlowAPIMiddleware):
     """Return a stable response when Redis cannot enforce a request limit."""
 
