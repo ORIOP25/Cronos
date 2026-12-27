@@ -555,6 +555,7 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
         exceptions: [
           { kind: 'SHORT_DAY', class_id: 7, day: '2027-01-15', minutes: 120 },
           { kind: 'SHORT_DAY', class_id: 8, day: '2027-01-18', minutes: 60 },
+          { kind: 'SWAP_GAP', class_id: 7, day: '2027-01-20', minutes: 60 },
         ],
         rule_shortfalls: [{ rule_id: 3, sentence: 'A turma 10A tem aulas à sexta.', missing_minutes: 90 }],
       },
@@ -562,9 +563,10 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     )
 
     const exceptions = screen.getByTestId('proposal-exceptions')
-    expect(exceptions).toHaveTextContent('Exceções (2)')
+    expect(exceptions).toHaveTextContent('Exceções (3)')
     expect(exceptions).toHaveTextContent('10A · 15/01/2027 · Dia curto: 2 horas')
     expect(exceptions).toHaveTextContent('Turma 8 · 18/01/2027 · Dia curto: 1 hora')
+    expect(exceptions).toHaveTextContent('10A · 20/01/2027 · Furo aberto por uma troca de dia: 1 hora')
     expect(screen.getByRole('region', { name: 'Exceções', hidden: true })).toHaveAttribute('tabindex', '0')
     const rules = screen.getByTestId('proposal-rule-shortfalls')
     expect(rules).toHaveTextContent('Regras não cumpridas (1)')

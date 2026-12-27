@@ -8,8 +8,11 @@ lunch excluded and only gaps between the first and last lesson of the day.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from datetime import date
 
-from app.scheduler.domain.priority_value import _gap_minutes
+from app.scheduler.domain.calendar import Period
+from app.scheduler.domain.candidate import PlanningSnapshot
+from app.scheduler.domain.priority_value import _gap_minutes, _local_interval
 
 TOLERATED_CLASS_DAY_GAP_MINUTES = 60
 # Fixed and level-independent, in the T06 currency. One excess hour costs 120 000 units,
@@ -24,6 +27,15 @@ def class_day_excess_minutes(gap_minutes: int) -> int:
     if type(gap_minutes) is not int or gap_minutes < 0:
         raise ValueError("Gap minutes must be a nonnegative integer.")
     return max(0, gap_minutes - TOLERATED_CLASS_DAY_GAP_MINUTES)
+
+
+def class_day_gap_minutes(
+    snapshot: PlanningSnapshot, class_id: int, day: date, periods: Iterable[Period]
+) -> int:
+    """Internal gap minutes of one class day; a group lesson fills its hours."""
+    group = snapshot.school_rules.group_periods_on(class_id, day) if snapshot.school_rules else ()
+    intervals = {_local_interval(period) for period in (*periods, *group)}
+    return _gap_minutes(intervals, snapshot.day_grid(day.weekday()), snapshot.lunch_rule)
 
 
 def class_day_excess_cost(gap_minutes: int) -> int:

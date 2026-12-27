@@ -270,7 +270,7 @@ The **Horas das turmas** tab of `/config` holds the daily and weekly class limit
 
 - A school that completes Foundation starts with 7 hours per day and 35 per week, short days off and no lunch turns ([`foundation_service.py`](../../backend/app/services/foundation_service.py)). Other schools have no limit until they set one.
 - The minimum in each part counts twice against the daily limit, because it applies to the morning and to the afternoon.
-- The pending proposal lists the accepted short days under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
+- The pending proposal lists the accepted short days, and the gaps that a day swap opens, under **Exceções** and the rules it did not meet under **Regras não cumpridas**.
 
 ## Regras da escola
 

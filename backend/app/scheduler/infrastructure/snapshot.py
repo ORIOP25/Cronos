@@ -60,7 +60,11 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import local_interval
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
-from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
+from app.scheduler.domain.day_swap import (
+    DaySwap,
+    relocate_swapped_lessons,
+    swapped_day_gaps,
+)
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.grid_versions import (
     GridVersionRef,
@@ -533,6 +537,7 @@ async def load_snapshot(
         base_lesson_classes,
         uncredited_count,
         relocated_from,
+        swap_gaps,
         school_rules,
         shared_room_ids,
     ) = await _load_baseline(
@@ -574,6 +579,7 @@ async def load_snapshot(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
             relocated_from=relocated_from,
+            swapped_day_gaps=swap_gaps,
             school_rules=school_rules,
             shared_room_ids=shared_room_ids,
         )
@@ -2569,13 +2575,14 @@ async def _load_baseline(
     Mapping[int, Mapping[int, int]],
     int,
     Mapping[int, ScheduledLesson],
+    Mapping[tuple[int, date], int],
     SchoolRuleSet | None,
     frozenset[int],
 ]:
     shared_room_ids = shared_among(())
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0, empty, school_rules, shared_room_ids
+        return (), (), (), empty, (), empty, 0, empty, empty, school_rules, shared_room_ids
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2612,6 +2619,7 @@ async def _load_baseline(
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     relocated_from: dict[int, ScheduledLesson] = {}
+    swap_gaps: dict[tuple[int, date], int] = {}
     given: list[tuple[int, tuple[int, ...], date, int]] = []
     if assignments is not None and executed is not None:
         history, baseline, uncredited_count = await _split_version_history(
@@ -2704,12 +2712,16 @@ async def _load_baseline(
         )
         if swaps:
             # Before the release: the lessons of the old date move instead of leaving.
+            planned = draft(
+                unavailable=(*unavailable, *history_unavailable),
+                school_rules=school_rules,
+                shared_room_ids=shared_room_ids,
+            )
+            swap_gaps = swapped_day_gaps(
+                planned, baseline, swaps, calendar.periods, published_groups
+            )
             moves = relocate_swapped_lessons(
-                draft(
-                    unavailable=(*unavailable, *history_unavailable),
-                    school_rules=school_rules,
-                    shared_room_ids=shared_room_ids,
-                ),
+                planned,
                 baseline,
                 keep(baseline),
                 swaps,
@@ -2757,6 +2769,7 @@ async def _load_baseline(
         version_lessons.db_ids_by_identity_class,
         uncredited_count,
         MappingProxyType(relocated_from),
+        MappingProxyType(swap_gaps),
         school_rules,
         shared_room_ids,
     )

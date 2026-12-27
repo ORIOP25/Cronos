@@ -4,8 +4,10 @@ Decision of 22 December 2026: the lessons pass to the new day, also inside the
 stability window, and nothing else new enters the window.
 """
 
+import random
 from dataclasses import replace
 from datetime import UTC, datetime, time
+from itertools import combinations
 
 import pytest
 
@@ -20,11 +22,17 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
     TeacherPresenceRule,
 )
-from app.scheduler.domain.day_swap import DaySwap, relocate_swapped_lessons
+from app.scheduler.domain.class_day_gaps import class_day_gap_minutes
+from app.scheduler.domain.day_swap import (
+    DaySwap,
+    relocate_swapped_lessons,
+    swapped_day_gaps,
+)
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.domain.role_capacity import TeacherRole
 from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet, SimultaneousLimit
+from app.scheduler.domain.rule_shortfalls import ScheduleException, schedule_exceptions
 from app.scheduler.infrastructure.rule_translation import translate_rules
 from app.scheduler.infrastructure.snapshot import _reproject_baseline, recovery_policy
 from tests.unit.test_scheduler_school_rules_v1 import (
@@ -683,3 +691,81 @@ def test_a_swap_keeps_off_the_protected_hour_of_a_student_group():
     moves = relocate_swapped_lessons(target, published, published, swaps, periods, (group,))
 
     assert places(moves) == {1: on(WEDNESDAY, TEN_TEN)}
+
+
+# ------------------------------------------------------------------ class gaps (W18)
+
+
+def _swap_result(built, published):
+    target, moves = relocate(built, published)
+    swaps = [DaySwap(1, row.period, day(WEDNESDAY)) for row in published if row.assignment_id == 1]
+    loaded = replace(target, swapped_day_gaps=swapped_day_gaps(target, published, swaps, built[1]))
+    after = CandidateSchedule(tuple(moves.get(row.lesson_id, row) for row in published))
+    return places(moves), schedule_exceptions(loaded, after)
+
+
+@pytest.mark.parametrize(
+    ("busy_teacher", "start", "exceptions"),
+    [
+        (False, TEN_TEN, ()),
+        # At 10:10 the teacher has another class: only 09:00 and 12:30 are left.
+        (True, NINE, (ScheduleException("SWAP_GAP", 1, day(WEDNESDAY), 60),)),
+    ],
+    ids=["another_hour_opens_no_gap", "only_hours_that_open_one"],
+)
+def test_r43_a_swap_takes_the_hour_that_opens_no_gap_or_says_it(busy_teacher, start, exceptions):
+    units = [
+        assignment(1, minutes=60),
+        assignment(3, teacher=2, minutes=60),
+        assignment(4, classes=(3,), minutes=60),
+    ]
+    published = [lesson(1, 1, MONDAY), lesson(2, 3, WEDNESDAY, ELEVEN)]
+    if busy_teacher:
+        published.append(lesson(3, 4, WEDNESDAY, TEN_TEN))
+        # The class has its own lesson at 12:30, so 09:00 is the only hour.
+        units.append(assignment(5, teacher=2, minutes=60))
+        published.append(lesson(4, 5, WEDNESDAY, HALF_TWELVE))
+
+    moved, found = _swap_result(school(units), published)
+
+    assert moved == {1: on(WEDNESDAY, start)}
+    assert found == exceptions
+
+
+def test_a_swap_says_the_gap_that_it_leaves_on_the_old_day():
+    units = [assignment(1, minutes=60), assignment(3, teacher=2, minutes=2 * 60)]
+    published = [
+        lesson(1, 3, MONDAY),
+        lesson(2, 1, MONDAY, TEN_TEN),
+        lesson(3, 3, MONDAY, ELEVEN, position=1),
+    ]
+
+    _, found = _swap_result(school(units), published)
+
+    assert found == (ScheduleException("SWAP_GAP", 1, day(MONDAY), 60),)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_no_other_position_of_as_many_lessons_opens_fewer_gaps(seed):
+    """Against every combination of hours, on a random Wednesday of the class."""
+    rng = random.Random(seed)
+    units = [assignment(1, minutes=2 * 60), assignment(3, teacher=2, minutes=3 * 60)]
+    starts = B1_STARTS
+    here = rng.sample(starts, rng.randint(1, 2))
+    there = rng.sample(starts, rng.randint(1, 3))
+    published = [
+        *(lesson(n, 1, MONDAY, row, position=n - 1) for n, row in enumerate(here, 1)),
+        *(lesson(9 + n, 3, WEDNESDAY, row, position=n) for n, row in enumerate(there)),
+    ]
+    target, moves = relocate(school(units), published)
+
+    def gap(chosen):
+        return class_day_gap_minutes(
+            target, 1, day(WEDNESDAY), [period(WEDNESDAY, row, B1) for row in (*there, *chosen)]
+        )
+
+    free = [row for row in starts if row not in there]
+    size = min(len(free), len(here))
+    assert len(moves) == size
+    fewest = min(gap(rows) for rows in combinations(free, size))
+    assert gap([row.period.start_local for row in moves.values()]) == fewest

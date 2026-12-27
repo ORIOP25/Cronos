@@ -972,6 +972,8 @@ class PlanningSnapshot:
     # Published lessons that a day swap moved, as they were (W27). Only the diff and
     # the comparison with the published timetable read them; never part of the digest.
     relocated_from: Mapping[int, ScheduledLesson] = field(default_factory=dict)
+    # Published gap minutes of each class day that a day swap touches (W18). Not in the digest.
+    swapped_day_gaps: Mapping[tuple[int, date], int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:

@@ -21,6 +21,7 @@ from .candidate_validation import (
     lesson_violations,
 )
 from .capacity import rooms_for
+from .class_day_gaps import class_day_excess_minutes, class_day_gap_minutes
 from .group_slots import plan_groups
 from .role_capacity import iso_week_of
 from .rule_primitives import GroupLesson
@@ -56,7 +57,8 @@ def relocate_swapped_lessons(
 
     ``published`` holds the lessons that are still to be planned and ``staying``
     those the configuration keeps where they are. As many lessons as possible
-    move, at their own start time when free. A move never breaks a rule that the
+    move, in the free hours that leave the class days with the fewest gaps, and at
+    their own start time among equals. A move never breaks a rule that the
     published timetable respected. A protected lesson of a student group keeps its
     time: ``group_lessons`` are the published ones.
     """
@@ -69,6 +71,35 @@ def relocate_swapped_lessons(
         for swap in timetable.swaps:
             moved = timetable.apply(swap) or moved
     return timetable.moves
+
+
+def swapped_day_gaps(
+    snapshot: PlanningSnapshot,
+    published: Sequence[ScheduledLesson],
+    swaps: Iterable[DaySwap],
+    periods: Sequence[Period],
+    group_lessons: Sequence[GroupLesson] = (),
+) -> dict[tuple[int, date], int]:
+    """``(class, date) -> published gap minutes``, on both dates of each swapped lesson.
+
+    It also holds the days of a lesson that found no place: its old day may keep a gap.
+    """
+    snapshot = plan_groups(snapshot, (), tuple(periods), published=group_lessons)
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    touched = {
+        (class_id, day)
+        for swap in swaps
+        for lesson in published
+        if _removed_by(snapshot, swap, lesson, assignments[lesson.assignment_id])
+        for class_id in assignments[lesson.assignment_id].class_ids
+        for day in (swap.source.school_date, swap.target)
+    }
+    on_day: dict[tuple[int, date], list[Period]] = {key: [] for key in sorted(touched)}
+    for lesson in published:
+        for class_id in assignments[lesson.assignment_id].class_ids:
+            if (class_id, lesson.period.school_date) in on_day:
+                on_day[(class_id, lesson.period.school_date)].append(lesson.period)
+    return {key: class_day_gap_minutes(snapshot, *key, rows) for key, rows in on_day.items()}
 
 
 class _Timetable:
@@ -204,7 +235,7 @@ class _Timetable:
         options: Sequence[Sequence[ScheduledLesson]],
         target: date,
     ) -> dict[int, ScheduledLesson]:
-        """The largest set of options found that no rule refuses."""
+        """The largest set of options found that no rule refuses, with the fewest class gaps."""
         teachers = {_teacher(row, self.assignments[row.assignment_id]) for row in movers}
         classes = {
             class_id for row in movers for class_id in self.assignments[row.assignment_id].class_ids
@@ -262,6 +293,35 @@ class _Timetable:
             breaches = day_rule_breaches(self.snapshot, current + chosen, target)
             return not breaches - accepted and in_order(chosen)
 
+        class_day = {
+            class_id: [
+                row.period
+                for row in self.staying_on[target].values()
+                if class_id in self.assignments[row.assignment_id].class_ids
+            ]
+            for class_id in classes
+        }
+
+        def gaps(chosen: list[ScheduledLesson]) -> tuple[int, int]:
+            """Gap minutes above the tolerated hour, then all of them (W18)."""
+            minutes = [
+                class_day_gap_minutes(
+                    self.snapshot,
+                    class_id,
+                    target,
+                    [
+                        *periods,
+                        *(
+                            row.period
+                            for row in chosen
+                            if class_id in self.assignments[row.assignment_id].class_ids
+                        ),
+                    ],
+                )
+                for class_id, periods in class_day.items()
+            ]
+            return sum(map(class_day_excess_minutes, minutes)), sum(minutes)
+
         def choices(
             index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]
         ) -> list[ScheduledLesson]:
@@ -293,19 +353,24 @@ class _Timetable:
         together = one_by_one(in_order)
         if len(together) > len(best) and allowed(together):
             best = together
+        fewest = gaps(best)
 
-        # Then look for a larger set.
+        # Then look for a larger set, or for one as large with fewer gaps.
         possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
         steps = 0
 
         def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
-            nonlocal best, steps
-            if len(chosen) + possible[index] <= len(best) or steps >= _MAXIMUM_STEPS:
+            nonlocal best, fewest, steps
+            reach = len(chosen) + possible[index]
+            if reach < len(best) or (reach == len(best) and fewest == (0, 0)):
+                return
+            if steps >= _MAXIMUM_STEPS:
                 return
             steps += 1
             if index == len(movers):
-                if allowed(chosen):
-                    best = chosen
+                found = gaps(chosen)
+                if (len(chosen) > len(best) or found < fewest) and allowed(chosen):
+                    best, fewest = chosen, found
                 return
             for option in choices(index, chosen, left):
                 search(index + 1, [*chosen, option], left)
