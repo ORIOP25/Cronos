@@ -227,7 +227,7 @@
 .absence-period__form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cronos-space-row); margin-bottom: 24px; }
 .absence-period__field { display: flex; flex-direction: column; min-width: 0; }
 .absence-period__field--teacher { flex: 1 1 260px; max-width: 320px; }
-.absence-period__field--date { flex: 0 1 130px; min-width: 120px; }
+.absence-period__field--date { flex: 0 1 160px; min-width: 152px; }
 .absence-period__field--partial { flex: 0 0 auto; }
 .absence-period__field--teacher .form-select { width: 100%; }
 .absence-period__times { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: var(--cronos-space-row); }

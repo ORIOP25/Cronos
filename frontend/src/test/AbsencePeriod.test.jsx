@@ -151,7 +151,7 @@ describe('absence period screen', () => {
     const api = createApi()
     renderRegister({ api })
 
-    expect(screen.getByRole('heading', { name: 'Registar falta' })).toHaveFocus()
+    expect(screen.getByLabelText('Professor')).toHaveFocus()
     expect(api.calls.preview).toHaveLength(0)
 
     await screen.findByRole('option', { name: 'Helena Duarte' })

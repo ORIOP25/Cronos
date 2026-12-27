@@ -158,7 +158,6 @@ function AbsenceLoadingState() {
 function AbsencePeriod() {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const rootRef = useRef(null)
   const { data: teachers = EMPTY_ARRAY } = useTeachers()
   const previewMutation = usePreviewAbsencePeriod()
   const saveMutation = useSaveAbsencePeriod()
@@ -221,13 +220,6 @@ function AbsencePeriod() {
     () => [...teachers].sort((left, right) => left.name.localeCompare(right.name)),
     [teachers],
   )
-
-  useEffect(() => {
-    const title = rootRef.current?.querySelector('h1')
-    if (!title) return
-    if (!title.hasAttribute('tabindex')) title.setAttribute('tabindex', '-1')
-    title.focus()
-  }, [])
 
   useEffect(() => {
     previewMutateRef.current = previewMutation.mutate
@@ -492,7 +484,7 @@ function AbsencePeriod() {
   const loadingLabel = `${lessons.length} ${lessons.length === 1 ? 'aula' : 'aulas'} em ${classDays} ${classDays === 1 ? 'dia' : 'dias'}`
 
   return (
-    <div ref={rootRef} className="absence-period">
+    <div className="absence-period">
       <PageHeader title="Registar falta">
         <CButton
           type="button"
@@ -509,6 +501,7 @@ function AbsencePeriod() {
           <CFormLabel htmlFor="absence-teacher">Professor</CFormLabel>
           <CFormSelect
             id="absence-teacher"
+            autoFocus
             value={teacherId}
             onChange={(event) => handleTeacherChange(event.target.value)}
           >

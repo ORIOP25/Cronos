@@ -313,6 +313,8 @@ A school configuration error returns `422` with the snapshot error code.
 | `PATCH` | `/api/v1/occurrences/{occurrence_id}` | Admin |
 | `POST` | `/api/v1/occurrences/{occurrence_id}/cancel` | Admin |
 | `GET` | `/api/v1/occurrences/debts` | Admin |
+| `POST` | `/api/v1/occurrences/absence-period/preview` | Admin |
+| `POST` | `/api/v1/occurrences/absence-period` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/recommendations` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/diagnostics` | Admin |
 | `GET` | `/api/v1/lesson-approvals/` | Admin |
