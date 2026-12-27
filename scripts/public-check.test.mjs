@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -8,14 +11,13 @@ import {
   exitCode,
   findText,
   hidePrivatePaths,
-  historyReader,
   keyKind,
   knownValues,
+  main,
   missingTools,
   parseArgs,
   privateWords,
   requireLists,
-  runLogs,
   summary,
   workflowRisks,
 } from './public-check.mjs'
@@ -197,29 +199,6 @@ test('a short private word counts only alone, and a comment is not part of a sec
   ])
 })
 
-test('the history reader looks at messages, names, merges and binary files', () => {
-  const found = []
-  const read = historyReader({ values: [], words: ['Segredo'], add: (item) => found.push(`${item.commit[0]} ${item.file} ${item.kind}`) })
-  const [a, b, c] = ['a', 'b', 'c'].map((letter) => letter.repeat(40))
-  for (const line of [
-    `commit:${a}`, 'fix: segredo', '', 'diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1 +1 @@', '-segredo', ' segredo', '+nada',
-    `commit:${b}`, 'merge', 'diff --combined y', '--- a/y', '+++ b/y', '@@@ -1,1 -1,1 +1,1 @@@', '++segredo', '- segredo', ' +nada',
-    `commit:${c}`, 'feat: x', 'diff --git a/d.xlsx b/d.xlsx', 'Binary files /dev/null and b/d.xlsx differ',
-    'diff --git a/i.png b/i.png', 'Binary files a/i.png and b/i.png differ', 'diff --git a/segredo.csv b/segredo.csv', '+++ b/segredo.csv',
-  ]) read(line)
-  assert.deepEqual(found, [
-    'a mensagem private word',
-    'b y private word',
-    'c d.xlsx ficheiro binário por ver à mão',
-    'c segredo.csv private word',
-  ])
-})
-
-test('a repeated run gives the log of each attempt', () => {
-  assert.deepEqual(runLogs([{ id: 7, run_attempt: 2 }, { id: 8, run_attempt: 1 }]).map(({ path }) => path),
-    ['7/logs', '7/attempts/1/logs', '8/logs'])
-})
-
 test('a missing list is never OK, and the name of a file does not show a private word', () => {
   const result = emptyResult()
   requireLists(result, { values: [{ name: 'A_KEY', value: 'abcdefghijkl' }], words: [] })
@@ -233,4 +212,108 @@ test('a missing list is never OK, and the name of a file does not show a private
 test('a secret at the level of the workflow is a risk', () => {
   const text = 'on: pull_request\nenv:\n  A: ${{ secrets.A }}\njobs:\n  a:\n    runs-on: x\n'
   assert.deepEqual(workflowRisks([{ path: 'x.yml', text }]), [{ path: 'x.yml', kind: 'secrets' }])
+})
+
+// A small real repository in the place of GitHub, and a false `gh`, `docker` and `tar`.
+function publicCheck(t, { runs, args = [], lists = true }) {
+  const folder = mkdtempSync(join(tmpdir(), 'cronos-public-check-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  t.mock.method(console, 'log', () => {})
+  const origin = join(folder, 'origin')
+  mkdirSync(origin)
+  const git = (...rest) => spawnSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@b.c', '-c', 'core.autocrlf=false', ...rest], { cwd: origin, encoding: 'utf8' }).stdout.trim()
+  const commit = (message, files) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(origin, name), text)
+    git('add', '-A')
+    git('commit', '-q', '--allow-empty', '-m', message)
+    return git('rev-parse', '--short=40', 'HEAD')
+  }
+  git('init', '-q', '-b', 'main')
+  git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+  const names = {}
+  const note = (label, id) => { names[id] = label }
+  commit('start', { a: 'one\n', b: 'x\n' })
+  note('message', commit('fix: segredo', {}))
+  note('line', commit('text', { c: 'nothing\ncut\rsegredo\n' }))
+  git('mv', 'b', 'segredo rename.txt')
+  note('rename', commit('move', {}))
+  note('picture', commit('picture', { 'segredo-logo.png': Buffer.from([0, 1]) }))
+  note('binary', commit('sheet', { 'd.xlsx': Buffer.from([0, 1]), 'ok.png': Buffer.from([0, 1]) }))
+  git('checkout', '-q', '-b', 'side')
+  commit('side', { a: 'side\n' })
+  git('checkout', '-q', 'main')
+  commit('main', { a: 'main\n' })
+  git('merge', '-q', 'side')
+  note('merge', commit('merge', { a: 'segredo\n' }))
+  // A commit of a pull request without a branch, and one that a forced push replaced.
+  git('checkout', '-q', '--detach')
+  const pull = commit('pull', { e: 'segredo\n' })
+  note('pull request', pull)
+  git('update-ref', 'refs/pull/1/head', pull)
+  git('checkout', '-q', 'main')
+  git('checkout', '-q', '--detach')
+  const old = commit('old', { f: 'segredo\n' })
+  note('forced push', old)
+  git('checkout', '-q', 'main')
+
+  const pulls = (fields) => [{ data: { repository: { pullRequests: { nodes: [{ number: 1, ...fields }] } } } }]
+  const gh = (rest) => {
+    const call = rest.join(' ')
+    if (call.includes('HEAD_REF_FORCE_PUSHED_EVENT')) return pulls({ timelineItems: { totalCount: 1, nodes: [{ beforeCommit: { oid: old } }] } })
+    if (call.includes('reviews(')) return pulls({ reviews: { totalCount: 1, nodes: [{ body: 'Segredo' }] } })
+    if (call.includes('actions/runs')) return [{ workflow_runs: runs }]
+    return []
+  }
+  const run = (command, rest, options) => {
+    const ok = (stdout = '') => ({ status: 0, stdout })
+    if (command === 'git' && rest[0] === 'remote') return ok(origin)
+    if (command === 'git') return spawnSync(command, rest, { encoding: 'utf8', ...options })
+    if (command === 'gh') return ok(JSON.stringify(gh(rest)))
+    if (command === 'docker') {
+      if (rest[0] === 'run') writeFileSync(join(out, rest[rest.indexOf('--report-path') + 1].replace('/out/', '')), '[]')
+      return ok()
+    }
+    // tar or unzip: every log has one text file and one binary file.
+    const target = rest.find((part) => part.includes('extracted'))
+    writeFileSync(join(target, 'job.txt'), 'segredo')
+    writeFileSync(join(target, 'data.db'), Buffer.from([0, 1]))
+    return ok()
+  }
+  const asked = []
+  const download = async ({ path }) => {
+    asked.push(path.replace(/^.*actions\/runs\//, ''))
+    return path.includes('/9/') ? { ok: false, expired: true } : { ok: true }
+  }
+  const out = join(folder, 'out')
+  writeFileSync(join(folder, 'words'), 'Segredo')
+  writeFileSync(join(folder, 'env'), 'A_KEY=abcdefghijklmnop')
+  const given = lists ? ['--private-words', join(folder, 'words'), '--env-file', join(folder, 'env')] : []
+  return main(['--out', out, ...given, ...args], { run, download }).then((code) => {
+    const text = readFileSync(join(out, 'resultado.txt'), 'utf8')
+    return { code, text, asked, seen: Object.entries(names).filter(([id]) => text.includes(id)).map(([, label]) => label).sort() }
+  })
+}
+
+test('the check reads everything that GitHub keeps, and never shows the private word', async (t) => {
+  const done = { status: 'completed' }
+  const { code, text, asked, seen } = await publicCheck(t, { runs: [{ id: 7, run_attempt: 2, ...done }, { id: 9, ...done }] })
+  assert.deepEqual(seen, ['binary', 'forced push', 'line', 'merge', 'message', 'picture', 'pull request', 'rename'])
+  assert.deepEqual(asked, ['7/attempts/1/logs', '7/attempts/2/logs', '9/attempts/1/logs'])
+  assert.match(text, /run 7-2, job\.txt private word/)
+  assert.match(text, /run 7-1, data\.db ficheiro binário por ver à mão/)
+  assert.match(text, /PR #1 revisão private word/)
+  assert.match(text, /^Registos que o GitHub já apagou: 1$/m)
+  assert.match(text, /\[nome escondido\]/)
+  assert.doesNotMatch(text, /segredo|ok\.png/i)
+  assert.equal(code, 1)
+})
+
+test('a run in progress, a cut list of runs or a missing list is not verified', async (t) => {
+  const running = await publicCheck(t, { runs: [{ id: 7, status: 'in_progress' }] })
+  assert.match(running.text, /^Registos do CI: não verificado: há execuções por acabar$/m)
+  const cut = await publicCheck(t, { runs: [{ id: 7, status: 'completed' }], args: ['--max-runs', '0'] })
+  assert.match(cut.text, /^Registos do CI: não verificado: só 0 de 1 execuções$/m)
+  const without = await publicCheck(t, { runs: [], lists: false })
+  assert.match(without.text, /^Ficheiros e histórico: não verificado: falta a lista de palavras privadas/m)
+  assert.deepEqual([running.code, cut.code, without.code], [2, 2, 2])
 })

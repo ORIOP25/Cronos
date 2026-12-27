@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -390,18 +389,18 @@ export function historyReader({ values, words, add }) {
       prefix = 0
       inMessage = true
     } else if (/^diff --(git|combined|cc) /.test(line)) {
-      file = null
+      // The names are here also for a rename, an empty file and a binary file, that have no `+++` line.
+      const names = line.replace(/^diff --\w+ /, '')
+      file = names.replace(/^.* "?b\//, '').replace(/"$/, '')
       prefix = 0
       inMessage = false
+      look(names, file)
     } else if (inMessage) {
       look(line, 'mensagem')
-    } else if (/^Binary files .* differ$/.test(line)) {
-      const path = /(?: and| ) b\/(.*) differ$/.exec(line)?.[1]
-      if (path && !HARMLESS_BINARY.test(path)) add({ commit, file: path, kind: UNREAD_BINARY })
-    } else if (!prefix && line.startsWith('+++ ')) {
-      const path = line.slice(4).trim().replace(/\t.*$/, '').replace(/^"|"$/g, '')
-      file = path === '/dev/null' ? null : path.replace(/^b\//, '')
-      if (file) look(file, file)
+    } else if (/^Binary files .*differ$/.test(line)) {
+      if (!HARMLESS_BINARY.test(file)) add({ commit, file, kind: UNREAD_BINARY })
+    } else if (!prefix && /^(---|\+\+\+) /.test(line)) {
+      // The names of the file, already read above.
     } else if (/^@@+ /.test(line)) {
       prefix = line.match(/^@+/)[0].length - 1
     } else if (prefix && file && line.slice(0, prefix).includes('+')) {
@@ -410,7 +409,7 @@ export function historyReader({ values, words, add }) {
   }
 }
 
-function streamGitHistory({ mirror, values, words, result }) {
+export function streamGitHistory({ mirror, values, words, result }) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('git', ['-C', mirror, '-c', 'core.quotepath=off', 'log', '-p', '-c', '--all', '--no-color', '--format=commit:%H%n%B'])
     const seen = new Set()
@@ -426,8 +425,16 @@ function streamGitHistory({ mirror, values, words, result }) {
     })
     child.stderr.resume()
     child.on('error', () => reject(new Error('git log falhou')))
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', read)
+    // Only `\n` ends a line of Git: `readline` also cuts inside the text of a file.
+    let rest = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()
+      lines.forEach((line) => read(line.replace(/\r$/, '')))
+    })
     child.on('close', (code) => {
+      if (rest) read(rest)
       if (code === 0) resolvePromise()
       else reject(new Error('git log falhou'))
     })
@@ -435,7 +442,7 @@ function streamGitHistory({ mirror, values, words, result }) {
 }
 
 // GitHub also keeps the commits of every pull request: the local clone does not have them.
-function mirrorOf({ root, out, run }) {
+export function mirrorOf({ root, out, run }) {
   const mirror = join(out, 'github.git')
   const origin = run('git', ['remote', 'get-url', 'origin'], { cwd: root })
   if (!succeeded(origin)) throw new Error('repositório GitHub desconhecido')
@@ -443,7 +450,18 @@ function mirrorOf({ root, out, run }) {
     ? run('git', ['-C', mirror, 'fetch', '--prune', '--quiet', 'origin'], {})
     : run('git', ['clone', '--mirror', '--quiet', origin.stdout.trim(), mirror], {})
   if (!succeeded(copied)) throw new Error('a cópia do GitHub falhou')
+  for (const commit of replacedCommits({ root, run })) {
+    const old = run('git', ['-C', mirror, 'fetch', '--quiet', 'origin', `${commit}:refs/old/${commit}`], {})
+    if (!succeeded(old)) throw new Error('um commit substituído não veio do GitHub')
+  }
   return mirror
+}
+
+// GitHub still serves the commits that a forced push took out of a pull request.
+function replacedCommits({ root, run }) {
+  return pullRequestNodes({ root, run, query: FORCED_PUSHES_QUERY })
+    .flatMap(({ timelineItems }) => complete(timelineItems).map(({ beforeCommit }) => beforeCommit?.oid))
+    .filter(Boolean)
 }
 
 function gitleaksRun({ mode, source, out, reportName, run }) {
@@ -504,6 +522,31 @@ function scanSavedFilesKeys({ out, result, run }) {
     const place = savedFilePlace(file)
     result.sections[place.section].findings.push({ ...place, line: item.StartLine, kind })
   }
+}
+
+const pullRequestsQuery = (fields) => `query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number ${fields} }
+    }
+  }
+}`
+const REVIEWS_QUERY = pullRequestsQuery('reviews(first: 100) { totalCount nodes { body } }')
+const FORCED_PUSHES_QUERY = pullRequestsQuery(
+  'timelineItems(first: 100, itemTypes: HEAD_REF_FORCE_PUSHED_EVENT) { totalCount nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } } }',
+)
+
+function pullRequestNodes({ root, run, query }) {
+  const [owner, name] = repository(root, run).split('/')
+  const answer = run('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`], {})
+  if (!succeeded(answer)) throw new Error('gh falhou')
+  return JSON.parse(answer.stdout).flatMap((page) => page.data.repository.pullRequests.nodes)
+}
+
+function complete({ totalCount, nodes }) {
+  if (totalCount > nodes.length) throw new Error('um pull request tem mais de 100 entradas')
+  return nodes
 }
 
 function ghPages({ path, run }) {
@@ -597,15 +640,12 @@ function scanExtracted({ out, values, words, result }) {
 
 // A repeated run keeps the log of each attempt.
 export function runLogs(runs) {
-  return runs.flatMap(({ id, run_attempt: last = 1 }) => [
-    { id: String(id), path: `${id}/logs` },
-    ...Array.from({ length: last - 1 }, (_, index) => (
-      { id: `${id}-${index + 1}`, path: `${id}/attempts/${index + 1}/logs` }
-    )),
-  ])
+  return runs.flatMap(({ id, run_attempt: attempts = 1 }) => (
+    Array.from({ length: attempts }, (_, index) => ({ id: `${id}-${index + 1}`, path: `${id}/attempts/${index + 1}/logs` }))
+  ))
 }
 
-async function collectCi({ root, out, options, values, words, result, run }) {
+async function collectCi({ root, out, options, values, words, result, run, download }) {
   const repo = repository(root, run)
   const runs = []
   try {
@@ -617,6 +657,7 @@ async function collectCi({ root, out, options, values, words, result, run }) {
   if (options.maxRuns !== null && options.maxRuns < runs.length) {
     setError(result, 'ciLogs', `só ${options.maxRuns} de ${runs.length} execuções`)
   }
+  if (runs.some(({ status }) => status !== 'completed')) setError(result, 'ciLogs', 'há execuções por acabar')
   const selected = runLogs(options.maxRuns === null ? runs : runs.slice(0, options.maxRuns))
   const runResults = new Array(selected.length)
   await pool(selected, PARALLEL_DOWNLOADS, async (item, index) => {
@@ -625,9 +666,9 @@ async function collectCi({ root, out, options, values, words, result, run }) {
     let expired = false
     try {
       if (!existsSync(zip)) {
-        const download = await downloadZip({ path: `repos/${repo}/actions/runs/${item.path}`, file: zip })
-        if (!download.ok) {
-          if (download.expired) expired = true
+        const answer = await download({ path: `repos/${repo}/actions/runs/${item.path}`, file: zip })
+        if (!answer.ok) {
+          if (answer.expired) expired = true
           else throw new Error('gh falhou')
         }
       }
@@ -656,8 +697,8 @@ async function collectCi({ root, out, options, values, words, result, run }) {
     const folder = join(out, 'extracted', 'artifacts', String(item.id))
     try {
       if (!existsSync(zip)) {
-        const download = await downloadZip({ path: `repos/${repo}/actions/artifacts/${item.id}/zip`, file: zip })
-        if (!download.ok) throw new Error('gh falhou')
+        const answer = await download({ path: `repos/${repo}/actions/artifacts/${item.id}/zip`, file: zip })
+        if (!answer.ok) throw new Error('gh falhou')
       }
       extractZip({ zip, folder, run })
       artifactResults[index] = {}
@@ -669,24 +710,6 @@ async function collectCi({ root, out, options, values, words, result, run }) {
     if (item?.error) setError(result, 'ciArtifacts', item.error)
   }
   scanExtracted({ out, values, words, result })
-}
-
-const REVIEWS_QUERY = `query($owner: String!, $name: String!, $endCursor: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 100, after: $endCursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes { number reviews(first: 100) { totalCount nodes { body } } }
-    }
-  }
-}`
-
-function reviewTexts({ repo, run }) {
-  const [owner, name] = repo.split('/')
-  const answer = run('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${REVIEWS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`], {})
-  if (!succeeded(answer)) throw new Error('gh falhou')
-  const pulls = JSON.parse(answer.stdout).flatMap((page) => page.data.repository.pullRequests.nodes)
-  if (pulls.some(({ reviews }) => reviews.totalCount > reviews.nodes.length)) throw new Error('um pull request tem mais de 100 revisões')
-  return pulls.flatMap(({ number, reviews }) => reviews.nodes.map(({ body }) => ({ number, body })))
 }
 
 function collectGitHubText({ root, values, words, result, run }) {
@@ -728,7 +751,9 @@ function collectGitHubText({ root, values, words, result, run }) {
       add(where, comment.body)
     }
   }
-  for (const { number, body } of reviewTexts({ repo, run })) add(`PR #${number} revisão`, body)
+  for (const { number, reviews } of pullRequestNodes({ root, run, query: REVIEWS_QUERY })) {
+    for (const { body } of complete(reviews)) add(`PR #${number} revisão`, body)
+  }
 }
 
 // The name of a file can hold the private word itself.
@@ -748,7 +773,7 @@ export function requireLists(result, { values, words }) {
   }
 }
 
-async function main(argv) {
+export async function main(argv, { run = runSync, download = downloadZip } = {}) {
   const options = parseArgs(argv)
   const out = resolve(options.out)
   mkdirSync(out, { recursive: true })
@@ -756,8 +781,7 @@ async function main(argv) {
     .filter(({ value }, index, all) => all.findIndex((other) => other.value === value) === index)
   const words = options.privateWords ? privateWords(readFileSync(options.privateWords, 'utf8')) : []
   const result = emptyResult()
-  const missing = missingTools()
-  const run = runSync
+  const missing = missingTools({ run })
   const check = (sections, tool, work) => attempt(result, sections, tool, work)
   requireLists(result, { values, words })
   await check(['history'], null, async () => {
@@ -765,7 +789,7 @@ async function main(argv) {
     await streamGitHistory({ mirror, values, words, result })
     await check(['history'], missing.docker, () => scanHistoryKeys({ mirror, out, result, run }))
   })
-  await check(['ciLogs', 'ciArtifacts'], missing.gh, () => collectCi({ root: ROOT, out, options, values, words, result, run }))
+  await check(['ciLogs', 'ciArtifacts'], missing.gh, () => collectCi({ root: ROOT, out, options, values, words, result, run, download }))
   await check(['ciLogs', 'ciArtifacts'], missing.docker, () => scanSavedFilesKeys({ out, result, run }))
   await check(['pullRequests'], missing.gh, () => collectGitHubText({ root: ROOT, values, words, result, run }))
   await check(['workflows'], null, () => {
