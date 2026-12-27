@@ -61,6 +61,7 @@ One reference prevents agents from following stale procedures.
 | Give a brief to the light agent | `node scripts/delegate-opencode.mjs --worktree <path> --brief <file.md> [--session <id>]` | The `opencode` program, signed in | DeepSeek works and commits in that worktree. `report.md` and `log.txt` go to `.agents/ai-orchestration/runs/` | `OK`, `FAILED`, `TIMEOUT`, or `UNAVAILABLE` after two attempts without any answer. `--session` continues a run for a first, small correction. |
 | Check the rules of the agents | `node --test scripts/agent-rules.test.mjs` | None | None | Word limits, links, paths, and adapters of `AGENTS.md`, the skills, and the guides. |
 | CI minutes this month | `node scripts/ci-minutes.mjs` | `gh` signed in, or `GITHUB_TOKEN` | Reads the GitHub API | Billed minutes, daily pace, forecast, minutes per workflow, and merged pull requests. |
+| Could the repository be public? | `node scripts/public-check.mjs --env-file <file> --private-words <file outside the repository>` | Docker, `gh` signed in | Reads files, history, CI logs, artifacts, and pull requests; writes to `.test-artifacts/public-check`. Never changes the visibility | One line per check, in Portuguese, and the place of each finding, never its text. A check that could not run is never `OK`. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
 Pass `--compact` to `fast`, `integration`, `e2e`, `setup`, `all`, or `critical` for concise terminal output (pytest `-q --tb=short --no-header` and summary lines only); full raw logs remain under `.test-artifacts/<runId>/`.
@@ -174,7 +175,7 @@ For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose
 Run the narrowest proof during the TDD cycle. Before the push, run format and lint, the `-k <area>` proofs, and the browser scenarios that you added or changed.
 Start the unfiltered `fast` and `integration` proofs as soon as the first version is committed, beside the review. CI on a pull request runs the critical core, not the full corpora.
 Give each long command a time limit, for example `timeout 1200 node scripts/test.mjs ...`. Run at most two heavy commands at once, and never while somebody edits the same worktree.
-Open the pull request when the change is complete and these proofs passed: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the nightly run proves the rest.
+Open the pull request when the change is complete and these proofs passed: CI runs the jobs and browser journeys that the [test plan](../08_security_quality/TESTING_AND_CI.md#test-plan) selects, and the weekly run proves the rest.
 `fast --scope backend` skips the tests marked `slow_solver`. The `e2e-runtime` CI job runs the 48-class cases, and the weekly `slow-solver` job runs all of them. Pass `-m slow_solver` only to diagnose a failure of one of those jobs.
 
 | Change | Local proof before the pull request |
@@ -259,8 +260,8 @@ The [Cloud Operations](../09_ops_observability/CLOUD_OPERATIONS.md) guide covers
 | `all --scope backend` | Ruff, full unit (without `slow_solver`), integration, and contract corpus with coverage; 70% overall; 100% for `room_eligibility.py`. | The `slow_solver` cases, Alembic drift and downgrade, trigger and integrity audits, `pip-audit`, and the 90% gate for `candidate_validation.py`. |
 | `all --scope frontend` | ESLint, both Knip runs, marketing build tests, asset audit, full coverage, build, and production audit. | Legal contract, repository script tests, and the edge worker test. |
 | `npm run verify` | Every frontend check except the production audit. | Backend and E2E. |
-| CI on a pull request | The `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` jobs that the test plan selects. | The full corpora, the browser journeys of other areas, and the capacity smoke: the nightly run has them. |
-| `Nightly` workflow | Every browser journey, the capacity smoke, and the full backend and frontend corpora; on Sundays also every `slow_solver` case. | The critical gates, which pull requests run. |
+| CI on a pull request | The `backend`, `frontend`, `e2e-runtime`, and `e2e-browser` jobs that the test plan selects. | The full corpora, the browser journeys of other areas, and the capacity smoke: the weekly run has them. |
+| `Weekly` workflow | Every browser journey, the capacity smoke, the full backend and frontend corpora, and every `slow_solver` case. | The critical gates, which pull requests run. |
 
 No local command equals CI. State the exact command when you report a verification result.
 Never write "all tests passed" without naming the profile.

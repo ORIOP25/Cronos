@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 // Minutes each pull request job may take, from its first step to this check.
 // A complete plan must fit: a smaller selection always does. Lower a budget
-// when runs get faster; never raise one. A slow test moves to the nightly run.
+// when runs get faster; never raise one. A slow test moves to the weekly run.
 // ponytail: provisional values, about twice the complete-plan times on the
 // public 4-core runners of 1 November 2026 (backend 1.5, frontend 0.9,
 // e2e-runtime 2.9 and e2e-browser 9.3 minutes), because private runners have
@@ -23,7 +23,7 @@ export function budgetFailure({ job, elapsedSeconds, budgets = BUDGETS }) {
   if (!budget) return `O job ${job} está sem orçamento em scripts/ci-budget.mjs.`
   if (elapsedSeconds <= budget * 60) return null
   return `Orçamento de ${job}: ${minutes(elapsedSeconds)} min de ${budget} min. `
-    + 'Acelere o passo mais lento ou mova o teste para a execução noturna; nunca suba o orçamento.'
+    + 'Acelere o passo mais lento ou mova o teste para a execução semanal; nunca suba o orçamento.'
 }
 
 // `node scripts/ci-budget.mjs <job>` with `JOB_STARTED_AT` (Unix seconds) set by the first step.

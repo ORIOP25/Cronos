@@ -27,7 +27,7 @@ MeuProjeto/
 │   └── skills/                   # Claude Code adapters that point to .agents/skills
 ├── .github/                      # GitHub Action workflows and agent definitions
 │   ├── agents/                   # Agent_Cronos.md router
-│   ├── workflows/                # ci.yml, nightly.yml and deploy-check.yml
+│   ├── workflows/                # ci.yml, weekly.yml and deploy-check.yml
 │   └── dependabot.yml            # Automated dependency update configuration
 ├── backend/                      # Python FastAPI application
 │   ├── alembic/                  # Linear chain from the frozen 0001_scheduler_v1_baseline (one revision per feature)

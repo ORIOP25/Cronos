@@ -357,7 +357,7 @@ Nada disto bloqueia as entregas:
 
 - [Regras atuais](../../AGENTS.md) e [skills](../../.agents/README.md)
 - [Skill de implementação](../../.agents/skills/cronos-implement/SKILL.md)
-- [CI](../../.github/workflows/ci.yml) e [execução noturna](../../.github/workflows/nightly.yml)
+- [CI](../../.github/workflows/ci.yml) e [execução semanal](../../.github/workflows/weekly.yml)
 - [Plano da fase 5](../10_school_adaptation_program/PHASE_5_DAILY_OPERATIONS_WBS.md)
 
 ## Related Documents

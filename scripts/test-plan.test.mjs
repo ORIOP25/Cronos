@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { globSync } from 'node:fs'
 import test from 'node:test'
-import { AREAS, FULL_PLAN, NIGHTLY_ONLY_SPECS, SMOKE_SPEC, planFor, specsIn } from './test-plan.mjs'
+import { AREAS, FULL_PLAN, WEEKLY_ONLY_SPECS, SMOKE_SPEC, planFor, specsIn } from './test-plan.mjs'
 
 const specsOf = (area) => AREAS[area].specs
 
@@ -72,19 +72,19 @@ test('a changed browser spec runs that spec with the smoke journey', () => {
   assert.deepEqual(plan.browserSpecs, ['e2e/dashboard/dashboard.spec.js', SMOKE_SPEC])
 })
 
-test('a red nightly run makes every plan complete', () => {
-  const plan = planFor({ changedPaths: ['documentation/x.md'], nightlyGreen: false })
+test('a red weekly run makes every plan complete', () => {
+  const plan = planFor({ changedPaths: ['documentation/x.md'], weeklyGreen: false })
   assert.equal(plan.browserSpecs, 'all')
   assert.equal(plan.backend && plan.frontend && plan.runtime, true)
-  assert.match(plan.reason, /noturna/)
+  assert.match(plan.reason, /semanal/)
 })
 
 test('an empty change set runs everything, because the diff could not be read', () => {
   assert.equal(planFor({ changedPaths: [] }).browserSpecs, 'all')
 })
 
-test('every browser spec belongs to an area, the smoke journey or the nightly-only list', () => {
-  const owned = new Set([SMOKE_SPEC, ...NIGHTLY_ONLY_SPECS, ...Object.values(AREAS).flatMap((area) => area.specs)])
+test('every browser spec belongs to an area, the smoke journey or the weekly-only list', () => {
+  const owned = new Set([SMOKE_SPEC, ...WEEKLY_ONLY_SPECS, ...Object.values(AREAS).flatMap((area) => area.specs)])
   const specs = globSync('e2e/**/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/'))
   assert.ok(specs.length > 20)
@@ -101,7 +101,7 @@ test('every browser fixture belongs to an area', () => {
 test('every area spec exists', () => {
   const specs = new Set(globSync('e2e/**/*.spec.js', { cwd: new URL('../frontend/', import.meta.url) })
     .map((path) => path.replaceAll('\\', '/')))
-  const listed = [SMOKE_SPEC, ...NIGHTLY_ONLY_SPECS, ...Object.values(AREAS).flatMap((area) => area.specs)]
+  const listed = [SMOKE_SPEC, ...WEEKLY_ONLY_SPECS, ...Object.values(AREAS).flatMap((area) => area.specs)]
   assert.deepEqual(listed.filter((spec) => !specs.has(spec)), [])
 })
 

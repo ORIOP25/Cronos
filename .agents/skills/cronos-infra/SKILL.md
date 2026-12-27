@@ -10,7 +10,7 @@ description: Cronos infrastructure skill. Use for Docker and Compose, the test r
 - Commands: [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERENCE.md).
 - Providers and production: [Cloud Operations](../../../documentation/09_ops_observability/CLOUD_OPERATIONS.md).
 - Deployment contract and secrets: [Deployment Runbook](../../../documentation/09_ops_observability/DEPLOYMENT_RUNBOOK.md).
-- CI: `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `.github/workflows/deploy-check.yml`, and [Testing and CI](../../../documentation/08_security_quality/TESTING_AND_CI.md).
+- CI: `.github/workflows/ci.yml`, `.github/workflows/weekly.yml`, `.github/workflows/deploy-check.yml`, and [Testing and CI](../../../documentation/08_security_quality/TESTING_AND_CI.md).
 - Test plan: `scripts/test-plan.mjs` with tests in `scripts/test-plan.test.mjs`. Minutes: `node scripts/ci-minutes.mjs`.
 - Runner: `scripts/test.mjs` with tests in `scripts/test.test.mjs`.
 
@@ -24,7 +24,7 @@ description: Cronos infrastructure skill. Use for Docker and Compose, the test r
 ## Pitfalls
 
 - A branch without a pull request gets no automatic CI.
-- `e2e-browser` is skipped for Dependabot and fork pull requests; that skip is not proof. The `Nightly` run covers it after the merge.
+- `e2e-browser` is skipped for Dependabot and fork pull requests; that skip is not proof. The `Weekly` run covers it after the merge.
 - A draft pull request runs no CI job. Mark it ready for review to run the plan.
 - After the first push, bring `main` in with `git merge origin/main`. A rebase would rewrite published history.
 - On Windows, filtered backend runs reuse `cronos-test-warm-*`, and local `e2e --warm` reuses `cronos-e2e-warm-*` (local-only, never CI). Run `node scripts/test.mjs clean` to remove idle or orphan warm containers and networks without touching the local `cronos` stack or its volumes. See the [warm test stack](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#warm-test-stack).
