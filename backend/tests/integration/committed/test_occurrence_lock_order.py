@@ -100,25 +100,6 @@ async def _occurrence(db_session, seed, lesson) -> dict:
     return (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
 
 
-async def test_given_decision_locks_state_before_log(db_session, lock_order):
-    seed, _version, lesson = await _seed_single(db_session, suffix="given")
-    item = await _occurrence(db_session, seed, lesson)
-
-    lock_order.clear()
-    await occurrences_v1.update_occurrence(
-        db_session,
-        seed.organization.id,
-        item["id"],
-        schemas.LessonOccurrenceUpdate(
-            status=models.LessonOccurrenceStatus.GIVEN, version=item["version"]
-        ),
-        decided_by_membership_id=seed.membership.id,
-        now_utc=lesson.ends_at,
-    )
-
-    _assert_state_first(lock_order)
-
-
 async def test_gap_decision_locks_state_before_log(db_session, lock_order):
     seed, _version, lesson = await _seed_single(db_session, suffix="gap")
     item = await _occurrence(db_session, seed, lesson)

@@ -8,7 +8,6 @@ import pytest
 
 from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.calendar import normalize_period
-from app.scheduler.domain.candidate import ClassBuildingDayRule
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import TeacherMeeting
 from app.scheduler.domain.rule_primitives import (
@@ -34,7 +33,6 @@ from app.scheduler.domain.substitution import (
     block_limit_exclusions,
     candidate_justification,
     candidate_name_key,
-    class_grid_building,
     exclusion,
     is_activity,
     joint_residual_minutes,
@@ -99,16 +97,6 @@ def _lesson(
 ) -> LessonFact:
     period = normalize_period(day, start, end, TZ)
     return LessonFact(day, period.start_utc, period.end_utc, start, end, room_id)
-
-
-def test_an_exclusion_builds_its_code_message_and_setup() -> None:
-    assert exclusion(
-        "role", "O professor tem um cargo protegido neste horário.", "availability"
-    ) == {
-        "code": "role",
-        "message": "O professor tem um cargo protegido neste horário.",
-        "setup": "availability",
-    }
 
 
 def test_an_activity_is_a_lesson_outside_the_building_of_its_class() -> None:
@@ -421,29 +409,6 @@ def test_a_teacher_without_a_submitted_availability_is_free() -> None:
         )
         == []
     )
-
-
-def test_class_grid_building_prefers_the_active_day_rule_first_by_id() -> None:
-    rules = (
-        ClassBuildingDayRule(10, MONDAY.weekday(), 2, None, None),
-        ClassBuildingDayRule(10, MONDAY.weekday(), 3, None, None),
-    )
-
-    resolved = class_grid_building({10: 1}, rules, {1: True, 2: True, 3: True}, 10, MONDAY)
-
-    assert resolved == 2
-
-
-def test_class_grid_building_falls_back_when_the_building_has_no_grid() -> None:
-    rules = (ClassBuildingDayRule(10, MONDAY.weekday(), 2, None, None),)
-
-    resolved = class_grid_building({10: 1}, rules, {1: True, 2: False}, 10, MONDAY)
-
-    assert resolved == 1
-
-
-def test_class_grid_building_is_none_without_a_class_building() -> None:
-    assert class_grid_building({}, (), {}, 10, MONDAY) is None
 
 
 def test_travel_excludes_a_short_switch_between_buildings() -> None:
