@@ -8,6 +8,7 @@ database, the solver or the clock.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -82,14 +83,6 @@ def _slices_summary(lesson: ScheduledLesson) -> list[dict[str, int]]:
         }
         for row in sorted(lesson.slices, key=lambda row: (row.offset_minutes, row.module_id))
     ]
-
-
-def _same_position(left: ScheduledLesson, right: ScheduledLesson) -> bool:
-    return (
-        left.assignment_id == right.assignment_id
-        and left.period.start_utc == right.period.start_utc
-        and left.period.end_utc == right.period.end_utc
-    )
 
 
 def _class_entries(assignment: Assignment) -> list[dict[str, Any]]:
@@ -184,7 +177,22 @@ def build_diff(
     protected -= snapshot.relocated_from.keys()
     base = [lesson for lesson in _published(snapshot) if lesson.lesson_id not in protected]
     planned = [lesson for lesson in candidate.lessons if lesson.lesson_id not in protected]
-    unmatched = list(base)
+    by_lesson_id: dict[int, deque[int]] = {}
+    by_position: dict[tuple[int, Any, Any], deque[int]] = {}
+    for index, row in enumerate(base):
+        by_lesson_id.setdefault(row.lesson_id, deque()).append(index)
+        by_position.setdefault(
+            (row.assignment_id, row.period.start_utc, row.period.end_utc), deque()
+        ).append(index)
+    remaining = set(range(len(base)))
+
+    def peek(rows: deque[int] | None) -> int | None:
+        if rows is None:
+            return None
+        while rows and rows[0] not in remaining:
+            rows.popleft()
+        return rows[0] if rows else None
+
     physical: list[dict[str, Any]] = []
     modular: list[dict[str, Any]] = []
     counts = {
@@ -195,18 +203,21 @@ def build_diff(
         "modular_updates": 0,
     }
     for lesson in planned:
-        source = None
+        source_index = None
         if lesson.source_lesson_id is not None:
-            source = next(
-                (row for row in unmatched if row.lesson_id == lesson.source_lesson_id), None
+            source_index = peek(by_lesson_id.get(lesson.source_lesson_id))
+        if source_index is None:
+            source_index = peek(by_lesson_id.get(lesson.lesson_id))
+        if source_index is None:
+            source_index = peek(
+                by_position.get(
+                    (lesson.assignment_id, lesson.period.start_utc, lesson.period.end_utc)
+                )
             )
-        if source is None:
-            source = next((row for row in unmatched if row.lesson_id == lesson.lesson_id), None)
-        if source is None:
-            source = next((row for row in unmatched if _same_position(row, lesson)), None)
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             continue
+        source = base[source_index] if source_index is not None else None
         if source is None:
             counts["added"] += 1
             for entry in _class_entries(assignment):
@@ -221,7 +232,7 @@ def build_diff(
                     }
                 )
             continue
-        unmatched.remove(source)
+        remaining.discard(source_index)
         before = _lesson_summary(source)
         after = _lesson_summary(lesson)
         if _lesson_position(source) != _lesson_position(lesson):
@@ -264,7 +275,10 @@ def build_diff(
                         "after": after_slices,
                     }
                 )
-    for lesson in sorted(unmatched, key=lambda row: (row.period.start_utc, row.lesson_id)):
+    for index in sorted(
+        remaining, key=lambda i: (base[i].period.start_utc, base[i].lesson_id)
+    ):
+        lesson = base[index]
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             continue

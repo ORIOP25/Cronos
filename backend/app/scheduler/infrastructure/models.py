@@ -473,6 +473,13 @@ class SchedulerLessonV1(Base):
             "assignment_id",
             "school_date",
         ),
+        Index(
+            "ix_scheduler_lesson_v1_version_date",
+            "organization_id",
+            "school_year_id",
+            "version_id",
+            "school_date",
+        ),
     )
 
 
@@ -686,6 +693,13 @@ class SchedulerLessonLogV1(Base):
         CheckConstraint(
             "(decision IS NULL) = (decided_at IS NULL)",
             name="ck_scheduler_lesson_log_v1_decision_metadata",
+        ),
+        Index(
+            "ix_scheduler_lesson_log_v1_year_status_withdrawn",
+            "organization_id",
+            "school_year_id",
+            "status",
+            "withdrawn_at",
         ),
     )
 

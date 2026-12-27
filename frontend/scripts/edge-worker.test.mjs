@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import worker, { acceptsMarkdown, isKnownApplicationRoute } from '../public/_worker.js'
+import { PUBLIC_ASSET_REVISION } from '../src/utils/publicAsset.js'
 
 const assets = new Map([
   ['/index.html', { body: '<html><div id="root">legacy-index-path</div></html>', contentType: 'text/html; charset=utf-8' }],
@@ -13,6 +14,7 @@ const assets = new Map([
   ['/about', { body: '<h1>Sobre</h1>', contentType: 'text/html; charset=utf-8' }],
   ['/assets/main-abc12345.js', { body: 'console.log(1)', contentType: 'text/javascript', etag: '"main-abc12345"' }],
   ['/logo.png', { body: 'png', contentType: 'image/png', etag: '"logo-v1"', lastModified: 'Wed, 21 Sep 2026 00:00:00 GMT' }],
+  ['/logo-white.png', { body: 'png', contentType: 'image/png', lastModified: 'Wed, 21 Sep 2026 00:00:00 GMT' }],
   ['/favicon.png', { body: 'png', contentType: 'image/png' }],
   ['/marketing/hero.webp', { body: 'webp', contentType: 'image/webp' }],
 ])
@@ -170,30 +172,60 @@ test('passes static assets and known public pages through unchanged', async () =
   assert.equal(asset.response.status, 200)
   assert.equal(await asset.response.text(), 'console.log(1)')
   assert.equal(asset.response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
-  const logo = await request('/logo.png')
-  assert.equal(logo.response.headers.get('Content-Type'), 'image/png')
-  assert.equal(logo.response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate')
-  const marketingImage = await request('/marketing/hero.webp')
-  assert.equal(marketingImage.response.headers.get('Content-Type'), 'image/webp')
-  assert.equal(marketingImage.response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate')
+  for (const [path, contentType] of [
+    ['/logo.png', 'image/png'],
+    ['/logo-white.png', 'image/png'],
+    ['/favicon.png', 'image/png'],
+    ['/marketing/hero.webp', 'image/webp'],
+  ]) {
+    const { response } = await request(path)
+    assert.equal(response.status, 200, path)
+    assert.equal(response.headers.get('Content-Type'), contentType, path)
+    assert.equal(response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate', path)
+  }
   const page = await request('/about')
   assert.equal(page.response.status, 200)
   assert.equal(await page.response.text(), '<h1>Sobre</h1>')
   assert.equal(page.response.headers.get('Cache-Control'), 'no-store')
 })
 
-test('cache-busting queries resolve the same physical public assets', async () => {
+test('versioned public assets resolve the same physical file with immutable caching', async () => {
   for (const [path, contentType, content] of [
-    ['/logo.png?v=20260921', 'image/png', 'png'],
-    ['/favicon.png?v=20260921', 'image/png', 'png'],
-    ['/marketing/hero.webp?v=20260921', 'image/webp', 'webp'],
+    ['/logo.png', 'image/png', 'png'],
+    ['/logo-white.png', 'image/png', 'png'],
+    ['/favicon.png', 'image/png', 'png'],
+    ['/marketing/hero.webp', 'image/webp', 'webp'],
   ]) {
-    const { response } = await request(path)
+    const { response, calls } = await request(`${path}?v=${PUBLIC_ASSET_REVISION}`)
     assert.equal(response.status, 200, path)
     assert.equal(response.headers.get('Content-Type'), contentType, path)
     assert.equal(await response.text(), content, path)
-    assert.equal(response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate')
+    assert.equal(calls[0].pathname, path)
+    assert.equal(response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable', path)
   }
+
+  const zero = await request('/logo.png?v=0')
+  assert.equal(zero.response.status, 200)
+  assert.equal(zero.response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
+})
+
+test('public assets without a usable version keep revalidation caching', async () => {
+  for (const path of [
+    '/logo.png',
+    '/logo.png?',
+    '/logo.png?v',
+    '/logo.png?v=',
+    '/logo.png?v=%20%20',
+    '/logo-white.png?v=+',
+    '/marketing/hero.webp?v=',
+  ]) {
+    const { response } = await request(path)
+    assert.equal(response.status, 200, path)
+    assert.equal(response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate', path)
+  }
+  const hashed = await request('/assets/main-abc12345.js?v=')
+  assert.equal(hashed.response.status, 200)
+  assert.equal(hashed.response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
 })
 
 test('preserves conditional 304 revalidation for existing static assets', async () => {
@@ -213,6 +245,19 @@ test('preserves conditional 304 revalidation for existing static assets', async 
   assert.equal(lastModified.response.status, 304)
   assert.equal(lastModified.response.headers.get('Last-Modified'), 'Wed, 21 Sep 2026 00:00:00 GMT')
   assert.equal(lastModified.response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate')
+
+  const versionedLastModified = await request(`/logo.png?v=${PUBLIC_ASSET_REVISION}`, {
+    headers: { 'If-Modified-Since': 'Wed, 21 Sep 2026 00:00:00 GMT' },
+  })
+  assert.equal(versionedLastModified.response.status, 304)
+  assert.equal(versionedLastModified.response.headers.get('Last-Modified'), 'Wed, 21 Sep 2026 00:00:00 GMT')
+  assert.equal(versionedLastModified.response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
+
+  const versionedBlank = await request('/logo.png?v=%20', {
+    headers: { 'If-Modified-Since': 'Wed, 21 Sep 2026 00:00:00 GMT' },
+  })
+  assert.equal(versionedBlank.response.status, 304)
+  assert.equal(versionedBlank.response.headers.get('Cache-Control'), 'no-cache, max-age=0, must-revalidate')
 
   const head = await request('/assets/main-abc12345.js', { method: 'HEAD', headers: { 'If-None-Match': '"main-abc12345"' } })
   assert.equal(head.response.status, 304)

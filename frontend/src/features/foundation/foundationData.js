@@ -14,6 +14,7 @@ export function useFoundationStatus() {
     queryKey: orgQueryKey(FOUNDATION_STATUS_ROOT, orgId),
     queryFn: () => apiClient.get('/foundation/status'),
     enabled: Boolean(orgId),
+    staleTime: 0,
   })
 }
 
@@ -23,6 +24,7 @@ export function useFoundationDraft() {
     queryKey: orgQueryKey(FOUNDATION_DRAFT_ROOT, orgId),
     queryFn: () => apiClient.get('/foundation/draft'),
     enabled: Boolean(orgId),
+    staleTime: 0,
   })
 }
 
@@ -33,7 +35,10 @@ export function useSaveFoundationDraft() {
     mutationFn: (payload) => apiClient.put('/foundation/draft', payload),
     onSuccess: (data) => {
       queryClient.setQueryData(orgQueryKey(FOUNDATION_DRAFT_ROOT, orgId), data)
-      queryClient.invalidateQueries({ queryKey: orgQueryKey(FOUNDATION_STATUS_ROOT, orgId) })
+      const cachedStatus = queryClient.getQueryData(orgQueryKey(FOUNDATION_STATUS_ROOT, orgId))
+      if (!cachedStatus?.foundation_status || cachedStatus.foundation_status === 'NOT_STARTED') {
+        queryClient.invalidateQueries({ queryKey: orgQueryKey(FOUNDATION_STATUS_ROOT, orgId) })
+      }
       queryClient.invalidateQueries({ queryKey: orgQueryKey('org-settings', orgId) })
       queryClient.invalidateQueries({ queryKey: orgQueryKey('calendar-events', orgId) })
     },

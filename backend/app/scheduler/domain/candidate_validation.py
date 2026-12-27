@@ -672,7 +672,7 @@ def lesson_violations(
             )
         )
     if lesson.lesson_id not in protected_ids and (
-        not any(slot.matches(lesson.period) for slot in snapshot.grid_slots)
+        not snapshot.on_grid(lesson.period)
         or not period_in_building(snapshot, assignment, lesson.period)
     ):
         violations.append(

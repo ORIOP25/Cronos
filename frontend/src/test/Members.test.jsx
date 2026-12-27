@@ -5,7 +5,9 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithRouter } from './testUtils'
 import Members from '../pages/Members'
 
-const { useMembersMock, resendMock, updateMock, removeMock, createMemberMock } = vi.hoisted(() => ({ useMembersMock: vi.fn(), resendMock: vi.fn(), updateMock: vi.fn(), removeMock: vi.fn(), createMemberMock: vi.fn() }))
+const { useMembersMock, useTeachersMock, resendMock, updateMock, removeMock, createMemberMock } = vi.hoisted(() => ({ useMembersMock: vi.fn(), useTeachersMock: vi.fn(), resendMock: vi.fn(), updateMock: vi.fn(), removeMock: vi.fn(), createMemberMock: vi.fn() }))
+
+useTeachersMock.mockReturnValue({ data: [], isLoading: false })
 
 function Location() {
   return <output data-testid="members-location">{useLocation().search}</output>
@@ -21,7 +23,7 @@ vi.mock('../features/members/data', () => {
 
   return {
     useMembers: () => useMembersMock(),
-    useTeachers: () => ({ data: [] }),
+    useTeachers: (options) => useTeachersMock(options),
     useCreateMember: () => createMemberMock(),
     useUpdateMember: () => ({ mutateAsync: updateMock, isPending: false }),
     useRemoveMember: () => ({ mutateAsync: removeMock, isPending: false }),
@@ -566,5 +568,64 @@ describe('Members empty-state colSpan, SPA import navigation, and PT-PT label', 
     const dialog = await screen.findByRole('dialog')
     const select = within(dialog).getByRole('combobox', { name: 'Acesso do professor' })
     expect(within(select).getByRole('option', { name: 'Com acesso à plataforma' })).toBeInTheDocument()
+  })
+})
+
+describe('Members availability teacher loading', () => {
+  beforeEach(() => {
+    useMembersMock.mockReturnValue({
+      data: { items: [] },
+      error: null,
+      isError: false,
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+    useTeachersMock.mockReset().mockReturnValue({ data: [], isLoading: false })
+  })
+
+  it('loads teachers only when the availability panel is open', () => {
+    const first = renderWithRouter(<Members />)
+    expect(useTeachersMock).toHaveBeenLastCalledWith({ enabled: false })
+    first.unmount()
+
+    renderWithRouter(<Members />, {
+      initialEntries: ['/members?teacher_id=657&panel=availability'],
+    })
+    expect(useTeachersMock).toHaveBeenLastCalledWith({ enabled: true })
+  })
+
+  it('does not claim a teacher is missing while the teacher list is still loading', () => {
+    useTeachersMock.mockReturnValue({ data: undefined, isLoading: true })
+
+    renderWithRouter(<Members />, {
+      initialEntries: ['/members?teacher_id=657&panel=availability'],
+    })
+
+    expect(screen.queryByText(/Professor não encontrado/)).not.toBeInTheDocument()
+  })
+
+  it('opens the panel from the member teacher while the teacher list is loading', () => {
+    useMembersMock.mockReturnValue({
+      data: {
+        items: [{
+          id: 684,
+          teacher_id: 657,
+          organization_display_name: 'Professor QA',
+          capabilities: ['teacher'],
+          access_status: 'none',
+          lifecycle_status: 'active',
+          teacher_access_mode: 'scheduler_only',
+        }],
+      },
+      isLoading: false,
+      isError: false,
+    })
+    useTeachersMock.mockReturnValue({ data: undefined, isLoading: true })
+
+    renderWithRouter(<Members />, {
+      initialEntries: ['/members?teacher_id=657&panel=availability'],
+    })
+
+    expect(screen.getByRole('dialog')).toHaveTextContent('Disponibilidade — Professor QA (professor 657)')
   })
 })

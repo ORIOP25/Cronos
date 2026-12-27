@@ -69,7 +69,15 @@ export const useMembers = ({ includeArchived = false, enabled = true } = {}) => 
 
 const invalidateMemberQueries = (queryClient, orgId) => {
   return Promise.all([
-    invalidateOrgQueries(queryClient, orgId, ['members', 'current-member', 'teachers', 'eligible-teachers']),
+    invalidateOrgQueries(queryClient, orgId, [
+      'members',
+      'current-member',
+      'teachers',
+      'eligible-teachers',
+      'classes',
+      'class-subjects',
+      'heatmap',
+    ]),
     invalidatePreparationQueries(queryClient, orgId),
   ])
 }

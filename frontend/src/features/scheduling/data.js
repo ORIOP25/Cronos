@@ -183,7 +183,7 @@ export const useTeacherScheduleHorizon = ({ enabled = true, refetchInterval = fa
     },
     enabled: Boolean(orgId) && enabled,
     refetchInterval,
-    refetchIntervalInBackground: Boolean(refetchInterval),
+    refetchIntervalInBackground: false,
   })
 }
 

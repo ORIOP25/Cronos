@@ -11,15 +11,20 @@ import {
 import {
   useAvailableSubjects,
   useClassAvailability,
+  useClassBuildingDays,
+  useClassDetails,
   useClasses,
   useClassSubjects,
   useCopyClassAvailability,
+  useCourseDetails,
   useCourses,
   useCreateJointGroup,
   useCreateRoom,
   useCreateSubject,
   useDeleteCourseClass,
   useDeleteJointGroup,
+  useDeleteRoom,
+  useDeleteSubject,
   useEligibleTeachers,
   useJointCandidates,
   useRooms,
@@ -28,8 +33,12 @@ import {
   useSubjects,
   useTimeslots,
   useUpdateClassSubject,
+  useUpdateCourse,
   useUpdateCourseClass,
   useUpdateJointGroup,
+  useUpdateRoom,
+  useUpdateRoomType,
+  useUpdateSubject,
   useUpdateSubjectBlockSettings,
   useWeekGridVersions,
 } from '../features/catalog/data'
@@ -61,12 +70,25 @@ import {
   useWeekSchedule,
 } from '../features/scheduling/data'
 import { useProgression } from '../features/progression/data'
-import { useCompleteFoundation } from '../features/foundation/foundationData'
+import {
+  useCompleteFoundation,
+  useFoundationDraft,
+  useFoundationStatus,
+  useSaveFoundationDraft,
+} from '../features/foundation/foundationData'
+import { useLegalStatus } from '../features/legal/data'
 import { usePrevalidation } from '../features/readiness/data'
 import {
   useSchedulePriorities,
   useUpdateSchedulePriorities,
 } from '../features/schoolConfig/data'
+import {
+  useMeetings,
+  useRoleSettings,
+  useRoleTypes,
+  useTeacherRoles,
+  useTeacherRoleWeek,
+} from '../features/roles/data'
 import {
   getMemberRoute,
   ROUTE_DASHBOARD,
@@ -197,6 +219,140 @@ describe('vertical feature data hooks', () => {
     apiClient.put.mockResolvedValue({ id: 1 })
   })
 
+  it('keeps session, legal, and foundation gates fresh under the default cache policy', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => ({
+      legal: useLegalStatus({ organizationId: 'org-a' }),
+      foundationStatus: useFoundationStatus(),
+      foundationDraft: useFoundationDraft(),
+      currentMember: useCurrentMember(),
+    }), { wrapper })
+
+    await waitFor(() => expect(
+      queryClient.getQueryCache().getAll().every((query) => query.state.status === 'success'),
+    ).toBe(true))
+    const staleTimeOf = (key) => queryClient.getQueryCache().find({ queryKey: key }).options.staleTime
+    expect(staleTimeOf(['legal-status', 'org-a'])).toBe(0)
+    expect(staleTimeOf(['foundation-status', 'org-a'])).toBe(0)
+    expect(staleTimeOf(['foundation-draft', 'org-a'])).toBe(0)
+    expect(staleTimeOf(['current-member', 'org-a'])).toBe(60_000)
+  })
+
+  it('keeps semi-static catalog detail and grid queries fresh for five minutes', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => ({
+      course: useCourseDetails(5),
+      classDetail: useClassDetails(11),
+      timeslots: useTimeslots({ onDate: '2026-09-21', buildingId: 2 }),
+      weekVersions: useWeekGridVersions('2026-09-21'),
+      buildingDays: useClassBuildingDays(11),
+    }), { wrapper })
+
+    await waitFor(() => expect(
+      queryClient.getQueryCache().getAll().every((query) => query.state.status === 'success'),
+    ).toBe(true))
+    const queries = queryClient.getQueryCache().getAll()
+    expect(queries).toHaveLength(5)
+    for (const query of queries) {
+      expect(query.options.staleTime, String(query.queryKey)).toBe(300_000)
+      expect(query.options.refetchOnWindowFocus, String(query.queryKey)).toBe(false)
+    }
+  })
+
+  it('keeps semi-static role catalog reads fresh for five minutes', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => ({
+      roleTypes: useRoleTypes(),
+      roleSettings: useRoleSettings(),
+      teacherRoles: useTeacherRoles(7),
+      teacherRoleWeek: useTeacherRoleWeek(7, '2026-01-05'),
+      meetings: useMeetings(),
+    }), { wrapper })
+
+    await waitFor(() => expect(
+      queryClient.getQueryCache().getAll().every((query) => query.state.status === 'success'),
+    ).toBe(true))
+    const queries = queryClient.getQueryCache().getAll()
+    expect(queries).toHaveLength(5)
+    for (const query of queries) {
+      expect(query.options.staleTime, String(query.queryKey)).toBe(300_000)
+      expect(query.options.refetchOnWindowFocus, String(query.queryKey)).toBe(false)
+    }
+  })
+
+  it('refreshes the availability heatmap after saving teacher availability', async () => {
+    for (const [createHook, variables] of [
+      [useSaveAvailability, { payload: { alternation_start: null, slots: [], lunch: [] } }],
+      [useSaveTeacherAvailability, { teacherId: 7, payload: { alternation_start: null, slots: [], lunch: [] } }],
+    ]) {
+      const { queryClient, wrapper } = createHarness()
+      queryClient.setQueryData(['heatmap', 'org-a'], [])
+      queryClient.setQueryData(['heatmap', 'org-b'], [])
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+      const mutation = renderHook(() => createHook(), { wrapper })
+
+      await act(() => mutation.result.current.mutateAsync(variables))
+
+      const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+      expect(keys).toContainEqual(['heatmap', 'org-a'])
+      expect(keys).not.toContainEqual(['heatmap', 'org-b'])
+      expect(queryClient.getQueryState(['heatmap', 'org-a']).isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(['heatmap', 'org-b']).isInvalidated).toBe(false)
+    }
+  })
+
+  it('refreshes class and course views when rooms, subjects, courses or room types change', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const keys = () => invalidate.mock.calls.map(([options]) => options.queryKey)
+
+    const updateRoom = renderHook(() => useUpdateRoom(), { wrapper })
+    await act(() => updateRoom.result.current.mutateAsync({ id: 1, name: 'N1' }))
+    expect(keys()).toEqual(expect.arrayContaining([
+      ['rooms', 'org-a'],
+      ['room-types', 'org-a'],
+      ['classes', 'org-a'],
+    ]))
+    invalidate.mockClear()
+
+    const deleteRoom = renderHook(() => useDeleteRoom(), { wrapper })
+    await act(() => deleteRoom.result.current.mutateAsync(1))
+    expect(keys()).toContainEqual(['classes', 'org-a'])
+    invalidate.mockClear()
+
+    const updateRoomType = renderHook(() => useUpdateRoomType(), { wrapper })
+    await act(() => updateRoomType.result.current.mutateAsync({ id: 2, name: 'Oficina' }))
+    expect(keys()).toEqual(expect.arrayContaining([
+      ['room-types', 'org-a'],
+      ['rooms', 'org-a'],
+      ['subjects', 'org-a'],
+      ['classes', 'org-a'],
+    ]))
+    invalidate.mockClear()
+
+    const updateSubject = renderHook(() => useUpdateSubject(), { wrapper })
+    await act(() => updateSubject.result.current.mutateAsync({ id: 3, name: 'Matemática' }))
+    expect(keys()).toEqual(expect.arrayContaining([
+      ['subjects', 'org-a'],
+      ['courses', 'org-a'],
+      ['classes', 'org-a'],
+      ['class-subjects', 'org-a'],
+    ]))
+    invalidate.mockClear()
+
+    const deleteSubject = renderHook(() => useDeleteSubject(), { wrapper })
+    await act(() => deleteSubject.result.current.mutateAsync(3))
+    expect(keys()).toEqual(expect.arrayContaining([
+      ['classes', 'org-a'],
+      ['class-subjects', 'org-a'],
+    ]))
+    invalidate.mockClear()
+
+    const updateCourse = renderHook(() => useUpdateCourse(), { wrapper })
+    await act(() => updateCourse.result.current.mutateAsync({ courseId: 5, data: { name: 'TIS' } }))
+    expect(keys()).toContainEqual(['classes', 'org-a'])
+  })
+
   it('scopes member reads and invalidations to the active organization', async () => {
     const { queryClient, wrapper } = createHarness()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
@@ -227,6 +383,9 @@ describe('vertical feature data hooks', () => {
       ['current-member', 'org-a'],
       ['teachers', 'org-a'],
       ['eligible-teachers', 'org-a'],
+      ['classes', 'org-a'],
+      ['class-subjects', 'org-a'],
+      ['heatmap', 'org-a'],
     ]))
   })
 
@@ -295,7 +454,7 @@ describe('vertical feature data hooks', () => {
     const mutation = renderHook(() => useCreateMember(), { wrapper })
 
     const mutationPromise = mutation.result.current.mutateAsync({ name: 'Ana' })
-    await waitFor(() => expect(pendingInvalidations).toHaveLength(8))
+    await waitFor(() => expect(pendingInvalidations).toHaveLength(11))
     expect(mutation.result.current.isPending).toBe(true)
 
     pendingInvalidations.forEach(({ resolve }) => resolve())
@@ -318,6 +477,46 @@ describe('vertical feature data hooks', () => {
     pendingInvalidations.forEach(({ resolve }) => resolve())
     await mutationPromise
     await waitFor(() => expect(mutation.result.current.isPending).toBe(false))
+  })
+
+  it('reconciles foundation status on draft autosave only while the foundation has not started', async () => {
+    const run = async (cachedStatus, expectStatusInvalidation) => {
+      const { queryClient, wrapper } = createHarness()
+      if (cachedStatus !== undefined) {
+        queryClient.setQueryData(['foundation-status', 'org-a'], { foundation_status: cachedStatus })
+      }
+      const saved = { version: 2, current_step: 'period', data: { values: {} } }
+      apiClient.put.mockResolvedValue(saved)
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+      const mutation = renderHook(() => useSaveFoundationDraft(), { wrapper })
+
+      await act(() => mutation.result.current.mutateAsync({
+        expected_version: 1,
+        current_step: 'period',
+        data: {},
+      }))
+
+      expect(apiClient.put).toHaveBeenCalledWith('/foundation/draft', {
+        expected_version: 1,
+        current_step: 'period',
+        data: {},
+      })
+      expect(queryClient.getQueryData(['foundation-draft', 'org-a'])).toEqual(saved)
+      const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+      expect(keys).toEqual(expect.arrayContaining([
+        ['org-settings', 'org-a'],
+        ['calendar-events', 'org-a'],
+      ]))
+      if (expectStatusInvalidation) {
+        expect(keys).toContainEqual(['foundation-status', 'org-a'])
+      } else {
+        expect(keys).not.toContainEqual(['foundation-status', 'org-a'])
+      }
+    }
+
+    await run('IN_PROGRESS', false)
+    await run('NOT_STARTED', true)
+    await run(undefined, true)
   })
 
   it('does not execute organization reads without an active organization', async () => {
@@ -796,6 +995,18 @@ describe('vertical feature data hooks', () => {
     expect(jobQuery.options.refetchInterval({ state: { data: { status: 'RUNNING' } } })).toBe(5000)
     expect(jobQuery.options.refetchInterval({ state: { data: { status: 'SUCCEEDED' } } })).toBe(false)
     expect(jobQuery.options.refetchInterval({ state: { data: { status: 'STALE' } } })).toBe(false)
+  })
+
+  it('polls the teacher schedule horizon only while the window is active', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(() => useTeacherScheduleHorizon({ refetchInterval: 30_000 }), { wrapper })
+
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    const query = queryClient.getQueryCache().find({
+      queryKey: ['teacherScheduleHorizon', 'org-a'],
+    })
+    expect(query.options.refetchInterval).toBe(30_000)
+    expect(query.options.refetchIntervalInBackground).toBe(false)
   })
 
   it('sends proposal_id and keys the week query by proposal when a proposal is previewed', async () => {

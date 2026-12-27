@@ -515,3 +515,149 @@ def test_a_school_left_without_groups_shows_the_open_lessons_as_removed():
     )
 
     assert _changes(diff) == [("REMOVED", 7, ("2026-09-21", "09:00"), None)]
+
+
+def test_diff_prefers_source_lesson_id_over_the_lesson_identity():
+    baseline = (_lesson(1, date(2026, 9, 7)), _lesson(2, date(2026, 9, 8), offset=50))
+    candidate = CandidateSchedule(
+        (replace(_lesson(1, date(2026, 9, 8), offset=50), source_lesson_id=2),)
+    )
+
+    diff = build_diff(_snapshot(baseline), candidate)
+
+    assert diff["counts"] == {
+        "added": 0,
+        "removed": 1,
+        "moved": 0,
+        "room_changed": 0,
+        "modular_updates": 0,
+        "group_changes": 0,
+    }
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
+        ("REMOVED", 1)
+    ]
+
+
+def test_diff_same_position_tie_consumes_the_first_base_lesson():
+    baseline = (
+        _lesson(1, date(2026, 9, 7), offset=0),
+        _lesson(2, date(2026, 9, 7), offset=50),
+    )
+    candidate = CandidateSchedule((_lesson(10, date(2026, 9, 7), offset=50),))
+
+    diff = build_diff(_snapshot(baseline), candidate)
+
+    assert diff["counts"]["modular_updates"] == 1
+    assert diff["counts"]["removed"] == 1
+    assert diff["modular"][0]["lesson_id"] == 10
+    assert diff["modular"][0]["before"] == [
+        {"module_id": 1, "offset_minutes": 0, "minutes": 50}
+    ]
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
+        ("REMOVED", 2)
+    ]
+
+
+def test_diff_does_not_consume_a_base_lesson_for_an_unknown_candidate_assignment():
+    baseline = (_lesson(1, date(2026, 9, 7)),)
+    ghost = replace(
+        _lesson(9, date(2026, 9, 8)), assignment_id=99, source_lesson_id=1
+    )
+
+    diff = build_diff(_snapshot(baseline), CandidateSchedule((ghost,)))
+
+    assert diff["counts"]["removed"] == 1
+    assert diff["counts"]["added"] == 0
+    assert diff["counts"]["moved"] == 0
+    assert [(row["change_type"], row["lesson_id"]) for row in diff["physical"]] == [
+        ("REMOVED", 1)
+    ]
+
+
+def test_diff_ignores_protected_and_compares_relocated_lessons_from_the_published_place():
+    monday, tuesday = date(2026, 9, 7), date(2026, 9, 8)
+    published = _lesson(1, monday)
+    moved = replace(_lesson(1, tuesday), room_id=2)
+    protected = _lesson(2, date(2026, 9, 9), offset=50)
+    snapshot = replace(
+        _snapshot((moved, protected)),
+        protected_lessons=(moved, protected),
+        relocated_from={1: published},
+    )
+    candidate = CandidateSchedule((moved, replace(protected, room_id=9)))
+
+    diff = build_diff(snapshot, candidate)
+
+    assert diff["counts"]["moved"] == 1
+    assert diff["counts"]["room_changed"] == 0
+    assert diff["counts"]["removed"] == 0
+    assert [
+        (row["change_type"], row["lesson_id"], row["before"]["date"], row["after"]["date"])
+        for row in diff["physical"]
+    ] == [("MOVED", 1, "2026-09-07", "2026-09-08")]
+
+
+def test_diff_orders_physical_and_modular_rows_by_class_subject_and_lesson():
+    second = replace(
+        ASSIGNMENT,
+        assignment_id=2,
+        class_ids=(2,),
+        subject_id=1,
+        modules=(ModuleRequirement(1, 1, 200),),
+    )
+    baseline = (
+        _lesson(5, date(2026, 9, 7), offset=0),
+        _lesson(2, date(2026, 9, 8), offset=0),
+        replace(
+            _lesson(3, date(2026, 9, 9), offset=0),
+            assignment_id=2,
+            slices=(ModuleSlice(3, 1, 0, 50),),
+        ),
+    )
+    candidate = CandidateSchedule(
+        (
+            replace(_lesson(5, date(2026, 9, 10), offset=50), source_lesson_id=5),
+            replace(
+                _lesson(3, date(2026, 9, 10), offset=50),
+                assignment_id=2,
+                source_lesson_id=3,
+                slices=(ModuleSlice(3, 1, 50, 50),),
+            ),
+        )
+    )
+
+    snapshot = replace(
+        _snapshot(()), assignments=(ASSIGNMENT, second), baseline_lessons=baseline
+    )
+    diff = build_diff(snapshot, candidate)
+
+    assert [
+        (row["class_id"], row["subject_id"], row["lesson_id"], row["change_type"])
+        for row in diff["physical"]
+    ] == [
+        (1, 1, 2, "REMOVED"),
+        (1, 1, 5, "MOVED"),
+        (2, 1, 3, "MOVED"),
+    ]
+    assert [
+        (row["class_id"], row["subject_id"], row["lesson_id"]) for row in diff["modular"]
+    ] == [(1, 1, 5), (2, 1, 3)]
+
+
+def test_diff_matches_same_position_through_the_index_without_same_position_scan(monkeypatch):
+    import app.scheduler.application.publishing as publishing
+
+    def forbidden(_left, _right):
+        raise AssertionError("same-position matching must not scan every unmatched base lesson")
+
+    monkeypatch.setattr(publishing, "_same_position", forbidden, raising=False)
+    baseline = (
+        _lesson(1, date(2026, 9, 7), offset=0),
+        _lesson(2, date(2026, 9, 8), offset=50),
+    )
+    candidate = CandidateSchedule((_lesson(9, date(2026, 9, 8), offset=50),))
+
+    diff = build_diff(_snapshot(baseline), candidate)
+
+    assert diff["counts"]["removed"] == 1
+    assert diff["modular"] == []

@@ -52,10 +52,39 @@ describe('production browser boundary', () => {
   it('declares cache policy by asset class', () => {
     expect(headers).toContain('/assets/*\n  Cache-Control: public, max-age=31536000, immutable')
     expect(headers).toContain('/logo.png\n  Cache-Control: no-cache, max-age=0, must-revalidate')
+    expect(headers).toContain('/logo-white.png\n  Cache-Control: no-cache, max-age=0, must-revalidate')
     expect(headers).toContain('/favicon.*\n  Cache-Control: no-cache, max-age=0, must-revalidate')
     expect(headers).toContain('/marketing/*\n  Cache-Control: no-cache, max-age=0, must-revalidate')
     expect(headers).toContain('/index.html\n  Cache-Control: no-store')
     expect(headers).toContain('/404.html\n  Cache-Control: no-store')
+  })
+
+  it('enables gzip and safe cache headers in nginx without dropping security headers', () => {
+    for (const config of [nginx, nginxCi]) {
+      for (const directive of [
+        'gzip on;',
+        'gzip_vary off;',
+        'gzip_proxied any;',
+        'gzip_comp_level 5;',
+        'gzip_min_length 1000;',
+        'gzip_types text/plain text/css text/javascript application/javascript application/json application/xml image/svg+xml text/markdown;',
+        'add_header Vary "Accept, Accept-Encoding" always;',
+        'add_header Cache-Control $cache_control always;',
+      ]) {
+        expect(config).toContain(directive)
+      }
+      expect(config).toMatch(/map \$uri \$cache_control \{/)
+      expect(config).toContain('default "no-store";')
+      expect(config).toContain('~^/api/ "";')
+      expect(config).toContain('~^/assets/ "public, max-age=31536000, immutable";')
+      expect(config).not.toMatch(/gzip_types[^\n]*text\/html/)
+      expect(config).toContain('add_header X-Frame-Options DENY always;')
+      expect(config).toContain('add_header X-Content-Type-Options nosniff always;')
+      expect(config).toContain('add_header Strict-Transport-Security $hsts_value always;')
+      const firstLocation = config.match(/\n\s*location\b/)
+      expect(firstLocation).not.toBeNull()
+      expect(config.slice(firstLocation.index)).not.toMatch(/\badd_header\b/)
+    }
   })
 })
 

@@ -1130,6 +1130,13 @@ class PlanningSnapshot:
         object.__setattr__(self, "inactive_teacher_ids", frozenset(self.inactive_teacher_ids))
         object.__setattr__(self, "teacher_presence", tuple(self.teacher_presence))
         object.__setattr__(
+            self,
+            "_lunch_dispensed_teacher_ids",
+            frozenset(
+                rule.teacher_id for rule in self.teacher_presence if not rule.lunch_required
+            ),
+        )
+        object.__setattr__(
             self, "class_building_ids", MappingProxyType(dict(self.class_building_ids))
         )
         object.__setattr__(self, "class_building_days", tuple(self.class_building_days))
@@ -1256,9 +1263,7 @@ class PlanningSnapshot:
     @property
     def lunch_dispensed_teacher_ids(self) -> frozenset[int]:
         """Teachers whose presence rule dispenses the school lunch break (D06)."""
-        return frozenset(
-            rule.teacher_id for rule in self.teacher_presence if not rule.lunch_required
-        )
+        return self._lunch_dispensed_teacher_ids
 
     def lunch_waived(self, teacher_id: int, school_date: date) -> bool:
         """True when the school lunch window does not apply to this teacher on this date.

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import GenerationStatusPanel from '../components/schedules/GenerationStatusPanel'
@@ -670,5 +670,104 @@ describe('GenerationStatusPanel class hour diagnoses (Phase 4 S8)', () => {
       .toHaveTextContent('Regra de sala: uma regra de sala impediu colocar algumas horas.')
     expect(screen.getByText('Sala pequena').parentElement)
       .toHaveTextContent('Sala pequena: não há sala com lugares suficientes para algumas aulas.')
+  })
+})
+
+describe('GenerationStatusPanel queue timer', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const renderPanel = () => render(
+    <MemoryRouter>
+      <GenerationStatusPanel jobId={300} />
+    </MemoryRouter>,
+  )
+
+  it.each(['RUNNING', 'VALIDATING', 'SUCCEEDED', 'FAILED', 'CANCELLED'])(
+    'does not start the queue timer in %s',
+    (status) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+      useScheduleTaskStatus.mockReturnValue({
+        data: { status, queued_at: new Date().toISOString() },
+        isLoading: false,
+      })
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+
+      renderPanel()
+
+      expect(setIntervalSpy).not.toHaveBeenCalled()
+    },
+  )
+
+  it('starts the queue timer only while queued and warns after 60 seconds', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'QUEUED', queue_position: 2, queued_at: new Date().toISOString() },
+      isLoading: false,
+    })
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+
+    renderPanel()
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 5000)
+    expect(screen.queryByText(/A aguardar a conclusão de outro pedido/)).not.toBeInTheDocument()
+
+    act(() => { vi.advanceTimersByTime(55_000) })
+    expect(screen.queryByText(/A aguardar a conclusão de outro pedido/)).not.toBeInTheDocument()
+
+    act(() => { vi.advanceTimersByTime(5_000) })
+    expect(screen.getByText(/A aguardar a conclusão de outro pedido/)).toBeInTheDocument()
+  })
+
+  it('clears the queue timer when the job leaves the queue', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const timerId = 4242
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockReturnValue(timerId)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'QUEUED', queue_position: 2, queued_at: new Date().toISOString() },
+      isLoading: false,
+    })
+    const ui = () => (
+      <MemoryRouter>
+        <GenerationStatusPanel jobId={300} />
+      </MemoryRouter>
+    )
+    const { rerender } = render(ui())
+
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    expect(clearIntervalSpy).not.toHaveBeenCalled()
+
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'RUNNING', queued_at: new Date().toISOString() },
+      isLoading: false,
+    })
+    rerender(ui())
+
+    expect(clearIntervalSpy).toHaveBeenCalledWith(timerId)
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the queue timer on unmount', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const timerId = 4343
+    vi.spyOn(globalThis, 'setInterval').mockReturnValue(timerId)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
+    useScheduleTaskStatus.mockReturnValue({
+      data: { status: 'QUEUED', queue_position: 2, queued_at: new Date().toISOString() },
+      isLoading: false,
+    })
+
+    const { unmount } = renderPanel()
+    unmount()
+
+    expect(clearIntervalSpy).toHaveBeenCalledWith(timerId)
   })
 })

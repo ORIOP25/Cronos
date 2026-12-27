@@ -129,14 +129,15 @@ function isStaticAssetPath(pathname) {
 
 function isPublicAssetPath(pathname) {
   return pathname === '/logo.png'
+    || pathname === '/logo-white.png'
     || pathname === '/og-cronos.png'
     || /^\/favicon\.[^/]+$/.test(pathname)
     || pathname.startsWith('/marketing/')
 }
 
-function assetCacheControl(pathname) {
+function assetCacheControl(pathname, versioned = false) {
   if (pathname.startsWith('/assets/')) return CACHE_CONTROL.hashedAsset
-  if (isPublicAssetPath(pathname)) return CACHE_CONTROL.publicAsset
+  if (isPublicAssetPath(pathname)) return versioned ? CACHE_CONTROL.hashedAsset : CACHE_CONTROL.publicAsset
   return CACHE_CONTROL.noStore
 }
 
@@ -211,7 +212,9 @@ async function handleRequest(request, env) {
   const assetServed = assetResponse.ok || assetResponse.status === 304
   if (assetServed && (isPublicRoute || isStaticAssetPath(pathname))) {
     return withWorkerHeaders(assetResponse, {
-      cacheControl: isPublicRoute ? CACHE_CONTROL.noStore : assetCacheControl(pathname),
+      cacheControl: isPublicRoute
+        ? CACHE_CONTROL.noStore
+        : assetCacheControl(pathname, Boolean(url.searchParams.get('v')?.trim())),
     }, method)
   }
 

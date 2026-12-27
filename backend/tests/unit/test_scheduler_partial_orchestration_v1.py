@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, time, timedelta
-from time import sleep
+from time import monotonic, sleep
 
 import pytest
 
@@ -189,6 +189,170 @@ def _lesson(
 # ---------------------------------------------------------------------------
 # 1. F2-R01 & W13: 3 classes (1 overloaded +10h = 600m) + authorized late excess_days
 # ---------------------------------------------------------------------------
+
+
+def test_partial_construction_reuses_snapshot_when_baseline_lessons_are_equal(monkeypatch):
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
+    )
+    profile = search_module._SearchProfile(CandidateSchedule(()), POLICY)
+    real_replace = search_module.replace
+    replaced = []
+
+    def counted_replace(obj, *args, **kwargs):
+        if obj is snap and "baseline_lessons" in kwargs:
+            replaced.append(kwargs["baseline_lessons"])
+        return real_replace(obj, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "replace", counted_replace)
+    real_construct = search_module.construct_recovery
+    captured = []
+
+    def capture(planning, *args, **kwargs):
+        captured.append(planning)
+        return real_construct(planning, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "construct_recovery", capture)
+
+    outcome = search_module._run_partial_construction(
+        snap,
+        _periods(ORIGIN, PREFERRED),
+        profile,
+        start=0.0,
+        deadline=monotonic() + 10,
+        should_cancel=None,
+        phase_totals={},
+        rounds=0,
+        excluded=[],
+    )
+
+    assert replaced == []
+    assert captured and all(planning is snap for planning in captured)
+    assert outcome.candidate is not None
+
+
+def test_partial_construction_replaces_a_different_baseline(monkeypatch):
+    old = _lesson(100, 1, ORIGIN, time(10), time(11), 1, 1, 0)
+    new = _lesson(200, 1, ORIGIN, time(9), time(10), 1, 1, 0)
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 60),),
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        baseline_lessons=(old,),
+    )
+    baseline = CandidateSchedule((new,))
+    profile = search_module._SearchProfile(baseline, POLICY)
+    real_replace = search_module.replace
+    replaced = []
+
+    def counted_replace(obj, *args, **kwargs):
+        if obj is snap and "baseline_lessons" in kwargs:
+            replaced.append(kwargs["baseline_lessons"])
+        return real_replace(obj, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "replace", counted_replace)
+
+    outcome = search_module._run_partial_construction(
+        snap,
+        _periods(ORIGIN, PREFERRED),
+        profile,
+        start=0.0,
+        deadline=monotonic() + 10,
+        should_cancel=None,
+        phase_totals={},
+        rounds=0,
+        excluded=[],
+    )
+
+    assert replaced == [baseline.lessons]
+    assert outcome.candidate is not None
+    assert 200 in {
+        row.lesson_id for row in outcome.candidate.lessons
+    } | {row.source_lesson_id for row in outcome.candidate.lessons}
+
+
+def test_adaptive_search_avoids_replacing_an_equal_baseline(monkeypatch):
+    published = (_lesson(1, 1, ORIGIN, time(9), time(10), 1, 1, 0),)
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 60),),
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        baseline_lessons=tuple(list(published)),
+    )
+    baseline = CandidateSchedule(published)
+    assert snap.baseline_lessons == baseline.lessons
+    assert snap.baseline_lessons is not baseline.lessons
+    real_replace = search_module.replace
+    replaced = []
+
+    def counted_replace(obj, *args, **kwargs):
+        if obj is snap and "baseline_lessons" in kwargs:
+            replaced.append(kwargs["baseline_lessons"])
+        return real_replace(obj, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "replace", counted_replace)
+    real_construct = search_module.construct_recovery
+    captured = []
+
+    def capture(planning, *args, **kwargs):
+        captured.append(planning)
+        return real_construct(planning, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "construct_recovery", capture)
+
+    outcome = search_adaptive_schedule(
+        snap,
+        _periods(ORIGIN, PREFERRED),
+        baseline,
+        POLICY,
+        stop_at_first_complete=True,
+        time_limit_seconds=10.0,
+    )
+
+    assert replaced == []
+    assert captured and captured[0] is snap
+    assert outcome.status == OUTCOME_COMPLETE
+    assert outcome.candidate is not None
+
+
+def test_adaptive_search_replaces_a_different_baseline(monkeypatch):
+    published = _lesson(2, 1, ORIGIN, time(9), time(10), 1, 1, 0)
+    snap = _snapshot(
+        (_assignment(1, (1,), 1, 60),), strategy=SchedulingStrategy.ADAPTIVE_RECOVERY
+    )
+    baseline = CandidateSchedule((published,))
+    real_replace = search_module.replace
+    replaced = []
+
+    def counted_replace(obj, *args, **kwargs):
+        if obj is snap and "baseline_lessons" in kwargs:
+            replaced.append(kwargs["baseline_lessons"])
+        return real_replace(obj, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "replace", counted_replace)
+    real_construct = search_module.construct_recovery
+    captured = []
+
+    def capture(planning, *args, **kwargs):
+        captured.append(planning)
+        return real_construct(planning, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "construct_recovery", capture)
+
+    outcome = search_adaptive_schedule(
+        snap,
+        _periods(ORIGIN, PREFERRED),
+        baseline,
+        POLICY,
+        stop_at_first_complete=True,
+        time_limit_seconds=10.0,
+    )
+
+    assert replaced == [baseline.lessons]
+    assert captured and captured[0].baseline_lessons == baseline.lessons
+    assert outcome.candidate is not None
+    assert published.lesson_id in {
+        row.lesson_id for row in outcome.candidate.lessons
+    } | {row.source_lesson_id for row in outcome.candidate.lessons}
+
 
 
 def test_f2_r01_and_w13_overloaded_class_returns_partial_with_payload_metrics() -> None:

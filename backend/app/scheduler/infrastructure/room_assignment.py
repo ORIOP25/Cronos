@@ -259,7 +259,12 @@ def _choose_rooms(
                 row.period,
                 sorted(
                     {
-                        *available_rooms(context.snapshot, assignment, row.period),
+                        *available_rooms(
+                            context.snapshot,
+                            assignment,
+                            row.period,
+                            eligible_rooms=allowed,
+                        ),
                         *(room for room in (row.room_id,) if room in allowed),
                     }
                 ),

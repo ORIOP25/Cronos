@@ -514,3 +514,92 @@ def test_protected_lesson_in_a_room_that_is_no_longer_eligible_is_not_flagged():
 
     assert report.valid
     assert ValidationViolationCode.INELIGIBLE_ROOM not in _codes(report)
+
+
+@pytest.mark.parametrize("slot_building", (None, 1, 2))
+@pytest.mark.parametrize("period_building", (None, 1, 2))
+def test_lesson_grid_check_matches_slot_matching_for_building_matrix(
+    slot_building, period_building
+):
+    snapshot = _snapshot(
+        grid_slots=(
+            GridSlot(0, time(9), time(10), slot_building),
+            GridSlot(0, time(10), time(11), slot_building),
+        )
+    )
+    period = normalize_period(
+        MONDAY, time(9), time(10), TZ, building_id=period_building
+    )
+    lesson = _lesson(period=period)
+    expected = any(slot.matches(period) for slot in snapshot.grid_slots)
+
+    assert snapshot.on_grid(period) is expected
+    violations = lesson_violations(snapshot, lesson)
+    assert any(
+        row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
+    ) is (not expected)
+
+
+@pytest.mark.parametrize(
+    ("period_building", "expected"), [(None, True), (1, True), (2, True), (3, False)]
+)
+def test_lesson_grid_check_uses_every_slot_at_the_same_time(period_building, expected):
+    snapshot = _snapshot(
+        grid_slots=(
+            GridSlot(0, time(9), time(10), 1),
+            GridSlot(0, time(9), time(10), 2),
+        )
+    )
+    period = normalize_period(
+        MONDAY, time(9), time(10), TZ, building_id=period_building
+    )
+    lesson = _lesson(period=period)
+
+    assert snapshot.on_grid(period) is expected
+    violations = lesson_violations(snapshot, lesson)
+    assert any(
+        row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
+    ) is (not expected)
+
+
+def test_lesson_grid_check_rejects_wrong_minutes_and_weekday_with_multiple_slots():
+    snapshot = _snapshot(
+        grid_slots=(
+            GridSlot(0, time(9), time(10), 1),
+            GridSlot(0, time(9), time(10), 2),
+        )
+    )
+    cases = (
+        (normalize_period(MONDAY, time(9), time(10), TZ, building_id=1), True),
+        (normalize_period(MONDAY, time(9, 30), time(10, 30), TZ, building_id=1), False),
+        (normalize_period(WEDNESDAY, time(9), time(10), TZ, building_id=1), False),
+    )
+
+    for period, expected in cases:
+        lesson = _lesson(period=period)
+        assert snapshot.on_grid(period) is expected
+        violations = lesson_violations(snapshot, lesson)
+        assert any(
+            row.code is ValidationViolationCode.NOT_IN_GRID for row in violations
+        ) is (not expected)
+
+
+def test_lesson_violations_keep_order_and_protected_ids_skip_the_grid_check():
+    snapshot = _snapshot(
+        assignments=(_assignment(eligible_room_ids=frozenset({500})),),
+        grid_slots=(GridSlot(0, time(9), time(10)),),
+        inactive_teacher_ids=frozenset({100}),
+    )
+    lesson = _lesson(
+        period=normalize_period(WEDNESDAY, time(9), time(10), TZ),
+        room_id=501,
+    )
+
+    codes = [row.code for row in lesson_violations(snapshot, lesson)]
+
+    assert codes == [
+        ValidationViolationCode.INACTIVE_TEACHER,
+        ValidationViolationCode.INELIGIBLE_ROOM,
+        ValidationViolationCode.NOT_IN_GRID,
+    ]
+    assert lesson_violations(snapshot, lesson, protected_ids=frozenset({1})) == ()

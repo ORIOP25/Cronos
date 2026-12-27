@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from time import monotonic
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # The default-queue worker executes these periodic tasks, so it registers them.
 # Beat must not import them.
@@ -317,33 +318,52 @@ async def _monitor_attempt(
     claim: JobClaim, cancel_event: threading.Event, lock_connection=None
 ) -> None:
     interval = max(0.5, float(settings.SCHEDULER_V1_HEARTBEAT_SECONDS))
-    while True:
-        await asyncio.sleep(interval)
-        if lock_connection is not None and not await executor_lock_alive(lock_connection):
-            # Losing the lock must stop the calculation and free the job. The
-            # write is token-guarded, so a takeover is never overwritten.
-            logger.error("scheduler_v1_lock_lost", job_id=claim.job_id)
-            cancel_event.set()
-            await _finish(claim, "FAILED", "LOCK_LOST", "LOCK_LOST")
-            return
-        try:
-            async with SessionLocal() as db:
-                await set_async_tenant_context(db, claim.organization_id)
+    monitor_connection = None
+    monitor_session = None
+    try:
+        while True:
+            await asyncio.sleep(interval)
+            if lock_connection is not None and not await executor_lock_alive(lock_connection):
+                # Losing the lock must stop the calculation and free the job. The
+                # write is token-guarded, so a takeover is never overwritten.
+                logger.error("scheduler_v1_lock_lost", job_id=claim.job_id)
+                cancel_event.set()
+                await _finish(claim, "FAILED", "LOCK_LOST", "LOCK_LOST")
+                return
+            try:
+                if monitor_session is None:
+                    monitor_connection = await engine_async.connect()
+                    monitor_session = AsyncSession(
+                        bind=monitor_connection,
+                        expire_on_commit=False,
+                        autoflush=False,
+                    )
+                await set_async_tenant_context(monitor_session, claim.organization_id)
                 attempt = await heartbeat_and_poll(
-                    db,
+                    monitor_session,
                     organization_id=claim.organization_id,
                     job_id=claim.job_id,
                     attempt_token=claim.attempt_token,
                     now_utc=_now(),
                 )
-                await db.commit()
-        except Exception:
-            logger.exception("scheduler_v1_heartbeat_failed", job_id=claim.job_id)
-            cancel_event.set()
-            return
-        if attempt is not AttemptState.CONTINUE:
-            cancel_event.set()
-            return
+                await monitor_session.commit()
+            except Exception:
+                logger.exception("scheduler_v1_heartbeat_failed", job_id=claim.job_id)
+                if monitor_session is not None:
+                    with contextlib.suppress(Exception):
+                        await monitor_session.rollback()
+                cancel_event.set()
+                return
+            if attempt is not AttemptState.CONTINUE:
+                cancel_event.set()
+                return
+    finally:
+        if monitor_session is not None:
+            with contextlib.suppress(Exception):
+                await monitor_session.close()
+        if monitor_connection is not None:
+            with contextlib.suppress(Exception):
+                await monitor_connection.close()
 
 
 async def _finish(

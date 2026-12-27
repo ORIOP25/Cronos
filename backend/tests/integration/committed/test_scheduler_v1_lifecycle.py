@@ -6,7 +6,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from app import models
 from app.scheduler.infrastructure.jobs import (
@@ -1008,6 +1008,83 @@ async def test_a_lost_lock_fails_the_attempt_and_stops_the_solve(db_session, mon
         select(SchedulerProposalV1).where(SchedulerProposalV1.job_id == queued.job.id)
     )
     assert proposal is None
+
+
+async def test_the_monitor_reuses_one_connection_across_heartbeats(db_session, monkeypatch):
+    from threading import Event
+
+    from app import scheduler_v1_worker as worker
+
+    seed = await _minimal_school(db_session)
+    await db_session.commit()
+    queued = await _enqueue(db_session, seed)
+    await db_session.commit()
+    claim = await claim_next_job(db_session, now_utc=MOMENT)
+    assert claim is not None
+    observed = []
+    real_heartbeat = worker.heartbeat_and_poll
+    moments = iter([MOMENT + timedelta(seconds=1), MOMENT + timedelta(seconds=2)])
+
+    async def inspect(db, **kwargs):
+        pid = await db.scalar(text("SELECT pg_backend_pid()"))
+        tenant = await db.scalar(
+            text("SELECT current_setting('app.current_organization_id', true)")
+        )
+        observed.append((pid, tenant))
+        state = await real_heartbeat(db, **kwargs)
+        if len(observed) >= 2:
+            return AttemptState.CANCEL
+        return state
+
+    monkeypatch.setattr(worker, "engine_async", test_engine)
+    monkeypatch.setattr(worker, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(worker, "heartbeat_and_poll", inspect)
+    monkeypatch.setattr(worker, "_now", lambda: next(moments))
+    monkeypatch.setattr(worker.settings, "SCHEDULER_V1_HEARTBEAT_SECONDS", 0.5)
+    cancel_event = Event()
+
+    await worker._monitor_attempt(claim, cancel_event)
+
+    assert cancel_event.is_set()
+    assert len(observed) == 2
+    assert observed[0][0] == observed[1][0]
+    assert [tenant for _pid, tenant in observed] == [
+        str(seed.organization.id),
+        str(seed.organization.id),
+    ]
+    job = await db_session.get(SchedulerJobV1, queued.job.id)
+    await db_session.refresh(job)
+    assert job.heartbeat_at == MOMENT + timedelta(seconds=2)
+
+
+async def test_the_monitor_stops_on_a_cancellation_request(db_session, monkeypatch):
+    from threading import Event
+
+    from app import scheduler_v1_worker as worker
+
+    seed = await _minimal_school(db_session)
+    await db_session.commit()
+    queued = await _enqueue(db_session, seed)
+    await db_session.commit()
+    claim = await claim_next_job(db_session, now_utc=MOMENT)
+    assert claim is not None
+    await request_cancellation(db_session, seed.organization.id, queued.job.id, now_utc=MOMENT)
+    await db_session.commit()
+    heartbeat_at = MOMENT + timedelta(seconds=3)
+
+    monkeypatch.setattr(worker, "engine_async", test_engine)
+    monkeypatch.setattr(worker, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(worker, "_now", lambda: heartbeat_at)
+    monkeypatch.setattr(worker.settings, "SCHEDULER_V1_HEARTBEAT_SECONDS", 0.5)
+    cancel_event = Event()
+
+    await worker._monitor_attempt(claim, cancel_event)
+
+    assert cancel_event.is_set()
+    job = await db_session.get(SchedulerJobV1, queued.job.id)
+    await db_session.refresh(job)
+    assert job.heartbeat_at == heartbeat_at
+    assert job.status == "RUNNING"
 
 
 async def test_finalization_rejects_a_candidate_that_the_current_clock_invalidated(

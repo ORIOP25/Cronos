@@ -44,9 +44,17 @@ logger = structlog.get_logger(__name__)
 async def _settings_read(
     db: AsyncSession,
     organization_id: int,
-    settings: models.OrganizationSettings,
+    settings: models.OrganizationSettings | None = None,
 ) -> schemas.OrganizationSettingsRead:
-    preferred = await settings_service.get_preferred_end_date(db, organization_id)
+    loaded, preferred = await settings_service.get_settings_with_preferred_end_date(
+        db, organization_id
+    )
+    if settings is None:
+        settings = loaded
+    if settings is None:
+        raise AppError(
+            kind="not_found", code="settings_not_found", detail=settings_service.SETTINGS_NOT_FOUND
+        )
     return schemas.OrganizationSettingsRead.model_validate(settings).model_copy(
         update={"preferred_end_date": preferred}
     )
@@ -60,12 +68,7 @@ async def get_org_settings(
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ) -> schemas.OrganizationSettingsRead:
-    settings = await settings_service.get_settings(db, current_user.organization_id)
-    if not settings:
-        raise AppError(
-            kind="not_found", code="settings_not_found", detail=settings_service.SETTINGS_NOT_FOUND
-        )
-    return await _settings_read(db, current_user.organization_id, settings)
+    return await _settings_read(db, current_user.organization_id)
 
 
 @router.post(

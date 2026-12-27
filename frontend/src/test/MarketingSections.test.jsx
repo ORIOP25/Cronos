@@ -36,6 +36,24 @@ describe('public marketing sections', () => {
     expect(screen.getAllByRole('link', { name: 'Pedir demonstração' }).every((link) => link.getAttribute('href') === '/contacto')).toBe(true)
   })
 
+  it('lazy-loads the people portraits while keeping the hero image eager and high priority', () => {
+    renderWithRouter(<HomePage />)
+
+    for (const alt of [
+      'Responsável de direção numa escola',
+      'Responsável de coordenação escolar',
+      'Professor numa sala de aula',
+    ]) {
+      const image = screen.getByAltText(alt)
+      expect(image).toHaveAttribute('loading', 'lazy')
+      expect(image).not.toHaveAttribute('fetchpriority')
+    }
+
+    const hero = screen.getByAltText('Grelha de horários do Cronos aberta num computador.')
+    expect(hero).toHaveAttribute('loading', 'eager')
+    expect(hero).toHaveAttribute('fetchpriority', 'high')
+  })
+
   it('adds the teacher perspective without changing the advantages page structure', () => {
     renderWithRouter(<VantagensPage />)
     expect(screen.getByText('Professores sem saber qual é a versão certa')).toBeInTheDocument()

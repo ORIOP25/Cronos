@@ -101,6 +101,38 @@ def test_option_value_combines_finish_and_teacher_gap_minutes_as_integer_costs()
     assert option_value(selected, {"finish_early": 60, "teacher_gaps": 0}) == 60
 
 
+def test_weighted_construction_reuses_rooms_for_per_assignment_and_period(monkeypatch):
+    from app.scheduler.domain import capacity
+
+    periods = (period(0, 9),)
+    row = assignment(1, teacher_id=1, class_id=1, room_id=101)
+    school = make_snapshot((row,), periods)
+    real_capacity = capacity.rooms_for
+    real_constructive = constructive.rooms_for
+    calls = {}
+
+    def counted_capacity(snapshot, assignment, period, *args, **kwargs):
+        key = (assignment.assignment_id, period)
+        calls[key] = calls.get(key, 0) + 1
+        return real_capacity(snapshot, assignment, period, *args, **kwargs)
+
+    def counted_constructive(snapshot, assignment, period, *args, **kwargs):
+        key = (assignment.assignment_id, period)
+        calls[key] = calls.get(key, 0) + 1
+        return real_constructive(snapshot, assignment, period, *args, **kwargs)
+
+    monkeypatch.setattr(capacity, "rooms_for", counted_capacity)
+    monkeypatch.setattr(constructive, "rooms_for", counted_constructive)
+
+    candidate = construct_schedule(school, periods, weights=weights())
+
+    assert candidate is not None
+    assert {(row.assignment_id, row.period, row.room_id) for row in candidate.lessons} == {
+        (1, periods[0], 101)
+    }
+    assert calls[(1, periods[0])] == 3
+
+
 def test_joint_assignment_weekly_score_counts_each_class_reference(monkeypatch):
     assignments = (
         assignment(1, teacher_id=1, class_id=1),

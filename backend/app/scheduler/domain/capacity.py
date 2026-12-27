@@ -275,13 +275,15 @@ def room_free(snapshot: PlanningSnapshot, room_id: int, period: Period) -> bool:
 
 
 def available_rooms(
-    snapshot: PlanningSnapshot, assignment: Assignment, period: Period
+    snapshot: PlanningSnapshot,
+    assignment: Assignment,
+    period: Period,
+    eligible_rooms: Iterable[int] | None = None,
 ) -> tuple[int, ...]:
     """Rooms of an assignment that are concrete, eligible and still free."""
+    rooms = rooms_for(snapshot, assignment, period) if eligible_rooms is None else eligible_rooms
     return tuple(
-        room_id
-        for room_id in sorted(rooms_for(snapshot, assignment, period))
-        if room_free(snapshot, room_id, period)
+        room_id for room_id in sorted(rooms) if room_free(snapshot, room_id, period)
     )
 
 

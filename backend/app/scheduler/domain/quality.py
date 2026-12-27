@@ -170,17 +170,6 @@ class InitialQualityMetrics:
         )
 
 
-def _slot_position(grid_slots: Sequence[GridSlot], period) -> int | None:
-    slots = sorted(
-        (slot for slot in grid_slots if slot.day_of_week == period.school_date.weekday()),
-        key=lambda slot: (slot.start_local, slot.end_local),
-    )
-    for position, slot in enumerate(slots):
-        if slot.matches(period):
-            return position
-    return None
-
-
 def lunch_minutes_in(
     empty: Iterable[tuple[int, int]],
     lunch_rule: LunchRule | None,
@@ -312,7 +301,7 @@ def measure_initial_quality(
         assignment = assignments.get(lesson.assignment_id)
         if assignment is None:
             raise ValueError("The candidate references an assignment outside the snapshot.")
-        on_grid = _slot_position(snapshot.grid_slots, lesson.period) is not None
+        on_grid = snapshot.on_grid(lesson.period)
         for class_id in assignment.class_ids:
             if class_id not in incomplete:
                 previous = completion_dates.get(class_id, lesson.period.school_date)

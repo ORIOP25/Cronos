@@ -10,7 +10,7 @@ function shouldRetryQuery(failureCount, error) {
 export function createQueryClient(_identity) {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: shouldRetryQuery },
+      queries: { retry: shouldRetryQuery, staleTime: 30_000 },
       mutations: { retry: false },
     },
   })
