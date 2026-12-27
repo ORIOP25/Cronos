@@ -584,6 +584,36 @@ def test_the_teachers_own_lunch_excludes_an_overlapping_lesson() -> None:
     ]
 
 
+def test_a_lunch_preference_without_a_school_lunch_rule_excludes_nothing() -> None:
+    week = _availability_week(
+        availability_by_teacher={TEACHER: {(1, 1): 2}},
+        lunch_minimum=None,
+        lunch_preferences_by_teacher={TEACHER: {(MONDAY.weekday(), 1): time(9, 0)}},
+    )
+    teacher = TeacherFact(TEACHER, True, None)
+
+    excluded = availability_exclusions(
+        week, teacher, _lesson(MONDAY, time(9), time(10)), timeslot_id=1, swapped_days={}
+    )
+
+    assert excluded == []
+
+
+def test_a_lunch_two_hours_after_the_lesson_excludes_nothing() -> None:
+    week = _availability_week(
+        availability_by_teacher={TEACHER: {(1, 1): 2}},
+        lunch_minimum=60,
+        lunch_preferences_by_teacher={TEACHER: {(MONDAY.weekday(), 1): time(11, 0)}},
+    )
+    teacher = TeacherFact(TEACHER, True, None)
+
+    excluded = availability_exclusions(
+        week, teacher, _lesson(MONDAY, time(9), time(10)), timeslot_id=1, swapped_days={}
+    )
+
+    assert excluded == []
+
+
 _THREE_SLOTS = (
     WeekGridBlock(1, None, 0, 540, 600),
     WeekGridBlock(2, None, 0, 600, 660),

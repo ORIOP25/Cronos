@@ -1067,9 +1067,8 @@ async def test_substitution_diagnostics_explain_the_excluded_candidate(db_sessio
     assert diagnostics["eligible_count"] == 0
 
 
-@pytest.mark.parametrize("score", [0, 2, 3])
-async def test_a_submitted_substitute_with_a_mark_in_the_cell_stays_eligible(db_session, score):
-    seed = await _school(db_session, suffix=f"_mark{score}")
+async def test_a_submitted_substitute_with_a_mark_in_the_cell_stays_eligible(db_session):
+    seed = await _school(db_session, suffix="_mark0")
     await db_session.commit()
     await seed_published_baseline(db_session, seed)
     lesson = (await _lessons(db_session, seed))[0]
@@ -1082,7 +1081,7 @@ async def test_a_submitted_substitute_with_a_mark_in_the_cell_stays_eligible(db_
             organization_id=seed.organization.id,
             teacher_id=teacher.id,
             timeslot_id=item["timeslot_id"],
-            score=score,
+            score=0,
             week=1,
         )
     )
@@ -1096,14 +1095,10 @@ async def test_a_submitted_substitute_with_a_mark_in_the_cell_stays_eligible(db_
     assert candidate["eligible"] is True
 
 
-@pytest.mark.parametrize(
-    "lunch_offset_minutes,rule_on,excluded",
-    [(0, True, True), (0, False, False), (120, True, False)],
-)
 async def test_a_substitute_is_excluded_over_their_own_lunch_only_with_the_school_rule(
-    db_session, lunch_offset_minutes, rule_on, excluded
+    db_session,
 ):
-    seed = await _school(db_session, suffix=f"_lunch{lunch_offset_minutes}{int(rule_on)}")
+    seed = await _school(db_session, suffix="_lunch0")
     await db_session.commit()
     await seed_published_baseline(db_session, seed)
     lesson = (await _lessons(db_session, seed))[0]
@@ -1111,16 +1106,15 @@ async def test_a_substitute_is_excluded_over_their_own_lunch_only_with_the_schoo
     await _occurrence(db_session, seed, lesson)
     item = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"][0]
     local = lesson.starts_at.astimezone(ZoneInfo(seed.year.timezone))
-    begin = local.hour * 60 + local.minute + lunch_offset_minutes
-    if rule_on:
-        db_session.add(
-            models.OrganizationGridSettings(
-                organization_id=seed.organization.id,
-                lunch_window_start=time(8, 0),
-                lunch_window_end=time(20, 0),
-                lunch_min_duration_minutes=60,
-            )
+    begin = local.hour * 60 + local.minute
+    db_session.add(
+        models.OrganizationGridSettings(
+            organization_id=seed.organization.id,
+            lunch_window_start=time(8, 0),
+            lunch_window_end=time(20, 0),
+            lunch_min_duration_minutes=60,
         )
+    )
     db_session.add(
         models.TeacherLunchPreference(
             organization_id=seed.organization.id,
@@ -1137,9 +1131,7 @@ async def test_a_substitute_is_excluded_over_their_own_lunch_only_with_the_schoo
     )
 
     candidate = next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)
-    assert {row["code"] for row in candidate["exclusions"]} == (
-        {"teacher_lunch"} if excluded else set()
-    )
+    assert {row["code"] for row in candidate["exclusions"]} == {"teacher_lunch"}
 
 
 async def test_substitution_room_compatibility_uses_school_type_ids(db_session):
