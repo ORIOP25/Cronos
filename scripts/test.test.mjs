@@ -559,6 +559,49 @@ test('removes nested Playwright traces while preserving safe reports and screens
   }
 })
 
+test('removes the trace copies of the HTML report and the page that embeds its data', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cronos-artifact-test-'))
+  try {
+    const data = join(root, 'playwright-report', 'data')
+    mkdirSync(data, { recursive: true })
+    const traceCopy = join(data, '215922af86140d14af09f9b5f203021a25494976.zip')
+    const screenshot = join(data, '9ad79ac0ed4750cc1ed6fc15e23c9ab23c5ffc31.png')
+    const report = join(root, 'playwright-report', 'index.html')
+    const plainPage = join(root, 'coverage.html')
+    writeFileSync(traceCopy, Buffer.from('opaque trace'))
+    writeFileSync(screenshot, Buffer.from([0, 1, 2, 3]))
+    writeFileSync(report, '<script>window.playwrightReportBase64 = "data:application/zip;base64,UEsDBA=="</script>')
+    writeFileSync(plainPage, '<p>keep this</p>')
+
+    await sanitizeDirectory(root, [])
+
+    assert.equal(existsSync(traceCopy), false)
+    assert.equal(existsSync(report), false)
+    assert.equal(existsSync(screenshot), true)
+    assert.equal(readFileSync(plainPage, 'utf8'), '<p>keep this</p>')
+  } finally {
+    rmSync(root, { force: true, recursive: true })
+  }
+})
+
+test('redacts sign-in tickets that no variable holds, also from the failure notes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cronos-artifact-test-'))
+  try {
+    const ticket = ['eyJhbGciOiJSUzI1NiJ9', 'eyJzdCI6InNpZ25faW5fdG9rZW4ifQ', 'c2lnbmF0dXJl_-x'].join('.')
+    for (const name of ['error-context.md', 'e2e-all.xml']) {
+      writeFileSync(join(root, name), `goto /sign-in?__clerk_ticket=${ticket}&next=1 failed`)
+    }
+
+    await sanitizeDirectory(root, [])
+
+    for (const name of ['error-context.md', 'e2e-all.xml']) {
+      assert.equal(readFileSync(join(root, name), 'utf8'), 'goto /sign-in?__clerk_ticket=[REDACTED]&next=1 failed')
+    }
+  } finally {
+    rmSync(root, { force: true, recursive: true })
+  }
+})
+
 test('resolves the owned and external E2E stack origins explicitly', () => {
   assert.equal(resolveE2eBaseUrl({ baseUrl: 'http://localhost:5174' }), 'http://localhost:5174')
   assert.equal(resolveE2eBaseUrl({ externalStack: true }), 'http://localhost:5173')

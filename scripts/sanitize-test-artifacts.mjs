@@ -2,9 +2,14 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const TEXT_EXTENSIONS = new Set(['.json', '.xml', '.txt', '.log', '.html', '.trace'])
+export const TEXT_EXTENSIONS = new Set(['.json', '.xml', '.txt', '.log', '.html', '.trace', '.md'])
 const AUTH_STATE_NAME = /(?:storage[-_]?state|auth[-_]?state|\.auth)/i
-const PLAYWRIGHT_TRACE_NAME = /^trace\.zip$/i
+// A trace holds cookies and tokens. The HTML report copies each one as `data/<hash>.zip`.
+const PLAYWRIGHT_TRACE_NAME = /\.zip$/i
+// The HTML report embeds its own data as a zip that text redaction cannot reach.
+const EMBEDDED_ZIP = 'data:application/zip;base64,'
+// Sign-in and invitation tickets are signed tokens that no variable holds.
+const SIGNED_TOKEN = /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+/g
 const SECRET_NAME = /(?:SECRET|TOKEN|PASSWORD|KEY|AUTHORIZATION|COOKIE|DATABASE_URL)/i
 
 export function redactSecrets(content, secrets) {
@@ -39,7 +44,11 @@ export async function sanitizeDirectory(directory, secrets) {
     if (entry.isDirectory()) return sanitizeDirectory(path, secrets)
     if (!TEXT_EXTENSIONS.has(extname(entry.name).toLowerCase())) return
     const before = await readFile(path, 'utf8')
-    const after = redactSecrets(before, secrets)
+    if (before.includes(EMBEDDED_ZIP)) {
+      await rm(path, { force: true })
+      return
+    }
+    const after = redactSecrets(before, secrets).replace(SIGNED_TOKEN, '[REDACTED]')
     if (after !== before) await writeFile(path, after)
   }))
 }
