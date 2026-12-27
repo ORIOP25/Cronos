@@ -4,14 +4,15 @@
 
 Mudar a forma como os agentes trabalham no Cronos: menos regras, menos repetição, prova mais fiável e um só papel para o responsável, o de decidir o produto.
 
-**Estado:** aprovada pelo responsável a 27 de dezembro de 2026. **Base:** `main` em `ee92dd8f`, 26 de dezembro de 2026.
+**Estado:** aprovada pelo responsável e entregue a 27 de dezembro de 2026, da E1 à E6. **Base:** `main` em `ee92dd8f`, 26 de dezembro de 2026.
 
-Este documento descreve o processo futuro. Até cada entrega entrar em `main`, valem as regras atuais de [AGENTS.md](../../AGENTS.md).
+Este documento guarda as decisões e as razões. As regras em vigor vivem em [AGENTS.md](../../AGENTS.md) e nas [skills](../../.agents/README.md). Se diferirem, valem essas.
+Os resultados estão no [registo do processo](../../.agents/PROCESS_LOG.md).
 
 ## Intended Reader
 
 - O responsável de produto, que aprova.
-- O agente pro que implementa esta especificação numa conversa nova.
+- O agente que quer mudar o processo e precisa de saber porque é assim.
 
 ## Prerequisites
 
