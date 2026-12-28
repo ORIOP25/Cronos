@@ -82,14 +82,19 @@ test('a direção move uma aula com o teclado, remove-a, desfaz e cria outra', a
     await expect(page.getByText('Mudança desfeita.', { exact: true })).toBeVisible()
     expect(await lessonsOfWeek(week)).toHaveLength(before)
 
-    // Remove again: its hours are the ones that an empty hour can offer.
+    // Remove again: the hour that it leaves can take its hours back.
+    const shown = await lessonsOfWeek(week)
     await goTo(page, `/schedules?viewMode=class&classId=${classId}&weekStart=${week}`)
     const second = await openLesson()
     await second.getByRole('button', { name: 'Remover aula', exact: true }).click()
     const removingAgain = answerOf(page, '/remove', 'POST')
     await second.getByRole('button', { name: 'Remover aula', exact: true }).last().click()
     expect((await removingAgain).status()).toBe(200)
-    await page.getByRole('button', { name: /^Criar aula, / }).last().click()
+    const left = (await lessonsOfWeek(week)).map((slot) => slot.scheduler_lesson_id)
+    const gone = shown.find((slot) => !left.includes(slot.scheduler_lesson_id))
+    await page.getByRole('button', {
+      name: new RegExp(`^Criar aula, \\S+ ${gone.date.slice(8)}, ${gone.timeslot.start_time.slice(0, 5)}$`),
+    }).click()
     const creating = answerOf(page, '/create', 'POST')
     await page.getByRole('dialog').getByRole('button', { name: `Criar aula de ${lesson.subject.name}` }).click()
     const created = await creating
