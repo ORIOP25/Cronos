@@ -386,15 +386,18 @@ async def day_to_day(
     monday = full_week_of(lessons, min(row["school_date"] for row in lessons))
     absence_week = monday + timedelta(days=14)
     unplaced = await _unplaced_by_unit(loaded, version_id)
-    before, blocked = await _engine_view(loaded, version_id)
+    published, _blocked = await _engine_view(loaded, version_id)
+    core._require(not published, f"The published timetable breaks rules: {published}")
     week = [row for row in lessons if monday <= row["school_date"] < monday + timedelta(days=7)]
     rng.shuffle(week)
     async with p4run._api_client(loaded) as (client, api):
         office = _Office(client, api, state.seconds)
-        report: dict[str, Any] = {
-            "absence": await _absence(office, busiest_teacher(lessons, absence_week), absence_week),
-            "moves": await _move_lessons(office, week, monday, rng),
-        }
+        teacher = busiest_teacher(lessons, absence_week)
+        report: dict[str, Any] = {"absence": await _absence(office, teacher, absence_week)}
+        # The lost lessons stay in the published timetable until the next generation, so the
+        # engine complains of them. Only what the edits add counts.
+        before, blocked = await _engine_view(loaded, version_id)
+        report["moves"] = await _move_lessons(office, week, monday, rng)
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
         report["removed"] = len(await _remove_lessons(office, week, monday, unplaced, state))
