@@ -269,3 +269,29 @@
   .absence-period__bar { flex-direction: column; align-items: stretch; }
   .absence-period__bar .btn { width: 100%; }
 }
+
+.free-rooms { max-width: 960px; margin: 0 auto; color: var(--cronos-ink); }
+.free-rooms__content { min-width: 0; }
+.free-rooms__school { margin: 0 0 8px; color: var(--cronos-ink); font-family: var(--cronos-font-display); overflow-wrap: anywhere; }
+.free-rooms__title { margin: 0 0 20px; color: var(--cronos-ink); }
+.free-rooms__filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; margin: 0 0 24px; }
+.free-rooms__field { flex: 1 1 220px; min-width: 0; }
+.free-rooms__field .form-select { width: 100%; min-height: var(--cronos-control-height); }
+.free-rooms .btn { min-height: var(--cronos-control-height); }
+.free-rooms__building { margin-top: 24px; }
+.free-rooms__building-name { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--cronos-border); color: var(--cronos-ink); font-family: var(--cronos-font-body); font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+.free-rooms__rooms { margin: 0; padding: 0; list-style: none; }
+.free-rooms__room { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 24px; padding: 14px 0; }
+.free-rooms__room + .free-rooms__room { border-top: 1px solid var(--cronos-border); }
+.free-rooms__room-info { min-width: 0; }
+.free-rooms__room-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.free-rooms__room-meta { display: block; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
+.free-rooms__hours { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.free-rooms__tag { padding: 4px 10px; border-radius: 999px; background: var(--rs-teal-light); color: var(--rs-teal); font-size: var(--cronos-text-small); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+@media (max-width: 767px) {
+  .free-rooms__filters { flex-direction: column; align-items: stretch; }
+  .free-rooms__field { flex-basis: auto; }
+  .free-rooms__room { grid-template-columns: minmax(0, 1fr); }
+  .free-rooms__hours { justify-content: flex-start; }
+}

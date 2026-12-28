@@ -10,21 +10,14 @@ import {
   generateAndApproveThroughUi,
   seedMinimalSchedulerInputs,
 } from '../utils/scheduler-fixtures.js'
+import { publicLinkFor, setPublicLink } from '../utils/public-link.js'
 
 const CLASS_NAME = 'E2E Dashboard Class'
 const MAX_WEEKS = 10
-
-async function setPublicLink(page, enabled) {
-  await goTo(page, '/config')
-  await page.getByRole('tab', { name: 'Horário público', exact: true }).click()
-  const toggle = page.getByRole('checkbox', { name: 'Mostrar o horário das turmas num link público' })
-  if ((await toggle.isChecked()) !== enabled) {
-    const saved = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/school/settings/public-timetable'
-      && response.request().method() === 'PUT')
-    await toggle.click()
-    expect((await saved).status()).toBe(200)
-  }
-  await expect(toggle).toBeChecked({ checked: enabled })
+const PUBLIC_TIMETABLE_LINK = {
+  tab: 'Horário público',
+  toggleLabel: 'Mostrar o horário das turmas num link público',
+  endpoint: '/api/v1/school/settings/public-timetable',
 }
 
 test('o aluno vê o horário da turma pelo link público, sem professores', async ({ page, browser }) => {
@@ -36,8 +29,8 @@ test('o aluno vê o horário da turma pelo link público, sem professores', asyn
   await seedMinimalSchedulerInputs(page)
   await generateAndApproveThroughUi(page)
 
-  await setPublicLink(page, true)
-  const link = (await page.locator('code').filter({ hasText: '/horario/' }).innerText()).trim()
+  await setPublicLink(page, { ...PUBLIC_TIMETABLE_LINK, enabled: true })
+  const link = await publicLinkFor(page, '/horario/')
   expect(new URL(link).pathname).toMatch(/^\/horario\/[A-Za-z0-9_-]{22}$/)
 
   const visitorContext = await browser.newContext()
@@ -67,7 +60,7 @@ test('o aluno vê o horário da turma pelo link público, sem professores', asyn
     await expect(cells.first()).toContainText(lesson.room.name)
     await expect(visitor.getByText(lesson.teacher.name)).toHaveCount(0)
 
-    await setPublicLink(page, false)
+    await setPublicLink(page, { ...PUBLIC_TIMETABLE_LINK, enabled: false })
     await visitor.reload()
     await expect(visitor.getByRole('heading', { name: 'Esta ligação não está disponível.' })).toBeVisible()
   } finally {

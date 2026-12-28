@@ -32,6 +32,7 @@ const Foundation = lazy(() => import('./pages/Foundation'))
 const FoundationWaiting = lazy(() => import('./pages/FoundationWaiting'))
 const Guide = lazy(() => import('./pages/Guide'))
 const PublicTimetable = lazy(() => import('./pages/PublicTimetable'))
+const FreeRooms = lazy(() => import('./pages/FreeRooms'))
 const LegalDocumentLayout = lazy(() => import('./features/legal/LegalDocumentLayout.jsx'))
 
 const MarketingLayout = lazy(() => import('./features/marketing/components/layout/MarketingLayout.jsx'))
@@ -104,6 +105,7 @@ function App() {
           </Route>
 
           <Route path="/horario/:token" element={<PublicTimetable />} />
+          <Route path="/salas-livres/:token" element={<FreeRooms />} />
 
           <Route path="/login/*" element={<SignInPage />} />
           <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />

@@ -1,24 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
+import { getJson, isUnavailableLink } from '../../utils/publicRequest'
 
-// The public timetable has no login and no organization: it uses native fetch,
-// like the contact form, and keys its queries by the secret link token.
 function publicTimetableEndpoint(token) {
   const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
   return `${apiBaseUrl}/public/timetables/${encodeURIComponent(token)}`
-}
-
-async function getJson(url) {
-  const response = await fetch(url)
-  let data = {}
-  try { data = await response.json() } catch { /* Empty or non-JSON response. */ }
-  if (response.ok) return data
-  const error = new Error(data.detail?.message || 'Public timetable request failed.')
-  error.response = { status: response.status, data }
-  throw error
-}
-
-export function isUnavailableLink(error) {
-  return error?.response?.status === 404
 }
 
 export function usePublicTimetable(token) {
