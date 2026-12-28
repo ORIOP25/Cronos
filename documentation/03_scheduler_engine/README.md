@@ -80,7 +80,7 @@ Operational history. Logged `COMPLETED` and `OCCURRENCE` lessons remain visible 
 Missed lessons contribute no planned credit, and completed lessons contribute through the execution ledger.
 Future module slices are reprojected without moving frozen physical positions.
 Manual ledger corrections never turn hypothetical future lessons into executed history.
-New debt reservations use editable future lessons after the stability window.
+New debt reservations use editable future lessons after the stability window. A class with a joint unit and its own unit of one subject recovers in its own unit first, and in the joint one the debt that does not fit there (`map_claim_units`).
 Previously approved recovery reservations entering that window remain attached to their frozen lessons.
 Planning a recovery never settles debt; actual execution does.
 Future logged history reserves its class, teacher and room intervals during search and independent validation.

@@ -19,6 +19,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
 | 27 dez 2026 | Falta de vários dias, fase 5 S5 e S6 (pull request 390) | 2 | 5,7 a 9,2, mais 0,50 dólares de DeepSeek | 1 h 35 | 2 | 24 | Nenhum até à entrega |
 | 28 dez 2026 | Troca de dia sem furos, fase 5 S7 (pull request 399) | 1 | Não medidos: a sessão fez também o S8 | 50 min | 2 | 10 | Nenhum até à entrega |
+| 28 dez 2026 | Editar uma aula publicada, servidor, fase 5 S8 a S11 (pull request 400) | 4 | Não medidos: a sessão fez também os ecrãs e as salas | 5 h, em paralelo com o resto | 2 | 12 | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -38,6 +39,8 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 27 dez 2026 | Um relatório de teste guarda a mesma sessão em vários sítios. A limpeza só conhecia um | Pull request 393, com relatórios reais | 1 | Corrigido com teste |
 | 27 dez 2026 | Uma lista de ficheiros do Git esconde o nome antigo de um ficheiro mudado de sítio | Revisão do pull request 381: `AGENTS.md` mudado de pasta passava a paragem | 1 | Corrigido com teste em `scripts/deliver-pr.mjs` |
 | 27 dez 2026 | A decisão antiga de uma falta revertida ficava no registo e bloqueava a aprovação da aula dada com `409 occurrence_active` | Teste de integração `test_a_lesson_given_after_a_reverted_absence_is_approved_and_counts_once`: falhou com 409 antes da correção e passou depois | 1 | Corrigido com teste |
+| 28 dez 2026 | O ensaio com os dados reais encontrou uma geração recusada que nenhum teste via: numa turma com aula conjunta e aula própria da mesma disciplina, a dívida ia toda para a parte própria | Teste `test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one`: falhou antes da correção e passou depois | 1 | Corrigido com teste |
+| 28 dez 2026 | Sequências ao acaso de criar, mover, remover e desfazer, escritas pelo revisor, acharam dois casos que 40 testes escolhidos à mão não viam | Segunda revisão do pull request 400 | 2 | Já é regra: verificação ao acaso primeiro |
 
 ## Antes do processo novo
 

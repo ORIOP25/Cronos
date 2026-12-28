@@ -105,6 +105,7 @@ from app.scheduler.domain.teaching_units import (
     JointGroupPlan,
     TeachingUnitPlan,
     build_teaching_units,
+    map_claim_units,
 )
 from app.scheduler.infrastructure.group_lessons import load_group_lessons
 from app.scheduler.infrastructure.models import (
@@ -489,9 +490,14 @@ async def load_snapshot(
         db, organization_id, [row.id for row in assignments]
     )
     joint_mode = any(len(row.class_ids) > 1 for row in domain_assignments)
-    claim_assignments, claim_classes = _map_claim_units(
-        unit_plan, assignments, open_debt, raw_claim_assignments
+    claim_units = partial(
+        map_claim_units,
+        unit_plan,
+        {row.id: row.class_id for row in assignments},
+        open_debt,
+        raw_claim_assignments,
     )
+    claim_assignments, claim_classes = claim_units()
     school_today = now_utc.astimezone(zone).date()
     teacher_presence = await _load_teacher_presence(
         db, organization_id, {row.teacher_id for row in domain_assignments}
@@ -592,6 +598,8 @@ async def load_snapshot(
     )
     baseline_lessons = loaded_lessons.baseline
     shared_room_ids = loaded_lessons.shared_room_ids
+    open_reservations = [row for row in loaded_lessons.reservations if row.claim_id in open_debt]
+    window_lesson_ids = {row.lesson_id for row in loaded_lessons.protected}
     try:
         snapshot = draft(
             unavailable=(
@@ -602,8 +610,10 @@ async def load_snapshot(
             ),
             protected_lessons=loaded_lessons.protected,
             baseline_lessons=baseline_lessons,
+            # A lesson already given pays the oldest debt, which may not be the reserved one:
+            # only the lessons of the window keep their reservations, the others get new ones.
             reservations=tuple(
-                row for row in loaded_lessons.reservations if row.claim_id in open_debt
+                row for row in open_reservations if row.lesson_id in window_lesson_ids
             ),
             reserved_lesson_ids=frozenset(loaded_lessons.db_id_by_identity).difference(
                 lesson.lesson_id for lesson in baseline_lessons
@@ -612,6 +622,7 @@ async def load_snapshot(
             swap_gaps=loaded_lessons.swap_gaps,
             school_rules=loaded_lessons.school_rules,
             shared_room_ids=shared_room_ids,
+            claim_assignments=claim_units(**_window_credit(loaded_lessons))[0],
         )
     except ValueError as exc:
         raise SnapshotConfigurationError(
@@ -620,6 +631,11 @@ async def load_snapshot(
         ) from exc
     # The digest reads what the school asks, not the hours chosen: they depend on the clock.
     digest_payload = snapshot_to_dict(snapshot) if scope is None else {}
+    if digest_payload:
+        digest_payload["reservations"] = [
+            [row.version_id, row.lesson_id, row.claim_id, row.minutes] for row in open_reservations
+        ]
+        digest_payload["claim_assignments"] = sorted(map(list, claim_assignments.items()))
     needs = _group_needs(
         student_groups,
         group_directory,
@@ -1827,53 +1843,17 @@ async def _load_published_unit_keys(
     return frozenset(rows)
 
 
-_CLAIM_UNIT_RANK = {"D": 0, "J": 1, "S": 2, "A": 3}
-
-
-def _map_claim_units(
-    unit_plan: TeachingUnitPlan,
-    assignments: Sequence[CurricularAssignment],
-    open_debt: Mapping[int, int],
-    raw_claim_assignments: Mapping[int, int],
-) -> tuple[dict[int, int], dict[int, int]]:
-    """Map every open debt claim to a teaching unit and its class (WBS 3.2.4).
-
-    The debt's accounting assignment names the class; the unit is the deficit
-    (``D``) unit of that class when it still has residual minutes, otherwise the
-    joint unit, then the separate/assignment units. The class map is always
-    derived from the accounting assignment, never from a unit's first class.
-    """
-    units_by_id = {unit.unit_id: unit for unit in unit_plan.units}
-    class_by_assignment = {row.id: row.class_id for row in assignments}
-    accounting_to_units: dict[int, list[int]] = defaultdict(list)
-    for unit_id, payers in unit_plan.accounting_assignments.items():
-        for payer in payers:
-            accounting_to_units[payer].append(unit_id)
-
-    def rank(unit_id: int) -> tuple[int, int]:
-        prefix = units_by_id[unit_id].key.split(":", 1)[0]
-        return (_CLAIM_UNIT_RANK.get(prefix, 4), unit_id)
-
-    claim_assignments: dict[int, int] = {}
-    claim_classes: dict[int, int] = {}
-    for claim_id in open_debt:
-        accounting = raw_claim_assignments.get(claim_id)
-        if accounting is None:
-            continue
-        candidates = accounting_to_units.get(accounting, [])
-        if not candidates:
-            continue
-        claim_class = class_by_assignment.get(accounting)
-        if claim_class is not None:
-            claim_classes[claim_id] = claim_class
-        matching = [
-            unit_id
-            for unit_id in candidates
-            if claim_class in units_by_id[unit_id].class_ids
-            and units_by_id[unit_id].residual_minutes > 0
-        ]
-        claim_assignments[claim_id] = min(matching or candidates, key=rank)
-    return claim_assignments, claim_classes
+def _window_credit(loaded: _Baseline) -> dict[str, Mapping]:
+    """Minutes of each unit in the stability window, and the debt that they recover."""
+    unit_of = {row.lesson_id: row.assignment_id for row in loaded.protected}
+    protected: Counter[int] = Counter()
+    for row in loaded.protected:
+        protected[row.assignment_id] += row.credit_minutes
+    held: Counter[tuple[int, int]] = Counter()
+    for row in loaded.reservations:
+        if row.lesson_id in unit_of:
+            held[row.claim_id, unit_of[row.lesson_id]] += row.minutes
+    return {"protected": protected, "held": held}
 
 
 def _groups_of_planned_members(
