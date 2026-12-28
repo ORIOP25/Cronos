@@ -382,3 +382,114 @@ def test_public_timetable_resolution_requires_enabled_link_and_active_school(cle
             )
             is False
         )
+
+
+def test_free_rooms_resolution_requires_enabled_link_and_active_school(clean_database):
+    marker = uuid.uuid4().hex
+    token = f"rooms-{marker[:20]}"
+    public_token = f"public-{marker[:20]}"
+    clerk_org_id = f"free-rooms-{marker}"
+    with sync_test_engine.begin() as connection:
+        organization_id = connection.execute(
+            text(
+                "INSERT INTO organization(name, clerk_org_id, plan_status) "
+                "VALUES ('Free rooms', :clerk_org_id, 'active') RETURNING id"
+            ),
+            {"clerk_org_id": clerk_org_id},
+        ).scalar_one()
+        connection.execute(
+            text(
+                "INSERT INTO organization_settings("
+                "organization_id, public_timetable_enabled, public_timetable_token, "
+                "free_rooms_enabled, free_rooms_token) "
+                "VALUES (:organization_id, true, :public_token, false, :token)"
+            ),
+            {
+                "organization_id": organization_id,
+                "public_token": public_token,
+                "token": token,
+            },
+        )
+
+    def resolve(connection):
+        return connection.scalar(
+            text("SELECT app_security.resolve_free_rooms_organization(:token)"),
+            {"token": token},
+        )
+
+    with runtime_sync_test_engine.connect() as connection:
+        assert resolve(connection) is None
+    with sync_test_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE organization_settings SET free_rooms_enabled = true "
+                "WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": organization_id},
+        )
+    with runtime_sync_test_engine.connect() as connection:
+        assert resolve(connection) == organization_id
+        assert (
+            connection.scalar(
+                text("SELECT app_security.resolve_free_rooms_organization('unknown-token')")
+            )
+            is None
+        )
+        assert (
+            connection.scalar(
+                text("SELECT app_security.deactivate_organization(:clerk_org_id)"),
+                {"clerk_org_id": clerk_org_id},
+            )
+            is True
+        )
+        connection.commit()
+        assert resolve(connection) is None
+        assert (
+            connection.scalar(
+                text("SELECT app_security.resolve_public_timetable_organization(:token)"),
+                {"token": public_token},
+            )
+            is None
+        )
+    with sync_test_engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT public_timetable_enabled, free_rooms_enabled FROM organization_settings "
+                "WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": organization_id},
+        ).one() == (False, False)
+        assert connection.scalar(
+            text(
+                "SELECT has_column_privilege("
+                "'cronos_auth_definer', 'public.organization_settings', "
+                "'free_rooms_enabled', 'SELECT')"
+            )
+        ) is True
+        assert connection.scalar(
+            text(
+                "SELECT has_column_privilege("
+                "'cronos_auth_definer', 'public.organization_settings', "
+                "'free_rooms_enabled', 'UPDATE')"
+            )
+        ) is True
+        assert connection.scalar(
+            text(
+                "SELECT has_column_privilege("
+                "'cronos_auth_definer', 'public.organization_settings', "
+                "'free_rooms_token', 'SELECT')"
+            )
+        ) is True
+        assert connection.scalar(
+            text(
+                "SELECT has_column_privilege("
+                "'cronos_auth_definer', 'public.organization_settings', "
+                "'free_rooms_token', 'UPDATE')"
+            )
+        ) is False
+        assert connection.scalar(
+            text(
+                "SELECT has_function_privilege("
+                "'cronos_app', 'app_security.resolve_free_rooms_organization(text)', 'EXECUTE')"
+            )
+        ) is True
