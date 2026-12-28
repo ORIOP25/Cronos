@@ -1063,6 +1063,19 @@ describe('vertical feature data hooks', () => {
     })).toBeDefined()
   })
 
+  it('sends room_id and keys the week query by room when filtering by room', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(() => useWeekSchedule(null, null, '2026-09-07', null, 5), { wrapper })
+
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenCalledWith('/schedule/week', {
+      params: { week_start: '2026-09-07', room_id: 5 },
+    })
+    expect(queryClient.getQueryCache().find({
+      queryKey: ['weekSchedule', 'org-a', null, null, '2026-09-07', 'room', 5],
+    })).toBeDefined()
+  })
+
   it('keeps polling a job that starts without data after a transient failure and recovers to SUCCEEDED', async () => {
     vi.useFakeTimers()
     focusManager.setFocused(true)

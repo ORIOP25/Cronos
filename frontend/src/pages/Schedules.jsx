@@ -8,7 +8,7 @@ import {
 import CIcon from '@coreui/icons-react'
 import {
   cilReload, cilBan,
-  cilPeople, cilUser,
+  cilPeople, cilRoom, cilUser,
 } from '@coreui/icons'
 import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
@@ -17,7 +17,7 @@ import {
   useRevokeDeadlineAuthorization, useRemoveLesson,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
-import { useBuildings, useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
+import { useBuildings, useClasses, useClassDetails, useRooms, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
 import { useCalendarEvents } from '../features/schoolConfig/data'
 import { useCurrentMember, useTeachers } from '../features/members/data'
 import { useTeacherRoleWeek } from '../features/roles/data'
@@ -44,6 +44,7 @@ import { collectInternshipDays } from '../utils/internshipDays'
 import { getApiErrorMessage, getApiErrorPresentation } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { readExpiringValue, writeExpiringValue } from '../utils/expiringStorage'
+import { hasMemberCapability } from '../roleAccess'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -173,10 +174,11 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Parse query params for cross-navigation
   const urlTeacherId = searchParams.get('teacherId')
   const urlClassId = searchParams.get('classId')
+  const urlRoomId = searchParams.get('roomId')
   const urlWeekStart = searchParams.get('weekStart')
   const urlViewMode = searchParams.get('viewMode')
   const [openedWithUrlParams] = useState(
-    () => Boolean(urlTeacherId || urlClassId || urlWeekStart || urlViewMode),
+    () => Boolean(urlTeacherId || urlClassId || urlRoomId || urlWeekStart || urlViewMode),
   )
 
   // Restore persisted view state (admin only, URL params take priority)
@@ -191,14 +193,18 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Week view state
   const [viewMode, setViewMode]                   = useState(() => {
     if (urlTeacherId || urlViewMode === 'teacher') return 'teacher'
+    if (urlRoomId || urlViewMode === 'room') return 'room'
     if (urlClassId || urlViewMode === 'class') return 'class'
     return storedView?.viewMode || 'class'
   })
   const [selectedClassId, setSelectedClassId]     = useState(
-    String(urlTeacherId ? '' : urlClassId || initialClassId || storedView?.selectedClassId || '')
+    String(urlTeacherId || urlRoomId ? '' : urlClassId || initialClassId || storedView?.selectedClassId || '')
   )
   const [selectedTeacherId, setSelectedTeacherId] = useState(
     () => urlTeacherId || storedView?.selectedTeacherId || ''
+  )
+  const [selectedRoomId, setSelectedRoomId]       = useState(
+    () => urlRoomId || storedView?.selectedRoomId || ''
   )
   const [weekStart, setWeekStart]                 = useState(() => {
     if (urlWeekStart && /^\d{4}-\d{2}-\d{2}$/.test(urlWeekStart)) {
@@ -297,7 +303,9 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Week view data
   const { data: classes  = [] } = useClasses()
   const { data: teachers = [] } = useTeachers()
+  const { data: rooms    = [] } = useRooms()
   const { data: currentMember } = useCurrentMember()
+  const isAdmin = hasMemberCapability(currentMember, 'admin')
   const { data: timeslots = [] } = useTimeslots()
   const { data: buildings = [] } = useBuildings()
 
@@ -314,19 +322,28 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   }, [urlTeacherId, teachers])
 
   useEffect(() => {
-    if (urlTeacherId || !urlClassId) return
+    if (urlTeacherId || urlRoomId || !urlClassId) return
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setViewMode('class')
     setSelectedClassId(urlClassId)
-  }, [urlClassId, urlTeacherId])
+  }, [urlClassId, urlTeacherId, urlRoomId])
 
   useEffect(() => {
-    if (!urlViewMode || urlTeacherId || urlClassId) return
-    if (urlViewMode === 'class' || urlViewMode === 'teacher') {
+    if (!urlRoomId || urlTeacherId) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setViewMode('room')
+    setSelectedRoomId(urlRoomId)
+    setSelectedClassId('')
+    setSelectedTeacherId('')
+  }, [urlRoomId, urlTeacherId])
+
+  useEffect(() => {
+    if (!urlViewMode || urlTeacherId || urlClassId || urlRoomId) return
+    if (urlViewMode === 'class' || urlViewMode === 'teacher' || urlViewMode === 'room') {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setViewMode(urlViewMode)
     }
-  }, [urlViewMode, urlTeacherId, urlClassId])
+  }, [urlViewMode, urlTeacherId, urlClassId, urlRoomId])
 
   // Drop a persisted class that no longer belongs to the current organization.
   useEffect(() => {
@@ -337,15 +354,35 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     }
   }, [classes, selectedClassId])
 
-  // Persist the class/teacher selection; the week always opens on the current one
+  // Drop a persisted room that no longer belongs to the current organization.
+  useEffect(() => {
+    if (!selectedRoomId || rooms.length === 0) return
+    if (!rooms.some((row) => String(row.id) === String(selectedRoomId))) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setSelectedRoomId('')
+    }
+  }, [rooms, selectedRoomId])
+
+  // The room view is for the school management only.
+  useEffect(() => {
+    if (!currentMember) return
+    if (!isAdmin && (viewMode === 'room' || selectedRoomId)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setViewMode('class')
+      setSelectedRoomId('')
+    }
+  }, [currentMember, isAdmin, viewMode, selectedRoomId])
+
+  // Persist the class/teacher/room selection; the week always opens on the current one
   useEffect(() => {
     if (openedWithUrlParams || !persistView) return
     writeStoredValue(viewStorageKey, {
       viewMode,
       selectedClassId,
       selectedTeacherId,
+      selectedRoomId,
     })
-  }, [openedWithUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId])
+  }, [openedWithUrlParams, persistView, viewStorageKey, viewMode, selectedClassId, selectedTeacherId, selectedRoomId])
 
   // Mirror the selection in the URL, preserving unrelated query parameters.
   useEffect(() => {
@@ -357,17 +394,21 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       next.set('weekStart', weekStart)
       const classParam = viewMode === 'class' ? selectedClassId : ''
       const teacherParam = viewMode === 'teacher' ? selectedTeacherId : ''
+      const roomParam = viewMode === 'room' ? selectedRoomId : ''
       if (classParam) next.set('classId', classParam)
       else next.delete('classId')
       if (teacherParam) next.set('teacherId', teacherParam)
       else next.delete('teacherId')
+      if (roomParam) next.set('roomId', roomParam)
+      else next.delete('roomId')
       if (next.toString() === previous.toString()) return previous
       return next
     }, { replace: true })
-  }, [persistView, setSearchParams, viewMode, selectedClassId, selectedTeacherId, weekStart])
+  }, [persistView, setSearchParams, viewMode, selectedClassId, selectedTeacherId, selectedRoomId, weekStart])
 
   const classId   = viewMode === 'class'   && selectedClassId   ? Number.parseInt(selectedClassId, 10)   : null
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
+  const roomId    = isAdmin && viewMode === 'room' && selectedRoomId ? Number.parseInt(selectedRoomId, 10) : null
   const weekEnd = addDays(weekStart, 6)
   const { data: weekGridVersions } = useWeekGridVersions(weekStart, { classId })
 
@@ -377,12 +418,15 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     [calendarEvents, classId, weekStart, weekEnd],
   )
 
+  const weekArgs = roomId != null
+    ? [classId, teacherId, weekStart, showingProposal ? previewableProposalId : null, roomId]
+    : [classId, teacherId, weekStart, showingProposal ? previewableProposalId : null]
   const {
     data: weekSlots = [],
     isFetching: loadingWeek,
     error: weekLoadError,
     refetch: refetchWeekSchedule,
-  } = useWeekSchedule(classId, teacherId, weekStart, showingProposal ? previewableProposalId : null)
+  } = useWeekSchedule(...weekArgs)
   const {
     data: classDetails,
     isLoading: loadingClassDetails,
@@ -406,7 +450,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
       void refetchSchedulerStatus()
       void refetchCurrentDraft()
       clearStoredJobId(jobStorageKey)
-      if (classId || teacherId) void refetchWeekSchedule()
+      if (classId || teacherId || roomId) void refetchWeekSchedule()
       if (jobData?.result_code === 'INVALID_INPUT') {
         void refetchPrevalidation()
       }
@@ -416,6 +460,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     effectiveJobId,
     classId,
     teacherId,
+    roomId,
     refetchSchedulerStatus,
     refetchCurrentDraft,
     refetchPrevalidation,
@@ -529,7 +574,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   const isGenerating = ['QUEUED', 'RUNNING', 'VALIDATING'].includes(jobData?.status)
   const isCancelling = cancelGenerationMutation.isPending || Boolean(jobData?.cancellation_requested)
-  const hasSelection = Boolean(classId || teacherId)
+  const hasSelection = Boolean(classId || teacherId || roomId)
   const canRegisterAbsence = !readOnly && !isTutorial && viewMode === 'teacher' && Boolean(selectedTeacherId)
   const registerAbsenceUrl = canRegisterAbsence
     ? buildTeacherAbsenceUrl({ teacherId: selectedTeacherId, weekStart })
@@ -594,7 +639,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     && !showingProposal
     && schedulerStatus?.publication_state === 'PUBLISHED'
 
-  let weekGridContent = <StatePanel state="empty" title="Escolha uma seleção" description="Selecione uma turma ou professor para visualizar o horário da semana." />
+  let weekGridContent = <StatePanel state="empty" title="Escolha uma seleção" description="Selecione uma turma, professor ou sala para visualizar o horário da semana." />
 
   if (hasSelection) {
     weekGridContent = (
@@ -896,8 +941,18 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                     <CIcon icon={cilUser} className="me-1" />
                     Professor
                   </CButton>
+                  {isAdmin && (
+                    <CButton
+                      color={viewMode === 'room' ? 'primary' : 'secondary'}
+                      variant={viewMode === 'room' ? undefined : 'outline'}
+                      onClick={() => setViewMode('room')}
+                    >
+                      <CIcon icon={cilRoom} className="me-1" />
+                      Sala
+                    </CButton>
+                  )}
                 </CButtonGroup>
-            </CCol>
+              </CCol>
 
             {/* Class selector */}
             {viewMode === 'class' && (
@@ -932,6 +987,25 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   <option value="">Selecionar professor</option>
                   {[...teachers].sort((a, b) => a.name.localeCompare(b.name)).map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </CFormSelect>
+              </CCol>
+            )}
+
+            {/* Room selector */}
+            {viewMode === 'room' && isAdmin && (
+              <CCol xs="auto">
+                <CFormLabel htmlFor="roomSelect" className="small mb-1 text-muted">Sala</CFormLabel>
+                <CFormSelect
+                  id="roomSelect"
+                  size="sm"
+                  value={selectedRoomId}
+                  onChange={(e) => setSelectedRoomId(e.target.value)}
+                  style={{ minWidth: '200px' }}
+                >
+                  <option value="">Selecionar sala</option>
+                  {[...rooms].sort((a, b) => a.name.localeCompare(b.name)).map(r => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
                   ))}
                 </CFormSelect>
               </CCol>

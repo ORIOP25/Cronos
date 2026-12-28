@@ -72,7 +72,10 @@
 .week-grid__role-name { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__role-time { display: block; color: var(--cronos-ink-muted); font-size: .68rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .week-grid__groups { display: grid; gap: 4px; }
-.week-grid__button + .week-grid__groups { margin-top: 4px; }
+.week-grid__lessons { display: grid; gap: 4px; }
+.week-grid__button + .week-grid__groups,
+.week-grid__lessons + .week-grid__groups { margin-top: 4px; }
+.week-grid--fit-viewport .week-grid__lessons .week-grid__card { height: auto; min-height: 0; }
 .week-grid__card.week-grid__card--group { border: 1px solid var(--cronos-border-strong); background: var(--cronos-surface); }
 /* Two cards share the hour: each takes only its own height. */
 .week-grid--fit-viewport .week-grid__cell--groups .week-grid__card { height: auto; min-height: 0; }

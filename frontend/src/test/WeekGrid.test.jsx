@@ -483,6 +483,60 @@ describe('WeekGrid teacher perspective', () => {
   })
 })
 
+describe('WeekGrid room perspective', () => {
+  const renderRoomGrid = (slots) => render(
+    <WeekGrid
+      slots={slots}
+      isLoading={false}
+      baseTimeslots={[baseSlot.timeslot]}
+      weekStart="2026-04-20"
+      perspective="room"
+    />,
+  )
+
+  it('shows the class and the teacher, never the room', () => {
+    renderRoomGrid([baseSlot])
+
+    const cell = screen.getByRole('gridcell', { name: 'Programação, 10TGPSI, Prof. Ana, Planeado' })
+    expect(within(cell).getByText('10TGPSI · Prof. Ana')).toBeInTheDocument()
+    expect(within(cell).queryByText(/Sala 101/)).not.toBeInTheDocument()
+  })
+
+  it('lists separate cards for a shared room without a conflict', () => {
+    renderRoomGrid([
+      baseSlot,
+      {
+        ...baseSlot,
+        scheduler_lesson_id: 502,
+        subject: { id: 2, name: 'Matemática' },
+        teacher: { id: 8, name: 'Prof. Rui' },
+        class_info: { id: 12, name: '10A' },
+      },
+    ])
+
+    const cell = screen.getByRole('gridcell')
+    expect(within(cell).getAllByRole('button')).toHaveLength(2)
+    expect(within(cell).getByText('10TGPSI · Prof. Ana')).toBeInTheDocument()
+    expect(within(cell).getByText('10A · Prof. Rui')).toBeInTheDocument()
+    expect(within(cell).queryByText(/Conflito/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sala 101')).not.toBeInTheDocument()
+    expect(cell).toHaveAccessibleName(/Programação.*10TGPSI.*Prof\. Ana.*Matemática.*10A.*Prof\. Rui/)
+  })
+
+  it('uses the room empty state copy', () => {
+    render(<WeekGrid slots={[]} isLoading={false} baseTimeslots={[]} weekStart="2026-04-20" perspective="room" />)
+
+    expect(screen.getByText('Sem aulas nesta sala')).toBeInTheDocument()
+    expect(screen.getByText('Escolha outra sala ou outra semana.')).toBeInTheDocument()
+  })
+
+  it('keeps the collision warning in the class view', () => {
+    render(<WeekGrid slots={[baseSlot, { ...baseSlot, scheduler_lesson_id: 502 }]} isLoading={false} baseTimeslots={[baseSlot.timeslot]} weekStart="2026-04-20" />)
+
+    expect(screen.getByText('Conflito x2')).toBeInTheDocument()
+  })
+})
+
 describe('WeekGrid (W07.3 grid versions)', () => {
   const mondaySlot = {
     ...baseSlot,

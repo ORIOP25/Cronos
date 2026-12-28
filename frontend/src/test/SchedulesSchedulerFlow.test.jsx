@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   currentDraft: null,
   jobData: null,
   classes: [],
+  rooms: [],
   deadlineAuthorizations: [],
   deadlineAuthorizationsError: false,
   grantDeadlineAuthorizations: vi.fn(),
@@ -96,6 +97,7 @@ vi.mock('../features/catalog/data', () => ({
   useBuildings: () => ({ data: [] }),
   useClasses: () => ({ data: mocks.classes }),
   useClassDetails: () => ({ data: null }),
+  useRooms: () => ({ data: mocks.rooms }),
   useTimeslots: () => ({ data: [] }),
   useWeekGridVersions: () => ({ data: { days: [], transition_date: null } }),
 }))
@@ -194,6 +196,7 @@ describe('Schedules scheduler flow', () => {
     mocks.currentDraft = null
     mocks.jobData = null
     mocks.classes = []
+    mocks.rooms = []
     mocks.deadlineAuthorizations = []
     mocks.deadlineAuthorizationsError = false
     mocks.grantDeadlineAuthorizations.mockReset()
@@ -763,6 +766,45 @@ describe('Schedules scheduler flow', () => {
     await waitFor(() => {
       expect(searchParams().get('weekStart')).toBe(addDays(getCurrentWeekMonday(), 7))
     })
+  })
+
+  it('chooses a room and requests its week by room', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }, { id: 3, name: 'Sala 3' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sala' }))
+    const roomSelect = await screen.findByLabelText('Sala')
+    fireEvent.change(roomSelect, { target: { value: '9' } })
+
+    await waitFor(() => {
+      expect(searchParams().get('roomId')).toBe('9')
+      expect(searchParams().get('viewMode')).toBe('room')
+    })
+    expect(mocks.weekRequest).toHaveBeenLastCalledWith(null, null, expect.any(String), null, 9)
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ perspective: 'room' })
+  })
+
+  it('does not offer the room view to a teacher without admin', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: 7,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['teacher'],
+    }
+
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Turma' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sala' })).not.toBeInTheDocument()
   })
 
   it('opens a class deep link and keeps unrelated query parameters', async () => {

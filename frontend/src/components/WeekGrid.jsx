@@ -102,13 +102,13 @@ function jointOtherClassNames(slot) {
     .join(', ')
 }
 
-function buildTooltipLines(slot, showBuilding = false) {
+function buildTooltipLines(slot, showBuilding = false, showRoom = true) {
   const classNames = slotClassNames(slot)
   const jointNames = jointOtherClassNames(slot)
   return [
     slot.module ? `Módulo: ${slot.module.name} (${slot.module.hours_total}h)` : '',
     slot.teacher ? `Professor: ${slot.teacher.name}` : '',
-    slot.room ? `Sala: ${slot.room.name}` : '',
+    showRoom && slot.room ? `Sala: ${slot.room.name}` : '',
     classNames ? `Turma: ${classNames}` : '',
     showBuilding && slot.building ? `Edifício: ${slot.building.name}` : '',
     jointNames ? `Em conjunto com: ${jointNames}` : '',
@@ -125,7 +125,22 @@ const groupCounterpart = (slot, perspective) => (
   perspective === 'teacher' ? slotClassNames(slot) : slot.teacher?.name
 )
 
+const groupDetails = (slot, perspective) => (
+  perspective === 'room'
+    ? [slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(' · ')
+    : [groupCounterpart(slot, perspective), slot.room?.name].filter(Boolean).join(' · ')
+)
+
 function groupAriaLabel(slot, perspective, showBuilding) {
+  if (perspective === 'room') {
+    return [
+      groupLessonName(slot),
+      showBuilding && slot.building ? `Edifício ${slot.building.name}` : '',
+      slotClassNames(slot),
+      slot.teacher?.name,
+      slot.status_label,
+    ].filter(Boolean).join(', ')
+  }
   return [
     groupLessonName(slot),
     showBuilding && slot.building ? `Edifício ${slot.building.name}` : '',
@@ -159,7 +174,7 @@ function GroupEntries({ entries, perspective, showBuilding }) {
           {slot.student_group ? <div className="week-grid__secondary">{GROUP_LESSON_LABEL}</div> : null}
           <div className="week-grid__details">
             <span className="week-grid__secondary">
-              {[groupCounterpart(slot, perspective), slot.room?.name].filter(Boolean).join(' · ')}
+              {groupDetails(slot, perspective)}
             </span>
             {showBuilding && slot.building ? <BuildingBadge building={slot.building} /> : null}
             {slot.status_label ? <span className="week-grid__action">{slot.status_label}</span> : null}
@@ -171,16 +186,16 @@ function GroupEntries({ entries, perspective, showBuilding }) {
   )
 }
 
-function buildCellTitle(slotEntries, showBuilding = false) {
+function buildCellTitle(slotEntries, showBuilding = false, showRoom = true) {
   if (slotEntries.length <= 1) {
-    return buildTooltipLines(slotEntries[0], showBuilding).join('\n')
+    return buildTooltipLines(slotEntries[0], showBuilding, showRoom).join('\n')
   }
 
   const sections = slotEntries.map((entry, idx) => {
     const lessonLabel = isGroupLesson(entry)
       ? groupLessonName(entry)
       : entry.subject?.name ?? `Aula ${idx + 1}`
-    const details = buildTooltipLines(entry, showBuilding)
+    const details = buildTooltipLines(entry, showBuilding, showRoom)
     return [`[${idx + 1}] ${lessonLabel}`, ...details].join('\n')
   })
   return sections.join('\n\n')
@@ -299,6 +314,8 @@ const SlotCell = ({
   }
 
   const roleAriaLabel = roleEntries.map(roleDisplayText).join(', ')
+  const isRoom = perspective === 'room'
+  const showRoom = !isRoom
 
   if (!hasLessons) {
     return (
@@ -322,7 +339,7 @@ const SlotCell = ({
   if (lessonEntries.length === 0) {
     return (
       <td
-        title={buildCellTitle(slotEntries, showBuilding)}
+        title={buildCellTitle(slotEntries, showBuilding, showRoom)}
         className="week-grid__cell week-grid__cell--groups"
         role="gridcell"
         aria-label={[groupAria, roleAriaLabel].filter(Boolean).join(', ')}
@@ -333,123 +350,162 @@ const SlotCell = ({
     )
   }
 
-  const slot = lessonEntries[0]
-  const hasCollision = lessonEntries.length > 1
-  const canCreateOccurrence = slot.can_create_occurrence !== false
-  const canDecideOccurrence = Boolean(slot.can_decide_occurrence)
+  const buildLessonView = (slot, { hasCollision = false } = {}) => {
+    const canCreateOccurrence = slot.can_create_occurrence !== false
+    const canDecideOccurrence = Boolean(slot.can_decide_occurrence)
 
-  // V4.1: All slots with valid context are clickable.
-  // The LessonLogModal handles read-only/edit mode based on slot state.
-  const canOpenOperationalAction = Boolean(
-    isOperationalEnabled
-    && !hasCollision
-    && (slot.operational_block_id || slot.scheduler_lesson_id)
-    && slot.date
-    && typeof onOpenOperationalAction === 'function'
-  )
+    // V4.1: All slots with valid context are clickable.
+    // The LessonLogModal handles read-only/edit mode based on slot state.
+    const canOpenOperationalAction = Boolean(
+      isOperationalEnabled
+      && !hasCollision
+      && (slot.operational_block_id || slot.scheduler_lesson_id)
+      && slot.date
+      && typeof onOpenOperationalAction === 'function'
+    )
 
-  let operationalBlockReason = ''
-  if (isOperationalEnabled && !canOpenOperationalAction) {
-    if (hasCollision) {
-      operationalBlockReason = 'Conflito neste bloco. Use a página Faltas para análise.'
-    } else if (!(slot.scheduler_lesson_id || slot.operational_block_id) || !slot.date) {
-      operationalBlockReason = 'Este bloco ainda não pode ser registado.'
+    let operationalBlockReason = ''
+    if (isOperationalEnabled && !canOpenOperationalAction) {
+      if (hasCollision) {
+        operationalBlockReason = 'Conflito neste bloco. Use a página Faltas para análise.'
+      } else if (!(slot.scheduler_lesson_id || slot.operational_block_id) || !slot.date) {
+        operationalBlockReason = 'Este bloco ainda não pode ser registado.'
+      }
     }
-  }
 
-  const { className: cellClassName, style: cellStyle } = getCellVisuals(slot)
-  const isSubstituteBlock = slot.is_substituted_block === true
-  let statusLabel = null
-  if (slot.status_label) {
-    statusLabel = slot.status_label
-  } else if (isSubstituteBlock) {
-    statusLabel = 'Substituição'
-  } else if (slot.counted_automatically && slot.lesson_log_status === 'COMPLETED') {
-    statusLabel = 'Contada automaticamente'
-  } else if (slot.lesson_log_status === 'COMPLETED') {
-    statusLabel = 'Concluído'
-  } else if (slot.lesson_log_status === 'OCCURRENCE') {
-    statusLabel = getLessonLogStatus('OCCURRENCE').label
-  } else if (PENDING_APPROVAL_STATUSES.includes(slot.lesson_log_status)) {
-    statusLabel = getLessonLogStatus(slot.lesson_log_status).label
-  } else if (slot.occurrence_status && slot.occurrence_decided_at) {
-    statusLabel = OCCURRENCE_LABELS[slot.occurrence_status] ?? slot.occurrence_status
-  } else if (slot.occurrence_id && !slot.occurrence_decided_at) {
-    statusLabel = 'Ocorrência'
-  }
-
-  const titleText = buildCellTitle(slotEntries, showBuilding)
-
-  const handleOpenOperationalAction = () => {
-    if (!canOpenOperationalAction) {
-      return
+    const { className: cellClassName, style: cellStyle } = getCellVisuals(slot)
+    const isSubstituteBlock = slot.is_substituted_block === true
+    let statusLabel = null
+    if (slot.status_label) {
+      statusLabel = slot.status_label
+    } else if (isSubstituteBlock) {
+      statusLabel = 'Substituição'
+    } else if (slot.counted_automatically && slot.lesson_log_status === 'COMPLETED') {
+      statusLabel = 'Contada automaticamente'
+    } else if (slot.lesson_log_status === 'COMPLETED') {
+      statusLabel = 'Concluído'
+    } else if (slot.lesson_log_status === 'OCCURRENCE') {
+      statusLabel = getLessonLogStatus('OCCURRENCE').label
+    } else if (PENDING_APPROVAL_STATUSES.includes(slot.lesson_log_status)) {
+      statusLabel = getLessonLogStatus(slot.lesson_log_status).label
+    } else if (slot.occurrence_status && slot.occurrence_decided_at) {
+      statusLabel = OCCURRENCE_LABELS[slot.occurrence_status] ?? slot.occurrence_status
+    } else if (slot.occurrence_id && !slot.occurrence_decided_at) {
+      statusLabel = 'Ocorrência'
     }
-    onOpenOperationalAction({
-      ...slot,
-      can_create_occurrence: canCreateOccurrence,
-      can_decide_occurrence: canDecideOccurrence,
-    })
-  }
 
-  const isDraft = slot.is_draft === true
-  // A teacher's own grid names the class; a class grid names the teacher.
-  const showsClass = perspective === 'teacher'
-  const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
-    ? slotClassNames(slot)
-    : ''
-  const jointDisplay = !showsClass ? (multiClassNames || jointOtherClassNames(slot)) : ''
-  const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
+    const handleOpenOperationalAction = () => {
+      if (!canOpenOperationalAction) {
+        return
+      }
+      onOpenOperationalAction({
+        ...slot,
+        can_create_occurrence: canCreateOccurrence,
+        can_decide_occurrence: canDecideOccurrence,
+      })
+    }
 
-  const cardContent = (
-      <div
-        className={`${cellClassName} week-grid__card${isDraft ? ' is-draft' : ''}`}
-        style={cellStyle}
-      >
-      <div className="week-grid__subject">
-        <span className="week-grid__subject-name">{slot.subject?.name ?? '—'}</span>
-        {jointDisplay ? <span className="week-grid__classes">{jointDisplay}</span> : null}
-      </div>
-      <div className="week-grid__details">
-        <span className="week-grid__secondary">
-          {[counterpart, slot.room?.name].filter(Boolean).join(' · ')}
-        </span>
-        {showBuilding && slot.building ? <BuildingBadge building={slot.building} /> : null}
-        {statusLabel ? (
-          <span className={`week-grid__action${slot.lesson_log_status === 'COMPLETED' ? ' week-grid__action--completed' : ''}`}>
-            {statusLabel}
+    const isDraft = slot.is_draft === true
+    // A teacher's own grid names the class; a class grid names the teacher.
+    const showsClass = perspective === 'teacher'
+    const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
+      ? slotClassNames(slot)
+      : ''
+    const jointDisplay = perspective === 'class' ? (multiClassNames || jointOtherClassNames(slot)) : ''
+    const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
+    const detailsText = isRoom
+      ? [slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(' · ')
+      : [counterpart, slot.room?.name].filter(Boolean).join(' · ')
+
+    const cardContent = (
+        <div
+          className={`${cellClassName} week-grid__card${isDraft ? ' is-draft' : ''}`}
+          style={cellStyle}
+        >
+        <div className="week-grid__subject">
+          <span className="week-grid__subject-name">{slot.subject?.name ?? '—'}</span>
+          {jointDisplay ? <span className="week-grid__classes">{jointDisplay}</span> : null}
+        </div>
+        <div className="week-grid__details">
+          <span className="week-grid__secondary">
+            {detailsText}
           </span>
-        ) : canOpenOperationalAction ? (
-          <span className="week-grid__action">
-            Registar
-          </span>
+          {showBuilding && slot.building ? <BuildingBadge building={slot.building} /> : null}
+          {statusLabel ? (
+            <span className={`week-grid__action${slot.lesson_log_status === 'COMPLETED' ? ' week-grid__action--completed' : ''}`}>
+              {statusLabel}
+            </span>
+          ) : canOpenOperationalAction ? (
+            <span className="week-grid__action">
+              Registar
+            </span>
+          ) : null}
+        </div>
+        {hasCollision ? (
+          <div className="badge text-bg-danger mt-1">
+            Conflito x{lessonEntries.length}
+          </div>
+        ) : null}
+        {isDraft ? (
+          <div className="badge text-bg-secondary mt-1">
+            Rascunho
+          </div>
+        ) : null}
+        {!canOpenOperationalAction && operationalBlockReason ? (
+          <div className="week-grid__secondary">
+            {operationalBlockReason}
+          </div>
         ) : null}
       </div>
-      {hasCollision ? (
-        <div className="badge text-bg-danger mt-1">
-          Conflito x{lessonEntries.length}
-        </div>
-      ) : null}
-      {isDraft ? (
-        <div className="badge text-bg-secondary mt-1">
-          Rascunho
-        </div>
-      ) : null}
-      {!canOpenOperationalAction && operationalBlockReason ? (
-        <div className="week-grid__secondary">
-          {operationalBlockReason}
-        </div>
-      ) : null}
-    </div>
+    )
+
+    const ariaStatus = slot?.lesson_log_status === 'COMPLETED' && !slot.counted_automatically
+      ? 'Concluída'
+      : (statusLabel ?? 'Planeado')
+
+    let ariaLabel = ''
+    if (isRoom) {
+      const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}` : ''
+      ariaLabel = [
+        slot.subject?.name ?? 'Sem disciplina',
+        ariaBuilding,
+        slotClassNames(slot),
+        slot.teacher?.name,
+        ariaStatus,
+      ].filter(Boolean).join(', ')
+    } else {
+      const jointClassNames = jointOtherClassNames(slot)
+      const ariaClassNames = showsClass ? '' : multiClassNames
+      const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}, ` : ''
+      ariaLabel = `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}`
+    }
+
+    return { slot, canOpenOperationalAction, handleOpenOperationalAction, cardContent, ariaLabel }
+  }
+
+  const entryViews = isRoom
+    ? lessonEntries.map((entry) => buildLessonView(entry))
+    : [buildLessonView(lessonEntries[0], { hasCollision: lessonEntries.length > 1 })]
+
+  const titleText = buildCellTitle(slotEntries, showBuilding, showRoom)
+
+  const baseAria = isRoom
+    ? entryViews.map((view) => view.ariaLabel).join('; ')
+    : entryViews[0].ariaLabel
+  const ariaLabel = `${baseAria}${groupAria ? `${isRoom ? '; ' : ', '}${groupAria}` : ''}${roleAriaLabel ? `${isRoom ? '; ' : ', '}${roleAriaLabel}` : ''}`
+
+  const renderLessonButton = (view, key) => (
+    <button
+      key={key}
+      type="button"
+      onClick={view.handleOpenOperationalAction}
+      disabled={!view.canOpenOperationalAction}
+      className="week-grid__button"
+      aria-label={view.canOpenOperationalAction ? `Abrir registo de ${view.slot.subject?.name ?? 'aula'}` : undefined}
+    >
+      {view.cardContent}
+    </button>
   )
-
-  const ariaStatus = slot?.lesson_log_status === 'COMPLETED' && !slot.counted_automatically
-    ? 'Concluída'
-    : (statusLabel ?? 'Planeado')
-
-  const jointClassNames = jointOtherClassNames(slot)
-  const ariaClassNames = showsClass ? '' : multiClassNames
-  const ariaBuilding = showBuilding && slot.building ? `Edifício ${slot.building.name}, ` : ''
-  const ariaLabel = `${slot.subject?.name ?? 'Sem disciplina'}, ${ariaBuilding}${ariaClassNames ? `${ariaClassNames}, ` : ''}${jointClassNames ? `em conjunto com ${jointClassNames}, ` : ''}${counterpart ?? ''}, ${slot.room?.name ?? ''}, ${ariaStatus}${groupAria ? `, ${groupAria}` : ''}${roleAriaLabel ? `, ${roleAriaLabel}` : ''}`
 
   return (
     <td
@@ -458,15 +514,14 @@ const SlotCell = ({
       role="gridcell"
       aria-label={ariaLabel}
     >
-      <button
-        type="button"
-        onClick={handleOpenOperationalAction}
-        disabled={!canOpenOperationalAction}
-        className="week-grid__button"
-        aria-label={canOpenOperationalAction ? `Abrir registo de ${slot.subject?.name ?? 'aula'}` : undefined}
-      >
-        {cardContent}
-      </button>
+      {isRoom && entryViews.length > 1 ? (
+        <div className="week-grid__lessons">
+          {entryViews.map((view, index) => renderLessonButton(
+            view,
+            view.slot.scheduler_lesson_id ?? view.slot.operational_block_id ?? index,
+          ))}
+        </div>
+      ) : renderLessonButton(entryViews[0])}
       {groupCards}
       <RoleEntries entries={roleEntries} />
     </td>
@@ -487,8 +542,8 @@ const WeekGrid = ({
   dayGrids = null,
   gridTransitionDate = '',
   internshipDays = [],
-  emptyTitle = 'Sem aulas nesta seleção',
-  emptyDescription = 'Escolha outra turma, professor ou semana para consultar o horário.',
+  emptyTitle,
+  emptyDescription,
   perspective = 'class',
   showBuilding = false,
   roleEntries = [],
@@ -558,7 +613,16 @@ const WeekGrid = ({
     if (rolesError) {
       return <StatePanel state="error" title="Não foi possível carregar os cargos e reuniões" description="Não foi possível confirmar a semana." />
     }
-    return <StatePanel state="empty" title={emptyTitle} description={emptyDescription} />
+    const emptyCopy = perspective === 'room'
+      ? { title: 'Sem aulas nesta sala', description: 'Escolha outra sala ou outra semana.' }
+      : { title: 'Sem aulas nesta seleção', description: 'Escolha outra turma, professor ou semana para consultar o horário.' }
+    return (
+      <StatePanel
+        state="empty"
+        title={emptyTitle ?? emptyCopy.title}
+        description={emptyDescription ?? emptyCopy.description}
+      />
+    )
   }
 
   return (
