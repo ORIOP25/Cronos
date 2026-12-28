@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -154,6 +154,30 @@ def frontier_credit(
     return tuple(credits)
 
 
+def progress_after(
+    modules: Sequence[ModuleRequirement], completed: Mapping[int, int], minutes: int
+) -> dict[int, int]:
+    """Minutes of each module once ``minutes`` more are given, at most the whole plan."""
+    progress = dict(completed)
+    for module in sorted(modules, key=lambda row: row.sequence):
+        current = progress.get(module.module_id, 0)
+        taken = min(minutes, max(0, module.required_minutes - current))
+        if taken:
+            progress[module.module_id] = current + taken
+            minutes -= taken
+    return progress
+
+
+def joint_progress(
+    completed_by_class: Collection[Mapping[int, int]], module_ids: Iterable[int]
+) -> dict[int, int]:
+    """The largest executed count of each module across the member classes (J14)."""
+    return {
+        module_id: max((row.get(module_id, 0) for row in completed_by_class), default=0)
+        for module_id in module_ids
+    }
+
+
 def joint_frontier_credit(
     modules: Sequence[ModuleRequirement],
     completed_by_class: Mapping[int, Mapping[int, int]],
@@ -168,10 +192,5 @@ def joint_frontier_credit(
     """
     if not completed_by_class:
         raise ValueError("Joint credit needs at least one class.")
-    progress = {
-        module.module_id: max(
-            completed.get(module.module_id, 0) for completed in completed_by_class.values()
-        )
-        for module in modules
-    }
+    progress = joint_progress(completed_by_class.values(), [module.module_id for module in modules])
     return frontier_credit(modules, progress, minutes)

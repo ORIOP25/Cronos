@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from joint_lesson_support import add_joint_lesson, add_joint_subject, seed_joint_pair
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from test_lesson_approval import _joint_substitution
 from test_module_teacher_change import _teacher
@@ -679,9 +679,20 @@ async def test_a_substitution_without_room_in_the_subject_counts_with_a_warning(
 
 
 async def test_two_substitutions_never_spend_the_same_room_twice(db_session):
-    seed, _version, (first, second), _teacher, _module, substitute = await _substitution_school(
-        db_session, prefix="r27t", lessons=2, module_minutes=60
+    seed, _version, (first, second), _teacher, module, substitute = await _substitution_school(
+        db_session, prefix="r27t", lessons=2, module_minutes=120
     )
+    # The module lost an hour after both substitutions were planned.
+    for model, owner in (
+        (models.Module, models.Module.id),
+        (CurricularRequirement, CurricularRequirement.module_id),
+    ):
+        await db_session.execute(
+            update(model)
+            .where(model.organization_id == seed.organization.id, owner == module.id)
+            .values(required_minutes=60)
+        )
+    await db_session.commit()
 
     result = await _settle_at(db_session, seed, NOW)
 

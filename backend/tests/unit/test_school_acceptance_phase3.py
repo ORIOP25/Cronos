@@ -777,6 +777,24 @@ def test_hours_balance_reports_hours_and_the_bound_of_teacher_time():
     _require_hours("R", report)
 
 
+def test_hours_balance_of_a_subject_given_out_again_only_moves_between_its_modules():
+    """The hour that an absence took from module 5 is given by the lessons of module 6."""
+    given = {
+        "demand": {(1, 5): 120, (1, 6): 120, (1, 7): 60},
+        "placed": {(1, 5): 180, (1, 6): 60, (1, 7): 60},
+        "teachers": [],
+        "weeks": 1,
+    }
+    subject = {(1, 5): 50, (1, 6): 50}
+
+    assert hours_balance(**given, unplaced={})["unbalanced_classes"] == {"1": 120}
+    assert hours_balance(**given, unplaced={}, together=subject)["unbalanced_classes"] == {}
+    one_too_many = hours_balance(**given, unplaced={(1, 7): 60}, together=subject)
+    assert one_too_many["unbalanced_classes"] == {"1": 60}
+    lost = hours_balance(**given, unplaced={(1, 6): 60}, together=subject)
+    assert lost["unbalanced_classes"] == {"1": 60}
+
+
 def test_hours_balance_fails_on_a_difference_or_too_many_idle_teachers():
     lost = hours_balance(
         demand={(10, 1): 600},

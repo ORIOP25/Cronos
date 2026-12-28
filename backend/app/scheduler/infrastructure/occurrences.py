@@ -272,7 +272,16 @@ async def _log_rows(
         )
     )
     if occurrence_id is not None:
-        query = query.where(SchedulerLessonLogV1.id == occurrence_id)
+        # The lesson by its own key: right after an approval the planner knows nothing of the
+        # new lessons, and without this it reads the whole year for one row.
+        its_lesson = select(SchedulerLessonLogV1.lesson_id).where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.id == occurrence_id,
+        )
+        query = query.where(
+            SchedulerLessonLogV1.id == occurrence_id,
+            SchedulerLessonV1.id == its_lesson.scalar_subquery(),
+        )
     if class_id is not None:
         query = query.where(CurricularAssignment.class_id == class_id)
     if date_from is not None:
@@ -1535,7 +1544,7 @@ def _substitute_exclusions(
             joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
             if next_residual_is_joint(
                 facts.planning.get(assignment.id, ()),
-                facts.executed.get(assignment.id, {}),
+                facts.progress.get(assignment.id, {}),
                 joint_modules,
             ):
                 exclusions.append(
@@ -1558,9 +1567,10 @@ def _substitute_exclusions(
                 )
             )
         else:
-            executed = facts.executed.get(assignment.id, {})
             try:
-                frontier_credit(modules, executed, lesson.credit_minutes)
+                frontier_credit(
+                    modules, facts.progress.get(assignment.id, {}), lesson.credit_minutes
+                )
             except ValueError:
                 exclusions.append(
                     exclusion(
@@ -1585,7 +1595,7 @@ def _substitute_exclusions(
     next_flags = [
         next_residual_is_joint(
             facts.planning.get(row.id, ()),
-            facts.executed.get(row.id, {}),
+            facts.progress.get(row.id, {}),
             joint_modules,
         )
         for row in candidate_assignments
@@ -1604,7 +1614,7 @@ def _substitute_exclusions(
     residual = joint_residual_minutes(
         [row.id for row in residual_assignments],
         facts.planning,
-        facts.executed,
+        facts.progress,
         joint_modules,
     )
     if residual < lesson.credit_minutes:
@@ -2265,7 +2275,13 @@ async def _plan_substitution(
     if not modules:
         raise _error(422, "A disciplina substituta não tem módulos configurados.")
     earlier = await load_earlier_lessons(
-        db, organization_id, version.id, [assignment.id], lesson, zone
+        db,
+        organization_id,
+        version.id,
+        [assignment.id],
+        lesson,
+        zone,
+        joint=len(facts.class_ids) > 1,
     )
     module_ids = lesson_module_ids(
         modules,

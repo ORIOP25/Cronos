@@ -711,6 +711,61 @@ async def test_f5_r39_a_substitute_used_once_is_no_longer_a_candidate(
     ]
 
 
+async def test_planned_substitutions_use_up_the_hours_of_the_substitute_subject(
+    async_client: AsyncClient, db_session
+):
+    """Two hours left in one module and one in the next: three lessons, never a fourth."""
+    seed = await _school(db_session, "used_up")
+    substitute = await _add_substitute(db_session, seed, name="Substituto", module_minutes=120)
+    following = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=substitute.subject.id,
+        name="Modulo seguinte",
+        required_minutes=60,
+        order=2,
+    )
+    db_session.add(following)
+    await db_session.flush()
+    db_session.add(
+        CurricularRequirement(
+            organization_id=seed.organization.id,
+            assignment_id=substitute.assignment.id,
+            module_id=following.id,
+            sequence=2,
+            required_minutes=60,
+        )
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    days = (TUESDAY, WEDNESDAY, THURSDAY, FRIDAY)
+    for day in days:
+        await _timeslot(db_session, seed, day, 11)
+        await _lesson(db_session, seed, version, key=f"used-{day}", day=day, hour=11)
+    await db_session.commit()
+
+    headers = _headers("absence_used_up")
+    # Two absences, one after the other: the second one counts what the first one planned.
+    decisions = []
+    for first, last in ((TUESDAY, WEDNESDAY), (THURSDAY, FRIDAY)):
+        body = _body(seed, date_from=first, date_to=last)
+        preview = await async_client.post(PREVIEW, json=body, headers=headers)
+        assert preview.status_code == 200, preview.text
+        body["fingerprint"] = preview.json()["fingerprint"]
+        record = await async_client.post(RECORD, json=body, headers=headers)
+        assert record.status_code == 200, record.text
+        decisions += [card["decision"] for card in record.json()["lessons"]]
+
+    assert decisions == ["SUBSTITUTED", "SUBSTITUTED", "SUBSTITUTED", "GAP"]
+    modules = await db_session.scalars(
+        select(models.OperationalScheduleBlock.module_id)
+        .where(
+            models.OperationalScheduleBlock.organization_id == seed.organization.id,
+            models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
+        )
+        .order_by(models.OperationalScheduleBlock.date)
+    )
+    assert list(modules) == [substitute.module.id, substitute.module.id, following.id]
+
+
 async def test_preview_saves_nothing_and_a_change_between_calls_conflicts(
     async_client: AsyncClient, db_session
 ):

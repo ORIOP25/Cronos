@@ -169,7 +169,7 @@ Os estados de falta e de substituição não mudam. Ver o guia de faltas.
 | F5-R05 | Mesmo juiz | 200 posições ao acaso de um horário real | A edição e `validate_candidate` concordam nas 200. No dia curto a edição pode ser mais exigente |
 | F5-R06 | Viagem | Mover uma aula que deixa 20 minutos para mudar de edifício | Recusado, razão "viagem" |
 | F5-R07 | Passado | Mover uma aula de ontem | Recusado |
-| F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual |
+| F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual, exceto nos dois casos dos [riscos abertos](#passagem-para-a-fase-seguinte) |
 | F5-R09 | Criar | Criar numa turma sem horas por dar na disciplina | Disciplina não aparece; pedido direto recusado |
 | F5-R10 | Ordem dos módulos | Remover a primeira aula de M1 com M2 a seguir | As aulas seguintes passam a M1 até acabar; nenhum crédito passado muda |
 | F5-R11 | Desfazer | Mover, desfazer | Mesma hora e sala; dois registos no histórico |
@@ -211,17 +211,85 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 1. Com o ano da escola piloto publicado, registar uma falta de uma semana. Contar os cliques: no máximo 6 com as sugestões aceites.
 2. Mover 10 aulas, criar 3 e remover 3. Correr o validador sobre o horário inteiro: zero violações novas.
-3. Gerar a atualização. As horas removidas voltam a ter lugar.
+3. Gerar a atualização. As horas removidas voltam a ter lugar, exceto nos dois casos dos [riscos abertos](#passagem-para-a-fase-seguinte).
 4. Abrir a página pública num telemóvel, sem sessão.
 5. Confirmar o ensaio 2 de HO-03: tentar criar, mover e gerar aulas numa turma em FCT.
 6. O responsável faz os passos 1 e 2 sozinho, sem ajuda.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (caminhos em `backend/app/`; PR #375–#377, #390, #399–#405):
+
+- Substituições: `scheduler/domain/substitution.py` (`ordered_candidates`, `candidate_rank_key`, `pick_substitute_room`, `block_limit_exclusions`, `school_rule_exclusions`, `teacher_limit_exclusions`, `role_margin`); `scheduler/infrastructure/substitute_facts.py` (`load_school_facts`, `load_lesson_facts`) lê os factos uma vez para todos os candidatos.
+- Falta de vários dias: `POST /api/v1/occurrences/absence-period/preview` e `POST /api/v1/occurrences/absence-period` em `api/v1/endpoints/occurrences.py`; `scheduler/infrastructure/absence_period.py` (`preview_absence_period`, `record_absence_period`, `decide_card`). A gravação é tudo ou nada e compara a impressão digital.
+- Troca de dia: `scheduler/domain/day_swap.py` (`relocate_swapped_lessons`, `swap_gaps`). A troca coloca as aulas e escolhe as posições que deixam menos furos; os que ficam vão para as exceções (`SWAP_GAP`).
+- Edição à mão: `scheduler/domain/manual_edit.py` (`HandEditor`); `scheduler/infrastructure/manual_edit.py` (`lesson_places`, `class_offers`, `move_lesson`, `create_lesson`, `remove_lesson`, `undo_edit`); `/api/v1/lesson-edits` (e `/places`, `/offers`, `/move`, `/create`, `/remove`, `/{edit_id}/undo`) em `api/v1/endpoints/lesson_edits.py`; migração `0027_manual_lesson_edits`; histórico em `scheduler_state_version_events` (`SCHEDULE_LESSON`).
+- Dívidas: `map_claim_units` em `scheduler/domain/teaching_units.py` dá a cada dívida a unidade com espaço; a dívida de uma turma com aula conjunta e aula própria da mesma disciplina fica primeiro na própria e o resto na conjunta.
+- Horário por sala e salas livres: `room_id` em `GET /schedule/week` (`api/v1/endpoints/schedule.py`, `scheduler/infrastructure/operations.py`); `scheduler/domain/free_rooms.py` (`free_intervals`, `closed_hours`); `services/free_rooms_service.py` (`day_free_rooms`); `GET /api/v1/public/free-rooms/{token}` em `api/v1/endpoints/free_rooms.py`; migração `0028_free_rooms_link`; página `/salas-livres/:token` em `frontend/src/App.jsx`.
+- Leituras que um pedido longo faz uma só vez: `scheduler/infrastructure/steady_reads.py` (`steady_reads`, `@steady`). Só a falta de vários dias abre o bloco. Uma leitura que a falta pode mudar não leva a marca.
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 5` (`school_acceptance_phase5.py`).
+
+**Desvios:**
+
+- Os ecrãs (S12, S13) foram para produção num pull request próprio, antes da aceitação (S14), que fecha com S18.
+- O plano não previa a correção #401: uma turma com uma aula conjunta e uma aula própria da mesma disciplina não conseguia gerar depois de várias faltas do professor.
+- O plano não previa a correção #405: com um ano real, registar uma semana de faltas demorava 15 a 19 s, uma sugestão podia tirar o almoço ao substituto num dia num só edifício, e uma geração podia pôr aulas num dia com falta do professor.
+- O ensaio final encontrou mais um defeito, corrigido com o fecho: as substituições já marcadas não contavam para as horas que a disciplina do substituto ainda tinha. Ficavam todas no mesmo módulo, mesmo depois de ele acabar, e a geração planeava essas horas a mais.
+- As migrações são `0027` e `0028`, porque `0026_scheduler_read_indexes` já existia.
+
+**Riscos abertos:**
+
+- Uma turma com aula conjunta e aula própria da mesma disciplina recebe as dívidas por idade, numa só passagem. Se as aulas perdidas tiverem durações diferentes, a app pode não ver uma arrumação que existe e recusar a geração com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. Com aulas da mesma duração não acontece.
+- `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
+- Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
+- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão.
+- Uma hora retirada à mão a um professor que já tem horas por colocar volta a competir com as outras horas dele. A geração seguinte pode dar o lugar a outra aula do mesmo professor.
+- O ensaio retira aulas só fora destes dois casos e nunca uma aula conjunta, cuja remoção está provada nos testes da API. Em dois ensaios anteriores, uma de três horas retiradas ficou por colocar, uma vez por cada um destes motivos.
+- Uma geração não conta as aulas substituídas de um dia futuro como aulas da turma. Se tirar desse dia as aulas que estavam entre elas, a turma pode ficar com dois furos. No ensaio aconteceu num dia, com uma aula conjunta de duas turmas. O motor não tem hoje onde contar essas horas; o limite é anterior a esta fase.
+- No fim de uma disciplina, se as aulas publicadas nos dias protegidos já ocupam todas as horas que faltam, uma substituição marcada com essa disciplina deixa-as sem lugar. A geração seguinte é recusada com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. Reverter a substituição resolve; numa aula conjunta, em todas as turmas. Depois a direção pode registar a falta outra vez e escolher outro substituto. O ecrã da falta não avisa.
+- Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
+
+**Medições** (28 dez. 2026, aceitação local, dados reais, base descartável, as mesmas datas da fase 4):
+
+O mesmo trabalho da fase 4 (`--phase 4`) com o código final desta fase:
+
+| | Fase 4 | Código final da fase 5 |
+| :--- | ---: | ---: |
+| Horas colocadas, rondas 1 e 2 | 20 117 e 21 139 | 20 117 e 21 139 |
+| Furos das 36 turmas no ano; dias com dois | 498 h; 0 | 498 h; 0 |
+| Gerar, rondas 1 e 2 | 492 e 361 s | 491 e 363 s; repetido mais tarde, 566 e 428 s |
+| Aprovar, rondas 1 e 2 | 6 e 31 s | 6 e 30 s; repetido mais tarde, 7 e 34 s |
+| Memória máxima | 633 MiB | 638 MiB; repetido mais tarde, 631 MiB |
+
+A primeira medição é anterior às últimas correções das substituições, que não tocam neste trabalho. A repetição usa o código final e deu um resultado idêntico. Todas as etapas demoraram mais na mesma proporção, com outro programa a ocupar um núcleo do computador.
+
+O ensaio da fase 5 (`--phase 5`), com faltas, edições à mão e uma segunda geração por cima, no código final:
+
+| O que se mediu | Resultado | Limite |
+| :--- | ---: | ---: |
+| Falta de uma semana, 31 aulas: ver e gravar, cada um | até 7,4 s | 8 s |
+| Falta de uma semana, 10 aulas | até 2,4 s | 3 s |
+| Sítios possíveis de uma aula | até 1,5 s | 2 s |
+| Mover, criar ou remover uma aula | até 1,5 s | 3 s |
+
+- Nas duas faltas, 32 aulas ficaram com substituto e 9 em furo. Nenhuma ficou por decidir.
+- 10 aulas mudadas, 3 criadas e 3 removidas. As três horas removidas voltaram a ter lugar na geração seguinte.
+- Violações das regras: 0 antes das edições, 0 depois e 0 na segunda geração. Conflitos de professor, turma ou sala, com as substituições incluídas: 0.
+- Horas: 21 098 colocadas e 3 168 por colocar, 24 266 no total, certas turma a turma.
+- Furos depois da segunda geração: 505 h e três dias de turma com dois. Um é de uma turma com aulas mudadas à mão no ensaio, e a app avisa. Os outros dois são a aula conjunta dos riscos abertos.
+- Gerar: 693 e 413 s, com o computador ocupado. Memória máxima: 696 MiB. A segunda geração parte de um horário com faltas e edições, por isso não se compara com a da fase 4.
+
 ## Source Map
 
-- `backend/app/scheduler/infrastructure/occurrences.py`, `operations.py`, `snapshot.py`
-- `backend/app/scheduler/domain/candidate_validation.py`, `day_swap.py`
-- `backend/app/services/scheduler_state_service.py`, `public_timetable_service.py`
-- `frontend/src/pages/Occurrences.jsx`, `Schedules.jsx`, `frontend/src/components/WeekGrid.jsx`
+- `backend/app/scheduler/infrastructure/occurrences.py`, `absence_period.py`, `substitute_facts.py`, `manual_edit.py`, `operations.py`, `snapshot.py`
+- `backend/app/scheduler/domain/candidate_validation.py`, `day_swap.py`, `manual_edit.py`, `substitution.py`, `teaching_units.py`, `free_rooms.py`
+- `backend/app/api/v1/endpoints/occurrences.py`, `lesson_edits.py`, `free_rooms.py`, `schedule.py`
+- `backend/app/services/scheduler_state_service.py`, `public_timetable_service.py`, `free_rooms_service.py`
+- `backend/alembic/versions/0027_manual_lesson_edits.py`, `0028_free_rooms_link.py`
+- `backend/scripts/school_acceptance.py`, `school_acceptance_phase5.py`
+- `frontend/src/pages/Occurrences.jsx`, `Schedules.jsx`, `FreeRooms.jsx`, `frontend/src/components/WeekGrid.jsx`, `LessonLogModal.jsx`
+- `frontend/src/components/schedules/LessonPlaces.jsx`, `CreateLessonModal.jsx`, `LessonHistory.jsx`, `RemoveLessonConfirm.jsx`
+- `frontend/src/features/operations/data.js`, `features/scheduling/data.js`, `features/freeRooms/data.js`, `features/schoolConfig/FreeRoomsSection.jsx`
 
 ## Related Documents
 

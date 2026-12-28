@@ -78,6 +78,10 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Disciplina ligada** | Linked subject | The subject chosen for a student group. A linked class has that subject at the same hour and its group students leave to the group lesson. A class without the link is **fora da ligação**. |
 | **Atividade fora da escola** | Outside activity | Rule type that places a class, a teacher and optionally a subject at a place (**Local**) on chosen days and hours. The place is a building with rooms, and travel time applies. |
 | **Disciplina só em certas horas** | Subject window | Rule type that keeps a subject inside some hours on chosen weekdays and dates. Periods outside the window have no lessons of the subject. |
+| **Falta de vários dias** | Absence of several days | One registration for all the lessons of a teacher between two days, with a suggested substitute for each one. It saves everything or nothing. |
+| **Mudança à mão** | Edit by hand | A move, creation or removal of one published lesson by the direction, or the undo of one, without a new generation. The list **Mudanças feitas à mão** shows the last ones of the published timetable. |
+| **Horas por colocar** | Hours to place | Hours of the plan that no published lesson holds. Removing a lesson adds to them, and creating one uses them. |
+| **Salas livres** | Free rooms | Public page behind its own secret link, off by default. It shows the free hours of each room on a day, and never who uses it. |
 
 ## Technical Terms and Abbreviations
 

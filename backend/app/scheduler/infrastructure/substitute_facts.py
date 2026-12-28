@@ -30,6 +30,7 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     building_of_class_on,
 )
+from app.scheduler.domain.demand import joint_progress, progress_after
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
@@ -220,6 +221,7 @@ class LessonFacts:
     assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
     planning: Mapping[int, tuple[ModuleRequirement, ...]]
     executed: Mapping[int, Mapping[int, int]]
+    progress: Mapping[int, Mapping[int, int]]
     earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
     lesson_future: FutureLesson | None
     joint_group_containing: Mapping[tuple[int, int], int | None]
@@ -658,6 +660,67 @@ async def _week_meetings(
     )
 
 
+async def _planned_substitutions(
+    db: AsyncSession,
+    organization_id: int,
+    assignment_ids: Sequence[int],
+    replaced_key: str,
+    zone: ZoneInfo,
+) -> dict[int, list[FutureLesson]]:
+    """Substitutions that each assignment still has to give, except those of one lesson.
+
+    The next generation takes their hours from the assignment, so they are not free here.
+    """
+    if not assignment_ids:
+        return {}
+    block = models.OperationalScheduleBlock
+    rows = await db.execute(
+        select(
+            block.substitute_curricular_assignment_id,
+            SchedulerLessonV1.id,
+            SchedulerLessonV1.school_date,
+            SchedulerLessonV1.starts_at,
+            SchedulerLessonV1.ends_at,
+            SchedulerLessonV1.credit_minutes,
+        )
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id == block.organization_id,
+                SchedulerLessonLogV1.id == block.source_v1_lesson_log_id,
+            ),
+        )
+        .join(
+            SchedulerLessonV1,
+            and_(
+                SchedulerLessonV1.organization_id == SchedulerLessonLogV1.organization_id,
+                SchedulerLessonV1.id == SchedulerLessonLogV1.lesson_id,
+            ),
+        )
+        .where(
+            block.organization_id == organization_id,
+            block.substitute_curricular_assignment_id.in_(sorted(set(assignment_ids))),
+            block.status == models.OperationalBlockStatus.ACTIVE,
+            block.execution_status != models.OperationalBlockExecutionStatus.COMPLETED,
+            SchedulerLessonV1.credit_minutes > 0,
+            SchedulerLessonV1.stable_key != replaced_key,
+        )
+    )
+    planned: dict[int, list[FutureLesson]] = defaultdict(list)
+    for assignment_id, lesson_id, school_date, starts_at, ends_at, credit_minutes in rows:
+        start_local = starts_at.astimezone(zone)
+        planned[assignment_id].append(
+            FutureLesson(
+                lesson_id,
+                school_date,
+                start_local.hour * 60 + start_local.minute,
+                int((ends_at - starts_at).total_seconds() // 60),
+                credit_minutes,
+            )
+        )
+    return dict(planned)
+
+
 async def load_earlier_lessons(
     db: AsyncSession,
     organization_id: int,
@@ -665,8 +728,14 @@ async def load_earlier_lessons(
     assignment_ids: Sequence[int],
     lesson,
     zone: ZoneInfo,
+    *,
+    joint: bool,
 ) -> dict[int, tuple[FutureLesson, ...]]:
-    """Published lessons of many assignments before the replaced lesson, not yet executed."""
+    """Lessons and planned substitutions of many assignments before the replaced lesson.
+
+    Only the ones not yet executed. A ``joint`` lesson goes on after the most advanced
+    class, so the lessons that give one class its missed joint hours do not move it.
+    """
     if not version_id or not assignment_ids:
         return {}
     rows = (
@@ -690,11 +759,10 @@ async def load_earlier_lessons(
                         SchedulerLessonV1.starts_at < lesson.starts_at,
                     ),
                 ),
+                *([~SchedulerLessonV1.teaching_unit_key.startswith("D:")] if joint else []),
             )
         )
     ).all()
-    if not rows:
-        return {}
     lineage = {row.id for row in rows} | {
         row.source_lesson_id for row in rows if row.source_lesson_id is not None
     }
@@ -710,7 +778,16 @@ async def load_earlier_lessons(
             )
         )
     )
+    replaced_start = lesson.starts_at.astimezone(zone)
+    replaced_at = (lesson.school_date, replaced_start.hour * 60 + replaced_start.minute)
     earlier: dict[int, list[FutureLesson]] = defaultdict(list)
+    planned = await _planned_substitutions(
+        db, organization_id, assignment_ids, lesson.stable_key, zone
+    )
+    for assignment_id, substitutions in planned.items():
+        earlier[assignment_id].extend(
+            row for row in substitutions if (row.school_date, row.start_minute) < replaced_at
+        )
     for (
         assignment_id,
         lesson_id,
@@ -762,6 +839,7 @@ async def load_lesson_facts(
             assignments={},
             planning={},
             executed={},
+            progress={},
             earlier_lessons={},
             lesson_future=None,
             joint_group_containing={},
@@ -1085,13 +1163,42 @@ async def load_lesson_facts(
         int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
         lesson.credit_minutes,
     )
+    if len(class_ids) > 1:
+        # A joint lesson goes on after the most advanced class, never into a gap of one class.
+        executed = dict(executed)
+        for (_teacher_id, subject_id), rows in assignment_facts.items():
+            group_id = joint_group_for_classes.get((subject_id, tuple(class_ids)))
+            members = [row.id for row in rows if row.class_id in class_ids]
+            ahead = joint_progress(
+                [executed.get(member, {}) for member in members],
+                joint_modules.get(group_id, frozenset()),
+            )
+            for member in members:
+                executed[member] = {**executed.get(member, {}), **ahead}
+    planned = await _planned_substitutions(
+        db, organization_id, all_assignment_ids, lesson.stable_key, zone
+    )
+    progress = {
+        assignment_id: progress_after(
+            modules,
+            executed.get(assignment_id, {}),
+            sum(row.credit_minutes for row in planned.get(assignment_id, ())),
+        )
+        for assignment_id, modules in planning.items()
+    }
     earlier_lessons: dict[int, tuple[FutureLesson, ...]] = {}
     if all_assignment_ids and any(
         rule.kind is RuleKind.NO_LESSONS and rule.ids(TargetKind.MODULE)
         for rule in school_facts.school_rules
     ):
         earlier_lessons = await load_earlier_lessons(
-            db, organization_id, version.id, all_assignment_ids, lesson, zone
+            db,
+            organization_id,
+            version.id,
+            all_assignment_ids,
+            lesson,
+            zone,
+            joint=len(class_ids) > 1,
         )
     group_lessons = await read_group_lessons(
         db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
@@ -1544,6 +1651,7 @@ async def load_lesson_facts(
         assignments=assignment_facts,
         planning=planning,
         executed=executed,
+        progress=progress,
         earlier_lessons=earlier_lessons,
         lesson_future=lesson_future,
         joint_group_containing=joint_group_containing,
