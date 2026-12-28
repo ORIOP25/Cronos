@@ -413,7 +413,8 @@ const SlotCell = ({
       : ''
     let jointDisplay = ''
     if (perspective === 'class') jointDisplay = multiClassNames || jointOtherClassNames(slot)
-    if (isRoom && slot.class_infos?.length > 1) jointDisplay = slotClassNames(slot)
+    const classesOnOwnLine = isRoom && slot.class_infos?.length > 1
+    if (classesOnOwnLine) jointDisplay = slotClassNames(slot)
     const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
     const detailsText = isRoom
       ? [jointDisplay ? '' : slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(' · ')
@@ -421,7 +422,7 @@ const SlotCell = ({
 
     const cardContent = (
         <div
-          className={`${cellClassName} week-grid__card${isDraft ? ' is-draft' : ''}`}
+          className={`${cellClassName} week-grid__card${isDraft ? ' is-draft' : ''}${classesOnOwnLine ? ' week-grid__card--lines' : ''}`}
           style={cellStyle}
         >
         <div className="week-grid__subject">

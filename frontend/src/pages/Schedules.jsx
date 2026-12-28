@@ -418,9 +418,10 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
   const roomId    = isAdmin && viewMode === 'room' && selectedRoomId ? Number.parseInt(selectedRoomId, 10) : null
   const weekEnd = addDays(weekStart, 6)
+  const roomBuildingId = rooms.find((room) => room.id === roomId)?.building_id
   const { data: weekGridVersions } = useWeekGridVersions(weekStart, {
     classId,
-    buildingId: roomId ? rooms.find((room) => room.id === roomId)?.building_id : null,
+    buildingId: buildings.find((row) => row.id === roomBuildingId && row.has_own_grid !== false)?.id ?? null,
   })
 
   const { data: calendarEvents = [] } = useCalendarEvents()

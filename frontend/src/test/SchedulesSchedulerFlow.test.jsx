@@ -809,10 +809,12 @@ describe('Schedules scheduler flow', () => {
     mocks.buildings = [
       { id: 1, name: 'Edifício Norte' },
       { id: 2, name: 'Edifício Sul' },
+      { id: 3, name: 'Piscina', has_own_grid: false },
     ]
     mocks.rooms = [
       { id: 1, name: 'Sala 1', building_id: 1 },
       { id: 2, name: 'Sala 1', building_id: 2 },
+      { id: 3, name: 'Tanque', building_id: 3 },
     ]
 
     renderPage()
@@ -820,11 +822,16 @@ describe('Schedules scheduler flow', () => {
     const roomSelect = await screen.findByLabelText('Sala')
 
     expect(within(roomSelect).getAllByRole('option').map((option) => option.textContent))
-      .toEqual(['Selecionar sala', 'Sala 1, Edifício Norte', 'Sala 1, Edifício Sul'])
+      .toEqual(['Selecionar sala', 'Sala 1, Edifício Norte', 'Sala 1, Edifício Sul', 'Tanque, Piscina'])
 
     fireEvent.change(roomSelect, { target: { value: '2' } })
     await waitFor(() => expect(mocks.weekGridRequest)
       .toHaveBeenLastCalledWith(expect.any(String), { classId: null, buildingId: 2 }))
+
+    // A place outside the school has no hours of its own: the room keeps the school's.
+    fireEvent.change(roomSelect, { target: { value: '3' } })
+    await waitFor(() => expect(mocks.weekGridRequest)
+      .toHaveBeenLastCalledWith(expect.any(String), { classId: null, buildingId: null }))
   })
 
   it('opens a room deep link and requests its week by room', async () => {

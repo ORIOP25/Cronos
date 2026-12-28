@@ -535,6 +535,7 @@ describe('WeekGrid room perspective', () => {
       name: 'Programação, 10.º MKT + 10.º MAS, Prof. Ana, Planeado',
     })
     expect(within(cell).getByText('10.º MKT + 10.º MAS')).toHaveClass('week-grid__classes')
+    expect(cell.querySelector('.week-grid__card')).toHaveClass('week-grid__card--lines')
     expect(within(cell).getByText('Prof. Ana')).toHaveClass('week-grid__secondary')
   })
 
