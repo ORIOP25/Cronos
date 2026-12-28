@@ -277,6 +277,90 @@ Model-build measurement after the change, on 18 October 2026. It used the 48-cla
 
 No search reached a solution within 120 seconds, so this table compares memory, not schedule quality.
 
+## Follow-up: low-risk memory quick wins — 28 December 2026
+
+This follow-up measures four low-risk changes in local fresh processes on 28 December 2026.
+Production memory metrics are not yet taken.
+No behavior, schedule quality, time limits or contracts changed.
+
+### What changed
+
+- Response compression: [`_MeasureBeforeGZip`](../../backend/app/main.py) forwards large and single body messages unchanged and copies only small coalesced prefixes. [`test_response_compression.py`](../../backend/tests/unit/test_response_compression.py) covers the response shapes.
+- Request body replay: [`RequestBodyLimitMiddleware`](../../backend/app/middleware/request_body_limit.py) replaces each consumed replay slot with an empty message. Chunk bytes release after downstream reads them, and the list length stays. [`test_request_body_limit.py`](../../backend/tests/unit/test_request_body_limit.py) covers the behavior.
+- Snapshot digest tree: [`load_snapshot`](../../backend/app/scheduler/infrastructure/snapshot.py) deletes `digest_payload` after computing the digest and before building the bundle. Digest bytes stay unchanged.
+- Scheduler names and room pairs: [`placement_model.py`](../../backend/app/scheduler/infrastructure/placement_model.py) and [`annual_model.py`](../../backend/app/scheduler/infrastructure/annual_model.py) call `model.remove_all_names()` after `diagnostics.model_built` and cancellation, before the CP-SAT solves. Placement clears names again after subordinate expressions add auxiliary variables, and room optimization clears once. `_room_continuity_expression` builds room-continuity pairs from built variables only when the continuity stage runs. `_ScopeState.room_pairs` is gone. [`test_scheduler_memory_quick_wins_v1.py`](../../backend/tests/unit/test_scheduler_memory_quick_wins_v1.py) covers the models. [`constructive.py`](../../backend/app/scheduler/infrastructure/constructive.py) is unchanged because its pinned repair digests stay identical.
+
+### Measured results — 28 December 2026
+
+All values below come from local fixtures and fresh processes on 28 December 2026.
+
+#### Response compression
+
+`_ResponseGZipMiddleware` compressed a 6 MiB response with `tracemalloc` in fresh processes.
+
+| Measure | Before | After |
+| :--- | ---: | ---: |
+| Peak traced bytes, single final body | 13,980,132 | 1,396,851 |
+| Peak traced bytes, streamed `BaseHTTPMiddleware` shape | 13,984,345 | 1,401,121 |
+| Gzip output bytes, single final body | 12,258 | 12,258 |
+| Gzip output bytes, streamed shape | 12,264 | 12,264 |
+
+Peak traced memory fell about 12.58 MB (90%) in both shapes.
+Gzip output bytes stayed identical.
+
+#### Request body middleware
+
+`RequestBodyLimitMiddleware` received 8 MiB as 128 fresh 64 KiB chunks.
+
+| Measure | Before | After |
+| :--- | ---: | ---: |
+| Retained bytes after downstream `Request.body()` drops | 8,418,961 | 26,129 |
+| Retained bytes after streaming drain | 8,418,993 | 91,914 |
+| Initial buffering peak | 16,820,434 | 16,820,802 |
+
+The replay list keeps its length, and empty placeholders add negligible memory.
+The initial buffering peak stayed effectively unchanged.
+
+#### Snapshot digest tree
+
+The `del digest_payload` change removes a measured tree of 78,749 B for the 12-class typology fixture.
+The 48-class typology fixture measured 282,331 B; it has no published baseline.
+The change stops retaining this tree during `recovery_policy` and bundle construction.
+The peak inside `payload_digest` is unchanged.
+A published school snapshot includes baseline lessons, which were not separately measured.
+Digest output is unchanged, and 76 unit, 113 integration and 17 foundation tests passed.
+
+#### CP-SAT model names
+
+Removing model names reduced proto text size on both typology models.
+
+| Model | Variables | Constraints | Name characters | Proto text before (B) | Proto text after (B) | Proto reduction | Removal time |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12-class | 361,406 | 348,308 | 11,204,390 → 0 | 94,049,222 | 78,869,366 | 16.1% | 1.7–2.6 s |
+| 48-class | 1,445,114 | 1,392,722 | 45,947,630 → 0 | 380,219,405 | 318,375,521 | 16.3% | 6.2 s |
+
+Name characters fall to zero in both models.
+The 48-class proto text falls by 61.84 MB (16.3%).
+Removing names adds CPU time before each solve: 1.7–2.6 s on 12 classes and 6.2 s on 48 classes.
+Immediate process RSS did not drop because allocator arenas hold freed storage.
+The solver-copy peak effect is unmeasured; production memory must be measured after deploy.
+
+#### Room continuity pairs
+
+The 12-class build removed 143,640 references and 1,186,328 B of nested structure.
+Around `_build_scope_state`, `tracemalloc` current fell 1,209,435 B and peak fell 1,221,817 B.
+The 48-class replay removes 574,560 references and 4,745,560 B of nested structure.
+The `_build_scope_state` proto SHA-256 is identical before and after on 12 classes (`fa4cd820c637e1aff3b914622de740b83d9b7b72d87fb87f27b880c15a8214bf`).
+These values cover Python structures only, without an RSS claim.
+
+### Limits
+
+Production memory is not yet measured; these results come from local fresh processes on 28 December 2026.
+The CP-SAT name change reduces proto size and adds CPU time; it makes no RSS claim.
+Allocator arenas can retain freed storage after an object is released.
+The snapshot digest tree includes no published baseline lessons.
+The room-pair values cover Python nested structures only.
+
 ## Failure Modes
 
 An equivalent mathematical model can still change search behavior within a finite deadline.

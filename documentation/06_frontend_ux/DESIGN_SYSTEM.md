@@ -55,6 +55,7 @@ Use the same terms in visible labels, tooltips, accessible names, confirmations,
 - Use compact rows for related settings and import resources. Separate rows with a divider instead of repeated cards.
 - Keep essential controls visible. Put longer instructions and impact explanations inside native `details` elements.
 - Keep disclosure summaries keyboard accessible and preserve visible focus indicators.
+- Closed disclosures use [ProgressiveDetails.jsx](../../frontend/src/components/ProgressiveDetails.jsx): the body mounts on first open and stays mounted hidden after closing. Native `<details>/<summary>` keyboard semantics and visible focus stay.
 - Dashboard lists show a compact overview. Users can expand class progress without losing access to entries.
 - The team table has one edit entry per member. The editor groups profile, availability and permitted access actions.
 - Room forms create and select room types in context. Existing type management returns to the same room draft.
@@ -68,6 +69,7 @@ Use the same terms in visible labels, tooltips, accessible names, confirmations,
 - Place reset and save actions at the lower right, with the primary save action last.
 - Course classes and class assignments use divided rows. Teacher progress and class module progress use native compact disclosures.
 - Progress editing exposes module controls automatically. Optional proposal analysis starts closed; required warnings and approval controls remain visible.
+- Long lists reveal rows in steps owned by [useShowMore.js](../../frontend/src/hooks/useShowMore.js), with a "Mostrar mais" button and a contextual accessible name. Counts and summary actions stay outside the cap and read the full data.
 - Weekly review uses selectable teacher rows with `aria-pressed`; filters keep their visible label associations.
 - Every application page opens with `PageHeader`: one compact `h1` with the page name, shown beside the school selector on desktop. The sidebar already names the section, so the header has no section label. Page actions sit in a toolbar below the title, aligned to the right.
 - Authenticated application tokens live in `frontend/src/index.css`.
