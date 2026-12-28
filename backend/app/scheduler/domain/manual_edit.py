@@ -141,6 +141,7 @@ class Place:
 class Occupied:
     """A published lesson that the plan no longer holds, but the timetable still shows."""
 
+    lesson_id: int
     period: Period
     teacher_id: int
     room_id: int
@@ -157,7 +158,15 @@ class HandEditor:
     def __init__(self, snapshot: PlanningSnapshot, occupied: Iterable[Occupied] = ()) -> None:
         # The stability window holds a generation back, not a person (F5-R27): only a
         # lesson that already started is a fact here.
-        self.snapshot = replace(snapshot, protected_lessons=(), protected_dates=frozenset())
+        self.snapshot = replace(
+            snapshot,
+            protected_lessons=tuple(
+                row
+                for row in snapshot.protected_lessons
+                if snapshot.now_utc is not None and row.period.start_utc <= snapshot.now_utc
+            ),
+            protected_dates=frozenset(),
+        )
         self.lessons = snapshot.baseline_lessons
         self.occupied = tuple(occupied)
         self.assignments = {row.assignment_id: row for row in snapshot.assignments}

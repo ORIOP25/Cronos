@@ -497,9 +497,9 @@ def test_a_lesson_that_the_plan_no_longer_holds_still_occupies_its_hour():
     units = [unit(1)]
     target = timetable(units, [lesson(1, units[0], at(0, 9))])
     left = [
-        Occupied(at(1, 9), teacher_id=9, room_id=9, class_ids=(1,)),
-        Occupied(at(1, 10), teacher_id=1, room_id=9, class_ids=(9,)),
-        Occupied(at(1, 11), teacher_id=9, room_id=1, class_ids=(9,)),
+        Occupied(90, at(1, 9), teacher_id=9, room_id=9, class_ids=(1,)),
+        Occupied(91, at(1, 10), teacher_id=1, room_id=9, class_ids=(9,)),
+        Occupied(92, at(1, 11), teacher_id=9, room_id=1, class_ids=(9,)),
     ]
 
     places = HandEditor(target, left).places(
