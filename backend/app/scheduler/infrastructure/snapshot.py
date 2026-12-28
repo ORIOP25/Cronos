@@ -2726,6 +2726,8 @@ async def _load_baseline(
         today = now_utc.astimezone(zone).date()
         taught_today: list[tuple[int, date, int, int]] = []
         absent_days: set[tuple[int, date]] = set()
+        # A subject with a new teacher hands its future lessons over, but not an old absence.
+        recorded = {row.lesson_id: row.teacher_id for row in version_lessons.lessons}
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:
@@ -2746,7 +2748,8 @@ async def _load_baseline(
                     taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, taught, day, lesson.period.duration_minutes))
             elif only is None:
-                absent_days.add((teacher_id, lesson.period.school_date))
+                absent_id = recorded[lesson.lesson_id] or teacher_id
+                absent_days.add((absent_id, lesson.period.school_date))
             if lesson.period.end_utc <= now_utc:
                 continue
             for resource_type, resource_id in (

@@ -1,8 +1,8 @@
 """Configuration that one long request reads once.
 
 An absence of a whole week repeats the same calculation for each lesson. The school-year
-lock is held from the first read, and the calculation writes only logs, substitutions and
-debt, so the rest gives the same answer every time.
+lock is held while the lessons are judged, and the calculation writes only logs,
+substitutions and debt, so the rest gives the same answer every time.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping, Set
