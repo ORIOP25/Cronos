@@ -174,7 +174,9 @@ const CreateLessonModal = ({
             presentation={{
               ...getApiErrorPresentation(error, 'schedule.week'),
               title: 'Não foi possível carregar as disciplinas',
-              message: 'Verifique a ligação e tente novamente.',
+              message: error?.response
+                ? lessonEditErrorMessage(error, 'Não foi possível carregar as disciplinas.')
+                : 'Verifique a ligação e tente novamente.',
             }}
             onRetry={() => refetch?.()}
           />

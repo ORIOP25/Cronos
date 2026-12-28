@@ -246,4 +246,37 @@ describe('CreateLessonModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
     expect(mocks.refetch).toHaveBeenCalled()
   })
+
+  it.each([
+    ['lesson_edit_unavailable', 'O horário publicado não pode ser mudado agora. Reveja a preparação do ano letivo.'],
+    ['lesson_edit_no_schedule', 'Ainda não há um horário publicado para mudar.'],
+    ['lesson_changed', 'Esta aula mudou entretanto. O horário foi atualizado.'],
+  ])('shows the edit error message when the offers fail with %s', (code, message) => {
+    mocks.offersResult = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: {
+        response: { status: 409, data: { detail: { code, message: 'Conflito.' } } },
+      },
+      refetch: mocks.refetch,
+    }
+    renderModal()
+
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.queryByText('Verifique a ligação e tente novamente.')).not.toBeInTheDocument()
+  })
+
+  it('keeps the connection text when the offers fail without a response', () => {
+    mocks.offersResult = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: { message: 'Network Error' },
+      refetch: mocks.refetch,
+    }
+    renderModal()
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Verifique a ligação e tente novamente.')
+  })
 })

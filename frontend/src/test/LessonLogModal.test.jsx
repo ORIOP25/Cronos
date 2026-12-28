@@ -483,6 +483,39 @@ describe('LessonLogModal remove entry', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('says that the refused removal could not be removed, with its reason', async () => {
+    const onRemove = vi.fn().mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'lesson_edit_refused',
+            message: 'The edit breaks: CLASS_BUSY',
+            context: { reasons: ['CLASS_BUSY'] },
+          },
+        },
+      },
+    })
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    fireEvent.click(within(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .getByRole('button', { name: 'Remover aula' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A aula não pode ser removida: turma ocupada. Nada foi mudado.',
+    )
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
   it.each([
     ['without onRemove', {}, undefined],
     ['for a past lesson', { starts_at: '2026-09-10T10:00:00+00:00', ends_at: '2026-09-10T11:00:00+00:00' }, vi.fn()],

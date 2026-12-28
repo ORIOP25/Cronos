@@ -53,12 +53,18 @@ export const lockLabel = (code) => labelOf(LOCK_LABELS, code)
 
 export const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
 
-export function lessonEditErrorMessage(error, fallback) {
+const REFUSAL_PREFIXES = {
+  remove: 'A aula não pode ser removida',
+  undo: 'A mudança não pode ser desfeita',
+}
+
+export function lessonEditErrorMessage(error, fallback, action = 'move') {
   const detail = error?.response?.data?.detail
   const code = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail.code : null
   if (code === 'lesson_edit_refused') {
     const reasons = Array.isArray(detail?.context?.reasons) ? detail.context.reasons : []
-    return `A aula não pode ficar aí: ${lowerFirst(reasonLabel(reasons[0]))}. Nada foi mudado.`
+    const prefix = REFUSAL_PREFIXES[action] ?? 'A aula não pode ficar aí'
+    return `${prefix}: ${lowerFirst(reasonLabel(reasons[0]))}. Nada foi mudado.`
   }
   if (code === 'lesson_changed') {
     return 'Esta aula mudou entretanto. O horário foi atualizado.'

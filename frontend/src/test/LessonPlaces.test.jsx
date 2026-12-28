@@ -254,6 +254,39 @@ describe('LessonPlaces', () => {
     }
   })
 
+  it.each([
+    ['lesson_edit_unavailable', 'O horário publicado não pode ser mudado agora. Reveja a preparação do ano letivo.'],
+    ['lesson_edit_no_schedule', 'Ainda não há um horário publicado para mudar.'],
+    ['lesson_changed', 'Esta aula mudou entretanto. O horário foi atualizado.'],
+  ])('shows the edit error message when places fail with %s', (code, message) => {
+    mocks.placesResult = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: {
+        response: { status: 409, data: { detail: { code, message: 'Conflito.' } } },
+      },
+      refetch: vi.fn(),
+    }
+    renderPlaces()
+
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.queryByText('Verifique a ligação e tente novamente.')).not.toBeInTheDocument()
+  })
+
+  it('keeps the connection text when places fail without a response', () => {
+    mocks.placesResult = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: { message: 'Network Error' },
+      refetch: vi.fn(),
+    }
+    renderPlaces()
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Verifique a ligação e tente novamente.')
+  })
+
   it('shows the current lesson and the other lessons of the class as cards without buttons', () => {
     mocks.weekLessons = [
       {

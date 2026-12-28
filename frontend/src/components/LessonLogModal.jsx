@@ -171,7 +171,7 @@ const LessonLogModal = ({
       onClose()
     } catch (err) {
       setShowRemoveConfirm(false)
-      setErrorMessage(lessonEditErrorMessage(err, 'Não foi possível remover a aula.'))
+      setErrorMessage(lessonEditErrorMessage(err, 'Não foi possível remover a aula.', 'remove'))
     } finally {
       setRemovePending(false)
     }

@@ -68,7 +68,7 @@ const LessonHistory = () => {
       await undoMutation.mutateAsync(row.id)
       toast.success('Mudança desfeita.')
     } catch (err) {
-      setUndoError(lessonEditErrorMessage(err, 'Não foi possível desfazer a mudança.'))
+      setUndoError(lessonEditErrorMessage(err, 'Não foi possível desfazer a mudança.', 'undo'))
     }
   }
 

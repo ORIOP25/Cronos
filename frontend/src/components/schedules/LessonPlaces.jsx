@@ -289,7 +289,9 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
           presentation={{
             ...getApiErrorPresentation(error, 'schedule.week'),
             title: 'Não foi possível carregar os sítios desta aula',
-            message: 'Verifique a ligação e tente novamente.',
+            message: error?.response
+              ? lessonEditErrorMessage(error, 'Não foi possível carregar os sítios desta aula.')
+              : 'Verifique a ligação e tente novamente.',
           }}
           onRetry={() => refetch()}
         />

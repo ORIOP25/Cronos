@@ -179,6 +179,33 @@ describe('LessonHistory', () => {
     expect(banner).toHaveTextContent('Só pode desfazer a última mudança de cada aula.')
   })
 
+  it('says that the change could not be undone, with its reason', async () => {
+    mocks.undo.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'lesson_edit_refused',
+            message: 'The edit breaks: NO_HOURS_LEFT',
+            context: { reasons: ['NO_HOURS_LEFT'] },
+          },
+        },
+      },
+    })
+    mocks.result = loaded([
+      edit({ id: 4, action: 'REMOVE', undoes: 3, before: lesson(), after: null, can_undo: true }),
+    ])
+    const { container } = renderWithProviders(<LessonHistory />)
+    openSection()
+
+    fireEvent.click(screen.getByRole('button', { name: /Desfazer Matemática/ }))
+
+    const banner = await within(container.querySelector('details')).findByRole('alert')
+    expect(banner).toHaveTextContent(
+      'A mudança não pode ser desfeita: sem horas por dar. Nada foi mudado.',
+    )
+  })
+
   it('says when there are no changes yet', () => {
     mocks.result = loaded([])
     renderWithProviders(<LessonHistory />)
