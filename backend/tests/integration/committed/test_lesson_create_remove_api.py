@@ -418,6 +418,47 @@ async def test_a_new_lesson_recovers_the_debt_before_the_hours_to_place(
     assert await school.recovered() == {}
     assert await school.unplaced() == unplaced
 
+    again = await async_client.post(
+        f"{URL}/{undone.json()['edit_id']}/undo", headers=school.headers
+    )
+    assert again.status_code == 200, again.text
+    assert await school.recovered() == {"3": 60}
+    assert await school.unplaced() == unplaced
+
+
+async def test_an_undone_lesson_recovers_the_debt_that_nothing_else_can(
+    db_session, async_client, monkeypatch
+):
+    """The absence came after the removal, and no hour to place is left for its debt."""
+    school = await seed_school(db_session, "late", modules=(120,))
+    await school.lesson(1, after(-6), 9)
+    second = await school.lesson(2, after(-5), 9)
+    await school.publish()
+    removed = await async_client.post(f"{URL}/remove", json=shown(second), headers=school.headers)
+    await async_client.post(
+        f"{URL}/create",
+        json=creation(school.seed.assignment, after(-5), 11, school.seed.room.id),
+        headers=school.headers,
+    )
+    third = await db_session.get(SchedulerLessonV1, await school.id_of(3))
+    await school.miss(third)
+    log = await db_session.scalar(
+        select(SchedulerLessonLogV1).where(SchedulerLessonLogV1.lesson_id == third.id)
+    )
+    log.decision, log.decided_at = "GAP", NOW
+    log.decided_by_membership_id = school.seed.membership.id
+    await school.debt(f"scheduler_lesson_log_v1:{third.id}")
+    await db_session.commit()
+
+    undone = await async_client.post(
+        f"{URL}/{removed.json()['edit_id']}/undo", headers=school.headers
+    )
+
+    assert undone.status_code == 200, undone.text
+    assert await school.recovered() == {"2": 60}
+    await db_session.commit()
+    await run_generation(db_session, monkeypatch, school.seed, key="late", now=NOW)
+
 
 async def test_undoing_two_removals_brings_back_both_lessons_as_they_were(db_session, async_client):
     school = await seed_school(db_session, "both", modules=(90,))
