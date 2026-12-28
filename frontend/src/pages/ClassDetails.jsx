@@ -27,6 +27,7 @@ import {
 import Breadcrumbs from '../components/Breadcrumbs'
 import ConfirmationModal from '../components/ConfirmationModal'
 import FeedbackBanner from '../components/FeedbackBanner'
+import ProgressiveDetails from '../components/ProgressiveDetails'
 import RoomTypeBadge from '../components/RoomTypeBadge'
 import ClassAvailabilityModal from '../components/ClassAvailabilityModal'
 import { useTeachers } from '../features/members/data'
@@ -240,8 +241,10 @@ const SubjectCard = memo(function SubjectCard({ subject, isEditing, editMap, onC
   )
 
   return (
-    <details className="compact-disclosure" open={isEditing || undefined}>
-      <summary>
+    <ProgressiveDetails
+      className="compact-disclosure"
+      open={isEditing}
+      summary={(
         <div className="flex-grow-1">
         <div className="d-flex justify-content-between align-items-center">
           <div className="d-flex align-items-center gap-2">
@@ -266,7 +269,8 @@ const SubjectCard = memo(function SubjectCard({ subject, isEditing, editMap, onC
           <CProgressBar value={Math.min(pct, 100)} style={{ width: `${Math.min(pct, 100)}%`, backgroundColor: getProgressColor(pct) }} />
         </CProgress>
         </div>
-      </summary>
+      )}
+    >
       <div className="compact-disclosure__body">
         {sortedModules.map(mod => (
           <ModuleRow
@@ -284,7 +288,7 @@ const SubjectCard = memo(function SubjectCard({ subject, isEditing, editMap, onC
           </p>
         )}
       </div>
-    </details>
+    </ProgressiveDetails>
   )
 }, subjectCardPropsEqual)
 

@@ -1090,6 +1090,7 @@ def plan_annual_quotas(
     }
     if should_cancel is not None and should_cancel():
         return cancelled_plan(statistics)
+    model.remove_all_names()
 
     def run_solve():
         if should_cancel is not None and should_cancel():

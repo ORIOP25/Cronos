@@ -29,7 +29,8 @@ describe('MyProgress compact class overview', () => {
     expect(disclosure).not.toBeNull()
     expect(disclosure).not.toHaveAttribute('open')
     expect(within(disclosure).getByText('Média: 63%')).toBeVisible()
-    expect(within(disclosure).getByText('Programação')).not.toBeVisible()
+    expect(screen.queryByText('Programação')).not.toBeInTheDocument()
+    expect(screen.queryByText('Português')).not.toBeInTheDocument()
     fireEvent.click(title.closest('summary'))
     expect(disclosure).toHaveAttribute('open')
     expect(within(disclosure).getByText('Programação')).toBeVisible()
@@ -37,6 +38,9 @@ describe('MyProgress compact class overview', () => {
     expect(within(disclosure).getByText('20h / 40h')).toBeVisible()
     fireEvent.click(title.closest('summary'))
     expect(disclosure).not.toHaveAttribute('open')
+    expect(within(disclosure).getByText('Programação')).toBeInTheDocument()
+    expect(within(disclosure).getByText('Programação')).not.toBeVisible()
+    expect(within(disclosure).getByText('Português')).not.toBeVisible()
   })
 
   it('makes the native class disclosure reachable by keyboard', async () => {

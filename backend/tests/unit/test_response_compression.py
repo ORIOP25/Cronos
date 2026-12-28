@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.contact.dependencies import get_contact_service
-from app.main import app
+from app.main import _MeasureBeforeGZip, app
 
 ALLOWED_ORIGIN = "http://localhost:5173"
 
@@ -203,3 +203,254 @@ async def test_already_compressed_response_is_not_recompressed_and_keeps_vary():
     assert headers["content-encoding"] == "gzip"
     assert headers["vary"] == "Origin"
     assert b"".join(message.get("body", b"") for message in sent[1:]) == body
+
+
+def _http_scope(*, method="GET"):
+    return {
+        "type": "http",
+        "method": method,
+        "path": "/",
+        "query_string": b"",
+        "headers": [(b"accept-encoding", b"gzip")],
+        "scheme": "http",
+        "server": ("test", 80),
+    }
+
+
+async def _empty_receive():
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+def _registered_gzip():
+    gzip_item = next(item for item in app.user_middleware if issubclass(item.cls, GZipMiddleware))
+    return gzip_item.cls, gzip_item.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("more_body", [False, True])
+async def test_measure_before_gzip_forwards_single_large_body_without_copying(more_body):
+    body = b"x" * 4000
+    sent = []
+    originals = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        message = {"type": "http.response.body", "body": body, "more_body": more_body}
+        originals.append(message)
+        await send(message)
+        if more_body:
+            final = {"type": "http.response.body", "body": b"", "more_body": False}
+            originals.append(final)
+            await send(final)
+
+    await _MeasureBeforeGZip(inner, minimum_size=1000)(_http_scope(), _empty_receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[1] is originals[0]
+    assert sent[1]["body"] is body
+    if more_body:
+        assert len(sent) == 3
+        assert sent[2] is originals[1]
+    else:
+        assert len(sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_registered_gzip_with_large_streaming_chunk_and_final_empty_message():
+    body = b"streamed-chunk-" * 300
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/octet-stream")],
+            }
+        )
+        await send({"type": "http.response.body", "body": body, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    gzip_cls, gzip_kwargs = _registered_gzip()
+    await gzip_cls(inner, **gzip_kwargs)(_http_scope(), _empty_receive, send)
+
+    headers = {key.decode().lower(): value.decode() for key, value in sent[0]["headers"]}
+    assert headers["content-encoding"] == "gzip"
+    raw = b"".join(message.get("body", b"") for message in sent[1:])
+    assert gzip.decompress(raw) == body
+    assert sent[-1].get("more_body", False) is False
+
+
+@pytest.mark.asyncio
+async def test_measure_before_gzip_coalesces_small_chunks_into_one_body_message():
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ab", "more_body": True})
+        await send({"type": "http.response.body", "body": b"cd", "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    await _MeasureBeforeGZip(inner, minimum_size=1000)(_http_scope(), _empty_receive, send)
+
+    assert [message["type"] for message in sent] == [
+        "http.response.start",
+        "http.response.body",
+    ]
+    assert sent[1] == {"type": "http.response.body", "body": b"abcd", "more_body": False}
+
+
+@pytest.mark.asyncio
+async def test_measure_before_gzip_coalesces_until_threshold_then_passes_later_chunks():
+    chunks = [b"A" * 300, b"B" * 300, b"C" * 500, b"D" * 200]
+    sent = []
+    originals = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        for chunk in chunks:
+            message = {"type": "http.response.body", "body": chunk, "more_body": True}
+            originals.append(message)
+            await send(message)
+        final = {"type": "http.response.body", "body": b"", "more_body": False}
+        originals.append(final)
+        await send(final)
+
+    await _MeasureBeforeGZip(inner, minimum_size=1000)(_http_scope(), _empty_receive, send)
+
+    assert [message["type"] for message in sent] == [
+        "http.response.start",
+        "http.response.body",
+        "http.response.body",
+        "http.response.body",
+    ]
+    assert sent[1]["body"] == b"".join(chunks[:3])
+    assert sent[1]["more_body"] is True
+    assert sent[2] is originals[3]
+    assert sent[3] is originals[4]
+
+    gzip_sent = []
+
+    async def gzip_send(message):
+        gzip_sent.append(message)
+
+    async def gzip_inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        for chunk in chunks:
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    gzip_cls, gzip_kwargs = _registered_gzip()
+    await gzip_cls(gzip_inner, **gzip_kwargs)(_http_scope(), _empty_receive, gzip_send)
+
+    headers = {key.decode().lower(): value.decode() for key, value in gzip_sent[0]["headers"]}
+    assert headers["content-encoding"] == "gzip"
+    raw = b"".join(message.get("body", b"") for message in gzip_sent[1:])
+    assert gzip.decompress(raw) == b"".join(chunks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("size", "compressed"), [(999, False), (1000, True)])
+async def test_gzip_minimum_size_boundary_through_registered_middleware(size, compressed):
+    body = b"z" * size
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    gzip_cls, gzip_kwargs = _registered_gzip()
+    await gzip_cls(inner, **gzip_kwargs)(_http_scope(), _empty_receive, send)
+
+    headers = {key.decode().lower(): value.decode() for key, value in sent[0]["headers"]}
+    raw = b"".join(message.get("body", b"") for message in sent[1:])
+    if compressed:
+        assert headers["content-encoding"] == "gzip"
+        assert gzip.decompress(raw) == body
+    else:
+        assert "content-encoding" not in headers
+        assert raw == body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "status"),
+    [("GET", 204), ("GET", 304), ("HEAD", 200)],
+)
+async def test_gzip_leaves_empty_bodies_and_no_content_statuses_uncompressed(method, status):
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    gzip_cls, gzip_kwargs = _registered_gzip()
+    await gzip_cls(inner, **gzip_kwargs)(_http_scope(method=method), _empty_receive, send)
+
+    headers = {key.decode().lower(): value.decode() for key, value in sent[0]["headers"]}
+    assert sent[0]["status"] == status
+    assert "content-encoding" not in headers
+    assert b"".join(message.get("body", b"") for message in sent[1:]) == b""
+
+
+@pytest.mark.asyncio
+async def test_measure_before_gzip_forwards_body_without_start_unchanged():
+    body = b"x" * 4000
+    sent = []
+    original = {"type": "http.response.body", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send(original)
+
+    await _MeasureBeforeGZip(inner, minimum_size=1000)(_http_scope(), _empty_receive, send)
+
+    assert len(sent) == 1
+    assert sent[0] is original
+    assert sent[0]["body"] is body
+
+
+@pytest.mark.asyncio
+async def test_measure_before_gzip_releases_buffered_prefix_on_non_body_message():
+    sent = []
+    trailers = {
+        "type": "http.response.trailers",
+        "trailers": [(b"x-test", b"1")],
+        "more_trailers": False,
+    }
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ab", "more_body": True})
+        await send(trailers)
+        await send({"type": "http.response.body", "body": b"cd", "more_body": False})
+
+    await _MeasureBeforeGZip(inner, minimum_size=1000)(_http_scope(), _empty_receive, send)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[1] is trailers
+    assert sent[2]["body"] == b"cd"
+    assert all(message.get("body") != b"ab" for message in sent[1:])

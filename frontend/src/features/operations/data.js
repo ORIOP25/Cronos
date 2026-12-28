@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { useOrganization, useAuth } from '@clerk/react'
 
 const DYNAMIC_OPTS = {
@@ -26,6 +26,7 @@ export const useOccurrences = ({ classId, dateFrom, dateTo, status, enabled = tr
     },
     enabled: Boolean(orgId) && enabled,
     ...DYNAMIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -60,6 +61,7 @@ export const useSubstituteRecommendations = ({ occurrenceId } = {}) => {
     },
     enabled: Boolean(orgId) && Boolean(occurrenceId),
     ...DYNAMIC_OPTS,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 
@@ -258,6 +260,7 @@ export const useTeacherProgress = ({ enabled = true } = {}) => {
     },
     enabled: Boolean(orgId) && enabled,
     ...DYNAMIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -346,6 +349,7 @@ export const useTeacherAvailability = ({ teacherId, onDate, buildingId, enabled 
     ),
     enabled: Boolean(orgId) && Boolean(teacherId) && enabled,
     ...DYNAMIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -442,5 +446,6 @@ export const useSubstituteDiagnostics = ({ occurrenceId } = {}) => {
     ),
     enabled: Boolean(orgId) && Boolean(occurrenceId),
     ...DYNAMIC_OPTS,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }

@@ -1,7 +1,7 @@
 import { useOrganization } from '@clerk/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../../apiClient'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { invalidatePreparationQueries } from '../readiness/data'
 
 const RESOURCES = {
@@ -349,5 +349,6 @@ export function useAvailabilityHeatmap() {
     enabled: Boolean(orgId),
     queryFn: () => apiClient.get('/analytics/availability-heatmap'),
     ...SEMI_STATIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }

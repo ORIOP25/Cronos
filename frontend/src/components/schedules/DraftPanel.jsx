@@ -4,9 +4,11 @@ import CIcon from '@coreui/icons-react'
 import { cilBan, cilCheckCircle, cilList, cilWarning } from '@coreui/icons'
 import { useScheduleDiff } from '../../features/scheduling/data'
 import { SCHEDULE_PRIORITY_CRITERIA } from '../../features/schoolConfig/schedulePriorities'
+import { useShowMore } from '../../hooks/useShowMore'
 import { formatDate, formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
 import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
+import ProgressiveDetails from '../ProgressiveDetails'
 
 // The finish date is a measure of the proposal, not a school criterion, so it is listed here only.
 const FINISH_DATE_ROW = { key: 'finish_early', title: 'Data da última aula' }
@@ -268,6 +270,8 @@ const PartialProposalSummary = ({
 }) => {
   const classTimeGroups = useMemo(() => groupClassTimeCauses(unplacedModules), [unplacedModules])
   const otherCauses = useMemo(() => groupOtherCauses(unplacedModules), [unplacedModules])
+  const classTimeMore = useShowMore(classTimeGroups.length)
+  const otherCausesMore = useShowMore(otherCauses.length)
   const affectedClassCount = incompleteClassIds.length > 0
     ? incompleteClassIds.length
     : new Set(unplacedModules.map((item) => toPositiveClassId(item.class_id)).filter(Boolean)).size
@@ -285,7 +289,7 @@ const PartialProposalSummary = ({
         .
       </div>
       <div className="d-flex flex-column gap-2">
-        {classTimeGroups.map((group) => {
+        {classTimeGroups.slice(0, classTimeMore.visibleCount).map((group) => {
           const extraDays = Number(extraSchoolDaysByClass[String(group.classId)] ?? 0)
           const extraDaysText = extraDays > 0
             ? ` (cerca de ${extraDays} ${extraDays === 1 ? 'dia letivo extra' : 'dias letivos extra'})`
@@ -324,7 +328,20 @@ const PartialProposalSummary = ({
             </div>
           )
         })}
-        {otherCauses.map((group) => {
+        {classTimeMore.hasMore && (
+          <CButton
+            type="button"
+            color="secondary"
+            variant="outline"
+            size="sm"
+            className="align-self-start"
+            aria-label="Mostrar mais turmas com horas por colocar"
+            onClick={classTimeMore.showMore}
+          >
+            Mostrar mais
+          </CButton>
+        )}
+        {otherCauses.slice(0, otherCausesMore.visibleCount).map((group) => {
           const { text, showModuleSubtext } = otherCauseLine(group)
           const moduleText = showModuleSubtext ? formatModuleList([group.item]) : ''
           return (
@@ -338,6 +355,19 @@ const PartialProposalSummary = ({
             </div>
           )
         })}
+        {otherCausesMore.hasMore && (
+          <CButton
+            type="button"
+            color="secondary"
+            variant="outline"
+            size="sm"
+            className="align-self-start"
+            aria-label="Mostrar mais causas"
+            onClick={otherCausesMore.showMore}
+          >
+            Mostrar mais
+          </CButton>
+        )}
       </div>
       {allowAuthorize && onAuthorizeClasses && unauthorizedClassIds.length >= 2 && (
         <div className="mt-3">
@@ -423,19 +453,102 @@ function shortfallText({ sentence, missing_minutes: minutes }) {
   return `${sentence}${stop} ${minutes === 60 ? 'Falta' : 'Faltam'} ${exceptionHours(minutes)}.`
 }
 
+// Only mounted while the panel is open, so closing it releases the diff query.
+function DraftDiff({ proposalId }) {
+  const { data: diff, isLoading } = useScheduleDiff(proposalId, true)
+  const isFirstGeneration = diff?.is_first_generation === true
+  const summaries = useMemo(() => changeSummary(diff), [diff])
+  const rows = useMemo(() => lessonChanges(diff), [diff])
+  const changesMore = useShowMore(rows.length)
+
+  return (
+    <div className="mt-3">
+      {isLoading ? <CSpinner size="sm" /> : (
+        <>
+          <div className="d-flex flex-wrap gap-2 mb-2">
+            {isFirstGeneration && (
+              <CBadge color="light" textColor="dark">
+                Primeiro horário completo
+              </CBadge>
+            )}
+            {summaries.map(summary => (
+              <CBadge color="light" textColor="dark" key={summary}>{summary}</CBadge>
+            ))}
+            {Number(diff?.counts?.modular_updates || 0) > 0 && (
+              <CBadge color="light" textColor="dark">
+                Previsão modular atualizada: {diff.counts.modular_updates}
+              </CBadge>
+            )}
+          </div>
+          <div className="d-flex flex-column gap-2">
+            {rows.slice(0, changesMore.visibleCount).map(row => (
+              <div key={row.key} className="small border-top pt-2">
+                <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
+                {' · '}{row.name}
+                {row.before?.date && row.after?.date && row.before.date !== row.after.date
+                  ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
+                  : null}
+                {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
+                  <CBadge color="info" className="ms-1">Conjunta</CBadge>
+                )}
+              </div>
+            ))}
+            {(diff?.modular || []).slice(0, 20).map(row => (
+              <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
+                <strong>Previsão modular</strong>
+                {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
+              </div>
+            ))}
+          </div>
+          {changesMore.hasMore && (
+            <CButton
+              type="button"
+              color="secondary"
+              variant="outline"
+              size="sm"
+              className="mt-3"
+              aria-label="Mostrar mais alterações"
+              onClick={changesMore.showMore}
+            >
+              Mostrar mais
+            </CButton>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 // A school year can bring hundreds of rows: closed by default and scrollable when open.
-function ProposalList({ testId, title, rows, note }) {
+function ProposalList({ testId, title, rows, note, moreLabel }) {
+  const { visibleCount, hasMore, showMore } = useShowMore(rows.length)
   if (rows.length === 0) return null
   return (
-    <details className="context-details mb-3" data-testid={testId}>
-      <summary>{title} ({rows.length})</summary>
+    <ProgressiveDetails
+      className="context-details mb-3"
+      data-testid={testId}
+      summary={`${title} (${rows.length})`}
+    >
       {note && <p className="small text-body-secondary mb-1">{note}</p>}
       <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
         <ul className="small mb-0">
-          {rows.map((row, index) => <li key={index}>{row}</li>)}
+          {rows.slice(0, visibleCount).map((row, index) => <li key={index}>{row}</li>)}
         </ul>
       </div>
-    </details>
+      {hasMore && (
+        <CButton
+          type="button"
+          color="secondary"
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          aria-label={moreLabel}
+          onClick={showMore}
+        >
+          Mostrar mais
+        </CButton>
+      )}
+    </ProgressiveDetails>
   )
 }
 
@@ -457,15 +570,12 @@ const DraftPanel = ({
 }) => {
   const [showDiff, setShowDiff] = useState(false)
   const proposalId = draft.proposal_id
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, showDiff)
   const metrics = draft.metrics || {}
   const prioritySummary = metrics.priority_summary
   const quality = draft.quality_summary || {}
   const certifiedStages = Number(quality.certified_stages ?? 0)
   const totalStages = Number(quality.total_stages ?? 0)
   const isWorking = isApproving || isRejecting
-  const isFirstGeneration = diff?.is_first_generation === true
-  const summaries = useMemo(() => changeSummary(diff), [diff])
   const stale = draft.is_stale || draft.status === 'STALE'
   const canApprove = allowApprove && draft.can_approve && !stale
   const unplacedTotalMinutes = Number(draft.unplaced_total_minutes ?? 0)
@@ -554,37 +664,47 @@ const DraftPanel = ({
 
           {!stale && (
             <>
-              <ProposalList testId="proposal-exceptions" title="Exceções" rows={exceptionRows} />
-              <ProposalList testId="proposal-rule-shortfalls" title="Regras não cumpridas" rows={shortfallRows} note="O horário é válido na mesma." />
+              <ProposalList
+                testId="proposal-exceptions"
+                title="Exceções"
+                rows={exceptionRows}
+                moreLabel="Mostrar mais exceções"
+              />
+              <ProposalList
+                testId="proposal-rule-shortfalls"
+                title="Regras não cumpridas"
+                rows={shortfallRows}
+                note="O horário é válido na mesma."
+                moreLabel="Mostrar mais regras não cumpridas"
+              />
             </>
           )}
 
           {prioritySummary?.proposal && (
-            <details className="context-details mb-3">
-              <summary>Análise das prioridades</summary>
-            <div className="table-responsive mb-3" data-testid="priority-summary">
-              <table className="table table-sm align-middle" aria-label="Resumo das prioridades do horário">
-                <thead>
-                  <tr>
-                    <th scope="col">Critério</th>
-                    {prioritySummary.published && <th scope="col">Horário publicado</th>}
-                    <th scope="col">Proposta</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {PRIORITY_SUMMARY_ROWS.map(({ key, title }) => (
-                    <tr key={key}>
-                      <th scope="row">{title}</th>
-                      {prioritySummary.published && (
-                        <td>{formatPriorityMeasure(key, prioritySummary.published[key])}</td>
-                      )}
-                      <td>{formatPriorityMeasure(key, prioritySummary.proposal[key])}</td>
+            <ProgressiveDetails className="context-details mb-3" summary="Análise das prioridades">
+              <div className="table-responsive mb-3" data-testid="priority-summary">
+                <table className="table table-sm align-middle" aria-label="Resumo das prioridades do horário">
+                  <thead>
+                    <tr>
+                      <th scope="col">Critério</th>
+                      {prioritySummary.published && <th scope="col">Horário publicado</th>}
+                      <th scope="col">Proposta</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            </details>
+                  </thead>
+                  <tbody>
+                    {PRIORITY_SUMMARY_ROWS.map(({ key, title }) => (
+                      <tr key={key}>
+                        <th scope="row">{title}</th>
+                        {prioritySummary.published && (
+                          <td>{formatPriorityMeasure(key, prioritySummary.published[key])}</td>
+                        )}
+                        <td>{formatPriorityMeasure(key, prioritySummary.proposal[key])}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </ProgressiveDetails>
           )}
 
           {metrics.priorities_followed === false && (
@@ -627,49 +747,7 @@ const DraftPanel = ({
             {showDiff ? 'Ocultar alterações' : 'Ver alterações'}
           </CButton>
 
-          {showDiff && (
-            <div className="mt-3">
-              {isLoading ? <CSpinner size="sm" /> : (
-                <>
-                  <div className="d-flex flex-wrap gap-2 mb-2">
-                    {isFirstGeneration && (
-                      <CBadge color="light" textColor="dark">
-                        Primeiro horário completo
-                      </CBadge>
-                    )}
-                    {summaries.map(summary => (
-                      <CBadge color="light" textColor="dark" key={summary}>{summary}</CBadge>
-                    ))}
-                    {Number(diff?.counts?.modular_updates || 0) > 0 && (
-                      <CBadge color="light" textColor="dark">
-                        Previsão modular atualizada: {diff.counts.modular_updates}
-                      </CBadge>
-                    )}
-                  </div>
-                  <div className="d-flex flex-column gap-2">
-                    {lessonChanges(diff).map(row => (
-                      <div key={row.key} className="small border-top pt-2">
-                        <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
-                        {' · '}{row.name}
-                        {row.before?.date && row.after?.date && row.before.date !== row.after.date
-                          ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
-                          : null}
-                        {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
-                          <CBadge color="info" className="ms-1">Conjunta</CBadge>
-                        )}
-                      </div>
-                    ))}
-                    {(diff?.modular || []).slice(0, 20).map(row => (
-                      <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
-                        <strong>Previsão modular</strong>
-                        {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          {showDiff && <DraftDiff proposalId={proposalId} />}
         </div>
 
         <div className="d-flex gap-2 ms-auto">

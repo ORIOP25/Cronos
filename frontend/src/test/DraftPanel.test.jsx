@@ -54,7 +54,8 @@ describe('DraftPanel', () => {
     render(<DraftPanel draft={{ ...proposal, metrics: { ...proposal.metrics, excess_days: 2, priorities_followed: false, priority_summary: { proposal: { teacher_gaps: 60 } } } }} onApprove={vi.fn()} onReject={vi.fn()} />)
     const summary = screen.getByText('Análise das prioridades')
     expect(summary.closest('details')).not.toHaveAttribute('open')
-    expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário' })).not.toBeVisible()
+    expect(screen.queryByTestId('priority-summary')).not.toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'Resumo das prioridades do horário' })).not.toBeInTheDocument()
     expect(screen.getByTestId('priority-fallback-warning')).toBeVisible()
     expect(screen.getByTestId('deadline-excess-warning')).toBeVisible()
     expect(screen.getByTestId('quality-certification')).toBeVisible()
@@ -64,6 +65,8 @@ describe('DraftPanel', () => {
     expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário' })).toBeVisible()
     fireEvent.click(summary)
     expect(summary.closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByTestId('priority-summary')).not.toBeVisible()
+    expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário', hidden: true })).not.toBeVisible()
   })
 
   it('shows the warning about past lessons without credit once, with the count', () => {
@@ -95,7 +98,7 @@ describe('DraftPanel', () => {
     expect(screen.getByText('Proposta pendente')).toBeInTheDocument()
     expect(screen.getByText('Atualização do horário')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
-    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, false)
+    expect(useScheduleDiff).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Aprovar' }))
     expect(onApprove).toHaveBeenCalledWith(42)
@@ -111,6 +114,8 @@ describe('DraftPanel', () => {
         isRejecting={false}
       />
     )
+
+    expect(useScheduleDiff).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
 
@@ -193,6 +198,41 @@ describe('DraftPanel', () => {
     expect(screen.getByText('Aulas de grupo: 2')).toBeInTheDocument()
     expect(screen.getByText('Movido').parentElement).toHaveTextContent('Movido · Aula de grupo Alemão · 2025-09-23 → 2025-09-24')
     expect(screen.getByText('Removido').parentElement).toHaveTextContent('Removido · Aula de grupo')
+  })
+
+  it('caps the lesson changes at 50 with Mostrar mais and reveals the rest', () => {
+    const physical = Array.from({ length: 55 }, (_, index) => ({
+      change_type: 'ADDED',
+      lesson_id: index + 1,
+      class_id: 7 + index,
+      subject_id: 9 + index,
+      before: null,
+      after: { date: '2025-09-23' },
+    }))
+    useScheduleDiff.mockImplementation(() => ({
+      data: {
+        ...diff,
+        physical,
+        counts: { added: 55, moved: 0, removed: 0, room_changed: 0, modular_updates: 0 },
+      },
+      isLoading: false,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    expect(screen.getByText('Adicionado: 55')).toBeInTheDocument()
+    expect(screen.getAllByText('Adicionado')).toHaveLength(50)
+    expect(screen.getByText(/Turma 56 · Disciplina 58/)).toBeInTheDocument()
+    expect(screen.queryByText(/Turma 57 · Disciplina 59/)).not.toBeInTheDocument()
+
+    const more = screen.getByRole('button', { name: 'Mostrar mais alterações' })
+    expect(more).toHaveTextContent('Mostrar mais')
+    fireEvent.click(more)
+
+    expect(screen.getAllByText('Adicionado')).toHaveLength(55)
+    expect(screen.getByText(/Turma 61 · Disciplina 63/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
   })
 
   it('marks a joint lesson in the proposal diff', () => {

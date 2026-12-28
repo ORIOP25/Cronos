@@ -19,6 +19,7 @@ import CIcon from '@coreui/icons-react'
 import { cilChartLine, cilChevronBottom, cilChevronTop, cilPeople } from '@coreui/icons'
 import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
+import ProgressiveDetails from '../components/ProgressiveDetails'
 import StatePanel from '../components/StatePanel'
 import { DeadlineAuthorizationsList } from '../components/schedules/DraftPanel'
 import { useProgression } from '../features/progression/data'
@@ -253,16 +254,21 @@ function ClassCards({ classes, isAuthorizing, onAuthorize }) {
   return (
     <div className="compact-list">
       {classes.map((classItem) => (
-        <details key={classItem.class_id} className="compact-disclosure">
-          <summary>
-            <div>
-              <div className="fw-semibold">{classItem.class_name}</div>
-              <div className="small text-muted">
-                {paceText(classItem.required_weekly_hours, classItem.no_school_days)}
+        <ProgressiveDetails
+          key={classItem.class_id}
+          className="compact-disclosure"
+          summary={(
+            <>
+              <div>
+                <div className="fw-semibold">{classItem.class_name}</div>
+                <div className="small text-muted">
+                  {paceText(classItem.required_weekly_hours, classItem.no_school_days)}
+                </div>
               </div>
-            </div>
-            <RiskBadge status={classItem.risk_status} />
-          </summary>
+              <RiskBadge status={classItem.risk_status} />
+            </>
+          )}
+        >
           <div className="compact-disclosure__body">
             <CauseList causes={classItem.risk_causes} />
             <div className="small mt-2">
@@ -283,7 +289,7 @@ function ClassCards({ classes, isAuthorizing, onAuthorize }) {
               detailId={`progression-class-detail-mobile-${classItem.class_id}`}
             />
           </div>
-        </details>
+        </ProgressiveDetails>
       ))}
     </div>
   )

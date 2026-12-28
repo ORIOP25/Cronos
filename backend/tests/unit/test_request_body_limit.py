@@ -268,3 +268,92 @@ def test_availability_proposal_routes_allow_eight_mib():
 
     assert limits[("POST", "/api/v1/imports/availability-proposals/validate")] == eight_mib
     assert limits[("POST", "/api/v1/imports/availability-proposals/commit")] == eight_mib
+
+
+class ReleasingBodyProbe:
+    def __init__(self, messages):
+        self.messages = messages
+        self.snapshots = []
+        self.received = []
+
+    async def __call__(self, scope, receive, send):
+        for _ in range(2):
+            message = await receive()
+            self.received.append(message)
+            self.snapshots.append(list(self.messages))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+
+@pytest.mark.asyncio
+async def test_consumed_slots_release_body_bytes_while_list_length_stays(monkeypatch):
+    class NoPopList(list):
+        def pop(self, *args, **kwargs):
+            raise AssertionError("The buffered body must not be shifted with pop(0).")
+
+        def __delitem__(self, key):
+            raise AssertionError("The buffered body must not be deleted.")
+
+    first = {"type": "http.request", "body": b"ab", "more_body": True}
+    second = {"type": "http.request", "body": b"cd", "more_body": False}
+    messages = NoPopList([first, second])
+    probe = ReleasingBodyProbe(messages)
+    middleware = RequestBodyLimitMiddleware(probe, default_max_bytes=100)
+    placeholder = {"type": "http.request", "body": b"", "more_body": False}
+
+    async def fake_read_body(_receive, _max_bytes):
+        return BodyReadResult(messages)
+
+    monkeypatch.setattr(middleware, "_read_body", fake_read_body)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/api/data", "headers": []}, receive, send
+    )
+
+    first_snapshot, second_snapshot = probe.snapshots
+    assert first_snapshot[0] == placeholder
+    assert first_snapshot[0] is not first
+    assert first_snapshot[1] is second
+    assert second_snapshot[0] == placeholder
+    assert second_snapshot[1] == placeholder
+    assert second_snapshot[1] is not second
+    assert len(messages) == 2
+    assert messages == [placeholder, placeholder]
+    assert probe.received[0] is first
+    assert probe.received[0]["body"] == b"ab"
+    assert probe.received[0]["more_body"] is True
+    assert probe.received[1] is second
+    assert probe.received[1]["body"] == b"cd"
+    assert probe.received[1]["more_body"] is False
+
+
+@pytest.mark.asyncio
+async def test_disconnect_skips_downstream_and_sends_no_response():
+    calls = 0
+
+    async def downstream(scope, receive, send):
+        nonlocal calls
+        calls += 1
+
+    middleware = RequestBodyLimitMiddleware(downstream, default_max_bytes=100)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/api/data", "headers": []}, receive, send
+    )
+
+    assert calls == 0
+    assert sent == []
