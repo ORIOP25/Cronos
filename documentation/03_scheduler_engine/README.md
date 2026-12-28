@@ -84,7 +84,7 @@ New debt reservations use editable future lessons after the stability window. A 
 Previously approved recovery reservations entering that window remain attached to their frozen lessons.
 Planning a recovery never settles debt; actual execution does.
 Future logged history reserves its class, teacher and room intervals during search and independent validation.
-A generation puts no other lesson of a teacher on a future day where that teacher has a recorded absence: the free hours of that day are closed. The lessons that the teacher still gives that day keep their hours, and the absence stays with the teacher who missed the lesson when the subject changes teacher. Edits by hand do not have this limit.
+A generation puts no other lesson of a teacher on a future day where that teacher has a recorded absence: the free hours of that day are closed. The lessons that the teacher still gives that day, and those that a day swap brings, keep their hours. The absence stays with the teacher who missed the lesson when the subject changes teacher. Edits by hand do not have this limit.
 History remains outside planned credit. Approval cannot add a lesson over those reserved intervals.
 Snapshots exclude recovery reservations for closed debt claims. Recording an execution or annulling debt reduces or deletes the active version's reservations above the open debt (`release_excess_reservations`); superseded versions retain their original reservation history.
 

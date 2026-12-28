@@ -2747,7 +2747,7 @@ async def _load_baseline(
                     start, end = local_interval(lesson.period)
                     taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, taught, day, lesson.period.duration_minutes))
-            elif only is None:
+            else:
                 absent_id = recorded[lesson.lesson_id] or teacher_id
                 absent_days.add((absent_id, lesson.period.school_date))
             if lesson.period.end_utc <= now_utc:
@@ -2761,17 +2761,6 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
-        history_unavailable += _hours_of_absent_days(
-            {row for row in absent_days if row[1] >= today},
-            (
-                *(
-                    (row.teacher_id or assignments[row.assignment_id].teacher_id, row.period)
-                    for row in baseline
-                ),
-                *((row.teacher_id, row.period) for row in published_groups),
-            ),
-            calendar,
-        )
         shared_room_ids = shared_among(baseline)
         history_unavailable = _without_shared_rooms(history_unavailable, shared_room_ids)
         unavailable = (
@@ -2851,6 +2840,24 @@ async def _load_baseline(
                 now_utc=now_utc,
                 protected_dates=protected_dates,
             )
+            # After the swaps: the direction may bring lessons to a day with an absence.
+            history_unavailable = [
+                *history_unavailable,
+                *_hours_of_absent_days(
+                    {row for row in absent_days if row[1] >= today},
+                    (
+                        *(
+                            (
+                                row.teacher_id or assignments[row.assignment_id].teacher_id,
+                                row.period,
+                            )
+                            for row in baseline
+                        ),
+                        *((row.teacher_id, row.period) for row in published_groups),
+                    ),
+                    calendar,
+                ),
+            ]
         else:
             # A lesson of a module that changed since waits for the next generation.
             baseline = tuple(
