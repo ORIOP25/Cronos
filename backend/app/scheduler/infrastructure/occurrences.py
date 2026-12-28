@@ -272,7 +272,16 @@ async def _log_rows(
         )
     )
     if occurrence_id is not None:
-        query = query.where(SchedulerLessonLogV1.id == occurrence_id)
+        # The lesson by its own key: right after an approval the planner knows nothing of the
+        # new lessons, and without this it reads the whole year for one row.
+        its_lesson = select(SchedulerLessonLogV1.lesson_id).where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.id == occurrence_id,
+        )
+        query = query.where(
+            SchedulerLessonLogV1.id == occurrence_id,
+            SchedulerLessonV1.id == its_lesson.scalar_subquery(),
+        )
     if class_id is not None:
         query = query.where(CurricularAssignment.class_id == class_id)
     if date_from is not None:
