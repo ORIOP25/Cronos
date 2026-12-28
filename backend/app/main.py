@@ -359,11 +359,11 @@ class _MeasureBeforeGZip:
             return
 
         start = None
-        buffered = bytearray()
+        buffered = None
         released = False
 
         async def send_measured(message):
-            nonlocal start, released
+            nonlocal start, buffered, released
             if released:
                 await send(message)
                 return
@@ -371,30 +371,44 @@ class _MeasureBeforeGZip:
                 start = message
                 return
             if message["type"] != "http.response.body":
+                buffered = None
                 if start is not None:
                     await send(start)
                 released = True
                 await send(message)
                 return
-            buffered.extend(message.get("body", b""))
+            body = message.get("body", b"")
             more_body = message.get("more_body", False)
+            if buffered is None:
+                if more_body and len(body) < self.minimum_size:
+                    buffered = bytearray(body)
+                    return
+                if start is None:
+                    await send(message)
+                    return
+                released = True
+                await send(start)
+                await send(message)
+                return
+            buffered.extend(body)
             # ponytail: no streaming endpoint exists; buffer only up to minimum_size.
             if more_body and len(buffered) < self.minimum_size:
                 return
             if start is None:
+                buffered = None
                 await send(message)
                 return
+            out = {
+                "type": "http.response.body",
+                "body": bytes(buffered),
+                "more_body": more_body,
+            }
+            buffered = None
             released = True
             await send(start)
             # The final small body is sent as one non-streaming message so
             # GZipMiddleware can measure it and leave it uncompressed.
-            await send(
-                {
-                    "type": "http.response.body",
-                    "body": bytes(buffered),
-                    "more_body": more_body,
-                }
-            )
+            await send(out)
 
         await self.app(scope, receive, send_measured)
 
