@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     courses,
     dashboard,
     foundation,
+    free_rooms,
     health,
     imports,
     joint_lesson_groups,
@@ -42,6 +43,9 @@ api_router.include_router(contact.router, prefix="/contact", tags=["Contacto"])
 api_router.include_router(client_errors.router, prefix="/client-errors", tags=["Client errors"])
 api_router.include_router(
     public_timetable.router, prefix="/public/timetables", tags=["Horário público"]
+)
+api_router.include_router(
+    free_rooms.router, prefix="/public/free-rooms", tags=["Salas livres"]
 )
 
 # --- Registar Rotas ---

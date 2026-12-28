@@ -297,49 +297,107 @@ async def update_schedule_priorities(
     return schemas.SchedulePrioritiesRead(levels=after, defaults=dict(SCHOOL_DEFAULT_LEVELS))
 
 
-def _public_timetable_read(
-    settings: models.OrganizationSettings,
+PUBLIC_TIMETABLE_COLUMNS = ("public_timetable_enabled", "public_timetable_token")
+FREE_ROOMS_COLUMNS = ("free_rooms_enabled", "free_rooms_token")
+
+
+def _link_settings_read(
+    settings: models.OrganizationSettings, enabled_column: str, token_column: str
 ) -> schemas.PublicTimetableSettingsRead:
     return schemas.PublicTimetableSettingsRead(
-        enabled=settings.public_timetable_enabled, token=settings.public_timetable_token
+        enabled=getattr(settings, enabled_column), token=getattr(settings, token_column)
     )
 
 
-async def get_public_timetable(
-    db: AsyncSession, organization_id: int
+async def _read_link_settings(
+    db: AsyncSession, organization_id: int, enabled_column: str, token_column: str
 ) -> schemas.PublicTimetableSettingsRead | None:
     settings = await get_settings(db, organization_id)
-    return None if settings is None else _public_timetable_read(settings)
+    return (
+        None
+        if settings is None
+        else _link_settings_read(settings, enabled_column, token_column)
+    )
 
 
-async def set_public_timetable_enabled(
-    db: AsyncSession, organization_id: int, enabled: bool
+async def _change_link_settings(
+    db: AsyncSession,
+    organization_id: int,
+    enabled_column: str,
+    token_column: str,
+    *,
+    enabled: bool | None = None,
+    regenerate: bool = False,
 ) -> schemas.PublicTimetableSettingsRead | None:
-    """Turn the public link on or off. The first time it is turned on it gets a token.
+    """Turn a public link on or off, or replace its token.
 
     The switch is not scheduler state, so it records no scheduler change.
     """
     settings = await get_settings(db, organization_id, for_update=True)
     if settings is None:
         return None
-    settings.public_timetable_enabled = enabled
-    if enabled and settings.public_timetable_token is None:
-        settings.public_timetable_token = secrets.token_urlsafe(PUBLIC_TIMETABLE_TOKEN_BYTES)
+    if enabled is not None:
+        setattr(settings, enabled_column, enabled)
+    if regenerate or (enabled and getattr(settings, token_column) is None):
+        setattr(settings, token_column, secrets.token_urlsafe(PUBLIC_TIMETABLE_TOKEN_BYTES))
     await db.flush()
-    logger.info("public_timetable_switched", organization_id=organization_id, enabled=enabled)
-    return _public_timetable_read(settings)
+    return _link_settings_read(settings, enabled_column, token_column)
+
+
+async def get_public_timetable(
+    db: AsyncSession, organization_id: int
+) -> schemas.PublicTimetableSettingsRead | None:
+    return await _read_link_settings(db, organization_id, *PUBLIC_TIMETABLE_COLUMNS)
+
+
+async def set_public_timetable_enabled(
+    db: AsyncSession, organization_id: int, enabled: bool
+) -> schemas.PublicTimetableSettingsRead | None:
+    result = await _change_link_settings(
+        db, organization_id, *PUBLIC_TIMETABLE_COLUMNS, enabled=enabled
+    )
+    if result is not None:
+        logger.info("public_timetable_switched", organization_id=organization_id, enabled=enabled)
+    return result
 
 
 async def regenerate_public_timetable_token(
     db: AsyncSession, organization_id: int
 ) -> schemas.PublicTimetableSettingsRead | None:
-    settings = await get_settings(db, organization_id, for_update=True)
-    if settings is None:
-        return None
-    settings.public_timetable_token = secrets.token_urlsafe(PUBLIC_TIMETABLE_TOKEN_BYTES)
-    await db.flush()
-    logger.info("public_timetable_token_regenerated", organization_id=organization_id)
-    return _public_timetable_read(settings)
+    result = await _change_link_settings(
+        db, organization_id, *PUBLIC_TIMETABLE_COLUMNS, regenerate=True
+    )
+    if result is not None:
+        logger.info("public_timetable_token_regenerated", organization_id=organization_id)
+    return result
+
+
+async def get_free_rooms(
+    db: AsyncSession, organization_id: int
+) -> schemas.PublicTimetableSettingsRead | None:
+    return await _read_link_settings(db, organization_id, *FREE_ROOMS_COLUMNS)
+
+
+async def set_free_rooms_enabled(
+    db: AsyncSession, organization_id: int, enabled: bool
+) -> schemas.PublicTimetableSettingsRead | None:
+    result = await _change_link_settings(
+        db, organization_id, *FREE_ROOMS_COLUMNS, enabled=enabled
+    )
+    if result is not None:
+        logger.info("free_rooms_switched", organization_id=organization_id, enabled=enabled)
+    return result
+
+
+async def regenerate_free_rooms_token(
+    db: AsyncSession, organization_id: int
+) -> schemas.PublicTimetableSettingsRead | None:
+    result = await _change_link_settings(
+        db, organization_id, *FREE_ROOMS_COLUMNS, regenerate=True
+    )
+    if result is not None:
+        logger.info("free_rooms_token_regenerated", organization_id=organization_id)
+    return result
 
 
 async def _apply_lesson_switches(

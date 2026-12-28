@@ -62,6 +62,8 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     },
     "public_timetable_unavailable": {"message": "Este link não está disponível."},
     "public_class_not_found": {"message": "Esta turma não existe neste horário."},
+    "free_rooms_unavailable": {"message": "Este link não está disponível."},
+    "free_rooms_day_outside": {"message": "Escolha um dia de hoje a 14 dias."},
     "bad_request": {"message": "Não foi possível processar o pedido."},
     "course_has_classes": {"message": "Apague primeiro as turmas deste curso."},
     "grid_regeneration_blocked": {
