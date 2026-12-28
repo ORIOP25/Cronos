@@ -173,27 +173,25 @@ async def test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logg
 
     assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == [2]
 
-    # Hours set by hand stand for the lesson only when they reach it without the plan.
+    # Hours that the direction sets by hand after the lesson do stand for it.
     await db_session.execute(
         update(models.OrganizationSettings)
         .where(models.OrganizationSettings.organization_id == seed.organization.id)
         .values(lesson_logs_enabled=True)
     )
-    for hours, counted in ((0.5, [2]), (1, [])):
-        await adjust_class_progress(
-            db_session,
-            seed.organization.id,
-            seed.class_.id,
-            [schemas.ClassProgressUpdate(module_id=module.id, hours_completed=hours)],
-            membership_id=seed.membership.id,
-            now_utc=now,
-        )
-        await db_session.commit()
-        assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == counted
+    await adjust_class_progress(
+        db_session,
+        seed.organization.id,
+        seed.class_.id,
+        [schemas.ClassProgressUpdate(module_id=module.id, hours_completed=1)],
+        membership_id=seed.membership.id,
+        now_utc=now,
+    )
+    await db_session.commit()
+    assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == []
 
 
-@pytest.mark.parametrize("minutes_by_hand", [None, 10])
-async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session, minutes_by_hand):
+async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session):
     seed, version = await _school(db_session, prefix="log_gap", logs_enabled=True)
     seed.year.preferred_end_date = seed.year.hard_end_date
     lessons = []
@@ -213,20 +211,6 @@ async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session
             .values(offset_minutes=60 * index)
         )
         lessons.append(row)
-    if minutes_by_hand:
-        # The logs that come after the adjustment do not make it larger.
-        await adjust_class_progress(
-            db_session,
-            seed.organization.id,
-            seed.class_.id,
-            [
-                schemas.ClassProgressUpdate(
-                    module_id=seed.module.id, hours_completed=minutes_by_hand / 60
-                )
-            ],
-            membership_id=seed.membership.id,
-            now_utc=lessons[0].ends_at,
-        )
     for row in lessons[1:]:
         await record_lesson_log(
             db_session,

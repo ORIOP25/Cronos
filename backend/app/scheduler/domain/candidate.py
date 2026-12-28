@@ -261,32 +261,30 @@ def _validate_protected_chronology(
                 frontier = _advance_frontier(modules, cursor, frontier)
 
 
-@dataclass(frozen=True)
-class HandCount:
-    """The minutes of a module when a person last set them by hand, and that moment."""
-
-    minutes: int
-    adjusted_at: datetime
-
-
 def split_consumed_lessons(
-    lessons: Sequence[ScheduledLesson], hand_counts: Mapping[int, Mapping[int, HandCount]]
+    lessons: Sequence[ScheduledLesson],
+    executed: Mapping[int, Mapping[int, int]],
+    adjusted_at: Mapping[int, Mapping[int, datetime]],
 ) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
-    """Split past unlogged lessons into ``(consumed, active)``.
+    """Split past unlogged lessons into ``(consumed, active)`` against executed minutes.
 
-    Only hours set by hand (by unit and module) can stand for a lesson that nobody
-    logged, and only for a lesson before the adjustment. Every other minute belongs to
-    another lesson: to one with a log, or to a substitution that is planned. A partially
-    covered lesson stays active so uncredited overflow and reprojection handle it.
+    Only hours that a person set by hand after the lesson (``adjusted_at``, by unit and
+    module) can stand for it. The other minutes belong to another lesson: to one with a
+    log, or to a substitution that is planned. A partially covered lesson stays active
+    so uncredited overflow and reprojection handle it cleanly.
+
+    ponytail: before an adjustment of its module, any executed minute covers a lesson.
+    Slices do not say which minutes came by hand.
     """
     consumed: list[ScheduledLesson] = []
     active: list[ScheduledLesson] = []
     for lesson in lessons:
-        counts = hand_counts.get(lesson.assignment_id, {})
+        done = executed.get(lesson.assignment_id, {})
+        moments = adjusted_at.get(lesson.assignment_id, {})
         covered = all(
-            (count := counts.get(slice_.module_id)) is not None
-            and lesson.period.start_utc <= count.adjusted_at
-            and slice_.offset_minutes + slice_.credit_minutes <= count.minutes
+            (moment := moments.get(slice_.module_id)) is not None
+            and lesson.period.start_utc <= moment
+            and slice_.offset_minutes + slice_.credit_minutes <= done.get(slice_.module_id, 0)
             for slice_ in lesson.slices
         )
         (consumed if covered else active).append(lesson)

@@ -689,7 +689,7 @@ async def _validate_approval_candidate(
             version_lessons.lessons,
             {row.assignment_id: row for row in bundle.snapshot.assignments},
             bundle.snapshot.executed_minutes,
-            bundle.hand_counts,
+            bundle.adjusted_at,
             now_utc=now_utc,
             retired_ids=version_lessons.unresolved_identities,
         )
@@ -947,7 +947,7 @@ async def _carry_consumed_lessons(
         version_lessons.lessons,
         {row.assignment_id: row for row in bundle.snapshot.assignments},
         bundle.snapshot.executed_minutes,
-        bundle.hand_counts,
+        bundle.adjusted_at,
         now_utc=now_utc,
         retired_ids=version_lessons.unresolved_identities,
     )
