@@ -426,8 +426,14 @@ async def test_planned_substitutions_move_a_single_class_on_to_the_joint_part(db
     assert await codes(second) == {"joint_in_progress"}
 
 
-async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class(db_session):
-    """Each class missed another module; only the third one is left to give jointly (J12, J14)."""
+@pytest.mark.parametrize("catch_up", [False, True], ids=["behind", "catch-up-lesson-before"])
+async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class(
+    db_session, catch_up
+):
+    """Each class missed another module, so the joint lessons go on with the third (J12, J14).
+
+    A lesson that gives one class its missed module never moves the joint ones.
+    """
     seed, class_b, assignment_b, _group = await seed_joint_pair(
         db_session, clerk_user_id="joint_ahead", clerk_org_id="joint_ahead_org"
     )
@@ -457,7 +463,7 @@ async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class
         )
     ).all()
     modules = [first_module]
-    for order in (2, 3):
+    for order in (2, 3, 4) if catch_up else (2, 3):
         module = models.Module(
             organization_id=organization_id,
             subject_id=subject.id,
@@ -507,6 +513,18 @@ async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class
                 recorded_at=MOMENT,
             ),
             planning_relevant=True,
+        )
+    if catch_up:
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key="catch-up",
+            school_date=SCHOOL_DATE,
+            start=MOMENT - timedelta(minutes=50),
+            end=MOMENT,
+            assignment_id=assignments[seed.class_.id].id,
+            teaching_unit_key=f"D:{assignments[seed.class_.id].id}:{modules[0].id}",
         )
     for week in range(2):
         lesson, _sibling = await add_joint_lesson(
@@ -563,7 +581,7 @@ async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class
         )
     )
     assert list(planned) == [modules[2].id, modules[2].id]
-    assert await eligible(second) is False
+    assert await eligible(second) is catch_up
 
 
 async def test_a_joint_substitution_plans_and_concludes_every_member(db_session):
