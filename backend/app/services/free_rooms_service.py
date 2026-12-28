@@ -157,8 +157,7 @@ async def _busy_by_room(
             .where(
                 models.OperationalScheduleBlock.organization_id == organization_id,
                 models.OperationalScheduleBlock.date == day,
-                models.OperationalScheduleBlock.status
-                == models.OperationalBlockStatus.ACTIVE,
+                models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
                 models.OperationalScheduleBlock.origin_kind == models.OperationalBlockOrigin.V1,
             )
         )
@@ -179,15 +178,9 @@ async def _busy_by_room(
             revoked = lesson.status == "REVOKED"
             if not revoked and lesson.decision == "GAP":
                 continue
-            if (
-                not revoked
-                and lesson.decision == "SUBSTITUTED"
-                and lesson.log_id in block_log_ids
-            ):
+            if not revoked and lesson.decision == "SUBSTITUTED" and lesson.log_id in block_log_ids:
                 continue
-        busy[lesson.room_id].append(
-            _local_times(lesson.starts_at, lesson.ends_at, zone)
-        )
+        busy[lesson.room_id].append(_local_times(lesson.starts_at, lesson.ends_at, zone))
 
     group_lessons = await read_group_lessons(
         db,
@@ -201,9 +194,7 @@ async def _busy_by_room(
         if lesson.stable_key in seen_groups:
             continue
         seen_groups.add(lesson.stable_key)
-        busy[lesson.room_id].append(
-            _local_times(lesson.starts_at, lesson.ends_at, zone)
-        )
+        busy[lesson.room_id].append(_local_times(lesson.starts_at, lesson.ends_at, zone))
 
     rules = school_rule_service.active_rules_from_rows(
         await school_rule_service.load_rule_rows(db, organization_id)
@@ -288,9 +279,7 @@ async def day_free_rooms(db: AsyncSession, token: str, day: date | None) -> dict
     for room in room_rows:
         rooms_by_building[room.building_id].append(room)
 
-    busy, full_day_closed = await _busy_by_room(
-        db, organization_id, year, version.id, requested
-    )
+    busy, full_day_closed = await _busy_by_room(db, organization_id, year, version.id, requested)
 
     buildings_out: list[dict] = []
     for building in buildings:
@@ -302,9 +291,7 @@ async def day_free_rooms(db: AsyncSession, token: str, day: date | None) -> dict
         for room in rooms:
             if room.id in full_day_closed:
                 continue
-            free = free_intervals(
-                blocks_by_building[building.id], busy.get(room.id, ())
-            )
+            free = free_intervals(blocks_by_building[building.id], busy.get(room.id, ()))
             if not free:
                 continue
             rooms_out.append(

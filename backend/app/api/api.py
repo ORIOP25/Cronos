@@ -44,9 +44,7 @@ api_router.include_router(client_errors.router, prefix="/client-errors", tags=["
 api_router.include_router(
     public_timetable.router, prefix="/public/timetables", tags=["Horário público"]
 )
-api_router.include_router(
-    free_rooms.router, prefix="/public/free-rooms", tags=["Salas livres"]
-)
+api_router.include_router(free_rooms.router, prefix="/public/free-rooms", tags=["Salas livres"])
 
 # --- Registar Rotas ---
 # Nota: Aqui definimos apenas o "caminho relativo".

@@ -21,15 +21,11 @@ DAY_OUTSIDE_DETAIL = "Escolha um dia de hoje a 14 dias."
 
 
 def _unavailable() -> AppError:
-    return AppError(
-        kind="not_found", code="free_rooms_unavailable", detail=UNAVAILABLE_DETAIL
-    )
+    return AppError(kind="not_found", code="free_rooms_unavailable", detail=UNAVAILABLE_DETAIL)
 
 
 def _day_outside() -> AppError:
-    return AppError(
-        kind="validation", code="free_rooms_day_outside", detail=DAY_OUTSIDE_DETAIL
-    )
+    return AppError(kind="validation", code="free_rooms_day_outside", detail=DAY_OUTSIDE_DETAIL)
 
 
 @router.get(

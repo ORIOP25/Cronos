@@ -15,9 +15,7 @@ def _overlaps(first: Interval, second: Interval) -> bool:
     return first[0] < second[1] and second[0] < first[1]
 
 
-def free_intervals(
-    blocks: Iterable[Interval], busy: Iterable[Interval]
-) -> list[Interval]:
+def free_intervals(blocks: Iterable[Interval], busy: Iterable[Interval]) -> list[Interval]:
     """Free grid blocks of one room, joining consecutive free blocks.
 
     A block is free when no busy interval overlaps it. Consecutive free blocks
@@ -48,9 +46,7 @@ def _has_audience(rule: SchoolRule) -> bool:
     )
 
 
-def closed_hours(
-    rule: SchoolRule, day: date
-) -> tuple[frozenset[int], Interval | None]:
+def closed_hours(rule: SchoolRule, day: date) -> tuple[frozenset[int], Interval | None]:
     """Rooms closed by this rule on the day, and the closed interval.
 
     ``None`` as the interval means the whole day. An empty room set means the

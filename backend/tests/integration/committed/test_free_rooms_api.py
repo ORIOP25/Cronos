@@ -236,9 +236,7 @@ async def test_an_enabled_link_shows_the_free_hours_of_each_room(async_client, d
     }
 
 
-async def test_gap_frees_the_room_and_an_undecided_absence_keeps_it_busy(
-    async_client, db_session
-):
+async def test_gap_frees_the_room_and_an_undecided_absence_keeps_it_busy(async_client, db_session):
     school = await seed_school(db_session, "gap")
     await _settings(school)
     gap_room = await school.room("Sala GAP")
@@ -376,15 +374,11 @@ async def test_a_published_group_lesson_keeps_its_room_busy(async_client, db_ses
     assert free["Sala Grupo"] == [("09:00", "10:00"), ("11:00", "13:00")]
 
 
-async def test_only_active_rooms_of_buildings_with_own_grid_are_listed(
-    async_client, db_session
-):
+async def test_only_active_rooms_of_buildings_with_own_grid_are_listed(async_client, db_session):
     school = await seed_school(db_session, "build")
     await _settings(school)
     await _room(school, "Sala Arquivada", archived=True)
-    second = await _building_with_grid(
-        school, "Edifício 2", "E2", 1, ((14, 15),)
-    )
+    second = await _building_with_grid(school, "Edifício 2", "E2", 1, ((14, 15),))
     second_room = await _room(
         school,
         "Sala 2",
@@ -418,11 +412,7 @@ async def test_only_active_rooms_of_buildings_with_own_grid_are_listed(
         "computers": 5,
         "free": [{"start_time": "14:00", "end_time": "15:00"}],
     }
-    all_names = {
-        room["name"]
-        for building in body["buildings"]
-        for room in building["rooms"]
-    }
+    all_names = {room["name"] for building in body["buildings"] for room in building["rooms"]}
     assert "Sala Arquivada" not in all_names
     assert "Sala Anexo" not in all_names
     assert "Anexo Sem Grelha" not in {building["name"] for building in body["buildings"]}
@@ -468,9 +458,7 @@ async def test_a_holiday_and_a_day_without_grid_hours_are_no_lessons(
     assert outside_year.json()["buildings"] == []
 
 
-async def test_without_a_published_schedule_the_page_says_no_schedule(
-    async_client, db_session
-):
+async def test_without_a_published_schedule_the_page_says_no_schedule(async_client, db_session):
     seed = await seed_v1_assignment(db_session)
     db_session.add(
         models.OrganizationSettings(
@@ -542,9 +530,7 @@ async def test_the_answer_carries_no_teacher_class_subject_group_name_or_id_key(
     school.seed.class_.name = class_name
     school.seed.subject.name = subject_name
     await db_session.flush()
-    membership = await db_session.get(
-        models.OrganizationMembership, school.seed.membership.id
-    )
+    membership = await db_session.get(models.OrganizationMembership, school.seed.membership.id)
     membership.organization_display_name = teacher_name
     await db_session.flush()
     slot = await db_session.scalar(
@@ -628,9 +614,7 @@ async def test_another_school_rooms_never_appear(async_client, db_session):
     assert "Pavilhão Inimigo" not in response.text
     assert "Sala Inimiga" not in response.text
     all_rooms = {
-        room["name"]
-        for building in response.json()["buildings"]
-        for room in building["rooms"]
+        room["name"] for building in response.json()["buildings"] for room in building["rooms"]
     }
     assert all_rooms == {"Sala"}
 

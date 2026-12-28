@@ -313,11 +313,7 @@ async def _read_link_settings(
     db: AsyncSession, organization_id: int, enabled_column: str, token_column: str
 ) -> schemas.PublicTimetableSettingsRead | None:
     settings = await get_settings(db, organization_id)
-    return (
-        None
-        if settings is None
-        else _link_settings_read(settings, enabled_column, token_column)
-    )
+    return None if settings is None else _link_settings_read(settings, enabled_column, token_column)
 
 
 async def _change_link_settings(
@@ -381,9 +377,7 @@ async def get_free_rooms(
 async def set_free_rooms_enabled(
     db: AsyncSession, organization_id: int, enabled: bool
 ) -> schemas.PublicTimetableSettingsRead | None:
-    result = await _change_link_settings(
-        db, organization_id, *FREE_ROOMS_COLUMNS, enabled=enabled
-    )
+    result = await _change_link_settings(db, organization_id, *FREE_ROOMS_COLUMNS, enabled=enabled)
     if result is not None:
         logger.info("free_rooms_switched", organization_id=organization_id, enabled=enabled)
     return result
@@ -392,9 +386,7 @@ async def set_free_rooms_enabled(
 async def regenerate_free_rooms_token(
     db: AsyncSession, organization_id: int
 ) -> schemas.PublicTimetableSettingsRead | None:
-    result = await _change_link_settings(
-        db, organization_id, *FREE_ROOMS_COLUMNS, regenerate=True
-    )
+    result = await _change_link_settings(db, organization_id, *FREE_ROOMS_COLUMNS, regenerate=True)
     if result is not None:
         logger.info("free_rooms_token_regenerated", organization_id=organization_id)
     return result

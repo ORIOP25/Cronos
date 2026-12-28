@@ -459,37 +459,52 @@ def test_free_rooms_resolution_requires_enabled_link_and_active_school(clean_dat
             ),
             {"organization_id": organization_id},
         ).one() == (False, False)
-        assert connection.scalar(
-            text(
-                "SELECT has_column_privilege("
-                "'cronos_auth_definer', 'public.organization_settings', "
-                "'free_rooms_enabled', 'SELECT')"
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_column_privilege("
+                    "'cronos_auth_definer', 'public.organization_settings', "
+                    "'free_rooms_enabled', 'SELECT')"
+                )
             )
-        ) is True
-        assert connection.scalar(
-            text(
-                "SELECT has_column_privilege("
-                "'cronos_auth_definer', 'public.organization_settings', "
-                "'free_rooms_enabled', 'UPDATE')"
+            is True
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_column_privilege("
+                    "'cronos_auth_definer', 'public.organization_settings', "
+                    "'free_rooms_enabled', 'UPDATE')"
+                )
             )
-        ) is True
-        assert connection.scalar(
-            text(
-                "SELECT has_column_privilege("
-                "'cronos_auth_definer', 'public.organization_settings', "
-                "'free_rooms_token', 'SELECT')"
+            is True
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_column_privilege("
+                    "'cronos_auth_definer', 'public.organization_settings', "
+                    "'free_rooms_token', 'SELECT')"
+                )
             )
-        ) is True
-        assert connection.scalar(
-            text(
-                "SELECT has_column_privilege("
-                "'cronos_auth_definer', 'public.organization_settings', "
-                "'free_rooms_token', 'UPDATE')"
+            is True
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_column_privilege("
+                    "'cronos_auth_definer', 'public.organization_settings', "
+                    "'free_rooms_token', 'UPDATE')"
+                )
             )
-        ) is False
-        assert connection.scalar(
-            text(
-                "SELECT has_function_privilege("
-                "'cronos_app', 'app_security.resolve_free_rooms_organization(text)', 'EXECUTE')"
+            is False
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_function_privilege("
+                    "'cronos_app', 'app_security.resolve_free_rooms_organization(text)', 'EXECUTE')"
+                )
             )
-        ) is True
+            is True
+        )

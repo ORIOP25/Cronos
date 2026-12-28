@@ -89,9 +89,7 @@ def upgrade() -> None:
         "organization_settings",
         sa.Column("free_rooms_token", sa.String(length=32), nullable=True),
     )
-    op.create_unique_constraint(
-        TOKEN_CONSTRAINT, "organization_settings", ["free_rooms_token"]
-    )
+    op.create_unique_constraint(TOKEN_CONSTRAINT, "organization_settings", ["free_rooms_token"])
     op.execute(DEFINER_GRANTS_SQL)
     op.execute(RESOLVE_FUNCTION_SQL)
     op.execute(DEACTIVATE_FUNCTION_SQL.format(links_off=BOTH_LINKS_OFF_SQL))
@@ -99,9 +97,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(DEACTIVATE_FUNCTION_SQL.format(links_off=PUBLIC_TIMETABLE_OFF_SQL))
-    op.execute(
-        "DROP FUNCTION app_security.resolve_free_rooms_organization(requested_token text)"
-    )
+    op.execute("DROP FUNCTION app_security.resolve_free_rooms_organization(requested_token text)")
     op.execute(
         "REVOKE ALL (free_rooms_enabled, free_rooms_token) "
         "ON TABLE public.organization_settings FROM cronos_auth_definer"
