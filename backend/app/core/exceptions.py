@@ -86,7 +86,7 @@ def public_error_detail(
     }
 
 
-def status_code_for_kind(kind: str, code: str | None = None) -> int:
+def status_code_for_kind(kind: str) -> int:
     return {
         "bad_request": 400,
         "validation": 422,

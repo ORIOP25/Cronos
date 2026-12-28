@@ -303,7 +303,7 @@ async def request_validation_error_handler(request: Request, exc: RequestValidat
 
 @app.exception_handler(AppError)
 async def app_error_handler(request: Request, exc: AppError):
-    status_code = status_code_for_kind(exc.kind, exc.code)
+    status_code = status_code_for_kind(exc.kind)
     return _error_response(
         request,
         status_code=status_code,
