@@ -902,12 +902,14 @@ async def week_schedule(
             )
         )
     # Teacher and room views: a joint lesson is one block, not one per member class (J17).
+    # A substitution undone for one class leaves two teachers in the room: both stay.
     if class_id is None and (teacher_id is not None or room_id is not None):
-        seen: set[str] = set()
+        seen: set[tuple[str, int]] = set()
         deduped: list[dict] = []
         for slot in slots:
-            key = slot.get("_stable_key")
-            if key is not None and key in joint_keys:
+            stable_key = slot.get("_stable_key")
+            if stable_key is not None and stable_key in joint_keys:
+                key = (stable_key, slot["teacher"]["id"])
                 if key in seen:
                     continue
                 seen.add(key)

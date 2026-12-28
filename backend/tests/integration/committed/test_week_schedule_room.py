@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -69,6 +69,65 @@ async def _week(
         room_id=room_id,
         today=SCHOOL_DATE,
     )
+
+
+async def _substitute(
+    db_session, seed, lesson, class_id: int, substitute, *, room_id=None, status="ACTIVE"
+) -> models.OperationalScheduleBlock:
+    assignment = CurricularAssignment(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        class_id=class_id,
+        subject_id=seed.subject.id,
+        teacher_id=substitute.id,
+    )
+    timeslot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == seed.organization.id,
+            models.Timeslot.day_of_week == SCHOOL_DATE.weekday(),
+            models.Timeslot.start_time == time(9, 0),
+        )
+    ) or models.Timeslot(
+        organization_id=seed.organization.id,
+        day_of_week=SCHOOL_DATE.weekday(),
+        start_time=time(9, 0),
+        end_time=time(10, 0),
+    )
+    log = SchedulerLessonLogV1(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        lesson_id=lesson.id,
+        status="OCCURRENCE",
+        decision="SUBSTITUTED",
+        decided_at=NOW,
+        decided_by_membership_id=seed.membership.id,
+        logged_by_membership_id=seed.membership.id,
+        logged_at=NOW,
+        revision=1,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    db_session.add_all((assignment, timeslot, log))
+    await db_session.flush()
+    block = models.OperationalScheduleBlock(
+        organization_id=seed.organization.id,
+        origin_kind=models.OperationalBlockOrigin.V1,
+        source_v1_lesson_log_id=log.id,
+        substitute_curricular_assignment_id=assignment.id,
+        date=SCHOOL_DATE,
+        timeslot_id=timeslot.id,
+        room_id=room_id or lesson.room_id,
+        class_id=class_id,
+        teacher_id=substitute.id,
+        subject_id=seed.subject.id,
+        module_id=seed.module.id,
+        status=models.OperationalBlockStatus[status],
+        execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+        created_by_membership_id=seed.membership.id,
+    )
+    db_session.add(block)
+    await db_session.flush()
+    return block
 
 
 async def _teacher_headers(db_session, seed, suffix: str) -> dict[str, str]:
@@ -144,9 +203,7 @@ async def test_joint_lesson_of_the_room_is_one_card_with_all_classes(db_session)
 
     slots = await _week(db_session, seed, room_id=seed.room.id)
 
-    joint = [
-        slot for slot in slots if slot["scheduler_lesson_id"] in {lesson_a.id, lesson_b.id}
-    ]
+    joint = [slot for slot in slots if slot["scheduler_lesson_id"] in {lesson_a.id, lesson_b.id}]
     assert len(joint) == 1, "A sala mostra um só cartão para a aula conjunta."
     assert {info["id"] for info in joint[0]["class_infos"]} == {seed.class_.id, class_b.id}
 
@@ -171,54 +228,9 @@ async def test_substitution_in_another_room_hides_the_lesson_from_the_original_r
     substitute = await create_teacher_profile(
         db_session, organization_id=seed.organization.id, name="Prof. Substituto"
     )
-    substitute_assignment = CurricularAssignment(
-        organization_id=seed.organization.id,
-        school_year_id=seed.year.id,
-        class_id=seed.class_.id,
-        subject_id=seed.subject.id,
-        teacher_id=substitute.id,
+    block = await _substitute(
+        db_session, seed, lesson, seed.class_.id, substitute, room_id=room_b.id
     )
-    timeslot = models.Timeslot(
-        organization_id=seed.organization.id,
-        day_of_week=SCHOOL_DATE.weekday(),
-        start_time=time(9, 0),
-        end_time=time(10, 0),
-    )
-    db_session.add_all((substitute_assignment, timeslot))
-    await db_session.flush()
-    log = SchedulerLessonLogV1(
-        organization_id=seed.organization.id,
-        school_year_id=seed.year.id,
-        lesson_id=lesson.id,
-        status="OCCURRENCE",
-        decision="SUBSTITUTED",
-        decided_at=NOW,
-        decided_by_membership_id=seed.membership.id,
-        logged_by_membership_id=seed.membership.id,
-        logged_at=NOW,
-        revision=1,
-        created_at=NOW,
-        updated_at=NOW,
-    )
-    db_session.add(log)
-    await db_session.flush()
-    block = models.OperationalScheduleBlock(
-        organization_id=seed.organization.id,
-        origin_kind=models.OperationalBlockOrigin.V1,
-        source_v1_lesson_log_id=log.id,
-        substitute_curricular_assignment_id=substitute_assignment.id,
-        date=SCHOOL_DATE,
-        timeslot_id=timeslot.id,
-        room_id=room_b.id,
-        class_id=seed.class_.id,
-        teacher_id=substitute.id,
-        subject_id=seed.subject.id,
-        module_id=seed.module.id,
-        status=models.OperationalBlockStatus.ACTIVE,
-        execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
-        created_by_membership_id=seed.membership.id,
-    )
-    db_session.add(block)
     await db_session.commit()
 
     original_room = await _week(db_session, seed, room_id=seed.room.id)
@@ -229,6 +241,30 @@ async def test_substitution_in_another_room_hides_the_lesson_from_the_original_r
     assert substitute_room[0]["scheduler_lesson_id"] is None
     assert substitute_room[0]["room"]["id"] == room_b.id
     assert substitute_room[0]["is_substituted_block"] is True
+
+
+async def test_joint_substitution_undone_for_one_class_still_shows_the_substitute(db_session):
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="room_jsub_admin", clerk_org_id="room_jsub_org"
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson_a, lesson_b = await add_joint_lesson(
+        db_session, seed, assignment_b, version, stable_key="room-joint-sub"
+    )
+    substitute = await create_teacher_profile(
+        db_session, organization_id=seed.organization.id, name="Prof. Substituto"
+    )
+    block_a = await _substitute(
+        db_session, seed, lesson_a, seed.class_.id, substitute, status="ACTIVE"
+    )
+    await _substitute(db_session, seed, lesson_b, class_b.id, substitute, status="CANCELLED")
+    await db_session.commit()
+
+    slots = await _week(db_session, seed, room_id=seed.room.id)
+
+    shown = {(slot["operational_block_id"], slot["teacher"]["id"]) for slot in slots}
+    assert (block_a.id, substitute.id) in shown, "A aula do substituto desapareceu da sala."
+    assert len(slots) == 2
 
 
 async def test_group_lesson_is_filtered_by_its_room(db_session):

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   classes: [],
   rooms: [],
   buildings: [],
+  weekGridRequest: vi.fn(),
   deadlineAuthorizations: [],
   deadlineAuthorizationsError: false,
   grantDeadlineAuthorizations: vi.fn(),
@@ -100,7 +101,10 @@ vi.mock('../features/catalog/data', () => ({
   useClassDetails: () => ({ data: null }),
   useRooms: () => ({ data: mocks.rooms }),
   useTimeslots: () => ({ data: [] }),
-  useWeekGridVersions: () => ({ data: { days: [], transition_date: null } }),
+  useWeekGridVersions: (...args) => {
+    mocks.weekGridRequest(...args)
+    return { data: { days: [], transition_date: null } }
+  },
 }))
 
 vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
@@ -817,6 +821,10 @@ describe('Schedules scheduler flow', () => {
 
     expect(within(roomSelect).getAllByRole('option').map((option) => option.textContent))
       .toEqual(['Selecionar sala', 'Sala 1, Edifício Norte', 'Sala 1, Edifício Sul'])
+
+    fireEvent.change(roomSelect, { target: { value: '2' } })
+    await waitFor(() => expect(mocks.weekGridRequest)
+      .toHaveBeenLastCalledWith(expect.any(String), { classId: null, buildingId: 2 }))
   })
 
   it('opens a room deep link and requests its week by room', async () => {

@@ -411,10 +411,12 @@ const SlotCell = ({
     const multiClassNames = Array.isArray(slot.class_infos) && slot.class_infos.length > 1
       ? slotClassNames(slot)
       : ''
-    const jointDisplay = perspective === 'class' ? (multiClassNames || jointOtherClassNames(slot)) : ''
+    let jointDisplay = ''
+    if (perspective === 'class') jointDisplay = multiClassNames || jointOtherClassNames(slot)
+    if (isRoom && slot.class_infos?.length > 1) jointDisplay = slotClassNames(slot)
     const counterpart = showsClass ? slotClassNames(slot) : slot.teacher?.name
     const detailsText = isRoom
-      ? [slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(' · ')
+      ? [jointDisplay ? '' : slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(' · ')
       : [counterpart, slot.room?.name].filter(Boolean).join(' · ')
 
     const cardContent = (

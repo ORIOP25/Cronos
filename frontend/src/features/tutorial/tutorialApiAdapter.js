@@ -194,7 +194,7 @@ function getScheduleSlots(snapshot, scenario, params = {}) {
         is_draft: Boolean(scenario.draft && block.isRecovery),
       }
     })
-    .filter((slot) => (!params.class_id || slot.class_info?.id === Number(params.class_id)) && (!params.teacher_id || slot.teacher?.id === Number(params.teacher_id)))
+    .filter((slot) => (!params.class_id || slot.class_info?.id === Number(params.class_id)) && (!params.teacher_id || slot.teacher?.id === Number(params.teacher_id)) && (!params.room_id || slot.room?.id === Number(params.room_id)))
 }
 
 function getDraftDiff(scenario, draftId) {

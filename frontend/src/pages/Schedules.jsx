@@ -418,7 +418,10 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
   const roomId    = isAdmin && viewMode === 'room' && selectedRoomId ? Number.parseInt(selectedRoomId, 10) : null
   const weekEnd = addDays(weekStart, 6)
-  const { data: weekGridVersions } = useWeekGridVersions(weekStart, { classId })
+  const { data: weekGridVersions } = useWeekGridVersions(weekStart, {
+    classId,
+    buildingId: roomId ? rooms.find((room) => room.id === roomId)?.building_id : null,
+  })
 
   const { data: calendarEvents = [] } = useCalendarEvents()
   const internshipDays = useMemo(

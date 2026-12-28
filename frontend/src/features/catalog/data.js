@@ -101,15 +101,25 @@ export const useTimeslots = ({ onDate, buildingId, enabled = true } = {}) => {
 }
 
 // With a class, each day has the hours of the building where the class is.
-export const useWeekGridVersions = (weekStart, { classId } = {}) => {
+// With a building, every day has the hours of that building.
+export const useWeekGridVersions = (weekStart, { classId, buildingId } = {}) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const { isLoaded } = useAuth()
   return useQuery({
-    queryKey: orgQueryKey('timeslots', orgId, 'range', weekStart, ...(classId ? ['class', classId] : [])),
+    queryKey: orgQueryKey(
+      'timeslots', orgId, 'range', weekStart,
+      ...(classId ? ['class', classId] : []),
+      ...(buildingId ? ['building', buildingId] : []),
+    ),
     queryFn: async () => {
       return apiClient.get('/timeslots/range', {
-        params: { from_date: weekStart, to_date: addDays(weekStart, 6), ...(classId ? { class_id: classId } : {}) },
+        params: {
+          from_date: weekStart,
+          to_date: addDays(weekStart, 6),
+          ...(classId ? { class_id: classId } : {}),
+          ...(buildingId ? { building_id: buildingId } : {}),
+        },
       })
     },
     enabled: Boolean(orgId) && isLoaded && Boolean(weekStart),

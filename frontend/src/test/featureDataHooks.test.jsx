@@ -603,6 +603,17 @@ describe('vertical feature data hooks', () => {
       .toContainEqual(['timeslots', 'org-a', 'range', '2026-09-21', 'class', 5])
   })
 
+  it('asks for the hours of the building of a room', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => useWeekGridVersions('2026-09-21', { buildingId: 2 }), { wrapper })
+
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/timeslots/range', {
+      params: { from_date: '2026-09-21', to_date: '2026-09-27', building_id: 2 },
+    }))
+    expect(queryClient.getQueryCache().getAll().map(({ queryKey }) => queryKey))
+      .toContainEqual(['timeslots', 'org-a', 'range', '2026-09-21', 'building', 2])
+  })
+
   it('does not request grid versions without a week', async () => {
     const { wrapper } = createHarness()
     renderHook(() => useWeekGridVersions(''), { wrapper })

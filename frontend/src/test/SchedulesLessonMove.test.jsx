@@ -207,13 +207,13 @@ describe('Schedules move screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mover aula' }))
 
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Mover aula' })).not.toBeInTheDocument())
-    expect(mocks.weekGrids).toHaveBeenLastCalledWith('2026-09-21', { classId: 5 })
+    expect(mocks.weekGrids).toHaveBeenLastCalledWith('2026-09-21', { classId: 5, buildingId: null })
   })
 
   it('asks for the hours of the building of the class', () => {
     renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />)
 
-    expect(mocks.weekGrids).toHaveBeenLastCalledWith(expect.any(String), { classId: 5 })
+    expect(mocks.weekGrids).toHaveBeenLastCalledWith(expect.any(String), { classId: 5, buildingId: null })
     expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
     expect(screen.getByText('Mudanças feitas à mão')).toBeInTheDocument()
   })

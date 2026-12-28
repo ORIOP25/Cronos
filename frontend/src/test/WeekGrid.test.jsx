@@ -524,6 +524,20 @@ describe('WeekGrid room perspective', () => {
     expect(cell).toHaveAccessibleName(/Programação.*10TGPSI.*Prof\. Ana.*Matemática.*10A.*Prof\. Rui/)
   })
 
+  it('gives the classes of a joint lesson their own line, so the teacher is readable', () => {
+    renderRoomGrid([{
+      ...baseSlot,
+      class_infos: [{ id: 11, name: '10.º MKT' }, { id: 12, name: '10.º MAS' }],
+      joint_classes: [{ id: 12, name: '10.º MAS' }],
+    }])
+
+    const cell = screen.getByRole('gridcell', {
+      name: 'Programação, 10.º MKT + 10.º MAS, Prof. Ana, Planeado',
+    })
+    expect(within(cell).getByText('10.º MKT + 10.º MAS')).toHaveClass('week-grid__classes')
+    expect(within(cell).getByText('Prof. Ana')).toHaveClass('week-grid__secondary')
+  })
+
   it('uses the room empty state copy', () => {
     render(<WeekGrid slots={[]} isLoading={false} baseTimeslots={[]} weekStart="2026-04-20" perspective="room" />)
 
@@ -611,7 +625,8 @@ describe('WeekGrid room perspective', () => {
     renderRoomGrid([jointSlot])
 
     const cell = screen.getByRole('gridcell')
-    expect(within(cell).getByText('10.º MKT + 10.º MAS · Prof. Ana')).toBeInTheDocument()
+    expect(within(cell).getByText('10.º MKT + 10.º MAS')).toBeInTheDocument()
+    expect(within(cell).getByText('Prof. Ana')).toBeInTheDocument()
     expect(cell).toHaveAccessibleName('Programação, 10.º MKT + 10.º MAS, Prof. Ana, Planeado')
   })
 
