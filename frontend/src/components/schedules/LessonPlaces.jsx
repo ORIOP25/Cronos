@@ -300,6 +300,7 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
         aria-pressed={isChosen}
         aria-label={placeAccessibleName(place)}
         onClick={() => setChosenKey(keyOfPlace)}
+        disabled={isBusy}
       >
         <span className="lesson-places__place-action">{isChosen ? 'Nova hora' : 'Mover para aqui'}</span>
         {place.room_name && <span className="lesson-places__place-room">{place.room_name}</span>}

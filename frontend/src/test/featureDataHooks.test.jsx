@@ -56,6 +56,7 @@ import {
   useUpdateOccurrence,
 } from '../features/operations/data'
 import {
+  lessonEditQueries,
   useApproveDraft,
   useCancelScheduleTask,
   useCreateLesson,
@@ -1359,15 +1360,7 @@ describe('vertical feature data hooks', () => {
   })
 
   it('refreshes every lesson-edit query after moving a lesson', async () => {
-    const lessonEditRoots = [
-      'weekSchedule',
-      'lesson-places',
-      'lesson-edits',
-      'scheduler-status',
-      'scheduler-current-draft',
-      'schedule-diff',
-    ]
-    const keys = lessonEditRoots.map((root) => [root, 'org-a'])
+    const keys = lessonEditQueries.map((root) => [root, 'org-a'])
     const { queryClient, wrapper } = createHarness()
     keys.forEach((key) => queryClient.setQueryData(key, []))
     apiClient.post.mockResolvedValueOnce({ edit_id: 1, lesson: null, notices: [] })
@@ -1394,14 +1387,6 @@ describe('vertical feature data hooks', () => {
   })
 
   it('refreshes every lesson-edit query when a lesson edit fails with a stale state', async () => {
-    const lessonEditRoots = [
-      'weekSchedule',
-      'lesson-places',
-      'lesson-edits',
-      'scheduler-status',
-      'scheduler-current-draft',
-      'schedule-diff',
-    ]
     const cases = [
       ['move', () => useMoveLesson(), { lesson_id: 11 }],
       ['create', () => useCreateLesson(), { assignment_id: 21 }],
@@ -1423,7 +1408,7 @@ describe('vertical feature data hooks', () => {
         })
 
         const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
-        for (const root of lessonEditRoots) {
+        for (const root of lessonEditQueries) {
           expect(keys, `${name}: ${code}: ${root}`).toContainEqual([root, 'org-a'])
         }
       }
