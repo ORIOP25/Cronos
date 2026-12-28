@@ -16,8 +16,10 @@ from sqlalchemy import select
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
+    CurricularRequirement,
     SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
 )
@@ -26,7 +28,7 @@ from app.scheduler.infrastructure.operations import (
     record_operational_lesson_log,
     week_schedule,
 )
-from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.infrastructure.progress import load_executed_minutes, record_execution
 from tests._support.scheduler_v1 import add_lesson, add_version, seed_v1_assignment
 
 pytestmark = pytest.mark.postgresql
@@ -422,6 +424,146 @@ async def test_planned_substitutions_move_a_single_class_on_to_the_joint_part(db
     await db_session.commit()
 
     assert await codes(second) == {"joint_in_progress"}
+
+
+async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class(db_session):
+    """Each class missed another module; only the third one is left to give jointly (J12, J14)."""
+    seed, class_b, assignment_b, _group = await seed_joint_pair(
+        db_session, clerk_user_id="joint_ahead", clerk_org_id="joint_ahead_org"
+    )
+    organization_id = seed.organization.id
+    seed.year.timezone = "UTC"
+    db_session.add(
+        models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=SCHOOL_DATE.weekday(),
+            start_time=time(10, 0),
+            end_time=time(10, 50),
+        )
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    subject, teacher, first_module, assignments = await add_joint_subject(
+        db_session, seed, class_b, name="Inglês", module_minutes=50
+    )
+    group_id = await db_session.scalar(
+        select(models.JointLessonGroup.id).where(models.JointLessonGroup.subject_id == subject.id)
+    )
+    link_ids = (
+        await db_session.scalars(
+            select(models.ClassSubjectLink.id).where(
+                models.ClassSubjectLink.organization_id == organization_id,
+                models.ClassSubjectLink.subject_id == subject.id,
+            )
+        )
+    ).all()
+    modules = [first_module]
+    for order in (2, 3):
+        module = models.Module(
+            organization_id=organization_id,
+            subject_id=subject.id,
+            name=f"Módulo {order}",
+            required_minutes=50,
+            order=order,
+        )
+        db_session.add(module)
+        await db_session.flush()
+        modules.append(module)
+        await db_session.execute(
+            models.joint_lesson_group_module.insert().values(
+                organization_id=organization_id, group_id=group_id, module_id=module.id
+            )
+        )
+        for link_id in link_ids:
+            await db_session.execute(
+                models.class_subject_module.insert().values(
+                    organization_id=organization_id,
+                    class_subject_link_id=link_id,
+                    module_id=module.id,
+                )
+            )
+        for assignment in assignments.values():
+            db_session.add(
+                CurricularRequirement(
+                    organization_id=organization_id,
+                    assignment_id=assignment.id,
+                    module_id=module.id,
+                    sequence=order,
+                    required_minutes=50,
+                )
+            )
+    await db_session.flush()
+    for class_id, module in ((class_b.id, modules[0]), (seed.class_.id, modules[1])):
+        await record_execution(
+            db_session,
+            organization_id,
+            seed.year.id,
+            assignments[class_id].id,
+            ExecutionEntry(
+                f"given-{class_id}",
+                1,
+                seed.membership.id,
+                "Aula dada.",
+                (ModuleCredit(module.id, 50),),
+                recorded_at=MOMENT,
+            ),
+            planning_relevant=True,
+        )
+    for week in range(2):
+        lesson, _sibling = await add_joint_lesson(
+            db_session,
+            seed,
+            assignment_b,
+            version,
+            stable_key=f"ahead{week}",
+            school_date=SCHOOL_DATE + timedelta(days=7 * week),
+            start=MOMENT + timedelta(days=7 * week),
+        )
+        await record_lesson_log(
+            db_session,
+            organization_id,
+            membership_id=seed.membership.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            summary="Falta.",
+            notes=None,
+            now_utc=MOMENT,
+        )
+    await db_session.commit()
+    items = (await occurrences_v1.list_occurrences(db_session, organization_id))["items"]
+    first, second = sorted(items, key=lambda row: row["id"])
+
+    async def eligible(item) -> bool:
+        diagnostics = await occurrences_v1.get_substitute_diagnostics(
+            db_session, organization_id, item["id"]
+        )
+        return next(row for row in diagnostics["candidates"] if row["teacher_id"] == teacher.id)[
+            "eligible"
+        ]
+
+    assert await eligible(second) is True
+    await occurrences_v1.update_occurrence(
+        db_session,
+        organization_id,
+        first["id"],
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=first["version"],
+            substitute_teacher_id=teacher.id,
+            substitute_subject_id=subject.id,
+            class_ids=[seed.class_.id, class_b.id],
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=MOMENT,
+    )
+    await db_session.commit()
+
+    planned = await db_session.scalars(
+        select(models.OperationalScheduleBlock.module_id).where(
+            models.OperationalScheduleBlock.organization_id == organization_id
+        )
+    )
+    assert list(planned) == [modules[2].id, modules[2].id]
+    assert await eligible(second) is False
 
 
 async def test_a_joint_substitution_plans_and_concludes_every_member(db_session):

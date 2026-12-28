@@ -30,7 +30,7 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     building_of_class_on,
 )
-from app.scheduler.domain.demand import progress_after
+from app.scheduler.domain.demand import joint_progress, progress_after
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
@@ -1159,6 +1159,18 @@ async def load_lesson_facts(
         int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
         lesson.credit_minutes,
     )
+    if len(class_ids) > 1:
+        # A joint lesson goes on after the most advanced class, never into a gap of one class.
+        executed = dict(executed)
+        for (_teacher_id, subject_id), rows in assignment_facts.items():
+            group_id = joint_group_for_classes.get((subject_id, tuple(class_ids)))
+            members = [row.id for row in rows if row.class_id in class_ids]
+            ahead = joint_progress(
+                [executed.get(member, {}) for member in members],
+                joint_modules.get(group_id, frozenset()),
+            )
+            for member in members:
+                executed[member] = {**executed.get(member, {}), **ahead}
     planned = await _planned_substitutions(
         db, organization_id, all_assignment_ids, lesson.stable_key, zone
     )
