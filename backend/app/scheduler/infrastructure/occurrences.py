@@ -1238,6 +1238,14 @@ def _subject_rule_exclusions(
     )
 
 
+def _teaches_then(facts: LessonFacts, teacher_id: int) -> bool:
+    lesson = facts.lesson
+    return lesson is not None and any(
+        row.period.start_utc < lesson.ends_at and lesson.starts_at < row.period.end_utc
+        for row in facts.day_lessons.get(teacher_id, ())
+    )
+
+
 def _substitute_exclusions(
     facts: LessonFacts,
     teacher_id: int,
@@ -1392,10 +1400,7 @@ def _substitute_exclusions(
         if row.teacher_id == teacher_id
         and row.starts_at.astimezone(zone).date() == lesson.school_date
     )
-    if any(
-        row.period.start_utc < lesson_fact.ends_at and lesson_fact.starts_at < row.period.end_utc
-        for row in day_lessons
-    ) or any(
+    if _teaches_then(facts, teacher_id) or any(
         row.starts_at < lesson.ends_at and row.ends_at > lesson.starts_at
         for row in own_group_lessons
     ):
@@ -2740,6 +2745,9 @@ async def rank_substitutes(
     )
     eligible: list[CandidateFact] = []
     for teacher, subject, _assignment in rows:
+        # Most candidates teach at that hour: the other rules do not need to be judged.
+        if _teaches_then(facts, teacher.id):
+            continue
         exclusions, _chosen_room = _substitute_exclusions(facts, teacher.id, subject.id)
         if exclusions:
             continue
