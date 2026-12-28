@@ -47,51 +47,60 @@ def substitution_counts_automatically(
 
 
 @dataclass(frozen=True)
+class TakenBack:
+    """The last time a lesson lost its credit, and what it lost."""
+
+    moment: datetime
+    credits: tuple[ModuleCredit, ...]
+
+
+@dataclass(frozen=True)
 class HandSetHours:
-    """When a person last wrote the hours of each module by hand.
+    """When a person last wrote the hours of each module of a class by hand.
 
     The number is the true total up to that moment: a lesson that ended before it is
     already in it, with or without a log, and adds nothing later.
     """
 
     set_at: Mapping[tuple[int, int], datetime] = field(default_factory=dict)
-    # When the credit of a lesson was last taken back, by the key of the lesson. A lesson
-    # counted in the total and taken back afterwards is no longer in it.
-    taken_back_at: Mapping[str, datetime] = field(default_factory=dict)
+    # By the key of the lesson and the class. A lesson counted in the total and taken back
+    # afterwards is no longer in it.
+    taken_back: Mapping[tuple[str, int], TakenBack] = field(default_factory=dict)
 
-    def include(
-        self, class_ids: Iterable[int], module_ids: Iterable[int], ends_at: datetime, key: str
-    ) -> bool:
-        """Whether the hours written by hand already hold this lesson."""
-        if not self.set_at:
-            return False
-        modules = tuple(module_ids)
+    def left_to_add(
+        self, class_id: int, module_ids: Iterable[int], ends_at: datetime, key: str
+    ) -> tuple[ModuleCredit, ...] | None:
+        """What a lesson may still add to a class: ``None`` when no written number limits it.
+
+        Nothing when the total holds it, and what it lost when it was taken back since.
+        """
         moments = [
             self.set_at[class_id, module_id]
-            for class_id in class_ids
-            for module_id in modules
+            for module_id in module_ids
             if (class_id, module_id) in self.set_at
         ]
-        if not moments:
-            return False
-        moment = max(moments)
-        taken_back = self.taken_back_at.get(key)
-        return ends_at <= moment and (taken_back is None or taken_back <= moment)
+        if not moments or ends_at > max(moments):
+            return None
+        taken = self.taken_back.get((key, class_id))
+        return () if taken is None or taken.moment <= max(moments) else taken.credits
 
-    def include_lesson(
+    def lesson_left_to_add(
         self,
-        class_ids: Iterable[int],
+        class_id: int,
         modules: Sequence[ModuleRequirement],
         completed: Mapping[int, int],
         slices: Sequence[ModuleCredit],
+        late_room: Mapping[int, int],
         ends_at: datetime,
         key: str,
-    ) -> bool:
-        """``include`` for a published lesson: its modules, and the next when one is full."""
+    ) -> tuple[ModuleCredit, ...] | None:
+        """``left_to_add`` for a published lesson: its modules, and the next when one is full."""
         if not self.set_at:
-            return False
-        credits = credits_that_fit(modules, completed, slices, {})
-        return self.include(class_ids, {row.module_id for row in (*slices, *credits)}, ends_at, key)
+            return None
+        credits = credits_that_fit(modules, completed, slices, late_room)
+        return self.left_to_add(
+            class_id, {row.module_id for row in (*slices, *credits)}, ends_at, key
+        )
 
 
 def _slices_fit(

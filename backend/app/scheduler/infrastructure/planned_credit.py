@@ -10,7 +10,7 @@ holds a COMPLETED log and is not a candidate again.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -20,7 +20,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
-from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
+from app.scheduler.domain.demand import (
+    ExecutionEntry,
+    ModuleCredit,
+    frontier_credit,
+    joint_progress,
+)
 from app.scheduler.domain.planned_credit import (
     HandSetHours,
     counts_automatically,
@@ -44,7 +49,7 @@ from app.scheduler.infrastructure.operations import (
     joint_substitute_blocks,
     lesson_switches,
     lock_school_year_state,
-    substitution_in_total,
+    substitution_left_to_add,
 )
 from app.scheduler.infrastructure.progress import (
     load_active_version_id,
@@ -313,15 +318,14 @@ async def _count_unsettled_substitutions(
         existing = await _existing_block_logs(db, blocks)
         if not _substitution_blocks_countable(blocks, existing, lesson, now_utc):
             continue
-        credits, _ = await _substitution_credits(
-            db, organization_id, blocks, lesson, extra_executed=extra_executed
+        credits_by_block, _ = await _substitution_credits(
+            db, organization_id, blocks, lesson, hand_set, extra_executed=extra_executed
         )
-        if not credits:
-            continue
-        block_minutes = sum(credit.minutes for credit in credits)
         for block in blocks:
-            if substitution_in_total(hand_set, block, credits, lesson.ends_at):
+            credits = credits_by_block[block.id]
+            if not credits:
                 continue
+            block_minutes = sum(credit.minutes for credit in credits)
             origin = SUBSTITUTION_ORIGIN.format(
                 occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
             )
@@ -426,15 +430,16 @@ async def _settle_substitution(
             )
         ).all()
     )
-    credits, no_credit_warning = await _substitution_credits(db, organization_id, blocks, lesson)
+    credits_by_block, no_credit_warning = await _substitution_credits(
+        db, organization_id, blocks, lesson, hand_set
+    )
     lessons = minutes = 0
     warnings: list[CreditWarning] = []
     written: dict[str, tuple[int, int]] = {}
     for block in blocks:
         author_id = memberships.get(block.teacher_id) or block.created_by_membership_id
-        if substitution_in_total(hand_set, block, credits, lesson.ends_at):
-            pass  # The hours written by hand hold it: it is given, and adds nothing.
-        elif credits:
+        credits = credits_by_block[block.id]
+        if credits:
             wrote = await _credit_substitution(
                 db,
                 organization_id,
@@ -449,7 +454,7 @@ async def _settle_substitution(
             if wrote:
                 lessons += 1
                 minutes += sum(credit.minutes for credit in credits)
-        else:
+        elif substitution_left_to_add(hand_set, block, (), lesson.ends_at) is None:
             warnings.append(
                 CreditWarning(lesson_ids[block.source_v1_lesson_log_id], no_credit_warning)
             )
@@ -464,14 +469,15 @@ async def _substitution_credits(
     organization_id: int,
     blocks: list[models.OperationalScheduleBlock],
     lesson: SchedulerLessonV1,
+    hand_set: HandSetHours,
     *,
     extra_executed: Mapping[int, Mapping[int, int]] | None = None,
-) -> tuple[tuple[ModuleCredit, ...], str]:
-    """What the substitute subject can still take of the lesson, and why nothing if empty.
+) -> tuple[dict[int, tuple[ModuleCredit, ...]], str]:
+    """What the substitute subject can still take of the lesson, by block, and why nothing.
 
-    Only the settlement credits a part: a hand-made substitution still refuses a lesson
-    that does not fit (W11). The module the lesson was planned for counts while its class
-    has hours left, even if the module moved to another teacher since (W07).
+    The module the lesson was planned for counts while its class has hours left, even if
+    the module moved to another teacher since (W07). A class whose written total holds the
+    lesson adds nothing and says nothing about the room of the other classes.
     """
     ids = [block.substitute_curricular_assignment_id for block in blocks]
     planning, executed = await load_planning_requirements(db, organization_id, ids)
@@ -491,26 +497,38 @@ async def _substitution_credits(
                     for module_id, room in late[assignment_id].items()
                 }
     modules = next((planning[i] for i in ids if planning.get(i)), ())
-    progress = {
-        module.module_id: max(executed.get(i, {}).get(module.module_id, 0) for i in ids)
-        for module in modules
-    }
-    shared_late = set.intersection(*(set(late.get(i, {})) for i in ids))
-    late_room = {module_id: min(late[i][module_id] for i in ids) for module_id in shared_late}
     module_id = blocks[0].module_id
-    if module_id is not None:
-        credits = credits_that_fit(
-            modules, progress, (ModuleCredit(module_id, lesson.credit_minutes),), late_room
+
+    def fitting(ids: Sequence[int]) -> tuple[ModuleCredit, ...]:
+        progress = joint_progress(
+            [executed.get(i, {}) for i in ids], [module.module_id for module in modules]
         )
-    else:
+        if module_id is not None:
+            planned = (ModuleCredit(module_id, lesson.credit_minutes),)
+            return credits_that_fit(modules, progress, planned, late_room(ids))
         free = sum(max(0, m.required_minutes - progress[m.module_id]) for m in modules)
         minutes = min(lesson.credit_minutes, free)
-        credits = frontier_credit(modules, progress, minutes) if minutes > 0 else ()
-    if credits:
-        return credits, ""
-    if not modules and not late_room:
-        return (), NO_MODULES_SUBSTITUTION_WARNING
-    return (), NO_ROOM_SUBSTITUTION_WARNING
+        return frontier_credit(modules, progress, minutes) if minutes > 0 else ()
+
+    def late_room(ids: Sequence[int]) -> dict[int, int]:
+        shared = set.intersection(*(set(late.get(i, {})) for i in ids))
+        return {row: min(late[i][row] for i in ids) for row in shared}
+
+    credits: dict[int, tuple[ModuleCredit, ...]] = {}
+    for block in blocks:
+        own = block.substitute_curricular_assignment_id
+        left = substitution_left_to_add(hand_set, block, fitting([own]), lesson.ends_at)
+        if left is not None:
+            credits[block.id] = credits_that_fit(
+                modules, executed.get(own, {}), left, late_room([own])
+            )
+    counting = [block for block in blocks if block.id not in credits]
+    if counting:
+        shared = fitting([block.substitute_curricular_assignment_id for block in counting])
+        credits.update({block.id: shared for block in counting})
+    if not modules and not late_room(ids):
+        return credits, NO_MODULES_SUBSTITUTION_WARNING
+    return credits, NO_ROOM_SUBSTITUTION_WARNING
 
 
 @dataclass
@@ -626,23 +644,20 @@ def _plan_assignment(
         )
         revision += 1
         slices = tuple(batch.slices.get(lesson.id, ()))
-        in_total = batch.hand_set.include_lesson(
-            [batch.class_subject[assignment_id][0]],
-            batch.planning.get(assignment_id, ()),
-            completed,
-            slices,
-            lesson.ends_at,
-            lesson.stable_key,
-        )
-        if in_total or any(net.get(origin, 0) > 0 for origin in origins):
-            log_updates.append((lesson, log, author_id, revision, None))
-            continue
-        credits = credits_that_fit(
-            batch.planning.get(assignment_id, ()),
+        modules = batch.planning.get(assignment_id, ())
+        left = batch.hand_set.lesson_left_to_add(
+            batch.class_subject[assignment_id][0],
+            modules,
             completed,
             slices,
             room,
+            lesson.ends_at,
+            lesson.stable_key,
         )
+        if left == () or any(net.get(origin, 0) > 0 for origin in origins):
+            log_updates.append((lesson, log, author_id, revision, None))
+            continue
+        credits = credits_that_fit(modules, completed, slices if left is None else left, room)
         if credits:
             entries.append(
                 ExecutionEntry(

@@ -319,7 +319,9 @@ def _count_cause_maps(monkeypatch) -> list[int]:
 
 def _payload(strategy, snapshot, periods, result):
     claim = SimpleNamespace(strategy=strategy)
-    bundle = SimpleNamespace(snapshot=snapshot, periods=periods, warnings=(), published_groups=())
+    bundle = SimpleNamespace(
+        snapshot=snapshot, periods=periods, warnings=(), extra_lessons=(), published_groups=()
+    )
     return scheduler_v1_worker._build_payload(claim, bundle, result)
 
 

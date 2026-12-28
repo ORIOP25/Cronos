@@ -54,7 +54,7 @@ describe('DraftPanel', () => {
     render(<DraftPanel draft={{ ...proposal, exceptions: [{ kind: 'EXTRA_LESSON', class_id: 7, day: '2026-09-15', minutes: 60, subject_name: 'Inglês' }] }} onApprove={vi.fn()} onReject={vi.fn()} />)
 
     expect(screen.getByTestId('proposal-exceptions')).toHaveTextContent(
-      /Turma 7, .*15.*: 1 hora a mais de Inglês, a disciplina já tem todas as horas\. A aula mantém-se e não conta horas/,
+      /Turma 7, .*15.*: 1 hora a mais de Inglês, as horas da disciplina já estão todas ocupadas\. A aula mantém-se/,
     )
   })
 

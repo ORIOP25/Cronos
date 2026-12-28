@@ -34,6 +34,7 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.demand import joint_progress, progress_after
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
+from app.scheduler.domain.planned_credit import HandSetHours
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
@@ -63,6 +64,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.operations import substitution_left_to_add
 from app.scheduler.infrastructure.progress import (
     load_hand_set_hours,
     load_open_debt,
@@ -232,6 +234,7 @@ class LessonFacts:
     progress: Mapping[int, Mapping[int, int]]
     # The progress once the lessons that the next generation cannot move are given too.
     booked_progress: Mapping[int, Mapping[int, int]]
+    hand_set: HandSetHours
     earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
     lesson_future: FutureLesson | None
     joint_group_containing: Mapping[tuple[int, int], int | None]
@@ -670,23 +673,25 @@ async def _week_meetings(
     )
 
 
-async def _planned_substitutions(
+async def planned_substitutions(
     db: AsyncSession,
     organization_id: int,
     assignment_ids: Sequence[int],
     replaced_key: str,
     zone: ZoneInfo,
+    hand_set: HandSetHours,
 ) -> dict[int, list[FutureLesson]]:
     """Substitutions that each assignment still has to give, except those of one lesson.
 
     The next generation takes their hours from the assignment, so they are not free here.
+    One that the hours written by hand already hold takes no more.
     """
     if not assignment_ids:
         return {}
     block = models.OperationalScheduleBlock
     rows = await db.execute(
         select(
-            block.substitute_curricular_assignment_id,
+            block,
             SchedulerLessonV1.id,
             SchedulerLessonV1.school_date,
             SchedulerLessonV1.starts_at,
@@ -717,9 +722,11 @@ async def _planned_substitutions(
         )
     )
     planned: dict[int, list[FutureLesson]] = defaultdict(list)
-    for assignment_id, lesson_id, school_date, starts_at, ends_at, credit_minutes in rows:
+    for row, lesson_id, school_date, starts_at, ends_at, credit_minutes in rows:
+        if substitution_left_to_add(hand_set, row, (), ends_at) == ():
+            continue
         start_local = starts_at.astimezone(zone)
-        planned[assignment_id].append(
+        planned[row.substitute_curricular_assignment_id].append(
             FutureLesson(
                 lesson_id,
                 school_date,
@@ -739,10 +746,14 @@ async def _booked_minutes(
     replaced_key: str,
     class_by_assignment: Mapping[int, int],
     now_utc: datetime,
+    hand_set: HandSetHours,
+    *,
+    joint: bool,
 ) -> dict[int, int]:
     """Minutes of the published lessons that the next generation cannot take away.
 
     They are the lessons already given that nobody logged and those of the protected days.
+    A lesson that gives one class its missed joint hours takes none of a ``joint`` lesson.
     """
     year, version, zone = context
     if not class_by_assignment:
@@ -755,7 +766,10 @@ async def _booked_minutes(
         select(SchedulerLessonLogV1.id)
         .where(
             SchedulerLessonLogV1.organization_id == organization_id,
-            SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+            or_(
+                SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+                SchedulerLessonLogV1.withdrawn_at.is_not(None),
+            ),
             or_(
                 SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
                 SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
@@ -785,19 +799,19 @@ async def _booked_minutes(
                     SchedulerLessonV1.school_date.in_(window),
                 ),
                 ~logged,
+                *(
+                    [~func.coalesce(SchedulerLessonV1.teaching_unit_key, "").startswith("D:")]
+                    if joint
+                    else []
+                ),
             )
             .group_by(SchedulerLessonV1.id)
         )
     ).all()
     booked: dict[int, int] = defaultdict(int)
-    if not rows:
-        return booked
-    hand_set = await load_hand_set_hours(
-        db, organization_id, year.id, set(class_by_assignment.values())
-    )
     for assignment_id, credit_minutes, ends_at, stable_key, module_ids in rows:
         class_id = class_by_assignment[assignment_id]
-        if not hand_set.include([class_id], module_ids, ends_at, stable_key):
+        if hand_set.left_to_add(class_id, module_ids, ends_at, stable_key) != ():
             booked[assignment_id] += credit_minutes
     return booked
 
@@ -809,6 +823,7 @@ async def load_earlier_lessons(
     assignment_ids: Sequence[int],
     lesson,
     zone: ZoneInfo,
+    hand_set: HandSetHours,
     *,
     joint: bool,
 ) -> dict[int, tuple[FutureLesson, ...]]:
@@ -862,8 +877,8 @@ async def load_earlier_lessons(
     replaced_start = lesson.starts_at.astimezone(zone)
     replaced_at = (lesson.school_date, replaced_start.hour * 60 + replaced_start.minute)
     earlier: dict[int, list[FutureLesson]] = defaultdict(list)
-    planned = await _planned_substitutions(
-        db, organization_id, assignment_ids, lesson.stable_key, zone
+    planned = await planned_substitutions(
+        db, organization_id, assignment_ids, lesson.stable_key, zone, hand_set
     )
     for assignment_id, substitutions in planned.items():
         earlier[assignment_id].extend(
@@ -924,6 +939,7 @@ async def load_lesson_facts(
             executed={},
             progress={},
             booked_progress={},
+            hand_set=HandSetHours(),
             earlier_lessons={},
             lesson_future=None,
             joint_group_containing={},
@@ -1259,8 +1275,14 @@ async def load_lesson_facts(
             )
             for member in members:
                 executed[member] = {**executed.get(member, {}), **ahead}
-    planned = await _planned_substitutions(
-        db, organization_id, all_assignment_ids, lesson.stable_key, zone
+    class_by_assignment = {
+        row.id: row.class_id for rows in assignment_facts.values() for row in rows
+    }
+    hand_set = await load_hand_set_hours(
+        db, organization_id, year.id, set(class_by_assignment.values())
+    )
+    planned = await planned_substitutions(
+        db, organization_id, all_assignment_ids, lesson.stable_key, zone, hand_set
     )
     progress = {
         assignment_id: progress_after(
@@ -1276,8 +1298,10 @@ async def load_lesson_facts(
         context,
         school_facts,
         lesson.stable_key,
-        {row.id: row.class_id for rows in assignment_facts.values() for row in rows},
+        class_by_assignment,
         now_utc or datetime.now(UTC),
+        hand_set,
+        joint=len(class_ids) > 1,
     )
     booked_progress = {
         assignment_id: progress_after(
@@ -1297,6 +1321,7 @@ async def load_lesson_facts(
             all_assignment_ids,
             lesson,
             zone,
+            hand_set,
             joint=len(class_ids) > 1,
         )
     group_lessons = await read_group_lessons(
@@ -1752,6 +1777,7 @@ async def load_lesson_facts(
         executed=executed,
         progress=progress,
         booked_progress=booked_progress,
+        hand_set=hand_set,
         earlier_lessons=earlier_lessons,
         lesson_future=lesson_future,
         joint_group_containing=joint_group_containing,

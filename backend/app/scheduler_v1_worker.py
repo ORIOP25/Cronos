@@ -303,6 +303,7 @@ def _build_payload(claim: JobClaim, bundle, result):
             result.completion.recovery.message if result.completion is not None else ""
         ),
         diagnoses=result.diagnoses,
+        extra_lessons=bundle.extra_lessons,
         periods=bundle.periods,
         explanation=result.explanation,
         published_groups=bundle.published_groups,

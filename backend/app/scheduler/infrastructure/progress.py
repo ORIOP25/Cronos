@@ -34,7 +34,7 @@ from app.scheduler.domain.demand import (
     completed_by_module,
     remaining_minutes,
 )
-from app.scheduler.domain.planned_credit import HandSetHours
+from app.scheduler.domain.planned_credit import HandSetHours, TakenBack
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.class_modules import (
     ClassSubjectKey,
@@ -1547,20 +1547,30 @@ async def load_hand_set_hours(
     set_at = {(class_id, module_id): moment for class_id, module_id, moment in rows}
     return HandSetHours(
         set_at,
-        await _taken_back_at(db, organization_id, school_year_id, min(set_at.values())),
+        await _taken_back(db, organization_id, school_year_id, min(set_at.values())),
     )
 
 
-async def _taken_back_at(
+async def _taken_back(
     db: AsyncSession, organization_id: int, school_year_id: int, since: datetime
-) -> dict[str, datetime]:
-    """When lessons and substitutions last lost their credit, after ``since``.
+) -> dict[tuple[str, int], TakenBack]:
+    """The last credit that lessons and substitutions lost after ``since``, by class.
 
     A lesson goes by its stable key, which its copies share; a substitution by its origin.
     """
     rows = (
         await db.execute(
-            select(CurricularExecution.origin, func.max(CurricularExecution.recorded_at))
+            select(
+                CurricularExecution.origin,
+                CurricularAssignment.class_id,
+                CurricularExecution.recorded_at,
+                CurricularExecutionCredit.module_id,
+                CurricularExecutionCredit.delta_minutes,
+            )
+            .join(
+                CurricularExecutionCredit,
+                CurricularExecutionCredit.execution_id == CurricularExecution.id,
+            )
             .join(
                 CurricularAssignment,
                 (CurricularAssignment.organization_id == CurricularExecution.organization_id)
@@ -1576,27 +1586,34 @@ async def _taken_back_at(
                     CurricularExecution.origin.startswith(SUBSTITUTION_PREFIX),
                 ),
             )
-            .group_by(CurricularExecution.origin)
         )
     ).all()
-    taken_back = {
-        origin: moment for origin, moment in rows if origin.startswith(SUBSTITUTION_PREFIX)
+    lesson_ids = {
+        int(row.origin.removeprefix(LESSON_LOG_PREFIX))
+        for row in rows
+        if row.origin.startswith(LESSON_LOG_PREFIX)
     }
-    by_lesson = {
-        int(origin.removeprefix(LESSON_LOG_PREFIX)): moment
-        for origin, moment in rows
-        if origin.startswith(LESSON_LOG_PREFIX)
-    }
-    if by_lesson:
-        for lesson_id, stable_key in await db.execute(
-            select(SchedulerLessonV1.id, SchedulerLessonV1.stable_key).where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.id.in_(by_lesson),
+    keys = {
+        f"{LESSON_LOG_PREFIX}{lesson_id}": stable_key
+        for lesson_id, stable_key in (
+            await db.execute(
+                select(SchedulerLessonV1.id, SchedulerLessonV1.stable_key).where(
+                    SchedulerLessonV1.organization_id == organization_id,
+                    SchedulerLessonV1.id.in_(lesson_ids),
+                )
             )
-        ):
-            moment = by_lesson[lesson_id]
-            taken_back[stable_key] = max(moment, taken_back.get(stable_key, moment))
-    return taken_back
+            if lesson_ids
+            else ()
+        )
+    }
+    lost: dict[tuple[str, int], dict[datetime, list[ModuleCredit]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for origin, class_id, moment, module_id, minutes in rows:
+        lost[keys.get(origin, origin), class_id][moment].append(
+            ModuleCredit(module_id, abs(minutes))
+        )
+    return {key: TakenBack(max(by), tuple(by[max(by)])) for key, by in lost.items()}
 
 
 async def store_requirements(

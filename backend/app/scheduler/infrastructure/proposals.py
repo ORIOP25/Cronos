@@ -999,8 +999,14 @@ async def _carry_consumed_lessons(
             school_year_id=school_year_id,
             version_id=new_version_id,
             assignment_id=row.assignment_id,
-            # History keeps the recorded teacher (F1-I04); old code left it empty.
-            teacher_id=row.teacher_id or teacher_by_assignment[row.assignment_id],
+            # History keeps the recorded teacher (F1-I04); old code left it empty. A lesson
+            # beyond the hours of its subject is still to come: its current teacher gives it.
+            teacher_id=(
+                teacher_by_assignment[row.assignment_id]
+                if row.teacher_id is None
+                or (identity in bundle.extra_lesson_ids and row.starts_at > now_utc)
+                else row.teacher_id
+            ),
             stable_key=row.stable_key,
             school_date=row.school_date,
             starts_at=row.starts_at,

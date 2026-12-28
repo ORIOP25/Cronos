@@ -643,6 +643,7 @@ def initial_proposal_payload(
     recovery_status: str = "NOT_ASSESSED",
     recovery_message: str = "",
     diagnoses: tuple[Diagnosis, ...] = (),
+    extra_lessons: tuple[ScheduleException, ...] = (),
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
     explanation: UnplacedExplanation | None = None,
@@ -668,6 +669,7 @@ def initial_proposal_payload(
     }
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
     metrics["warnings"] = _warnings(metrics)
+    metrics["exceptions"] += [_exception_row(row) for row in extra_lessons]
     return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate, published_groups))
 
 

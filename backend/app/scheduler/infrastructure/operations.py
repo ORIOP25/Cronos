@@ -1268,24 +1268,22 @@ async def _completion_credits(
         db, organization_id, siblings[0].school_year_id, present_classes
     )
     credits: dict[int, tuple[ModuleCredit, ...]] = {}
+    late = await load_late_room(db, organization_id, assignment_ids) if hand_set.set_at else {}
     for row in present_rows:
         assignment_id = sibling_contexts[row.id].assignment.id
-        if hand_set.include_lesson(
-            [class_by_lesson[row.id]],
-            planning.get(assignment_id, ()),
-            executed.get(assignment_id, {}),
-            slices[row.id],
-            row.ends_at,
-            row.stable_key,
-        ):
-            credits[row.id] = ()
+        plan = (planning.get(assignment_id, ()), executed.get(assignment_id, {}))
+        room = late.get(assignment_id, {})
+        left = hand_set.lesson_left_to_add(
+            class_by_lesson[row.id], *plan, slices[row.id], room, row.ends_at, row.stable_key
+        )
+        if left is not None:
+            credits[row.id] = credits_that_fit(*plan, left, room)
     present_rows = [row for row in present_rows if row.id not in credits]
     if not present_rows:
         return credits
     assignment_ids = [sibling_contexts[row.id].assignment.id for row in present_rows]
-    late: dict[int, dict[int, int]] = {}
-    outdated = _outdated_slices(present_rows, sibling_contexts, planning, {})
-    if outdated or credit_what_fits:
+    outdated = _outdated_slices(present_rows, sibling_contexts, planning, late)
+    if not late and (outdated or credit_what_fits):
         late = await load_late_room(db, organization_id, assignment_ids)
         outdated = _outdated_slices(present_rows, sibling_contexts, planning, late)
     if credit_what_fits or not outdated:
@@ -1311,7 +1309,7 @@ async def _completion_credits(
                 sibling_contexts[row.id].assignment.id: executed.get(
                     sibling_contexts[row.id].assignment.id, {}
                 )
-                for row in siblings
+                for row in present_rows
             }
             joint_credits = joint_frontier_credit(
                 modules, completed_by_class, lesson.credit_minutes
@@ -2029,32 +2027,42 @@ async def substitution_credits(
             "substitute_without_requirements",
             "A disciplina substituta não tem módulos configurados.",
         )
-    progress = joint_progress(
-        [executed_by_assignment.get(assignment_id, {}) for assignment_id in assignment_ids],
-        [module.module_id for module in modules],
-    )
-    room = sum(max(0, row.required_minutes - progress[row.module_id]) for row in modules)
-    minutes = min(lesson.credit_minutes, room)
-    credits = frontier_credit(modules, progress, minutes) if minutes > 0 else ()
+    module_ids = [module.module_id for module in modules]
+
+    def fitting(assignment_ids: Sequence[int]) -> tuple[ModuleCredit, ...]:
+        progress = joint_progress(
+            [executed_by_assignment.get(row, {}) for row in assignment_ids], module_ids
+        )
+        room = sum(max(0, row.required_minutes - progress[row.module_id]) for row in modules)
+        minutes = min(lesson.credit_minutes, room)
+        return frontier_credit(modules, progress, minutes) if minutes > 0 else ()
+
     hand_set = await load_hand_set_hours(
         db, organization_id, lesson.school_year_id, [row.class_id for row in blocks]
     )
-    return {
-        row.id: () if substitution_in_total(hand_set, row, credits, lesson.ends_at) else credits
-        for row in blocks
-    }
+    # A class whose written total holds the lesson says nothing about the room of the others.
+    credits: dict[int, tuple[ModuleCredit, ...]] = {}
+    for row in blocks:
+        assignment_id = row.substitute_curricular_assignment_id
+        left = substitution_left_to_add(hand_set, row, fitting([assignment_id]), lesson.ends_at)
+        if left is not None:
+            completed = executed_by_assignment.get(assignment_id, {})
+            credits[row.id] = credits_that_fit(modules, completed, left, {})
+    counting = [row for row in blocks if row.id not in credits]
+    shared = fitting([row.substitute_curricular_assignment_id for row in counting])
+    return {**credits, **{row.id: shared for row in counting}}
 
 
-def substitution_in_total(
+def substitution_left_to_add(
     hand_set: HandSetHours,
     block: models.OperationalScheduleBlock,
     credits: Sequence[ModuleCredit],
     ends_at: datetime,
-) -> bool:
-    """Whether the hours written by hand for a class already hold its substitute lesson."""
+) -> tuple[ModuleCredit, ...] | None:
+    """``left_to_add`` for the substitute lesson of one class."""
     planned = () if block.module_id is None else (block.module_id,)
-    return hand_set.include(
-        [block.class_id],
+    return hand_set.left_to_add(
+        block.class_id,
         {*planned, *(credit.module_id for credit in credits)},
         ends_at,
         SUBSTITUTION_ORIGIN.format(
@@ -2398,32 +2406,31 @@ async def adjust_class_progress(
     requirements, executed = await load_planning_requirements(
         db, organization_id, [row.id for row in assignments]
     )
-    module_owner: dict[int, int] = {}
-    required_by_module: dict[int, int] = {}
+    # The teacher who gave part of a module and the one who owns the rest have a row each.
+    rows_by_module: dict[int, dict[int, int]] = defaultdict(dict)
     for assignment in assignments:
         for module in requirements.get(assignment.id, ()):
-            module_owner[module.module_id] = assignment.id
-            required_by_module[module.module_id] = module.required_minutes
+            rows_by_module[module.module_id][assignment.id] = module.required_minutes
     for update in updates:
-        assignment_id = module_owner.get(update.module_id)
-        if assignment_id is None:
+        required = rows_by_module.get(update.module_id)
+        if not required:
             raise OperationsError(
                 "module_not_assigned",
                 f"O módulo {update.module_id} não pertence a esta turma.",
                 status_code=400,
             )
-        required_minutes = required_by_module[update.module_id]
+        given = {row: int(executed.get(row, {}).get(update.module_id, 0)) for row in required}
+        # Who still has hours to give comes first.
+        order = sorted(required, key=lambda row: (given[row] - required[row], row))
+        required_minutes = sum(required.values())
         target = int(round(min(max(update.hours_completed, 0.0), required_minutes / 60) * 60))
-        current = int(executed.get(assignment_id, {}).get(update.module_id, 0))
-        delta = target - current
-        if delta == 0:
-            continue
+        delta = target - sum(given.values())
         if delta > 0:
             await record_execution(
                 db,
                 organization_id,
                 year.id,
-                assignment_id,
+                order[0],
                 ExecutionEntry(
                     f"{MANUAL_ADJUST_PREFIX}{uuid4()}",
                     1,
@@ -2434,17 +2441,21 @@ async def adjust_class_progress(
                 ),
                 planning_relevant=True,
             )
-        else:
+        for assignment_id in order:
+            taken = min(-delta, given[assignment_id])
+            if taken <= 0:
+                continue
             await _record_manual_reduction(
                 db,
                 organization_id,
                 year.id,
                 assignment_id,
                 update.module_id,
-                -delta,
+                taken,
                 membership_id=membership_id,
                 now_utc=now_utc,
             )
+            delta += taken
     return True
 
 

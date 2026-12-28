@@ -273,6 +273,8 @@ def split_consumed_lessons(
 
     Only the hours that a person wrote by hand after a lesson hold it. The other minutes
     belong to another lesson: to one with a log, or to a substitution that is planned.
+    A joint lesson with a number for some of its classes only is held once the joint
+    progress reaches it: until then the other classes still need the hour.
 
     ponytail: a lesson of two modules is in the total when either of them was written.
     """
@@ -280,15 +282,30 @@ def split_consumed_lessons(
     active: list[ScheduledLesson] = []
     for lesson in lessons:
         assignment = assignments.get(lesson.assignment_id)
-        held = assignment is not None and hand_set.include_lesson(
-            assignment.class_ids,
-            assignment.modules,
-            executed.get(lesson.assignment_id, {}),
-            [ModuleCredit(row.module_id, row.credit_minutes) for row in lesson.slices],
-            lesson.period.end_utc,
-            str(lesson.lesson_id),
+        completed = executed.get(lesson.assignment_id, {})
+        held = (
+            ()
+            if assignment is None
+            else [
+                hand_set.lesson_left_to_add(
+                    class_id,
+                    assignment.modules,
+                    completed,
+                    [ModuleCredit(row.module_id, row.credit_minutes) for row in lesson.slices],
+                    {},
+                    lesson.period.end_utc,
+                    str(lesson.lesson_id),
+                )
+                == ()
+                for class_id in assignment.class_ids
+            ]
         )
-        (consumed if held else active).append(lesson)
+        reached = all(
+            row.offset_minutes + row.credit_minutes <= completed.get(row.module_id, 0)
+            for row in lesson.slices
+        )
+        is_consumed = any(held) and (all(held) or reached)
+        (consumed if is_consumed else active).append(lesson)
     return tuple(consumed), tuple(active)
 
 

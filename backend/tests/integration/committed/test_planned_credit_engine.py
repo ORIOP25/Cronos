@@ -14,8 +14,9 @@ from time import perf_counter
 
 import pytest
 from joint_lesson_support import seed_joint_pair
-from sqlalchemy import event, select, update
-from test_module_teacher_change import _credit, _lesson_in
+from sqlalchemy import event, func, select, update
+from test_lesson_approval import _joint_substitution
+from test_module_teacher_change import _change, _credit, _lesson_in, _two_module_school
 from test_opening_hours import _load
 from test_planned_credit import (
     FIRST_DAY,
@@ -24,16 +25,19 @@ from test_planned_credit import (
     _past_lesson,
     _school,
     _settle,
+    _teacher,
 )
 from test_planned_credit_absences import _block_of, _decide, _report, _substitution_school
 
 from app import models, schemas
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import SchedulingStrategy, UnavailableResource
+from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.results import OUTCOME_COMPLETE
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
+    CurricularDebt,
     CurricularRequirement,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
@@ -49,9 +53,14 @@ from app.scheduler.infrastructure.planned_credit import (
     NO_ROOM_WARNING,
     CreditWarning,
     SettleResult,
+    count_unsettled_past_lessons,
     settle_past_lessons,
 )
-from app.scheduler.infrastructure.progress import load_executed_minutes
+from app.scheduler.infrastructure.progress import (
+    MANUAL_ADJUST_PREFIX,
+    load_executed_minutes,
+    record_execution,
+)
 from app.scheduler.infrastructure.proposals import approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from app.scheduler.infrastructure.snapshot import load_snapshot
@@ -423,6 +432,17 @@ async def test_a_lesson_beyond_the_last_hour_stays_and_the_proposal_says_so(
     )
     assert (kept.starts_at, kept.assignment_id) == (extra.starts_at, substitute.id)
 
+    # Once it is given it is history: the next generation goes on and says no more about it.
+    later = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=extra.ends_at,
+        school_year_id=seed.year.id,
+    )
+    assert 2 not in {row.lesson_id for row in later.snapshot.protected_lessons}
+    assert later.extra_lessons == ()
+
 
 @pytest.mark.parametrize("substitution_first", [True, False])
 async def test_both_lessons_of_the_last_hour_can_be_logged(db_session, substitution_first):
@@ -454,6 +474,217 @@ async def test_both_lessons_of_the_last_hour_can_be_logged(db_session, substitut
     assert (await _log(db_session, extra.id)).status == "COMPLETED"
     executed = await load_executed_minutes(db_session, seed.organization.id, [substitute.id])
     assert executed[substitute.id] == {module.id: 60}
+
+
+async def test_an_absence_on_the_extra_lesson_owes_nothing_and_the_generation_goes_on(db_session):
+    seed, _version, _absent, extra, _teacher_row, _module, substitute = await _last_hour_school(
+        db_session, prefix="last_gap"
+    )
+    await _report(db_session, seed, extra, now=extra.starts_at, teacher=False)
+    await _decide(db_session, seed, extra, models.LessonOccurrenceStatus.GAP, now=extra.starts_at)
+
+    owed = select(func.count()).where(CurricularDebt.assignment_id == substitute.id)
+    assert await db_session.scalar(owed) == 0
+    await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=extra.starts_at,
+        school_year_id=seed.year.id,
+    )
+
+
+async def test_an_extra_lesson_still_to_come_goes_to_the_new_teacher(db_session, monkeypatch):
+    seed, _version, absent, extra, teacher, _module, substitute = await _last_hour_school(
+        db_session, prefix="last_teacher"
+    )
+    new_teacher = await _teacher(
+        db_session, seed, name="Prof. Inglês Novo", subject_ids=[substitute.subject_id]
+    )
+    substitute.teacher_id = new_teacher.id
+    await db_session.execute(
+        update(models.ClassSubjectLink)
+        .where(
+            models.ClassSubjectLink.class_id == seed.class_.id,
+            models.ClassSubjectLink.subject_id == substitute.subject_id,
+        )
+        .values(teacher_id=new_teacher.id)
+    )
+    seed.state.planning_revision += 1
+    await db_session.commit()
+    now = absent.starts_at - timedelta(hours=1)
+    await run_job(db_session, monkeypatch, seed, key="last-teacher", now=now)
+    proposal = await current_proposal(db_session, seed.organization.id)
+    assert "EXTRA_LESSON" in {row["kind"] for row in proposal["exceptions"]}
+    await approve_proposal(
+        db_session,
+        organization_id=seed.organization.id,
+        proposal_id=proposal["proposal_id"],
+        decided_by_membership_id=seed.membership.id,
+        now_utc=now,
+    )
+    await db_session.refresh(seed.state)
+    kept = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.version_id == int(seed.state.active_schedule_version_id),
+            SchedulerLessonV1.stable_key == extra.stable_key,
+        )
+    )
+    assert (extra.teacher_id, kept.teacher_id) == (teacher.id, new_teacher.id)
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_a_substitution_before_the_total_by_hand_adds_nothing(db_session, by_hand):
+    seed, _version, (lesson,), _teacher, module, substitute = await _substitution_school(
+        db_session, prefix="hand_sub"
+    )
+    lesson.stable_key = "1"
+    seed.year.preferred_end_date = seed.year.hard_end_date
+    db_session.add(
+        models.Room(
+            name="Auditório",
+            capacity=60,
+            organization_id=seed.organization.id,
+            room_type_id=seed.room.room_type_id,
+        )
+    )
+    settings = update(models.OrganizationSettings).where(
+        models.OrganizationSettings.organization_id == seed.organization.id
+    )
+    await db_session.execute(settings.values(lesson_logs_enabled=True))
+    await adjust_class_progress(
+        db_session,
+        seed.organization.id,
+        seed.class_.id,
+        [schemas.ClassProgressUpdate(module_id=module.id, hours_completed=1)],
+        membership_id=seed.membership.id,
+        now_utc=lesson.ends_at,
+    )
+    await db_session.commit()
+    block = await _block_of(db_session, lesson.id)
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=NOW,
+        school_year_id=seed.year.id,
+    )
+    assert bundle.snapshot.executed_minutes[substitute.id][module.id] == 60
+    waiting = await count_unsettled_past_lessons(db_session, seed.organization.id, seed.year, NOW)
+    assert (waiting.lessons, waiting.minutes) == (0, 0)
+
+    if by_hand:
+        await record_operational_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            operational_block_id=block.id,
+            payload=schemas.LessonLogCreate(status="COMPLETED", summary="Dada."),
+            now_utc=NOW,
+        )
+    else:
+        await db_session.execute(settings.values(lesson_logs_enabled=False))
+        assert await _settle(db_session, seed) == SettleResult()
+    await db_session.commit()
+    await db_session.refresh(block)
+    assert block.execution_status == models.OperationalBlockExecutionStatus.COMPLETED
+    executed = await load_executed_minutes(db_session, seed.organization.id, [substitute.id])
+    assert executed[substitute.id] == {module.id: 60}
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_a_joint_substitution_counts_for_the_class_without_a_total_by_hand(
+    db_session, by_hand
+):
+    seed, class_b, _lesson, _teacher_row, assignments, blocks = await _joint_substitution(
+        db_session, prefix="hand_joint", switches_off=not by_hand
+    )
+    mine = assignments[seed.class_.id]
+    module_id = await db_session.scalar(
+        select(CurricularRequirement.module_id).where(
+            CurricularRequirement.assignment_id == mine.id
+        )
+    )
+    # The whole module, written for one class only after the lesson.
+    await record_execution(
+        db_session,
+        seed.organization.id,
+        seed.year.id,
+        mine.id,
+        ExecutionEntry(
+            f"{MANUAL_ADJUST_PREFIX}one-class",
+            1,
+            seed.membership.id,
+            "Horas",
+            (ModuleCredit(module_id, 100),),
+            recorded_at=NOW,
+        ),
+        planning_relevant=False,
+    )
+    await db_session.commit()
+
+    if by_hand:
+        await record_operational_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            operational_block_id=blocks[seed.class_.id].id,
+            payload=schemas.LessonLogCreate(status="COMPLETED", summary="Dada."),
+            now_utc=NOW,
+        )
+        await db_session.commit()
+    else:
+        assert await _settle(db_session, seed) == SettleResult(lessons=1, minutes=50)
+
+    ids = [mine.id, assignments[class_b.id].id]
+    executed = await load_executed_minutes(db_session, seed.organization.id, ids)
+    assert [sum(executed[row].values()) for row in ids] == [100, 50]
+
+
+async def test_a_lesson_cut_by_hand_and_logged_again_gives_back_only_what_it_lost(db_session):
+    seed, _version, lessons = await _two_past_lessons(db_session, prefix="hand_cut")
+    for row in lessons:
+        assert await _record(db_session, seed, row, "COMPLETED", now=lessons[1].ends_at) == 60
+    # An hour and a half in total: half an hour comes out of the last lesson.
+    await _set_hours(db_session, seed, 1.5, now=lessons[1].ends_at)
+    await _record(db_session, seed, lessons[1], "OCCURRENCE", now=NOW)
+    assert await _record(db_session, seed, lessons[1], "COMPLETED", now=NOW) == 30
+    progress = await class_progress_map(db_session, seed.organization.id, seed.class_.id)
+    assert progress == {seed.module.id: (90, 0)}
+
+
+async def test_the_total_by_hand_of_a_module_that_changed_teacher_is_the_whole_total(db_session):
+    seed, _version, lessons = await _two_past_lessons(db_session, prefix="hand_moved")
+    await _record(db_session, seed, lessons[0], "COMPLETED", now=NOW)
+    new_owner = await _teacher(db_session, seed, name="Prof. Novo", subject_ids=[seed.subject.id])
+    await _change(db_session, seed, {"module_id": seed.module.id, "teacher_id": new_owner.id})
+    await db_session.commit()
+
+    for hours in (3, 10, 2, 0.5):
+        await _set_hours(db_session, seed, hours, now=NOW)
+        progress = await class_progress_map(db_session, seed.organization.id, seed.class_.id)
+        assert progress == {seed.module.id: (hours * 60, 0)}
+
+
+async def test_a_number_for_another_module_does_not_hold_a_lesson_of_a_moved_module(db_session):
+    seed, module_two = await _two_module_school(db_session, first=600, second=600)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    lesson = await _lesson_in(db_session, seed, version, seed.module.id, key="1", hour=9)
+    new_owner = await _teacher(db_session, seed, name="Prof. Novo", subject_ids=[seed.subject.id])
+    await _change(db_session, seed, {"module_id": seed.module.id, "teacher_id": new_owner.id})
+    await adjust_class_progress(
+        db_session,
+        seed.organization.id,
+        seed.class_.id,
+        [schemas.ClassProgressUpdate(module_id=module_two.id, hours_completed=1)],
+        membership_id=seed.membership.id,
+        now_utc=NOW,
+    )
+    await db_session.commit()
+
+    assert await _record(db_session, seed, lesson, "COMPLETED", now=NOW) == 60
+    progress = await class_progress_map(db_session, seed.organization.id, seed.class_.id)
+    assert progress == {seed.module.id: (60, 0), module_two.id: (60, 0)}
 
 
 async def test_a_subject_whose_last_hours_are_booked_is_not_suggested(db_session):

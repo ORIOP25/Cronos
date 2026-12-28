@@ -121,7 +121,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.operations import substitution_in_total
+from app.scheduler.infrastructure.operations import substitution_left_to_add
 from app.scheduler.infrastructure.progress import (
     load_hand_set_hours,
     load_open_debt,
@@ -1007,7 +1007,7 @@ async def _load_operational_reservations(
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
-        if substitution_in_total(hand_set, block, (), ends_at):
+        if substitution_left_to_add(hand_set, block, (), ends_at) == ():
             continue
         demand[assignment_id][block.module_id] = (
             demand[assignment_id].get(block.module_id, 0) + credit_minutes

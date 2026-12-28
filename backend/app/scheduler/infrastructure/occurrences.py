@@ -97,6 +97,7 @@ from app.scheduler.infrastructure.progress import (
     ModuleOwners,
     load_active_version_id,
     load_execution_entries,
+    load_hand_set_hours,
     load_module_owners,
     load_open_debt,
     record_debt,
@@ -118,6 +119,7 @@ from app.scheduler.infrastructure.substitute_facts import (
     load_earlier_lessons,
     load_lesson_facts,
     load_school_facts,
+    planned_substitutions,
 )
 
 OCCURRENCE_NOT_FOUND = "Ocorrência não encontrada"
@@ -1705,11 +1707,22 @@ async def _ensure_debt_claim(
     origin = DEBT_ORIGIN.format(occurrence_id=log.id)
     revision = max(log.revision, 1 + await _latest_origin_revision(db, organization_id, origin))
     owners = await load_module_owners(db, organization_id, item["assignment_db_id"])
+    planned = await planned_substitutions(
+        db,
+        organization_id,
+        [*owners.assignment_by_teacher.values(), item["assignment_db_id"]],
+        lesson.stable_key,
+        ZoneInfo("UTC"),
+        await load_hand_set_hours(db, organization_id, school_year_id, [item["class_id"]]),
+    )
     by_teacher = await _slice_minutes_by_owner(db, organization_id, lesson, owners)
     for teacher_id, minutes in by_teacher.items():
         assignment_id = owners.assignment_by_teacher.get(teacher_id, item["assignment_db_id"])
-        # A lesson the timetable counted in part leaves less to owe than the lesson lasts.
-        minutes = min(minutes, await _debt_room(db, organization_id, assignment_id))
+        # A lesson the timetable counted in part leaves less to owe than the lesson lasts, and
+        # a planned substitution already gives its hours.
+        room = await _debt_room(db, organization_id, assignment_id)
+        room -= sum(row.credit_minutes for row in planned.get(assignment_id, ()))
+        minutes = min(minutes, room)
         if minutes <= 0:
             continue
         await record_debt(
@@ -2308,6 +2321,7 @@ async def _plan_substitution(
         [assignment.id],
         lesson,
         zone,
+        facts.hand_set,
         joint=len(facts.class_ids) > 1,
     )
     module_ids = lesson_module_ids(
