@@ -218,7 +218,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 ## Passagem para a fase seguinte
 
-**Contratos entregues** (caminhos em `backend/app/`; PR #375–#377, #390, #399–#404):
+**Contratos entregues** (caminhos em `backend/app/`; PR #375–#377, #390, #399–#405):
 
 - Substituições: `scheduler/domain/substitution.py` (`ordered_candidates`, `candidate_rank_key`, `pick_substitute_room`, `block_limit_exclusions`, `school_rule_exclusions`, `teacher_limit_exclusions`, `role_margin`); `scheduler/infrastructure/substitute_facts.py` (`load_school_facts`, `load_lesson_facts`) lê os factos uma vez para todos os candidatos.
 - Falta de vários dias: `POST /api/v1/occurrences/absence-period/preview` e `POST /api/v1/occurrences/absence-period` em `api/v1/endpoints/occurrences.py`; `scheduler/infrastructure/absence_period.py` (`preview_absence_period`, `record_absence_period`, `decide_card`). A gravação é tudo ou nada e compara a impressão digital.
@@ -226,12 +226,14 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Edição à mão: `scheduler/domain/manual_edit.py` (`HandEditor`); `scheduler/infrastructure/manual_edit.py` (`lesson_places`, `class_offers`, `move_lesson`, `create_lesson`, `remove_lesson`, `undo_edit`); `/api/v1/lesson-edits` (e `/places`, `/offers`, `/move`, `/create`, `/remove`, `/{edit_id}/undo`) em `api/v1/endpoints/lesson_edits.py`; migração `0027_manual_lesson_edits`; histórico em `scheduler_state_version_events` (`SCHEDULE_LESSON`).
 - Dívidas: `map_claim_units` em `scheduler/domain/teaching_units.py` dá a cada dívida a unidade com espaço; a dívida de uma turma com aula conjunta e aula própria da mesma disciplina fica primeiro na própria e o resto na conjunta.
 - Horário por sala e salas livres: `room_id` em `GET /schedule/week` (`api/v1/endpoints/schedule.py`, `scheduler/infrastructure/operations.py`); `scheduler/domain/free_rooms.py` (`free_intervals`, `closed_hours`); `services/free_rooms_service.py` (`day_free_rooms`); `GET /api/v1/public/free-rooms/{token}` em `api/v1/endpoints/free_rooms.py`; migração `0028_free_rooms_link`; página `/salas-livres/:token` em `frontend/src/App.jsx`.
+- Leituras que um pedido longo faz uma só vez: `scheduler/infrastructure/steady_reads.py` (`steady_reads`, `@steady`). Só a falta de vários dias abre o bloco. Uma leitura que a falta pode mudar não leva a marca.
 - Aceitação local: `backend/scripts/school_acceptance.py --phase 5` (`school_acceptance_phase5.py`).
 
 **Desvios:**
 
 - Os ecrãs (S12, S13) foram para produção num pull request próprio, antes da aceitação (S14), que fecha com S18.
 - O plano não previa a correção #401: uma turma com uma aula conjunta e uma aula própria da mesma disciplina não conseguia gerar depois de várias faltas do professor.
+- O plano não previa a correção #405: com um ano real, registar uma semana de faltas demorava 15 a 19 s, uma sugestão podia tirar o almoço ao substituto num dia num só edifício, e uma geração podia pôr aulas num dia com falta do professor.
 - As migrações são `0027` e `0028`, porque `0026_scheduler_read_indexes` já existia.
 
 **Riscos abertos:**
@@ -239,6 +241,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Uma turma com aula conjunta e aula própria da mesma disciplina recebe as dívidas por idade, numa só passagem. Se as aulas perdidas tiverem durações diferentes, a app pode não ver uma arrumação que existe e recusar a geração com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. Com aulas da mesma duração não acontece.
 - `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
 - Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
+- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 
 **Medições:**
