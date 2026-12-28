@@ -105,11 +105,11 @@ describe('LessonPlaces', () => {
     expect(free).toHaveAttribute('aria-pressed', 'false')
 
     const noted = screen.getByRole('button', {
-      name: 'Mover para quarta 16, 09:30, Sala C, Muda de sala, Abre um furo',
+      name: 'Mover para quarta 16, 09:30, Sala C, Muda de sala, abre um furo',
     })
     expect(noted).toHaveTextContent('Mover para aqui')
     expect(noted).toHaveTextContent('Sala C')
-    expect(noted).toHaveTextContent('Muda de sala, Abre um furo')
+    expect(noted).toHaveTextContent('Muda de sala, abre um furo')
 
     const blocked = screen.getByText('Turma ocupada')
     expect(blocked.closest('td')).toHaveAttribute('title', 'Sem sala livre')

@@ -14,7 +14,7 @@ import { getApiErrorCode, getApiErrorPresentation } from '../../utils/apiErrors'
 import {
   lessonEditErrorMessage,
   lockLabel,
-  noticeLabel,
+  noticesText,
   reasonLabel,
 } from '../../utils/lessonEditLabels'
 
@@ -51,7 +51,7 @@ function placeAccessibleName(place) {
     `Mover para ${formatWeekday(place.date)} ${dayNumber(place.date)}`,
     clockTime(place.start_time),
     place.room_name ?? '',
-    ...(place.notices ?? []).map(noticeLabel),
+    noticesText(place.notices),
   ].filter(Boolean).join(', ')
 }
 
@@ -231,19 +231,19 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
     }
     const keyOfPlace = placeKey(place)
     const isChosen = keyOfPlace === chosenKey
-    const notices = (place.notices ?? []).map(noticeLabel)
+    const notices = noticesText(place.notices)
     return (
       <button
         type="button"
-        className={`lesson-places__place${notices.length > 0 ? ' lesson-places__place--notice' : ''}${isChosen ? ' is-chosen' : ''}`}
+        className={`lesson-places__place${notices ? ' lesson-places__place--notice' : ''}${isChosen ? ' is-chosen' : ''}`}
         aria-pressed={isChosen}
         aria-label={placeAccessibleName(place)}
         onClick={() => setChosenKey(keyOfPlace)}
       >
         <span className="lesson-places__place-action">{isChosen ? 'Nova hora' : 'Mover para aqui'}</span>
         {place.room_name && <span className="lesson-places__place-room">{place.room_name}</span>}
-        {notices.length > 0 && (
-          <span className="lesson-places__place-notices">{notices.join(', ')}</span>
+        {notices && (
+          <span className="lesson-places__place-notices">{notices}</span>
         )}
       </button>
     )

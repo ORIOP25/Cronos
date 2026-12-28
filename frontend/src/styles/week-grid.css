@@ -118,7 +118,7 @@
 
 .create-lesson__subtitle { margin: 0 0 12px; color: var(--cronos-ink); font-size: var(--cronos-text-small); }
 .create-lesson__banner { margin-bottom: 12px; }
-.create-lesson__list { display: grid; gap: 8px; min-height: 172px; margin: 0; padding: 0; border: 0; }
+.modal-body .create-lesson__list { display: grid; gap: 8px; min-height: 172px; margin: 0; padding: 0; border: 0; }
 .create-lesson__offer { display: flex; align-items: flex-start; gap: 10px; padding: 10px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); cursor: pointer; }
 .create-lesson__offer.is-chosen { border-color: var(--cronos-ink); background: var(--cronos-surface-muted); }
 .create-lesson__offer:focus-within { outline: 3px solid var(--color-focus-ring); outline-offset: 2px; }

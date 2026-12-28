@@ -16,7 +16,7 @@ import { getApiErrorPresentation } from '../../utils/apiErrors'
 import {
   lessonEditErrorMessage,
   lowerFirst,
-  noticeLabel,
+  noticesText,
   reasonLabel,
 } from '../../utils/lessonEditLabels'
 
@@ -99,7 +99,7 @@ const CreateLessonModal = ({
 
   const renderOffer = (offer) => {
     const otherClasses = (offer.class_names ?? []).filter((name) => name !== className)
-    const notices = (offer.notices ?? []).map(noticeLabel).join(', ')
+    const notices = noticesText(offer.notices)
     const partialCredit = offer.credit_minutes != null
       && Number.isFinite(hourMinutes)
       && offer.credit_minutes < hourMinutes
