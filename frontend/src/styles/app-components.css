@@ -80,6 +80,10 @@
 .feedback-banner__title { margin: 0 0 2px; font-weight: 700; }
 .feedback-banner__message { margin: 0; color: var(--cronos-ink-muted); white-space: pre-line; }
 .feedback-banner__action { flex: 0 0 auto; margin-left: auto; }
+@media (max-width: 575.98px) {
+  .feedback-banner:has(.feedback-banner__action) { flex-wrap: wrap; }
+  .feedback-banner:has(.feedback-banner__action) .feedback-banner__content { flex: 1 1 calc(100% - 48px); }
+}
 
 .draft-panel {
   padding: 16px;

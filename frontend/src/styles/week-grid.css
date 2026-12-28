@@ -137,7 +137,7 @@
 .lesson-log-modal__footer .btn { max-width: 100%; }
 
 .lesson-history { margin-bottom: 16px; }
-.lesson-history summary { padding: 10px 12px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); font-size: var(--cronos-text-small); font-weight: 600; cursor: pointer; }
+.lesson-history summary { min-height: 44px; padding: 10px 12px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface); color: var(--cronos-ink); font-size: var(--cronos-text-small); font-weight: 600; cursor: pointer; }
 .lesson-history summary:focus-visible { outline: 3px solid var(--color-focus-ring); outline-offset: 2px; }
 .lesson-history__body { padding: 12px; border: 1px solid var(--cronos-border); border-top: 0; border-radius: 0 0 4px 4px; background: var(--cronos-surface); }
 .lesson-history__banner { margin-bottom: 12px; }

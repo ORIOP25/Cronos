@@ -137,6 +137,7 @@ const LessonHistory = () => {
                     color="secondary"
                     variant="outline"
                     size="sm"
+                    className="mt-3"
                     onClick={() => setVisibleCount((count) => count + 5)}
                   >
                     Mostrar mais
