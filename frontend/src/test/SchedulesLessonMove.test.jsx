@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   places: null,
   move: vi.fn(),
   remove: vi.fn(),
-  weekGrids: vi.fn(() => ({ data: null })),
+  weekGrids: vi.fn(),
 }))
 
 vi.mock('../features/scheduling/data', () => ({
@@ -144,7 +144,8 @@ describe('Schedules move screen', () => {
     mocks.places = places
     mocks.move.mockReset()
     mocks.remove.mockReset()
-    mocks.weekGrids.mockClear()
+    mocks.weekGrids.mockReset()
+    mocks.weekGrids.mockReturnValue({ data: { days: [], transition_date: null } })
   })
 
   it('goes from the modal to the move screen and back with Cancelar', async () => {
@@ -190,6 +191,14 @@ describe('Schedules move screen', () => {
 
     expect(mocks.weekGrids).toHaveBeenLastCalledWith(expect.any(String), { classId: 5 })
     expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
+    expect(screen.getByText('Mudanças feitas à mão')).toBeInTheDocument()
+  })
+
+  it('offers no empty hour before the hours of the class arrive', () => {
+    mocks.weekGrids.mockReturnValue({ data: undefined })
+    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />)
+
+    expect(screen.queryByRole('button', { name: 'Criar aula' })).not.toBeInTheDocument()
     expect(screen.getByText('Mudanças feitas à mão')).toBeInTheDocument()
   })
 

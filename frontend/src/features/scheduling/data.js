@@ -214,12 +214,25 @@ export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null
  */
 export const useLessonPlaces = (lessonId, weekStart) => {
   const apiClient = useApiClient()
+  const queryClient = useQueryClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
     queryKey: orgQueryKey('lesson-places', orgId, lessonId, weekStart),
-    queryFn: async () => apiClient.get('/lesson-edits/places', {
-      params: { lesson_id: lessonId, week_start: weekStart },
-    }),
+    queryFn: async () => {
+      try {
+        return await apiClient.get('/lesson-edits/places', {
+          params: { lesson_id: lessonId, week_start: weekStart },
+        })
+      } catch (error) {
+        // These places would fail again: only the rest of the timetable is read again.
+        if (STALE_LESSON_EDIT_ERRORS.has(getApiErrorCode(error))) {
+          void invalidateOrgQueries(
+            queryClient, orgId, lessonEditQueries.filter((root) => root !== 'lesson-places'),
+          )
+        }
+        throw error
+      }
+    },
     enabled: Boolean(orgId) && Boolean(lessonId) && Boolean(weekStart),
     staleTime: 0,
   })
@@ -234,7 +247,12 @@ export const lessonEditQueries = [
   'schedule-diff',
 ]
 
-const STALE_LESSON_EDIT_ERRORS = new Set(['lesson_changed', 'lesson_edit_refused'])
+const STALE_LESSON_EDIT_ERRORS = new Set([
+  'lesson_changed',
+  'lesson_edit_refused',
+  'lesson_edit_not_last',
+  'lesson_edit_locked',
+])
 
 function invalidateLessonEditQueries(queryClient, orgId) {
   void invalidateOrgQueries(queryClient, orgId, lessonEditQueries)

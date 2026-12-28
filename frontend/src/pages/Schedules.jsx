@@ -588,6 +588,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   const canCreateLesson = viewMode === 'class'
     && Boolean(classId)
+    && Boolean(weekGridVersions)
     && !readOnly
     && !isTutorial
     && !showingProposal

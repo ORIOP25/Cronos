@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { CButton } from '@coreui/react'
 import FeedbackBanner from '../FeedbackBanner'
@@ -49,8 +49,15 @@ function undoneSentence(row) {
   return `Mudança desfeita: ${subject} voltou a ${prettySlot(lesson)}`
 }
 
-const sentenceOf = (row) => (
-  row.undoes != null ? undoneSentence(row) : lessonSentence(row)
+// Undoing an undo repeats the first change: removed, undone, and removed again.
+function isUndo(row, edits) {
+  if (row.undoes == null) return false
+  const undone = edits.find((edit) => edit.id === row.undoes)
+  return !undone || !isUndo(undone, edits)
+}
+
+const sentenceOf = (row, edits) => (
+  isUndo(row, edits) ? undoneSentence(row) : lessonSentence(row)
 )
 
 const undoName = (row) => {
@@ -64,6 +71,7 @@ const LessonHistory = () => {
   const [undoError, setUndoError] = useState('')
   const { data, isLoading, isError, refetch } = useLessonEdits(open)
   const undoMutation = useUndoLessonEdit()
+  const summaryRef = useRef(null)
 
   const edits = Array.isArray(data) ? data : []
   const visible = edits.slice(0, visibleCount)
@@ -74,6 +82,7 @@ const LessonHistory = () => {
     try {
       await undoMutation.mutateAsync(row.id)
       toast.success('Mudança desfeita.')
+      summaryRef.current?.focus()
     } catch (err) {
       setUndoError(lessonEditErrorMessage(err, 'Não foi possível desfazer a mudança.', 'undo'))
     }
@@ -83,6 +92,7 @@ const LessonHistory = () => {
     <section className="lesson-history" aria-label="Mudanças feitas à mão">
       <details open={open}>
         <summary
+          ref={summaryRef}
           onClick={(event) => {
             event.preventDefault()
             setOpen((previous) => !previous)
@@ -117,7 +127,7 @@ const LessonHistory = () => {
                   {visible.map((row) => (
                     <li key={row.id} className="lesson-history__row">
                       <div className="lesson-history__copy">
-                        <p className="lesson-history__sentence mb-0">{sentenceOf(row)}</p>
+                        <p className="lesson-history__sentence mb-0">{sentenceOf(row, edits)}</p>
                         <p className="lesson-history__meta mb-0">
                           {`por ${row.changed_by ?? 'Direção'}, ${formatDateTime(row.changed_at)}`}
                         </p>

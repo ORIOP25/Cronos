@@ -12,6 +12,7 @@ import {
   useAvailableSubjects,
   useClassAvailability,
   useClassBuildingDays,
+  useCreateClassBuildingDay,
   useClassDetails,
   useClasses,
   useClassSubjects,
@@ -591,6 +592,17 @@ describe('vertical feature data hooks', () => {
       .toContainEqual(['timeslots', 'org-a', 'range', '2026-09-21'])
   })
 
+  it('asks for the hours of the building of a class', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => useWeekGridVersions('2026-09-21', { classId: 5 }), { wrapper })
+
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/timeslots/range', {
+      params: { from_date: '2026-09-21', to_date: '2026-09-27', class_id: 5 },
+    }))
+    expect(queryClient.getQueryCache().getAll().map(({ queryKey }) => queryKey))
+      .toContainEqual(['timeslots', 'org-a', 'range', '2026-09-21', 'class', 5])
+  })
+
   it('does not request grid versions without a week', async () => {
     const { wrapper } = createHarness()
     renderHook(() => useWeekGridVersions(''), { wrapper })
@@ -650,6 +662,16 @@ describe('vertical feature data hooks', () => {
     ]))
   })
 
+  it('reads the hours of a class again after a change of its days in another building', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useCreateClassBuildingDay(), { wrapper })
+
+    await act(() => mutation.result.current.mutateAsync({ classId: 11, payload: { weekday: 0 } }))
+
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toContainEqual(['timeslots', 'org-a'])
+  })
+
   it('updates a class through its course and refreshes tenant catalog queries', async () => {
     const { queryClient, wrapper } = createHarness()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
@@ -660,6 +682,7 @@ describe('vertical feature data hooks', () => {
 
     expect(apiClient.patch).toHaveBeenCalledWith('/courses/7/classes/11', data)
     expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['timeslots', 'org-a'],
       ['courses', 'org-a'],
       ['classes', 'org-a'],
       ['rooms', 'org-a'],
@@ -1359,6 +1382,21 @@ describe('vertical feature data hooks', () => {
     await waitFor(() => expect(read.result.current.data).toEqual(newWeek))
   })
 
+  it('refreshes the timetable, and not the places, when the lesson to move no longer exists', async () => {
+    apiClient.get.mockRejectedValue({
+      response: { status: 409, data: { detail: { code: 'lesson_changed', message: 'Conflito.' } } },
+    })
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const read = renderHook(() => useLessonPlaces(11, '2026-09-14'), { wrapper })
+
+    await waitFor(() => expect(read.result.current.isError).toBe(true))
+
+    const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+    expect(keys).toContainEqual(['weekSchedule', 'org-a'])
+    expect(keys).not.toContainEqual(['lesson-places', 'org-a'])
+  })
+
   it('refreshes every lesson-edit query after moving a lesson', async () => {
     const keys = lessonEditQueries.map((root) => [root, 'org-a'])
     const { queryClient, wrapper } = createHarness()
@@ -1394,7 +1432,7 @@ describe('vertical feature data hooks', () => {
       ['undo', () => useUndoLessonEdit(), 7],
     ]
 
-    for (const code of ['lesson_changed', 'lesson_edit_refused']) {
+    for (const code of ['lesson_changed', 'lesson_edit_refused', 'lesson_edit_not_last', 'lesson_edit_locked']) {
       for (const [name, hook, variables] of cases) {
         const { queryClient, wrapper } = createHarness()
         const invalidate = vi.spyOn(queryClient, 'invalidateQueries')

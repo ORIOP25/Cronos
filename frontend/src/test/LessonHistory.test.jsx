@@ -134,26 +134,44 @@ describe('LessonHistory', () => {
     expect(screen.queryByRole('button', { name: 'Mostrar mais' })).not.toBeInTheDocument()
   })
 
+  it('names what happened when an undo is itself undone', () => {
+    mocks.result = loaded([
+      edit({ id: 4, action: 'CREATE', undoes: 3, before: null, after: lesson() }),
+      edit({ id: 3, action: 'REMOVE', undoes: 2, before: lesson(), after: null }),
+      edit({ id: 2, action: 'CREATE', undoes: 1, before: null, after: lesson() }),
+      edit({ id: 1, action: 'REMOVE', before: lesson(), after: null }),
+    ])
+    renderWithProviders(<LessonHistory />)
+    openSection()
+
+    expect(screen.getAllByRole('listitem').map((row) => row.textContent.split(':')[0])).toEqual([
+      'Remoção desfeita',
+      expect.stringMatching(/^Matemática de Turma A removida de terça/),
+      'Remoção desfeita',
+      expect.stringMatching(/^Matemática de Turma A removida de terça/),
+    ])
+  })
+
   it('says what each undo undid, with the hour of the lesson', () => {
     mocks.result = loaded([
       edit({
         id: 4,
         action: 'MOVE',
-        undoes: 3,
+        undoes: 13,
         before: moved,
         after: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
       }),
       edit({
         id: 3,
         action: 'CREATE',
-        undoes: 2,
+        undoes: 12,
         before: null,
         after: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
       }),
       edit({
         id: 2,
         action: 'REMOVE',
-        undoes: 1,
+        undoes: 11,
         before: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
         after: null,
       }),
@@ -194,6 +212,7 @@ describe('LessonHistory', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     const host = document.querySelector('[data-rht-toaster]')
     expect(await within(host).findByText('Mudança desfeita.')).toBeInTheDocument()
+    expect(screen.getByText('Mudanças feitas à mão')).toHaveFocus()
   })
 
   it('keeps the reason in the section when the server refuses to undo', async () => {
