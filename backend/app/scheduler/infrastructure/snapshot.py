@@ -18,7 +18,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Row, and_, or_, select
+from sqlalchemy import ColumnElement, Row, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -59,7 +59,7 @@ from app.scheduler.domain.candidate import (
     split_consumed_lessons,
     split_uncredited_lessons,
 )
-from app.scheduler.domain.candidate_validation import local_interval
+from app.scheduler.domain.candidate_validation import concentration_pairs, local_interval
 from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
 from app.scheduler.domain.day_swap import (
     DaySwap,
@@ -77,6 +77,7 @@ from app.scheduler.domain.group_slots import (
     linked_units,
     plan_groups,
 )
+from app.scheduler.domain.manual_edit import Occupied
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -194,12 +195,27 @@ class SnapshotBundle:
     # One code per past lesson kept as history without credit. Outside the
     # snapshot, so the digest of a school without such lessons stays unchanged.
     warnings: tuple[str, ...] = ()
+    # Published lessons that ``baseline_lessons`` does not hold. Only with a scope.
+    outside_plan: tuple[Occupied, ...] = ()
 
     @property
     def baseline(self) -> CandidateSchedule | None:
         if self.base_version_id is None:
             return None
         return CandidateSchedule(self.snapshot.baseline_lessons)
+
+
+@dataclass(frozen=True)
+class SnapshotScope:
+    """The part of the year that one edit by hand needs (W04).
+
+    ``dates`` are whole school weeks. Every lesson of the units that teach
+    ``assignment_ids`` or ``class_ids`` is loaded, and of the units in order with them.
+    """
+
+    dates: frozenset[date]
+    assignment_ids: frozenset[int] = frozenset()
+    class_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -223,12 +239,17 @@ async def load_snapshot(
     school_year_id: int | None = None,
     grid_version_id: int | None = None,
     group_lessons: Sequence[GroupLesson] | None = None,
+    scope: SnapshotScope | None = None,
 ) -> SnapshotBundle:
     """Read the current school state into a planning snapshot.
 
     ``grid_version_id`` pins a pending grid version (grid-change proposals);
     without it the active version for the current school date applies.
     ``group_lessons`` are the ones a generation chose; without them they are chosen now.
+
+    With ``scope`` the snapshot describes the published timetable around one edit: no
+    lesson is released, moved or chosen, and there is no digest. It never generates and
+    never publishes.
     """
     if type(strategy) is not SchedulingStrategy:
         raise SnapshotConfigurationError("INVALID_STRATEGY", "Estratégia de geração inválida.")
@@ -293,6 +314,9 @@ async def load_snapshot(
         buildings=buildings,
         legacy_buildings=legacy_buildings,
     )
+    lengths = Counter(row.duration_minutes for row in calendar.periods)
+    if scope is not None:
+        calendar = _calendar_within(calendar, scope.dates)
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
     building_days = () if legacy_buildings else await load_class_building_days(db, organization_id)
     student_groups, group_directory = await _load_student_groups(db, organization_id)
@@ -338,6 +362,11 @@ async def load_snapshot(
         active_version.id if active_version is not None else None,
         year.timezone,
     )
+    if scope is not None:
+        published_groups = tuple(
+            row for row in published_groups if row.period.school_date in scope.dates
+        )
+        group_lessons = published_groups
     operational_unavailable, operational_demand = await _load_operational_reservations(
         db, organization_id, year.id, year.timezone
     )
@@ -393,10 +422,7 @@ async def load_snapshot(
             RuleKind.FIXED_LESSON,
         )
     ]
-    lengths = Counter(
-        period.duration_minutes for rows in calendar.periods_by_date.values() for period in rows
-    )
-    scope = RuleScope(
+    rule_scope = RuleScope(
         lesson_minutes=lengths.most_common(1)[0][0] if lengths else 60,
         names={
             key: info.name
@@ -422,10 +448,10 @@ async def load_snapshot(
         own_grid_buildings=frozenset(building_grid),
         **room_facts,
     )
-    rule_effects = translate_rules(school_rules, scope)
+    rule_effects = translate_rules(school_rules, rule_scope)
     group_windows = subject_window_hours(
         school_rules,
-        scope,
+        rule_scope,
         [
             LessonScope(
                 group.id,
@@ -529,19 +555,7 @@ async def load_snapshot(
         teacher_meetings=loaded.teacher_meetings,
         school_rules=rule_effects.school_rules,
     )
-    (
-        baseline_lessons,
-        protected_lessons,
-        reservations,
-        base_lesson_ids,
-        history_unavailable,
-        base_lesson_classes,
-        uncredited_count,
-        relocated_from,
-        opened_gaps,
-        school_rules,
-        shared_room_ids,
-    ) = await _load_baseline(
+    loaded_lessons = await _load_baseline(
         db,
         organization_id,
         year.id,
@@ -562,27 +576,41 @@ async def load_snapshot(
         shared_among=shared_among,
         school_rules=rule_effects.school_rules,
         draft=draft,
-        swaps=rule_effects.swaps,
+        # A person edits the timetable that is published: the next generation applies the rest.
+        swaps=rule_effects.swaps if scope is None else (),
         rule_unavailable=rule_effects.unavailable,
         published_groups=published_groups,
+        only=(
+            None
+            if scope is None
+            else _LessonFilter(
+                scope.dates,
+                _assignments_in_order(scope, draft(unavailable=()), unit_accounting),
+                venue_room_ids,
+            )
+        ),
     )
+    baseline_lessons = loaded_lessons.baseline
+    shared_room_ids = loaded_lessons.shared_room_ids
     try:
         snapshot = draft(
             unavailable=(
                 *loaded.hard,
                 *_without_shared_rooms(operational_unavailable, shared_room_ids),
                 *rule_effects.unavailable,
-                *history_unavailable,
+                *loaded_lessons.history_unavailable,
             ),
-            protected_lessons=protected_lessons,
+            protected_lessons=loaded_lessons.protected,
             baseline_lessons=baseline_lessons,
-            reservations=tuple(row for row in reservations if row.claim_id in open_debt),
-            reserved_lesson_ids=frozenset(base_lesson_ids).difference(
+            reservations=tuple(
+                row for row in loaded_lessons.reservations if row.claim_id in open_debt
+            ),
+            reserved_lesson_ids=frozenset(loaded_lessons.db_id_by_identity).difference(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
-            relocated_from=relocated_from,
-            swap_gaps=opened_gaps,
-            school_rules=school_rules,
+            relocated_from=loaded_lessons.relocated_from,
+            swap_gaps=loaded_lessons.swap_gaps,
+            school_rules=loaded_lessons.school_rules,
             shared_room_ids=shared_room_ids,
         )
     except ValueError as exc:
@@ -591,7 +619,7 @@ async def load_snapshot(
             "O horário publicado é inconsistente com o progresso registado.",
         ) from exc
     # The digest reads what the school asks, not the hours chosen: they depend on the clock.
-    digest_payload = snapshot_to_dict(snapshot)
+    digest_payload = snapshot_to_dict(snapshot) if scope is None else {}
     needs = _group_needs(
         student_groups,
         group_directory,
@@ -602,7 +630,7 @@ async def load_snapshot(
     snapshot = plan_groups(
         snapshot, needs, calendar.periods, published=published_groups, chosen=group_lessons
     )
-    unreservable = unreservable_debt_assignments(snapshot)
+    unreservable = unreservable_debt_assignments(snapshot) if scope is None else ()
     if unreservable:
         raise SnapshotConfigurationError(
             "DEBT_EXCEEDS_RECOVERY_CAPACITY",
@@ -621,12 +649,16 @@ async def load_snapshot(
     digest_payload.pop("protected_lessons", None)
     if needs:
         digest_payload["student_groups"] = [_need_row(need) for need in needs]
-    digest = payload_digest(
-        {
-            "snapshot": digest_payload,
-            "periods": sorted(period_to_dict(period) for period in calendar.periods),
-            "base_version_id": active_version.id if active_version is not None else None,
-        }
+    digest = (
+        ""
+        if scope is not None
+        else payload_digest(
+            {
+                "snapshot": digest_payload,
+                "periods": sorted(period_to_dict(period) for period in calendar.periods),
+                "base_version_id": active_version.id if active_version is not None else None,
+            }
+        )
     )
     policy = recovery_policy(snapshot) if strategy is SchedulingStrategy.ADAPTIVE_RECOVERY else None
     return SnapshotBundle(
@@ -634,7 +666,7 @@ async def load_snapshot(
         periods=calendar.periods,
         published_groups=published_groups,
         base_version_id=active_version.id if active_version is not None else None,
-        base_lesson_ids=base_lesson_ids,
+        base_lesson_ids=loaded_lessons.db_id_by_identity,
         input_revision=state.input_revision,
         planning_revision=state.planning_revision,
         digest=digest,
@@ -645,10 +677,11 @@ async def load_snapshot(
         base_lesson_classes=MappingProxyType(
             {
                 identity: MappingProxyType(dict(rows))
-                for identity, rows in base_lesson_classes.items()
+                for identity, rows in loaded_lessons.classes.items()
             }
         ),
-        warnings=(WARNING_PAST_LESSON_WITHOUT_CREDIT,) * uncredited_count,
+        warnings=(WARNING_PAST_LESSON_WITHOUT_CREDIT,) * loaded_lessons.uncredited_count,
+        outside_plan=loaded_lessons.outside_plan,
     )
 
 
@@ -2544,6 +2577,79 @@ def _preference_unavailability(
     return hard, soft, roles
 
 
+@dataclass(frozen=True)
+class _LessonFilter:
+    """The lessons of some dates, and every lesson of some assignments and rooms."""
+
+    dates: frozenset[date]
+    assignment_ids: frozenset[int]
+    room_ids: frozenset[int]
+
+    def condition(self, in_version: Sequence) -> ColumnElement[bool]:
+        # The rows of a joint lesson share the key: all of them, or none.
+        siblings = select(SchedulerLessonV1.stable_key).where(
+            *in_version, SchedulerLessonV1.assignment_id.in_(self.assignment_ids)
+        )
+        return or_(
+            SchedulerLessonV1.school_date.in_(self.dates),
+            SchedulerLessonV1.stable_key.in_(siblings),
+            SchedulerLessonV1.room_id.in_(self.room_ids),
+        )
+
+
+def _calendar_within(calendar: _CalendarData, dates: Set[date]) -> _CalendarData:
+    return replace(
+        calendar,
+        periods=tuple(row for row in calendar.periods if row.school_date in dates),
+        periods_by_signature=MappingProxyType(
+            {
+                key: tuple(row for row in rows if row.school_date in dates)
+                for key, rows in calendar.periods_by_signature.items()
+            }
+        ),
+        periods_by_date=MappingProxyType(
+            {day: rows for day, rows in calendar.periods_by_date.items() if day in dates}
+        ),
+    )
+
+
+def _assignments_in_order(
+    scope: SnapshotScope, plan: PlanningSnapshot, unit_accounting: Mapping[int, tuple[int, ...]]
+) -> frozenset[int]:
+    """The assignments of the scope, and of the units that come before or after them."""
+    units = {
+        row.assignment_id
+        for row in plan.assignments
+        if scope.class_ids.intersection(row.class_ids)
+        or scope.assignment_ids.intersection(unit_accounting[row.assignment_id])
+    }
+    tied = {
+        unit_id
+        for pair in (*plan.precedences, *concentration_pairs(plan))
+        if units.intersection(pair)
+        for unit_id in pair
+    }
+    return frozenset(payer for unit_id in units | tied for payer in unit_accounting[unit_id])
+
+
+class _Baseline(NamedTuple):
+    """What the published version gives to a snapshot."""
+
+    baseline: tuple[ScheduledLesson, ...] = ()
+    protected: tuple[ScheduledLesson, ...] = ()
+    reservations: tuple[RecoveryAllocation, ...] = ()
+    db_id_by_identity: Mapping[int, int] = MappingProxyType({})
+    history_unavailable: tuple[Unavailability, ...] = ()
+    # logical lesson -> class -> database row
+    classes: Mapping[int, Mapping[int, int]] = MappingProxyType({})
+    uncredited_count: int = 0
+    relocated_from: Mapping[int, ScheduledLesson] = MappingProxyType({})
+    swap_gaps: tuple[SwapGap, ...] = ()
+    school_rules: SchoolRuleSet | None = None
+    shared_room_ids: frozenset[int] = frozenset()
+    outside_plan: tuple[Occupied, ...] = ()
+
+
 async def _load_baseline(
     db: AsyncSession,
     organization_id: int,
@@ -2569,23 +2675,16 @@ async def _load_baseline(
     swaps: tuple[DaySwap, ...] = (),
     rule_unavailable: Sequence[Unavailability] = (),
     published_groups: Sequence[GroupLesson] = (),
-) -> tuple[
-    tuple[ScheduledLesson, ...],
-    tuple[ScheduledLesson, ...],
-    tuple[RecoveryAllocation, ...],
-    Mapping[int, int],
-    tuple[Unavailability, ...],
-    Mapping[int, Mapping[int, int]],
-    int,
-    Mapping[int, ScheduledLesson],
-    tuple[SwapGap, ...],
-    SchoolRuleSet | None,
-    frozenset[int],
-]:
+    only: _LessonFilter | None = None,
+) -> _Baseline:
+    """The published lessons, split into history and what a generation may still plan.
+
+    With ``only``, the lessons stay as they are published, even where a rule now
+    forbids them.
+    """
     shared_room_ids = shared_among(())
     if active_version is None:
-        empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0, empty, (), school_rules, shared_room_ids
+        return _Baseline(school_rules=school_rules, shared_room_ids=shared_room_ids)
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2596,6 +2695,7 @@ async def _load_baseline(
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
         units=units,
+        only=only,
     )
     identity_by_db_id = version_lessons.identity_by_db_id
     unresolved = version_lessons.unresolved_identities
@@ -2610,15 +2710,16 @@ async def _load_baseline(
     # No unit plans an unresolved lesson. It still counts as history when it started,
     # and as history without credit (one warning) when nobody logged it.
     retired = tuple(lesson for lesson in version_lessons.lessons if lesson.lesson_id in unresolved)
-    await _reject_unlinked_joint_lessons(
-        db,
-        organization_id,
-        school_year_id,
-        active_version,
-        version_lessons,
-        now_utc=now_utc,
-        protected_dates=protected_dates,
-    )
+    if only is None:
+        await _reject_unlinked_joint_lessons(
+            db,
+            organization_id,
+            school_year_id,
+            active_version,
+            version_lessons,
+            now_utc=now_utc,
+            protected_dates=protected_dates,
+        )
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     relocated_from: dict[int, ScheduledLesson] = {}
@@ -2747,18 +2848,35 @@ async def _load_baseline(
                     published, staying, keep, unavailable, rule_unavailable, swaps
                 ),
             )
-        baseline = _reproject_baseline(
-            keep(baseline),
-            assignments,
-            executed,
-            now_utc=now_utc,
-            protected_dates=protected_dates,
-        )
+        if only is None:
+            baseline = _reproject_baseline(
+                keep(baseline),
+                assignments,
+                executed,
+                now_utc=now_utc,
+                protected_dates=protected_dates,
+            )
+        else:
+            # A lesson of a module that changed since waits for the next generation.
+            baseline = tuple(
+                row for row in baseline if _modules_hold(row, assignments[row.assignment_id])
+            )
     protected = [
         lesson
         for lesson in baseline
-        if lesson.period.start_utc <= now_utc or lesson.period.school_date in protected_dates
+        if lesson.period.start_utc <= now_utc
+        or (only is None and lesson.period.school_date in protected_dates)
     ]
+    if only is not None:
+        # The published modules of a past lesson are not in order after an absence. The
+        # baseline keeps them; only the facts of the plan follow the progress.
+        protected = _reproject_baseline(
+            protected,
+            assignments or {},
+            executed or {},
+            now_utc=now_utc,
+            protected_dates=protected_dates,
+        )
     reservations = (
         await db.scalars(
             select(SchedulerRecoveryReservationV1).where(
@@ -2776,19 +2894,54 @@ async def _load_baseline(
             row.minutes,
         )
         for row in reservations
+        # Without a filter, a reservation of an unknown lesson is an error.
+        if only is None or row.lesson_id in identity_by_db_id
     )
-    return (
-        tuple(baseline),
-        tuple(protected),
-        allocations,
-        MappingProxyType({identity: db_id for db_id, identity in identity_by_db_id.items()}),
-        tuple(history_unavailable),
-        version_lessons.db_ids_by_identity_class,
-        uncredited_count,
-        MappingProxyType(relocated_from),
-        opened_gaps,
-        school_rules,
-        shared_room_ids,
+    return _Baseline(
+        baseline=tuple(baseline),
+        protected=tuple(protected),
+        reservations=allocations,
+        db_id_by_identity=MappingProxyType(
+            {identity: db_id for db_id, identity in identity_by_db_id.items()}
+        ),
+        history_unavailable=tuple(history_unavailable),
+        classes=version_lessons.db_ids_by_identity_class,
+        uncredited_count=uncredited_count,
+        relocated_from=MappingProxyType(relocated_from),
+        swap_gaps=opened_gaps,
+        school_rules=school_rules,
+        shared_room_ids=shared_room_ids,
+        outside_plan=(
+            () if only is None else _outside_plan(version_lessons, baseline, assignments or {})
+        ),
+    )
+
+
+def _modules_hold(lesson: ScheduledLesson, assignment: Assignment) -> bool:
+    required = {row.module_id: row.required_minutes for row in assignment.modules}
+    return all(
+        row.offset_minutes + row.credit_minutes <= required.get(row.module_id, 0)
+        for row in lesson.slices
+    )
+
+
+def _outside_plan(
+    version_lessons: VersionLessons,
+    baseline: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+) -> tuple[Occupied, ...]:
+    """The published lessons with a record, or that no unit plans any more: they stay there."""
+    planned = {row.lesson_id for row in baseline}
+    return tuple(
+        Occupied(
+            row.lesson_id,
+            row.period,
+            row.teacher_id or assignments[row.assignment_id].teacher_id,
+            row.room_id,
+            tuple(sorted(version_lessons.db_ids_by_identity_class.get(row.lesson_id, ()))),
+        )
+        for row in version_lessons.lessons
+        if row.lesson_id not in planned
     )
 
 
@@ -3151,6 +3304,7 @@ async def load_version_lessons(
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
     units: Mapping[int, Assignment] | None = None,
+    only: _LessonFilter | None = None,
 ) -> VersionLessons:
     """Lessons of one version grouped into logical lessons (WBS 3.2.3).
 
@@ -3164,7 +3318,13 @@ async def load_version_lessons(
     holds is ``unresolved``: it keeps its own assignment and never joins the plan.
     A lesson whose recorded teacher is not the unit's teacher carries that
     teacher (F1-W06); a lesson of the unit's own teacher carries none.
+    ``only`` limits the lessons that are read.
     """
+    in_version = (
+        SchedulerLessonV1.organization_id == organization_id,
+        SchedulerLessonV1.version_id == version.id,
+    )
+    wanted = () if only is None else (only.condition(in_version),)
     rows = (
         await db.execute(
             select(
@@ -3191,6 +3351,7 @@ async def load_version_lessons(
                         SchedulerLessonLogV1.withdrawn_at.is_not(None),
                     )
                 ),
+                *wanted,
             )
             .order_by(SchedulerLessonV1.id)
         )
@@ -3213,10 +3374,7 @@ async def load_version_lessons(
                 SchedulerLessonSliceV1.school_year_id == school_year_id,
                 # A subquery, not the id list: a school year exceeds the 32 767 bind limit.
                 SchedulerLessonSliceV1.lesson_id.in_(
-                    select(SchedulerLessonV1.id).where(
-                        SchedulerLessonV1.organization_id == organization_id,
-                        SchedulerLessonV1.version_id == version.id,
-                    )
+                    select(SchedulerLessonV1.id).where(*in_version, *wanted)
                 ),
             )
             .order_by(SchedulerLessonSliceV1.id)

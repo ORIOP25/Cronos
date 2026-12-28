@@ -47,6 +47,19 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "lesson_counted": {
         "message": "Esta aula já conta. Peça ao administrador para a corrigir.",
     },
+    "lesson_edit_no_schedule": {"message": "Ainda não há um horário publicado para mudar."},
+    "lesson_edit_unavailable": {
+        "message": "O horário publicado não pode ser mudado agora. Reveja a preparação do ano letivo.",
+    },
+    "lesson_edit_refused": {"message": "A aula não pode ficar aí. Nada foi mudado."},
+    "lesson_edit_locked": {"message": "Esta aula não pode ser mudada à mão."},
+    "lesson_edit_same_place": {"message": "A aula já está nessa hora e nessa sala."},
+    "lesson_edit_not_last": {
+        "message": "Só a última mudança de cada aula do horário atual pode ser desfeita.",
+    },
+    "lesson_changed": {
+        "message": "Esta aula mudou entretanto. Veja onde está agora e tente novamente.",
+    },
     "public_timetable_unavailable": {"message": "Este link não está disponível."},
     "public_class_not_found": {"message": "Esta turma não existe neste horário."},
     "bad_request": {"message": "Não foi possível processar o pedido."},

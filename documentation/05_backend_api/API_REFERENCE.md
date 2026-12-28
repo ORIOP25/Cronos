@@ -317,6 +317,13 @@ A school configuration error returns `422` with the snapshot error code.
 | `POST` | `/api/v1/occurrences/absence-period` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/recommendations` | Admin |
 | `GET` | `/api/v1/occurrences/{occurrence_id}/substitutes/diagnostics` | Admin |
+| `GET` | `/api/v1/lesson-edits` | Admin; last 50 edits by hand of the published timetable |
+| `GET` | `/api/v1/lesson-edits/places?lesson_id=&week_start=` | Admin; each time of the week, possible or with `reasons` |
+| `GET` | `/api/v1/lesson-edits/offers?class_id=&date=&start_time=&end_time=` | Admin; subjects with hours left for an empty hour |
+| `POST` | `/api/v1/lesson-edits/move` | Admin; carries the hour and room that the screen showed |
+| `POST` | `/api/v1/lesson-edits/create` | Admin; returns `201` |
+| `POST` | `/api/v1/lesson-edits/remove` | Admin; carries the hour and room that the screen showed |
+| `POST` | `/api/v1/lesson-edits/{edit_id}/undo` | Admin; only the last edit of a lesson of the active timetable |
 | `GET` | `/api/v1/lesson-approvals/` | Admin |
 | `POST` | `/api/v1/lesson-approvals/decisions` | Admin |
 | `POST` | `/api/v1/webhooks/clerk` | Public; Svix signature required; body limit 256 KiB |

@@ -78,6 +78,10 @@ becomes `422`.
 | `resource_in_use` | `409` | Active schedule or operation blocks removal |
 | `external_code_in_use` | `409` | Another live class or room of the school has this eSchooling code |
 | `grid_regeneration_blocked` | `409` | Grid regeneration needs the published timetable, drafts or operational records removed first |
+| `lesson_changed` | `409` | The lesson is no longer where the screen showed it; `context.current` says where it is, or is empty when it is gone. Recording a lesson or an absence answers the same, without a context, when an edit moved or removed the lesson at that moment |
+| `lesson_edit_refused` | `409` | The edit breaks something; `context.reasons` holds the codes of `Refusal` in `domain/manual_edit.py` |
+| `lesson_edit_locked` | `409` | Nobody can edit this lesson by hand; `context.lock` is `STARTED`, `RECORDED`, `FIXED_TIME` or `OUTDATED` |
+| `lesson_edit_not_last` | `409` | Only the last edit of a lesson of the active timetable can be undone |
 | `authentication_required` | `401` | Missing or invalid session |
 | `access_forbidden` | `403` | Insufficient capability or ownership |
 | `LEGAL_ACCEPTANCE_REQUIRED` | `409` | Organization must accept legal documents |

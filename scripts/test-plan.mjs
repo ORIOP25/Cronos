@@ -111,7 +111,7 @@ export const AREAS = {
       `${FEATURES}readiness/`, `${COMPONENTS}schedules/`, `${COMPONENTS}WeekGrid.jsx`, `${FRONTEND}utils/weekGridModel.js`, `${PAGES}PublicTimetable.jsx`, `${FEATURES}publicTimetable/`,
       `${SERVICES}schedule_service.py`, `${SERVICES}grid_`, `${SERVICES}scheduler_`, `${SERVICES}school_readiness_service.py`,
       `${SERVICES}public_timetable_service.py`, `${SERVICES}progression_service.py`,
-      `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`,
+      `${ENDPOINTS}schedule.py`, `${ENDPOINTS}scheduler.py`, `${ENDPOINTS}readiness.py`, `${ENDPOINTS}public_timetable.py`, `${ENDPOINTS}lesson_edits.py`,
       `${ENDPOINTS}progression.py`,
       'backend/app/celery_worker.py', 'backend/app/scheduler_v1_worker.py', 'backend/app/scheduler_recovery_worker.py',
     ],

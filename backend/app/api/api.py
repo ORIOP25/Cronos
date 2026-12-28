@@ -14,6 +14,7 @@ from app.api.v1.endpoints import (
     joint_lesson_groups,
     legal,
     lesson_approvals,
+    lesson_edits,
     meetings,
     members,
     occurrences,
@@ -78,6 +79,7 @@ api_router.include_router(scheduler.router, prefix="/scheduler", tags=["Schedule
 api_router.include_router(progression.router, prefix="/progression", tags=["Progressão"])
 
 api_router.include_router(schedule.router, prefix="/schedule", tags=["Gerador de Horários"])
+api_router.include_router(lesson_edits.router, prefix="/lesson-edits", tags=["Edição de aulas"])
 api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytics"])
 api_router.include_router(courses.router, prefix="/courses", tags=["courses"])
 api_router.include_router(org_settings.router, prefix="/school", tags=["Configurações da Escola"])
