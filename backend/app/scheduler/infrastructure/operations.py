@@ -736,6 +736,7 @@ async def week_schedule(
                 for slice_row, module in position
             ],
             "substitute_execution_status": None,
+            "starts_at": lesson.starts_at,
             "ends_at": lesson.ends_at,
             "can_complete": can_complete,
             "blocked_reason": blocked_reason,

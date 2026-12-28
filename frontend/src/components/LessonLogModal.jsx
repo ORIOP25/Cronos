@@ -32,7 +32,7 @@ import { getLessonLogStatus } from '../utils/presentation'
  */
 const LessonLogModal = ({
   onClose, slot, isAdmin = false, readOnly = false, allowedActions, referenceDate,
-  lessonLogsEnabled = true, lessonApprovalEnabled = true,
+  lessonLogsEnabled = true, lessonApprovalEnabled = true, onMove,
 }) => {
   const [summary, setSummary] = useState(() => slot.lesson_log_summary || '')
   const [notes, setNotes] = useState(() => slot.lesson_log_notes || '')
@@ -141,6 +141,15 @@ const LessonLogModal = ({
   const canReportCountedLesson = isCompleted && slot.counted_automatically === true && slot.can_create_occurrence === true
   const canReportAbsence = (isLessonLogOpen || canReportCountedLesson) && canCreateOccurrence && !isOperationalBlock
   const showLogForm = lessonLogsEnabled || Boolean(slot.lesson_log_summary || slot.lesson_log_notes)
+  const now = new Date(referenceDate || defaultReferenceDate)
+  const canMoveLesson = Boolean(onMove)
+    && isAdmin
+    && Boolean(slot.scheduler_lesson_id)
+    && slot.block_source !== 'operational'
+    && Boolean(slot.starts_at)
+    && new Date(slot.starts_at) > now
+    && currentStatus === 'PENDING'
+    && !slot.occurrence_id
 
   const statusInfo = getLessonLogStatus(currentStatus)
 
@@ -343,6 +352,16 @@ const LessonLogModal = ({
           <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>
             Cancelar
           </CButton>
+          {canMoveLesson && (
+            <CButton
+              color="secondary"
+              variant="outline"
+              onClick={() => { onClose(); onMove(slot) }}
+              disabled={isSaving}
+            >
+              Mover aula
+            </CButton>
+          )}
         </div>
 
         <div className="d-flex gap-2">

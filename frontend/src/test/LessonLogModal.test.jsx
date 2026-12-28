@@ -277,3 +277,76 @@ describe('LessonLogModal permissions', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 })
+
+describe('LessonLogModal move entry', () => {
+  const referenceDate = new Date('2026-09-14T09:00:00Z').getTime()
+  const futureSlot = {
+    date: '2026-09-16',
+    lesson_log_status: 'PENDING',
+    block_source: 'planned',
+    timeslot: { start_time: '10:00:00', end_time: '11:00:00' },
+    scheduler_lesson_id: 2,
+    starts_at: '2026-09-16T10:00:00+00:00',
+    ends_at: '2026-09-16T11:00:00+00:00',
+    is_past: false,
+  }
+
+  beforeEach(() => {
+    mutations.upsert.mockReset()
+    mutations.isPending = false
+  })
+
+  it('offers Mover aula for a future PENDING lesson of the direction and opens it instead of keeping the modal', () => {
+    const onClose = vi.fn()
+    const onMove = vi.fn()
+    render(
+      <LessonLogModal
+        isAdmin
+        onClose={onClose}
+        onMove={onMove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    const move = screen.getByRole('button', { name: 'Mover aula' })
+    expect(move).toHaveClass('btn-outline-secondary')
+    fireEvent.click(move)
+
+    expect(onMove).toHaveBeenCalledWith(futureSlot)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['without onMove', {}, undefined],
+    ['for a past lesson', { starts_at: '2026-09-10T10:00:00+00:00', ends_at: '2026-09-10T11:00:00+00:00' }, vi.fn()],
+    ['recorded, even if reverted', { occurrence_id: 8, occurrence_status: 'REVOKED' }, vi.fn()],
+    ['substituted', { block_source: 'operational', operational_block_id: 3 }, vi.fn()],
+    ['completed', { lesson_log_status: 'COMPLETED' }, vi.fn()],
+  ])('does not offer Mover aula %s', (_label, overrides, onMove) => {
+    render(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        {...(onMove ? { onMove } : {})}
+        slot={{ ...futureSlot, ...overrides }}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Mover aula' })).not.toBeInTheDocument()
+  })
+
+  it('does not offer Mover aula to a teacher', () => {
+    render(
+      <LessonLogModal
+        onClose={vi.fn()}
+        onMove={vi.fn()}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Mover aula' })).not.toBeInTheDocument()
+  })
+})

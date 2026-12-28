@@ -207,6 +207,48 @@ export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null
   })
 }
 
+/**
+ * Os sítios de uma semana onde uma aula publicada pode ficar, e porquê.
+ * Sem frescura: o servidor volta a julgar cada sítio ao gravar.
+ */
+export const useLessonPlaces = (lessonId, weekStart) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('lesson-places', orgId, lessonId, weekStart),
+    queryFn: async () => apiClient.get('/lesson-edits/places', {
+      params: { lesson_id: lessonId, week_start: weekStart },
+    }),
+    enabled: Boolean(orgId) && Boolean(lessonId) && Boolean(weekStart),
+    staleTime: 0,
+    placeholderData: (previousData) => previousData,
+  })
+}
+
+/**
+ * Mover uma aula publicada à mão.
+ */
+export const useMoveLesson = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (payload) => apiClient.post('/lesson-edits/move', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, [
+        'weekSchedule',
+        'lesson-places',
+        'lesson-edits',
+        'scheduler-status',
+        'scheduler-current-draft',
+        'schedule-diff',
+      ])
+      void invalidatePreparationQueries(queryClient, orgId)
+    },
+  })
+}
+
 export const useDeadlineAuthorizations = (enabled = true) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id

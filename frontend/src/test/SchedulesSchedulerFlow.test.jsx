@@ -65,6 +65,8 @@ vi.mock('../features/scheduling/data', () => ({
     mocks.weekRequest(...args)
     return { data: mocks.weekLessons, isFetching: false, isError: false, refetch: mocks.weekRefetch }
   },
+  useLessonPlaces: () => ({ data: null, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useMoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }))
 
 vi.mock('../features/members/data', () => ({

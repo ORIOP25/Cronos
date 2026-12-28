@@ -124,6 +124,7 @@ Proposal priority analysis is optional disclosure content. Generation warnings a
 Generation job polling keeps the last known job state and retries a transient poll failure on the fixed interval. The indicator shows the inline error meanwhile. Polling stops on a terminal status or a permanent client error. See [scheduling data hooks](../../frontend/src/features/scheduling/data.js).
 Rejecting a draft refreshes the active organization's status, current-draft, diff, and preparation caches without invalidating the published `weekSchedule`. Another organization's caches stay untouched, and the pending-draft prevalidation warning clears once the preparation query refetches.
 The Horários grid can preview the pending proposal in read-only mode. The "Horário publicado / Proposta pendente" toggle appears only when the proposal is not stale and the user can generate. The preview adds `proposal_id` to the week query and disables lesson logging. The mode is held in memory, so approval or rejection returns the grid to the published week.
+The Horários page can move one published lesson by hand. The lesson modal offers "Mover aula" to the direction for a future pending lesson without occurrence; the move screen replaces the page, shows each place of the week with its room, notices or refusal reasons, lets the week change, and sends the chosen place to `/lesson-edits/move`. It starts on the first day with a possible place, keeps one day column below 768 px, and returns focus to the timetable on closing.
 
 ## Failure Modes
 

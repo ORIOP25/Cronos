@@ -26,6 +26,7 @@ import { buildTeacherAbsenceUrl } from '../features/operations/absencePeriodMode
 import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import LessonLogModal from '../components/LessonLogModal'
+import LessonPlaces from '../components/schedules/LessonPlaces'
 import KPISidebar from '../components/schedules/KPISidebar'
 import DraftPanel, { DeadlineAuthorizationsList } from '../components/schedules/DraftPanel'
 import GenerationStatusPanel from '../components/schedules/GenerationStatusPanel'
@@ -214,9 +215,12 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     }
   }, [urlWeekStart, weekStart])
   const [adminLessonLogSlot, setAdminLessonLogSlot] = useState(null)
+  const [movingLesson, setMovingLesson] = useState(null)
   const [generationActionError, setGenerationActionError] = useState(null)
   const [generationConfirmation, setGenerationConfirmation] = useState(null)
   const [previewedProposalId, setPreviewedProposalId] = useState(null)
+  const timetableRef = useRef(null)
+  const wasMovingLesson = useRef(false)
 
   // Generation data
   const { data: schedulerStatus, refetch: refetchSchedulerStatus } = useSchedulerStatus()
@@ -527,6 +531,35 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     ? buildTeacherAbsenceUrl({ teacherId: selectedTeacherId, weekStart })
     : null
 
+  useEffect(() => {
+    if (movingLesson) {
+      wasMovingLesson.current = true
+      return
+    }
+    if (!wasMovingLesson.current) return
+    wasMovingLesson.current = false
+    const region = timetableRef.current ?? document.querySelector('[data-tutorial-target="schedule-grid"]')
+    region?.focus()
+  }, [movingLesson])
+
+  const openMoveScreen = (slot) => {
+    if (!slot) return
+    const targetClassId = viewMode === 'class'
+      ? classId
+      : (slot.class_infos?.[0]?.id ?? slot.class_info?.id ?? null)
+    setAdminLessonLogSlot(null)
+    setMovingLesson({
+      lessonId: slot.scheduler_lesson_id,
+      classId: targetClassId,
+      weekStart,
+    })
+  }
+
+  const closeMoveScreen = (result) => {
+    setMovingLesson(null)
+    if (result?.weekStart) setWeekStart(result.weekStart)
+  }
+
   const openCreateOccurrenceModal = (slot) => {
     setAdminLessonLogSlot(slot)
   }
@@ -569,6 +602,21 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     )
   }
 
+  if (movingLesson) {
+    return (
+      <div className="schedules-page">
+        <LessonPlaces
+          lessonId={movingLesson.lessonId}
+          classId={movingLesson.classId}
+          initialWeekStart={movingLesson.weekStart}
+          onClose={closeMoveScreen}
+        />
+      </div>
+    )
+  }
+
+  const canMoveLesson = !readOnly && !isTutorial && !showingProposal
+
   return (
     <div className="schedules-page">
 
@@ -582,6 +630,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           readOnly={readOnly}
           allowedActions={allowedActions}
           referenceDate={referenceDate}
+          {...(canMoveLesson ? { onMove: openMoveScreen } : {})}
         />
       ) : null}
 
@@ -854,7 +903,12 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         </CCardBody>
       </CCard>
 
-      <CCard className="border-0 mb-4 schedule-grid-card" data-tutorial-target="schedule-grid">
+      <CCard
+        ref={timetableRef}
+        tabIndex={-1}
+        className="border-0 mb-4 schedule-grid-card"
+        data-tutorial-target="schedule-grid"
+      >
         <CCardHeader className="bg-transparent fw-semibold d-flex align-items-center justify-content-between py-2">
           <span>
             Grelha semanal
