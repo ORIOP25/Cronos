@@ -2722,13 +2722,10 @@ async def _load_baseline(
         limits = school_rules.teacher_limits if school_rules else ()
         hours = school_rules.class_hours if school_rules else None
         capped = hours is not None and hours.max_week_minutes is not None
-        untaught = (
-            await _load_untaught_classes(db, organization_id, school_year_id, active_version)
-            if limits or capped or swaps or (school_rules and school_rules.block_rules)
-            else set()
-        )
+        untaught = await _load_untaught_classes(db, organization_id, school_year_id, active_version)
         today = now_utc.astimezone(zone).date()
         taught_today: list[tuple[int, date, int, int]] = []
+        absent_days: set[tuple[int, date]] = set()
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:
@@ -2748,6 +2745,8 @@ async def _load_baseline(
                     start, end = local_interval(lesson.period)
                     taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, taught, day, lesson.period.duration_minutes))
+            elif only is None:
+                absent_days.add((teacher_id, lesson.period.school_date))
             if lesson.period.end_utc <= now_utc:
                 continue
             for resource_type, resource_id in (
@@ -2759,6 +2758,17 @@ async def _load_baseline(
                     history_unavailable.append(
                         Unavailability.physical(resource_type, resource_id, lesson.period)
                     )
+        history_unavailable += _hours_of_absent_days(
+            {row for row in absent_days if row[1] >= today},
+            (
+                *(
+                    (row.teacher_id or assignments[row.assignment_id].teacher_id, row.period)
+                    for row in baseline
+                ),
+                *((row.teacher_id, row.period) for row in published_groups),
+            ),
+            calendar,
+        )
         shared_room_ids = shared_among(baseline)
         history_unavailable = _without_shared_rooms(history_unavailable, shared_room_ids)
         unavailable = (
@@ -2897,6 +2907,30 @@ async def _load_baseline(
             () if only is None else _outside_plan(version_lessons, baseline, assignments or {})
         ),
     )
+
+
+def _hours_of_absent_days(
+    absent_days: Set[tuple[int, date]],
+    still_taught: Iterable[tuple[int, Period]],
+    calendar: _CalendarData,
+) -> list[Unavailability]:
+    """The free hours of a day with an absence: no lesson of another day goes there.
+
+    The teacher may be away for the whole day, and nobody would report the new lesson. The
+    lessons that the teacher still gives that day keep their hours.
+    """
+    kept: dict[tuple[int, date], list[Period]] = defaultdict(list)
+    for teacher_id, period in still_taught:
+        kept[(teacher_id, period.school_date)].append(period)
+    return [
+        Unavailability.physical(UnavailableResource.TEACHER, teacher_id, period)
+        for teacher_id, day in sorted(absent_days)
+        for period in calendar.periods_by_date.get(day, ())
+        if not any(
+            period.start_utc < row.end_utc and row.start_utc < period.end_utc
+            for row in kept[(teacher_id, day)]
+        )
+    ]
 
 
 def _modules_hold(lesson: ScheduledLesson, assignment: Assignment) -> bool:
