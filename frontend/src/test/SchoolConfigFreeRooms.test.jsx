@@ -63,6 +63,11 @@ describe('SchoolConfig free rooms', () => {
     const toggle = await screen.findByRole('checkbox', { name: SWITCH_LABEL })
     expect(toggle).not.toBeChecked()
     expect(screen.getByText(DESCRIPTION)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Salas livres' })).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { name: 'Salas livres' })).toHaveLength(1)
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Link das salas livres' }),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Copiar link' })).not.toBeInTheDocument()
   })
 

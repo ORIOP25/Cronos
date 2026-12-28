@@ -15,6 +15,7 @@ from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.core.text import has_nul_byte
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.domain.calendar import INTERNSHIP_FLOW_EVENT_TYPE
 from app.scheduler.domain.free_rooms import closed_hours, free_intervals
@@ -39,6 +40,8 @@ class FreeRoomsDayOutside(Exception):
 
 
 async def _school_for(db: AsyncSession, token: str) -> int:
+    if has_nul_byte(token):
+        raise FreeRoomsUnavailable
     organization_id = await db.scalar(
         text("SELECT app_security.resolve_free_rooms_organization(:token)"),
         {"token": token},
@@ -176,7 +179,7 @@ async def _busy_by_room(
             continue
         if lesson.log_id is not None:
             revoked = lesson.status == "REVOKED"
-            if not revoked and lesson.decision == "GAP":
+            if not revoked and lesson.decision == "GAP" and lesson.status == "OCCURRENCE":
                 continue
             if not revoked and lesson.decision == "SUBSTITUTED" and lesson.log_id in block_log_ids:
                 continue

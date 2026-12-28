@@ -10,6 +10,11 @@ def clean_text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
 
 
+def has_nul_byte(value: str) -> bool:
+    """PostgreSQL text rejects NUL, so such a token can never match a stored link."""
+    return "\x00" in value
+
+
 def fold_text(value: str) -> str:
     """Lowercase and strip accents, so users may type ``Impossível`` or ``impossivel``."""
     return "".join(

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, text
@@ -13,7 +14,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerGroupLessonV1,
     SchedulerLessonLogV1,
 )
-from tests._support.scheduler_v1 import V1Seed, seed_v1_assignment
+from tests._support.scheduler_v1 import V1Seed, add_lesson, add_version, seed_v1_assignment
 from tests.integration.committed.manual_edit_support import School, seed_school
 
 pytestmark = pytest.mark.postgresql
@@ -165,6 +166,33 @@ def _log(
     )
 
 
+async def _rule(
+    school: School,
+    kind: str,
+    rooms: list[models.Room],
+    *,
+    audience: dict | None = None,
+    start_time: time | None = None,
+    end_time: time | None = None,
+) -> models.SchoolRule:
+    org = school.seed.organization.id
+    targets = [models.SchoolRuleTarget(organization_id=org, room_id=room.id) for room in rooms]
+    if audience:
+        targets.append(models.SchoolRuleTarget(organization_id=org, **audience))
+    rule = models.SchoolRule(
+        organization_id=org,
+        kind=kind,
+        strength="HARD",
+        target_count=len(targets),
+        targets=targets,
+        start_time=start_time,
+        end_time=end_time,
+    )
+    school.db.add(rule)
+    await school.db.flush()
+    return rule
+
+
 def _free_by_room(body: dict) -> dict[str, list[tuple[str, str]]]:
     return {
         room["name"]: [(slot["start_time"], slot["end_time"]) for slot in room["free"]]
@@ -202,6 +230,19 @@ async def test_off_by_default_and_unknown_or_disabled_links_are_unavailable(
 
     for response in (unknown, disabled):
         assert response.status_code == 404
+        detail = response.json()["detail"]
+        assert {"code": detail["code"], "message": detail["message"]} == UNAVAILABLE
+
+
+async def test_a_token_with_a_nul_byte_answers_like_an_unknown_token(async_client, db_session):
+    await seed_v1_assignment(db_session)
+    await db_session.commit()
+
+    unknown = await _get(async_client, token="unknownTokenZZZZZZZZZ")
+    nul = await _get(async_client, token="%00abc")
+
+    assert nul.status_code == unknown.status_code == 404
+    for response in (nul, unknown):
         detail = response.json()["detail"]
         assert {"code": detail["code"], "message": detail["message"]} == UNAVAILABLE
 
@@ -257,6 +298,22 @@ async def test_gap_frees_the_room_and_an_undecided_absence_keeps_it_busy(async_c
     free = _free_by_room(response.json())
     assert free["Sala GAP"] == [("09:00", "13:00")]
     assert free["Sala Pendente"] == [("09:00", "10:00"), ("11:00", "13:00")]
+
+
+@pytest.mark.parametrize("status", ["COMPLETED", "SUBMITTED", "REJECTED"])
+async def test_an_old_gap_log_that_is_not_an_occurrence_keeps_the_room_busy(
+    async_client, db_session, status
+):
+    school = await seed_school(db_session, "stale")
+    await _settings(school)
+    lesson = await school.lesson(1, TODAY, 9)
+    db_session.add(_log(school.seed, lesson.id, decision="GAP", status=status))
+    await db_session.commit()
+
+    response = await _get(async_client)
+
+    assert response.status_code == 200
+    assert _free_by_room(response.json())["Sala"] == [("10:00", "13:00")]
 
 
 async def test_a_withdrawn_log_frees_the_room_and_a_revoked_log_keeps_it_busy(
@@ -372,6 +429,230 @@ async def test_a_published_group_lesson_keeps_its_room_busy(async_client, db_ses
     assert response.status_code == 200
     free = _free_by_room(response.json())
     assert free["Sala Grupo"] == [("09:00", "10:00"), ("11:00", "13:00")]
+
+
+async def test_rules_close_reserved_and_forbidden_rooms_but_not_forbidden_with_an_audience(
+    async_client, db_session
+):
+    school = await seed_school(db_session, "rules")
+    await _settings(school)
+    reserved = await school.room("Sala Reservada")
+    forbidden = await school.room("Sala Interdita")
+    teacher_room = await school.room("Sala Proibida ao Professor")
+    class_room = await school.room("Sala Proibida à Turma")
+    subject_room = await school.room("Sala Proibida à Disciplina")
+    course_room = await school.room("Sala Proibida ao Curso")
+    await _rule(
+        school,
+        "ROOM_RESERVED",
+        [reserved],
+        audience={"teacher_id": school.seed.assignment.teacher_id},
+        start_time=time(10),
+        end_time=time(11),
+    )
+    await _rule(school, "ROOM_FORBIDDEN", [forbidden])
+    for room, audience in (
+        (teacher_room, {"teacher_id": school.seed.assignment.teacher_id}),
+        (class_room, {"class_id": school.seed.class_.id}),
+        (subject_room, {"subject_id": school.seed.subject.id}),
+        (course_room, {"course_id": school.seed.course.id}),
+    ):
+        await _rule(school, "ROOM_FORBIDDEN", [room], audience=audience)
+    await db_session.commit()
+
+    response = await _get(async_client)
+
+    assert response.status_code == 200
+    free = _free_by_room(response.json())
+    assert free["Sala Reservada"] == [("09:00", "10:00"), ("11:00", "13:00")]
+    assert "Sala Interdita" not in free
+    for name in (
+        "Sala Proibida ao Professor",
+        "Sala Proibida à Turma",
+        "Sala Proibida à Disciplina",
+        "Sala Proibida ao Curso",
+    ):
+        assert free[name] == [("09:00", "13:00")]
+
+
+async def test_a_lesson_in_summer_time_is_busy_in_the_school_local_hours(
+    async_client, db_session, monkeypatch
+):
+    from app.services import grid_version_service
+
+    summer_day = date(2026, 10, 19)
+
+    async def _today(db, organization_id):
+        return summer_day
+
+    monkeypatch.setattr(grid_version_service, "school_today", _today)
+    school = await seed_school(db_session, "summer")
+    await _settings(school)
+    start = datetime.combine(summer_day, time(10), tzinfo=ZoneInfo("Europe/Lisbon")).astimezone(UTC)
+    await add_lesson(
+        db_session,
+        school.seed,
+        school.version,
+        stable_key="summer-time",
+        school_date=summer_day,
+        start=start,
+        end=start + timedelta(minutes=60),
+        credit_minutes=60,
+        room_id=school.seed.room.id,
+        assignment_id=school.seed.assignment.id,
+    )
+    await db_session.commit()
+
+    response = await _get(async_client, day=summer_day)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "OPEN"
+    assert _free_by_room(body)["Sala"] == [("09:00", "10:00"), ("11:00", "13:00")]
+
+
+async def test_a_superseded_lesson_does_not_block_the_room_and_internship_is_not_a_holiday(
+    async_client, db_session
+):
+    school = await seed_school(db_session, "oldver")
+    await _settings(school)
+    old = await add_version(db_session, school.seed, status="SUPERSEDED", digest="b" * 64)
+    start = datetime.combine(TODAY, time(9), tzinfo=UTC)
+    await add_lesson(
+        db_session,
+        school.seed,
+        old,
+        stable_key="old-version",
+        school_date=TODAY,
+        start=start,
+        end=start + timedelta(minutes=60),
+        credit_minutes=60,
+        room_id=school.seed.room.id,
+        assignment_id=school.seed.assignment.id,
+    )
+    flow = models.SchoolCalendarEvent(
+        organization_id=school.seed.organization.id,
+        school_year_start_year=school.seed.year.start_date.year,
+        name="Estágio Inventado",
+        start_date=TODAY,
+        end_date=TODAY,
+        event_type=models.CalendarEventType.internship_flow,
+        source=models.CalendarEventSource.manual,
+    )
+    db_session.add(flow)
+    await db_session.flush()
+    db_session.add(
+        models.SchoolCalendarEventClass(
+            organization_id=school.seed.organization.id,
+            calendar_event_id=flow.id,
+            class_id=school.seed.class_.id,
+        )
+    )
+    await db_session.commit()
+
+    response = await _get(async_client)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "OPEN"
+    assert _free_by_room(body)["Sala"] == [("09:00", "13:00")]
+
+
+async def test_cancelled_block_frees_its_room_and_substituted_log_without_block_keeps_the_lesson_room(
+    async_client, db_session
+):
+    school = await seed_school(db_session, "cancel")
+    await _settings(school)
+    original_room = await school.room("Sala Original")
+    cancelled_room = await school.room("Sala do Bloco Cancelado")
+    no_block_room = await school.room("Sala Sem Bloco")
+    substituted = await school.lesson(1, TODAY, 9, room=original_room)
+    log = _log(school.seed, substituted.id, decision="SUBSTITUTED")
+    unrelated = await school.lesson(2, TODAY, 10, room=no_block_room)
+    db_session.add_all((log, _log(school.seed, unrelated.id, decision="SUBSTITUTED")))
+    await db_session.flush()
+    slot = await db_session.scalar(
+        select(models.Timeslot).where(
+            models.Timeslot.organization_id == school.seed.organization.id,
+            models.Timeslot.day_of_week == TODAY.weekday(),
+            models.Timeslot.start_time == time(9, 0),
+        )
+    )
+    db_session.add(
+        models.OperationalScheduleBlock(
+            organization_id=school.seed.organization.id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_v1_lesson_log_id=log.id,
+            substitute_curricular_assignment_id=school.seed.assignment.id,
+            date=TODAY,
+            timeslot_id=slot.id,
+            room_id=cancelled_room.id,
+            class_id=school.seed.class_.id,
+            teacher_id=school.seed.assignment.teacher_id,
+            subject_id=school.seed.subject.id,
+            status=models.OperationalBlockStatus.CANCELLED,
+            execution_status=models.OperationalBlockExecutionStatus.CANCELLED,
+        )
+    )
+    await db_session.commit()
+
+    response = await _get(async_client)
+
+    assert response.status_code == 200
+    free = _free_by_room(response.json())
+    assert free["Sala do Bloco Cancelado"] == [("09:00", "13:00")]
+    assert free["Sala Original"] == [("10:00", "13:00")]
+    assert free["Sala Sem Bloco"] == [("09:00", "10:00"), ("11:00", "13:00")]
+
+
+async def test_a_second_grid_version_inside_the_window_changes_the_hours_from_its_date(
+    async_client, db_session
+):
+    school = await seed_school(db_session, "gridsecond")
+    await _settings(school)
+    org = school.seed.organization.id
+    building = models.SchoolBuilding(
+        organization_id=org,
+        name="Edifício das Versões",
+        code="EV",
+        has_own_grid=True,
+        sort_order=1,
+    )
+    db_session.add(building)
+    await db_session.flush()
+    for effective, hour in ((date(2026, 8, 1), 9), (date(2026, 11, 16), 10)):
+        grid_version = models.GridVersion(
+            organization_id=org,
+            building_id=building.id,
+            effective_date=effective,
+            state=models.GridVersionState.ACTIVE,
+        )
+        db_session.add(grid_version)
+        await db_session.flush()
+        db_session.add_all(
+            models.Timeslot(
+                organization_id=org,
+                grid_version_id=grid_version.id,
+                day_of_week=day,
+                start_time=time(hour),
+                end_time=time(hour + 1),
+            )
+            for day in range(5)
+        )
+    await _room(school, "Sala das Versões", building_id=building.id)
+    await db_session.commit()
+
+    before = await _get(async_client, day=date(2026, 11, 13))
+    starts = await _get(async_client, day=date(2026, 11, 16))
+    after = await _get(async_client, day=date(2026, 11, 17))
+
+    assert [response.status_code for response in (before, starts, after)] == [200, 200, 200]
+    for body, free in (
+        (before.json(), [("09:00", "10:00")]),
+        (starts.json(), [("10:00", "11:00")]),
+        (after.json(), [("10:00", "11:00")]),
+    ):
+        assert _free_by_room(body)["Sala das Versões"] == free
 
 
 async def test_only_active_rooms_of_buildings_with_own_grid_are_listed(async_client, db_session):

@@ -136,6 +136,21 @@ async def test_disabled_unknown_and_replaced_links_look_the_same(async_client, d
         assert {"code": detail["code"], "message": detail["message"]} == UNAVAILABLE
 
 
+async def test_a_token_with_a_nul_byte_answers_like_an_unknown_token(async_client, db_session):
+    seed = await seed_v1_assignment(db_session)
+    await _publish(db_session, seed)
+    await db_session.commit()
+
+    unknown = await _summary(async_client, "inventedTokenZZZZZZZZZ")
+    nul_summary = await _summary(async_client, "%00abc")
+    nul_week = await _week(async_client, seed.class_.id, "%00abc")
+
+    for response in (nul_summary, nul_week, unknown):
+        assert response.status_code == 404
+        detail = response.json()["detail"]
+        assert {"code": detail["code"], "message": detail["message"]} == UNAVAILABLE
+
+
 async def test_a_new_link_replaces_the_old_one(async_client, db_session):
     seed = await seed_v1_assignment(db_session)
     await _publish(db_session, seed)

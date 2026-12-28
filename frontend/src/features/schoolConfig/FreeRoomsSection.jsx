@@ -9,7 +9,7 @@ export default function FreeRoomsSection() {
   return (
     <PublicLinkSection
       sectionId="free-rooms"
-      heading="Salas livres"
+      heading="Link das salas livres"
       description="Uma página sem conta mostra as salas livres de cada dia. Não mostra turmas, professores nem disciplinas."
       switchLabel="Mostrar as salas livres num link público"
       loadingText="A carregar as salas livres…"
