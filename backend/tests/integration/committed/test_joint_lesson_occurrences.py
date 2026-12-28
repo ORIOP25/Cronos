@@ -526,6 +526,21 @@ async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class
             assignment_id=assignments[seed.class_.id].id,
             teaching_unit_key=f"D:{assignments[seed.class_.id].id}:{modules[0].id}",
         )
+        # The fourth module cannot be given that day; the third can.
+        targets = [{"subject_id": subject.id}, {"module_id": modules[3].id}]
+        db_session.add(
+            models.SchoolRule(
+                organization_id=organization_id,
+                kind="NO_LESSONS",
+                strength="HARD",
+                dates=[SCHOOL_DATE],
+                target_count=len(targets),
+                targets=[
+                    models.SchoolRuleTarget(organization_id=organization_id, **target)
+                    for target in targets
+                ],
+            )
+        )
     for week in range(2):
         lesson, _sibling = await add_joint_lesson(
             db_session,
@@ -558,6 +573,7 @@ async def test_a_planned_joint_substitution_starts_after_the_most_advanced_class
             "eligible"
         ]
 
+    assert await eligible(first) is True
     assert await eligible(second) is True
     await occurrences_v1.update_occurrence(
         db_session,

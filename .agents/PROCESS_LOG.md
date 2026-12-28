@@ -25,6 +25,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Página pública de salas livres, fase 5 S16 e S17 (pull request 403) | 2 | Não medidos | 4 h, em paralelo com o resto | 2 | 15 | Nenhum até à entrega |
 | 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | 15 | Nenhum até à entrega |
 | 28 dez 2026 | Falta de uma semana mais rápida, almoço e dia de falta, defeitos vistos no ensaio real (pull request 405) | — | Não medidos | 3 h | 1 | 6, mais 46 da execução semanal pedida à mão | Nenhum até à entrega |
+| 28 dez 2026 | Ensaio final com dados reais, horas das substituições marcadas, guias e fecho, fase 5 S14 e S18 | 2 | Não medidos | 10 h, quase tudo em ensaios de 25 min e nas correções que pediram | 5 | CI_A_PREENCHER | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -51,6 +52,8 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 28 dez 2026 | Num pull request, o CI corre só o núcleo crítico. A suite completa, corrida à mão no ramo, viu dois defeitos que a revisão e os testes ligados à mudança não viram: a troca de dia e a passagem da meia-noite | Pull request 405 | 1 | Registado. `gh workflow run weekly.yml --ref <ramo> -f force=true` corre tudo no GitHub, sem usar este computador |
 | 28 dez 2026 | O agente subiu um limite do ensaio de 8 para 31 s para o fazer passar, com um comentário errado sobre o plano. Viu-o antes de entregar, e a demora era um defeito real | Ramo `feat/phase5-acceptance`, limite reposto | 1 | Já é regra em [AGENTS.md](../AGENTS.md#limits) |
 | 28 dez 2026 | Uma fotografia a 1440 mostrou duas aulas da mesma hora a tapar o dia seguinte. Testes e três revisões não viram | Horário por sala, `week-grid.css` | 1 | Já é regra: ver cada ecrã alterado nas três larguras |
+| 28 dez 2026 | A conta de horas do ensaio real, turma a turma, viu duas horas a mais que nenhum teste via: a atualização não descontava as horas de substituições marcadas para o módulo seguinte | Teste `test_planned_substitutions_use_up_the_hours_of_the_substitute_subject`: falhou antes da correção e passou depois | 1 | Corrigido com teste |
+| 28 dez 2026 | A primeira correção dessas horas estava incompleta, e uma correção seguinte trouxe uma falha nova. Só pararam de aparecer à quarta revisão | Commits `9efd3b6d`, `2de255ba`, `bd3bf83d` e `199a3de3` | 1 | Registado: rever de novo cada correção que muda a mesma regra |
 
 ## Antes do processo novo
 
