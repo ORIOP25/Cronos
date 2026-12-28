@@ -2058,10 +2058,60 @@ async def _check_version(
     return violations, sample_building_trips(trip_lessons), records
 
 
+async def _absence_minutes(db: Any, org: int, version_id: int) -> tuple[set[int], Counter]:
+    """Lessons that their teacher missed, and minutes of the substitutions still to give.
+
+    A generation plans the hours of a missed lesson again, and takes the hours of a planned
+    substitution from the class and module of the substitute.
+    """
+    from sqlalchemy import and_, select
+
+    from app import models
+    from app.scheduler.infrastructure.models import SchedulerLessonLogV1, SchedulerLessonV1
+
+    block = models.OperationalScheduleBlock
+    rows = await db.execute(
+        select(
+            SchedulerLessonV1.id, SchedulerLessonV1.credit_minutes, block.class_id, block.module_id
+        )
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                SchedulerLessonLogV1.organization_id == org,
+            ),
+        )
+        .outerjoin(
+            block,
+            and_(
+                block.source_v1_lesson_log_id == SchedulerLessonLogV1.id,
+                block.organization_id == org,
+                block.status == models.OperationalBlockStatus.ACTIVE,
+                block.execution_status != models.OperationalBlockExecutionStatus.COMPLETED,
+            ),
+        )
+        .where(
+            SchedulerLessonV1.organization_id == org,
+            SchedulerLessonV1.version_id == version_id,
+            SchedulerLessonLogV1.status == "OCCURRENCE",
+        )
+    )
+    missed: set[int] = set()
+    substituted: Counter = Counter()
+    for lesson_id, minutes, class_id, module_id in rows:
+        missed.add(lesson_id)
+        if class_id is not None:
+            substituted[(class_id, module_id)] += minutes
+    return missed, substituted
+
+
 async def _hours_report(
-    loaded: Any, *, version_id: int, start: date, to_hard_end: bool
+    loaded: Any, *, version_id: int, start: date, to_hard_end: bool, replanned: bool = False
 ) -> dict[str, Any]:
-    """Read demand from the curricular tables, apart from the engine, and balance it."""
+    """Read demand from the curricular tables, apart from the engine, and balance it.
+
+    ``replanned``: the version comes from a generation after the absences on it.
+    """
     from sqlalchemy import func, select
 
     from app import models
@@ -2145,10 +2195,15 @@ async def _hours_report(
             ).all()
         }
         placed: dict[tuple[int, int], int] = defaultdict(int)
+        missed: set[int] = set()
+        if replanned:
+            missed, substituted = await _absence_minutes(db, org, version_id)
+            placed.update(substituted)
         lesson_teachers: set[int] = set()
-        for assignment_id, teacher_id, module_id, minutes in (
+        for lesson_id, assignment_id, teacher_id, module_id, minutes in (
             await db.execute(
                 select(
+                    SchedulerLessonV1.id,
                     SchedulerLessonV1.assignment_id,
                     SchedulerLessonV1.teacher_id,
                     SchedulerLessonSliceV1.module_id,
@@ -2165,7 +2220,8 @@ async def _hours_report(
                 )
             )
         ).all():
-            placed[(assignments[assignment_id].class_id, module_id)] += minutes
+            if lesson_id not in missed:
+                placed[(assignments[assignment_id].class_id, module_id)] += minutes
             lesson_teachers.add(teacher_id)
         unplaced: dict[tuple[int, int], int] = defaultdict(int)
         for row in await db.scalars(
@@ -2440,7 +2496,11 @@ async def _run_phase_3_checks(
             )
         progress["step"] = "round_2_hours_balance"
         round_2_metrics["hours_balance"] = await _hours_report(
-            loaded, version_id=active_version_id, start=generation_start, to_hard_end=True
+            loaded,
+            version_id=active_version_id,
+            start=generation_start,
+            to_hard_end=True,
+            replanned=True,
         )
         _require_hours("Round 2", round_2_metrics["hours_balance"])
         final_violations = round_2_violations
