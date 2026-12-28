@@ -97,7 +97,7 @@ vi.mock('../features/catalog/data', () => ({
   useClasses: () => ({ data: mocks.classes }),
   useClassDetails: () => ({ data: null }),
   useTimeslots: () => ({ data: [] }),
-  useWeekGridVersions: () => ({ data: null }),
+  useWeekGridVersions: () => ({ data: { days: [], transition_date: null } }),
 }))
 
 vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
