@@ -241,7 +241,8 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Uma turma com aula conjunta e aula própria da mesma disciplina recebe as dívidas por idade, numa só passagem. Se as aulas perdidas tiverem durações diferentes, a app pode não ver uma arrumação que existe e recusar a geração com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. Com aulas da mesma duração não acontece.
 - `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
 - Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
-- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão.
+- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão. O ensaio não retira aulas dessas disciplinas; num ensaio anterior, uma de três horas retiradas ficou assim.
+- Uma geração não conta as aulas substituídas de um dia futuro como aulas da turma. Se tirar desse dia as aulas que estavam entre elas, a turma pode ficar com dois furos. No ensaio aconteceu num dia, com uma aula conjunta de duas turmas. O motor não tem hoje onde contar essas horas; o limite é anterior a esta fase.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 
 **Medições:**

@@ -99,7 +99,8 @@ def test_an_internship_is_tried_on_an_empty_day_of_the_class():
         for day in days
     ]
 
-    assert p5.free_school_days(rows, MONDAY) == [(1, wednesday)]
+    assert p5.free_school_days(rows, rows[:1], MONDAY + timedelta(days=6)) == [(1, wednesday)]
+    assert p5.free_school_days(rows, rows[:1], wednesday) == []
 
 
 def complaint(code="RESOURCE_UNAVAILABLE", unit=1, teacher=7, day=1):
@@ -128,3 +129,76 @@ def test_a_broken_rule_or_a_long_group_day_stops_the_acceptance(broken, over):
 
     with pytest.raises(AssertionError, match="After the edits"):
         p5._require_school_rules("After the edits", checked)
+
+
+def _taken(key, start, end, *, teacher=1, class_id=1, room=1, day=MONDAY):
+    return p5.Taken(key, day, time(start), time(end), teacher, class_id, room)
+
+
+@pytest.mark.parametrize(
+    ("other", "shared", "found"),
+    [
+        pytest.param({"teacher": 1, "class_id": 2, "room": 2}, (), ["teacher"], id="teacher"),
+        pytest.param({"teacher": 2, "class_id": 1, "room": 2}, (), ["class"], id="class"),
+        pytest.param({"teacher": 2, "class_id": 2, "room": 1}, (), ["room"], id="room"),
+        pytest.param({"teacher": 2, "class_id": 2, "room": 1}, (1,), [], id="a-shared-room"),
+        pytest.param({"teacher": 2, "class_id": 2, "room": None}, (), [], id="no-room"),
+    ],
+)
+def test_two_uses_of_one_hour_clash(other, shared, found):
+    rows = [_taken("a", 9, 10), _taken("b", 9, 11, **other)]
+
+    assert [row[0] for row in p5.clashes(rows, frozenset(shared))] == found
+
+
+def test_neighbours_other_days_and_a_joint_lesson_do_not_clash():
+    rows = [
+        _taken("a", 9, 10),
+        _taken("a", 9, 10, class_id=2),
+        _taken("b", 10, 11),
+        _taken("c", 9, 10, day=MONDAY + timedelta(days=1)),
+    ]
+
+    assert p5.clashes(rows, frozenset()) == []
+
+
+def test_a_long_use_clashes_with_every_later_one_inside_it():
+    rows = [
+        _taken("a", 9, 12),
+        _taken("b", 10, 11, class_id=2, room=2),
+        _taken("c", 11, 12, class_id=3, room=3),
+    ]
+
+    assert [row[0] for row in p5.clashes(rows, frozenset())] == ["teacher", "teacher"]
+
+
+@pytest.mark.parametrize(
+    ("teacher", "week", "explained"), [(7, "W01", True), (7, "W02", False), (8, "W01", False)]
+)
+def test_the_week_of_the_absence_has_no_room_for_the_hours_of_a_role(teacher, week, explained):
+    detail = f"A teacher has 540 teaching minutes in ISO week 2027-{week}, above the role capacity"
+    row = p5.Complaint("ROLE_CAPACITY", None, ("teacher", teacher), None, None, detail)
+
+    assert p5.not_from_the_absence([row], 7, MONDAY) == ([] if explained else [row])
+
+
+def test_an_absent_teacher_does_nothing_in_the_week_of_the_absence():
+    absences = [(1, MONDAY), (2, MONDAY + timedelta(days=7))]
+
+    assert p5.away(_taken("a", 9, 10), absences)
+    assert not p5.away(_taken("a", 9, 10, teacher=2), absences)
+    assert not p5.away(_taken("a", 9, 10, day=MONDAY + timedelta(days=7)), absences)
+
+
+def test_the_absence_limit_follows_the_number_of_lessons():
+    assert p5.over_limit({"absence": [7.9], "small_absence": [2.9]}) == {}
+    assert p5.over_limit({"absence": [8.1], "small_absence": [3.2]}) == {
+        "absence": 8.1,
+        "small_absence": 3.2,
+    }
+
+
+def test_the_small_absence_has_at_most_eleven_lessons():
+    rows = lessons(*[(0, 7)] * 12, *[(1, 8)] * 11, *[(2, 9)] * 5, *[(9, 9)] * 20)
+
+    assert p5.busiest_teacher(rows, MONDAY, at_most=11) == 8

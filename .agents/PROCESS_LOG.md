@@ -23,7 +23,8 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Dívida de uma turma com aula conjunta e aula própria, defeito visto no ensaio real (pull request 401) | — | Não medidos | 1 h, em paralelo com o resto | 2 | 6 | Nenhum até à entrega |
 | 28 dez 2026 | Editar uma aula publicada, ecrãs, fase 5 S12 e S13 (pull request 402) | 2 | Não medidos | 5 h, em paralelo com o resto | 2 | 16 | Nenhum até à entrega |
 | 28 dez 2026 | Página pública de salas livres, fase 5 S16 e S17 (pull request 403) | 2 | Não medidos | 4 h, em paralelo com o resto | 2 | 15 | Nenhum até à entrega |
-| 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | CI_404 | Nenhum até à entrega |
+| 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | 15 | Nenhum até à entrega |
+| 28 dez 2026 | Falta de uma semana mais rápida, almoço e dia de falta, defeitos vistos no ensaio real (pull request 405) | — | Não medidos | 3 h | 1 | 6, mais 46 da execução semanal pedida à mão | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -46,6 +47,9 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 28 dez 2026 | O ensaio com os dados reais encontrou uma geração recusada que nenhum teste via: numa turma com aula conjunta e aula própria da mesma disciplina, a dívida ia toda para a parte própria | Teste `test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one`: falhou antes da correção e passou depois | 1 | Corrigido com teste |
 | 28 dez 2026 | Sequências ao acaso de criar, mover, remover e desfazer, escritas pelo revisor, acharam dois casos que 40 testes escolhidos à mão não viam | Segunda revisão do pull request 400 | 2 | Já é regra: verificação ao acaso primeiro |
 | 28 dez 2026 | O ensaio real comparava o horário com o de antes de uma falta e deu um erro falso. Outra verificação passava sem verificar nada, porque a escola não tem estágios marcados | Revisão do ramo `feat/phase5-acceptance`: três verificações que podiam passar em vão | 1 | Corrigido: o ensaio exige ter tentado cada caso |
+| 28 dez 2026 | Logo depois de uma aprovação, a base de dados não tem estatísticas das aulas novas. A consulta de uma falta lia o ano inteiro, e uma semana de faltas passava de 7 para mais de 80 s | Medição com as estatísticas apagadas; ensaio real: 11,5 s antes e 6,9 s depois | 1 | Corrigido em `_log_rows` |
+| 28 dez 2026 | Num pull request, o CI corre só o núcleo crítico. A suite completa, corrida à mão no ramo, viu dois defeitos que a revisão e os testes ligados à mudança não viram: a troca de dia e a passagem da meia-noite | Pull request 405 | 1 | Registado. `gh workflow run weekly.yml --ref <ramo> -f force=true` corre tudo no GitHub, sem usar este computador |
+| 28 dez 2026 | O agente subiu um limite do ensaio de 8 para 31 s para o fazer passar, com um comentário errado sobre o plano. Viu-o antes de entregar, e a demora era um defeito real | Ramo `feat/phase5-acceptance`, limite reposto | 1 | Já é regra em [AGENTS.md](../AGENTS.md#limits) |
 | 28 dez 2026 | Uma fotografia a 1440 mostrou duas aulas da mesma hora a tapar o dia seguinte. Testes e três revisões não viram | Horário por sala, `week-grid.css` | 1 | Já é regra: ver cada ecrã alterado nas três larguras |
 
 ## Antes do processo novo
