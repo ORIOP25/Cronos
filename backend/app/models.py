@@ -1977,9 +1977,7 @@ class OrganizationSettings(Base):
     free_rooms_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
-    free_rooms_token: Mapped[str | None] = mapped_column(
-        String(32), nullable=True, unique=True
-    )
+    free_rooms_token: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True)
     lesson_logs_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
