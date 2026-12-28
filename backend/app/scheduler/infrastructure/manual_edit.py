@@ -22,7 +22,7 @@ from app.scheduler.domain.calendar import Period
 from app.scheduler.domain.candidate import Assignment, ScheduledLesson, SchedulingStrategy
 from app.scheduler.domain.capacity import period_in_building
 from app.scheduler.domain.manual_edit import HandEditor, Lock, Refusal, Verdict
-from app.scheduler.domain.projection import ModuleSlice, UnplacedModule
+from app.scheduler.domain.projection import ModuleSlice
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
     SchedulerLessonLogV1,
@@ -360,6 +360,7 @@ async def undo_edit(
             raise _locked_error("OUTDATED")
         rows, before = [], None
         after = _drafted(desk, unit, int(event.entity_id), *_slot(target, year), target["room_id"])
+        after = replace(after, credit_minutes=min(after.credit_minutes, target["credit_minutes"]))
     else:
         rows = await _rows_of_key(db, organization_id, version, event.entity_id)
         if not rows:
@@ -379,7 +380,7 @@ async def undo_edit(
         after,
         membership_id,
         undoes=event.id,
-        reservations=(target or {}).get("reservations", ()) if current is None else (),
+        restored=target if current is None else None,
     )
 
 
@@ -649,20 +650,21 @@ async def _write(
     membership_id: int,
     *,
     undoes: int | None = None,
-    reservations: Iterable[Mapping] = (),
+    restored: Mapping | None = None,
 ) -> schemas.LessonEditResult:
-    """Judge the edit and write it, with its modules, unplaced hours and history."""
+    """Judge the edit and write it, with its modules, unplaced hours and history.
+
+    ``restored`` is the removed lesson that an undo brings back.
+    """
     if before is not None and after is not None:
         if (before.period, before.room_id) == (after.period, after.room_id):
             raise AppError("validation", "lesson_edit_same_place", "The lesson is already there.")
-    verdict = desk.editor.judge(before, after)
+    verdict = desk.editor.judge(before, after, restoring=restored is not None)
     if not verdict.accepted:
         raise _refused_error(verdict)
     unit_id = (after or before).assignment_id
     edited = desk.editor.after_edit(before, after)
     slices = desk.editor.slices(unit_id, edited)
-    old_unplaced = desk.editor.unplaced(unit_id, desk.editor.lessons_of(unit_id))
-    new_unplaced = desk.editor.unplaced(unit_id, edited)
     fact_before = None
     if before is not None:
         fact_before = await _fact(db, organization_id, rows)
@@ -676,11 +678,20 @@ async def _write(
     elif before is None:
         rows = await _insert_rows(db, organization_id, desk, after)
         row_ids[after.lesson_id] = tuple(row.id for row in rows)
-        await _restore_reservations(db, organization_id, desk, rows, reservations)
+        reserved = await _reserve_debt(
+            db, organization_id, desk, rows, restored and restored["reservations"]
+        )
     else:
         await _move_rows(db, organization_id, rows, after)
     await _rewrite_slices(db, organization_id, desk, edited, slices, row_ids)
-    await _rewrite_unplaced(db, organization_id, desk, unit_id, old_unplaced, new_unplaced)
+    taken: list[dict] = []
+    if before is None:
+        if restored:
+            # The removal gave back its whole credit.
+            reserved = {}
+        taken = await _take_unplaced(db, organization_id, desk, after, edited, reserved)
+    elif after is None:
+        await _give_unplaced(db, organization_id, desk, before, edited)
     fact_after = None
     if after is not None:
         fact_after = await _fact(db, organization_id, rows)
@@ -700,7 +711,11 @@ async def _write(
         before=fact_before,
         after=fact_after,
         changed_by_membership_id=membership_id,
-        metadata={"version_id": desk.version.id, **({"undoes": undoes} if undoes else {})},
+        metadata={
+            "version_id": desk.version.id,
+            **({"undoes": undoes} if undoes else {}),
+            **({"unplaced": taken} if before is None else {}),
+        },
     )
     state = (await _describe(db, organization_id, [fact_after]))[0] if fact_after else None
     await db.commit()
@@ -825,61 +840,138 @@ def _pieces(slices: Iterable[ModuleSlice]) -> set[tuple[int, int, int]]:
     return {(row.module_id, row.offset_minutes, row.credit_minutes) for row in slices}
 
 
-async def _rewrite_unplaced(
+async def _take_unplaced(
     db: AsyncSession,
     organization_id: int,
     desk: _Desk,
-    unit_id: int,
-    old: Iterable[UnplacedModule],
-    new: Iterable[UnplacedModule],
-) -> None:
-    """Add or take what this edit changed (F5-I02).
+    created: ScheduledLesson,
+    edited: Sequence[ScheduledLesson],
+    recovered: Mapping[int, int],
+) -> list[dict]:
+    """A new lesson takes its credit from the hours to place (F5-I02): what it took.
 
-    Only the difference: an absence recorded after the publication left minutes in debt,
-    and those are not hours to place.
+    The minutes that it recovers come from the debt first. An absence recorded after the
+    publication left minutes in debt that are not hours to place.
     """
-    change: dict[int, int] = defaultdict(int)
-    for sign, rows in ((-1, old), (1, new)):
-        for row in rows:
-            change[row.module_id] += sign * row.minutes
-    change = {module_id: minutes for module_id, minutes in change.items() if minutes}
-    if not change:
-        return
-    payers = desk.payers(unit_id)
-    stored = {
-        (row.assignment_id, row.module_id): row
-        for row in await db.scalars(
-            select(SchedulerVersionUnplacedV1).where(
-                SchedulerVersionUnplacedV1.organization_id == organization_id,
-                SchedulerVersionUnplacedV1.version_id == desk.version.id,
-                SchedulerVersionUnplacedV1.assignment_id.in_(payers),
-                SchedulerVersionUnplacedV1.module_id.in_(change),
+    taken = []
+    for payer, stored in (await _stored_unplaced(db, organization_id, desk, created)).items():
+        total = sum(row.unplaced_minutes for row in stored.values())
+        old = {key: (row.unplaced_minutes, _cause(row)) for key, row in stored.items()}
+        left = total - created.credit_minutes + recovered.get(payer, 0)
+        new = await _set_unplaced(db, organization_id, desk, created, edited, payer, stored, left)
+        taken += [
+            {
+                "assignment_id": payer,
+                "module_id": key,
+                "minutes": minutes - new.get(key, 0),
+                **cause,
+            }
+            for key, (minutes, cause) in old.items()
+            if minutes > new.get(key, 0)
+        ]
+    return taken
+
+
+async def _give_unplaced(
+    db: AsyncSession,
+    organization_id: int,
+    desk: _Desk,
+    removed: ScheduledLesson,
+    edited: Sequence[ScheduledLesson],
+) -> None:
+    """The credit of a removed lesson is to place again: all, or what its creation took."""
+    events = models.SchedulerStateVersionEvent
+    metadata = await db.scalar(
+        select(events.metadata_json)
+        .where(
+            *_edits_of(organization_id, desk.year.id, desk.version.id),
+            events.entity_id == str(removed.lesson_id),
+            events.operation == models.SchedulerStateChangeOperation.CREATE,
+        )
+        .order_by(events.id.desc())
+        .limit(1)
+    )
+    for payer, stored in (await _stored_unplaced(db, organization_id, desk, removed)).items():
+        given, causes = removed.credit_minutes, {}
+        if metadata is not None:
+            taken = [row for row in metadata["unplaced"] if row["assignment_id"] == payer]
+            given = min(given, sum(row["minutes"] for row in taken))
+            causes = {row["module_id"]: row for row in taken}
+        total = sum(row.unplaced_minutes for row in stored.values()) + given
+        await _set_unplaced(
+            db, organization_id, desk, removed, edited, payer, stored, total, causes
+        )
+
+
+async def _stored_unplaced(
+    db: AsyncSession, organization_id: int, desk: _Desk, lesson: ScheduledLesson
+) -> dict[int, dict[int, SchedulerVersionUnplacedV1]]:
+    """The hours to place of the lesson's unit: ``assignment -> module -> row``."""
+    stored = {payer: {} for payer in desk.payers(lesson.assignment_id)}
+    unit = desk.editor.assignments[lesson.assignment_id]
+    # A class can have two units with the same module: a joint one and its own.
+    others = {
+        key for key, unit_id in desk.bundle.unit_keys.items() if unit_id != unit.assignment_id
+    }
+    for row in await db.scalars(
+        select(SchedulerVersionUnplacedV1).where(
+            SchedulerVersionUnplacedV1.organization_id == organization_id,
+            SchedulerVersionUnplacedV1.version_id == desk.version.id,
+            SchedulerVersionUnplacedV1.assignment_id.in_(stored),
+            SchedulerVersionUnplacedV1.module_id.in_([row.module_id for row in unit.modules]),
+            SchedulerVersionUnplacedV1.teaching_unit_key.not_in(others),
+        )
+    ):
+        stored[row.assignment_id][row.module_id] = row
+    return stored
+
+
+async def _set_unplaced(
+    db: AsyncSession,
+    organization_id: int,
+    desk: _Desk,
+    lesson: ScheduledLesson,
+    edited: Sequence[ScheduledLesson],
+    payer: int,
+    stored: Mapping[int, SchedulerVersionUnplacedV1],
+    total: int,
+    causes: Mapping[int, Mapping] | None = None,
+) -> dict[int, int]:
+    """Leave ``total`` minutes to place, in the last modules that no lesson gives."""
+    left, wanted = max(0, total), {}
+    for row in reversed(desk.editor.unplaced(lesson.assignment_id, edited)):
+        minutes = min(left, row.minutes)
+        if minutes:
+            wanted[row.module_id] = minutes
+        left -= minutes
+    for module_id, row in stored.items():
+        if module_id not in wanted:
+            await db.delete(row)
+    for module_id, minutes in wanted.items():
+        if module_id in stored:
+            stored[module_id].unplaced_minutes = minutes
+            continue
+        cause = (causes or {}).get(module_id, {})
+        db.add(
+            SchedulerVersionUnplacedV1(
+                organization_id=organization_id,
+                school_year_id=desk.year.id,
+                version_id=desk.version.id,
+                assignment_id=payer,
+                teaching_unit_key=desk.unit_key(lesson.assignment_id),
+                module_id=module_id,
+                unplaced_minutes=minutes,
+                cause_code=cause.get("cause_code", REMOVED_BY_HAND),
+                cause_detail=cause.get("cause_detail"),
+                created_at=desk.editor.snapshot.now_utc,
             )
         )
-    }
-    for payer in payers:
-        for module_id, minutes in sorted(change.items()):
-            row = stored.get((payer, module_id))
-            total = minutes + (row.unplaced_minutes if row else 0)
-            if row is None and total > 0:
-                db.add(
-                    SchedulerVersionUnplacedV1(
-                        organization_id=organization_id,
-                        school_year_id=desk.year.id,
-                        version_id=desk.version.id,
-                        assignment_id=payer,
-                        teaching_unit_key=desk.unit_key(unit_id),
-                        module_id=module_id,
-                        unplaced_minutes=total,
-                        cause_code=REMOVED_BY_HAND,
-                        created_at=desk.editor.snapshot.now_utc,
-                    )
-                )
-            elif row is not None and total > 0:
-                row.unplaced_minutes = total
-            elif row is not None:
-                await db.delete(row)
     await db.flush()
+    return wanted
+
+
+def _cause(row: SchedulerVersionUnplacedV1) -> dict[str, str | None]:
+    return {"cause_code": row.cause_code, "cause_detail": row.cause_detail}
 
 
 async def _reservations(
@@ -900,52 +992,60 @@ async def _reservations(
     ]
 
 
-async def _restore_reservations(
+async def _reserve_debt(
     db: AsyncSession,
     organization_id: int,
     desk: _Desk,
     rows: Sequence[SchedulerLessonV1],
-    reservations: Iterable[Mapping],
-) -> None:
-    """Put back what a removed lesson recovered, up to the debt that is still open."""
-    wanted = list(reservations)
-    if not wanted:
-        return
+    wanted: Iterable[Mapping] | None = None,
+) -> dict[int, int]:
+    """Recover open debt with a new lesson: the minutes that each assignment reserved.
+
+    ``wanted`` is what the lesson recovered before its removal. A lesson that never
+    existed takes the oldest debt: without lessons for its debt, a unit with every hour
+    placed would stop the next generation.
+    """
     row_of = {row.assignment_id: row for row in rows}
-    open_debt, _owners = await load_open_debt(db, organization_id, list(row_of))
-    reserved = dict(
-        (
-            await db.execute(
-                select(
-                    SchedulerRecoveryReservationV1.debt_id,
-                    func.sum(SchedulerRecoveryReservationV1.minutes),
-                )
-                .where(
-                    SchedulerRecoveryReservationV1.organization_id == organization_id,
-                    SchedulerRecoveryReservationV1.version_id == desk.version.id,
-                    SchedulerRecoveryReservationV1.debt_id.in_([row["debt_id"] for row in wanted]),
-                )
-                .group_by(SchedulerRecoveryReservationV1.debt_id)
-            )
-        ).all()
+    open_debt, owners = await load_open_debt(db, organization_id, list(row_of))
+    if wanted is None:
+        wanted = [
+            {"assignment_id": owners[debt_id], "debt_id": debt_id, "minutes": minutes}
+            for debt_id, minutes in sorted(open_debt.items())
+        ]
+    held = select(
+        SchedulerRecoveryReservationV1.debt_id, func.sum(SchedulerRecoveryReservationV1.minutes)
+    ).where(
+        SchedulerRecoveryReservationV1.organization_id == organization_id,
+        SchedulerRecoveryReservationV1.version_id == desk.version.id,
+        SchedulerRecoveryReservationV1.debt_id.in_(open_debt),
     )
+    held = dict((await db.execute(held.group_by(SchedulerRecoveryReservationV1.debt_id))).all())
+    reserved = dict.fromkeys(row_of, 0)
     for item in wanted:
-        free = open_debt.get(item["debt_id"], 0) - int(reserved.get(item["debt_id"], 0))
-        lesson = row_of.get(item["assignment_id"])
-        if lesson is None or free <= 0:
+        payer, debt_id = item["assignment_id"], item["debt_id"]
+        if payer not in row_of:
             continue
+        minutes = min(
+            item["minutes"],
+            open_debt.get(debt_id, 0) - int(held.get(debt_id, 0)),
+            row_of[payer].credit_minutes - reserved[payer],
+        )
+        if minutes <= 0:
+            continue
+        reserved[payer] += minutes
         db.add(
             SchedulerRecoveryReservationV1(
                 organization_id=organization_id,
                 school_year_id=desk.year.id,
                 version_id=desk.version.id,
-                assignment_id=item["assignment_id"],
-                lesson_id=lesson.id,
-                debt_id=item["debt_id"],
-                minutes=min(item["minutes"], free),
+                assignment_id=payer,
+                lesson_id=row_of[payer].id,
+                debt_id=debt_id,
+                minutes=minutes,
             )
         )
     await db.flush()
+    return reserved
 
 
 # ---------------------------------------------------------------------- answers

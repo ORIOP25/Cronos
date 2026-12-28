@@ -45,7 +45,9 @@ class SchedulerStateService:
             models.SchedulerSchoolYear.is_active.is_(True),
         )
         if for_update:
-            query = query.with_for_update()
+            # A row that only points to the year does not wait for this lock. A generation
+            # holds the state and then saves such rows: waiting here would be a deadlock.
+            query = query.with_for_update(key_share=True)
         result = await self._db.execute(query)
         return result.scalar_one_or_none()
 

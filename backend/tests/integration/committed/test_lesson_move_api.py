@@ -22,7 +22,12 @@ from app import schemas
 from app.core.exceptions import AppError
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.infrastructure import manual_edit
-from app.scheduler.infrastructure.models import SchedulerLessonLogV1
+from app.scheduler.infrastructure.models import SchedulerLessonLogV1, SchedulerVersionV1
+from app.scheduler.infrastructure.operations import (
+    OperationsError,
+    lock_school_year_state,
+    record_lesson_log,
+)
 from app.scheduler.infrastructure.proposals import ProposalConflict, approve_proposal
 from app.scheduler.infrastructure.queries import current_proposal
 from tests._support.db_fixtures import RuntimeTestingSessionLocal
@@ -321,6 +326,90 @@ async def test_f5_r13_an_edit_and_an_approval_never_mix(db_session, monkeypatch)
         assert active != school.version.id
         assert old["1"][:2] == (MONDAY, 9)
         assert await school.events() == []
+
+
+async def until_waiting(db_session, count: int) -> None:
+    """Until ``count`` connections wait for a lock."""
+    waiting = text("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted")
+    async with asyncio.timeout(20):
+        while (await db_session.scalar(waiting)) < count:
+            await db_session.commit()
+            await asyncio.sleep(0.05)
+    await db_session.commit()
+
+
+@pytest.mark.parametrize("edit", ["move", "remove"])
+async def test_an_absence_that_waited_for_an_edit_does_not_land_on_another_lesson(db_session, edit):
+    school = await seed_school(db_session, f"wait{edit}")
+    lesson = await school.lesson(1, MONDAY, 9)
+    await school.publish()
+    org, member, lesson_id = school.seed.organization.id, school.seed.membership.id, lesson.id
+    moving = shown(lesson, **slot(after(3), 10, school.seed.room.id))
+    removing = schemas.LessonShown(**shown(lesson))
+    year_id = school.seed.year.id
+
+    async def remove():
+        async with RuntimeTestingSessionLocal() as session:
+            await set_async_tenant_context(session, org)
+            await manual_edit.remove_lesson(
+                session, org, removing, membership_id=member, now_utc=NOW
+            )
+
+    async def absence():
+        async with RuntimeTestingSessionLocal() as session:
+            await set_async_tenant_context(session, org)
+            await record_lesson_log(
+                session,
+                org,
+                membership_id=member,
+                lesson_id=lesson_id,
+                status="OCCURRENCE",
+                summary=None,
+                notes="falta",
+                now_utc=NOW,
+            )
+            await session.commit()
+
+    async with RuntimeTestingSessionLocal() as holder:
+        await set_async_tenant_context(holder, org)
+        await lock_school_year_state(holder, org, year_id)
+        first = asyncio.create_task(in_own_session(school, moving) if edit == "move" else remove())
+        await until_waiting(db_session, 1)
+        second = asyncio.create_task(absence())
+        await until_waiting(db_session, 2)
+        await holder.rollback()
+    await first
+
+    with pytest.raises(OperationsError) as refused:
+        await second
+    assert (refused.value.code, refused.value.status_code) == ("lesson_changed", 409)
+
+
+async def test_an_edit_that_waits_does_not_stop_a_generation_from_saving(db_session):
+    """Saving a version points to the year, which the waiting edit already holds."""
+    school = await seed_school(db_session, "saving")
+    lesson = await school.lesson(1, MONDAY, 9)
+    await school.publish()
+    org, year_id = school.seed.organization.id, school.seed.year.id
+    payload = shown(lesson, **slot(after(3), 10, school.seed.room.id))
+    async with RuntimeTestingSessionLocal() as saving:
+        await set_async_tenant_context(saving, org)
+        await lock_school_year_state(saving, org, year_id)
+        edit = asyncio.create_task(in_own_session(school, payload))
+        await until_waiting(db_session, 1)
+        saving.add(
+            SchedulerVersionV1(
+                organization_id=org,
+                school_year_id=year_id,
+                origin="job:1",
+                status="CANDIDATE",
+                snapshot_digest="b" * 64,
+                created_at=NOW,
+            )
+        )
+        await saving.commit()
+
+    assert await edit == "moved"
 
 
 async def test_f5_r33_the_teacher_and_the_credit_of_a_published_lesson_never_change(

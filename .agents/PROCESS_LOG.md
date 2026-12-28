@@ -18,6 +18,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | Data | Funcionalidade | Slices | Tokens | Tempo | Rondas de revisão | Minutos de CI | Escaparam |
 | :--- | :--- | ---: | ---: | :--- | ---: | ---: | :--- |
 | 27 dez 2026 | Falta de vários dias, fase 5 S5 e S6 (pull request 390) | 2 | 5,7 a 9,2, mais 0,50 dólares de DeepSeek | 1 h 35 | 2 | 24 | Nenhum até à entrega |
+| 28 dez 2026 | Troca de dia sem furos, fase 5 S7 (pull request 399) | 1 | Não medidos: a sessão fez também o S8 | 50 min | 2 | 10 | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 

@@ -2867,6 +2867,16 @@ async def _load_baseline(
         if lesson.period.start_utc <= now_utc
         or (only is None and lesson.period.school_date in protected_dates)
     ]
+    if only is not None:
+        # The published modules of a past lesson are not in order after an absence. The
+        # baseline keeps them; only the facts of the plan follow the progress.
+        protected = _reproject_baseline(
+            protected,
+            assignments or {},
+            executed or {},
+            now_utc=now_utc,
+            protected_dates=protected_dates,
+        )
     reservations = (
         await db.scalars(
             select(SchedulerRecoveryReservationV1).where(

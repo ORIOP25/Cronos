@@ -21,12 +21,10 @@ from sqlalchemy import func, select
 
 from app import models
 from app.scheduler.infrastructure.models import (
-    CurricularDebt,
     CurricularDebtRevision,
     CurricularExecutionCredit,
     SchedulerLessonLogV1,
     SchedulerLessonV1,
-    SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.planned_credit import settle_past_lessons
@@ -292,44 +290,9 @@ async def test_a_joint_lesson_changes_in_every_class(db_session, async_client):
 
 async def test_f5_r31_the_debt_loses_its_lesson_and_undo_gives_it_back(db_session, async_client):
     school = await seed_school(db_session, "debt")
-    org = school.seed.organization.id
     lesson = await school.lesson(1, MONDAY, 9)
-    debt = CurricularDebt(
-        organization_id=org,
-        assignment_id=school.seed.assignment.id,
-        origin="scheduler_lesson_log_v1:9000",
-        origin_revision=1,
-        origin_date=after(-14),
-        created_minutes=60,
-        author_membership_id=school.seed.membership.id,
-        reason="Falta",
-        recorded_at=NOW,
-    )
-    db_session.add(debt)
-    await db_session.flush()
-    db_session.add(
-        SchedulerRecoveryReservationV1(
-            organization_id=org,
-            school_year_id=school.seed.year.id,
-            version_id=school.version.id,
-            assignment_id=school.seed.assignment.id,
-            lesson_id=lesson.id,
-            debt_id=debt.id,
-            minutes=60,
-        )
-    )
+    await school.recover(lesson, await school.debt("scheduler_lesson_log_v1:9000"))
     await school.publish()
-
-    async def reserved() -> list[tuple[int, int]]:
-        await db_session.commit()
-        return [
-            tuple(row)
-            for row in await db_session.execute(
-                select(
-                    SchedulerRecoveryReservationV1.debt_id, SchedulerRecoveryReservationV1.minutes
-                )
-            )
-        ]
 
     places = await async_client.get(
         f"{URL}/places",
@@ -339,13 +302,13 @@ async def test_f5_r31_the_debt_loses_its_lesson_and_undo_gives_it_back(db_sessio
     assert places.json()["lesson"]["recovers_debt"] is True
     removed = await async_client.post(f"{URL}/remove", json=shown(lesson), headers=school.headers)
     assert removed.status_code == 200, removed.text
-    assert await reserved() == []
+    assert await school.recovered() == {}
     undone = await async_client.post(
         f"{URL}/{removed.json()['edit_id']}/undo", headers=school.headers
     )
 
     assert undone.status_code == 200, undone.text
-    assert await reserved() == [(debt.id, 60)]
+    assert await school.recovered() == {"1": 60}
 
 
 async def test_f5_r30_removing_the_source_of_a_pending_proposal(
@@ -415,18 +378,7 @@ async def test_an_absence_already_in_debt_is_not_an_hour_to_place(db_session, as
     school = await seed_school(db_session, "twice", modules=(120,))
     missed = await school.lesson(1, MONDAY, 9)
     other = await school.lesson(2, after(1), 9)
-    db_session.add(
-        SchedulerLessonLogV1(
-            organization_id=school.seed.organization.id,
-            school_year_id=school.seed.year.id,
-            lesson_id=missed.id,
-            status="OCCURRENCE",
-            logged_by_membership_id=school.seed.membership.id,
-            logged_at=NOW,
-            created_at=NOW,
-            updated_at=NOW,
-        )
-    )
+    await school.miss(missed)
     await school.publish()
 
     response = await async_client.post(f"{URL}/remove", json=shown(other), headers=school.headers)
@@ -435,3 +387,117 @@ async def test_an_absence_already_in_debt_is_not_an_hour_to_place(db_session, as
     assert await school.unplaced() == {
         (school.seed.assignment.id, school.seed.module.id): (60, "REMOVED_BY_HAND")
     }
+
+
+@pytest.mark.parametrize("modules", [(120,), (60, 60, 60)])
+async def test_a_new_lesson_recovers_the_debt_before_the_hours_to_place(
+    db_session, async_client, modules
+):
+    """The absence is in debt and not in the hours to place: undoing gives none of them."""
+    school = await seed_school(db_session, f"back{len(modules)}", modules=modules)
+    missed = await school.lesson(1, after(-14), 9)
+    await school.lesson(2, after(1), 9)
+    await school.miss(missed)
+    await school.debt(f"scheduler_lesson_log_v1:{missed.id}")
+    await school.publish()
+    unplaced = await school.unplaced()
+
+    created = await async_client.post(
+        f"{URL}/create",
+        json=creation(school.seed.assignment, after(2), 9, school.seed.room.id),
+        headers=school.headers,
+    )
+
+    assert created.status_code == 201, created.text
+    assert await school.recovered() == {"3": 60}
+    assert await school.unplaced() == unplaced
+    undone = await async_client.post(
+        f"{URL}/{created.json()['edit_id']}/undo", headers=school.headers
+    )
+    assert undone.status_code == 200, undone.text
+    assert await school.recovered() == {}
+    assert await school.unplaced() == unplaced
+
+
+async def test_undoing_two_removals_brings_back_both_lessons_as_they_were(db_session, async_client):
+    school = await seed_school(db_session, "both", modules=(90,))
+    lessons = [await school.lesson(1, MONDAY, 9), await school.lesson(2, after(1), 9, credit=30)]
+    await school.publish()
+    before = await school.timetable()
+    removed = [
+        await async_client.post(f"{URL}/remove", json=shown(row), headers=school.headers)
+        for row in reversed(lessons)
+    ]
+
+    undone = [
+        await async_client.post(f"{URL}/{row.json()['edit_id']}/undo", headers=school.headers)
+        for row in removed
+    ]
+
+    assert [row.status_code for row in undone] == [200, 200], undone[1].text
+    assert await school.timetable() == before
+    assert await school.unplaced() == {}
+
+
+async def test_an_undone_lesson_never_recovers_more_than_it_gives(db_session, async_client):
+    school = await seed_school(db_session, "over", modules=(150,))
+    await school.lesson(1, after(-6), 9)
+    last = await school.lesson(2, after(-3), 9)
+    await school.recover(last, await school.debt("scheduler_lesson_log_v1:9000", 120))
+    await school.publish()
+    removed = await async_client.post(f"{URL}/remove", json=shown(last), headers=school.headers)
+    await async_client.post(
+        f"{URL}/create",
+        json=creation(school.seed.assignment, after(-5), 9, school.seed.room.id),
+        headers=school.headers,
+    )
+
+    undone = await async_client.post(
+        f"{URL}/{removed.json()['edit_id']}/undo", headers=school.headers
+    )
+
+    assert undone.json()["lesson"]["credit_minutes"] == 30
+    assert await school.recovered() == {"2": 30, "3": 60}
+
+
+async def test_a_lesson_in_the_place_of_one_that_recovered_debt_keeps_the_generation_possible(
+    db_session, async_client, monkeypatch
+):
+    school = await seed_school(db_session, "instead", modules=(120,))
+    await school.lesson(1, after(-6), 9)
+    last = await school.lesson(2, after(-3), 9)
+    await school.recover(last, await school.debt("scheduler_lesson_log_v1:9000"))
+    await school.publish()
+    await async_client.post(f"{URL}/remove", json=shown(last), headers=school.headers)
+    created = await async_client.post(
+        f"{URL}/create",
+        json=creation(school.seed.assignment, after(-5), 9, school.seed.room.id),
+        headers=school.headers,
+    )
+    assert created.status_code == 201, created.text
+    assert await school.unplaced() == {}
+
+    await run_generation(db_session, monkeypatch, school.seed, key="instead", now=NOW)
+
+
+@pytest.mark.parametrize("first_day", [-5, 28])
+async def test_the_next_generation_completes_a_unit_left_with_a_partial_lesson(
+    db_session, async_client, monkeypatch, first_day
+):
+    """Inside and outside the stability window."""
+    school = await seed_school(db_session, f"rest{first_day + 5}", modules=(90,))
+    first = await school.lesson(1, after(first_day), 9)
+    await school.lesson(2, after(first_day + 1), 9, credit=30)
+    await school.publish()
+
+    removed = await async_client.post(f"{URL}/remove", json=shown(first), headers=school.headers)
+
+    assert removed.status_code == 200, removed.text
+    await db_session.commit()
+    await run_generation(db_session, monkeypatch, school.seed, key="complete", now=NOW)
+    school.version = await db_session.get(
+        SchedulerVersionV1, int(school.seed.state.active_schedule_version_id)
+    )
+    pieces = [row for lesson in (await school.timetable()).values() for row in lesson[4]]
+    assert sum(minutes for _module, _offset, minutes in pieces) == 90
+    assert await school.unplaced() == {}

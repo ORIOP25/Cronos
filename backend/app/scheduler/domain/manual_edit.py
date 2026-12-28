@@ -5,8 +5,12 @@ They use the checks of ``validate_candidate``, so what an edit accepts the next
 generation accepts too. The published timetable may already break a rule: an edit is
 refused only when it breaks something more.
 
-The judge is stricter than the validator in one point: a new short day refuses a move
-or a creation even where the validator would accept it at the end of the year.
+The judge differs from the validator in two points:
+
+- a new short day refuses a move or a creation even where the validator would accept it
+  at the end of the year;
+- a removal may leave a partial lesson in a unit with hours to place. The validator asks
+  for complete lessons there; the next generation completes them.
 """
 
 from __future__ import annotations
@@ -229,8 +233,17 @@ class HandEditor:
 
     # ------------------------------------------------------------------ the judge
 
-    def judge(self, before: ScheduledLesson | None, after: ScheduledLesson | None) -> Verdict:
-        """Move (both), create (no ``before``) or remove (no ``after``)."""
+    def judge(
+        self,
+        before: ScheduledLesson | None,
+        after: ScheduledLesson | None,
+        *,
+        restoring: bool = False,
+    ) -> Verdict:
+        """Move (both), create (no ``before``) or remove (no ``after``).
+
+        ``restoring`` creates again a lesson that was removed, with the credit it had.
+        """
         edited = after or before
         assignment = self.assignments[edited.assignment_id]
         refusals: set[Refusal] = set()
@@ -238,11 +251,11 @@ class HandEditor:
         if before is None and self.missing_minutes(assignment.assignment_id) <= 0:
             return Verdict((Refusal.NO_HOURS_LEFT,))
         if after is not None:
-            refusals |= self._own_refusals(before, after, assignment)
+            refusals |= self._own_refusals(before, after, assignment, restoring)
             if refusals:
                 # The day rules of an impossible hour say nothing useful and cost the most.
                 return _verdict(refusals, notices)
-        refusals |= self._order_refusals(before, after, assignment)
+        refusals |= self._order_refusals(before, after, assignment, restoring)
         for day in {row.period.school_date for row in (before, after) if row is not None}:
             old, new = self._around(before, after, assignment, day)
             broken = day_rule_breaches(self.snapshot, new, day) - day_rule_breaches(
@@ -339,7 +352,11 @@ class HandEditor:
         return Place(period, None, refused or Verdict((Refusal.NO_ROOM,)))
 
     def _own_refusals(
-        self, before: ScheduledLesson | None, after: ScheduledLesson, assignment: Assignment
+        self,
+        before: ScheduledLesson | None,
+        after: ScheduledLesson,
+        assignment: Assignment,
+        restoring: bool,
     ) -> set[Refusal]:
         """What is wrong with the lesson by itself, and who is busy at that time."""
         if self._started(after.period):
@@ -347,10 +364,10 @@ class HandEditor:
         if before is not None and after.period.duration_minutes != before.period.duration_minutes:
             return {Refusal.OTHER_LENGTH}
         # Creating gives no more than the hours left; a shorter credit is the last lesson.
-        if before is None and after.credit_minutes != min(
-            after.period.duration_minutes, self.missing_minutes(after.assignment_id)
-        ):
-            return {Refusal.INVALID}
+        if before is None:
+            most = min(after.period.duration_minutes, self.missing_minutes(after.assignment_id))
+            if after.credit_minutes > most or (after.credit_minutes < most and not restoring):
+                return {Refusal.INVALID}
         found: set[Refusal] = set()
         for row in lesson_violations(self.snapshot, after, assignments=self.assignments):
             # The modules are given out again after the edit: see ``_order_refusals``.
@@ -403,6 +420,7 @@ class HandEditor:
         before: ScheduledLesson | None,
         after: ScheduledLesson | None,
         assignment: Assignment,
+        restoring: bool,
     ) -> set[Refusal]:
         """The order of the units and of the modules, and the held modules."""
         identity = assignment.assignment_id
@@ -420,10 +438,14 @@ class HandEditor:
         edited = self.after_edit(before, after)
         rest = [row for key in tied - {identity} for row in self._by_assignment[key]]
         old = self._by_assignment[identity]
-        if after is not None and out_of_order(self.snapshot, [*rest, *edited]) - out_of_order(
-            self.snapshot, [*rest, *old]
-        ):
-            found.add(Refusal.MODULE_ORDER)
+        if after is not None:
+            broken = out_of_order(self.snapshot, [*rest, *edited]) - out_of_order(
+                self.snapshot, [*rest, *old]
+            )
+            if restoring:
+                broken.discard(("partial", after.lesson_id))
+            if broken:
+                found.add(Refusal.MODULE_ORDER)
         rules = self.snapshot.school_rules
         if rules and rules.module_holds:
             if self._held(identity, edited) > self._held(identity, old):

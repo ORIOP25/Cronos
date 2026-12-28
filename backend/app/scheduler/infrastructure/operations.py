@@ -1490,6 +1490,17 @@ async def record_lesson_log(
     primary = await lesson_context(db, organization_id, lesson_id)
     # Repository lock order: the school-year state row first.
     await lock_school_year_state(db, organization_id, primary.year.id)
+    starts_at = await db.scalar(
+        select(SchedulerLessonV1.starts_at).where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.id == lesson_id,
+        )
+    )
+    if starts_at != primary.lesson.starts_at:
+        # An edit by hand moved or removed it while this record waited for the lock.
+        raise OperationsError(
+            "lesson_changed", "Esta aula mudou entretanto. Atualize o horário.", status_code=409
+        )
     submit_for_review = requires_approval
     if enforce_switches:
         submit_for_review = await _submits_for_review(

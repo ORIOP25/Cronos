@@ -120,6 +120,29 @@ def engine_refuses(target, lessons):
     return {row.code for row in report.violations} - {Code.SHORT_DAY}
 
 
+def with_last_hours(target, lessons):
+    """The same timetable when the last lesson of each unit completes it with half an hour."""
+    rows = []
+    for unit_ in target.assignments:
+        own = sorted(
+            (row for row in lessons if row.assignment_id == unit_.assignment_id),
+            key=lambda row: row.period.start_utc,
+        )
+        if own:
+            own[-1] = replace(own[-1], credit_minutes=30)
+            given = sum(row.credit_minutes for row in own)
+            left = replace(
+                unit_, modules=(ModuleRequirement(unit_.assignment_id * 10 + 1, 1, given),)
+            )
+            unit_ = left
+        rows.append((unit_, own))
+    units = tuple(row[0] for row in rows)
+    rules = replace(target.school_rules, module_holds=())
+    whole = replace(target, assignments=units, school_rules=rules, baseline_lessons=())
+    lessons = [row for _unit, own in rows for row in own]
+    return replace(whole, baseline_lessons=candidate_of(whole, lessons).lessons)
+
+
 def random_school(rng):
     """Two buildings, a teacher in both, a joint lesson and most kinds of rule."""
     units = [
@@ -559,3 +582,136 @@ def test_the_modules_and_the_hours_left_follow_the_lessons():
 
     assert [(row.lesson_id, row.module_id) for row in editor.slices(1, left)] == [(2, 11), (3, 12)]
     assert [(row.module_id, row.minutes) for row in editor.unplaced(1, left)] == [(12, 60)]
+
+
+# ------------------------------------------------------------------ units with every hour placed
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_removal_may_leave_a_partial_lesson_that_the_next_generation_completes(seed):
+    """The only answer of a removal that differs from the validator, and it is declared."""
+    target, _slots = random_timetable(random.Random(seed))
+    target = with_last_hours(target, target.baseline_lessons)
+    editor, lessons = HandEditor(target), target.baseline_lessons
+    assert not engine_refuses(target, lessons)
+    partial = 0
+
+    for before in lessons:
+        found = engine_refuses(target, [row for row in lessons if row is not before])
+        assert editor.judge(before, None).accepted == (not found - {Code.PARTIAL_CREDIT_VIOLATION})
+        partial += Code.PARTIAL_CREDIT_VIOLATION in found
+
+    assert partial
+
+
+def test_only_a_restored_lesson_keeps_a_smaller_credit():
+    units = [unit(1, minutes=(90,))]
+    target = timetable(units, [])
+    back = lesson(2, units[0], at(1, 9), credit=30)
+    editor = HandEditor(target)
+
+    assert refusals_of(editor.judge(None, back)) == [Refusal.INVALID]
+    assert editor.judge(None, back, restoring=True).accepted
+    more = replace(back, credit_minutes=60)
+    small = timetable([unit(1, minutes=(30,))], [])
+    assert refusals_of(HandEditor(small).judge(None, more, restoring=True)) == [Refusal.INVALID]
+
+
+# ------------------------------------------------------------------ rules with their own answer
+
+
+def test_a_module_held_by_a_rule_never_falls_on_its_days():
+    units = [unit(1, minutes=(60, 60))]
+    hold = ModuleHold(1, 12, (day(0), day(1)))
+    lessons = [lesson(1, units[0], at(0, 9)), lesson(2, units[0], at(3, 9))]
+    target = timetable(units, lessons, school_rules=SchoolRuleSet(module_holds=(hold,)))
+
+    # The first lesson after the other one gives the second module, on a free day.
+    assert move(target, 1, at(4, 9)).accepted
+    # The other lesson keeps the second module, now on a day that holds it.
+    assert refusals_of(move(target, 2, at(1, 9))) == [Refusal.SCHOOL_RULE]
+
+
+def test_the_classes_of_a_concentrated_subject_keep_their_order():
+    units = [unit(1, minutes=(60,)), unit(2, classes=(2,), minutes=(60,))]
+    units[1] = replace(units[1], subject_id=units[0].subject_id)
+    rules = SchoolRuleSet(
+        block_rules=BlockRules(
+            (AssignmentShape(1, concentrated=True), AssignmentShape(2, concentrated=True))
+        )
+    )
+    lessons = [lesson(1, units[0], at(0, 9)), lesson(2, units[1], at(2, 9))]
+    target = timetable(units, lessons, school_rules=rules)
+
+    assert refusals_of(move(target, 1, at(3, 9))) == [Refusal.MODULE_ORDER]
+    assert move(target, 1, at(1, 9)).accepted
+
+
+def test_a_recorded_lesson_leaves_a_shared_room_free():
+    units = [unit(1)]
+    left = [Occupied(90, at(1, 9), teacher_id=9, room_id=1, class_ids=(9,))]
+    target = timetable(units, [lesson(1, units[0], at(0, 9))])
+    row = target.baseline_lessons[0]
+    after = replace(row, period=at(1, 9))
+
+    assert refusals_of(HandEditor(target, left).judge(row, after)) == [Refusal.NO_ROOM]
+    shared = replace(target, shared_room_ids=frozenset({1}))
+    assert HandEditor(shared, left).judge(row, after).accepted
+
+
+def test_the_teacher_recorded_on_the_lesson_is_the_one_who_must_be_free():
+    units = [unit(1, teacher=1)]
+    left = [Occupied(90, at(1, 9), teacher_id=7, room_id=9, class_ids=(9,))]
+    target = timetable(units, [replace(lesson(1, units[0], at(0, 9)), teacher_id=7)])
+    row = target.baseline_lessons[0]
+
+    verdict = HandEditor(target, left).judge(row, replace(row, period=at(1, 9)))
+
+    assert refusals_of(verdict)[0] is Refusal.TEACHER_BUSY
+
+
+def test_an_hour_of_a_role_warns():
+    units = [unit(1)]
+    role = Unavailability(UnavailableResource.TEACHER, 1, at(1, 9))
+    target = timetable(units, [lesson(1, units[0], at(0, 9))], role_unavailable=(role,))
+
+    assert move(target, 1, at(1, 9)).notices == (Notice.TEACHER_DISCOURAGED,)
+
+
+def test_a_gap_that_was_already_there_is_not_announced():
+    units = [unit(1), unit(2, teacher=2)]
+    lessons = [
+        lesson(1, units[0], at(0, 9)),
+        lesson(2, units[0], at(1, 8)),
+        lesson(3, units[1], at(1, 10)),
+    ]
+    target = timetable(units, lessons)
+
+    assert move(target, 1, at(1, 11)).notices == ()
+    assert move(target, 1, at(1, 12)).notices == (Notice.CLASS_GAP,)
+
+
+def test_a_unit_that_already_started_does_not_hold_the_one_before():
+    units = [unit(1, minutes=(120,)), unit(2, minutes=(60,))]
+    lessons = [
+        lesson(1, units[0], at(0, 9)),
+        lesson(2, units[0], at(3, 9)),
+        lesson(3, units[1], at(1, 9)),
+    ]
+    target = timetable(units, lessons, precedences=((1, 2),), now_utc=at(2, 9).start_utc)
+
+    assert HandEditor(target).judge(target.baseline_lessons[1], None).accepted
+
+
+def test_another_room_is_tried_when_the_way_to_the_first_one_is_too_long():
+    target, _slots = two_buildings(gap_minutes=40)
+    slot = at(1, 9)
+    # A rule asks for that hour in a room of either building.
+    rules = SchoolRuleSet(pins=(Pin((1,), (slot,), 1, room_ids=(1, 4)),))
+    target = replace(target, school_rules=rules)
+    editor = HandEditor(target)
+    row = target.baseline_lessons[0]
+
+    assert refusals_of(editor.judge(row, replace(row, period=slot, room_id=1))) == [Refusal.TRAVEL]
+    [place] = editor.places(row, [slot])
+    assert (place.lesson and place.lesson.room_id) == 4

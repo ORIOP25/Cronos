@@ -15,9 +15,12 @@ from sqlalchemy import select
 from app import models
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
+    CurricularDebt,
     CurricularRequirement,
+    SchedulerLessonLogV1,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
+    SchedulerRecoveryReservationV1,
     SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
 )
@@ -146,11 +149,69 @@ class School:
             assignment_id=(assignment or self.seed.assignment).id,
         )
 
+    async def debt(self, origin: str, minutes: int = 60) -> CurricularDebt:
+        debt = CurricularDebt(
+            organization_id=self.seed.organization.id,
+            assignment_id=self.seed.assignment.id,
+            origin=origin,
+            origin_revision=1,
+            origin_date=MONDAY - timedelta(days=14),
+            created_minutes=minutes,
+            author_membership_id=self.seed.membership.id,
+            reason="Falta",
+            recorded_at=NOW,
+        )
+        self.db.add(debt)
+        await self.db.flush()
+        return debt
+
+    async def recover(self, lesson: SchedulerLessonV1, debt: CurricularDebt) -> None:
+        self.db.add(
+            SchedulerRecoveryReservationV1(
+                organization_id=self.seed.organization.id,
+                school_year_id=self.seed.year.id,
+                version_id=self.version.id,
+                assignment_id=lesson.assignment_id,
+                lesson_id=lesson.id,
+                debt_id=debt.id,
+                minutes=60,
+            )
+        )
+        await self.db.flush()
+
+    async def recovered(self) -> dict[str, int]:
+        """``stable key -> minutes of debt that the lesson recovers``."""
+        await self.db.commit()
+        rows = await self.db.execute(
+            select(SchedulerLessonV1.stable_key, SchedulerRecoveryReservationV1.minutes).join(
+                SchedulerLessonV1,
+                SchedulerLessonV1.id == SchedulerRecoveryReservationV1.lesson_id,
+            )
+        )
+        return dict(rows.all())
+
+    async def miss(self, lesson: SchedulerLessonV1, *, status: str = "OCCURRENCE") -> None:
+        """The teacher was absent: the lesson has a record and gives nothing."""
+        self.db.add(
+            SchedulerLessonLogV1(
+                organization_id=self.seed.organization.id,
+                school_year_id=self.seed.year.id,
+                lesson_id=lesson.id,
+                status=status,
+                logged_by_membership_id=self.seed.membership.id,
+                logged_at=NOW,
+                created_at=NOW,
+                updated_at=NOW,
+            )
+        )
+        await self.db.flush()
+
     async def publish(self) -> None:
         """Give the modules out in order, and store what no lesson gives as unplaced."""
         org, year = self.seed.organization.id, self.seed.year.id
         for assignment_id, modules in self.modules.items():
             left = [[module_id, 0, minutes] for module_id, minutes in modules]
+            unit_key = f"A:{assignment_id}"
             for lesson in await self.db.scalars(
                 select(SchedulerLessonV1)
                 .where(
@@ -160,6 +221,7 @@ class School:
                 .order_by(SchedulerLessonV1.starts_at)
             ):
                 credit = lesson.credit_minutes
+                unit_key = lesson.teaching_unit_key or unit_key
                 for item in left:
                     given = min(credit, item[2])
                     if given:
@@ -184,7 +246,7 @@ class School:
                             school_year_id=year,
                             version_id=self.version.id,
                             assignment_id=assignment_id,
-                            teaching_unit_key=f"A:{assignment_id}",
+                            teaching_unit_key=unit_key,
                             module_id=module_id,
                             unplaced_minutes=minutes,
                             cause_code="INSUFFICIENT_CLASS_TIME",

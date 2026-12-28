@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from manual_edit_support import (
@@ -15,8 +15,11 @@ from manual_edit_support import (
     frozen_clock,  # noqa: F401
     second_class,
     seed_school,
+    shown,
+    slot,
 )
 
+from app import models
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.domain.manual_edit import HandEditor
 from app.scheduler.infrastructure.snapshot import SnapshotScope, load_snapshot
@@ -123,6 +126,11 @@ async def test_f5_r26_a_part_of_the_year_gives_the_answers_of_the_whole_year(db_
             taken |= claims
             key = len(lessons) + 1
             lessons.append((await school.lesson(key, day, hour, assignment=unit, room=room), unit))
+    # Absences leave the later lessons of the unit with modules that are not in order.
+    absences = [row for row, _unit in lessons if row.starts_at < NOW][::5]
+    for row in absences:
+        await school.miss(row)
+    assert len(absences) > 2
     await school.publish()
 
     async def editor(scope=None):
@@ -138,7 +146,7 @@ async def test_f5_r26_a_part_of_the_year_gives_the_answers_of_the_whole_year(db_
     whole, periods = await editor()
     on_grid = {row for row in periods if whole.snapshot.on_grid(row)}
     # The full load releases nothing here, so both see the same timetable.
-    assert len(whole.lessons) == len(lessons)
+    assert len(whole.lessons) == len(lessons) - len(absences)
     compared, accepted = 0, 0
     future = [row for row in lessons if row[0].starts_at > NOW]
     while compared < 200:
@@ -169,3 +177,60 @@ async def test_f5_r26_a_part_of_the_year_gives_the_answers_of_the_whole_year(db_
         compared += len(answers[0])
         accepted += sum(row[1].accepted for row in answers[0][:-1])
     assert 0 < accepted < compared
+
+
+@pytest.mark.parametrize("logs", [True, False])
+async def test_an_absence_does_not_stop_the_edits_of_the_week(
+    db_session, async_client, monkeypatch, logs
+):
+    """A class missed Monday. Its Tuesday lesson has no record yet, and it is Wednesday."""
+    from app.api.v1.endpoints import lesson_edits
+
+    wednesday = datetime(2026, 11, 11, 7, 0, tzinfo=UTC)
+    monkeypatch.setattr(lesson_edits, "_now", lambda: wednesday)
+    school = await seed_school(db_session, f"absence{logs}", modules=(60, 120))
+    (_m1, _), (m2, _) = school.modules[school.seed.assignment.id]
+    other = await school.subject("Outra")
+    missed = await school.lesson(1, MONDAY, 9)
+    await school.lesson(2, after(1), 9)
+    third = await school.lesson(3, after(3), 9)
+    free = await school.lesson(4, after(3), 10, assignment=other)
+    db_session.add(
+        models.OrganizationSettings(
+            organization_id=school.seed.organization.id,
+            lesson_logs_enabled=logs,
+            lesson_approval_enabled=logs,
+        )
+    )
+    await school.miss(missed)
+    await school.publish()
+    room = school.seed.room.id
+    before = await school.timetable()
+
+    places = await async_client.get(
+        f"{URL}/places",
+        params={"lesson_id": free.id, "week_start": MONDAY.isoformat()},
+        headers=school.headers,
+    )
+    offers = await async_client.get(
+        f"{URL}/offers",
+        params={
+            "class_id": school.seed.class_.id,
+            "date": after(4).isoformat(),
+            "start_time": "11:00",
+            "end_time": "12:00",
+        },
+        headers=school.headers,
+    )
+    moved = [
+        await async_client.post(
+            f"{URL}/move", json=shown(row, **slot(after(4), hour, room)), headers=school.headers
+        )
+        for row, hour in ((free, 10), (third, 9))
+    ]
+
+    assert [row.status_code for row in (places, offers, *moved)] == [200] * 4, places.text
+    timetable = await school.timetable()
+    # The lesson that already passed keeps its modules. The one ahead takes the next ones.
+    assert timetable["2"] == before["2"]
+    assert timetable["3"][4] == [(m2, 0, 60)]
