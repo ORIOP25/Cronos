@@ -410,7 +410,7 @@ def test_f5_r34_a_lesson_with_fewer_hours_left_is_partial_and_the_last_one():
     target = timetable(units, [lesson(1, units[0], at(2, 9))])
     editor = HandEditor(target)
 
-    before, after = (editor.offers(1, slot, 99)[0] for slot in (at(1, 9), at(3, 9)))
+    before, after = (editor.offer(1, slot, 99) for slot in (at(1, 9), at(3, 9)))
 
     assert before.verdict.refusals == (Refusal.MODULE_ORDER,)
     assert after.lesson.credit_minutes == 30
@@ -433,7 +433,8 @@ def test_f5_i03_no_lesson_without_hours_left():
     units = [unit(1, minutes=(60,)), unit(2, teacher=2, minutes=(60,))]
     target = timetable(units, [lesson(1, units[0], at(0, 9))])
 
-    offers = HandEditor(target).offers(1, at(1, 9), 99)
+    editor = HandEditor(target)
+    offers = [editor.offer(identity, at(1, 9), 99) for identity in (1, 2)]
 
     assert [row.verdict.refusals for row in offers] == [(Refusal.NO_HOURS_LEFT,), ()]
 
@@ -447,7 +448,7 @@ def test_f5_r35_no_lesson_on_a_day_of_the_internship():
     )
 
     assert refusals_of(move(target, 1, at(3, 9))) == [Refusal.OUT_OF_CALENDAR]
-    [offer] = HandEditor(target).offers(1, at(3, 9), 99)
+    offer = HandEditor(target).offer(1, at(3, 9), 99)
     assert offer.verdict.refusals == (Refusal.OUT_OF_CALENDAR,)
 
 
@@ -543,7 +544,7 @@ def test_the_home_room_comes_before_any_other():
     units = [unit(1, rooms={1, 2, 3})]
     target = timetable([units[0]], [], home_rooms=(HomeRoom(1, 3),))
 
-    [offer] = HandEditor(target).offers(1, at(0, 9), 99)
+    offer = HandEditor(target).offer(1, at(0, 9), 99)
 
     assert offer.lesson.room_id == 3
 

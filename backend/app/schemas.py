@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AliasChoices,
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -2723,6 +2724,105 @@ class AbsencePeriodRead(BaseModel):
     pending: int
     kept: int
     lessons: list[AbsenceLessonRead]
+
+
+# ==========================================
+#  EDIÇÃO DE AULAS À MÃO
+# ==========================================
+
+
+class LessonShown(BaseModel):
+    """A aula tal como o ecrã a mostrava: se já mudou, o pedido é recusado."""
+
+    lesson_id: int = Field(..., gt=0)
+    shown_starts_at: AwareDatetime
+    shown_room_id: int = Field(..., gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class LessonMoveRequest(LessonShown):
+    date: date
+    start_time: time
+    end_time: time
+    room_id: int = Field(..., gt=0)
+
+
+class LessonCreateRequest(BaseModel):
+    assignment_id: int = Field(..., gt=0)
+    date: date
+    start_time: time
+    end_time: time
+    room_id: int = Field(..., gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EditedLessonRead(BaseModel):
+    lesson_id: int
+    starts_at: datetime
+    date: date
+    start_time: time
+    end_time: time
+    room_id: int
+    room_name: str | None
+    subject_name: str | None
+    teacher_name: str | None
+    class_ids: list[int]
+    class_names: list[str]
+    credit_minutes: int
+    recovers_debt: bool
+
+
+class LessonPlaceRead(BaseModel):
+    """Um tempo da grelha: possível quando ``reasons`` está vazio."""
+
+    date: date
+    start_time: time
+    end_time: time
+    room_id: int | None
+    room_name: str | None
+    reasons: list[str]
+    notices: list[str]
+
+
+class LessonPlacesRead(BaseModel):
+    lesson: EditedLessonRead
+    lock: str | None
+    places: list[LessonPlaceRead]
+
+
+class LessonOfferRead(BaseModel):
+    """Uma disciplina com horas por dar, para uma hora vazia da turma."""
+
+    assignment_id: int
+    subject_id: int
+    subject_name: str
+    teacher_name: str
+    class_names: list[str]
+    missing_minutes: int
+    credit_minutes: int | None
+    room_id: int | None
+    room_name: str | None
+    reasons: list[str]
+    notices: list[str]
+
+
+class LessonEditResult(BaseModel):
+    edit_id: int
+    lesson: EditedLessonRead | None
+    notices: list[str]
+
+
+class LessonEditRead(BaseModel):
+    id: int
+    action: Literal["MOVE", "CREATE", "REMOVE"]
+    undoes: int | None
+    changed_at: datetime
+    changed_by: str | None
+    before: EditedLessonRead | None
+    after: EditedLessonRead | None
+    can_undo: bool
 
 
 # ==========================================

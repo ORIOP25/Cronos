@@ -205,24 +205,27 @@ class HandEditor:
             and not (period.overlaps(lesson.period))
         ]
 
-    def offers(self, class_id: int, period: Period, lesson_id: int) -> list[Place]:
-        """What the class can have at ``period``: one place per assignment, possible or not."""
-        found = []
-        for assignment in self.snapshot.assignments:
-            if class_id not in assignment.class_ids:
-                continue
-            missing = self.missing_minutes(assignment.assignment_id)
-            draft = ScheduledLesson(
-                lesson_id=lesson_id,
-                assignment_id=assignment.assignment_id,
-                period=period,
-                room_id=self._usual_room(assignment),
-                credit_minutes=max(1, min(period.duration_minutes, missing)),
-                slices=(),
-                class_ids=assignment.class_ids,
-            )
-            found.append(self._best_room(None, draft, period))
-        return found
+    def draft(self, assignment_id: int, period: Period, lesson_id: int) -> ScheduledLesson:
+        """A new lesson, with no more credit than the hours left."""
+        assignment = self.assignments[assignment_id]
+        return ScheduledLesson(
+            lesson_id=lesson_id,
+            assignment_id=assignment_id,
+            period=period,
+            room_id=self._usual_room(assignment),
+            credit_minutes=max(
+                1, min(period.duration_minutes, self.missing_minutes(assignment_id))
+            ),
+            slices=(),
+            class_ids=assignment.class_ids,
+        )
+
+    def offer(self, assignment_id: int, period: Period, lesson_id: int) -> Place:
+        """A new lesson of the assignment at ``period``, possible or not."""
+        return self._best_room(None, self.draft(assignment_id, period, lesson_id), period)
+
+    def lessons_of(self, assignment_id: int) -> tuple[ScheduledLesson, ...]:
+        return tuple(self._by_assignment.get(assignment_id, ()))
 
     # ------------------------------------------------------------------ the judge
 

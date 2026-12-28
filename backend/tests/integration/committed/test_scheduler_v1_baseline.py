@@ -110,7 +110,9 @@ def test_w02_curricular_models_match_columns_and_evidence_is_append_only(clean_d
                 ),
                 {"table_name": f"public.{table_name}"},
             ).one()
-            assert privileges == (True, True, False, False)
+            # An edit by hand removes a lesson with its slices (F5-W05).
+            removable = table_name in {"scheduler_lesson_v1", "scheduler_lesson_slice_v1"}
+            assert privileges == (True, True, False, removable)
 
 
 @pytest.mark.asyncio

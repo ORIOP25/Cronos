@@ -431,6 +431,8 @@ class SchedulerLessonV1(Base):
             ["organization_id", "school_year_id", "source_lesson_id"],
             _columns("scheduler_lesson_v1", "organization_id", "school_year_id", "id"),
             name="fk_scheduler_lesson_v1_source",
+            # A lesson removed by hand leaves the lessons that came from it.
+            ondelete="SET NULL (source_lesson_id)",
         ),
         UniqueConstraint(
             "organization_id", "school_year_id", "id", name="uq_scheduler_lesson_v1_year_id"
@@ -466,6 +468,7 @@ class SchedulerLessonV1(Base):
             name="ck_scheduler_lesson_v1_credit",
         ),
         CheckConstraint("length(trim(stable_key)) > 0", name="ck_scheduler_lesson_v1_key"),
+        Index("ix_scheduler_lesson_v1_source", "source_lesson_id"),
         Index(
             "ix_scheduler_lesson_v1_assignment_date",
             "organization_id",
