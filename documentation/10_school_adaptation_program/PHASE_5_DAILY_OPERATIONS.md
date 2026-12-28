@@ -236,8 +236,9 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 **Riscos abertos:**
 
-- As dívidas são dadas às unidades por idade, numa só passagem, por isso num caso raro (vários módulos com minutos ímpares) uma repartição que existe não é encontrada e a geração recusa com `DEBT_EXCEEDS_RECOVERY_CAPACITY`.
+- Uma turma com aula conjunta e aula própria da mesma disciplina recebe as dívidas por idade, numa só passagem. Se as aulas perdidas tiverem durações diferentes, a app pode não ver uma arrumação que existe e recusar a geração com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. Com aulas da mesma duração não acontece.
 - `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
+- Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 
 **Medições:**

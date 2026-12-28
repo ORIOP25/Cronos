@@ -26,7 +26,11 @@ EMPTY_HOURS = 40
 LIMITS = {"absence": 8.0, "places": 2.0, "edit": 3.0}
 EDITS = "/lesson-edits"
 INTERNSHIPS = 2
+PLAN_IS_BEHIND = frozenset(
+    {"MODULE_MISMATCH", "COVERAGE_MISMATCH", "CONCENTRATION_ORDER", "CLASS_HOUR_LIMIT"}
+)
 OUTSIDE = "OUT_OF_CALENDAR"
+GROUP_HOURS = "GROUP_DAY_HOURS"
 
 
 @dataclass
@@ -34,7 +38,52 @@ class DayToDay:
     """What the edits did, for the proof after the next generation."""
 
     removed: dict[int, int] = field(default_factory=dict)
+    removed_class: dict[int, int] = field(default_factory=dict)
+    internships: dict[int, date] = field(default_factory=dict)
     seconds: dict[str, list[float]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Complaint:
+    """One violation of the published timetable, with what it is about."""
+
+    code: str
+    unit: int | None
+    resource: tuple[str | None, int | None]
+    day: date | None
+    teacher_id: int | None
+
+
+def added(before: Iterable[Complaint], after: Iterable[Complaint]) -> dict[Any, int]:
+    """Complaints that the edits brought: one that leaves does not hide a new one."""
+
+    def about(rows: Iterable[Complaint]) -> Counter[Any]:
+        return Counter((row.code, row.unit, row.resource) for row in rows)
+
+    return dict(about(after) - about(before))
+
+
+def not_from_the_absence(
+    complaints: Iterable[Complaint], teacher_id: int, monday: date
+) -> list[Complaint]:
+    """Complaints that the lost lessons of one week of absence do not explain.
+
+    A lost lesson meets its own absence, in its teacher, class and room. The hours of the
+    unit no longer match the plan until the next generation, and its class counts the lost
+    lesson and the substitution. A substitute over another lesson is not explained.
+    """
+    week = range(monday.toordinal(), monday.toordinal() + 7)
+    return [
+        row
+        for row in complaints
+        if row.code not in PLAN_IS_BEHIND
+        and not (
+            row.code == "RESOURCE_UNAVAILABLE"
+            and row.teacher_id == teacher_id
+            and row.day is not None
+            and row.day.toordinal() in week
+        )
+    ]
 
 
 def possible(places: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -127,7 +176,7 @@ async def _unplaced_by_unit(loaded: Any, version_id: int) -> dict[int, int]:
         return {int(unit): int(minutes) for unit, minutes in rows}
 
 
-async def _engine_view(loaded: Any, version_id: int) -> dict[str, int]:
+async def _engine_view(loaded: Any, version_id: int) -> list[Complaint]:
     """What a generation says of the whole published timetable."""
     from zoneinfo import ZoneInfo
 
@@ -169,7 +218,18 @@ async def _engine_view(loaded: Any, version_id: int) -> dict[str, int]:
             bundle.snapshot, CandidateSchedule(tuple(lessons.lessons), unplaced=unplaced)
         )
         await db.rollback()
-    return dict(Counter(row.code.value for row in report.violations))
+    by_id = {row.lesson_id: row for row in lessons.lessons}
+    teacher_of = {row.assignment_id: row.teacher_id for row in bundle.snapshot.assignments}
+    return [
+        Complaint(
+            code=row.code.value,
+            unit=row.assignment_id,
+            resource=(row.resource_type, row.resource_id),
+            day=by_id[row.lesson_id].period.school_date if row.lesson_id in by_id else None,
+            teacher_id=teacher_of.get(row.assignment_id),
+        )
+        for row in report.violations
+    ]
 
 
 async def _absence(office: _Office, teacher_id: int, monday: date) -> dict[str, Any]:
@@ -206,7 +266,10 @@ async def _move_lessons(
         if answer["lock"]:
             locks[answer["lock"]] += 1
             continue
-        targets = possible(answer["places"])
+        # Too many hours for the students of a group is only a notice: the direction decides.
+        targets = [
+            place for place in possible(answer["places"]) if GROUP_HOURS not in place["notices"]
+        ]
         if not targets:
             continue
         target = rng.choice(targets)
@@ -243,6 +306,7 @@ async def _remove_lessons(
             continue
         p4run._need(response, 200, "remove")
         state.removed[unit] = unplaced.get(unit, 0)
+        state.removed_class[unit] = row["class_id"]
         holes.append(lesson)
     core._require(len(holes) == REMOVALS, f"Only {len(holes)} of {REMOVALS} could be removed.")
     return holes
@@ -345,17 +409,21 @@ async def _internship_refused(
     everyone: Sequence[Mapping[str, Any]],
     week: Sequence[Mapping[str, Any]],
     monday: date,
+    state: DayToDay,
 ) -> dict[str, int]:
     """Rehearsal 2 of HO-03: nothing can go to a day of internship.
 
     The files of the school have no internship, so the direction marks one, on a day
-    that is empty for the class. No lesson is lost, and the internship leaves at the end.
+    that is empty for the class: no lesson is lost. The class has a subject with hours
+    to place, so only the internship can refuse the creation. The internships stay for
+    the next generation.
     """
-    checked: set[int] = set()
-    for class_id, day in free_school_days(everyone, monday):
-        if len(checked) == INTERNSHIPS:
+    free = free_school_days(everyone, monday)
+    for unit, class_id in state.removed_class.items():
+        if len(state.internships) == INTERNSHIPS:
             break
-        if class_id in checked:
+        day = next((day for owner, day in free if owner == class_id), None)
+        if day is None or class_id in state.internships:
             continue
         for row in (row for row in week if row["class_id"] == class_id):
             before = await _reasons_on(office, row, day)
@@ -367,9 +435,9 @@ async def _internship_refused(
             all(OUTSIDE not in reasons for reasons in before),
             "The day was closed before the internship.",
         )
-        name = "Estágio do ensaio"
-        body = {"name": name, "start_date": day.isoformat(), "end_date": day.isoformat()}
-        body |= {"event_type": "internship_flow", "class_ids": [class_id]}
+        body = {"name": "Estágio do ensaio", "event_type": "internship_flow"}
+        body |= {"start_date": day.isoformat(), "end_date": day.isoformat()}
+        body |= {"class_ids": [class_id]}
         event = await office.call("setup", "POST", "/school/calendar-events/", json=body)
         p4run._need(event, 200, "internship")
         await _in_the_generated_year(loaded, event.json()["id"])
@@ -378,12 +446,11 @@ async def _internship_refused(
             after is not None and all(OUTSIDE in reasons for reasons in after),
             "A lesson could move to a day of internship.",
         )
-        await _create_and_move_refused(office, row, day)
-        gone = await office.call("setup", "DELETE", f"/school/calendar-events/{event.json()['id']}")
-        p4run._need(gone, 200, "internship removed")
-        checked.add(class_id)
-    core._require(len(checked) == INTERNSHIPS, f"Only {len(checked)} internships were tried.")
-    return {"classes_tried": len(checked)}
+        await _create_and_move_refused(office, row, day, unit)
+        state.internships[class_id] = day
+    tried = len(state.internships)
+    core._require(tried == INTERNSHIPS, f"Only {tried} internships were tried.")
+    return {"classes_tried": tried}
 
 
 async def _in_the_generated_year(loaded: Any, event_id: int) -> None:
@@ -426,17 +493,21 @@ async def _reasons_on(office: _Office, row: Mapping[str, Any], day: date) -> lis
     ] or None
 
 
-async def _create_and_move_refused(office: _Office, row: Mapping[str, Any], day: date) -> None:
-    lesson = (await office.places(row["lesson_id"], day - timedelta(days=day.weekday()))).json()[
-        "lesson"
-    ]
+async def _create_and_move_refused(
+    office: _Office, row: Mapping[str, Any], day: date, unit: int
+) -> None:
+    monday = day - timedelta(days=day.weekday())
+    lesson = (await office.places(row["lesson_id"], monday)).json()["lesson"]
     slot = _slot(day, row["start_time"], row["end_time"])
-    body = {**_shown(lesson), **slot, "room_id": lesson["room_id"]}
-    moved = await office.call("edit", "POST", f"{EDITS}/move", json=body)
-    core._require(moved.status_code == 409, "A move to a day of internship was accepted.")
-    body = {"assignment_id": row["assignment_id"], "room_id": lesson["room_id"], **slot}
-    created = await office.call("edit", "POST", f"{EDITS}/create", json=body)
-    core._require(created.status_code == 409, "A lesson was created in a day of internship.")
+    move = {**_shown(lesson), **slot, "room_id": lesson["room_id"]}
+    create = {"assignment_id": unit, "room_id": lesson["room_id"], **slot}
+    for path, body in (("move", move), ("create", create)):
+        answer = await office.call("edit", "POST", f"{EDITS}/{path}", json=body)
+        reasons = answer.json().get("detail", {}).get("context", {}).get("reasons", ())
+        core._require(
+            answer.status_code == 409 and OUTSIDE in reasons,
+            f"The internship did not refuse to {path}: {answer.status_code} {reasons}",
+        )
 
 
 async def day_to_day(
@@ -449,7 +520,7 @@ async def day_to_day(
     absence_week = monday + timedelta(days=14)
     unplaced = await _unplaced_by_unit(loaded, version_id)
     published = await _engine_view(loaded, version_id)
-    core._require(not published, f"The published timetable breaks rules: {published}")
+    core._require(not published, f"The published timetable breaks rules: {published[:5]}")
     week = [row for row in lessons if monday <= row["school_date"] < monday + timedelta(days=7)]
     rng.shuffle(week)
     async with p4run._api_client(loaded) as (client, api):
@@ -459,6 +530,8 @@ async def day_to_day(
         # The lost lessons stay in the published timetable until the next generation, so the
         # engine complains of them. Only what the edits add counts.
         before = await _engine_view(loaded, version_id)
+        strange = not_from_the_absence(before, teacher, absence_week)
+        core._require(not strange, f"The absence broke the timetable: {strange[:5]}")
         report["moves"] = await _move_lessons(office, week, monday, rng)
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
@@ -466,19 +539,26 @@ async def day_to_day(
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
         report["created"] = await _create_lessons(office, week, monday, rng, state)
-        report["internship"] = await _internship_refused(loaded, office, lessons, week, monday)
+        week = await _lessons_of(loaded, version_id, monday)
+        report["internship"] = await _internship_refused(
+            loaded, office, lessons, week, monday, state
+        )
         history = await office.call("places", "GET", EDITS)
         p4run._need(history, 200, "history")
         report["history"] = dict(Counter(row["action"] for row in history.json()))
+        core._require(report["history"].get("MOVE") == MOVES, f"History: {report['history']}")
     after = await _engine_view(loaded, version_id)
-    report["engine_violations"] = {"before": before, "after": after}
+    report["engine_violations"] = {
+        name: dict(Counter(row.code for row in rows))
+        for name, rows in (("before", before), ("after", after))
+    }
     report["seconds"] = {
         name: {"count": len(values), "max": round(max(values), 2)}
         for name, values in state.seconds.items()
     }
     report["records"] = len(records)
-    new = Counter(after) - Counter(before)
-    core._require(not new, f"The edits by hand broke the timetable: {dict(new)}")
+    new = added(before, after)
+    core._require(not new, f"The edits by hand broke the timetable: {new}")
     return report
 
 
@@ -537,6 +617,15 @@ async def _lessons_of(
     ]
 
 
+def _require_school_rules(label: str, checked: Mapping[str, Any]) -> None:
+    """The rules of the school, and W12: no student of a group above the hours of a day."""
+    over = checked["class_hours"]["group_day_over"]
+    core._require(
+        checked["violations_total"] == 0 and over == 0,
+        f"{label}: {checked['violations_total']} broken rules, {over} group days too long.",
+    )
+
+
 async def run_phase_5(config: Any) -> dict[str, Any]:
     """Run phase 4 with the week of the direction between its two generations."""
     choices = p4run.load_phase4_choices(Path(config.phase4_choices))
@@ -555,16 +644,22 @@ async def run_phase_5(config: Any) -> dict[str, Any]:
             p3._require_proof("After the edits", violations)
             again = await p4run.after_version_phase4(loaded, version_id, edited, choices=choices)
             checked["after_edits"] = {
-                key: again[key] for key in ("lessons", "violations_total", "class_gap_hours")
+                key: again[key]
+                for key in ("lessons", "violations_total", "class_hours", "class_gap_hours")
             }
-            core._require(
-                again["violations_total"] == checked["violations_total"] == 0,
-                f"The edits broke a rule of the school: {again['violations_total']}",
-            )
+            _require_school_rules("Before the edits", checked)
+            _require_school_rules("After the edits", again)
         else:
             missing = not_placed_again(state.removed, await _unplaced_by_unit(loaded, version_id))
             checked["removed_hours_missing"] = missing
             core._require(not missing, f"Removed hours without a place: {missing}")
+            _require_school_rules("After the second generation", checked)
+            on_internship = [
+                row["lesson_id"]
+                for row in await _lessons_of(loaded, version_id)
+                if state.internships.get(row["class_id"]) == row["school_date"]
+            ]
+            core._require(not on_internship, f"Lessons in an internship: {on_internship}")
         return checked
 
     report = await core._run_acceptance_phase(

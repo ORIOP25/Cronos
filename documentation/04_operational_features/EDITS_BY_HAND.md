@@ -41,10 +41,10 @@ The routes are in the [API Reference](../05_backend_api/API_REFERENCE.md).
 
 ## Contracts and Invariants
 
-- The list of places and the writing call the same function. The validator of the generation accepts what an edit accepts.
+- The list of places and the writing call the same function. The validator of the generation accepts what a move or a creation accepts. A removal and its undo are the exception: they can leave a partial lesson that the validator refuses, until the next generation.
 - An edit never changes past lessons, absences, debts or credits.
 - A move keeps the hours of each class and module. A removal turns them into hours to place, and a creation uses hours to place.
-- A lesson that started, has a record or an absence, or sits at a fixed hour of a school rule is locked.
+- A lesson that started, has a record or an absence, or sits at a fixed hour of a school rule is locked. So is a lesson whose teacher or modules changed after the publication: generate first.
 - Undo reverses only the last edit of a lesson of the active timetable, and stores a new event.
 
 ## States and Transitions
@@ -64,7 +64,7 @@ The history holds the state. No column does.
 1. Open **Horários**, choose a class, and open a future lesson.
 2. Select **Mover aula**, choose a green hour, and confirm.
 3. Open **Mudanças feitas à mão** and select **Desfazer**.
-4. Run `node scripts/test.mjs integration -- tests/integration/committed/test_lesson_move_api.py`.
+4. Run `test_lesson_move_api.py` with the integration command of the [Command Reference](../00_getting_started/COMMAND_REFERENCE.md#verification-by-change-type).
 
 ## Source Map
 

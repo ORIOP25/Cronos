@@ -88,3 +88,31 @@ def test_an_internship_is_tried_on_an_empty_day_of_the_class():
     ]
 
     assert p5.free_school_days(rows, MONDAY) == [(1, wednesday)]
+
+
+def complaint(code="RESOURCE_UNAVAILABLE", unit=1, teacher=7, day=1):
+    return p5.Complaint(code, unit, ("teacher", teacher), MONDAY + timedelta(days=day), teacher)
+
+
+def test_a_complaint_that_leaves_does_not_hide_a_new_one():
+    old, new = complaint(unit=1), complaint(unit=2)
+
+    assert p5.added([old], [old]) == {}
+    assert list(p5.added([old], [new])) == [("RESOURCE_UNAVAILABLE", 2, ("teacher", 7))]
+
+
+def test_only_the_lost_lessons_of_the_absence_are_explained():
+    lost, plan = complaint(), complaint(code="COVERAGE_MISMATCH", teacher=8)
+    other_teacher, other_week = complaint(teacher=8), complaint(day=8)
+    clash = complaint(code="TEACHER_CONFLICT")
+
+    rows = [lost, plan, other_teacher, other_week, clash]
+    assert p5.not_from_the_absence(rows, 7, MONDAY) == [other_teacher, other_week, clash]
+
+
+@pytest.mark.parametrize(("broken", "over"), [(1, 0), (0, 1)])
+def test_a_broken_rule_or_a_long_group_day_stops_the_acceptance(broken, over):
+    checked = {"violations_total": broken, "class_hours": {"group_day_over": over}}
+
+    with pytest.raises(AssertionError, match="After the edits"):
+        p5._require_school_rules("After the edits", checked)

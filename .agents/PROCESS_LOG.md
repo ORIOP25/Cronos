@@ -20,6 +20,10 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 27 dez 2026 | Falta de vários dias, fase 5 S5 e S6 (pull request 390) | 2 | 5,7 a 9,2, mais 0,50 dólares de DeepSeek | 1 h 35 | 2 | 24 | Nenhum até à entrega |
 | 28 dez 2026 | Troca de dia sem furos, fase 5 S7 (pull request 399) | 1 | Não medidos: a sessão fez também o S8 | 50 min | 2 | 10 | Nenhum até à entrega |
 | 28 dez 2026 | Editar uma aula publicada, servidor, fase 5 S8 a S11 (pull request 400) | 4 | Não medidos: a sessão fez também os ecrãs e as salas | 5 h, em paralelo com o resto | 2 | 12 | Nenhum até à entrega |
+| 28 dez 2026 | Dívida de uma turma com aula conjunta e aula própria, defeito visto no ensaio real (pull request 401) | — | Não medidos | 1 h, em paralelo com o resto | 2 | 6 | Nenhum até à entrega |
+| 28 dez 2026 | Editar uma aula publicada, ecrãs, fase 5 S12 e S13 (pull request 402) | 2 | Não medidos | 5 h, em paralelo com o resto | 2 | 16 | Nenhum até à entrega |
+| 28 dez 2026 | Página pública de salas livres, fase 5 S16 e S17 (pull request 403) | 2 | Não medidos | 4 h, em paralelo com o resto | 2 | 15 | Nenhum até à entrega |
+| 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | CI_404 | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -41,6 +45,8 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 27 dez 2026 | A decisão antiga de uma falta revertida ficava no registo e bloqueava a aprovação da aula dada com `409 occurrence_active` | Teste de integração `test_a_lesson_given_after_a_reverted_absence_is_approved_and_counts_once`: falhou com 409 antes da correção e passou depois | 1 | Corrigido com teste |
 | 28 dez 2026 | O ensaio com os dados reais encontrou uma geração recusada que nenhum teste via: numa turma com aula conjunta e aula própria da mesma disciplina, a dívida ia toda para a parte própria | Teste `test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one`: falhou antes da correção e passou depois | 1 | Corrigido com teste |
 | 28 dez 2026 | Sequências ao acaso de criar, mover, remover e desfazer, escritas pelo revisor, acharam dois casos que 40 testes escolhidos à mão não viam | Segunda revisão do pull request 400 | 2 | Já é regra: verificação ao acaso primeiro |
+| 28 dez 2026 | O ensaio real comparava o horário com o de antes de uma falta e deu um erro falso. Outra verificação passava sem verificar nada, porque a escola não tem estágios marcados | Revisão do ramo `feat/phase5-acceptance`: três verificações que podiam passar em vão | 1 | Corrigido: o ensaio exige ter tentado cada caso |
+| 28 dez 2026 | Uma fotografia a 1440 mostrou duas aulas da mesma hora a tapar o dia seguinte. Testes e três revisões não viram | Horário por sala, `week-grid.css` | 1 | Já é regra: ver cada ecrã alterado nas três larguras |
 
 ## Antes do processo novo
 

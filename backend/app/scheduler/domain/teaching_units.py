@@ -583,7 +583,7 @@ def map_claim_units(
     claim_classes: dict[int, int] = {}
     held_unit = {claim_id: unit_id for (claim_id, unit_id), _minutes in sorted(held.items())}
     # ponytail: claims take room in one pass, oldest first; a packing that exists can be
-    # missed when a unit has several modules. The upgrade is a small exact search.
+    # missed when the claims have different lengths. The upgrade is a small exact search.
     for claim_id in sorted(open_debt, key=lambda claim: (claim not in held_unit, claim)):
         candidates = sorted(units_of.get(owners.get(claim_id), ()), key=rank)
         if not candidates:
