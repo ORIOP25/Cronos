@@ -483,6 +483,217 @@ describe('WeekGrid teacher perspective', () => {
   })
 })
 
+describe('WeekGrid room perspective', () => {
+  const renderRoomGrid = (slots, props = {}) => render(
+    <WeekGrid
+      slots={slots}
+      isLoading={false}
+      baseTimeslots={[baseSlot.timeslot]}
+      weekStart="2026-04-20"
+      perspective="room"
+      {...props}
+    />,
+  )
+
+  it('shows the class and the teacher, never the room', () => {
+    renderRoomGrid([baseSlot])
+
+    const cell = screen.getByRole('gridcell', { name: 'Programação, 10TGPSI, Prof. Ana, Planeado' })
+    expect(within(cell).getByText('10TGPSI · Prof. Ana')).toBeInTheDocument()
+    expect(within(cell).queryByText(/Sala 101/)).not.toBeInTheDocument()
+  })
+
+  it('lists separate cards for a shared room without a conflict', () => {
+    renderRoomGrid([
+      baseSlot,
+      {
+        ...baseSlot,
+        scheduler_lesson_id: 502,
+        subject: { id: 2, name: 'Matemática' },
+        teacher: { id: 8, name: 'Prof. Rui' },
+        class_info: { id: 12, name: '10A' },
+      },
+    ])
+
+    const cell = screen.getByRole('gridcell')
+    expect(within(cell).getAllByRole('button')).toHaveLength(2)
+    expect(within(cell).getByText('10TGPSI · Prof. Ana')).toBeInTheDocument()
+    expect(within(cell).getByText('10A · Prof. Rui')).toBeInTheDocument()
+    expect(within(cell).queryByText(/Conflito/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sala 101')).not.toBeInTheDocument()
+    expect(cell).toHaveAccessibleName(/Programação.*10TGPSI.*Prof\. Ana.*Matemática.*10A.*Prof\. Rui/)
+  })
+
+  it('gives the classes of a joint lesson their own line, so the teacher is readable', () => {
+    renderRoomGrid([{
+      ...baseSlot,
+      class_infos: [{ id: 11, name: '10.º MKT' }, { id: 12, name: '10.º MAS' }],
+      joint_classes: [{ id: 12, name: '10.º MAS' }],
+    }])
+
+    const cell = screen.getByRole('gridcell', {
+      name: 'Programação, 10.º MKT + 10.º MAS, Prof. Ana, Planeado',
+    })
+    expect(within(cell).getByText('10.º MKT + 10.º MAS')).toHaveClass('week-grid__classes')
+    expect(cell.querySelector('.week-grid__card')).toHaveClass('week-grid__card--lines')
+    expect(within(cell).getByText('Prof. Ana')).toHaveClass('week-grid__secondary')
+  })
+
+  it('uses the room empty state copy', () => {
+    render(<WeekGrid slots={[]} isLoading={false} baseTimeslots={[]} weekStart="2026-04-20" perspective="room" />)
+
+    expect(screen.getByText('Sem aulas nesta sala')).toBeInTheDocument()
+    expect(screen.getByText('Escolha outra sala ou outra semana.')).toBeInTheDocument()
+  })
+
+  it('keeps the collision warning in the class view', () => {
+    render(<WeekGrid slots={[baseSlot, { ...baseSlot, scheduler_lesson_id: 502 }]} isLoading={false} baseTimeslots={[baseSlot.timeslot]} weekStart="2026-04-20" />)
+
+    expect(screen.getByText('Conflito x2')).toBeInTheDocument()
+  })
+
+  it('names each lesson button of the room with its class and teacher', () => {
+    const first = {
+      ...baseSlot,
+      subject: { id: 1, name: 'Educação Física' },
+      teacher: { id: 7, name: 'Prof. A' },
+      class_info: { id: 11, name: '10A' },
+    }
+    const second = {
+      ...first,
+      scheduler_lesson_id: 502,
+      teacher: { id: 8, name: 'Prof. B' },
+      class_info: { id: 12, name: '10B' },
+    }
+
+    renderRoomGrid([first, second], {
+      isOperationalEnabled: true,
+      onOpenOperationalAction: vi.fn(),
+    })
+
+    expect(screen.getByRole('button', { name: 'Abrir registo de Educação Física, 10A, Prof. A' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abrir registo de Educação Física, 10B, Prof. B' })).toBeInTheDocument()
+  })
+
+  it.each(['class', 'teacher'])('keeps the lesson button name in the %s view', (perspective) => {
+    render(
+      <WeekGrid
+        slots={[baseSlot]}
+        isLoading={false}
+        baseTimeslots={[baseSlot.timeslot]}
+        weekStart="2026-04-20"
+        perspective={perspective}
+        isOperationalEnabled
+        onOpenOperationalAction={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Abrir registo de Programação' })).toBeInTheDocument()
+  })
+
+  it('prefixes lesson and block ids so keys do not collide', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      renderRoomGrid([
+        { ...baseSlot, scheduler_lesson_id: 12, operational_block_id: null },
+        {
+          ...baseSlot,
+          scheduler_lesson_id: null,
+          operational_block_id: 12,
+          subject: { id: 2, name: 'Matemática' },
+        },
+      ], {
+        isOperationalEnabled: true,
+        onOpenOperationalAction: vi.fn(),
+      })
+
+      expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/same key/i)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('shows every class of a joint lesson on the card and in the accessible name', () => {
+    const jointSlot = {
+      ...baseSlot,
+      class_info: { id: 11, name: '10.º MKT' },
+      class_infos: [
+        { id: 11, name: '10.º MKT' },
+        { id: 12, name: '10.º MAS' },
+      ],
+    }
+
+    renderRoomGrid([jointSlot])
+
+    const cell = screen.getByRole('gridcell')
+    expect(within(cell).getByText('10.º MKT + 10.º MAS')).toBeInTheDocument()
+    expect(within(cell).getByText('Prof. Ana')).toBeInTheDocument()
+    expect(cell).toHaveAccessibleName('Programação, 10.º MKT + 10.º MAS, Prof. Ana, Planeado')
+  })
+
+  it('shows every class of a group lesson on the card and in the accessible name', () => {
+    const groupSlot = {
+      scheduler_lesson_id: null,
+      operational_block_id: null,
+      block_source: 'group',
+      date: '2026-04-20',
+      timeslot: baseSlot.timeslot,
+      subject: null,
+      teacher: { id: 8, name: 'Prof. Rui' },
+      room: { id: 4, name: 'Sala 2' },
+      class_info: null,
+      class_infos: [
+        { id: 11, name: '10TGPSI' },
+        { id: 12, name: '10MKT' },
+      ],
+      student_group: { id: 3, name: 'Grupo 1' },
+      module: null,
+      can_create_occurrence: false,
+      is_past: false,
+    }
+
+    renderRoomGrid([groupSlot])
+
+    const cell = screen.getByRole('gridcell', {
+      name: 'Aula de grupo Grupo 1, 10TGPSI + 10MKT, Prof. Rui',
+    })
+    expect(within(cell).getByText('10TGPSI + 10MKT · Prof. Rui')).toBeInTheDocument()
+  })
+
+  it('opens the second lesson of a shared room cell', () => {
+    const onOpen = vi.fn()
+    const second = {
+      ...baseSlot,
+      scheduler_lesson_id: 502,
+      subject: { id: 2, name: 'Matemática' },
+      teacher: { id: 8, name: 'Prof. Rui' },
+      class_info: { id: 12, name: '10A' },
+    }
+
+    renderRoomGrid([baseSlot, second], {
+      isOperationalEnabled: true,
+      onOpenOperationalAction: onOpen,
+    })
+
+    const cell = screen.getByRole('gridcell')
+    fireEvent.click(within(cell).getAllByRole('button')[1])
+
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({
+      scheduler_lesson_id: 502,
+      subject: second.subject,
+    }))
+  })
+
+  it('does not repeat the room in the cell tooltip', () => {
+    renderRoomGrid([baseSlot])
+
+    const cell = screen.getByRole('gridcell', { name: /Programação/ })
+    expect(cell.getAttribute('title')).toContain('Professor: Prof. Ana')
+    expect(cell.getAttribute('title')).not.toContain('Sala')
+  })
+})
+
 describe('WeekGrid (W07.3 grid versions)', () => {
   const mondaySlot = {
     ...baseSlot,

@@ -245,7 +245,7 @@ The progression report uses one weekly grid per school, as before: rules limited
 ### Student groups
 
 The engine chooses the hours of the groups that need no confirmation (see [Scheduler Engine](../03_scheduler_engine/README.md#key-behaviors)). Each proposal stores them in `scheduler_group_lesson_v1`; they are never lessons of a module, so they have no credit, sumário, approval or debt.
-`GET /schedule/week` returns them with `block_source` `group` and `student_group`, with no `subject` or `module`; `class_info` is `null` in the teacher view and `class_infos` lists the classes of the group.
+`GET /schedule/week` returns them with `block_source` `group` and `student_group`, with no `subject` or `module`; `class_info` is `null` in the teacher and room views and `class_infos` lists the classes of the group.
 The public week shows only the time, the room and `subject_name` `Aula de grupo`, with `subject_id` `null` and `group_lesson` `true`.
 A substitution treats the teacher and the room of a group lesson as busy, and counts the lesson in the teacher's limits.
 
@@ -275,7 +275,7 @@ A group with stored group lessons cannot be deleted (`409` `resource_in_use`).
 | `GET` | `/api/v1/scheduler/drafts/{proposal_id}/diff` | Active |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/approve` | Admin |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/reject` | Admin |
-| `GET` | `/api/v1/schedule/week` | Active; teacher scope is restricted; `proposal_id` admin only; rate limit `60/minute;600/hour` |
+| `GET` | `/api/v1/schedule/week` | Active; teacher scope is restricted; `room_id` and `proposal_id` admin only; rate limit `60/minute;600/hour` |
 | `GET` | `/api/v1/schedule/me/horizon` | Teacher; rate limit `300/hour` |
 | `PUT` | `/api/v1/schedule/operational-blocks/{id}/log` | Active; assigned teacher or admin |
 | `PUT` | `/api/v1/schedule/lessons/{lesson_id}/log` | Active; assigned teacher or admin |
@@ -283,6 +283,7 @@ A group with stored group lessons cannot be deleted (`409` `resource_in_use`).
 Scheduler status exposes `active_proposal_id` for the approved proposal linked to the active version, or `null` when absent.
 `GET /scheduler/jobs/{job_id}` returns a `diagnostics` list with one proven entry per affected class. A proven joint isolation (`JOINT_NO_COMMON_TIME`) returns one entry per member class, each with the current class name and subject name, so the client can name every class and the subject. A class or subject deleted before the read keeps a null name and the client shows the generic message.
 Weekly schedule reads return published lesson intervals, resource identifiers, module projections, and operational log state.
+`GET /schedule/week?room_id=N` returns the week of one room for an admin: the room's lessons, the substitution blocks in that room and the room's group lessons, with a joint lesson as one block with all its classes. A lesson substituted in another room leaves the original room. `room_id` alone is a valid filter. A teacher without admin receives `403` with `teacher_schedule_forbidden`.
 `GET /schedule/week?proposal_id=N` returns a read-only preview of pending proposal `N` in the same format.
 Only an admin may pass `proposal_id`. A teacher who passes it receives `403` with `proposal_preview_forbidden`; an actor who is neither admin nor teacher receives `403` with `teacher_schedule_forbidden`, as without the parameter.
 The proposal must be `PENDING` and belong to the active school year, or the route returns `404` with `proposal_not_found`.

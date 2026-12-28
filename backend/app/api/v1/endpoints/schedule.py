@@ -30,7 +30,7 @@ def _raise_schedule_error(status_code: int, code: str, detail: str) -> None:
     raise AppError(kind=kind, code=code, detail=detail)
 
 
-WEEK_FILTER_REQUIRED_MSG = "Indique class_id ou teacher_id para filtrar o horário."
+WEEK_FILTER_REQUIRED_MSG = "Indique class_id, teacher_id ou room_id para filtrar o horário."
 WEEK_SCHEDULE_RATE_LIMIT = "60/minute;600/hour"
 
 
@@ -71,7 +71,7 @@ async def get_teacher_schedule_horizon(
         403: {"description": ERR_TEACHER_OWN_SCHEDULE_ONLY},
         429: {"description": "Limite temporário de proteção do endpoint excedido."},
     },
-    summary="Horário de uma semana (turma ou professor)",
+    summary="Horário de uma semana (turma, professor ou sala)",
 )
 @limiter.limit(WEEK_SCHEDULE_RATE_LIMIT)
 async def get_week_schedule(
@@ -83,6 +83,7 @@ async def get_week_schedule(
     current_user: deps.ActiveActor,
     class_id: Annotated[int | None, Query(description="ID da turma")] = None,
     teacher_id: Annotated[int | None, Query(description="ID do professor")] = None,
+    room_id: Annotated[int | None, Query(description="ID da sala (apenas direção)")] = None,
     proposal_id: Annotated[
         int | None,
         Query(description="ID de proposta pendente a pré-visualizar (apenas direção, só leitura)"),
@@ -105,11 +106,13 @@ async def get_week_schedule(
             _raise_schedule_error(403, "teacher_profile_required", ERR_TEACHER_PROFILE_REQUIRED)
         if class_id is not None:
             _raise_schedule_error(403, "teacher_schedule_forbidden", ERR_TEACHER_OWN_SCHEDULE_ONLY)
+        if room_id is not None:
+            _raise_schedule_error(403, "teacher_schedule_forbidden", ERR_TEACHER_OWN_SCHEDULE_ONLY)
         if teacher_id is not None and teacher_id != current_user.teacher_id:
             _raise_schedule_error(403, "teacher_schedule_forbidden", ERR_TEACHER_OWN_SCHEDULE_ONLY)
         effective_teacher_id = current_user.teacher_id
 
-    if effective_class_id is None and effective_teacher_id is None:
+    if effective_class_id is None and effective_teacher_id is None and room_id is None:
         _raise_schedule_error(400, "week_filter_required", WEEK_FILTER_REQUIRED_MSG)
 
     try:
@@ -119,6 +122,7 @@ async def get_week_schedule(
             week_start=week_start,
             class_id=effective_class_id,
             teacher_id=effective_teacher_id,
+            room_id=room_id,
             proposal_id=proposal_id,
         )
     except operations.ProposalPreviewNotFound:

@@ -17,7 +17,7 @@ const answerOf = (page, path, method) => page.waitForResponse((response) => (
   new URL(response.url()).pathname === `/api/v1/lesson-edits${path}` && response.request().method() === method
 ))
 
-test('a direção move uma aula com o teclado, remove-a, desfaz e cria outra', async ({ page }) => {
+test('a direção move uma aula com o teclado, vê-a na sala, remove-a, desfaz e cria outra', async ({ page }) => {
   test.setTimeout(300_000)
   attachRuntimeGuards(page)
   allowApiFailure(page, { status: 404, url: '/api/v1/scheduler/drafts/current' })
@@ -65,6 +65,13 @@ test('a direção move uma aula com o teclado, remove-a, desfaz e cria outra', a
     expect((await lessonsOfWeek(week)).some((slot) => (
       slot.date === placed.date && slot.timeslot.start_time.slice(0, 5) === placed.start_time.slice(0, 5)
     ))).toBe(true)
+
+    // The timetable of its room shows the lesson there, with its class.
+    await page.getByRole('button', { name: 'Sala', exact: true }).click()
+    await page.getByLabel('Sala', { exact: true }).selectOption(String(placed.room_id))
+    await expect(page).toHaveURL(new RegExp(`roomId=${placed.room_id}`))
+    await expect(page.getByRole('button', { name: `Abrir registo de ${lesson.subject.name}, ` }).first()).toBeVisible()
+    await goTo(page, `/schedules?viewMode=class&classId=${classId}&weekStart=${week}`)
 
     // Remove, and take it back from the history.
     const before = (await lessonsOfWeek(week)).length

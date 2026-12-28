@@ -200,6 +200,20 @@ describe('tutorial v3 local API adapter', () => {
     expect(response.data).toMatchObject({ is_estimate: true, classes: [], teachers: [] })
   })
 
+  it('shows only the lessons of the chosen room', async () => {
+    const runtime = makeRuntime('schedule')
+    const week = (params) => runtime
+      .request('/schedule/week', { params: { week_start: '2025-09-15', ...params } })
+      .then(({ data }) => data)
+    const all = await week({})
+    const roomIds = [...new Set(all.map((slot) => slot.room.id))]
+
+    for (const roomId of roomIds) {
+      expect(await week({ room_id: roomId })).toEqual(all.filter((slot) => slot.room.id === roomId))
+    }
+    expect(await week({ room_id: 999 })).toEqual([])
+  })
+
   it('supports complete schedule generation and approval without network requests', async () => {
     const runtime = makeRuntime('schedule')
     expect((await runtime.request('/scheduler/status')).data).toMatchObject({

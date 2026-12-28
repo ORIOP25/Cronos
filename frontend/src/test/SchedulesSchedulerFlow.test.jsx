@@ -1,10 +1,10 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'react-hot-toast'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import Schedules from '../pages/Schedules'
 import { renderWithRouter } from './testUtils'
-import { writeExpiringValue } from '../utils/expiringStorage'
+import { readExpiringValue, writeExpiringValue } from '../utils/expiringStorage'
 import { addDays, getCurrentWeekMonday } from '../utils/formatUtils'
 import { resetClerkState, setClerkState } from './setup'
 
@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   currentDraft: null,
   jobData: null,
   classes: [],
+  rooms: [],
+  buildings: [],
+  weekGridRequest: vi.fn(),
   deadlineAuthorizations: [],
   deadlineAuthorizationsError: false,
   grantDeadlineAuthorizations: vi.fn(),
@@ -93,11 +96,15 @@ vi.mock('../features/roles/data', () => ({
 }))
 
 vi.mock('../features/catalog/data', () => ({
-  useBuildings: () => ({ data: [] }),
+  useBuildings: () => ({ data: mocks.buildings }),
   useClasses: () => ({ data: mocks.classes }),
   useClassDetails: () => ({ data: null }),
+  useRooms: () => ({ data: mocks.rooms }),
   useTimeslots: () => ({ data: [] }),
-  useWeekGridVersions: () => ({ data: { days: [], transition_date: null } }),
+  useWeekGridVersions: (...args) => {
+    mocks.weekGridRequest(...args)
+    return { data: { days: [], transition_date: null } }
+  },
 }))
 
 vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
@@ -194,6 +201,8 @@ describe('Schedules scheduler flow', () => {
     mocks.currentDraft = null
     mocks.jobData = null
     mocks.classes = []
+    mocks.rooms = []
+    mocks.buildings = []
     mocks.deadlineAuthorizations = []
     mocks.deadlineAuthorizationsError = false
     mocks.grantDeadlineAuthorizations.mockReset()
@@ -763,6 +772,209 @@ describe('Schedules scheduler flow', () => {
     await waitFor(() => {
       expect(searchParams().get('weekStart')).toBe(addDays(getCurrentWeekMonday(), 7))
     })
+  })
+
+  it('chooses a room and requests its week by room', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }, { id: 3, name: 'Sala 3' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sala' }))
+    const roomSelect = await screen.findByLabelText('Sala')
+    fireEvent.change(roomSelect, { target: { value: '9' } })
+
+    await waitFor(() => {
+      expect(searchParams().get('roomId')).toBe('9')
+      expect(searchParams().get('viewMode')).toBe('room')
+    })
+    expect(mocks.weekRequest).toHaveBeenLastCalledWith(null, null, expect.any(String), null, 9)
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ perspective: 'room' })
+  })
+
+  it('adds the building name to the room options when the school has several buildings', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.buildings = [
+      { id: 1, name: 'Edifício Norte' },
+      { id: 2, name: 'Edifício Sul' },
+      { id: 3, name: 'Piscina', has_own_grid: false },
+    ]
+    mocks.rooms = [
+      { id: 1, name: 'Sala 1', building_id: 1 },
+      { id: 2, name: 'Sala 1', building_id: 2 },
+      { id: 3, name: 'Tanque', building_id: 3 },
+    ]
+
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Sala' }))
+    const roomSelect = await screen.findByLabelText('Sala')
+
+    expect(within(roomSelect).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Selecionar sala', 'Sala 1, Edifício Norte', 'Sala 1, Edifício Sul', 'Tanque, Piscina'])
+
+    fireEvent.change(roomSelect, { target: { value: '2' } })
+    await waitFor(() => expect(mocks.weekGridRequest)
+      .toHaveBeenLastCalledWith(expect.any(String), { classId: null, buildingId: 2 }))
+
+    // A place outside the school has no hours of its own: the room keeps the school's.
+    fireEvent.change(roomSelect, { target: { value: '3' } })
+    await waitFor(() => expect(mocks.weekGridRequest)
+      .toHaveBeenLastCalledWith(expect.any(String), { classId: null, buildingId: null }))
+  })
+
+  it('opens a room deep link and requests its week by room', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>, {
+      initialEntries: ['/schedules?roomId=9'],
+    })
+
+    expect(await screen.findByLabelText('Sala')).toHaveValue('9')
+    await waitFor(() => {
+      expect(mocks.weekRequest).toHaveBeenLastCalledWith(null, null, expect.any(String), null, 9)
+    })
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ perspective: 'room' })
+  })
+
+  it('drops a persisted room that is not part of the current organization', async () => {
+    writeExpiringValue(localStorage, 'hz-schedule-view-org-1', {
+      viewMode: 'room',
+      selectedClassId: '',
+      selectedTeacherId: '',
+      selectedRoomId: '33',
+      weekStart: '2026-09-21',
+    })
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.rooms = [1, 2, 3, 4, 5, 6].map((id) => ({ id, name: `Sala ${id}` }))
+
+    renderPage()
+
+    const select = await screen.findByLabelText('Sala')
+    await waitFor(() => {
+      expect(select).toHaveValue('')
+      expect(mocks.weekRequest).toHaveBeenLastCalledWith(null, null, expect.any(String), null)
+    })
+  })
+
+  it('remembers the chosen room in the saved view', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }, { id: 3, name: 'Sala 3' }]
+
+    const first = renderWithRouter(<><Schedules /><LocationProbe /></>)
+    fireEvent.click(screen.getByRole('button', { name: 'Sala' }))
+    fireEvent.change(await screen.findByLabelText('Sala'), { target: { value: '9' } })
+
+    await waitFor(() => {
+      expect(readExpiringValue(localStorage, 'hz-schedule-view-org-1')).toMatchObject({
+        viewMode: 'room',
+        selectedRoomId: '9',
+      })
+    })
+
+    first.unmount()
+    renderPage()
+
+    expect(await screen.findByLabelText('Sala')).toHaveValue('9')
+    await waitFor(() => {
+      expect(mocks.weekRequest).toHaveBeenLastCalledWith(null, null, expect.any(String), null, 9)
+    })
+  })
+
+  it('sends no request by room when a non-admin opens a room link', async () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: 7,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['teacher'],
+    }
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }]
+
+    renderWithRouter(<><Schedules /><LocationProbe /></>, {
+      initialEntries: ['/schedules?roomId=9'],
+    })
+
+    await waitFor(() => expect(searchParams().get('viewMode')).toBe('class'))
+    const roomCalls = mocks.weekRequest.mock.calls.filter(
+      (args) => args.length > 4 && args[4] !== null && args[4] !== undefined,
+    )
+    expect(roomCalls).toEqual([])
+    expect(screen.queryByLabelText('Sala')).not.toBeInTheDocument()
+  })
+
+  it('offers Criar aula only in the class view', async () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    mocks.member = {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    }
+    mocks.classes = [{ id: 5, name: 'Turma 5' }]
+    mocks.rooms = [{ id: 9, name: 'Sala 9' }]
+
+    renderWithRouter(<Schedules initialClassId="5" persistView={false} />)
+
+    await waitFor(() => {
+      expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toEqual(expect.any(Function))
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sala' }))
+    fireEvent.change(await screen.findByLabelText('Sala'), { target: { value: '9' } })
+
+    await waitFor(() => {
+      expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ perspective: 'room' })
+    })
+    expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toBeUndefined()
+  })
+
+  it('does not offer the room view to a teacher without admin', () => {
+    mocks.status = proposalStatus({ pending_proposal: null })
+    mocks.member = {
+      teacher_id: 7,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['teacher'],
+    }
+
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Turma' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sala' })).not.toBeInTheDocument()
   })
 
   it('opens a class deep link and keeps unrelated query parameters', async () => {

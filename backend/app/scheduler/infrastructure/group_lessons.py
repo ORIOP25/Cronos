@@ -76,6 +76,7 @@ async def read_group_lessons(
     dates: tuple[date, date, ZoneInfo] | None = None,
     class_id: int | None = None,
     teacher_id: int | None = None,
+    room_id: int | None = None,
 ) -> list[StoredGroupLesson]:
     """Group lessons of a version with their names, in one query, ordered by start.
 
@@ -144,6 +145,8 @@ async def read_group_lessons(
         )
     if teacher_id is not None:
         query = query.where(lesson.teacher_id == teacher_id)
+    if room_id is not None:
+        query = query.where(lesson.room_id == room_id)
     if class_id is not None:
         query = query.where(
             lesson.group_id.in_(

@@ -169,10 +169,10 @@ export const useCancelScheduleTask = () => {
 }
 
 /**
- * Horário de uma semana para uma turma ou professor.
+ * Horário de uma semana para uma turma, professor ou sala.
  *
  * Retorna os blocos publicados cruzados com as ocorrencias reais.
- * Requer classId ou teacherId.
+ * Requer classId, teacherId ou roomId.
  */
 export const useTeacherScheduleHorizon = ({ enabled = true, refetchInterval = false } = {}) => {
   const apiClient = useApiClient()
@@ -188,19 +188,21 @@ export const useTeacherScheduleHorizon = ({ enabled = true, refetchInterval = fa
   })
 }
 
-export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null) => {
+export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null, roomId = null) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const enabled = Boolean(orgId)
     && Boolean(weekStart)
-    && (Boolean(classId) !== Boolean(teacherId))
+    && (Boolean(roomId) || Boolean(classId) !== Boolean(teacherId))
   const proposalScope = proposalId == null ? [] : [proposalId]
+  const roomScope = roomId == null ? [] : ['room', roomId]
   return useQuery({
-    queryKey: orgQueryKey('weekSchedule', orgId, classId, teacherId, weekStart, ...proposalScope),
+    queryKey: orgQueryKey('weekSchedule', orgId, classId, teacherId, weekStart, ...proposalScope, ...roomScope),
     queryFn: async () => {
       const params = { week_start: weekStart }
       if (classId) params.class_id = classId
       if (teacherId) params.teacher_id = teacherId
+      if (roomId) params.room_id = roomId
       if (proposalId != null) params.proposal_id = proposalId
       return apiClient.get('/schedule/week', { params })
     },
