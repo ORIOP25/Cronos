@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.core.text import fold_text
 from app.scheduler.domain.availability_marks import (
     ADDITIONAL_SCORE,
     LESSONS_SCORE,
@@ -28,7 +29,6 @@ from app.scheduler.domain.availability_marks import (
 )
 from app.scheduler.infrastructure import operations
 from app.services import grid_version_service
-from app.services.bulk_import_policy import fold_text
 from app.services.meeting_service import active_teacher_ids, resolve_participant_teacher_ids
 from app.services.scheduler_state_service import record_scheduler_change
 

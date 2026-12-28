@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app import models, schemas
 from app.core.auth import Actor
 from app.core.exceptions import AppError
+from app.core.text import fold_text
 from app.scheduler.domain.availability_marks import LESSONS_SCORE
 from app.services import (
     class_availability_service,
@@ -46,7 +47,6 @@ from app.services.bulk_import_policy import (
     ParsedResourceFile,
     ValidationResult,
     _email,
-    fold_text,
     parse_resource_file,
     render_availability_template,
     render_opening_hours_template,

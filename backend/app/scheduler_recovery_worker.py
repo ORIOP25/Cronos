@@ -14,8 +14,7 @@ from app.db.database import SessionLocal
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.infrastructure import jobs as scheduler_jobs
 from app.scheduler.infrastructure.jobs import (
-    has_queued_jobs,
-    has_running_job,
+    queue_metadata,
     reconcile_abandoned,
     scheduler_now,
 )
@@ -32,8 +31,9 @@ async def _supervise_scheduler_v1() -> dict[str, int | bool]:
             stale_after_seconds=settings.SCHEDULER_V1_ABANDONED_SECONDS,
             now_utc=scheduler_now(),
         )
-        queued = await has_queued_jobs(db)
-        running = await has_running_job(db)
+        metadata = await queue_metadata(db)
+        queued = any(row["status"] == "QUEUED" for row in metadata)
+        running = any(row["status"] in ("RUNNING", "VALIDATING") for row in metadata)
     if queued and not running:
         celery_app.send_task("scheduler.v1.run_next_job")
     return {"reconciled": reconciled, "queued": queued, "running": running}

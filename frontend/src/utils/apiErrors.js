@@ -23,7 +23,6 @@ const PRESENTATIONS = {
   service_unavailable: { title: 'Serviço temporariamente indisponível', message: 'Tente novamente dentro de instantes.', retryable: true },
   unexpected_error: { title: 'Algo correu mal', message: 'Ocorreu um erro inesperado. Tente novamente.', retryable: true, supportRequired: true },
   request_body_too_large: { title: 'Pedido demasiado grande', message: 'Reduza os dados enviados e tente novamente.' },
-  preflight_failed: { title: 'A geração precisa de configuração', message: 'Reveja os bloqueios indicados antes de gerar o horário.' },
   NO_ELIGIBLE_ROOM: { title: 'Salas incompatíveis', message: 'Existem turmas sem sala compatível com o tipo e a lotação. Ajuste as salas e tente novamente.' },
   TEACHER_PRESENCE_IMPOSSIBLE: { title: 'Presença na escola impossível', message: 'Existem professores cujo mínimo de presença não cabe nos blocos disponíveis. Reveja as regras e a disponibilidade na Equipa.' },
   generation_dispatch_failed: { title: 'Geração não iniciada', message: 'Não foi possível iniciar a geração do horário. Tente novamente.', retryable: true },

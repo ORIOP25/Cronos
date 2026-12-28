@@ -55,7 +55,6 @@ from app.services import grid_version_service
 LESSON_LOG_ORIGIN = "lesson-log:{lesson_id}"
 LESSON_OCCURRENCE_ORIGIN = "lesson-occurrence:{lesson_id}"
 SUBSTITUTION_ORIGIN = "substitution:{occurrence_id}:{teacher_id}"
-SUBSTITUTION_LIKE = "substitution:{occurrence_id}:%"
 # Note stored on the occurrence of a class that missed a joint lesson (J12).
 JOINT_ABSENT_NOTE = "Turma ausente"
 # Block reason of every slot in a pending proposal preview (read-only).
@@ -2487,12 +2486,19 @@ async def _record_manual_reduction(
         )
 
 
-async def class_progress_map(
+async def class_progress_maps(
     db: AsyncSession,
     organization_id: int,
-    class_id: int,
-) -> dict[int, tuple[int, int]] | None:
-    """Completed and open-debt minutes per module for one class, or ``None``."""
+    class_ids: Sequence[int],
+) -> dict[int, dict[int, tuple[int, int]] | None]:
+    """Completed and open-debt minutes per module for each class, or ``None``.
+
+    Loads the active year, assignments, planning requirements and open debt once
+    for every class, so the statement count does not grow with the class count.
+    """
+    identifiers = sorted(set(class_ids))
+    if not identifiers:
+        return {}
     active_year_id = await db.scalar(
         select(models.SchedulerSchoolYear.id).where(
             models.SchedulerSchoolYear.organization_id == organization_id,
@@ -2501,44 +2507,61 @@ async def class_progress_map(
     )
     filters = [
         CurricularAssignment.organization_id == organization_id,
-        CurricularAssignment.class_id == class_id,
+        CurricularAssignment.class_id.in_(identifiers),
     ]
     if active_year_id is not None:
         filters.append(CurricularAssignment.school_year_id == active_year_id)
     assignments = (await db.scalars(select(CurricularAssignment).where(*filters))).all()
-    if not assignments:
-        return None
+    assignments_by_class: dict[int, list[int]] = defaultdict(list)
+    for assignment in assignments:
+        assignments_by_class[assignment.class_id].append(assignment.id)
     assignment_ids = [row.id for row in assignments]
     # Dashboard readers use the planning view: a retired module is closed and
     # receives no new debt or progress credit.
     requirements, executed = await load_planning_requirements(db, organization_id, assignment_ids)
     open_debt, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
-    assignment_for_claim = claim_assignments
-    debt_by_module: dict[int, int] = defaultdict(int)
-    for claim_id, minutes in open_debt.items():
-        assignment_id = assignment_for_claim.get(claim_id)
-        if assignment_id is None:
+    progress: dict[int, dict[int, tuple[int, int]] | None] = {}
+    for class_id in identifiers:
+        class_assignment_ids = assignments_by_class.get(class_id)
+        if not class_assignment_ids:
+            progress[class_id] = None
             continue
-        modules = requirements.get(assignment_id, [])
-        completed = executed.get(assignment_id, {})
-        target = next(
-            (
-                module
-                for module in modules
-                if completed.get(module.module_id, 0) < module.required_minutes
-            ),
-            modules[-1] if modules else None,
-        )
-        if target is not None:
-            debt_by_module[target.module_id] += minutes
-    # A module can sit in several assignments (the teacher who gave part of it and the
-    # one who owns the rest), so what each gave is summed.
-    given_by_module: dict[int, int] = defaultdict(int)
-    for assignment_id, modules in requirements.items():
-        completed = executed.get(assignment_id, {})
-        for module in modules:
-            given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
-    return {
-        module_id: (given, int(debt_by_module.get(module_id, 0)))
-        for module_id, given in given_by_module.items()
-    }
+        class_assignment_set = set(class_assignment_ids)
+        debt_by_module: dict[int, int] = defaultdict(int)
+        for claim_id, minutes in open_debt.items():
+            assignment_id = claim_assignments.get(claim_id)
+            if assignment_id not in class_assignment_set:
+                continue
+            modules = requirements.get(assignment_id, [])
+            completed = executed.get(assignment_id, {})
+            target = next(
+                (
+                    module
+                    for module in modules
+                    if completed.get(module.module_id, 0) < module.required_minutes
+                ),
+                modules[-1] if modules else None,
+            )
+            if target is not None:
+                debt_by_module[target.module_id] += minutes
+        # A module can sit in several assignments (the teacher who gave part of it and
+        # the one who owns the rest), so what each gave is summed.
+        given_by_module: dict[int, int] = defaultdict(int)
+        for assignment_id in class_assignment_ids:
+            completed = executed.get(assignment_id, {})
+            for module in requirements.get(assignment_id, ()):
+                given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
+        progress[class_id] = {
+            module_id: (given, int(debt_by_module.get(module_id, 0)))
+            for module_id, given in given_by_module.items()
+        }
+    return progress
+
+
+async def class_progress_map(
+    db: AsyncSession,
+    organization_id: int,
+    class_id: int,
+) -> dict[int, tuple[int, int]] | None:
+    """Completed and open-debt minutes per module for one class, or ``None``."""
+    return (await class_progress_maps(db, organization_id, [class_id])).get(class_id)

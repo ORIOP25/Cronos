@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from app import models, schemas
 from app.core.exceptions import AppError
 from app.models import Availability
-from app.scheduler.infrastructure.operations import class_progress_map
+from app.scheduler.infrastructure.operations import class_progress_maps
 from app.services import grid_version_service, settings_service
 from app.services.availability_matrix_service import blank_slots_by_resource
 from app.services.scheduler_state_service import record_scheduler_change
@@ -477,35 +477,40 @@ async def get_teacher_progress(
             }
 
     # 3. Buscar progresso de todas as turmas relevantes de uma vez
-    progress_map = {}
+    progress_by_class: dict[int, dict[int, tuple[int, int]]] = {}
     if class_ids:
-        progress_query = (
-            select(
-                models.ProgressLedgerEntry.class_id,
-                models.ProgressLedgerEntry.module_id,
-                func.coalesce(func.sum(models.ProgressLedgerEntry.completed_minutes_delta), 0),
-                func.coalesce(func.sum(models.ProgressLedgerEntry.debt_minutes_delta), 0),
-            )
-            .where(
-                models.ProgressLedgerEntry.organization_id == organization_id,
-                models.ProgressLedgerEntry.class_id.in_(class_ids),
-            )
-            .group_by(
-                models.ProgressLedgerEntry.class_id,
-                models.ProgressLedgerEntry.module_id,
-            )
-        )
-        progress_result = await db.execute(progress_query)
-        progress_map = {
-            (row[0], row[1]): (int(row[2]), int(row[3])) for row in progress_result.all()
-        }
         # Use the same v1 accounting projection as the class dashboard.
-        # Schools without curricular assignments keep the legacy ledger above.
+        # Schools without curricular assignments keep the legacy ledger below.
+        v1_progress_by_class = await class_progress_maps(db, organization_id, class_ids)
+        legacy_class_ids: list[int] = []
         for class_id in sorted(class_ids):
-            v1_progress = await class_progress_map(db, organization_id, class_id)
-            if v1_progress is not None:
-                progress_map.update(
-                    {(class_id, module_id): minutes for module_id, minutes in v1_progress.items()}
+            v1_progress = v1_progress_by_class.get(class_id)
+            if v1_progress is None:
+                legacy_class_ids.append(class_id)
+            else:
+                progress_by_class[class_id] = v1_progress
+        if legacy_class_ids:
+            progress_query = (
+                select(
+                    models.ProgressLedgerEntry.class_id,
+                    models.ProgressLedgerEntry.module_id,
+                    func.coalesce(func.sum(models.ProgressLedgerEntry.completed_minutes_delta), 0),
+                    func.coalesce(func.sum(models.ProgressLedgerEntry.debt_minutes_delta), 0),
+                )
+                .where(
+                    models.ProgressLedgerEntry.organization_id == organization_id,
+                    models.ProgressLedgerEntry.class_id.in_(legacy_class_ids),
+                )
+                .group_by(
+                    models.ProgressLedgerEntry.class_id,
+                    models.ProgressLedgerEntry.module_id,
+                )
+            )
+            progress_result = await db.execute(progress_query)
+            for class_id, module_id, completed, debt in progress_result.all():
+                progress_by_class.setdefault(class_id, {})[module_id] = (
+                    int(completed),
+                    int(debt),
                 )
 
     # 4. Construir dados de disciplinas com progresso por turma
@@ -513,9 +518,7 @@ async def get_teacher_progress(
     for link in links:
         if not link.class_ or not link.subject:
             continue
-        progress_map_for_class = {
-            module_id: p for (c_id, module_id), p in progress_map.items() if c_id == link.class_id
-        }
+        progress_map_for_class = progress_by_class.get(link.class_id, {})
         selected_modules = selected_class_modules(
             link.subject, selected_map.get(link.id, {}), link.teacher_id
         )

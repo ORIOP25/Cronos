@@ -872,6 +872,40 @@ async def test_the_writer_reads_each_history_once_however_many_modules_change(
     assert four == one
 
 
+async def test_the_writer_reads_history_once_for_every_class(db_session, monkeypatch):
+    seed, _ = await _school(db_session, prefix="nplusclasses", module_minutes=1500)
+    class_ids = [seed.class_.id]
+    for name in ("B", "C"):
+        extra_class, _assignment, _link = await add_class_sharing_subject(
+            db_session, seed, name=name, module_minutes=1500
+        )
+        class_ids.append(extra_class.id)
+    await db_session.commit()
+    year, _state = await lock_year(db_session, seed.organization.id)
+
+    async def run(count: int) -> int:
+        pairs = {(class_id, seed.subject.id) for class_id in class_ids[:count]}
+        items = tuple(
+            OpeningHoursImport(class_id, seed.subject.id, seed.module.id, 600, 0, index + 2)
+            for index, class_id in enumerate(class_ids[:count])
+        )
+
+        async def action():
+            await opening_hours_service._plan_changes(
+                db_session,
+                seed.organization.id,
+                year,
+                items,
+                pairs,
+                membership_id=seed.membership.id,
+                now_utc=NOW,
+            )
+
+        return await _selects_outside_the_ledger(db_session, monkeypatch, action)
+
+    assert await run(3) == await run(1)
+
+
 async def test_a_row_without_its_last_empty_column_is_read_as_an_empty_cell(db_session):
     seed, _ = await _school(db_session, prefix="excel")
     lines = (await _template(db_session, seed)).decode("utf-8-sig").splitlines()

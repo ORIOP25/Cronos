@@ -561,14 +561,6 @@ async def queue_metadata(db: AsyncSession) -> list[dict]:
     ]
 
 
-async def has_queued_jobs(db: AsyncSession) -> bool:
-    return any(row["status"] == "QUEUED" for row in await queue_metadata(db))
-
-
-async def has_running_job(db: AsyncSession) -> bool:
-    return any(row["status"] in ("RUNNING", "VALIDATING") for row in await queue_metadata(db))
-
-
 async def claim_next_job(db: AsyncSession, *, now_utc: datetime) -> JobClaim | None:
     """Claim the oldest request that is still current, or nothing.
 

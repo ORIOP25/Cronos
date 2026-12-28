@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
 from app.core.exceptions import AppError
+from app.core.text import fold_text
 from app.services import resource_removal
-from app.services.bulk_import_policy import fold_text
 from app.services.scheduler_state_service import record_scheduler_change
 
 DEFAULT_ROOM_TYPES: tuple[tuple[str, bool], ...] = (

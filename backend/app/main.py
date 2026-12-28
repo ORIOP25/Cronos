@@ -85,13 +85,6 @@ app = FastAPI(
 )
 
 
-def _legacy_public_context(code: str, metadata: dict) -> dict:
-    """Keep explicitly safe fields from pre-contract callers during migration."""
-    if code == "preflight_failed":
-        return {key: metadata[key] for key in ("status", "report", "issues") if key in metadata}
-    return {key: metadata[key] for key in ("job_id",) if key in metadata}
-
-
 def _cors_headers(request: Request) -> dict[str, str]:
     """Expose error responses to the exact browser origins already allowed.
 
@@ -315,7 +308,7 @@ async def app_error_handler(request: Request, exc: AppError):
         request,
         status_code=status_code,
         code=exc.code,
-        public_context=exc.public_context or _legacy_public_context(exc.code, exc.metadata),
+        public_context=exc.public_context,
         fields=exc.public_fields
         or (exc.metadata.get("fields") if isinstance(exc.metadata.get("fields"), dict) else None),
         retryable=exc.public_retryable,

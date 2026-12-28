@@ -32,7 +32,7 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.operations import lock_school_year_state
 from app.scheduler.infrastructure.progress import (
     load_executed_minutes,
-    load_execution_entries,
+    load_execution_entries_by_assignment,
     load_open_debt,
     load_planning_requirements,
     record_executions,
@@ -455,11 +455,17 @@ async def _plan_changes(
     ).all():
         if (row.class_id, row.subject_id) in pairs:
             assignments[(row.class_id, row.subject_id)][row.teacher_id] = row.id
-    # One read of each history, however many modules change.
-    histories = {
-        assignment_id: await load_execution_entries(db, organization_id, assignment_id)
+    # One read of every history, however many assignments or modules change.
+    assignment_ids = [
+        assignment_id
         for by_teacher in assignments.values()
         for assignment_id in by_teacher.values()
+    ]
+    loaded_histories = await load_execution_entries_by_assignment(
+        db, organization_id, assignment_ids
+    )
+    histories = {
+        assignment_id: loaded_histories.get(assignment_id, ()) for assignment_id in assignment_ids
     }
     planned: dict[int, list[ExecutionEntry]] = defaultdict(list)
     first_line: dict[int, int] = {}
