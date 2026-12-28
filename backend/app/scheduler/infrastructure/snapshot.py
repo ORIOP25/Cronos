@@ -2726,6 +2726,7 @@ async def _load_baseline(
         today = now_utc.astimezone(zone).date()
         taught_today: list[tuple[int, date, int, int]] = []
         absent_days: set[tuple[int, date]] = set()
+        still_taught = [(row.teacher_id, row.period) for row in published_groups]
         # A subject with a new teacher hands its future lessons over, but not an old absence.
         recorded = {row.lesson_id: row.teacher_id for row in version_lessons.lessons}
         # History is copied into the proposal after search. Its future physical
@@ -2747,6 +2748,7 @@ async def _load_baseline(
                     start, end = local_interval(lesson.period)
                     taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, taught, day, lesson.period.duration_minutes))
+                still_taught.append((teacher_id, lesson.period))
             else:
                 absent_id = recorded[lesson.lesson_id] or teacher_id
                 absent_days.add((absent_id, lesson.period.school_date))
@@ -2841,22 +2843,14 @@ async def _load_baseline(
                 protected_dates=protected_dates,
             )
             # After the swaps: the direction may bring lessons to a day with an absence.
+            still_taught += [
+                (row.teacher_id or assignments[row.assignment_id].teacher_id, row.period)
+                for row in baseline
+            ]
+            # Past days too: the clock must not change the digest.
             history_unavailable = [
                 *history_unavailable,
-                *_hours_of_absent_days(
-                    {row for row in absent_days if row[1] >= today},
-                    (
-                        *(
-                            (
-                                row.teacher_id or assignments[row.assignment_id].teacher_id,
-                                row.period,
-                            )
-                            for row in baseline
-                        ),
-                        *((row.teacher_id, row.period) for row in published_groups),
-                    ),
-                    calendar,
-                ),
+                *_hours_of_absent_days(absent_days, still_taught, calendar),
             ]
         else:
             # A lesson of a module that changed since waits for the next generation.

@@ -374,8 +374,6 @@ async def test_a_log_after_retiring_a_module_credits_the_next_selected_module(db
 
 
 async def test_occurrence_requirements_ignore_a_retired_module(db_session):
-    from app.scheduler.infrastructure import occurrences as occurrences_v1
-
     seed = await seed_generatable_school(
         db_session,
         clerk_user_id="cms_occ",
@@ -389,7 +387,7 @@ async def test_occurrence_requirements_ignore_a_retired_module(db_session):
     await _select(db_session, seed, [module_b.id])
     await db_session.commit()
 
-    planning, _ = await occurrences_v1.load_planning_requirements(
+    planning, _ = await load_planning_requirements(
         db_session, seed.organization.id, [seed.assignment.id]
     )
     assert [module.module_id for module in planning[seed.assignment.id]] == [module_b.id]
