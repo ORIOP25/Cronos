@@ -54,7 +54,8 @@ describe('DraftPanel', () => {
     render(<DraftPanel draft={{ ...proposal, metrics: { ...proposal.metrics, excess_days: 2, priorities_followed: false, priority_summary: { proposal: { teacher_gaps: 60 } } } }} onApprove={vi.fn()} onReject={vi.fn()} />)
     const summary = screen.getByText('Análise das prioridades')
     expect(summary.closest('details')).not.toHaveAttribute('open')
-    expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário' })).not.toBeVisible()
+    expect(screen.queryByTestId('priority-summary')).not.toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'Resumo das prioridades do horário' })).not.toBeInTheDocument()
     expect(screen.getByTestId('priority-fallback-warning')).toBeVisible()
     expect(screen.getByTestId('deadline-excess-warning')).toBeVisible()
     expect(screen.getByTestId('quality-certification')).toBeVisible()
@@ -64,6 +65,8 @@ describe('DraftPanel', () => {
     expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário' })).toBeVisible()
     fireEvent.click(summary)
     expect(summary.closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByTestId('priority-summary')).not.toBeVisible()
+    expect(screen.getByRole('table', { name: 'Resumo das prioridades do horário', hidden: true })).not.toBeVisible()
   })
 
   it('shows the warning about past lessons without credit once, with the count', () => {

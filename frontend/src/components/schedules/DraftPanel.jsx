@@ -8,6 +8,7 @@ import { useShowMore } from '../../hooks/useShowMore'
 import { formatDate, formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
 import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
+import ProgressiveDetails from '../ProgressiveDetails'
 
 // The finish date is a measure of the proposal, not a school criterion, so it is listed here only.
 const FINISH_DATE_ROW = { key: 'finish_early', title: 'Data da última aula' }
@@ -523,8 +524,11 @@ function ProposalList({ testId, title, rows, note, moreLabel }) {
   const { visibleCount, hasMore, showMore } = useShowMore(rows.length)
   if (rows.length === 0) return null
   return (
-    <details className="context-details mb-3" data-testid={testId}>
-      <summary>{title} ({rows.length})</summary>
+    <ProgressiveDetails
+      className="context-details mb-3"
+      data-testid={testId}
+      summary={`${title} (${rows.length})`}
+    >
       {note && <p className="small text-body-secondary mb-1">{note}</p>}
       <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
         <ul className="small mb-0">
@@ -544,7 +548,7 @@ function ProposalList({ testId, title, rows, note, moreLabel }) {
           Mostrar mais
         </CButton>
       )}
-    </details>
+    </ProgressiveDetails>
   )
 }
 
@@ -677,31 +681,30 @@ const DraftPanel = ({
           )}
 
           {prioritySummary?.proposal && (
-            <details className="context-details mb-3">
-              <summary>Análise das prioridades</summary>
-            <div className="table-responsive mb-3" data-testid="priority-summary">
-              <table className="table table-sm align-middle" aria-label="Resumo das prioridades do horário">
-                <thead>
-                  <tr>
-                    <th scope="col">Critério</th>
-                    {prioritySummary.published && <th scope="col">Horário publicado</th>}
-                    <th scope="col">Proposta</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {PRIORITY_SUMMARY_ROWS.map(({ key, title }) => (
-                    <tr key={key}>
-                      <th scope="row">{title}</th>
-                      {prioritySummary.published && (
-                        <td>{formatPriorityMeasure(key, prioritySummary.published[key])}</td>
-                      )}
-                      <td>{formatPriorityMeasure(key, prioritySummary.proposal[key])}</td>
+            <ProgressiveDetails className="context-details mb-3" summary="Análise das prioridades">
+              <div className="table-responsive mb-3" data-testid="priority-summary">
+                <table className="table table-sm align-middle" aria-label="Resumo das prioridades do horário">
+                  <thead>
+                    <tr>
+                      <th scope="col">Critério</th>
+                      {prioritySummary.published && <th scope="col">Horário publicado</th>}
+                      <th scope="col">Proposta</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            </details>
+                  </thead>
+                  <tbody>
+                    {PRIORITY_SUMMARY_ROWS.map(({ key, title }) => (
+                      <tr key={key}>
+                        <th scope="row">{title}</th>
+                        {prioritySummary.published && (
+                          <td>{formatPriorityMeasure(key, prioritySummary.published[key])}</td>
+                        )}
+                        <td>{formatPriorityMeasure(key, prioritySummary.proposal[key])}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </ProgressiveDetails>
           )}
 
           {metrics.priorities_followed === false && (

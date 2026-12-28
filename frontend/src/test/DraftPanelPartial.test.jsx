@@ -574,13 +574,22 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     )
 
     const exceptions = screen.getByTestId('proposal-exceptions')
+    expect(exceptions).not.toHaveAttribute('open')
     expect(exceptions).toHaveTextContent('Exceções (3)')
+    expect(within(exceptions).queryAllByRole('listitem', { hidden: true })).toHaveLength(0)
+    expect(within(exceptions).queryByText(/10A · 15\/01\/2027/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Exceções' })).not.toBeInTheDocument()
+    fireEvent.click(within(exceptions).getByText('Exceções (3)'))
     expect(exceptions).toHaveTextContent('10A · 15/01/2027 · Dia curto: 2 horas')
     expect(exceptions).toHaveTextContent('Turma 8 · 18/01/2027 · Dia curto: 1 hora')
     expect(exceptions).toHaveTextContent('10A · 20/01/2027 · Furo aberto por uma troca de dia: 1 hora')
-    expect(screen.getByRole('region', { name: 'Exceções', hidden: true })).toHaveAttribute('tabindex', '0')
+    expect(screen.getByRole('region', { name: 'Exceções' })).toHaveAttribute('tabindex', '0')
     const rules = screen.getByTestId('proposal-rule-shortfalls')
+    expect(rules).not.toHaveAttribute('open')
     expect(rules).toHaveTextContent('Regras não cumpridas (1)')
+    expect(within(rules).queryAllByRole('listitem', { hidden: true })).toHaveLength(0)
+    expect(rules).not.toHaveTextContent('O horário é válido na mesma.')
+    fireEvent.click(within(rules).getByText('Regras não cumpridas (1)'))
     expect(rules).toHaveTextContent('A turma 10A tem aulas à sexta. Faltam 1 h 30 min.')
     expect(rules).toHaveTextContent('O horário é válido na mesma.')
   })
@@ -593,7 +602,9 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
       ],
     })
 
-    const rows = within(screen.getByTestId('proposal-rule-shortfalls')).getAllByRole('listitem', { hidden: true })
+    const rules = screen.getByTestId('proposal-rule-shortfalls')
+    fireEvent.click(within(rules).getByText('Regras não cumpridas (2)'))
+    const rows = within(rules).getAllByRole('listitem')
     expect(rows.map((row) => row.textContent)).toEqual([
       'Ana Silva tem exatamente 12 horas por semana. Falta 1 hora.',
       'Rui Costa tem no mínimo 3 horas por semana. Faltam 2 horas.',
@@ -612,7 +623,9 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
       { classes: [{ id: 7, name: '10.º A' }] },
     )
 
-    const rows = within(screen.getByTestId('proposal-exceptions')).getAllByRole('listitem', { hidden: true })
+    const exceptions = screen.getByTestId('proposal-exceptions')
+    fireEvent.click(within(exceptions).getByText('Exceções (3)'))
+    const rows = within(exceptions).getAllByRole('listitem')
     expect(rows.map((row) => row.textContent)).toEqual([
       '10.º A, 12 de março: 1 hora seguida de Torno, menos do que o mínimo do bloco',
       '10.º A, 15 de março: 2 horas seguidas, menos do que o mínimo do bloco',
@@ -733,8 +746,10 @@ describe('DraftPanel long lists (Phase: progressive disclosure)', () => {
 
     const exceptionsDetails = screen.getByTestId('proposal-exceptions')
     expect(exceptionsDetails).toHaveTextContent('Exceções (55)')
-    expect(within(exceptionsDetails).getAllByRole('listitem', { hidden: true })).toHaveLength(50)
+    expect(within(exceptionsDetails).queryAllByRole('listitem', { hidden: true })).toHaveLength(0)
+    expect(within(exceptionsDetails).queryByRole('region', { name: 'Exceções' })).not.toBeInTheDocument()
     fireEvent.click(within(exceptionsDetails).getByText('Exceções (55)'))
+    expect(within(exceptionsDetails).getAllByRole('listitem')).toHaveLength(50)
     const moreExceptions = within(exceptionsDetails).getByRole('button', { name: 'Mostrar mais exceções' })
     expect(moreExceptions).toHaveTextContent('Mostrar mais')
     fireEvent.click(moreExceptions)
@@ -743,8 +758,10 @@ describe('DraftPanel long lists (Phase: progressive disclosure)', () => {
 
     const rulesDetails = screen.getByTestId('proposal-rule-shortfalls')
     expect(rulesDetails).toHaveTextContent('Regras não cumpridas (55)')
-    expect(within(rulesDetails).getAllByRole('listitem', { hidden: true })).toHaveLength(50)
+    expect(within(rulesDetails).queryAllByRole('listitem', { hidden: true })).toHaveLength(0)
+    expect(within(rulesDetails).queryByText('Regra 1. Falta 1 hora.')).not.toBeInTheDocument()
     fireEvent.click(within(rulesDetails).getByText('Regras não cumpridas (55)'))
+    expect(within(rulesDetails).getAllByRole('listitem')).toHaveLength(50)
     const moreRules = within(rulesDetails).getByRole('button', { name: 'Mostrar mais regras não cumpridas' })
     expect(moreRules).toHaveTextContent('Mostrar mais')
     fireEvent.click(moreRules)
