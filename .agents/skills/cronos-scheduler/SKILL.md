@@ -25,9 +25,9 @@ Read the [Scheduler V1 Tech Spec](../../../documentation/03_scheduler_engine/SCH
 
 ## Minimal proof
 
-- Domain rules: `node scripts/test.mjs fast --scope backend -- -k "scheduler and (policy or validation or debt or progress)"`.
-- Solver changes: `node scripts/test.mjs fast --scope backend -- -k scheduler`. Real CP-SAT tests run for minutes.
-- Jobs, proposals, or API: `node scripts/test.mjs integration -- -k scheduler`. CI does not run `test_scheduler_v1_api.py` or `test_scheduler_v1_lifecycle.py`, so this local run is the only proof.
+- Domain rules: `node scripts/test.mjs fast --compact --scope backend -- -k "scheduler and (policy or validation or debt or progress)"`.
+- Solver changes: `node scripts/test.mjs fast --compact --scope backend -- -k scheduler`. Real CP-SAT tests run for minutes.
+- Jobs, proposals, or API: `node scripts/test.mjs integration --compact -- -k scheduler`. CI does not run `test_scheduler_v1_api.py` or `test_scheduler_v1_lifecycle.py`, so this local run is the only proof.
 
 ## Proof lessons
 

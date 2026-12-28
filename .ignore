@@ -1,0 +1,20 @@
+# Tool noise and large files that agents open only on purpose.
+.claude/worktrees/
+.test-artifacts/
+.pnpm-store/
+.ruff_cache/
+.pytest_cache/
+**/__pycache__/
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+frontend/.auth/
+agent-index.json
+.agents/skills/clerk-*/
+.agents/skills/design-taste-frontend/
+.agents/skills/grill-me/
+frontend/package-lock.json
+backend/requirements.txt
+backend/requirements-dev.txt
+backend/alembic/versions/0001_scheduler_v1_baseline.py

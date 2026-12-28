@@ -148,7 +148,7 @@ Os slices `[MOTOR]` correm com esforço High. Um agente novo por slice; cada PR 
 
 | PR | Merge sozinho porque | Prova local antes do PR | Cenário E2E |
 | :--- | :--- | :--- | :--- |
-| S1–S4 | Juntos porque a conversão sozinha muda o efeito no motor e parte os ecrãs que ainda gravam 1 e -1 (regra de junção do `cronos-planning`; F3 "numa só entrega"). F3-R33 prova o mesmo horário | `integration` completo + auditoria de migrações; `fast --scope backend -- -k scheduler`; `npm run verify:checks`; `e2e --project app -- -g "disponibilidade"` | `availability/marks.spec.js`: marcar Aulas, Dia completo, alternância e almoço, e importar CSV |
+| S1–S4 | Juntos porque a conversão sozinha muda o efeito no motor e parte os ecrãs que ainda gravam 1 e -1 (regra de junção do `cronos-specify`; F3 "numa só entrega"). F3-R33 prova o mesmo horário | `integration` completo + auditoria de migrações; `fast --scope backend -- -k scheduler`; `npm run verify:checks`; `e2e --project app -- -g "disponibilidade"` | `availability/marks.spec.js`: marcar Aulas, Dia completo, alternância e almoço, e importar CSV |
 | S5 | Escolas sem professores inativos geram igual; as outras deixam de ficar bloqueadas | `fast --scope backend -- -k scheduler`; `test_backend_foundation_contracts.py` | — |
 | S6 | Um edifício por escola com `building_id` preenchido; o motor ainda não lê | `integration` completo + auditoria de migrações | — |
 | S7, S8 | `building_id` nulo = legado; com um edifício o horário é igual (F3-R33) | `fast --scope backend -- -k scheduler` | — |

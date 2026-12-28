@@ -7,7 +7,7 @@ As decisões (D), os invariantes (I) e os cenários de risco (R) vivem no spec.
 
 ## Intended Reader
 
-Agentes que implementam com o skill `cronos-plan-execution`, e o responsável de produto.
+Agentes que implementam com o skill `cronos-implement`, e o responsável de produto.
 
 ## Prerequisites
 

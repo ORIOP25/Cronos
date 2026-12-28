@@ -374,7 +374,7 @@ Spec: [Alteração de grelha](CLASS_AVAILABILITY_TECH_SPEC.md#alteração-de-gre
 
 ### 3 PR 2 — Ecrãs
 
-Ramo: `feat/class-availability-ui`, a partir de `main` depois de 2.8. Carregue também `cronos-frontend-designer`.
+Ramo: `feat/class-availability-ui`, a partir de `main` depois de 2.8. Carregue também `cronos-frontend`.
 Spec: [Interface](CLASS_AVAILABILITY_TECH_SPEC.md#interface).
 
 #### 3.1 Hooks da disponibilidade da turma — P

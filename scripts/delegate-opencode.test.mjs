@@ -247,6 +247,7 @@ test('the leaf directive names the denied cmdlets, forbids installs and stops hu
   assert.match(LEAF_EXECUTOR_DIRECTIVE, /Get-Content/)
   assert.match(LEAF_EXECUTOR_DIRECTIVE, /npm install/)
   assert.match(LEAF_EXECUTOR_DIRECTIVE, /hangs/)
+  assert.match(LEAF_EXECUTOR_DIRECTIVE, /Pass --compact to every node scripts\/test\.mjs/)
 })
 
 test('buildExecutorPrompt prepends leaf-executor directive without dropping brief content', () => {

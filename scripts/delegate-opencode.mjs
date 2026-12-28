@@ -16,6 +16,7 @@ export const LEAF_EXECUTOR_DIRECTIVE = [
   'Read, list and search files with the read, glob and grep tools: Get-Content, Get-ChildItem, Select-String and Set-Content are denied.',
   'Never run npm install or npm ci; report a missing node_modules instead.',
   'Give each test command a 180-second limit. When a test hangs, do not run it again with a longer limit: look for an open transaction, lock, or child process in the test.',
+  'Pass --compact to every node scripts/test.mjs test command.',
 ].join(' ')
 
 const WORKER_PROFILE = join(ROOT, '.claude', 'agents', 'cronos-worker.md')
