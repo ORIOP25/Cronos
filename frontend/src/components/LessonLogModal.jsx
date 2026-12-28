@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Link } from 'react-router-dom'
 import {
@@ -16,11 +16,13 @@ import {
 import CIcon from '@coreui/icons-react'
 import { cilCheckCircle, cilXCircle, cilSave } from '@coreui/icons'
 import FeedbackBanner from './FeedbackBanner'
+import RemoveLessonConfirm from './schedules/RemoveLessonConfirm'
 import { useUpsertLessonLog } from '../features/operations/data'
-import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
+import { getApiErrorCode, getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatDateLong } from '../utils/formatUtils'
 import { getLessonLogStatus } from '../utils/presentation'
+import { lessonEditErrorMessage, lessonRemovedToast } from '../utils/lessonEditLabels'
 
 /**
  * LessonLogModal — lesson registration modal.
@@ -32,19 +34,33 @@ import { getLessonLogStatus } from '../utils/presentation'
  */
 const LessonLogModal = ({
   onClose, slot, isAdmin = false, readOnly = false, allowedActions, referenceDate,
-  lessonLogsEnabled = true, lessonApprovalEnabled = true,
+  lessonLogsEnabled = true, lessonApprovalEnabled = true, onMove, onRemove,
 }) => {
   const [summary, setSummary] = useState(() => slot.lesson_log_summary || '')
   const [notes, setNotes] = useState(() => slot.lesson_log_notes || '')
   const [errorMessage, setErrorMessage] = useState('')
   const [showOccurrenceConfirm, setShowOccurrenceConfirm] = useState(false)
+  const [showRemoveConfirm, setShowRemoveConfirm] = useState(false)
+  const [removePending, setRemovePending] = useState(false)
   const [defaultReferenceDate] = useState(() => Date.now())
+  const removeButtonRef = useRef(null)
+  const wasRemoveConfirmOpen = useRef(false)
 
   const titleId = useId()
   const upsertLogMutation = useUpsertLessonLog()
   const isSaving = upsertLogMutation.isPending
   const attemptScope = useAttemptScope()
   const isTutorial = Array.isArray(allowedActions)
+
+  useEffect(() => {
+    if (showRemoveConfirm) {
+      wasRemoveConfirmOpen.current = true
+      return
+    }
+    if (!wasRemoveConfirmOpen.current) return
+    wasRemoveConfirmOpen.current = false
+    removeButtonRef.current?.focus()
+  }, [showRemoveConfirm])
 
   const jointClasses = useMemo(() => {
     if (Array.isArray(slot?.class_infos) && slot.class_infos.length > 0) {
@@ -141,6 +157,41 @@ const LessonLogModal = ({
   const canReportCountedLesson = isCompleted && slot.counted_automatically === true && slot.can_create_occurrence === true
   const canReportAbsence = (isLessonLogOpen || canReportCountedLesson) && canCreateOccurrence && !isOperationalBlock
   const showLogForm = lessonLogsEnabled || Boolean(slot.lesson_log_summary || slot.lesson_log_notes)
+  const now = new Date(referenceDate || defaultReferenceDate)
+  const canEditPublishedLesson = isAdmin
+    && Boolean(slot.scheduler_lesson_id)
+    && slot.block_source !== 'operational'
+    && Boolean(slot.starts_at)
+    && new Date(slot.starts_at) > now
+    && currentStatus === 'PENDING'
+    && !slot.occurrence_id
+  const canMoveLesson = Boolean(onMove) && canEditPublishedLesson
+  const canRemoveLesson = Boolean(onRemove) && canEditPublishedLesson
+  const isBusy = isSaving || removePending
+  const jointNames = jointClasses.map((item) => item.name).filter(Boolean).join(', ')
+
+  const handleRemove = async () => {
+    if (!canRemoveLesson || removePending) return
+    setErrorMessage('')
+    setRemovePending(true)
+    try {
+      const result = await onRemove(slot)
+      toast.success(lessonRemovedToast(result?.notices))
+      setShowRemoveConfirm(false)
+      onClose()
+    } catch (err) {
+      setShowRemoveConfirm(false)
+      const message = lessonEditErrorMessage(err, 'Não foi possível remover a aula.', 'remove')
+      if (getApiErrorCode(err) === 'lesson_changed') {
+        toast.error(message)
+        onClose()
+      } else {
+        setErrorMessage(message)
+      }
+    } finally {
+      setRemovePending(false)
+    }
+  }
 
   const statusInfo = getLessonLogStatus(currentStatus)
 
@@ -148,15 +199,15 @@ const LessonLogModal = ({
     <CModal
       key={isSaving ? 'saving' : 'idle'}
       visible
-      onClose={() => { if (!isSaving) onClose() }}
+      onClose={() => { if (!isBusy) onClose() }}
       alignment="center"
       scrollable
-      backdrop={isSaving ? 'static' : true}
-      keyboard={!isSaving}
+      backdrop={isBusy ? 'static' : true}
+      keyboard={!isBusy}
       aria-labelledby={titleId}
       data-tutorial-target="lesson-log-modal"
     >
-      <CModalHeader closeButton={!isSaving}>
+      <CModalHeader closeButton={!isBusy}>
         <CModalTitle id={titleId}>
           Registo de Aula
           {!isPending && (
@@ -318,13 +369,13 @@ const LessonLogModal = ({
             tone="warning"
             action={(
               <div className="d-flex gap-2">
-                <CButton color="secondary" variant="outline" size="sm" onClick={() => setShowOccurrenceConfirm(false)} disabled={isSaving}>
+                <CButton color="secondary" variant="outline" size="sm" onClick={() => setShowOccurrenceConfirm(false)} disabled={isBusy}>
                   Cancelar
                 </CButton>
                 <CButton
                   color="danger" size="sm"
                   onClick={() => { setShowOccurrenceConfirm(false); void handleSubmit('OCCURRENCE') }}
-                  disabled={isSaving}
+                  disabled={isBusy}
                 >
                   {isSaving && <CSpinner size="sm" className="me-1" />}
                   Sim, criar ocorrência
@@ -338,11 +389,42 @@ const LessonLogModal = ({
         </div>
       )}
 
-      <CModalFooter>
-        <div className="d-flex gap-2">
-          <CButton color="secondary" variant="outline" onClick={onClose} disabled={isSaving}>
+      {showRemoveConfirm && canRemoveLesson && (
+        <RemoveLessonConfirm
+          className="mx-3 mb-0"
+          jointNames={isJointLesson ? jointNames : ''}
+          pending={removePending}
+          onCancel={() => setShowRemoveConfirm(false)}
+          onConfirm={() => { void handleRemove() }}
+        />
+      )}
+
+      <CModalFooter className="lesson-log-modal__footer">
+        <div className="d-flex gap-2 flex-wrap">
+          <CButton color="secondary" variant="outline" onClick={onClose} disabled={isBusy}>
             Cancelar
           </CButton>
+          {canMoveLesson && (
+            <CButton
+              color="secondary"
+              variant="outline"
+              onClick={() => { onClose(); onMove(slot) }}
+              disabled={isBusy}
+            >
+              Mover aula
+            </CButton>
+          )}
+          {canRemoveLesson && !showRemoveConfirm && (
+            <CButton
+              ref={removeButtonRef}
+              color="danger"
+              variant="outline"
+              onClick={() => { setErrorMessage(''); setShowRemoveConfirm(true) }}
+              disabled={isBusy}
+            >
+              Remover aula
+            </CButton>
+          )}
         </div>
 
         <div className="d-flex gap-2">
@@ -353,7 +435,7 @@ const LessonLogModal = ({
               color="danger"
               variant="outline"
               onClick={() => setShowOccurrenceConfirm(true)}
-              disabled={isOperationalBlock || isSaving}
+              disabled={isOperationalBlock || isBusy}
               title="Criar ocorrência para este bloco"
             >
               <CIcon icon={cilXCircle} className="me-1" />
@@ -365,7 +447,7 @@ const LessonLogModal = ({
             <CButton
               color="primary"
               onClick={() => handleSubmit('COMPLETED')}
-              disabled={isFuture || isSaving}
+              disabled={isFuture || isBusy}
               title="Marcar aula como dada"
             >
               <CIcon icon={cilCheckCircle} className="me-1" />
@@ -377,7 +459,7 @@ const LessonLogModal = ({
             <CButton
               color="primary"
               onClick={() => handleSubmit('COMPLETED')}
-              disabled={isSaving}
+              disabled={isBusy}
               title="Guardar alterações ao sumário e notas"
             >
               <CIcon icon={cilSave} className="me-1" />

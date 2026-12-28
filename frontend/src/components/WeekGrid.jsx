@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import StatePanel from './StatePanel'
 import { DAY_LABELS } from '../constants'
-import { addDays, formatDate, formatDateShort, normalizeTimeLabel } from '../utils/formatUtils'
+import { addDays, formatDate, formatDateShort, formatWeekday, normalizeTimeLabel } from '../utils/formatUtils'
 import { getSubjectColor } from '../utils/subjectColors'
 import { buildWeekGridModel } from '../utils/weekGridModel'
 import { getLessonLogStatus } from '../utils/presentation'
@@ -70,6 +70,16 @@ function RoleEntries({ entries }) {
 // Some students of several classes: no module, no sumário, no absence report.
 const GROUP_LESSON_LABEL = 'Aula de grupo'
 const isGroupLesson = (slot) => slot?.block_source === 'group'
+
+const dayNumber = (dateStr) => (typeof dateStr === 'string' ? dateStr.slice(8, 10) : '')
+
+const createAriaLabel = (date, time) => `Criar aula, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
+
+function isFutureHour(date, time) {
+  if (!date || !time) return false
+  const start = new Date(`${date}T${time}:00`)
+  return !Number.isNaN(start.getTime()) && start > new Date()
+}
 
 // ---------------------------------------------------------------------------
 // Pure helpers — outside component (SonarQube S7721)
@@ -251,9 +261,36 @@ function getCellVisuals(slot) {
 // ---------------------------------------------------------------------------
 // SlotCell — individual table cell
 // ---------------------------------------------------------------------------
-const SlotCell = ({ slotEntries, roleEntries = [], isOperationalEnabled, onOpenOperationalAction, perspective, showBuilding = false }) => {
+const SlotCell = ({
+  slotEntries,
+  roleEntries = [],
+  isOperationalEnabled,
+  onOpenOperationalAction,
+  perspective,
+  showBuilding = false,
+  createSlot = null,
+  onCreateLesson,
+}) => {
   const hasLessons = Array.isArray(slotEntries) && slotEntries.length > 0
   if (!hasLessons && roleEntries.length === 0) {
+    if (createSlot) {
+      return (
+        <td className="week-grid__cell week-grid__empty week-grid__cell--create">
+          <button
+            type="button"
+            className="week-grid__create"
+            aria-label={createAriaLabel(createSlot.date, createSlot.startTime)}
+            onClick={() => onCreateLesson?.({
+              date: createSlot.date,
+              startTime: createSlot.startTime,
+              endTime: createSlot.endTime,
+            })}
+          >
+            Criar aula
+          </button>
+        </td>
+      )
+    }
     return (
       <td className="week-grid__cell week-grid__empty">
         <span>—</span>
@@ -457,12 +494,14 @@ const WeekGrid = ({
   roleEntries = [],
   rolesLoading = false,
   rolesError = false,
+  onCreateLesson,
 }) => {
   const {
     slotMap,
     uniqueTimes,
     activeDays,
     endTimeMap,
+    endTimeByDay,
     dayDateMap,
     versionByDay = {},
     rowEndTime = null,
@@ -470,6 +509,20 @@ const WeekGrid = ({
     () => buildWeekGridModel(slots, baseTimeslots, weekStart, dayGrids, roleEntries),
     [slots, baseTimeslots, weekStart, dayGrids, roleEntries],
   )
+  const dayEndTimes = useMemo(() => {
+    if (Array.isArray(dayGrids) && dayGrids.length > 0) return endTimeByDay ?? {}
+    const map = {}
+    baseTimeslots.forEach((timeslot) => {
+      if (timeslot?.day_of_week == null) return
+      const day = Number(timeslot.day_of_week)
+      const start = normalizeTimeLabel(timeslot.start_time)
+      const end = normalizeTimeLabel(timeslot.end_time)
+      if (!Number.isInteger(day) || !start || !end) return
+      map[day] ??= {}
+      map[day][start] ??= end
+    })
+    return map
+  }, [dayGrids, endTimeByDay, baseTimeslots])
   const roleMap = useMemo(() => {
     const map = {}
     roleEntries.forEach((entry) => {
@@ -494,7 +547,11 @@ const WeekGrid = ({
     return <StatePanel state="loading" title="A carregar o horário" />
   }
 
-  if (!slots.length && !roleEntries.length) {
+  // An empty week ahead still offers its hours to new lessons.
+  const canCreateInWeek = Boolean(onCreateLesson) && activeDays.some((day) => (
+    uniqueTimes.some((time) => isFutureHour(dayDateMap[day], time))
+  ))
+  if (!slots.length && !roleEntries.length && !canCreateInWeek) {
     if (rolesLoading) {
       return <StatePanel state="loading" title="A carregar os cargos e reuniões" description="Estamos a confirmar os cargos e reuniões desta semana." />
     }
@@ -540,6 +597,8 @@ const WeekGrid = ({
                 version?.effectiveDate
                 && dayIndex > 0
                 && version.versionId !== previousVersionId
+                // Another building on this day is not a new grid.
+                && version.effectiveDate > dayDateMap[activeDays[dayIndex - 1]]
               )
               const versionLabel = version?.effectiveDate
                 ? `Nova grelha em vigor a partir de ${formatDate(version.effectiveDate)}`
@@ -592,17 +651,32 @@ const WeekGrid = ({
                   <span className="week-grid__time-start">{time}</span>
                   <span className="week-grid__time-end">{rowEnd ?? ''}</span>
                 </td>
-                {activeDays.map(dayIdx => (
-                  <SlotCell
-                    key={`${dayIdx}:${time}`}
-                    slotEntries={slotMap[`${dayIdx}:${time}`] ?? []}
-                    roleEntries={roleMap[`${dayIdx}:${time}`] ?? []}
-                    isOperationalEnabled={isOperationalEnabled}
-                    onOpenOperationalAction={onOpenOperationalAction}
-                    perspective={perspective}
-                    showBuilding={showBuilding}
-                  />
-                ))}
+                {activeDays.map(dayIdx => {
+                  const slotEntries = slotMap[`${dayIdx}:${time}`] ?? []
+                  const date = dayDateMap[dayIdx] ?? ''
+                  const endTime = dayEndTimes[dayIdx]?.[time]
+                  const canCreate = Boolean(
+                    onCreateLesson
+                    && slotEntries.length === 0
+                    && date
+                    && endTime
+                    && !internshipSet.has(date)
+                    && isFutureHour(date, time)
+                  )
+                  return (
+                    <SlotCell
+                      key={`${dayIdx}:${time}`}
+                      slotEntries={slotEntries}
+                      roleEntries={roleMap[`${dayIdx}:${time}`] ?? []}
+                      isOperationalEnabled={isOperationalEnabled}
+                      onOpenOperationalAction={onOpenOperationalAction}
+                      perspective={perspective}
+                      showBuilding={showBuilding}
+                      createSlot={canCreate ? { date, startTime: time, endTime } : null}
+                      onCreateLesson={onCreateLesson}
+                    />
+                  )
+                })}
               </tr>
             )
           })}

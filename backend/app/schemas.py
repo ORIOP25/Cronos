@@ -2942,6 +2942,7 @@ class WeekSlotRead(BaseModel):
     slices: list[WeekSliceRead] = Field(default_factory=list)
     # Scheduler v1: estado da substituição planeada e guarda temporal
     substitute_execution_status: str | None = None
+    starts_at: datetime | None = None
     ends_at: datetime | None = None
     can_complete: bool = False
     blocked_reason: str | None = None

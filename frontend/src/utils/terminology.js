@@ -91,4 +91,5 @@ export const SCHEDULE_RULE_CAUSE_LABELS = {
   SCHOOL_RULE: 'Regra da escola',
   ROOM_RULE: 'Regra de sala',
   ROOM_TOO_SMALL: 'Sala pequena',
+  REMOVED_BY_HAND: 'Aula removida à mão',
 }

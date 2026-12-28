@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app import models, schemas
 from app.config import settings
 from app.core.exceptions import AppError
+from app.scheduler.infrastructure import operations
 from app.services import (
     grid_change_service,
     grid_version_service,
@@ -249,6 +250,30 @@ async def test_grid_endpoints_default_to_the_first_building_and_keep_buildings_s
         )
     ).json()
     assert [row["start_time"][:5] for row in polo_range["days"][1]["blocks"]] == ["14:00"]
+    organization_id = polo.json()["organization_id"]
+    course = models.Course(name="Curso", abbreviation="C", organization_id=organization_id)
+    db_session.add(course)
+    await db_session.flush()
+    class_ = models.Class(
+        name="A",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=course.id,
+        building_id=polo_id,
+        organization_id=organization_id,
+    )
+    db_session.add(class_)
+    await db_session.commit()
+    class_range = (
+        await async_client.get(
+            f"{API}/timeslots/range",
+            params={"from_date": "2026-09-21", "to_date": "2026-09-27", "class_id": class_.id},
+            headers=clerk_admin_headers,
+        )
+    ).json()
+    assert class_range == polo_range
 
     default_config = (
         await async_client.get(f"{API}/school/grid-configuration/", headers=clerk_admin_headers)
@@ -1307,3 +1332,81 @@ async def test_create_timeslot_reads_sibling_marks_from_the_active_version_of_it
         (created.id, 1): 2
     }
     assert await _teacher_marks(db_session, org_id, sede_only.id, {created.id}) == {}
+
+
+async def test_the_week_of_a_class_uses_the_grid_of_its_building_each_day(db_session):
+    """A class of the second building that spends Wednesday in the first one (F5-D09)."""
+    key = "class-week"
+    seed, _version = await _grid_school(db_session, key=key)
+    organization_id = seed.organization.id
+    own = await _add_building(db_session, organization_id, name="Polo", code="P")
+    first = await grid_version_service.read_building(db_session, organization_id, None)
+    await settings_service.save_and_regenerate_grid(
+        db_session,
+        organization_id,
+        _command(_bulk(start_time="14:00", end_time="14:50", days_of_week=[0, 1, 2])),
+        building_id=own.id,
+    )
+    seed.class_.building_id = own.id
+    db_session.add(
+        models.ClassBuildingDay(
+            organization_id=organization_id,
+            class_id=seed.class_.id,
+            building_id=first.id,
+            weekday=0,
+        )
+    )
+    await db_session.flush()
+
+    week = await operations.class_week_grid_versions(
+        db_session, organization_id, seed.class_.id, date(2026, 9, 21), date(2026, 9, 27)
+    )
+
+    starts = [[block["start_time"].hour for block in day["blocks"]] for day in week["days"]]
+    assert starts[:3] == [[9, 10], [14], [14]]
+    assert not any(starts[3:])
+    assert week["transition_date"] is None
+
+
+async def test_a_new_grid_counts_only_where_the_class_is_from_that_day(db_session):
+    """On Thursday the first building gets a new grid. A class may be there on Monday only."""
+    seed, _version = await _grid_school(db_session, key="class-transition")
+    organization_id = seed.organization.id
+    own = await _add_building(db_session, organization_id, name="Polo", code="P")
+    first = await grid_version_service.read_building(db_session, organization_id, None)
+    seed.class_.building_id = own.id
+    future = models.GridVersion(
+        organization_id=organization_id,
+        building_id=first.id,
+        effective_date=date(2026, 9, 24),
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add(future)
+    await db_session.flush()
+    db_session.add(
+        models.Timeslot(
+            organization_id=organization_id,
+            grid_version_id=future.id,
+            day_of_week=3,
+            start_time=time(8, 0),
+            end_time=time(8, 50),
+        )
+    )
+
+    async def transition_with_a_day_in_the_first_building(weekday: int) -> date | None:
+        db_session.add(
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=seed.class_.id,
+                building_id=first.id,
+                weekday=weekday,
+            )
+        )
+        await db_session.flush()
+        week = await operations.class_week_grid_versions(
+            db_session, organization_id, seed.class_.id, date(2026, 9, 21), date(2026, 9, 27)
+        )
+        return week["transition_date"]
+
+    assert await transition_with_a_day_in_the_first_building(0) is None
+    assert await transition_with_a_day_in_the_first_building(4) == date(2026, 9, 24)

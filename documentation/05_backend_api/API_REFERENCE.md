@@ -106,7 +106,7 @@ Stable route families keep frontend features and provider webhooks independent f
 | `GET` / `POST` | `/api/v1/room-types/` | Admin; `POST` returns `201` |
 | `PATCH` / `DELETE` | `/api/v1/room-types/{room_type_id}` | Admin |
 | `GET` | `/api/v1/timeslots/` | Active |
-| `GET` | `/api/v1/timeslots/range` | Active |
+| `GET` | `/api/v1/timeslots/range` | Active; `class_id` gives each day the grid of the building where the class is |
 
 Each subject in `GET /api/v1/classes/{class_id}/subjects` carries `modules`, ordered by `order`, with `selected` per module. `POST` selects every module of the subject (D03). `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` accepts `module_ids`: an empty list is valid, repeated IDs or a module of another subject return `400 bad_request`, and a module of another organization returns `404 resource_not_found`. The write stores the selection on `class_subject_module` and records a scheduler change. `GET /api/v1/classes/{class_id}` and `PATCH /api/v1/classes/{class_id}/progress` count only the selected modules.
 

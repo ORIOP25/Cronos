@@ -539,6 +539,15 @@ describe('WeekGrid (W07.3 grid versions)', () => {
     expect(screen.getAllByText('Nova grelha')).toHaveLength(1)
   })
 
+  it('does not call the grid of another building a new grid', () => {
+    const otherBuilding = dayGrids.map((day) => (
+      day.version_id === 2 ? { ...day, effective_date: '2026-09-01' } : day
+    ))
+    render(<WeekGrid slots={[mondaySlot, wednesdaySlot]} isLoading={false} weekStart="2026-09-21" dayGrids={otherBuilding} />)
+
+    expect(screen.queryByText('Nova grelha')).not.toBeInTheDocument()
+  })
+
   it('keeps the previous rendering when dayGrids is absent', () => {
     const { container } = render(
       <WeekGrid
@@ -836,5 +845,184 @@ describe('WeekGrid clean copy and labels (S4)', () => {
     const cell = screen.getByRole('gridcell', { name: /Programação/ })
     expect(cell).toHaveAttribute('title', expect.stringContaining('Módulo: M1 (25h)'))
     expect(cell.getAttribute('title')).not.toContain('Modulo:')
+  })
+})
+
+describe('WeekGrid create lesson on an empty hour', () => {
+  const mondaySlot = {
+    ...baseSlot,
+    date: '2099-01-05',
+    timeslot: { id: 1, day_of_week: 0, start_time: '09:00', end_time: '10:00' },
+  }
+  const futureGrids = [
+    {
+      date: '2099-01-05',
+      version_id: 1,
+      effective_date: '2099-01-01',
+      blocks: [
+        { id: 1, day_of_week: 0, start_time: '09:00:00', end_time: '10:00:00' },
+        { id: 2, day_of_week: 0, start_time: '11:00:00', end_time: '12:00:00' },
+      ],
+    },
+    {
+      date: '2099-01-06',
+      version_id: 1,
+      effective_date: '2099-01-01',
+      blocks: [{ id: 3, day_of_week: 1, start_time: '09:00:00', end_time: '10:00:00' }],
+    },
+  ]
+
+  it('shows Criar aula only in a future hour that exists in the grid of that day', () => {
+    const onCreateLesson = vi.fn()
+    render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={onCreateLesson}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Criar aula, segunda 05, 09:00' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Criar aula, terça 06, 11:00' })).not.toBeInTheDocument()
+    expect(screen.getByText('—')).toBeInTheDocument()
+
+    const tuesday = screen.getByRole('button', { name: 'Criar aula, terça 06, 09:00' })
+    expect(tuesday).toHaveTextContent('Criar aula')
+    expect(tuesday).toHaveClass('week-grid__create')
+    fireEvent.click(tuesday)
+    expect(onCreateLesson).toHaveBeenCalledWith({
+      date: '2099-01-06',
+      startTime: '09:00',
+      endTime: '10:00',
+    })
+
+    const mondayLate = screen.getByRole('button', { name: 'Criar aula, segunda 05, 11:00' })
+    fireEvent.click(mondayLate)
+    expect(onCreateLesson).toHaveBeenLastCalledWith({
+      date: '2099-01-05',
+      startTime: '11:00',
+      endTime: '12:00',
+    })
+  })
+
+  it('uses the day timeslots when there are no day grids', () => {
+    const onCreateLesson = vi.fn()
+    render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        baseTimeslots={[
+          mondaySlot.timeslot,
+          { id: 2, day_of_week: 1, start_time: '10:00:00', end_time: '11:00:00' },
+        ]}
+        weekStart="2099-01-05"
+        onCreateLesson={onCreateLesson}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula, terça 06, 10:00' }))
+    expect(onCreateLesson).toHaveBeenCalledWith({
+      date: '2099-01-06',
+      startTime: '10:00',
+      endTime: '11:00',
+    })
+  })
+
+  it('offers the hours of a week ahead that has no lesson yet', () => {
+    const { rerender } = render(
+      <WeekGrid slots={[]} isLoading={false} weekStart="2099-01-05" dayGrids={futureGrids} onCreateLesson={vi.fn()} />,
+    )
+    expect(screen.getAllByRole('button', { name: /^Criar aula, / })).toHaveLength(3)
+
+    const past = futureGrids.map((day) => ({ ...day, date: day.date.replace('2099', '2020') }))
+    rerender(
+      <WeekGrid slots={[]} isLoading={false} weekStart="2020-01-05" dayGrids={past} onCreateLesson={vi.fn()} />,
+    )
+    expect(screen.getByText('Sem aulas nesta seleção')).toBeInTheDocument()
+  })
+
+  it('goes back to the plain dash without the prop and stays out of the past', () => {
+    const { rerender } = render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Criar aula/ })).not.toBeInTheDocument()
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+
+    const pastSlot = { ...mondaySlot, date: '2020-01-06' }
+    rerender(
+      <WeekGrid
+        slots={[pastSlot]}
+        isLoading={false}
+        weekStart="2020-01-06"
+        dayGrids={[
+          {
+            date: '2020-01-06',
+            version_id: 1,
+            effective_date: '2020-01-01',
+            blocks: [{ id: 1, day_of_week: 0, start_time: '09:00:00', end_time: '10:00:00' }],
+          },
+          {
+            date: '2020-01-07',
+            version_id: 1,
+            effective_date: '2020-01-01',
+            blocks: [{ id: 2, day_of_week: 1, start_time: '09:00:00', end_time: '10:00:00' }],
+          },
+        ]}
+        onCreateLesson={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Criar aula/ })).not.toBeInTheDocument()
+  })
+
+  it('offers no Criar aula on an internship day', () => {
+    render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        internshipDays={['2099-01-06']}
+        onCreateLesson={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: /Criar aula, terça 06/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Criar aula, segunda 05, 11:00' })).toBeInTheDocument()
+  })
+
+  it('offers no Criar aula in a cell with a group lesson', () => {
+    const groupSlot = {
+      ...baseSlot,
+      scheduler_lesson_id: null,
+      operational_block_id: 3,
+      block_source: 'group',
+      date: '2099-01-06',
+      timeslot: { id: 4, day_of_week: 1, start_time: '09:00', end_time: '10:00' },
+      subject: null,
+      class_info: null,
+      class_infos: [{ id: 11, name: '10TGPSI' }, { id: 12, name: '10MKT' }],
+      student_group: { id: 3, name: 'Grupo 1' },
+      module: null,
+      can_create_occurrence: false,
+    }
+    render(
+      <WeekGrid
+        slots={[mondaySlot, groupSlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Grupo 1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Criar aula, terça 06/ })).not.toBeInTheDocument()
   })
 })

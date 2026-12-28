@@ -312,6 +312,7 @@ async def test_the_week_map_exposes_multiple_slices_and_conserved_minutes(db_ses
     slot = next(row for row in slots if row["scheduler_lesson_id"] == target.id)
     local_start = target.starts_at.astimezone(ZoneInfo(seed.year.timezone))
     assert slot["credit_minutes"] == target.credit_minutes
+    assert slot["starts_at"] == target.starts_at
     assert sum(parcel["minutes"] for parcel in slot["slices"]) == target.credit_minutes
     assert slot["timeslot"]["start_time"] == local_start.strftime("%H:%M")
     assert slot["subject"]["id"] == seed.subject.id

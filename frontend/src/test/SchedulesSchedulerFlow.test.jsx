@@ -65,6 +65,13 @@ vi.mock('../features/scheduling/data', () => ({
     mocks.weekRequest(...args)
     return { data: mocks.weekLessons, isFetching: false, isError: false, refetch: mocks.weekRefetch }
   },
+  useLessonPlaces: () => ({ data: null, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useMoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRemoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useUndoLessonEdit: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useLessonEdits: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useClassOffers: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
 }))
 
 vi.mock('../features/members/data', () => ({
@@ -90,7 +97,7 @@ vi.mock('../features/catalog/data', () => ({
   useClasses: () => ({ data: mocks.classes }),
   useClassDetails: () => ({ data: null }),
   useTimeslots: () => ({ data: [] }),
-  useWeekGridVersions: () => ({ data: null }),
+  useWeekGridVersions: () => ({ data: { days: [], transition_date: null } }),
 }))
 
 vi.mock('../components/schedules/DraftPanel', async (importOriginal) => {
@@ -287,11 +294,13 @@ describe('Schedules scheduler flow', () => {
 
     renderClassGrid()
     expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: true, perspective: 'class' })
+    expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toBeTypeOf('function')
     expect(mocks.gridProps.mock.lastCall[0].onOpenOperationalAction).toEqual(expect.any(Function))
 
     fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
 
     expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: false })
+    expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toBeUndefined()
     expect(mocks.gridProps.mock.lastCall[0].onOpenOperationalAction).toBeUndefined()
   })
 

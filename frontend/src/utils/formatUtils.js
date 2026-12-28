@@ -1,3 +1,5 @@
+import { DAY_LABELS } from '../constants'
+
 /**
  * Utilitários centralizados de formatação para o Cronos.
  * Todas as datas e números devem passar por estas funções para garantir consistência.
@@ -79,6 +81,20 @@ export function formatDateShort(dateStr) {
     day: '2-digit',
     month: 'short',
   })
+}
+
+/** "terça-feira" of an ISO date, or an empty text. */
+export function formatWeekday(dateStr) {
+  const date = new Date(`${dateStr}T12:00:00`)
+  if (!dateStr || Number.isNaN(date.getTime())) return ''
+  return DAY_LABELS[(date.getDay() + 6) % 7].toLowerCase()
+}
+
+/** "12 de janeiro" of an ISO date, or an empty text. */
+export function formatDayMonth(dateStr) {
+  const date = new Date(`${dateStr}T12:00:00`)
+  if (!dateStr || Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('pt-PT', { day: 'numeric', month: 'long' })
 }
 
 /**
