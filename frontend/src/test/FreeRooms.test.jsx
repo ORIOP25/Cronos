@@ -135,7 +135,7 @@ describe('FreeRooms', () => {
     expect(daySelect).toHaveValue(TODAY)
 
     expect(screen.queryByRole('combobox', { name: 'Edifício' })).not.toBeInTheDocument()
-    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+    expect(screen.getByRole('heading', { level: 3, name: 'Edifício Norte' })).toBeInTheDocument()
 
     expect(fetchMock.mock.calls[0][0]).toContain(`/public/free-rooms/${TOKEN}`)
     expect(fetchMock.mock.calls[0][0]).not.toContain('day=')
@@ -166,7 +166,7 @@ describe('FreeRooms', () => {
     expect(within(computersRow).getByText('30 lugares, 15 computadores')).toBeInTheDocument()
   })
 
-  it('shows the building select and a heading for each building only with two buildings', async () => {
+  it('shows the building select only with two buildings and a heading for each building', async () => {
     mockApi(() => jsonResponse(200, answer({ buildings: [NORTH, SOUTH] })))
     renderPage()
     await screen.findByRole('heading', { level: 1, name: SCHOOL })
@@ -212,12 +212,27 @@ describe('FreeRooms', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Dia' }), { target: { value: TOMORROW } })
 
     expect(await screen.findByRole('heading', { name: 'Nenhuma sala livre neste edifício neste dia.' })).toBeInTheDocument()
-    expect(screen.getByTestId('location')).toHaveTextContent(`?dia=${TOMORROW}`)
+    expect(new URLSearchParams(screen.getByTestId('location').textContent).get('dia')).toBe(TOMORROW)
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/public/free-rooms/${TOKEN}?day=${TOMORROW}`))
     const buildingSelect = screen.getByRole('combobox', { name: 'Edifício' })
     expect(buildingSelect).toHaveValue('Edifício Sul')
     expect(within(buildingSelect).getByRole('option', { name: 'Edifício Sul' })).toBeInTheDocument()
     expect(screen.queryByText('Sala 12')).not.toBeInTheDocument()
+  })
+
+  it('keeps the building in the URL, so a reload or a shared address shows the same rooms', async () => {
+    mockApi(() => jsonResponse(200, answer({ buildings: [NORTH, SOUTH] })))
+    renderPage(`/salas-livres/${TOKEN}?edificio=Edif%C3%ADcio+Sul`)
+
+    const buildingSelect = await screen.findByRole('combobox', { name: 'Edifício' })
+    expect(buildingSelect).toHaveValue('Edifício Sul')
+    expect(screen.queryByText('Sala 12')).not.toBeInTheDocument()
+
+    fireEvent.change(buildingSelect, { target: { value: 'Edifício Norte' } })
+    expect(new URLSearchParams(screen.getByTestId('location').textContent).get('edificio')).toBe('Edifício Norte')
+
+    fireEvent.change(buildingSelect, { target: { value: '' } })
+    expect(screen.getByTestId('location').textContent).toBe('')
   })
 
   it('reads the day from the URL and sends it in the request', async () => {

@@ -58,6 +58,16 @@ def test_free_intervals_drop_blocks_with_a_partial_overlap():
     ]
 
 
+def test_free_intervals_do_not_join_over_a_lesson_in_the_break():
+    """A room that changed building keeps lessons at hours that its grid does not have."""
+    lesson = (time(11), time(12))
+
+    assert free_intervals(_blocks((9, 10), (10, 11), (12, 13)), [lesson]) == [
+        (time(9), time(11)),
+        (time(12), time(13)),
+    ]
+
+
 def test_free_intervals_do_not_treat_touching_ends_as_an_overlap():
     assert free_intervals(_blocks((9, 10), (10, 11)), [(time(9), time(10))]) == [
         (time(10), time(11))

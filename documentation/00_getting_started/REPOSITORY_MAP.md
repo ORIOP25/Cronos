@@ -267,11 +267,12 @@ Invariants: the link is off by default; the token is secret and unique per schoo
 
 | Layer | Location |
 | :--- | :--- |
+| Pages | `pages/FreeRooms.jsx` (`/salas-livres/:token`); hook in `features/freeRooms/data.js` |
 | Switch | `features/schoolConfig/PublicLinkSection.jsx`, `PublicTimetableSection.jsx`, `FreeRoomsSection.jsx` (`/config`); hooks in `features/schoolConfig/data.js` |
 | Endpoints | `api/v1/endpoints/free_rooms.py` (`/public/free-rooms/{token}`); `org_settings.py` (`/school/settings/free-rooms`) |
 | Services | `services/free_rooms_service.py`, `settings_service.py`; pure rules `scheduler/domain/free_rooms.py` |
 | Persistence | `organization_settings.free_rooms_enabled` and `free_rooms_token`; `app_security.resolve_free_rooms_organization` |
-| Tests | `unit/test_free_rooms.py`; `integration/committed/test_free_rooms_api.py`; `contracts/test_rls_database_policies.py`; `frontend/src/test/SchoolConfigFreeRooms.test.jsx` |
+| Tests | `unit/test_free_rooms.py`; `integration/committed/test_free_rooms_api.py`; `contracts/test_rls_database_policies.py`; `frontend/src/test/FreeRooms.test.jsx`, `SchoolConfigFreeRooms.test.jsx`; `frontend/e2e/public-timetable/free-rooms.spec.js` |
 
 Invariants: the link is separate from the public class timetable and off by default; the answer carries no internal identifier and no teacher, class, subject, or group name.
 

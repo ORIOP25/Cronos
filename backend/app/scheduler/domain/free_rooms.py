@@ -20,20 +20,22 @@ def free_intervals(blocks: Iterable[Interval], busy: Iterable[Interval]) -> list
 
     A block is free when no busy interval overlaps it. Consecutive free blocks
     of the grid join from the start of the first to the end of the last, even
-    across a break in the grid.
+    across a break in the grid, unless something occupies the room in that break.
     """
-    ordered = sorted(blocks)
     spans = tuple(busy)
+
+    def is_free(interval: Interval) -> bool:
+        return not any(_overlaps(interval, span) for span in spans)
+
     free: list[Interval] = []
-    previous: int | None = None
-    for index, block in enumerate(ordered):
-        if any(_overlaps(block, span) for span in spans):
+    for block in sorted(blocks):
+        if not is_free(block):
             continue
-        if free and previous == index - 1:
-            free[-1] = (free[-1][0], block[1])
+        joined = (free[-1][0], block[1]) if free else block
+        if free and is_free(joined):
+            free[-1] = joined
         else:
             free.append(block)
-        previous = index
     return free
 
 

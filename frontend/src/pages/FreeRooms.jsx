@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import StatePanel from '../components/StatePanel'
 import { isDayOutside, useFreeRooms } from '../features/freeRooms/data'
@@ -71,10 +71,10 @@ function RoomRow({ room }) {
   )
 }
 
-function BuildingRooms({ building, showHeading }) {
+function BuildingRooms({ building }) {
   return (
     <section className="free-rooms__building">
-      {showHeading && <h3 className="free-rooms__building-name">{building.name}</h3>}
+      <h3 className="free-rooms__building-name">{building.name}</h3>
       <ul className="free-rooms__rooms">
         {building.rooms.map((room) => <RoomRow key={room.name} room={room} />)}
       </ul>
@@ -131,7 +131,7 @@ function FreeRoomsFilters({
 export default function FreeRooms() {
   const { token } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [selectedBuilding, setSelectedBuilding] = useState('')
+  const selectedBuilding = searchParams.get('edificio') ?? ''
   const rawDay = searchParams.get('dia')
   const urlDay = isIsoDay(rawDay) ? rawDay : null
   const query = useFreeRooms(token, urlDay)
@@ -139,33 +139,19 @@ export default function FreeRooms() {
   const unavailable = isUnavailableLink(query.error)
   const dayOutside = isDayOutside(query.error)
 
-  useEffect(() => {
-    if (rawDay && !urlDay) {
-      setSearchParams((current) => {
-        const next = new URLSearchParams(current)
-        next.delete('dia')
-        return next
-      }, { replace: true })
-    }
-  }, [rawDay, urlDay, setSearchParams])
-
-  useEffect(() => {
-    if (urlDay && dayOutside) {
-      setSearchParams((current) => {
-        const next = new URLSearchParams(current)
-        next.delete('dia')
-        return next
-      }, { replace: true })
-    }
-  }, [urlDay, dayOutside, setSearchParams])
-
-  const chooseDay = (nextDay) => {
+  const choose = useCallback((name, value) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
-      next.set('dia', nextDay)
+      if (value) next.set(name, value)
+      else next.delete(name)
       return next
     }, { replace: true })
-  }
+  }, [setSearchParams])
+
+  const wrongDay = Boolean(rawDay) && (!urlDay || dayOutside)
+  useEffect(() => {
+    if (wrongDay) choose('dia', '')
+  }, [wrongDay, choose])
 
   const frame = unavailable || (query.error && !dayOutside) ? null : answer
   const buildingNames = frame ? frame.buildings.map((building) => building.name) : []
@@ -212,9 +198,8 @@ export default function FreeRooms() {
         />
       )
     } else {
-      const showHeadings = answer.buildings.length > 1
       content = displayed.map((building) => (
-        <BuildingRooms key={building.name} building={building} showHeading={showHeadings} />
+        <BuildingRooms key={building.name} building={building} />
       ))
     }
   }
@@ -227,11 +212,11 @@ export default function FreeRooms() {
           <FreeRoomsFilters
             frame={frame}
             day={selectedDay}
-            onDayChange={chooseDay}
+            onDayChange={(value) => choose('dia', value)}
             buildingNames={buildingNames}
             showBuildingSelect={buildingNames.length > 1 || Boolean(selectedBuilding)}
             selectedBuilding={selectedBuilding}
-            onBuildingChange={setSelectedBuilding}
+            onBuildingChange={(value) => choose('edificio', value)}
           />
         )}
         {content}
