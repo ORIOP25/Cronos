@@ -598,6 +598,8 @@ async def load_snapshot(
     )
     baseline_lessons = loaded_lessons.baseline
     shared_room_ids = loaded_lessons.shared_room_ids
+    open_reservations = [row for row in loaded_lessons.reservations if row.claim_id in open_debt]
+    window_lesson_ids = {row.lesson_id for row in loaded_lessons.protected}
     try:
         snapshot = draft(
             unavailable=(
@@ -608,8 +610,10 @@ async def load_snapshot(
             ),
             protected_lessons=loaded_lessons.protected,
             baseline_lessons=baseline_lessons,
+            # A lesson already given pays the oldest debt, which may not be the reserved one:
+            # only the lessons of the window keep their reservations, the others get new ones.
             reservations=tuple(
-                row for row in loaded_lessons.reservations if row.claim_id in open_debt
+                row for row in open_reservations if row.lesson_id in window_lesson_ids
             ),
             reserved_lesson_ids=frozenset(loaded_lessons.db_id_by_identity).difference(
                 lesson.lesson_id for lesson in baseline_lessons
@@ -628,6 +632,9 @@ async def load_snapshot(
     # The digest reads what the school asks, not the hours chosen: they depend on the clock.
     digest_payload = snapshot_to_dict(snapshot) if scope is None else {}
     if digest_payload:
+        digest_payload["reservations"] = [
+            [row.version_id, row.lesson_id, row.claim_id, row.minutes] for row in open_reservations
+        ]
         digest_payload["claim_assignments"] = sorted(map(list, claim_assignments.items()))
     needs = _group_needs(
         student_groups,

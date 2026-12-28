@@ -419,12 +419,28 @@ def test_lessons_in_the_stability_window_take_no_new_debt():
     debt, owners = {5: 60, 6: 60}, {5: 2, 6: 2}
 
     units, _ = map_claim_units(plan, {1: 10, 2: 20}, debt, owners, protected={own: 60})
-    kept, _ = map_claim_units(
-        plan, {1: 10, 2: 20}, debt, owners, protected={joint: 60}, held={(6, joint): 60}
-    )
 
     assert units == {5: own, 6: joint}
-    assert kept == {5: own, 6: joint}
+
+
+def test_a_claim_that_a_lesson_of_the_window_recovers_keeps_that_unit():
+    plan, own, joint = lagging_class()
+    owners = {5: 2, 6: 2}
+
+    in_joint, _ = map_claim_units(
+        plan,
+        {1: 10, 2: 20},
+        {5: 60, 6: 60},
+        owners,
+        protected={joint: 60},
+        held={(6, joint): 60},
+    )
+    partly_own, _ = map_claim_units(
+        plan, {1: 10, 2: 20}, {5: 60, 6: 90}, owners, protected={own: 60}, held={(6, own): 60}
+    )
+
+    assert in_joint == {5: own, 6: joint}
+    assert partly_own == {5: joint, 6: own}
 
 
 def test_debt_without_room_anywhere_stays_in_the_own_unit():

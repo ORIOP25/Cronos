@@ -565,7 +565,8 @@ def map_claim_units(
     deficit (``D``) unit of that class while it has room for the claim, otherwise the joint
     unit, then the separate and assignment units. ``protected`` holds the minutes of each
     unit inside the stability window, that take no new debt. ``held`` holds the minutes of
-    a ``(claim, unit)`` that those lessons already recover.
+    a ``(claim, unit)`` that those lessons already recover: such a claim keeps its unit,
+    and takes its room before the others.
     """
     protected, held = protected or {}, held or {}
     units = {unit.unit_id: unit for unit in plan.units}
@@ -580,7 +581,8 @@ def map_claim_units(
     taken: dict[tuple[int, int | None], int] = defaultdict(int)
     claim_units: dict[int, int] = {}
     claim_classes: dict[int, int] = {}
-    for claim_id, minutes in sorted(open_debt.items()):
+    held_unit = {claim_id: unit_id for (claim_id, unit_id), _minutes in sorted(held.items())}
+    for claim_id in sorted(open_debt, key=lambda claim: (claim not in held_unit, claim)):
         candidates = sorted(units_of.get(owners.get(claim_id), ()), key=rank)
         if not candidates:
             continue
@@ -593,18 +595,13 @@ def map_claim_units(
             if class_id in units[unit_id].class_ids and units[unit_id].residual_minutes > 0
         ]
 
-        def needed(unit_id: int, claim: int = claim_id, owed: int = minutes) -> int:
-            return owed - held.get((claim, unit_id), 0)
-
         with_room = [
             unit_id
             for unit_id in open_units
-            if taken[unit_id, class_id] + needed(unit_id)
+            if taken[unit_id, class_id] + open_debt[claim_id]
             <= units[unit_id].residual_minutes - protected.get(unit_id, 0)
         ]
-        # A lesson that already recovers the claim keeps it.
-        with_room.sort(key=lambda unit_id: (needed(unit_id), rank(unit_id)))
-        chosen = (with_room or open_units or candidates)[0]
-        taken[chosen, class_id] += needed(chosen)
+        chosen = held_unit.get(claim_id) or (with_room or open_units or candidates)[0]
+        taken[chosen, class_id] += open_debt[claim_id] - held.get((claim_id, chosen), 0)
         claim_units[claim_id] = chosen
     return claim_units, claim_classes

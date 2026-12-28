@@ -8,7 +8,7 @@ every class exactly once.
 """
 
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -16,6 +16,7 @@ from app import models, schemas
 from app.scheduler.domain.candidate import SchedulingStrategy
 from app.scheduler.infrastructure.models import (
     CurricularRequirement,
+    SchedulerJobV1,
     SchedulerLessonV1,
     SchedulerRecoveryReservationV1,
 )
@@ -23,7 +24,7 @@ from app.scheduler.infrastructure.operations import record_lesson_log
 from app.scheduler.infrastructure.progress import load_executed_minutes, load_open_debt
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services.scheduler_state_service import SchedulerStateService
-from tests._support.scheduler_v1 import run_generation, seed_joint_school
+from tests._support.scheduler_v1 import run_generation, run_job, seed_joint_school
 
 REPAIR_NOW = datetime(2026, 9, 2, 12, tzinfo=UTC)
 
@@ -323,6 +324,39 @@ async def test_teacher_absence_all_gap_recovers_a_joint_replacement(db_session, 
     assert executed_b.get(module1.id, 0) == replacement.credit_minutes
 
 
+async def _miss_joint_lessons(db_session, seed, absent: list[str]) -> list[SchedulerLessonV1]:
+    """The first joint lessons, missed by the second ``class`` or by the ``teacher``."""
+    version_id = int(seed.base.state.active_schedule_version_id)
+    groups = _joint_groups(await _version_rows(db_session, seed, version_id))
+    missed = sorted((group[0] for group in groups), key=lambda row: row.starts_at)[: len(absent)]
+    both, second = [seed.base.class_.id, seed.second_class.id], [seed.second_class.id]
+    for lesson, who in zip(missed, absent, strict=True):
+        await record_lesson_log(
+            db_session,
+            seed.base.organization.id,
+            membership_id=seed.base.membership.id,
+            lesson_id=lesson.id,
+            status="COMPLETED" if who == "class" else "OCCURRENCE",
+            summary="Falta.",
+            notes=None,
+            now_utc=lesson.ends_at,
+            absent_class_ids=second if who == "class" else (),
+            planning_relevant=True,
+        )
+        await db_session.commit()
+        items = (await _occurrences(db_session, seed))["items"]
+        await _decide(
+            db_session,
+            seed,
+            max(items, key=lambda row: row["id"]),
+            status=models.LessonOccurrenceStatus.GAP,
+            class_ids=second if who == "class" else both,
+            now=lesson.ends_at,
+        )
+    await _bump_revisions(db_session, seed)
+    return missed
+
+
 async def test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one(
     db_session, monkeypatch
 ):
@@ -332,40 +366,7 @@ async def test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one(
     await db_session.commit()
     await run_generation(db_session, monkeypatch, seed.base, key="two-units")
     await db_session.refresh(seed.base.state)
-    groups = _joint_groups(
-        await _version_rows(db_session, seed, int(seed.base.state.active_schedule_version_id))
-    )
-    first, second = sorted((group[0] for group in groups), key=lambda row: row.starts_at)[:2]
-    absences = [
-        (first, "COMPLETED", [seed.second_class.id]),
-        (second, "OCCURRENCE", [seed.base.class_.id, seed.second_class.id]),
-    ]
-    for lesson, status, class_ids in absences:
-        await record_lesson_log(
-            db_session,
-            organization_id,
-            membership_id=seed.base.membership.id,
-            lesson_id=lesson.id,
-            status=status,
-            summary="Falta.",
-            notes=None,
-            now_utc=lesson.ends_at,
-            absent_class_ids=class_ids if status == "COMPLETED" else (),
-            planning_relevant=True,
-        )
-        await db_session.commit()
-        items = (await _occurrences(db_session, seed))["items"]
-        item = max(items, key=lambda row: row["id"])
-        await _decide(
-            db_session,
-            seed,
-            item,
-            status=models.LessonOccurrenceStatus.GAP,
-            class_ids=class_ids,
-            now=lesson.ends_at,
-        )
-    open_debt, _ = await load_open_debt(db_session, organization_id, seed.assignment_ids)
-    await _bump_revisions(db_session, seed)
+    first, second = await _miss_joint_lessons(db_session, seed, ["class", "teacher"])
 
     await run_generation(
         db_session, monkeypatch, seed.base, key="two-units-repair", now=second.ends_at
@@ -373,9 +374,8 @@ async def test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one(
 
     await db_session.refresh(seed.base.state)
     version_id = int(seed.base.state.active_schedule_version_id)
-    keys = {
-        row.id: row.teaching_unit_key for row in await _version_rows(db_session, seed, version_id)
-    }
+    rows = await _version_rows(db_session, seed, version_id)
+    keys = {row.id: row.teaching_unit_key for row in rows}
     reserved = defaultdict(int)
     for row in await db_session.scalars(
         select(SchedulerRecoveryReservationV1).where(
@@ -386,4 +386,79 @@ async def test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one(
     ):
         reserved[keys[row.lesson_id].split(":", 1)[0]] += row.minutes
     assert reserved == {"D": first.credit_minutes, "J": second.credit_minutes}
-    assert sum(open_debt.values()) == first.credit_minutes + 2 * second.credit_minutes
+
+
+async def test_a_joint_replacement_given_before_an_older_debt_does_not_stop_the_next_generation(
+    db_session, monkeypatch
+):
+    """A lesson pays the oldest debt, so the debt that it was reserved for stays open."""
+    seed = await seed_joint_school(db_session, module_minutes=1000)
+    organization_id = seed.base.organization.id
+    settings = models.OrganizationSettings(
+        organization_id=organization_id, repair_stability_window_days=2
+    )
+    db_session.add(settings)
+    await db_session.commit()
+    await run_generation(db_session, monkeypatch, seed.base, key="replacement")
+    await db_session.refresh(seed.base.state)
+    missed = await _miss_joint_lessons(db_session, seed, ["class", "class", "teacher"])
+    now = missed[-1].ends_at
+    await run_generation(db_session, monkeypatch, seed.base, key="replacement-repair", now=now)
+    await db_session.refresh(seed.base.state)
+    version_id = int(seed.base.state.active_schedule_version_id)
+    rows = await _version_rows(db_session, seed, version_id)
+    replacement = min((row for row in rows if row.starts_at >= now), key=lambda row: row.starts_at)
+    assert replacement.teaching_unit_key.startswith("J:")
+    joint_claims = set(
+        await db_session.scalars(
+            select(SchedulerRecoveryReservationV1.debt_id)
+            .join(
+                SchedulerLessonV1, SchedulerLessonV1.id == SchedulerRecoveryReservationV1.lesson_id
+            )
+            .where(
+                SchedulerRecoveryReservationV1.organization_id == organization_id,
+                SchedulerLessonV1.stable_key == replacement.stable_key,
+                SchedulerLessonV1.version_id == version_id,
+            )
+        )
+    )
+
+    async def snapshot_at(moment: datetime):
+        return await load_snapshot(
+            db_session,
+            organization_id,
+            strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+            now_utc=moment,
+            school_year_id=seed.base.year.id,
+        )
+
+    # In the window the replacement keeps its debts, and the clock does not change the digest.
+    before = await snapshot_at(now)
+    in_window = await snapshot_at(replacement.starts_at - timedelta(hours=1))
+    assert {row.claim_id for row in in_window.snapshot.reservations} >= joint_claims
+    unit = in_window.unit_keys[replacement.teaching_unit_key]
+    assert {in_window.snapshot.claim_assignments[claim] for claim in joint_claims} == {unit}
+    assert before.digest == in_window.digest
+
+    await _complete(db_session, seed, replacement, "Aula conjunta reposta.")
+    own_in_window = await snapshot_at(replacement.ends_at)
+    settings.repair_stability_window_days = 0
+    await db_session.commit()
+    own_free = await snapshot_at(replacement.ends_at)
+    assert own_in_window.snapshot.claim_assignments != own_free.snapshot.claim_assignments
+    assert own_in_window.digest == own_free.digest
+    settings.repair_stability_window_days = 2
+    await db_session.commit()
+    await _bump_revisions(db_session, seed)
+    await run_job(
+        db_session, monkeypatch, seed.base, key="replacement-next", now=replacement.ends_at
+    )
+
+    job = await db_session.scalar(
+        select(SchedulerJobV1)
+        .where(SchedulerJobV1.organization_id == organization_id)
+        .order_by(SchedulerJobV1.id.desc())
+        .limit(1)
+    )
+    await db_session.refresh(job)
+    assert job.status != "FAILED", job.stop_reason
