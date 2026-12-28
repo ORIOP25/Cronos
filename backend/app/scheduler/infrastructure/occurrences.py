@@ -2275,7 +2275,13 @@ async def _plan_substitution(
     if not modules:
         raise _error(422, "A disciplina substituta não tem módulos configurados.")
     earlier = await load_earlier_lessons(
-        db, organization_id, version.id, [assignment.id], lesson, zone
+        db,
+        organization_id,
+        version.id,
+        [assignment.id],
+        lesson,
+        zone,
+        joint=len(facts.class_ids) > 1,
     )
     module_ids = lesson_module_ids(
         modules,

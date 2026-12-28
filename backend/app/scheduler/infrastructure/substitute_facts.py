@@ -728,10 +728,13 @@ async def load_earlier_lessons(
     assignment_ids: Sequence[int],
     lesson,
     zone: ZoneInfo,
+    *,
+    joint: bool,
 ) -> dict[int, tuple[FutureLesson, ...]]:
     """Lessons and planned substitutions of many assignments before the replaced lesson.
 
-    Only the ones not yet executed.
+    Only the ones not yet executed. A ``joint`` lesson goes on after the most advanced
+    class, so the lessons that give one class its missed joint hours do not move it.
     """
     if not version_id or not assignment_ids:
         return {}
@@ -756,6 +759,7 @@ async def load_earlier_lessons(
                         SchedulerLessonV1.starts_at < lesson.starts_at,
                     ),
                 ),
+                *([~SchedulerLessonV1.teaching_unit_key.startswith("D:")] if joint else []),
             )
         )
     ).all()
@@ -1188,7 +1192,13 @@ async def load_lesson_facts(
         for rule in school_facts.school_rules
     ):
         earlier_lessons = await load_earlier_lessons(
-            db, organization_id, version.id, all_assignment_ids, lesson, zone
+            db,
+            organization_id,
+            version.id,
+            all_assignment_ids,
+            lesson,
+            zone,
+            joint=len(class_ids) > 1,
         )
     group_lessons = await read_group_lessons(
         db, organization_id, year.id, version.id, dates=(monday, sunday, zone)
