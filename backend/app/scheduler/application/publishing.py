@@ -8,7 +8,7 @@ database, the solver or the clock.
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -338,11 +338,11 @@ def plan_recovery_allocations(
     )
     if set(ordered_claims) != set(snapshot.open_debt_minutes):
         raise ValueError("Claim order must list exactly the open debt claims.")
-    unplaced_remaining: dict[int, int] = {}
+    unplaced: Counter[int] = Counter()
     for entry in candidate.unplaced:
-        unplaced_remaining[entry.assignment_id] = (
-            unplaced_remaining.get(entry.assignment_id, 0) + entry.minutes
-        )
+        unplaced[entry.assignment_id] += entry.minutes
+    # Each class of a joint lesson misses the hours left to place, with its own debt.
+    unplaced_used: Counter[tuple[int, int | None]] = Counter()
     used_by_lesson: dict[tuple[int, int | None], int] = {}
     reservations: list[RecoveryAllocation] = []
     for claim_id in ordered_claims:
@@ -386,10 +386,9 @@ def plan_recovery_allocations(
                 RecoveryAllocation(snapshot.active_version_id, lesson.lesson_id, claim_id, take)
             )
         if remaining > 0:
-            allowed = unplaced_remaining.get(assignment_id, 0)
-            if remaining > allowed:
+            unplaced_used[assignment_id, claim_class] += remaining
+            if unplaced_used[assignment_id, claim_class] > unplaced.get(assignment_id, 0):
                 raise ValueError("Open debt exceeds the candidate credit for its assignment.")
-            unplaced_remaining[assignment_id] = allowed - remaining
     return tuple(reservations)
 
 

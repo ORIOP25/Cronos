@@ -28,7 +28,7 @@ from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.diagnostics import Diagnosis, DiagnosisCode, EvidenceKind
 from app.scheduler.domain.priorities import CRITERION_KEYS, UNIT_COSTS, PriorityWeights
 from app.scheduler.domain.priority_metrics import measure_priority_metrics, priority_cost
-from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
+from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
 from app.scheduler.domain.quality import InitialQualityMetrics
 from app.scheduler.domain.recovery import DisruptionMetrics, RecoveryQualityMetrics
 from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
@@ -392,6 +392,24 @@ def test_allocations_never_exceed_a_lesson_credit():
     assert [(row.claim_id, row.minutes) for row in allocations] == [(1, 40), (2, 10)]
 
 
+def test_every_class_of_a_joint_unit_misses_the_hours_left_to_place():
+    joint = replace(ASSIGNMENT, class_ids=(1, 2))
+    snapshot = replace(
+        _adaptive_snapshot({7: 100, 8: 100}, {7: 1, 8: 1}),
+        assignments=(joint,),
+        claim_classes={7: 1, 8: 2},
+    )
+    candidate = CandidateSchedule(
+        (_credit_lesson(1, date(2026, 9, 7), 50),), unplaced=(UnplacedModule(1, 1, 50),)
+    )
+
+    allocations = plan_recovery_allocations(snapshot, candidate)
+
+    assert [(row.claim_id, row.minutes) for row in allocations] == [(7, 50), (8, 50)]
+    with pytest.raises(ValueError, match="exceeds the candidate credit"):
+        plan_recovery_allocations(replace(snapshot, claim_classes={7: 1, 8: 1}), candidate)
+
+
 def test_allocations_reject_open_debt_beyond_the_candidate_credit():
     snapshot = _adaptive_snapshot({1: 80}, {1: 1})
     candidate = CandidateSchedule((_credit_lesson(1, date(2026, 9, 7), 50),))
@@ -448,10 +466,12 @@ def test_planned_substitutions_pay_only_the_debt_that_no_lesson_can_recover():
     )
     group = (1, ASSIGNMENT.class_ids[0])
 
-    assert debt_after_substitutions(snapshot, {}) == {7: 60, 8: 50}
-    assert debt_after_substitutions(snapshot, {group: 30}) == {7: 30, 8: 50}
+    assert debt_after_substitutions(snapshot, {}, (7, 8)) == {7: 60, 8: 50}
+    assert debt_after_substitutions(snapshot, {group: 30}, (7, 8)) == {7: 30, 8: 50}
+    # The substitution will settle the oldest debt, which can have the higher id.
+    assert debt_after_substitutions(snapshot, {group: 30}, (8, 7)) == {7: 60, 8: 20}
     # Never more than what is too many, and never the minutes that a lesson already holds.
-    assert debt_after_substitutions(snapshot, {group: 90}) == {7: 20, 8: 50}
+    assert debt_after_substitutions(snapshot, {group: 90}, (7, 8)) == {7: 20, 8: 50}
     paid = replace(snapshot, open_debt_minutes={7: 20, 8: 50})
     assert unreservable_debt_assignments(paid) == ()
 

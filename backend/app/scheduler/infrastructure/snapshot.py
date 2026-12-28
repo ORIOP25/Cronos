@@ -676,12 +676,15 @@ async def load_snapshot(
     )
     unreservable = unreservable_debt_assignments(snapshot) if scope is None else ()
     if unreservable and operational_demand:
+        # ponytail: two units of one class subject read the same substitutions.
         planned: Counter[tuple[int, int]] = Counter()
         for unit_id in unreservable:
             for payer in unit_accounting[unit_id]:
                 minutes = sum(operational_demand.get(payer, {}).values())
                 planned[unit_id, accounting_classes[payer]] += minutes
-        snapshot = replace(snapshot, open_debt_minutes=debt_after_substitutions(snapshot, planned))
+        snapshot = replace(
+            snapshot, open_debt_minutes=debt_after_substitutions(snapshot, planned, open_debt)
+        )
         unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(

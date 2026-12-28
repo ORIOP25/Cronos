@@ -120,18 +120,22 @@ def unreservable_debt_assignments(snapshot: PlanningSnapshot) -> tuple[int, ...]
 
 
 def debt_after_substitutions(
-    snapshot: PlanningSnapshot, planned: Mapping[tuple[int, int], int]
+    snapshot: PlanningSnapshot,
+    planned: Mapping[tuple[int, int], int],
+    claim_order: Iterable[int],
 ) -> dict[int, int]:
     """The open debt without what the planned substitutions of each (unit, class) will pay.
 
     Their hours already left the residual, and the credit of a substitution settles the
-    oldest debt of its subject. Only the debt that no lesson can recover is taken off.
+    oldest debt of its subject, so ``claim_order`` lists the claims oldest first. Only the
+    debt that no lesson can recover is taken off.
     """
     debt = dict(snapshot.open_debt_minutes)
+    claim_order = tuple(claim_order)
     held = _held_debt(snapshot)
     for group, beyond in _unreservable_debt(snapshot).items():
         left = min(beyond, planned.get(group, 0))
-        for claim_id in sorted(debt):
+        for claim_id in claim_order:
             if _claim_group(snapshot, claim_id) == group:
                 paid = min(left, max(0, debt[claim_id] - held[claim_id]))
                 debt[claim_id] -= paid

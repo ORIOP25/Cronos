@@ -1717,16 +1717,18 @@ async def load_open_debt(
     organization_id: int,
     assignment_ids: Sequence[int],
 ) -> tuple[dict[int, int], dict[int, int]]:
-    """Open minutes and assignment per debt claim, without counting reservations."""
+    """Open minutes and assignment per debt claim, oldest first, without the reservations."""
     identifiers = sorted(set(assignment_ids))
     if not identifiers:
         return {}, {}
     debts = (
         await db.scalars(
-            select(CurricularDebt).where(
+            select(CurricularDebt)
+            .where(
                 CurricularDebt.organization_id == organization_id,
                 CurricularDebt.assignment_id.in_(identifiers),
             )
+            .order_by(CurricularDebt.origin_date, CurricularDebt.id)
         )
     ).all()
     if not debts:
