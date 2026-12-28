@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app import models, schemas
 from app.config import settings
 from app.core.exceptions import AppError
+from app.scheduler.infrastructure import operations
 from app.services import (
     grid_change_service,
     grid_version_service,
@@ -1307,3 +1308,37 @@ async def test_create_timeslot_reads_sibling_marks_from_the_active_version_of_it
         (created.id, 1): 2
     }
     assert await _teacher_marks(db_session, org_id, sede_only.id, {created.id}) == {}
+
+
+async def test_the_week_of_a_class_uses_the_grid_of_its_building_each_day(db_session):
+    """A class of the second building that spends Wednesday in the first one (F5-D09)."""
+    key = "class-week"
+    seed, _version = await _grid_school(db_session, key=key)
+    organization_id = seed.organization.id
+    own = await _add_building(db_session, organization_id, name="Polo", code="P")
+    first = await grid_version_service.read_building(db_session, organization_id, None)
+    await settings_service.save_and_regenerate_grid(
+        db_session,
+        organization_id,
+        _command(_bulk(start_time="14:00", end_time="14:50", days_of_week=[0, 1, 2])),
+        building_id=own.id,
+    )
+    seed.class_.building_id = own.id
+    db_session.add(
+        models.ClassBuildingDay(
+            organization_id=organization_id,
+            class_id=seed.class_.id,
+            building_id=first.id,
+            weekday=0,
+        )
+    )
+    await db_session.flush()
+
+    week = await operations.class_week_grid_versions(
+        db_session, organization_id, seed.class_.id, date(2026, 9, 21), date(2026, 9, 27)
+    )
+
+    starts = [[block["start_time"].hour for block in day["blocks"]] for day in week["days"]]
+    assert starts[:3] == [[9, 10], [14], [14]]
+    assert not any(starts[3:])
+    assert week["transition_date"] is None

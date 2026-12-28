@@ -539,6 +539,15 @@ describe('WeekGrid (W07.3 grid versions)', () => {
     expect(screen.getAllByText('Nova grelha')).toHaveLength(1)
   })
 
+  it('does not call the grid of another building a new grid', () => {
+    const otherBuilding = dayGrids.map((day) => (
+      day.version_id === 2 ? { ...day, effective_date: '2026-09-01' } : day
+    ))
+    render(<WeekGrid slots={[mondaySlot, wednesdaySlot]} isLoading={false} weekStart="2026-09-21" dayGrids={otherBuilding} />)
+
+    expect(screen.queryByText('Nova grelha')).not.toBeInTheDocument()
+  })
+
   it('keeps the previous rendering when dayGrids is absent', () => {
     const { container } = render(
       <WeekGrid
@@ -919,6 +928,19 @@ describe('WeekGrid create lesson on an empty hour', () => {
       startTime: '10:00',
       endTime: '11:00',
     })
+  })
+
+  it('offers the hours of a week ahead that has no lesson yet', () => {
+    const { rerender } = render(
+      <WeekGrid slots={[]} isLoading={false} weekStart="2099-01-05" dayGrids={futureGrids} onCreateLesson={vi.fn()} />,
+    )
+    expect(screen.getAllByRole('button', { name: /^Criar aula, / })).toHaveLength(3)
+
+    const past = futureGrids.map((day) => ({ ...day, date: day.date.replace('2099', '2020') }))
+    rerender(
+      <WeekGrid slots={[]} isLoading={false} weekStart="2020-01-05" dayGrids={past} onCreateLesson={vi.fn()} />,
+    )
+    expect(screen.getByText('Sem aulas nesta seleção')).toBeInTheDocument()
   })
 
   it('goes back to the plain dash without the prop and stays out of the past', () => {

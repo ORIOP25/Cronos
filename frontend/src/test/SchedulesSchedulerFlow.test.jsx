@@ -294,11 +294,13 @@ describe('Schedules scheduler flow', () => {
 
     renderClassGrid()
     expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: true, perspective: 'class' })
+    expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toBeTypeOf('function')
     expect(mocks.gridProps.mock.lastCall[0].onOpenOperationalAction).toEqual(expect.any(Function))
 
     fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
 
     expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ isOperationalEnabled: false })
+    expect(mocks.gridProps.mock.lastCall[0].onCreateLesson).toBeUndefined()
     expect(mocks.gridProps.mock.lastCall[0].onOpenOperationalAction).toBeUndefined()
   })
 

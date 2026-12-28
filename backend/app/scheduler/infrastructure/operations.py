@@ -181,6 +181,25 @@ async def class_grid_building_id(
     return building_id
 
 
+async def class_week_grid_versions(
+    db: AsyncSession, organization_id: int, class_id: int, from_date: date, to_date: date
+) -> dict:
+    """Blocks per date for the week of a class, in the building where it is each day."""
+    weeks: dict[int | None, dict] = {}
+    days = []
+    for offset in range((to_date - from_date).days + 1):
+        building_id = await class_grid_building_id(
+            db, organization_id, class_id, from_date + timedelta(days=offset)
+        )
+        if building_id not in weeks:
+            weeks[building_id] = await grid_version_service.week_grid_versions(
+                db, organization_id, from_date, to_date, building_id=building_id
+            )
+        days.append(weeks[building_id]["days"][offset])
+    transitions = [week["transition_date"] for week in weeks.values() if week["transition_date"]]
+    return {"days": days, "transition_date": min(transitions, default=None)}
+
+
 async def grid_timeslot_ids(
     db: AsyncSession,
     organization_id: int,

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   move: vi.fn(),
   remove: vi.fn(),
   weekRefetch: vi.fn(),
+  weekGrids: vi.fn(() => ({ data: null })),
 }))
 
 vi.mock('../features/scheduling/data', () => ({
@@ -43,7 +44,7 @@ vi.mock('../features/catalog/data', () => ({
   useClasses: () => ({ data: [{ id: 5, name: 'Turma A' }] }),
   useClassDetails: () => ({ data: null, isLoading: false, isError: false }),
   useTimeslots: () => ({ data: [] }),
-  useWeekGridVersions: () => ({ data: null }),
+  useWeekGridVersions: mocks.weekGrids,
 }))
 
 vi.mock('../features/schoolConfig/data', () => ({
@@ -64,8 +65,11 @@ vi.mock('../features/operations/data', () => ({
 }))
 
 vi.mock('../components/WeekGrid', () => ({
-  default: ({ onOpenOperationalAction }) => (
-    <button type="button" onClick={() => onOpenOperationalAction?.(mocks.slot)}>Abrir aula</button>
+  default: ({ onOpenOperationalAction, onCreateLesson }) => (
+    <>
+      <button type="button" onClick={() => onOpenOperationalAction?.(mocks.slot)}>Abrir aula</button>
+      {onCreateLesson ? <button type="button">Criar aula</button> : null}
+    </>
   ),
 }))
 
@@ -142,6 +146,7 @@ describe('Schedules move screen', () => {
     mocks.move.mockReset()
     mocks.remove.mockReset()
     mocks.weekRefetch.mockReset()
+    mocks.weekGrids.mockClear()
   })
 
   it('goes from the modal to the move screen and back with Cancelar', async () => {
@@ -164,16 +169,44 @@ describe('Schedules move screen', () => {
   })
 
   it('shows the week of the new place after a move', async () => {
-    mocks.move.mockResolvedValue({ edit_id: 1, lesson: places.lesson, notices: [] })
-    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />, { withToaster: true })
+    const nextWeek = { ...places.places[0], date: '2026-09-23' }
+    mocks.places = { ...places, places: [nextWeek] }
+    mocks.move.mockResolvedValue({ edit_id: 1, lesson: { ...places.lesson, date: '2026-09-23' }, notices: [] })
+    renderWithRouter(
+      <Schedules initialClassId="5" initialWeekStart="2026-09-14" referenceDate={referenceDate} />,
+      { withToaster: true },
+    )
 
     fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
     fireEvent.click(screen.getByRole('button', { name: 'Mover aula' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Mover para quinta 17, 10:00, Sala B' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Próxima semana' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Mover para quarta 23, 10:00, Sala B' }))
     fireEvent.click(screen.getByRole('button', { name: 'Mover aula' }))
 
-    await waitFor(() => expect(mocks.move).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Mover aula' })).not.toBeInTheDocument())
+    expect(mocks.weekGrids).toHaveBeenLastCalledWith('2026-09-21', { classId: 5 })
+  })
+
+  it('asks for the hours of the building of the class', () => {
+    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />)
+
+    expect(mocks.weekGrids).toHaveBeenLastCalledWith(expect.any(String), { classId: 5 })
+    expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
+    expect(screen.getByText('Mudanças feitas à mão')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a read-only page', { readOnly: true }],
+    ['the tutorial', { allowedActions: [] }],
+  ])('offers no edits by hand in %s', (_name, props) => {
+    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} {...props} />)
+
+    expect(screen.queryByRole('button', { name: 'Criar aula' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Mudanças feitas à mão')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mover aula' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remover aula' })).not.toBeInTheDocument()
   })
 
   it('sends the exact body when the lesson dialog removes the lesson', async () => {

@@ -299,7 +299,6 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const { data: teachers = [] } = useTeachers()
   const { data: currentMember } = useCurrentMember()
   const { data: timeslots = [] } = useTimeslots()
-  const { data: weekGridVersions } = useWeekGridVersions(weekStart)
   const { data: buildings = [] } = useBuildings()
 
   // Apply URL query params for cross-navigation
@@ -370,6 +369,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const classId   = viewMode === 'class'   && selectedClassId   ? Number.parseInt(selectedClassId, 10)   : null
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
   const weekEnd = addDays(weekStart, 6)
+  const { data: weekGridVersions } = useWeekGridVersions(weekStart, { classId })
 
   const { data: calendarEvents = [] } = useCalendarEvents()
   const internshipDays = useMemo(

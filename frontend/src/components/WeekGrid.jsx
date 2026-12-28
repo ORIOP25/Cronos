@@ -547,7 +547,11 @@ const WeekGrid = ({
     return <StatePanel state="loading" title="A carregar o horário" />
   }
 
-  if (!slots.length && !roleEntries.length) {
+  // An empty week ahead still offers its hours to new lessons.
+  const canCreateInWeek = Boolean(onCreateLesson) && activeDays.some((day) => (
+    uniqueTimes.some((time) => isFutureHour(dayDateMap[day], time))
+  ))
+  if (!slots.length && !roleEntries.length && !canCreateInWeek) {
     if (rolesLoading) {
       return <StatePanel state="loading" title="A carregar os cargos e reuniões" description="Estamos a confirmar os cargos e reuniões desta semana." />
     }
@@ -593,6 +597,8 @@ const WeekGrid = ({
                 version?.effectiveDate
                 && dayIndex > 0
                 && version.versionId !== previousVersionId
+                // Another building on this day is not a new grid.
+                && version.effectiveDate > dayDateMap[activeDays[dayIndex - 1]]
               )
               const versionLabel = version?.effectiveDate
                 ? `Nova grelha em vigor a partir de ${formatDate(version.effectiveDate)}`
