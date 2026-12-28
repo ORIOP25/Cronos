@@ -429,8 +429,96 @@ describe('LessonLogModal remove entry', () => {
 
     const host = document.querySelector('[data-rht-toaster]')
     expect(await within(host).findByText(
-      'Aula removida. As horas ficaram por colocar. O dia da turma fica curto.',
+      'Aula removida. As horas ficaram por colocar. Deixa um dia curto.',
     )).toBeInTheDocument()
+  })
+
+  it('writes every notice of the answer in the removal toast', async () => {
+    const onRemove = vi.fn().mockResolvedValueOnce({
+      edit_id: 5,
+      lesson: null,
+      notices: ['CLASS_GAP', 'SHORT_DAY'],
+    })
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+      { withToaster: true },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    fireEvent.click(within(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .getByRole('button', { name: 'Remover aula' }))
+
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText(
+      'Aula removida. As horas ficaram por colocar. Abre um furo, deixa um dia curto.',
+    )).toBeInTheDocument()
+  })
+
+  it('shows lesson_changed on removal as a toast and closes the dialog', async () => {
+    const onRemove = vi.fn().mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          detail: { code: 'lesson_changed', message: 'Mudou.', context: { current: null } },
+        },
+      },
+    })
+    const onClose = vi.fn()
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={onClose}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+      { withToaster: true },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    fireEvent.click(within(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .getByRole('button', { name: 'Remover aula' }))
+
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText(
+      'Esta aula mudou entretanto. O horário foi atualizado.',
+    )).toBeInTheDocument()
+    expect(onClose).toHaveBeenCalled()
+    expect(screen.queryByText(
+      'Esta aula mudou entretanto. O horário foi atualizado.',
+      { selector: '.alert' },
+    )).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the remove confirmation and back to the button on Cancelar', () => {
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onRemove={vi.fn()}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Remover aula' })
+    trigger.focus()
+    expect(trigger).toHaveFocus()
+    fireEvent.click(trigger)
+
+    expect(screen.getAllByRole('button', { name: 'Remover aula' })).toHaveLength(1)
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1')
+    expect(document.activeElement).toHaveTextContent('Remover esta aula?')
+
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.getByRole('button', { name: 'Remover aula' })).toHaveFocus()
   })
 
   it('names every class when removing a joint lesson', () => {

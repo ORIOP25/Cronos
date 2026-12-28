@@ -6,13 +6,20 @@ import WeekNavigator from '../WeekNavigator'
 import FeedbackBanner from '../FeedbackBanner'
 import StatePanel from '../StatePanel'
 import FailureState from '../FailureState'
+import RemoveLessonConfirm from './RemoveLessonConfirm'
 import { DAY_LABELS } from '../../constants'
-import { useLessonPlaces, useMoveLesson, useWeekSchedule } from '../../features/scheduling/data'
+import {
+  useLessonPlaces,
+  useMoveLesson,
+  useRemoveLesson,
+  useWeekSchedule,
+} from '../../features/scheduling/data'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { formatDateShort, formatWeekday, normalizeTimeLabel, toWeekMonday } from '../../utils/formatUtils'
 import { getApiErrorCode, getApiErrorPresentation } from '../../utils/apiErrors'
 import {
   lessonEditErrorMessage,
+  lessonRemovedToast,
   lockLabel,
   noticesText,
   reasonLabel,
@@ -74,16 +81,27 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
   const [chosenKey, setChosenKey] = useState('')
   const [activeDay, setActiveDay] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
+  const [showRemoveConfirm, setShowRemoveConfirm] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const [removing, setRemoving] = useState(false)
   const headerRef = useRef(null)
+  const removeButtonRef = useRef(null)
+  const wasRemoveConfirmOpen = useRef(false)
 
   const { data, error, refetch } = useLessonPlaces(lessonId, weekStart)
   const { data: weekSlots = [] } = useWeekSchedule(classId, null, weekStart)
   const moveMutation = useMoveLesson()
+  const removeMutation = useRemoveLesson()
   const isWide = useMediaQuery(WIDE_SCREEN_QUERY)
+  const isMoving = moveMutation.isPending || moving
+  const isRemoving = removeMutation.isPending || removing
+  const isBusy = isMoving || isRemoving
 
   const lesson = data?.lesson ?? null
   const lock = data?.lock ?? null
   const places = useMemo(() => data?.places ?? [], [data?.places])
+  const hasPossiblePlace = places.some((place) => (place.reasons?.length ?? 0) === 0)
+  const noPossiblePlace = Boolean(data) && !error && !lock && !hasPossiblePlace
 
   useEffect(() => {
     const title = headerRef.current?.querySelector('h1')
@@ -91,6 +109,16 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
     title.setAttribute('tabindex', '-1')
     title.focus()
   }, [])
+
+  useEffect(() => {
+    if (showRemoveConfirm && noPossiblePlace) {
+      wasRemoveConfirmOpen.current = true
+      return
+    }
+    if (!wasRemoveConfirmOpen.current) return
+    wasRemoveConfirmOpen.current = false
+    removeButtonRef.current?.focus()
+  }, [showRemoveConfirm, noPossiblePlace])
 
   const grid = useMemo(() => {
     const shownLesson = Boolean(lesson) && weekOf(lesson.date) === weekStart
@@ -153,11 +181,13 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
     setWeekStart(nextWeek)
     setChosenKey('')
     setErrorMessage('')
+    setShowRemoveConfirm(false)
   }
 
   const handleSubmit = async () => {
-    if (!chosenPlace || !lesson || moveMutation.isPending) return
+    if (!chosenPlace || !lesson || isMoving) return
     setErrorMessage('')
+    setMoving(true)
     try {
       await moveMutation.mutateAsync({
         lesson_id: lesson.lesson_id,
@@ -177,6 +207,37 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
         setChosenKey('')
         void refetch()
       }
+    } finally {
+      setMoving(false)
+    }
+  }
+
+  const handleRemove = async () => {
+    if (!lesson || isRemoving) return
+    setErrorMessage('')
+    setRemoving(true)
+    try {
+      const result = await removeMutation.mutateAsync({
+        lesson_id: lesson.lesson_id,
+        shown_starts_at: lesson.starts_at,
+        shown_room_id: lesson.room_id,
+      })
+      toast.success(lessonRemovedToast(result?.notices))
+      setShowRemoveConfirm(false)
+      onClose?.({ weekStart: weekOf(lesson.date), date: lesson.date })
+    } catch (err) {
+      setShowRemoveConfirm(false)
+      const message = lessonEditErrorMessage(err, 'Não foi possível remover a aula.', 'remove')
+      const code = getApiErrorCode(err)
+      if (code === 'lesson_changed' || code === 'lesson_edit_refused') void refetch()
+      if (code === 'lesson_changed') {
+        toast.error(message)
+        onClose?.({ weekStart: weekOf(lesson.date), date: lesson.date })
+      } else {
+        setErrorMessage(message)
+      }
+    } finally {
+      setRemoving(false)
     }
   }
 
@@ -360,9 +421,24 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
         </>
       )}
 
+      {showRemoveConfirm && noPossiblePlace && lesson && (
+        <div className="lesson-places__confirm">
+          <RemoveLessonConfirm
+            jointNames={jointClassNames.length > 1 ? jointClassNames.join(', ') : ''}
+            pending={isRemoving}
+            onCancel={() => setShowRemoveConfirm(false)}
+            onConfirm={() => { void handleRemove() }}
+          />
+        </div>
+      )}
+
       <div className="lesson-places__bar">
         <p className="lesson-places__summary mb-0">
-          {chosenPlace && lesson ? moveSentence(lesson, chosenPlace, weekStart) : 'Escolha a nova hora.'}
+          {chosenPlace && lesson
+            ? moveSentence(lesson, chosenPlace, weekStart)
+            : noPossiblePlace
+              ? 'Nenhuma hora livre nesta semana. Veja outra semana ou remova a aula.'
+              : 'Escolha a nova hora.'}
         </p>
         <div className="d-flex gap-2">
           <CButton
@@ -370,18 +446,33 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
             color="secondary"
             variant="outline"
             onClick={() => onClose?.()}
-            disabled={moveMutation.isPending}
+            disabled={isBusy}
           >
             Cancelar
           </CButton>
-          <CButton
-            type="button"
-            color="primary"
-            onClick={() => { void handleSubmit() }}
-            disabled={!chosenPlace || moveMutation.isPending}
-          >
-            Mover aula
-          </CButton>
+          {noPossiblePlace ? (
+            !showRemoveConfirm && (
+              <CButton
+                ref={removeButtonRef}
+                type="button"
+                color="danger"
+                variant="outline"
+                onClick={() => { setErrorMessage(''); setShowRemoveConfirm(true) }}
+                disabled={isBusy}
+              >
+                Remover aula
+              </CButton>
+            )
+          ) : (
+            <CButton
+              type="button"
+              color="primary"
+              onClick={() => { void handleSubmit() }}
+              disabled={!chosenPlace || isBusy}
+            >
+              Mover aula
+            </CButton>
+          )}
         </div>
       </div>
     </div>

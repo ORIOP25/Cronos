@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Link } from 'react-router-dom'
 import {
@@ -16,12 +16,13 @@ import {
 import CIcon from '@coreui/icons-react'
 import { cilCheckCircle, cilXCircle, cilSave } from '@coreui/icons'
 import FeedbackBanner from './FeedbackBanner'
+import RemoveLessonConfirm from './schedules/RemoveLessonConfirm'
 import { useUpsertLessonLog } from '../features/operations/data'
-import { getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
+import { getApiErrorCode, getApiErrorMessage, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatDateLong } from '../utils/formatUtils'
 import { getLessonLogStatus } from '../utils/presentation'
-import { lessonEditErrorMessage } from '../utils/lessonEditLabels'
+import { lessonEditErrorMessage, lessonRemovedToast } from '../utils/lessonEditLabels'
 
 /**
  * LessonLogModal — lesson registration modal.
@@ -42,12 +43,24 @@ const LessonLogModal = ({
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false)
   const [removePending, setRemovePending] = useState(false)
   const [defaultReferenceDate] = useState(() => Date.now())
+  const removeButtonRef = useRef(null)
+  const wasRemoveConfirmOpen = useRef(false)
 
   const titleId = useId()
   const upsertLogMutation = useUpsertLessonLog()
   const isSaving = upsertLogMutation.isPending
   const attemptScope = useAttemptScope()
   const isTutorial = Array.isArray(allowedActions)
+
+  useEffect(() => {
+    if (showRemoveConfirm) {
+      wasRemoveConfirmOpen.current = true
+      return
+    }
+    if (!wasRemoveConfirmOpen.current) return
+    wasRemoveConfirmOpen.current = false
+    removeButtonRef.current?.focus()
+  }, [showRemoveConfirm])
 
   const jointClasses = useMemo(() => {
     if (Array.isArray(slot?.class_infos) && slot.class_infos.length > 0) {
@@ -163,15 +176,18 @@ const LessonLogModal = ({
     setRemovePending(true)
     try {
       const result = await onRemove(slot)
-      const shortDay = Array.isArray(result?.notices) && result.notices.includes('SHORT_DAY')
-      toast.success(
-        `Aula removida. As horas ficaram por colocar.${shortDay ? ' O dia da turma fica curto.' : ''}`,
-      )
+      toast.success(lessonRemovedToast(result?.notices))
       setShowRemoveConfirm(false)
       onClose()
     } catch (err) {
       setShowRemoveConfirm(false)
-      setErrorMessage(lessonEditErrorMessage(err, 'Não foi possível remover a aula.', 'remove'))
+      const message = lessonEditErrorMessage(err, 'Não foi possível remover a aula.', 'remove')
+      if (getApiErrorCode(err) === 'lesson_changed') {
+        toast.error(message)
+        onClose()
+      } else {
+        setErrorMessage(message)
+      }
     } finally {
       setRemovePending(false)
     }
@@ -374,37 +390,13 @@ const LessonLogModal = ({
       )}
 
       {showRemoveConfirm && canRemoveLesson && (
-        <div className="mx-3 mb-0">
-          <FeedbackBanner
-            tone="warning"
-            action={(
-              <div className="d-flex gap-2 flex-wrap">
-                <CButton
-                  color="secondary"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowRemoveConfirm(false)}
-                  disabled={removePending}
-                >
-                  Cancelar
-                </CButton>
-                <CButton
-                  color="danger"
-                  size="sm"
-                  onClick={() => { void handleRemove() }}
-                  disabled={removePending}
-                >
-                  {removePending && <CSpinner size="sm" className="me-1" />}
-                  Remover aula
-                </CButton>
-              </div>
-            )}
-          >
-            <strong>Remover esta aula?</strong>{' '}
-            As horas voltam a ficar por colocar e a próxima geração dá-lhes lugar.
-            {isJointLesson && jointNames ? ` Sai do horário de todas as turmas: ${jointNames}.` : ''}
-          </FeedbackBanner>
-        </div>
+        <RemoveLessonConfirm
+          className="mx-3 mb-0"
+          jointNames={isJointLesson ? jointNames : ''}
+          pending={removePending}
+          onCancel={() => setShowRemoveConfirm(false)}
+          onConfirm={() => { void handleRemove() }}
+        />
       )}
 
       <CModalFooter className="lesson-log-modal__footer">
@@ -424,6 +416,7 @@ const LessonLogModal = ({
           )}
           {canRemoveLesson && !showRemoveConfirm && (
             <CButton
+              ref={removeButtonRef}
               color="danger"
               variant="outline"
               onClick={() => { setErrorMessage(''); setShowRemoveConfirm(true) }}

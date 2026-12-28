@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   placesRequest: vi.fn(),
   move: vi.fn(),
   movePending: false,
+  remove: vi.fn(),
+  removePending: false,
   weekLessons: [],
   weekRequest: vi.fn(),
 }))
@@ -18,6 +20,7 @@ vi.mock('../features/scheduling/data', () => ({
     return mocks.placesResult
   },
   useMoveLesson: () => ({ mutateAsync: mocks.move, isPending: mocks.movePending }),
+  useRemoveLesson: () => ({ mutateAsync: mocks.remove, isPending: mocks.removePending }),
   useWeekSchedule: (...args) => {
     mocks.weekRequest(...args)
     return { data: mocks.weekLessons }
@@ -90,6 +93,8 @@ describe('LessonPlaces', () => {
     mocks.weekRequest.mockReset()
     mocks.move.mockReset()
     mocks.movePending = false
+    mocks.remove.mockReset()
+    mocks.removePending = false
   })
 
   it('shows a possible place with its room and notices, and an impossible one with its reasons', () => {
@@ -285,6 +290,148 @@ describe('LessonPlaces', () => {
     renderPlaces()
 
     expect(screen.getByRole('alert')).toHaveTextContent('Verifique a ligação e tente novamente.')
+  })
+
+  it('removes the lesson from the bar when no place is possible, with one confirmation and the notices', async () => {
+    mocks.placesResult.data = answers({ places: [impossible] })
+    mocks.remove.mockResolvedValueOnce({
+      edit_id: 5,
+      lesson: null,
+      notices: ['CLASS_GAP', 'SHORT_DAY'],
+    })
+    const { onClose } = renderPlaces()
+
+    expect(
+      screen.getByText('Nenhuma hora livre nesta semana. Veja outra semana ou remova a aula.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mover aula' })).not.toBeInTheDocument()
+
+    const trigger = screen.getByRole('button', { name: 'Remover aula' })
+    fireEvent.click(trigger)
+
+    expect(screen.getAllByRole('button', { name: 'Remover aula' })).toHaveLength(1)
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    expect(banner).toHaveTextContent(
+      'Remover esta aula? As horas voltam a ficar por colocar e a próxima geração dá-lhes lugar.',
+    )
+
+    fireEvent.click(within(banner).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.queryByText(/Remover esta aula\?/)).not.toBeInTheDocument()
+    expect(mocks.remove).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
+
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith({
+      lesson_id: 11,
+      shown_starts_at: lesson.starts_at,
+      shown_room_id: lesson.room_id,
+    }))
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText(
+      'Aula removida. As horas ficaram por colocar. Abre um furo, deixa um dia curto.',
+    )).toBeInTheDocument()
+    expect(onClose).toHaveBeenCalledWith({ weekStart: '2026-09-14', date: '2026-09-15' })
+  })
+
+  it('names the joint classes in the removal confirmation', () => {
+    mocks.placesResult.data = answers({
+      lesson: { ...lesson, class_names: ['10.º A', '10.º B'] },
+      places: [impossible],
+    })
+    renderPlaces()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+
+    expect(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .toHaveTextContent('Sai do horário de todas as turmas: 10.º A, 10.º B.')
+  })
+
+  it('moves focus to the removal confirmation and back to its button on Cancelar', () => {
+    mocks.placesResult.data = answers({ places: [impossible] })
+    renderPlaces()
+
+    const trigger = screen.getByRole('button', { name: 'Remover aula' })
+    trigger.focus()
+    expect(trigger).toHaveFocus()
+    fireEvent.click(trigger)
+
+    expect(screen.getAllByRole('button', { name: 'Remover aula' })).toHaveLength(1)
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1')
+    expect(document.activeElement).toHaveTextContent('Remover esta aula?')
+
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.getByRole('button', { name: 'Remover aula' })).toHaveFocus()
+  })
+
+  it('shows why the removal was refused and keeps the screen', async () => {
+    mocks.placesResult.data = answers({ places: [impossible] })
+    mocks.remove.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'lesson_edit_refused',
+            message: 'The edit breaks: CLASS_BUSY',
+            context: { reasons: ['CLASS_BUSY'] },
+          },
+        },
+      },
+    })
+    const { onClose } = renderPlaces()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: 'Remover aula' }))
+
+    expect(
+      await screen.findByText('A aula não pode ser removida: turma ocupada. Nada foi mudado.'),
+    ).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('shows lesson_changed on removal as a toast and closes the screen', async () => {
+    mocks.placesResult.data = answers({ places: [impossible] })
+    mocks.remove.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          detail: { code: 'lesson_changed', message: 'Mudou.', context: { current: null } },
+        },
+      },
+    })
+    const { onClose } = renderPlaces()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(banner).getByRole('button', { name: 'Remover aula' }))
+
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText(
+      'Esta aula mudou entretanto. O horário foi atualizado.',
+    )).toBeInTheDocument()
+    expect(onClose).toHaveBeenCalledWith({ weekStart: '2026-09-14', date: '2026-09-15' })
+  })
+
+  it('does not send a second move while the first waits, and disables the buttons meanwhile', async () => {
+    let resolveMove
+    mocks.move.mockImplementationOnce(() => new Promise((resolve) => { resolveMove = resolve }))
+    renderPlaces()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mover para quarta 16, 10:30, Sala B' }))
+    const submit = screen.getByRole('button', { name: 'Mover aula' })
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    fireEvent.click(submit)
+
+    expect(submit).toBeDisabled()
+    expect(cancel).toBeDisabled()
+    fireEvent.click(submit)
+    expect(mocks.move).toHaveBeenCalledTimes(1)
+
+    resolveMove({ edit_id: 1, lesson, notices: [] })
+    expect(await screen.findByText('Aula movida para quarta, 10:30, Sala B.')).toBeInTheDocument()
   })
 
   it('shows the current lesson and the other lessons of the class as cards without buttons', () => {

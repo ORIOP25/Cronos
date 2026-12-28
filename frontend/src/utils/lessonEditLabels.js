@@ -53,6 +53,11 @@ export const lockLabel = (code) => labelOf(LOCK_LABELS, code)
 
 export const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
 
+export function lessonRemovedToast(codes) {
+  const notices = noticesText(codes)
+  return `Aula removida. As horas ficaram por colocar.${notices ? ` ${notices}.` : ''}`
+}
+
 const REFUSAL_PREFIXES = {
   remove: 'A aula não pode ser removida',
   undo: 'A mudança não pode ser desfeita',

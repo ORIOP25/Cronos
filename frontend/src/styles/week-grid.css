@@ -101,6 +101,7 @@
 .lesson-places__place-room, .lesson-places__place-notices { font-size: .7rem; }
 .lesson-places__place--notice:not(.is-chosen) .lesson-places__place-notices { color: var(--cronos-warning); }
 .lesson-places__impossible { display: block; padding: 6px 8px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface-muted); color: var(--cronos-ink-muted); font-size: .72rem; overflow-wrap: anywhere; }
+.lesson-places__confirm { margin-top: 12px; }
 .lesson-places__bar { position: sticky; bottom: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 12px; border: 1px solid var(--cronos-border); border-radius: var(--cronos-radius-panel); background: var(--cronos-surface); box-shadow: var(--cronos-shadow-panel); }
 .lesson-places__summary { color: var(--cronos-ink); font-size: var(--cronos-text-small); }
 .lesson-places__bar .btn { min-height: 44px; }
