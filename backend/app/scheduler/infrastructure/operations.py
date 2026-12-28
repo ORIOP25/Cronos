@@ -48,6 +48,7 @@ from app.scheduler.infrastructure.progress import (
     reconcile_assignment_requirements,
     record_execution,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 from app.services import grid_version_service
 
 LESSON_LOG_ORIGIN = "lesson-log:{lesson_id}"
@@ -78,6 +79,7 @@ class ProposalPreviewNotFound(LookupError):
     """The proposal cannot be previewed: unknown, not pending, or outside the active year."""
 
 
+@steady
 async def active_year_and_version(db: AsyncSession, organization_id: int):
     year = await db.scalar(
         select(models.SchedulerSchoolYear).where(
@@ -205,6 +207,7 @@ async def class_week_grid_versions(
     return {"days": days, "transition_date": min(changes, default=None)}
 
 
+@steady
 async def grid_timeslot_ids(
     db: AsyncSession,
     organization_id: int,
@@ -224,6 +227,7 @@ async def grid_timeslot_ids(
     }
 
 
+@steady
 async def class_grid_timeslot_ids(
     db: AsyncSession, organization_id: int, class_id: int, on_date: date
 ) -> dict[tuple[int, time, time], int]:
@@ -970,6 +974,7 @@ class LessonContext:
         return self.lesson.teacher_id or self.assignment.teacher_id
 
 
+@steady
 async def lesson_context(db: AsyncSession, organization_id: int, lesson_id: int) -> LessonContext:
     year, version = await active_year_and_version(db, organization_id)
     if year is None or version is None:
@@ -1094,6 +1099,7 @@ def _frontier_credits(
         ) from exc
 
 
+@steady
 async def lock_school_year_state(
     db: AsyncSession, organization_id: int, school_year_id: int
 ) -> None:
@@ -1443,6 +1449,7 @@ async def _apply_lesson_log(
     return credited, revision
 
 
+@steady
 async def lesson_switches(db: AsyncSession, organization_id: int) -> tuple[bool, bool]:
     """The school's (lesson_logs_enabled, lesson_approval_enabled); no settings row means both on."""
     row = (

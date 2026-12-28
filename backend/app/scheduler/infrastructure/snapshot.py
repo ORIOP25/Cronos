@@ -131,6 +131,7 @@ from app.scheduler.infrastructure.rule_translation import (
     subject_window_hours,
     translate_rules,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 from app.services.student_group_policy import confirmation_reasons, group_targets
 
 
@@ -2118,6 +2119,7 @@ async def _load_room_facts(
     }
 
 
+@steady
 async def load_block_shapes(
     db: AsyncSession, organization_id: int, assignments: Sequence[RuleAssignment]
 ) -> tuple[AssignmentShape, ...]:

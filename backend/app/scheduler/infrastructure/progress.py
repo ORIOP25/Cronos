@@ -53,6 +53,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 
 ERR_MISSING_STATE = "Scheduler school-year state does not exist."
 
@@ -1335,6 +1336,7 @@ async def _load_retired_modules(
     return {key: frozenset(value) for key, value in retired.items()}
 
 
+@steady
 async def _class_subject_assignments(
     db: AsyncSession, organization_id: int, identifiers: Sequence[int]
 ) -> tuple[dict[int, int], dict[int, ClassSubjectKey], dict[ClassSubjectKey, dict[int, int]]]:

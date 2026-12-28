@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.scheduler.domain.class_curriculum import ClassModule
+from app.scheduler.infrastructure.steady_reads import steady
 
 ClassSubjectKey = tuple[int, int]
 
@@ -44,6 +45,7 @@ class ClassSubjectModules:
         )
 
 
+@steady
 async def load_class_modules(
     db: AsyncSession,
     organization_id: int,

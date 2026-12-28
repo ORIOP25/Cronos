@@ -73,6 +73,7 @@ from app.scheduler.infrastructure.snapshot import (
     load_block_shapes,
     load_shared_room_ids,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 
 _ROOM_RULE_KINDS = frozenset(
     {
@@ -578,6 +579,7 @@ async def load_school_facts(db: AsyncSession, organization_id: int) -> SchoolFac
     )
 
 
+@steady
 async def _week_blocked_dates(
     db: AsyncSession,
     organization_id: int,
@@ -607,6 +609,53 @@ async def _week_blocked_dates(
             if monday <= day <= sunday
         )
     return frozenset(blocked)
+
+
+@steady
+async def _week_meetings(
+    db: AsyncSession, organization_id: int, monday: date, sunday: date
+) -> tuple[tuple[date, time, time, int | None, str, frozenset[int]], ...]:
+    meeting_rows = (
+        await db.scalars(
+            select(models.SchoolMeeting)
+            .where(
+                models.SchoolMeeting.organization_id == organization_id,
+                models.SchoolMeeting.date >= monday,
+                models.SchoolMeeting.date <= sunday,
+            )
+            .order_by(
+                models.SchoolMeeting.date,
+                models.SchoolMeeting.start_time,
+                models.SchoolMeeting.id,
+            )
+        )
+    ).all()
+    listed_by_meeting: dict[int, set[int]] = defaultdict(set)
+    if meeting_rows:
+        attendee_rows = (
+            await db.execute(
+                select(
+                    models.SchoolMeetingTeacher.meeting_id,
+                    models.SchoolMeetingTeacher.teacher_id,
+                ).where(
+                    models.SchoolMeetingTeacher.organization_id == organization_id,
+                    models.SchoolMeetingTeacher.meeting_id.in_([row.id for row in meeting_rows]),
+                )
+            )
+        ).all()
+        for meeting_id, teacher_id in attendee_rows:
+            listed_by_meeting[meeting_id].add(teacher_id)
+    return tuple(
+        (
+            row.date,
+            row.start_time,
+            row.end_time,
+            row.role_type_id,
+            row.participant_mode,
+            frozenset(listed_by_meeting.get(row.id, set())),
+        )
+        for row in meeting_rows
+    )
 
 
 async def load_earlier_lessons(
@@ -795,47 +844,7 @@ async def load_lesson_facts(
         for offset in range(7)
     }
     blocked_dates = await _week_blocked_dates(db, organization_id, year, monday, sunday)
-    meeting_rows = (
-        await db.scalars(
-            select(models.SchoolMeeting)
-            .where(
-                models.SchoolMeeting.organization_id == organization_id,
-                models.SchoolMeeting.date >= monday,
-                models.SchoolMeeting.date <= sunday,
-            )
-            .order_by(
-                models.SchoolMeeting.date,
-                models.SchoolMeeting.start_time,
-                models.SchoolMeeting.id,
-            )
-        )
-    ).all()
-    listed_by_meeting: dict[int, set[int]] = defaultdict(set)
-    if meeting_rows:
-        attendee_rows = (
-            await db.execute(
-                select(
-                    models.SchoolMeetingTeacher.meeting_id,
-                    models.SchoolMeetingTeacher.teacher_id,
-                ).where(
-                    models.SchoolMeetingTeacher.organization_id == organization_id,
-                    models.SchoolMeetingTeacher.meeting_id.in_([row.id for row in meeting_rows]),
-                )
-            )
-        ).all()
-        for meeting_id, teacher_id in attendee_rows:
-            listed_by_meeting[meeting_id].add(teacher_id)
-    meetings = tuple(
-        (
-            row.date,
-            row.start_time,
-            row.end_time,
-            row.role_type_id,
-            row.participant_mode,
-            frozenset(listed_by_meeting.get(row.id, set())),
-        )
-        for row in meeting_rows
-    )
+    meetings = await _week_meetings(db, organization_id, monday, sunday)
     joint_member_rows = (
         await db.execute(
             select(

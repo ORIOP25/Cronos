@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
@@ -100,7 +100,6 @@ from app.scheduler.infrastructure.progress import (
     load_execution_entries,
     load_module_owners,
     load_open_debt,
-    load_planning_requirements,
     record_debt,
     record_execution,
     release_excess_reservations,
@@ -112,6 +111,7 @@ from app.scheduler.infrastructure.rule_translation import (
     RuleScope,
     translate_rules,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 from app.scheduler.infrastructure.substitute_facts import (
     LessonFacts,
     SchoolFacts,
@@ -153,6 +153,7 @@ def _error(status_code: int, detail: str) -> AppError:
     return AppError(kind=kind, code=code, detail=detail)
 
 
+@steady
 async def _active_context(
     db: AsyncSession, organization_id: int
 ) -> tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo] | None:
@@ -2216,13 +2217,15 @@ async def _plan_substitution(
     lesson = await db.get(SchedulerLessonV1, item["lesson_db_id"])
     if lesson is None:
         raise _error(404, OCCURRENCE_WITHOUT_LESSON)
-    # The facts of another class of a joint lesson only lend the school part.
-    if facts is None or facts.item is not item:
+    if facts is not None:
+        # The classes of a joint lesson share the facts that ranked its substitutes.
+        facts = replace(facts, item=item)
+    else:
         facts = await load_lesson_facts(
             db,
             organization_id,
             context,
-            facts.school if facts else await load_school_facts(db, organization_id),
+            await load_school_facts(db, organization_id),
             lesson,
             item,
             ((payload.substitute_teacher_id, payload.substitute_subject_id),),
@@ -2253,10 +2256,7 @@ async def _plan_substitution(
     )
     if assignment is None:
         raise _error(422, "Disciplina substituta inválida para esta turma.")
-    planning, executed_by_assignment = await load_planning_requirements(
-        db, organization_id, [assignment.id]
-    )
-    modules = planning.get(assignment.id, ())
+    modules = facts.planning.get(assignment.id, ())
     if not modules:
         raise _error(422, "A disciplina substituta não tem módulos configurados.")
     earlier = await load_earlier_lessons(
@@ -2264,7 +2264,7 @@ async def _plan_substitution(
     )
     module_ids = lesson_module_ids(
         modules,
-        executed_by_assignment.get(assignment.id, {}),
+        facts.executed.get(assignment.id, {}),
         facts.lesson_future,
         earlier.get(assignment.id, ()),
     )
@@ -2348,7 +2348,7 @@ async def decide_occurrence(
 ) -> None:
     """Apply the decision to an occurrence that the caller has just read.
 
-    ``facts`` are the ones that ranked the substitutes of the same item.
+    ``facts`` are the ones that ranked the substitutes of the same lesson.
     """
     item, year, version = found
     # Lock the school-year state row before any mutable log row (state -> logs).
