@@ -216,12 +216,45 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 5. Confirmar o ensaio 2 de HO-03: tentar criar, mover e gerar aulas numa turma em FCT.
 6. O responsável faz os passos 1 e 2 sozinho, sem ajuda.
 
+## Passagem para a fase seguinte
+
+**Contratos entregues** (caminhos em `backend/app/`; PR #375–#377, #390, #399–#404):
+
+- Substituições: `scheduler/domain/substitution.py` (`ordered_candidates`, `candidate_rank_key`, `pick_substitute_room`, `block_limit_exclusions`, `school_rule_exclusions`, `teacher_limit_exclusions`, `role_margin`); `scheduler/infrastructure/substitute_facts.py` (`load_school_facts`, `load_lesson_facts`) lê os factos uma vez para todos os candidatos.
+- Falta de vários dias: `POST /api/v1/occurrences/absence-period/preview` e `POST /api/v1/occurrences/absence-period` em `api/v1/endpoints/occurrences.py`; `scheduler/infrastructure/absence_period.py` (`preview_absence_period`, `record_absence_period`, `decide_card`). A gravação é tudo ou nada e compara a impressão digital.
+- Troca de dia: `scheduler/domain/day_swap.py` (`relocate_swapped_lessons`, `swap_gaps`). A troca coloca as aulas e escolhe as posições que deixam menos furos; os que ficam vão para as exceções (`SWAP_GAP`).
+- Edição à mão: `scheduler/domain/manual_edit.py` (`HandEditor`); `scheduler/infrastructure/manual_edit.py` (`lesson_places`, `class_offers`, `move_lesson`, `create_lesson`, `remove_lesson`, `undo_edit`); `/api/v1/lesson-edits` (e `/places`, `/offers`, `/move`, `/create`, `/remove`, `/{edit_id}/undo`) em `api/v1/endpoints/lesson_edits.py`; migração `0027_manual_lesson_edits`; histórico em `scheduler_state_version_events` (`SCHEDULE_LESSON`).
+- Dívidas: `map_claim_units` em `scheduler/domain/teaching_units.py` dá a cada dívida a unidade com espaço; a dívida de uma turma com aula conjunta e aula própria da mesma disciplina fica primeiro na própria e o resto na conjunta.
+- Horário por sala e salas livres: `room_id` em `GET /schedule/week` (`api/v1/endpoints/schedule.py`, `scheduler/infrastructure/operations.py`); `scheduler/domain/free_rooms.py` (`free_intervals`, `closed_hours`); `services/free_rooms_service.py` (`day_free_rooms`); `GET /api/v1/public/free-rooms/{token}` em `api/v1/endpoints/free_rooms.py`; migração `0028_free_rooms_link`; página `/salas-livres/:token` em `frontend/src/App.jsx`.
+- Aceitação local: `backend/scripts/school_acceptance.py --phase 5` (`school_acceptance_phase5.py`).
+
+**Desvios:**
+
+- Os ecrãs (S12, S13) foram para produção num pull request próprio, antes da aceitação (S14), que fecha com S18.
+- O plano não previa a correção #401: uma turma com uma aula conjunta e uma aula própria da mesma disciplina não conseguia gerar depois de várias faltas do professor.
+- As migrações são `0027` e `0028`, porque `0026_scheduler_read_indexes` já existia.
+
+**Riscos abertos:**
+
+- As dívidas são dadas às unidades por idade, numa só passagem, por isso num caso raro (vários módulos com minutos ímpares) uma repartição que existe não é encontrada e a geração recusa com `DEBT_EXCEEDS_RECOVERY_CAPACITY`.
+- `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
+- Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
+
+**Medições:**
+
+- MEDICOES_A_PREENCHER
+
 ## Source Map
 
-- `backend/app/scheduler/infrastructure/occurrences.py`, `operations.py`, `snapshot.py`
-- `backend/app/scheduler/domain/candidate_validation.py`, `day_swap.py`
-- `backend/app/services/scheduler_state_service.py`, `public_timetable_service.py`
-- `frontend/src/pages/Occurrences.jsx`, `Schedules.jsx`, `frontend/src/components/WeekGrid.jsx`
+- `backend/app/scheduler/infrastructure/occurrences.py`, `absence_period.py`, `substitute_facts.py`, `manual_edit.py`, `operations.py`, `snapshot.py`
+- `backend/app/scheduler/domain/candidate_validation.py`, `day_swap.py`, `manual_edit.py`, `substitution.py`, `teaching_units.py`, `free_rooms.py`
+- `backend/app/api/v1/endpoints/occurrences.py`, `lesson_edits.py`, `free_rooms.py`, `schedule.py`
+- `backend/app/services/scheduler_state_service.py`, `public_timetable_service.py`, `free_rooms_service.py`
+- `backend/alembic/versions/0027_manual_lesson_edits.py`, `0028_free_rooms_link.py`
+- `backend/scripts/school_acceptance.py`, `school_acceptance_phase5.py`
+- `frontend/src/pages/Occurrences.jsx`, `Schedules.jsx`, `FreeRooms.jsx`, `frontend/src/components/WeekGrid.jsx`, `LessonLogModal.jsx`
+- `frontend/src/components/schedules/LessonPlaces.jsx`, `CreateLessonModal.jsx`, `LessonHistory.jsx`, `RemoveLessonConfirm.jsx`
+- `frontend/src/features/operations/data.js`, `features/scheduling/data.js`, `features/freeRooms/data.js`, `features/schoolConfig/FreeRoomsSection.jsx`
 
 ## Related Documents
 
