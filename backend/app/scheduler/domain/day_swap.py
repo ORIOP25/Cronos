@@ -14,7 +14,13 @@ from datetime import date, timedelta
 from types import MappingProxyType
 
 from .calendar import Period
-from .candidate import Assignment, PlanningSnapshot, ScheduledLesson, SwapGap
+from .candidate import (
+    Assignment,
+    PlanningSnapshot,
+    ScheduledLesson,
+    SwapGap,
+    UnavailableResource,
+)
 from .candidate_validation import (
     ValidationViolationCode,
     concentration_pairs,
@@ -396,7 +402,7 @@ class _Timetable:
             if key in mover_ids or key not in self.pending
         ]
         # Against the published timetable: a half-moved one is out of order by itself.
-        disorder = _out_of_order(self.snapshot, [self.original[row.lesson_id] for row in before])
+        disorder = out_of_order(self.snapshot, [self.original[row.lesson_id] for row in before])
 
         def in_order(chosen: list[ScheduledLesson]) -> bool:
             moved = {row.lesson_id: row for row in chosen}
@@ -405,7 +411,7 @@ class _Timetable:
                 for row in before
                 if row.lesson_id in moved or row.lesson_id not in mover_ids
             ]
-            return not _out_of_order(self.snapshot, after) - disorder
+            return not out_of_order(self.snapshot, after) - disorder
 
         def allowed(chosen: list[ScheduledLesson]) -> bool:
             breaches = day_rule_breaches(self.snapshot, current + chosen, target)
@@ -547,9 +553,9 @@ def _options(
     for period in targets:
         if period.duration_minutes != lesson.period.duration_minutes:
             continue
-        for room_id in _rooms(snapshot, lesson, assignment, period):
+        for room_id in ordered_rooms(snapshot, lesson, assignment, period):
             moved: ScheduledLesson = replace(lesson, period=period, room_id=room_id)
-            if not _clashes(moved, current, assignments, snapshot.shared_room_ids) and all(
+            if not clashing(moved, current, assignments, snapshot.shared_room_ids) and all(
                 violation.code in _IGNORED
                 for violation in lesson_violations(snapshot, moved, assignments=assignments)
             ):
@@ -565,7 +571,7 @@ def _options(
     )
 
 
-def _rooms(
+def ordered_rooms(
     snapshot: PlanningSnapshot,
     lesson: ScheduledLesson,
     assignment: Assignment,
@@ -581,27 +587,29 @@ def _rooms(
     return [room_id for room_id in dict.fromkeys(preferred) if room_id in eligible]
 
 
-def _clashes(
+def clashing(
     moved: ScheduledLesson,
-    others: Sequence[ScheduledLesson],
+    others: Iterable[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     shared_room_ids: frozenset[int],
-) -> bool:
+) -> set[UnavailableResource]:
+    """Which resources of ``moved`` another lesson already uses at that time."""
     own = assignments[moved.assignment_id]
+    busy: set[UnavailableResource] = set()
     for other in others:
         if not other.period.overlaps(moved.period):
             continue
         theirs = assignments[other.assignment_id]
-        if (
-            (other.room_id == moved.room_id and moved.room_id not in shared_room_ids)
-            or _teacher(other, theirs) == _teacher(moved, own)
-            or set(theirs.class_ids) & set(own.class_ids)
-        ):
-            return True
-    return False
+        if other.room_id == moved.room_id and moved.room_id not in shared_room_ids:
+            busy.add(UnavailableResource.ROOM)
+        if _teacher(other, theirs) == _teacher(moved, own):
+            busy.add(UnavailableResource.TEACHER)
+        if set(theirs.class_ids) & set(own.class_ids):
+            busy.add(UnavailableResource.CLASS)
+    return busy
 
 
-def _out_of_order(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]) -> set:
+def out_of_order(snapshot: PlanningSnapshot, lessons: Sequence[ScheduledLesson]) -> set:
     found: set = set()
     by_assignment: dict[int, list[ScheduledLesson]] = {}
     for lesson in lessons:
