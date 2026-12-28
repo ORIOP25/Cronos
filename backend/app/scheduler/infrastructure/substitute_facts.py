@@ -673,7 +673,7 @@ async def _week_meetings(
     )
 
 
-async def planned_substitutions(
+async def _planned_substitutions(
     db: AsyncSession,
     organization_id: int,
     assignment_ids: Sequence[int],
@@ -877,7 +877,7 @@ async def load_earlier_lessons(
     replaced_start = lesson.starts_at.astimezone(zone)
     replaced_at = (lesson.school_date, replaced_start.hour * 60 + replaced_start.minute)
     earlier: dict[int, list[FutureLesson]] = defaultdict(list)
-    planned = await planned_substitutions(
+    planned = await _planned_substitutions(
         db, organization_id, assignment_ids, lesson.stable_key, zone, hand_set
     )
     for assignment_id, substitutions in planned.items():
@@ -1281,7 +1281,7 @@ async def load_lesson_facts(
     hand_set = await load_hand_set_hours(
         db, organization_id, year.id, set(class_by_assignment.values())
     )
-    planned = await planned_substitutions(
+    planned = await _planned_substitutions(
         db, organization_id, all_assignment_ids, lesson.stable_key, zone, hand_set
     )
     progress = {

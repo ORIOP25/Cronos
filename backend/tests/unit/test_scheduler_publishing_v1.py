@@ -23,7 +23,7 @@ from app.scheduler.domain.candidate import (
     SchedulingStrategy,
 )
 from app.scheduler.domain.candidate_validation import ValidationReport
-from app.scheduler.domain.capacity import unreservable_debt_assignments
+from app.scheduler.domain.capacity import debt_after_substitutions, unreservable_debt_assignments
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.diagnostics import Diagnosis, DiagnosisCode, EvidenceKind
 from app.scheduler.domain.priorities import CRITERION_KEYS, UNIT_COSTS, PriorityWeights
@@ -32,6 +32,7 @@ from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.quality import InitialQualityMetrics
 from app.scheduler.domain.recovery import DisruptionMetrics, RecoveryQualityMetrics
 from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
+from app.scheduler.domain.rule_shortfalls import ScheduleException
 
 GRID = (GridSlot(0, time(9, 0), time(9, 50)), GridSlot(1, time(9, 0), time(9, 50)))
 ASSIGNMENT = Assignment(
@@ -156,8 +157,16 @@ def test_the_proposal_publishes_the_home_room_metrics_for_both_payloads():
         total_credit_minutes=0,
     )
 
+    extra = ScheduleException(
+        kind="EXTRA_LESSON", class_id=1, day=day, minutes=60, subject_name="Inglês"
+    )
     initial = initial_proposal_payload(
-        snapshot, candidate, quality=quality, report=report, evidence=None
+        snapshot,
+        candidate,
+        quality=quality,
+        report=report,
+        evidence=None,
+        extra_lessons=(extra,),
     )
     recovery = recovery_proposal_payload(
         snapshot,
@@ -169,6 +178,8 @@ def test_the_proposal_publishes_the_home_room_metrics_for_both_payloads():
         evidence=None,
     )
 
+    # A new grid keeps the published lessons too, so its proposal also names an extra one.
+    assert initial.metrics["exceptions"][-1]["kind"] == "EXTRA_LESSON"
     for payload in (initial, recovery):
         assert payload.metrics["home_room_misses"] == 1
         assert payload.metrics["avoidable_room_changes"] == 1
@@ -428,6 +439,21 @@ def test_a_committed_reservation_inside_the_window_counts_as_capacity():
     )
 
     assert unreservable_debt_assignments(snapshot) == ()
+
+
+def test_planned_substitutions_pay_only_the_debt_that_no_lesson_can_recover():
+    # 50 minutes of residual for 110 of debt: 60 too many, 20 of them held by the window.
+    snapshot = _window_snapshot(
+        {7: 60, 8: 50}, {7: 1, 8: 1}, _protected_block(), (RecoveryAllocation(1, 1, 7, 20),)
+    )
+    group = (1, ASSIGNMENT.class_ids[0])
+
+    assert debt_after_substitutions(snapshot, {}) == {7: 60, 8: 50}
+    assert debt_after_substitutions(snapshot, {group: 30}) == {7: 30, 8: 50}
+    # Never more than what is too many, and never the minutes that a lesson already holds.
+    assert debt_after_substitutions(snapshot, {group: 90}) == {7: 20, 8: 50}
+    paid = replace(snapshot, open_debt_minutes={7: 20, 8: 50})
+    assert unreservable_debt_assignments(paid) == ()
 
 
 def test_open_debt_is_compared_per_class_of_a_joint_unit():

@@ -14,7 +14,7 @@ from time import perf_counter
 
 import pytest
 from joint_lesson_support import seed_joint_pair
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, select, update
 from test_lesson_approval import _joint_substitution
 from test_module_teacher_change import _change, _credit, _lesson_in, _two_module_school
 from test_opening_hours import _load
@@ -37,7 +37,6 @@ from app.scheduler.domain.results import OUTCOME_COMPLETE
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
-    CurricularDebt,
     CurricularRequirement,
     SchedulerLessonSliceV1,
     SchedulerLessonV1,
@@ -59,6 +58,7 @@ from app.scheduler.infrastructure.planned_credit import (
 from app.scheduler.infrastructure.progress import (
     MANUAL_ADJUST_PREFIX,
     load_executed_minutes,
+    load_open_debt,
     record_execution,
 )
 from app.scheduler.infrastructure.proposals import approve_proposal
@@ -476,22 +476,48 @@ async def test_both_lessons_of_the_last_hour_can_be_logged(db_session, substitut
     assert executed[substitute.id] == {module.id: 60}
 
 
-async def test_an_absence_on_the_extra_lesson_owes_nothing_and_the_generation_goes_on(db_session):
-    seed, _version, _absent, extra, _teacher_row, _module, substitute = await _last_hour_school(
+async def test_a_debt_that_a_planned_substitution_pays_never_refuses_the_generation(
+    db_session, monkeypatch
+):
+    """The last lesson of the subject is missed too: the substitution gives the only hour."""
+    seed, _version, absent, extra, _teacher_row, module, substitute = await _last_hour_school(
         db_session, prefix="last_gap"
     )
-    await _report(db_session, seed, extra, now=extra.starts_at, teacher=False)
-    await _decide(db_session, seed, extra, models.LessonOccurrenceStatus.GAP, now=extra.starts_at)
+    await _report(db_session, seed, extra, now=absent.starts_at, teacher=False)
+    await _decide(db_session, seed, extra, models.LessonOccurrenceStatus.GAP, now=absent.starts_at)
 
-    owed = select(func.count()).where(CurricularDebt.assignment_id == substitute.id)
-    assert await db_session.scalar(owed) == 0
-    await load_snapshot(
+    async def open_debt() -> int:
+        found, _owners = await load_open_debt(db_session, seed.organization.id, [substitute.id])
+        return sum(found.values())
+
+    block = await _block_of(db_session, absent.id)
+    # The debt stays on record: it counts again if the substitution is cancelled.
+    assert await open_debt() == 60
+    seed.state.planning_revision += 1
+    await db_session.commit()
+    now = absent.starts_at - timedelta(hours=1)
+    await run_job(db_session, monkeypatch, seed, key="last-gap", now=now)
+    proposal = await current_proposal(db_session, seed.organization.id)
+    assert proposal is not None
+    await approve_proposal(
+        db_session,
+        organization_id=seed.organization.id,
+        proposal_id=proposal["proposal_id"],
+        decided_by_membership_id=seed.membership.id,
+        now_utc=now,
+    )
+    await record_operational_lesson_log(
         db_session,
         seed.organization.id,
-        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
-        now_utc=extra.starts_at,
-        school_year_id=seed.year.id,
+        membership_id=seed.membership.id,
+        operational_block_id=block.id,
+        payload=schemas.LessonLogCreate(status="COMPLETED", summary="Dada."),
+        now_utc=NOW,
     )
+    await db_session.commit()
+    executed = await load_executed_minutes(db_session, seed.organization.id, [substitute.id])
+    assert executed[substitute.id] == {module.id: 60}
+    assert await open_debt() == 0
 
 
 async def test_an_extra_lesson_still_to_come_goes_to_the_new_teacher(db_session, monkeypatch):
@@ -708,6 +734,15 @@ async def test_a_subject_whose_last_hours_are_booked_is_not_suggested(db_session
 
     # The lesson that held the last hour was missed: the hour is free again.
     await _record(db_session, seed, extra, "OCCURRENCE", now=extra.ends_at)
+    assert await exclusions() == []
+
+    # A cancelled absence takes it again, unless the lesson left the timetable.
+    log = await _log(db_session, extra.id)
+    log.status = "REVOKED"
+    await db_session.commit()
+    assert await exclusions() == ["hours_already_booked"]
+    log.withdrawn_at = NOW
+    await db_session.commit()
     assert await exclusions() == []
 
 

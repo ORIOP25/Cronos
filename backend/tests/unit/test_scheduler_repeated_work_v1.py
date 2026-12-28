@@ -31,6 +31,7 @@ from app.scheduler.domain.diagnostics import (
     unplaced_rule_sentences,
 )
 from app.scheduler.domain.projection import UnplacedModule
+from app.scheduler.domain.rule_shortfalls import ScheduleException
 from app.scheduler.domain.school_rules import RuleKind, TargetKind
 from app.scheduler.infrastructure.constructive import construct_schedule
 from app.scheduler.infrastructure.search import (
@@ -317,10 +318,17 @@ def _count_cause_maps(monkeypatch) -> list[int]:
     return calls
 
 
+EXTRA_LESSON = ScheduleException("EXTRA_LESSON", 1, partial.ORIGIN, 60, "Inglês")
+
+
 def _payload(strategy, snapshot, periods, result):
     claim = SimpleNamespace(strategy=strategy)
     bundle = SimpleNamespace(
-        snapshot=snapshot, periods=periods, warnings=(), extra_lessons=(), published_groups=()
+        snapshot=snapshot,
+        periods=periods,
+        warnings=(),
+        extra_lessons=(EXTRA_LESSON,),
+        published_groups=(),
     )
     return scheduler_v1_worker._build_payload(claim, bundle, result)
 
@@ -332,6 +340,7 @@ def _assert_one_explanation(strategy, snapshot, periods, result, calls) -> None:
     recomputed = _payload(strategy, snapshot, periods, replace(result, explanation=None))
     assert payload == recomputed
     assert "explanation" not in payload.metrics
+    assert "EXTRA_LESSON" in {row["kind"] for row in payload.metrics["exceptions"]}
 
 
 def test_a_generation_job_computes_the_cause_map_once(monkeypatch):

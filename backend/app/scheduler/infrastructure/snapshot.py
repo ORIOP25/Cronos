@@ -60,7 +60,11 @@ from app.scheduler.domain.candidate import (
     split_uncredited_lessons,
 )
 from app.scheduler.domain.candidate_validation import concentration_pairs, local_interval
-from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
+from app.scheduler.domain.capacity import (
+    debt_after_substitutions,
+    is_released_from_window,
+    unreservable_debt_assignments,
+)
 from app.scheduler.domain.day_swap import (
     DaySwap,
     relocate_swapped_lessons,
@@ -671,6 +675,14 @@ async def load_snapshot(
         snapshot, needs, calendar.periods, published=published_groups, chosen=group_lessons
     )
     unreservable = unreservable_debt_assignments(snapshot) if scope is None else ()
+    if unreservable and operational_demand:
+        planned: Counter[tuple[int, int]] = Counter()
+        for unit_id in unreservable:
+            for payer in unit_accounting[unit_id]:
+                minutes = sum(operational_demand.get(payer, {}).values())
+                planned[unit_id, accounting_classes[payer]] += minutes
+        snapshot = replace(snapshot, open_debt_minutes=debt_after_substitutions(snapshot, planned))
+        unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
             "DEBT_EXCEEDS_RECOVERY_CAPACITY",

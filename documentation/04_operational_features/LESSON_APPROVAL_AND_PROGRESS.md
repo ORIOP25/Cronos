@@ -77,7 +77,7 @@ The dashboard alert "aulas por aprovar" opens `/lesson-approvals`.
 - A decision left on `SUBMITTED`, `REJECTED`, `REVOKED` or another `COMPLETED` row is stale from a reverted cycle. It does not block approval, resubmission or a new log; the next write clears it. No data migration is needed.
 - The active decision guard blocks a status change through the normal summary route with `409 occurrence_active`. An active decision is `GAP` or `SUBSTITUTED` on `OCCURRENCE`, or `GIVEN` on `COMPLETED`. Text edits on an active occurrence keep its decision.
 - Ledger entries require non-zero deltas and unique idempotency keys.
-- The hours written by hand for a module are its true total up to that moment. A lesson or a substitution that ended before is in that total: its log is kept and credits nothing.
+- The hours written by hand for a module are its true total up to that moment. A lesson or a substitution that ended before is in that total: its log is kept and credits nothing. The total is the one of the class, whoever taught the module.
 - A lesson beyond the last hour of its subject is `COMPLETED` and credits what is left, possibly nothing. A lesson whose modules left the plan is still refused (`lesson_without_slices`).
 - A lesson approved after its module moved to another teacher still credits its own module on the teacher of the lesson, while the class has hours left in that module. The new owner then plans that many minutes less. When the module has no hours left, the credit goes to the planning frontier of the teacher of the lesson.
 - Both switches default to on. A school without a settings row behaves as both on (`operations.lesson_switches`).
