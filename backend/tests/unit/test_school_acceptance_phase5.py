@@ -46,6 +46,18 @@ def test_a_removed_hour_must_have_a_place_after_the_next_generation():
     assert p5.not_placed_again(removed, {1: 60, 2: 180}) == {1: 60, 2: 60}
 
 
+def test_a_class_has_lunch_in_the_hour_of_a_lesson_that_nobody_gave():
+    every = {"violations_total": 3, "class_hours": {"violations": 1}, "lessons": 10}
+    given = {"violations_total": 9, "class_hours": {"violations": 0}, "lessons": 8}
+
+    # Only the hours of the classes come from the lessons given.
+    assert p5.with_hours_of(every, given) == {
+        "violations_total": 2,
+        "class_hours": {"violations": 0},
+        "lessons": 10,
+    }
+
+
 def test_empty_hours_are_on_the_days_of_the_class():
     nine, ten = (time(9), time(10)), (time(10), time(11))
     rows = [

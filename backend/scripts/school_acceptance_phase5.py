@@ -132,6 +132,19 @@ def not_placed_again(removed: Mapping[int, int], unplaced: Mapping[int, int]) ->
     }
 
 
+def with_hours_of(every: Mapping[str, Any], given: Mapping[str, Any]) -> dict[str, Any]:
+    """The rules over every lesson, with the hours of the classes over the lessons given.
+
+    A lesson that its teacher missed and nobody replaced leaves the class free at that hour.
+    """
+    difference = given["class_hours"]["violations"] - every["class_hours"]["violations"]
+    return {
+        **every,
+        "class_hours": given["class_hours"],
+        "violations_total": every["violations_total"] + difference,
+    }
+
+
 def _shown(lesson: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "lesson_id": lesson["lesson_id"],
@@ -159,6 +172,36 @@ class _Office:
             f"{EDITS}/places",
             params={"lesson_id": lesson_id, "week_start": monday.isoformat()},
         )
+
+
+async def _lessons_without_teacher(loaded: Any, version_id: int) -> frozenset[int]:
+    """Lessons with a recorded absence and no substitute."""
+    from sqlalchemy import exists, select
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import SchedulerLessonLogV1 as Log
+    from app.scheduler.infrastructure.models import SchedulerLessonV1 as Lesson
+
+    block = models.OperationalScheduleBlock
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        rows = await db.scalars(
+            select(Log.lesson_id)
+            .join(Lesson, Lesson.id == Log.lesson_id)
+            .where(
+                Log.organization_id == loaded.org_id,
+                Lesson.organization_id == loaded.org_id,
+                Lesson.version_id == version_id,
+                Log.status == "OCCURRENCE",
+                ~exists().where(
+                    block.organization_id == loaded.org_id,
+                    block.source_v1_lesson_log_id == Log.id,
+                    block.status == models.OperationalBlockStatus.ACTIVE,
+                ),
+            )
+        )
+        return frozenset(rows)
 
 
 async def _unplaced_by_unit(loaded: Any, version_id: int) -> dict[int, int]:
@@ -694,6 +737,11 @@ async def run_phase_5(config: Any) -> dict[str, Any]:
             checked["removed_hours_missing"] = missing
             ignored = await _ignored_places(loaded, version_id, missing)
             core._require(not ignored, f"Removed hours without a place: {missing} {ignored}")
+            missed = await _lessons_without_teacher(loaded, version_id)
+            core._require(bool(missed), "The second timetable has no lesson without a teacher.")
+            held = [row for row in records if row["lesson_id"] not in missed]
+            given = await p4run.after_version_phase4(loaded, version_id, held, choices=choices)
+            checked = with_hours_of(checked, given)
             _require_school_rules("After the second generation", checked)
             on_internship = [
                 row["lesson_id"]
