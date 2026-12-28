@@ -192,7 +192,8 @@ async def test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logg
         assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == counted
 
 
-async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session):
+@pytest.mark.parametrize("minutes_by_hand", [None, 10])
+async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session, minutes_by_hand):
     seed, version = await _school(db_session, prefix="log_gap", logs_enabled=True)
     seed.year.preferred_end_date = seed.year.hard_end_date
     lessons = []
@@ -212,6 +213,20 @@ async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session
             .values(offset_minutes=60 * index)
         )
         lessons.append(row)
+    if minutes_by_hand:
+        # The logs that come after the adjustment do not make it larger.
+        await adjust_class_progress(
+            db_session,
+            seed.organization.id,
+            seed.class_.id,
+            [
+                schemas.ClassProgressUpdate(
+                    module_id=seed.module.id, hours_completed=minutes_by_hand / 60
+                )
+            ],
+            membership_id=seed.membership.id,
+            now_utc=lessons[0].ends_at,
+        )
     for row in lessons[1:]:
         await record_lesson_log(
             db_session,

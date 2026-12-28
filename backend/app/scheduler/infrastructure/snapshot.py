@@ -121,7 +121,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.progress import (
-    load_manual_adjustments,
+    load_hand_counts,
     load_open_debt,
     load_planning_requirements,
 )
@@ -200,8 +200,8 @@ class SnapshotBundle:
     # row back to a real assignment FK and links each sister to its own source.
     accounting_classes: Mapping[int, int] = field(default_factory=dict)
     base_lesson_classes: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
-    # Per unit with hours set by hand. Outside the snapshot and the digest.
-    hand_counts: Mapping[int, HandCount] = field(default_factory=dict)
+    # Per unit and module with hours set by hand. Outside the snapshot and the digest.
+    hand_counts: Mapping[int, Mapping[int, HandCount]] = field(default_factory=dict)
     # One code per past lesson kept as history without credit. Outside the
     # snapshot, so the digest of a school without such lessons stays unchanged.
     warnings: tuple[str, ...] = ()
@@ -380,15 +380,7 @@ async def load_snapshot(
     operational_unavailable, operational_demand = await _load_operational_reservations(
         db, organization_id, year.id, year.timezone
     )
-    recorded = executed
-    executed = _apply_operational_demand(recorded, requirements, operational_demand)
-    planned = {
-        assignment_id: {
-            module_id: minutes - recorded.get(assignment_id, {}).get(module_id, 0)
-            for module_id, minutes in modules.items()
-        }
-        for assignment_id, modules in executed.items()
-    }
+    executed = _apply_operational_demand(executed, requirements, operational_demand)
     groups = await _load_joint_groups(
         db, organization_id, _assignment_ids_by_class_subject(assignments)
     )
@@ -408,11 +400,8 @@ async def load_snapshot(
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
-    hand_counts = _hand_counts(
-        executed,
-        planned,
-        unit_accounting,
-        await load_manual_adjustments(db, organization_id, [row.id for row in assignments]),
+    hand_counts = _unit_hand_counts(
+        await load_hand_counts(db, organization_id, year.id), domain_assignments, executed
     )
     inactive_teacher_ids = await _load_inactive_teacher_ids(
         db,
@@ -1115,26 +1104,28 @@ def _apply_operational_demand(
     return result
 
 
-def _hand_counts(
+def _unit_hand_counts(
+    by_module: Mapping[tuple[int, int, int], HandCount],
+    units: Sequence[Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    planned: Mapping[int, Mapping[int, int]],
-    unit_accounting: Mapping[int, tuple[int, ...]],
-    adjusted_at: Mapping[int, datetime],
-) -> dict[int, HandCount]:
-    """The units with hours set by hand, without the minutes that are only planned."""
-    result: dict[int, HandCount] = {}
-    for unit_id, payers in unit_accounting.items():
-        moments = [adjusted_at[payer] for payer in payers if payer in adjusted_at]
-        if not moments:
-            continue
-        result[unit_id] = HandCount(
-            {
-                module_id: minutes
-                - max(planned.get(payer, {}).get(module_id, 0) for payer in payers)
-                for module_id, minutes in executed.get(unit_id, {}).items()
-            },
-            max(moments),
-        )
+) -> dict[int, dict[int, HandCount]]:
+    """Hours set by hand per unit and module: the class that is ahead decides, as in the units.
+
+    Never above the minutes of today: a year reset annuls the hours set by hand too.
+    """
+    result: dict[int, dict[int, HandCount]] = {}
+    for unit in units if by_module else ():
+        for module_id, minutes in executed.get(unit.assignment_id, {}).items():
+            counts = [
+                count
+                for class_id in unit.class_ids
+                if (count := by_module.get((class_id, unit.subject_id, module_id))) is not None
+            ]
+            if counts:
+                ahead = max(counts, key=lambda row: (row.minutes, row.adjusted_at))
+                result.setdefault(unit.assignment_id, {})[module_id] = HandCount(
+                    min(ahead.minutes, minutes), ahead.adjusted_at
+                )
     return result
 
 
@@ -2693,7 +2684,7 @@ async def _load_baseline(
     protected_dates: frozenset[date],
     assignments: Mapping[int, Assignment] | None = None,
     executed: Mapping[int, Mapping[int, int]] | None = None,
-    hand_counts: Mapping[int, HandCount] = MappingProxyType({}),
+    hand_counts: Mapping[int, Mapping[int, HandCount]] = MappingProxyType({}),
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
@@ -3140,7 +3131,7 @@ async def split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    hand_counts: Mapping[int, HandCount],
+    hand_counts: Mapping[int, Mapping[int, HandCount]],
     *,
     now_utc: datetime,
     retired_ids: Set[int] = frozenset(),
@@ -3173,7 +3164,7 @@ async def _split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    hand_counts: Mapping[int, HandCount],
+    hand_counts: Mapping[int, Mapping[int, HandCount]],
     *,
     now_utc: datetime,
     retired_ids: Set[int],

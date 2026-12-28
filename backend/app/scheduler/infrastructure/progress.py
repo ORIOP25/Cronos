@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app import models
+from app.scheduler.domain.candidate import HandCount
 from app.scheduler.domain.class_curriculum import (
     ClassRequirement,
     replacement_teacher,
@@ -1506,20 +1507,63 @@ async def load_credited_modules(
     return credited
 
 
-async def load_manual_adjustments(
-    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
-) -> dict[int, datetime]:
-    """The last time a person set the hours of each assignment by hand."""
-    rows = await db.execute(
-        select(CurricularExecution.assignment_id, func.max(CurricularExecution.recorded_at))
-        .where(
-            CurricularExecution.organization_id == organization_id,
-            CurricularExecution.assignment_id.in_(assignment_ids),
-            CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
-        )
-        .group_by(CurricularExecution.assignment_id)
+async def load_hand_counts(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[tuple[int, int, int], HandCount]:
+    """What each module had when a person last set it by hand, by class, subject and module.
+
+    All the teachers of the class subject count together: a module can change teacher
+    after the adjustment. A later entry belongs to a lesson and does not count.
+    """
+    entry, assignment, credit = (
+        CurricularExecution,
+        CurricularAssignment,
+        CurricularExecutionCredit,
     )
-    return dict(rows.tuples().all())
+    key = (assignment.class_id, assignment.subject_id, credit.module_id)
+    entries = (
+        select(*key, entry.id, entry.recorded_at, entry.origin, credit.delta_minutes)
+        .join(
+            assignment,
+            (assignment.organization_id == entry.organization_id)
+            & (assignment.id == entry.assignment_id),
+        )
+        .join(
+            credit,
+            (credit.organization_id == entry.organization_id) & (credit.execution_id == entry.id),
+        )
+        .where(
+            entry.organization_id == organization_id,
+            assignment.school_year_id == school_year_id,
+        )
+        .cte("entries")
+    )
+    same = (entries.c.class_id, entries.c.subject_id, entries.c.module_id)
+    last = (
+        select(*same, func.max(entries.c.id).label("id"))
+        .where(entries.c.origin.startswith(MANUAL_ADJUST_PREFIX))
+        .group_by(*same)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(
+            *same,
+            func.sum(entries.c.delta_minutes),
+            func.max(entries.c.recorded_at).filter(entries.c.id == last.c.id),
+        )
+        .join(
+            last,
+            (last.c.class_id == entries.c.class_id)
+            & (last.c.subject_id == entries.c.subject_id)
+            & (last.c.module_id == entries.c.module_id)
+            & (entries.c.id <= last.c.id),
+        )
+        .group_by(*same)
+    )
+    return {
+        (class_id, subject_id, module_id): HandCount(int(minutes), adjusted_at)
+        for class_id, subject_id, module_id, minutes, adjusted_at in rows
+    }
 
 
 async def store_requirements(

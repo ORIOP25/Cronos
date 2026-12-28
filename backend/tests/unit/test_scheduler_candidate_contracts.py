@@ -392,15 +392,15 @@ def test_a_past_lesson_of_a_module_the_assignment_no_longer_holds_is_history_wit
     )
 
 
-def _hand_count(minutes: int, adjusted_at=datetime(2026, 9, 30, tzinfo=UTC)) -> HandCount:
-    return HandCount({1: minutes}, adjusted_at)
+def _hand_count(minutes: int, adjusted_at=datetime(2026, 9, 30, tzinfo=UTC)):
+    return {1: {1: HandCount(minutes, adjusted_at)}}
 
 
 def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_without_error():
     first = _taught(1, 1, date(2026, 9, 14))
     second = replace(_taught(2, 1, date(2026, 9, 15)), slices=(ModuleSlice(2, 1, 60, 60),))
 
-    consumed, active = split_consumed_lessons([first, second], {1: _hand_count(90)})
+    consumed, active = split_consumed_lessons([first, second], _hand_count(90))
 
     assert ([row.lesson_id for row in consumed], [row.lesson_id for row in active]) == (
         [1],
@@ -416,7 +416,7 @@ def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overl
         credit_minutes=50,
     )
 
-    consumed, active = split_consumed_lessons([lesson1, lesson2], {1: _hand_count(50)})
+    consumed, active = split_consumed_lessons([lesson1, lesson2], _hand_count(50))
 
     assert (consumed, active) == ((), (lesson1, lesson2))
 
@@ -427,8 +427,10 @@ def test_only_hours_set_by_hand_after_a_lesson_stand_for_it():
     before, after = lesson.period.start_utc - timedelta(minutes=1), lesson.period.start_utc
 
     assert split_consumed_lessons([lesson], {}) == ((), (lesson,))
-    assert split_consumed_lessons([lesson], {1: _hand_count(60, before)}) == ((), (lesson,))
-    assert split_consumed_lessons([lesson], {1: _hand_count(60, after)}) == ((lesson,), ())
+    assert split_consumed_lessons([lesson], _hand_count(60, before)) == ((), (lesson,))
+    assert split_consumed_lessons([lesson], _hand_count(60, after)) == ((lesson,), ())
+    another_module = {1: {2: HandCount(60, after)}}
+    assert split_consumed_lessons([lesson], another_module) == ((), (lesson,))
 
 
 def test_split_uncredited_lessons_sends_partial_room_overflow_in_closed_assignment_to_uncredited():
