@@ -1,0 +1,79 @@
+"""The choices and the limits of the phase 5 acceptance, on invented lessons (S14)."""
+
+from datetime import date, time, timedelta
+
+import pytest
+
+from scripts import school_acceptance as core
+from scripts import school_acceptance_phase5 as p5
+
+MONDAY = date(2027, 1, 4)
+
+
+def lessons(*rows):
+    return [{"school_date": MONDAY + timedelta(days=day), "teacher_id": who} for day, who in rows]
+
+
+def test_the_week_is_the_first_one_with_five_days_of_lessons():
+    short = [(day, 1) for day in (1, 2, 3)]
+    whole = [(7 + day, 1) for day in range(5)]
+    later = [(14 + day, 1) for day in range(5)]
+
+    assert p5.full_week_of(lessons(*later, *whole, *short), MONDAY) == MONDAY + timedelta(days=7)
+
+
+def test_a_school_without_a_whole_week_stops_the_acceptance():
+    with pytest.raises(AssertionError, match="whole week"):
+        p5.full_week_of(lessons((1, 1), (2, 1)), MONDAY)
+
+
+def test_the_absence_is_of_the_teacher_with_most_lessons_that_week():
+    rows = lessons((0, 7), (1, 8), (2, 8), (3, 9), (4, 9), (9, 7), (10, 7), (11, 7))
+
+    assert p5.busiest_teacher(rows, MONDAY) == 8
+
+
+def test_only_places_without_a_reason_are_possible():
+    free, taken = {"reasons": [], "notices": ["CLASS_GAP"]}, {"reasons": ["CLASS_BUSY"]}
+
+    assert p5.possible([taken, free]) == [free]
+
+
+def test_a_removed_hour_must_have_a_place_after_the_next_generation():
+    removed = {1: 0, 2: 120, 3: 60}
+
+    assert p5.not_placed_again(removed, {2: 120, 3: 0, 9: 600}) == {}
+    assert p5.not_placed_again(removed, {1: 60, 2: 180}) == {1: 60, 2: 60}
+
+
+def test_empty_hours_are_on_the_days_of_the_class():
+    nine, ten = (time(9), time(10)), (time(10), time(11))
+    rows = [
+        {"class_id": who, "school_date": day, "start_time": hours[0], "end_time": hours[1]}
+        for who, day, hours in [
+            (1, MONDAY, nine),
+            (1, MONDAY, ten),
+            (2, MONDAY, ten),
+            (1, MONDAY + timedelta(days=1), ten),
+        ]
+    ]
+
+    assert p5.empty_hours(rows) == [
+        (2, {"date": "2027-01-04", "start_time": "09:00:00", "end_time": "10:00:00"}),
+        (1, {"date": "2027-01-05", "start_time": "09:00:00", "end_time": "10:00:00"}),
+    ]
+
+
+def test_the_slowest_answer_counts_against_the_limit():
+    seconds = {"places": [0.4, 2.31], "edit": [2.9], "absence": []}
+
+    assert p5.over_limit(seconds) == {"places": 2.31}
+
+
+def test_phase_5_needs_the_choices_of_the_school(tmp_path):
+    base = ["--handover-dir", str(tmp_path), "--phase", "5"]
+
+    with pytest.raises(SystemExit):
+        core.parse_args(base)
+    args = core.parse_args([*base, "--phase4-choices", str(tmp_path / "c.json")])
+    assert core.PHASE_RUNNERS[args.phase] is core.run_phase_5
