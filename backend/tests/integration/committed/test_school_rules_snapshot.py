@@ -1597,7 +1597,7 @@ async def test_a_day_swap_counts_the_lessons_already_given_in_the_target_week(
     snapshot = (await _load(db_session, seed, now=now)).snapshot
 
     assert len(snapshot.relocated_from) == moved
-    assert snapshot.swapped_day_gaps == {(seed.class_.id, day): 0 for day in (SECOND, later)}
+    assert snapshot.swap_gaps == ()
 
 
 async def test_computers_room_courses_and_their_exception_reach_the_snapshot(db_session):

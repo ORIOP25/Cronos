@@ -21,12 +21,14 @@ from app.scheduler.domain.candidate import (
     ScheduledLesson,
     SchedulingStrategy,
     TeacherPresenceRule,
+    Unavailability,
+    UnavailableResource,
 )
 from app.scheduler.domain.class_day_gaps import class_day_gap_minutes
 from app.scheduler.domain.day_swap import (
     DaySwap,
     relocate_swapped_lessons,
-    swapped_day_gaps,
+    swap_gaps,
 )
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import ModuleSlice
@@ -94,7 +96,9 @@ def school(assignments=None, *, marked=(MONDAY,), b2_marked=(TUESDAY,), **kwargs
     return target, periods, marks
 
 
-def relocate(built, published, *, sources=(MONDAY,), buildings=(), teachers=(1,), released=()):
+def relocate(
+    built, published, *, sources=(MONDAY,), buildings=(), teachers=(1,), released=(), given=None
+):
     """Translate the swaps to Wednesday, apply the marks and relocate.
 
     ``released`` lists the lessons the configuration already ruled out where they are.
@@ -108,9 +112,18 @@ def relocate(built, published, *, sources=(MONDAY,), buildings=(), teachers=(1,)
         (B2, row % 7, start): (1,) for row in b2_marked for start in B2_STARTS
     }
     marks = _marks(periods, cells, swapped_days=effects.swapped_days)
-    target = replace(target, unavailable=(*target.unavailable, *marks, *effects.unavailable))
+    history = [
+        Unavailability.physical(UnavailableResource.CLASS, class_id, row)
+        for (class_id, _), rows in (given or {}).items()
+        for row in rows
+    ]
+    target = replace(
+        target, unavailable=(*target.unavailable, *marks, *effects.unavailable, *history)
+    )
     staying = [row for row in published if row.lesson_id not in released]
-    moves = relocate_swapped_lessons(target, published, staying, effects.swaps, periods)
+    moves = relocate_swapped_lessons(
+        target, published, staying, effects.swaps, periods, (), given or {}
+    )
     return target, moves
 
 
@@ -696,12 +709,20 @@ def test_a_swap_keeps_off_the_protected_hour_of_a_student_group():
 # ------------------------------------------------------------------ class gaps (W18)
 
 
-def _swap_result(built, published):
-    target, moves = relocate(built, published)
-    swaps = [DaySwap(1, row.period, day(WEDNESDAY)) for row in published if row.assignment_id == 1]
-    loaded = replace(target, swapped_day_gaps=swapped_day_gaps(target, published, swaps, built[1]))
-    after = CandidateSchedule(tuple(moves.get(row.lesson_id, row) for row in published))
-    return places(moves), schedule_exceptions(loaded, after)
+def _swap_result(built, published, *, released=(), given=None, removed=()):
+    """``released`` leave for another cause; the solver takes away the ``removed`` ones."""
+    given = given or {}
+    target, moves = relocate(built, published, released=released, given=given)
+    swaps = [
+        DaySwap(1, row.period, day(WEDNESDAY))
+        for row in published
+        if row.assignment_id == 1 and row.period.school_date == day(MONDAY)
+    ]
+    staying = [row for row in published if row.lesson_id not in released]
+    arranged = [moves.get(row.lesson_id, row) for row in staying]
+    found = swap_gaps(target, published, staying, arranged, swaps, built[1], (), given)
+    after = CandidateSchedule(tuple(row for row in arranged if row.lesson_id not in removed))
+    return places(moves), schedule_exceptions(replace(target, swap_gaps=found), after)
 
 
 @pytest.mark.parametrize(
@@ -743,6 +764,96 @@ def test_a_swap_says_the_gap_that_it_leaves_on_the_old_day():
     _, found = _swap_result(school(units), published)
 
     assert found == (ScheduleException("SWAP_GAP", 1, day(MONDAY), 60),)
+
+
+def test_a_swap_counts_the_lessons_that_already_have_a_record():
+    """The lesson at 11:20 has a logged absence that a substitute covers: no plan holds it."""
+    units = [assignment(1, minutes=60), assignment(3, teacher=2, minutes=60)]
+    given = {(1, day(WEDNESDAY)): [period(WEDNESDAY, ELEVEN, B1)]}
+
+    assert _swap_result(school(units), [lesson(1, 1, MONDAY)], given=given) == (
+        {1: on(WEDNESDAY, TEN_TEN)},
+        (),
+    )
+    # At 10:10 and at 12:30 the teacher has another class.
+    units.append(assignment(4, classes=(3,), minutes=2 * 60))
+    published = [
+        lesson(1, 1, MONDAY),
+        lesson(2, 4, WEDNESDAY, TEN_TEN),
+        lesson(3, 4, WEDNESDAY, HALF_TWELVE, position=1),
+    ]
+    assert _swap_result(school(units), published, given=given) == (
+        {1: on(WEDNESDAY, NINE)},
+        (ScheduleException("SWAP_GAP", 1, day(WEDNESDAY), 60),),
+    )
+
+
+@pytest.mark.parametrize("cause", ["released", "removed"])
+def test_a_gap_of_another_cause_is_not_of_the_swap(cause):
+    """Wednesday 9:00, 10:10 and 11:20: the 10:10 lesson leaves, and not by the swap."""
+    units = [
+        assignment(1, minutes=60),
+        assignment(3, teacher=2, minutes=2 * 60),
+        assignment(5, teacher=3, minutes=60),
+        assignment(4, classes=(3,), minutes=60),
+    ]
+    published = [
+        lesson(1, 1, MONDAY),
+        lesson(2, 3, WEDNESDAY),
+        lesson(3, 5, WEDNESDAY, TEN_TEN),
+        lesson(4, 3, WEDNESDAY, ELEVEN, position=1),
+        lesson(5, 4, WEDNESDAY, TEN_TEN),
+    ]
+
+    moved, found = _swap_result(school(units), published, **{cause: (3,)})
+
+    assert moved == {1: on(WEDNESDAY, HALF_TWELVE)}
+    assert found == ()
+
+
+LONG_DAY = tuple(time(hour) for hour in (8, 9, 10, 11, 12, 14, 15, 16, 17))
+
+
+def _long_day(monkeypatch, monday, busy):
+    """Teacher 1 has ``monday`` (hour, class); ``busy`` holds the Wednesday of each class."""
+    monkeypatch.setitem(globals(), "B1_STARTS", LONG_DAY)
+    units, published, given = [], [], {}
+    for order, (class_id, hours) in enumerate(busy.items()):
+        units.append(assignment(class_id * 10, classes=(class_id,), minutes=9 * 60))
+        units.append(
+            assignment(class_id * 10 + 1, teacher=2 + order, classes=(class_id,), minutes=9 * 60)
+        )
+        given[class_id] = 0
+        published += [
+            lesson(100 * class_id + n, class_id * 10 + 1, WEDNESDAY, time(hour), position=n)
+            for n, hour in enumerate(hours)
+        ]
+    for number, (hour, class_id) in enumerate(monday, 1):
+        published.append(
+            lesson(number, class_id * 10, MONDAY, time(hour), position=given[class_id])
+        )
+        given[class_id] += 1
+    return relocate(school(units), published)
+
+
+def test_a_full_day_still_finds_the_hours_without_a_gap(monkeypatch):
+    _, moves = _long_day(monkeypatch, [(hour, 1) for hour in (9, 10, 12, 14, 15)], {1: (16,)})
+
+    assert sorted(row.period.start_local.hour for row in moves.values()) == [10, 11, 12, 14, 15]
+
+
+def test_the_search_for_fewer_gaps_never_moves_fewer_lessons(monkeypatch):
+    monday = [(8, 1), (9, 4), (10, 4), (11, 4), (12, 5), (14, 4), (15, 3), (16, 5), (17, 5)]
+    busy = {
+        1: (8, 10, 12, 14, 17),
+        3: (8, 9, 10, 11, 12, 15, 17),
+        4: (8, 9, 10, 11),
+        5: (8, 10, 11, 12, 14, 16, 17),
+    }
+
+    _, moves = _long_day(monkeypatch, monday, busy)
+
+    assert len(moves) == 7
 
 
 @pytest.mark.parametrize("seed", range(60))

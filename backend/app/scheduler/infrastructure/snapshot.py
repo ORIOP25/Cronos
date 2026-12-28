@@ -48,6 +48,7 @@ from app.scheduler.domain.candidate import (
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
+    SwapGap,
     TeacherPresenceRule,
     Unavailability,
     UnavailableResource,
@@ -63,7 +64,7 @@ from app.scheduler.domain.capacity import is_released_from_window, unreservable_
 from app.scheduler.domain.day_swap import (
     DaySwap,
     relocate_swapped_lessons,
-    swapped_day_gaps,
+    swap_gaps,
 )
 from app.scheduler.domain.debt import RecoveryAllocation
 from app.scheduler.domain.grid_versions import (
@@ -537,7 +538,7 @@ async def load_snapshot(
         base_lesson_classes,
         uncredited_count,
         relocated_from,
-        swap_gaps,
+        opened_gaps,
         school_rules,
         shared_room_ids,
     ) = await _load_baseline(
@@ -579,7 +580,7 @@ async def load_snapshot(
                 lesson.lesson_id for lesson in baseline_lessons
             ),
             relocated_from=relocated_from,
-            swapped_day_gaps=swap_gaps,
+            swap_gaps=opened_gaps,
             school_rules=school_rules,
             shared_room_ids=shared_room_ids,
         )
@@ -2575,14 +2576,14 @@ async def _load_baseline(
     Mapping[int, Mapping[int, int]],
     int,
     Mapping[int, ScheduledLesson],
-    Mapping[tuple[int, date], int],
+    tuple[SwapGap, ...],
     SchoolRuleSet | None,
     frozenset[int],
 ]:
     shared_room_ids = shared_among(())
     if active_version is None:
         empty: Mapping = MappingProxyType({})
-        return (), (), (), empty, (), empty, 0, empty, empty, school_rules, shared_room_ids
+        return (), (), (), empty, (), empty, 0, empty, (), school_rules, shared_room_ids
     version_lessons = await load_version_lessons(
         db,
         organization_id,
@@ -2619,7 +2620,7 @@ async def _load_baseline(
     history_unavailable: list[Unavailability] = []
     uncredited_count = 0
     relocated_from: dict[int, ScheduledLesson] = {}
-    swap_gaps: dict[tuple[int, date], int] = {}
+    opened_gaps: tuple[SwapGap, ...] = ()
     given: list[tuple[int, tuple[int, ...], date, int]] = []
     if assignments is not None and executed is not None:
         history, baseline, uncredited_count = await _split_version_history(
@@ -2638,7 +2639,7 @@ async def _load_baseline(
         capped = hours is not None and hours.max_week_minutes is not None
         untaught = (
             await _load_untaught_classes(db, organization_id, school_year_id, active_version)
-            if limits or capped or (school_rules and school_rules.block_rules)
+            if limits or capped or swaps or (school_rules and school_rules.block_rules)
             else set()
         )
         today = now_utc.astimezone(zone).date()
@@ -2680,7 +2681,7 @@ async def _load_baseline(
             *_without_shared_rooms(operational_unavailable, shared_room_ids),
         )
         substituted = []
-        if limits or capped or (school_rules and school_rules.block_rules):
+        if limits or capped or swaps or (school_rules and school_rules.block_rules):
             substituted = await _load_substitute_lessons(db, organization_id, school_year_id)
         for teacher_id, class_ids, day, minutes, start, taught_on in substituted:
             given.append((teacher_id, class_ids, day, minutes))
@@ -2717,19 +2718,30 @@ async def _load_baseline(
                 school_rules=school_rules,
                 shared_room_ids=shared_room_ids,
             )
-            swap_gaps = swapped_day_gaps(
-                planned, baseline, swaps, calendar.periods, published_groups
-            )
+            staying = keep(baseline)
+            hours = _hours_outside_plan(history, version_lessons, untaught, substituted)
+            published = baseline
             moves = relocate_swapped_lessons(
                 planned,
-                baseline,
+                published,
+                staying,
+                swaps,
+                calendar.periods,
+                published_groups,
+                hours,
+            )
+            relocated_from = {row.lesson_id: row for row in published if row.lesson_id in moves}
+            baseline = tuple(moves.get(row.lesson_id, row) for row in published)
+            opened_gaps = swap_gaps(
+                planned,
+                published,
+                staying,
                 keep(baseline),
                 swaps,
                 calendar.periods,
                 published_groups,
+                hours,
             )
-            relocated_from = {row.lesson_id: row for row in baseline if row.lesson_id in moves}
-            baseline = tuple(moves.get(row.lesson_id, row) for row in baseline)
         baseline = _reproject_baseline(
             keep(baseline),
             assignments,
@@ -2769,10 +2781,36 @@ async def _load_baseline(
         version_lessons.db_ids_by_identity_class,
         uncredited_count,
         MappingProxyType(relocated_from),
-        MappingProxyType(swap_gaps),
+        opened_gaps,
         school_rules,
         shared_room_ids,
     )
+
+
+def _hours_outside_plan(
+    history: Sequence[ScheduledLesson],
+    version_lessons: VersionLessons,
+    untaught: Set[tuple[str, int]],
+    substituted: Sequence[tuple[int, tuple[int, ...], date, int, int, frozenset[int]]],
+) -> dict[tuple[int, date], list[Period]]:
+    """The hours that each class has besides the plan: lessons given, logged or substituted."""
+    filled = {
+        (class_id, day, start)
+        for _, classes, day, _, start, _ in substituted
+        for class_id in classes
+    }
+    hours: dict[tuple[int, date], list[Period]] = defaultdict(list)
+    for lesson in history:
+        day = lesson.period.school_date
+        start, _ = local_interval(lesson.period)
+        for class_id in version_lessons.db_ids_by_identity_class.get(lesson.lesson_id, ()):
+            if (str(lesson.lesson_id), class_id) not in untaught or (
+                class_id,
+                day,
+                start,
+            ) in filled:
+                hours[(class_id, day)].append(lesson.period)
+    return hours
 
 
 def _is_protected(lesson: ScheduledLesson, now_utc: datetime, protected_dates: Set[date]) -> bool:

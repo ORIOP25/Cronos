@@ -148,18 +148,21 @@ def schedule_exceptions(
 
 def _swap_gaps(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> list[ScheduleException]:
     """The gap minutes that a day swap opened and the proposal still has."""
-    if not snapshot.swapped_day_gaps:
+    if not snapshot.swap_gaps:
         return []
     classes = {row.assignment_id: row.class_ids for row in snapshot.assignments}
     on_day: dict[tuple[int, date], list] = defaultdict(list)
     for lesson in candidate.lessons:
         for class_id in classes[lesson.assignment_id]:
             on_day[(class_id, lesson.period.school_date)].append(lesson.period)
-    opened = (
-        (key, class_day_gap_minutes(snapshot, *key, on_day[key]) - before)
-        for key, before in sorted(snapshot.swapped_day_gaps.items())
-    )
-    return [ScheduleException("SWAP_GAP", *key, minutes) for key, minutes in opened if minutes > 0]
+    found = []
+    for row in snapshot.swap_gaps:
+        periods = (*row.given, *on_day[(row.class_id, row.day)])
+        left = class_day_gap_minutes(snapshot, row.class_id, row.day, periods) - row.before
+        # What the rest of the generation opened is not of the swap.
+        if (minutes := min(left, row.opened)) > 0:
+            found.append(ScheduleException("SWAP_GAP", row.class_id, row.day, minutes))
+    return found
 
 
 def _short_blocks(
