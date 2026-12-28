@@ -1483,3 +1483,51 @@ async def test_contract_error_messages_and_fingerprint_conflict_detail(
         "absence_period_changed",
         "A lista de aulas mudou. Veja a lista atualizada.",
     )
+
+
+async def test_more_lessons_do_not_read_the_configuration_again(db_session):
+    """An absence of a week took 15 s with the real school year: every lesson read it all again."""
+    seed = await _school(db_session, "steady")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    for day in (MONDAY, TUESDAY, WEDNESDAY, THURSDAY):
+        await _timeslot(db_session, seed, day, 9)
+        await _lesson(db_session, seed, version, key=f"steady-{day}", day=day, hour=9)
+    await db_session.commit()
+    organization_id, membership_id = seed.organization.id, seed.membership.id
+    body = _body(seed, date_from=MONDAY, date_to=MONDAY, without_choice="GAP")
+    sync_bind = db_session.sync_session.bind
+
+    async def _reads(date_to: date) -> dict[str, int]:
+        statements: list[str] = []
+
+        def _capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        event.listen(sync_bind, "before_cursor_execute", _capture)
+        try:
+            preview = await absence_period.preview_absence_period(
+                db_session,
+                organization_id,
+                schemas.AbsencePeriodRequest(**body | {"date_to": date_to}),
+                membership_id=membership_id,
+                now_utc=_at(MONDAY, 8),
+            )
+        finally:
+            event.remove(sync_bind, "before_cursor_execute", _capture)
+        assert preview["gaps"] == (date_to - MONDAY).days + 1
+        return {
+            table: sum(f"FROM {table} " in " ".join(sql.split()) for sql in statements)
+            for table in (
+                "scheduler_school_year",
+                "scheduler_version_v1",
+                "school_calendar_event",
+                "school_meeting",
+                "class_subject_link",
+                "organization_settings",
+            )
+        }
+
+    two, four = await _reads(TUESDAY), await _reads(THURSDAY)
+
+    assert min(two.values()) > 0
+    assert four == two
