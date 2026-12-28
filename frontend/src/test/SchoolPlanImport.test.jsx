@@ -148,8 +148,36 @@ describe('school plan workbook import', () => {
     renderPage()
     await load(user)
     expect(screen.getByText(/10XYZ-A e 10XYZ-B/)).toBeInTheDocument()
+    expect(screen.queryByText(/Ana Exemplo/)).not.toBeInTheDocument()
     await user.click(screen.getByText('Ver o detalhe das alterações'))
     expect(screen.getByText(/Ana Exemplo/)).toBeVisible()
+  })
+
+  it('caps the change detail at 50 rows and reveals the rest on request', async () => {
+    const user = userEvent.setup()
+    const changes = Array.from({ length: 55 }, (_, index) => ({
+      kind: 'teacher_added',
+      teacher: `Professor ${index + 1}`,
+      class_code: null,
+    }))
+    mocks.validate.mockResolvedValue(preview({ changes, joint_pairs: [] }))
+    renderPage()
+    await load(user)
+
+    const details = screen.getByText('Ver o detalhe das alterações').closest('details')
+    expect(within(details).queryByRole('listitem')).not.toBeInTheDocument()
+
+    await user.click(screen.getByText('Ver o detalhe das alterações'))
+    expect(within(details).getAllByRole('listitem')).toHaveLength(50)
+    expect(within(details).queryByText(/Professor 55/)).not.toBeInTheDocument()
+
+    const more = within(details).getByRole('button', { name: 'Mostrar mais alterações' })
+    expect(more).toHaveTextContent('Mostrar mais')
+    await user.click(more)
+
+    expect(within(details).getAllByRole('listitem')).toHaveLength(55)
+    expect(within(details).getByText(/Professor 55/)).toBeInTheDocument()
+    expect(within(details).queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
   })
 
   it('separates errors from warnings and names sheet, row and cell', async () => {

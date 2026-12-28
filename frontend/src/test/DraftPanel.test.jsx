@@ -197,6 +197,41 @@ describe('DraftPanel', () => {
     expect(screen.getByText('Removido').parentElement).toHaveTextContent('Removido · Aula de grupo')
   })
 
+  it('caps the lesson changes at 50 with Mostrar mais and reveals the rest', () => {
+    const physical = Array.from({ length: 55 }, (_, index) => ({
+      change_type: 'ADDED',
+      lesson_id: index + 1,
+      class_id: 7 + index,
+      subject_id: 9 + index,
+      before: null,
+      after: { date: '2025-09-23' },
+    }))
+    useScheduleDiff.mockImplementation(() => ({
+      data: {
+        ...diff,
+        physical,
+        counts: { added: 55, moved: 0, removed: 0, room_changed: 0, modular_updates: 0 },
+      },
+      isLoading: false,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    expect(screen.getByText('Adicionado: 55')).toBeInTheDocument()
+    expect(screen.getAllByText('Adicionado')).toHaveLength(50)
+    expect(screen.getByText(/Turma 56 · Disciplina 58/)).toBeInTheDocument()
+    expect(screen.queryByText(/Turma 57 · Disciplina 59/)).not.toBeInTheDocument()
+
+    const more = screen.getByRole('button', { name: 'Mostrar mais alterações' })
+    expect(more).toHaveTextContent('Mostrar mais')
+    fireEvent.click(more)
+
+    expect(screen.getAllByText('Adicionado')).toHaveLength(55)
+    expect(screen.getByText(/Turma 61 · Disciplina 63/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
+  })
+
   it('marks a joint lesson in the proposal diff', () => {
     useScheduleDiff.mockImplementation(() => ({
       data: {

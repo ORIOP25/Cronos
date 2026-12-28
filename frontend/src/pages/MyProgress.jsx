@@ -4,6 +4,7 @@ import CIcon from '@coreui/icons-react'
 import { cilBook, cilEducation } from '@coreui/icons'
 import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
+import ProgressiveDetails from '../components/ProgressiveDetails'
 import StatePanel from '../components/StatePanel'
 import { useCurrentMember } from '../features/members/data'
 import { useTeacherProgress } from '../features/operations/data'
@@ -50,20 +51,24 @@ function ClassCard({ classData }) {
   }, [classData.subjects])
 
   return (
-    <details className="compact-disclosure">
-      <summary>
-        <div className="d-flex align-items-center gap-2">
-          <CIcon icon={cilEducation} className="text-muted" aria-hidden="true" />
-          <div>
-            <div className="fw-semibold">{classData.class_name}</div>
-            <div className="small text-muted d-flex flex-wrap gap-2">
-              <span>{classData.course_name || '—'}</span>
-              <span>{formatGradeLevel(classData.grade_level)}</span>
+    <ProgressiveDetails
+      className="compact-disclosure"
+      summary={(
+        <>
+          <div className="d-flex align-items-center gap-2">
+            <CIcon icon={cilEducation} className="text-muted" aria-hidden="true" />
+            <div>
+              <div className="fw-semibold">{classData.class_name}</div>
+              <div className="small text-muted d-flex flex-wrap gap-2">
+                <span>{classData.course_name || '—'}</span>
+                <span>{formatGradeLevel(classData.grade_level)}</span>
+              </div>
             </div>
           </div>
-        </div>
-        <span className="small fw-semibold text-muted">Média: {avg}%</span>
-      </summary>
+          <span className="small fw-semibold text-muted">Média: {avg}%</span>
+        </>
+      )}
+    >
       <div className="compact-disclosure__body">
         {classData.subjects && classData.subjects.length > 0 ? (
           classData.subjects.map((subject) => (
@@ -75,7 +80,7 @@ function ClassCard({ classData }) {
           </div>
         )}
       </div>
-    </details>
+    </ProgressiveDetails>
   )
 }
 

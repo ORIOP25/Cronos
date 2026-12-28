@@ -627,3 +627,129 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     expect(screen.queryByTestId('proposal-rule-shortfalls')).not.toBeInTheDocument()
   })
 })
+
+describe('DraftPanel long lists (Phase: progressive disclosure)', () => {
+  beforeEach(() => {
+    useScheduleDiff.mockReturnValue({ data: undefined, isLoading: false })
+  })
+
+  const renderDraft = (draft, props = {}) => render(
+    <DraftPanel draft={{ ...baseProposal, ...draft }} onApprove={vi.fn()} onReject={vi.fn()} {...props} />,
+  )
+
+  it('caps class-time groups at 50 while the summary and authorize-all still cover every class', () => {
+    const onAuthorizeClasses = vi.fn()
+    const classIds = Array.from({ length: 60 }, (_, index) => index + 1)
+    const unplacedModules = classIds.map((classId) => ({
+      assignment_id: classId,
+      teaching_unit_key: `${classId}-1-1`,
+      class_id: classId,
+      class_name: `10.º T${classId}`,
+      subject_name: 'Matemática',
+      module_id: 100 + classId,
+      module_name: 'M1',
+      unplaced_minutes: 60,
+      cause_code: 'INSUFFICIENT_CLASS_TIME',
+    }))
+
+    renderDraft(
+      {
+        result_code: 'PARTIAL',
+        unplaced_total_minutes: 3600,
+        incomplete_class_ids: classIds,
+        unplaced_modules: unplacedModules,
+      },
+      { onAuthorizeClasses },
+    )
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(summary).toHaveTextContent('Ficaram 60 h por colocar em 60 turmas.')
+    expect(within(summary).getAllByText(/precisa de mais/)).toHaveLength(50)
+    expect(within(summary).queryByText('10.º T60')).not.toBeInTheDocument()
+    expect(within(summary).queryByTestId('authorize-class-60')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('authorize-all-missing-classes'))
+    expect(onAuthorizeClasses).toHaveBeenCalledWith(classIds)
+
+    const more = screen.getByRole('button', { name: 'Mostrar mais turmas com horas por colocar' })
+    expect(more).toHaveTextContent('Mostrar mais')
+    fireEvent.click(more)
+
+    expect(within(summary).getAllByText(/precisa de mais/)).toHaveLength(60)
+    expect(within(summary).getByTestId('authorize-class-60')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mostrar mais turmas com horas por colocar' })).not.toBeInTheDocument()
+  })
+
+  it('caps other causes at 50 and reveals the rest on request', () => {
+    const unplacedModules = Array.from({ length: 55 }, (_, index) => ({
+      assignment_id: index + 1,
+      teaching_unit_key: `unit-${index + 1}`,
+      class_id: 10,
+      class_name: '10.º A',
+      subject_name: 'Matemática',
+      teacher_name: `Professor ${index + 1}`,
+      module_id: 200 + index,
+      module_name: 'M1',
+      unplaced_minutes: 60,
+      cause_code: 'INSUFFICIENT_TEACHER_TIME',
+    }))
+
+    renderDraft({
+      result_code: 'PARTIAL',
+      unplaced_total_minutes: 3300,
+      incomplete_class_ids: [10],
+      unplaced_modules: unplacedModules,
+    })
+
+    const summary = screen.getByTestId('partial-proposal-summary')
+    expect(within(summary).getAllByText(/não tem horas livres suficientes/)).toHaveLength(50)
+    expect(within(summary).queryByText(/Professor 55/)).not.toBeInTheDocument()
+
+    const more = screen.getByRole('button', { name: 'Mostrar mais causas' })
+    expect(more).toHaveTextContent('Mostrar mais')
+    fireEvent.click(more)
+
+    expect(within(summary).getAllByText(/não tem horas livres suficientes/)).toHaveLength(55)
+    expect(within(summary).getByText(/Professor 55/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mostrar mais causas' })).not.toBeInTheDocument()
+  })
+
+  it('caps exceptions and rule shortfalls at 50 rows while the summary counts stay complete', () => {
+    const exceptions = Array.from({ length: 55 }, (_, index) => ({
+      kind: 'SHORT_DAY',
+      class_id: 7,
+      day: `2027-01-${String((index % 28) + 1).padStart(2, '0')}`,
+      minutes: 60,
+    }))
+    const ruleShortfalls = Array.from({ length: 55 }, (_, index) => ({
+      rule_id: index + 1,
+      sentence: `Regra ${index + 1}`,
+      missing_minutes: 60,
+    }))
+    renderDraft(
+      { exceptions, rule_shortfalls: ruleShortfalls },
+      { classes: [{ id: 7, name: '10A' }] },
+    )
+
+    const exceptionsDetails = screen.getByTestId('proposal-exceptions')
+    expect(exceptionsDetails).toHaveTextContent('Exceções (55)')
+    expect(within(exceptionsDetails).getAllByRole('listitem', { hidden: true })).toHaveLength(50)
+    fireEvent.click(within(exceptionsDetails).getByText('Exceções (55)'))
+    const moreExceptions = within(exceptionsDetails).getByRole('button', { name: 'Mostrar mais exceções' })
+    expect(moreExceptions).toHaveTextContent('Mostrar mais')
+    fireEvent.click(moreExceptions)
+    expect(within(exceptionsDetails).getAllByRole('listitem')).toHaveLength(55)
+    expect(within(exceptionsDetails).queryByRole('button', { name: 'Mostrar mais exceções' })).not.toBeInTheDocument()
+
+    const rulesDetails = screen.getByTestId('proposal-rule-shortfalls')
+    expect(rulesDetails).toHaveTextContent('Regras não cumpridas (55)')
+    expect(within(rulesDetails).getAllByRole('listitem', { hidden: true })).toHaveLength(50)
+    fireEvent.click(within(rulesDetails).getByText('Regras não cumpridas (55)'))
+    const moreRules = within(rulesDetails).getByRole('button', { name: 'Mostrar mais regras não cumpridas' })
+    expect(moreRules).toHaveTextContent('Mostrar mais')
+    fireEvent.click(moreRules)
+    expect(within(rulesDetails).getAllByRole('listitem')).toHaveLength(55)
+    expect(within(rulesDetails).getByText('Regra 55. Falta 1 hora.')).toBeInTheDocument()
+    expect(within(rulesDetails).queryByRole('button', { name: 'Mostrar mais regras não cumpridas' })).not.toBeInTheDocument()
+  })
+})
