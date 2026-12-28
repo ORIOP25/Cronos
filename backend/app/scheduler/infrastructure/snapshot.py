@@ -131,6 +131,7 @@ from app.scheduler.infrastructure.rule_translation import (
     subject_window_hours,
     translate_rules,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 from app.services.student_group_policy import confirmation_reasons, group_targets
 
 
@@ -2118,6 +2119,7 @@ async def _load_room_facts(
     }
 
 
+@steady
 async def load_block_shapes(
     db: AsyncSession, organization_id: int, assignments: Sequence[RuleAssignment]
 ) -> tuple[AssignmentShape, ...]:
@@ -2720,13 +2722,13 @@ async def _load_baseline(
         limits = school_rules.teacher_limits if school_rules else ()
         hours = school_rules.class_hours if school_rules else None
         capped = hours is not None and hours.max_week_minutes is not None
-        untaught = (
-            await _load_untaught_classes(db, organization_id, school_year_id, active_version)
-            if limits or capped or swaps or (school_rules and school_rules.block_rules)
-            else set()
-        )
+        untaught = await _load_untaught_classes(db, organization_id, school_year_id, active_version)
         today = now_utc.astimezone(zone).date()
         taught_today: list[tuple[int, date, int, int]] = []
+        absent_days: set[tuple[int, date]] = set()
+        still_taught = [(row.teacher_id, row.period) for row in published_groups]
+        # A subject with a new teacher hands its future lessons over, but not an old absence.
+        recorded = {row.lesson_id: row.teacher_id for row in version_lessons.lessons}
         # History is copied into the proposal after search. Its future physical
         # intervals must remain unavailable even though it earns no planned credit.
         for lesson in history:
@@ -2746,6 +2748,10 @@ async def _load_baseline(
                     start, end = local_interval(lesson.period)
                     taught_today.append((lesson.assignment_id, day, start, end))
                 given.append((teacher_id, taught, day, lesson.period.duration_minutes))
+                still_taught.append((teacher_id, lesson.period))
+            else:
+                absent_id = recorded[lesson.lesson_id] or teacher_id
+                absent_days.add((absent_id, lesson.period.school_date))
             if lesson.period.end_utc <= now_utc:
                 continue
             for resource_type, resource_id in (
@@ -2836,6 +2842,16 @@ async def _load_baseline(
                 now_utc=now_utc,
                 protected_dates=protected_dates,
             )
+            # After the swaps: the direction may bring lessons to a day with an absence.
+            still_taught += [
+                (row.teacher_id or assignments[row.assignment_id].teacher_id, row.period)
+                for row in baseline
+            ]
+            # Past days too: the clock must not change the digest.
+            history_unavailable = [
+                *history_unavailable,
+                *_hours_of_absent_days(absent_days, still_taught, calendar),
+            ]
         else:
             # A lesson of a module that changed since waits for the next generation.
             baseline = tuple(
@@ -2895,6 +2911,30 @@ async def _load_baseline(
             () if only is None else _outside_plan(version_lessons, baseline, assignments or {})
         ),
     )
+
+
+def _hours_of_absent_days(
+    absent_days: Set[tuple[int, date]],
+    still_taught: Iterable[tuple[int, Period]],
+    calendar: _CalendarData,
+) -> list[Unavailability]:
+    """The free hours of a day with an absence: no lesson of another day goes there.
+
+    The teacher may be away for the whole day, and nobody would report the new lesson. The
+    lessons that the teacher still gives that day keep their hours.
+    """
+    kept: dict[tuple[int, date], list[Period]] = defaultdict(list)
+    for teacher_id, period in still_taught:
+        kept[(teacher_id, period.school_date)].append(period)
+    return [
+        Unavailability.physical(UnavailableResource.TEACHER, teacher_id, period)
+        for teacher_id, day in sorted(absent_days)
+        for period in calendar.periods_by_date.get(day, ())
+        if not any(
+            period.start_utc < row.end_utc and row.start_utc < period.end_utc
+            for row in kept[(teacher_id, day)]
+        )
+    ]
 
 
 def _modules_hold(lesson: ScheduledLesson, assignment: Assignment) -> bool:

@@ -61,6 +61,7 @@ The button **Registar falta** opens the screen from Faltas (`/absences?register=
 - A lesson with an absence or already given stays as it is. A group lesson appears without a decision.
 - An optional start time applies only to the first day, and an end time only to the last day.
 - A period has at most 31 days. Above 5 days with lessons, the screen suggests a rule with dates, which rebuilds the timetable instead of asking for a substitute in each lesson.
+- The calculation reads the configuration of the school once (`backend/app/scheduler/infrastructure/steady_reads.py`), because the school-year lock is held and an absence changes only logs, substitutions, and debt. A read that an absence can change must not carry the `@steady` mark.
 
 Limits: a teacher who is absent on the same days, but free at that hour, can still be suggested. Lessons where the absent teacher is the substitute of somebody else are not in the list.
 
@@ -93,6 +94,7 @@ Limits: a teacher who is absent on the same days, but free at that hour, can sti
 - When a module of a class moves to another teacher, the open debt on its lessons moves with it: the old claim gets a negative revision (`module-moved:{claim_id}`) and the new owner gets a claim with the same origin and origin date and the next revision of that origin. A debt decided after the move (`GAP` or `SUBSTITUTED`) goes to the current owner. A lesson with modules of several owners splits the debt by slice minutes.
 - A substitute is an assignment of the substitute subject for that teacher: a subject shared by several teachers checks the assignment of the candidate, not the first one. Another teacher of the same subject may substitute when they own another module of the class still to give; the substitute lesson credits its own module and the missed module stays in debt with its owner. A joint substitute needs own modules in every member class.
 - A candidate whose substitute subject would break the class block limits (maximum consecutive or daily blocks, with `BLOCK_EXCEPTION` rules) is excluded with `block_limit`.
+- A candidate who has a lunch break that day, and would lose it with this lesson, is excluded with `teacher_lunch`. A day without a lunch break before the lesson does not exclude anybody. When the day has two buildings, `travel` covers the trip and the lunch together.
 - Substitute recommendations come ordered by `rank`: more missing hours of the class in the substitute subject (unplaced minutes of the active version plus open debt, summed over every assignment of the class and subject), then already teaching on the date, then not in Adicionais, then the folded teacher and subject names and the teacher id. Each recommendation carries a written Portuguese `justification` with the missing hours, whether the teacher already teaches on that date and whether the period marks Adicionais.
 - Repeating cancellation can reconcile residual historical debt in an open week. It preserves revocation metadata and adds only needed debt revisions.
 - Valid completed lessons without an occurrence decision stay outside occurrence history.

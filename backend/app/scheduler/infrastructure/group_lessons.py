@@ -19,6 +19,7 @@ from app import models
 from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.rule_primitives import GroupLesson
 from app.scheduler.infrastructure.models import SchedulerGroupLessonV1
+from app.scheduler.infrastructure.steady_reads import steady
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ def add_group_lessons(
     )
 
 
+@steady
 async def read_group_lessons(
     db: AsyncSession,
     organization_id: int,

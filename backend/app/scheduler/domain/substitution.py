@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
+from functools import partial
 from zoneinfo import ZoneInfo
 
 from app.core.text import fold_text, format_hours
@@ -687,7 +688,7 @@ def travel_exclusions(
     block_placements: Sequence[tuple[Period, int | None]],
     proposed_building_id: int | None,
 ) -> list[dict]:
-    """Exclude a substitute whose day with this lesson breaks the travel rule (F3-R20)."""
+    """Exclude a substitute whose day with this lesson breaks travel (F3-R20) or lunch (F5-D21)."""
     school_date = lesson.school_date
     proposed_period = normalize_period(
         school_date,
@@ -704,17 +705,8 @@ def travel_exclusions(
                 "availability",
             )
         ]
-    placements = [
-        *published_placements,
-        *group_placements,
-        *block_placements,
-        (proposed_period, proposed_building_id),
-    ]
-    distinct_buildings = {
-        building_id for _period, building_id in placements if building_id is not None
-    }
-    if len(distinct_buildings) <= 1:
-        return []
+    current = [*published_placements, *group_placements, *block_placements]
+    placements = [*current, (proposed_period, proposed_building_id)]
     own_lunch: tuple[tuple[int, int], ...] = ()
     lunch_days: frozenset[tuple[int, date]] = frozenset()
     if lunch_rule is not None and lunch_start is not None:
@@ -732,9 +724,16 @@ def travel_exclusions(
         teacher_lunch_days=lunch_days,
         own_lunch=own_lunch,
     )
-    if travel_violation_for_placements(snapshot, placements) is None and teacher_day_lunch_complies(
-        snapshot, teacher.id, school_date, placements
-    ):
+    lunch_complies = partial(teacher_day_lunch_complies, snapshot, teacher.id, school_date)
+    distinct_buildings = {
+        building_id for _period, building_id in placements if building_id is not None
+    }
+    if len(distinct_buildings) <= 1:
+        # A day that had no lunch before does not lose it with this lesson.
+        if lunch_complies(placements) or not lunch_complies(current):
+            return []
+        return [exclusion("teacher_lunch", "A aula deixa o professor sem almoço.", "availability")]
+    if travel_violation_for_placements(snapshot, placements) is None and lunch_complies(placements):
         return []
     return [
         exclusion(

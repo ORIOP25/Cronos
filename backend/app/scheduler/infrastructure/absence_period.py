@@ -39,6 +39,7 @@ from app.scheduler.infrastructure.operations import (
     lock_school_year_state,
     record_lesson_log,
 )
+from app.scheduler.infrastructure.steady_reads import steady_reads
 from app.scheduler.infrastructure.substitute_facts import LessonFacts, load_school_facts
 
 NEW = "NEW"
@@ -608,9 +609,10 @@ async def preview_absence_period(
     moment = now_utc or datetime.now(UTC)
     savepoint = await db.begin_nested()
     try:
-        return await _run_absence_period(
-            db, organization_id, payload, membership_id=membership_id, moment=moment
-        )
+        async with steady_reads(db):
+            return await _run_absence_period(
+                db, organization_id, payload, membership_id=membership_id, moment=moment
+            )
     finally:
         await savepoint.rollback()
         db.expire_all()
@@ -628,9 +630,10 @@ async def record_absence_period(
     moment = now_utc or datetime.now(UTC)
     savepoint = await db.begin_nested()
     try:
-        result = await _run_absence_period(
-            db, organization_id, payload, membership_id=membership_id, moment=moment
-        )
+        async with steady_reads(db):
+            result = await _run_absence_period(
+                db, organization_id, payload, membership_id=membership_id, moment=moment
+            )
         if result["fingerprint"] != payload.fingerprint:
             raise _changed_error()
         if any(card["choice_refused"] for card in result["lessons"]):

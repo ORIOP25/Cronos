@@ -8,6 +8,7 @@ import pytest
 
 from app.scheduler.domain.block_shape import AssignmentShape, BlockException, BlockRules
 from app.scheduler.domain.calendar import normalize_period
+from app.scheduler.domain.candidate import LunchRule
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import TeacherMeeting
 from app.scheduler.domain.rule_primitives import (
@@ -894,3 +895,31 @@ def test_candidate_justification_states_each_sentence(
     )
 
     assert sentence == expected
+
+
+@pytest.mark.parametrize(
+    ("own_hours", "lunch_required", "codes"),
+    [
+        pytest.param([(12, 13)], True, ["teacher_lunch"], id="the-lesson-takes-the-lunch"),
+        pytest.param([(11, 12)], True, [], id="one-hour-stays-free"),
+        pytest.param([(12, 13)], False, [], id="a-teacher-without-lunch"),
+        pytest.param([(12, 13), (13, 14)], True, [], id="the-day-had-no-lunch-before"),
+    ],
+)
+def test_the_lunch_counts_on_a_day_in_one_building(own_hours, lunch_required, codes) -> None:
+    excluded = travel_exclusions(
+        _lesson(MONDAY, time(13), time(14)),
+        TeacherFact(TEACHER, False, None, lunch_required),
+        timezone_name=TZ,
+        travel_minutes=30,
+        lunch_rule=LunchRule(time(12), time(14), 60),
+        lunch_start=None,
+        published_placements=[
+            (normalize_period(MONDAY, time(start), time(end), TZ), 1) for start, end in own_hours
+        ],
+        group_placements=(),
+        block_placements=(),
+        proposed_building_id=1,
+    )
+
+    assert [row["code"] for row in excluded] == codes
