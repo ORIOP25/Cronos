@@ -494,6 +494,18 @@ const SlotCell = ({
     : entryViews[0].ariaLabel
   const ariaLabel = `${baseAria}${groupAria ? `${isRoom ? '; ' : ', '}${groupAria}` : ''}${roleAriaLabel ? `${isRoom ? '; ' : ', '}${roleAriaLabel}` : ''}`
 
+  const lessonButtonLabel = (slot) => {
+    const subjectName = slot.subject?.name ?? 'aula'
+    if (!isRoom) return `Abrir registo de ${subjectName}`
+    return `Abrir registo de ${[subjectName, slotClassNames(slot), slot.teacher?.name].filter(Boolean).join(', ')}`
+  }
+
+  const lessonKey = (slot, index) => {
+    if (slot.scheduler_lesson_id != null) return `lesson-${slot.scheduler_lesson_id}`
+    if (slot.operational_block_id != null) return `block-${slot.operational_block_id}`
+    return `entry-${index}`
+  }
+
   const renderLessonButton = (view, key) => (
     <button
       key={key}
@@ -501,7 +513,7 @@ const SlotCell = ({
       onClick={view.handleOpenOperationalAction}
       disabled={!view.canOpenOperationalAction}
       className="week-grid__button"
-      aria-label={view.canOpenOperationalAction ? `Abrir registo de ${view.slot.subject?.name ?? 'aula'}` : undefined}
+      aria-label={view.canOpenOperationalAction ? lessonButtonLabel(view.slot) : undefined}
     >
       {view.cardContent}
     </button>
@@ -518,7 +530,7 @@ const SlotCell = ({
         <div className="week-grid__lessons">
           {entryViews.map((view, index) => renderLessonButton(
             view,
-            view.slot.scheduler_lesson_id ?? view.slot.operational_block_id ?? index,
+            lessonKey(view.slot, index),
           ))}
         </div>
       ) : renderLessonButton(entryViews[0])}
